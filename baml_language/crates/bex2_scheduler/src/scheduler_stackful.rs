@@ -454,13 +454,7 @@ impl BexScheduler {
     }
 
     pub(super) fn complete_root_task(&self, slot: Option<usize>, task: *mut BexTask) {
-        let (sem_wakes, atomic_wakes) = self.release_task_resources(slot, task);
-        for (w, g) in sem_wakes {
-            self.wake_task(w, g);
-        }
-        for (w, g) in atomic_wakes {
-            self.wake_task(w, g);
-        }
+        self.release_task_resources(slot, task);
         self.backend.root_done.store(true, Ordering::SeqCst);
         self.wake_all_workers();
     }

@@ -4,12 +4,12 @@
 /// Runs `fn` while holding `key`, and returns what it returns.
 ///
 /// Only one task at a time runs an `atomic` block on a given key; others
-/// calling `atomic` with the same key wait their turn, in the order they
-/// arrived. Blocks on different keys never wait for each other. A task already
-/// inside an `atomic` block on a key (one nested in another, however many calls
-/// apart) enters again without waiting, and the key is released when the
-/// outermost block exits. A spawned task is a different task: it does not share
-/// its spawner's hold.
+/// calling `atomic` with the same key wait their turn. Those waiting for just
+/// that key get it in the order they arrived. Blocks on different keys never
+/// wait for each other. A task already inside an `atomic` block on a key (one
+/// nested in another, however many calls apart) enters again without waiting,
+/// and the key is released when the outermost block exits. A spawned task is a
+/// different task: it does not share its spawner's hold.
 ///
 /// Only other `atomic` blocks on the same key are excluded; code that reads or
 /// writes the object outside such a block is not protected. Objects reachable
@@ -22,10 +22,12 @@
 ///
 /// A list holds every instance in it together. The block waits, holding none
 /// of them, until it can take all of them at once, so blocks naming the same
-/// objects in different orders take turns instead of deadlocking. Instances
-/// the task already holds are re-entered at once and stay held while it waits
-/// for the rest. The list is copied on entry: changing it inside `fn` does not
-/// change what is held.
+/// objects in different orders take turns instead of deadlocking. While it
+/// waits, later blocks can take whichever of its objects are free, so under
+/// steady contention it can wait much longer than they do. Instances the task
+/// already holds are re-entered at once and stay held while it waits for the
+/// rest. The list is copied on entry: changing it inside `fn` does not change
+/// what is held.
 ///
 /// `fn` runs once, in the calling task. The key is released however `fn` exits:
 /// returning, throwing, panicking or being cancelled. Writes `fn` made before

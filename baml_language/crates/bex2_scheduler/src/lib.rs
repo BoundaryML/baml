@@ -72,13 +72,14 @@ pub use scheduler::{
     baml_rt_nf_waker_clone, baml_rt_nf_waker_drop, baml_rt_nf_waker_wake,
     baml_rt_nf_waker_wake_by_ref, baml_rt_register_external_pump, baml_rt_spawn_native_future,
     baml_rt_spawn_native_future_on_gate, current_scheduler, extract_delay_nanos,
-    extract_permit_hold, extract_rust_handle_arc, extract_rust_handle_ref, get_or_init_io_poller,
-    io_poller_state, monotonic_now_ns, register_callable_future_ty_fn, register_external_pump,
+    extract_rust_handle_arc, extract_rust_handle_ref, get_or_init_io_poller, io_poller_state,
+    monotonic_now_ns, register_callable_future_ty_fn, register_external_pump,
     register_io_poller_raw, register_native_async_ops, set_diagnostic_writer, wake_task_from_io,
     with_active_os_worker, with_worker_in_native_if_running,
 };
 #[cfg(stackless)]
 pub use scheduler::{DriverStatus, RootTaskId, RootTaskOutcome};
+use scheduler::{extract_permit_ticket, extract_rust_handle_arcs};
 #[cfg(not(stackless))]
 pub use stack::{
     BexStackArena, BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_BATCH, LOCAL_STACK_CACHE_CAP,
@@ -103,11 +104,9 @@ pub use switch::{
     return_to_scheduler,
 };
 pub use sync::{
-    AtomicLockTable, AtomicWaitTicket, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode,
-    CancelTokenInner, ChannelInner, ChannelWaitStatus, ChannelWaiter, FinishCancelOutcome,
-    PaddedChildShard, PermitDropGuard, PermitHold, SemaphoreCoordinator, SemaphoreInner,
-    TaskIdInner, TryRecvOutcome, TrySendOutcome, extract_atomic_key_ids, instance_identity_id,
-    snapshot_array_len_and_storage,
+    AdmissionTable, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode, CancelTokenInner,
+    ChannelInner, ChannelStatus, ChannelWaiter, Need, PermitDropGuard, SemaphoreInner, TaskIdInner,
+    Ticket, WakeList, atomic_key_id, extract_atomic_key_ids, snapshot_array_len_and_storage,
 };
 #[cfg(baml_loom)]
 pub use sync_primitives::WakeFlag;
@@ -324,22 +323,7 @@ pub unsafe extern "C" fn baml_rt_cancel_token_any(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let arr_val = value_from_parts(tokens_hdr, tokens_pay);
-    let mut parents = Vec::new();
-    if unsafe { value_layout(arr_val) } == Some(ObjectLayout::Array) {
-        let arr = value_as_raw_ptr(arr_val).cast::<ArrayObject>();
-        let (len, storage) = unsafe { snapshot_array_len_and_storage(arr) };
-        if len > 0 {
-            let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
-            parents.reserve(len);
-            for i in 0..len {
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
-                if let Some(tok) = extract_rust_handle_arc::<CancelTokenInner>(elem) {
-                    parents.push(tok);
-                }
-            }
-        }
-    }
+    let parents = extract_rust_handle_arcs(value_from_parts(tokens_hdr, tokens_pay));
     let combined = CancelTokenInner::any(&parents);
     let inst = w.alloc_rust_arc(raw_class_ptr(token_cls), combined);
     unsafe { write_out(out, inst) };
@@ -390,13 +374,8 @@ pub unsafe extern "C" fn baml_rt_semaphore_new(
         return;
     }
 
-    let cap = capacity.unsigned_abs();
-    let sem = if let Some(sched) = Scheduler::from_worker(w) {
-        sched.semaphores.create_semaphore(cap)
-    } else {
-        SemaphoreInner::new(1, cap)
-    };
-    let inst = w.alloc_rust_arc(raw_class_ptr(sem_cls), sem);
+    let semaphore = SemaphoreInner::new(capacity.unsigned_abs());
+    let inst = w.alloc_rust_arc(raw_class_ptr(sem_cls), semaphore);
     unsafe { write_out(out, inst) };
 }
 
@@ -436,10 +415,13 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
         unsafe { write_out(out, Value::NULL) };
         return;
     };
-    let hold = sched.semaphores.admit_single(&sem);
+    // SAFETY: the task that calls this is the one that then waits.
+    let task = unsafe { BexTaskRef::from_raw(w.ext.current_task.cast::<BexTask>()) };
     let guard = PermitDropGuard {
-        hold,
-        coordinator: Arc::clone(&sched.semaphores),
+        ticket: sched
+            .admissions
+            .request(vec![Need::Slot(sem)], task.ptr, task.generation),
+        admissions: Arc::clone(&sched.admissions),
         wake_gate: sched.wake_gate(),
     };
     let inst = w.alloc_rust_handle(raw_class_ptr(permit_cls), guard);
@@ -448,8 +430,8 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_semaphore_admitted(held_hdr: u64, held_pay: u64) -> u8 {
-    extract_permit_hold(value_from_parts(held_hdr, held_pay))
-        .map_or(1, |h| u8::from(h.is_admitted()))
+    extract_permit_ticket(value_from_parts(held_hdr, held_pay))
+        .map_or(1, |ticket| u8::from(ticket.is_granted()))
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
@@ -459,14 +441,11 @@ pub unsafe extern "C" fn baml_rt_permit_release(
     permit_pay: u64,
 ) {
     let w = unsafe { &*worker };
-    let Some(hold) = extract_permit_hold(value_from_parts(permit_hdr, permit_pay)) else {
+    let Some(ticket) = extract_permit_ticket(value_from_parts(permit_hdr, permit_pay)) else {
         return;
     };
     if let Some(sched) = Scheduler::from_worker(w) {
-        let wakes = sched.semaphores.release_single(&hold);
-        for (task, task_gen) in wakes {
-            sched.wake_task(task, task_gen);
-        }
+        sched.wake_tasks(sched.admissions.release(&ticket));
     }
 }
 
@@ -532,14 +511,10 @@ pub unsafe extern "C" fn baml_rt_sync_enter(
         return;
     }
     let task_gen = unsafe { (*task_ptr).generation(std::sync::atomic::Ordering::Acquire) };
-    let ids = extract_atomic_key_ids(
-        key,
-        &w.runtime().heap,
-        sched.atomic_locks.identity_counter(),
-    );
+    let ids = extract_atomic_key_ids(key, &w.runtime().heap);
     if !ids.is_empty() {
         // Track active atomic lock depth on the `BexTask` so abnormal unwinds clean up
-        // via `release_all_for_task`, while normal tasks skip `AtomicLockTable`'s mutex!
+        // via `release_keys_of`, while normal tasks skip the `AdmissionTable`'s mutex!
         // SAFETY: `task_ptr` is the active `BexTask` exclusively owned by this `OSWorker`.
         #[allow(clippy::cast_possible_truncation)]
         unsafe {
@@ -548,7 +523,7 @@ pub unsafe extern "C" fn baml_rt_sync_enter(
                 .saturating_add(ids.len() as u32);
         }
     }
-    let result = match sched.atomic_locks.enter(task_ptr, task_gen, &ids) {
+    let result = match sched.admissions.enter(task_ptr, task_gen, ids) {
         None => Value::NULL,
         Some(ticket) => w.alloc_rust_arc(None, ticket),
     };
@@ -565,11 +540,7 @@ pub unsafe extern "C" fn baml_rt_sync_exit(worker: *mut OSWorker, key_hdr: u64, 
     }
     if let Some(sched) = Scheduler::from_worker(w) {
         let task_gen = unsafe { (*task_ptr).generation(std::sync::atomic::Ordering::Acquire) };
-        let ids = extract_atomic_key_ids(
-            key,
-            &w.runtime().heap,
-            sched.atomic_locks.identity_counter(),
-        );
+        let ids = extract_atomic_key_ids(key, &w.runtime().heap);
         if !ids.is_empty() {
             // SAFETY: `task_ptr` is the active `BexTask` exclusively owned by this `OSWorker`.
             #[allow(clippy::cast_possible_truncation)]
@@ -579,10 +550,7 @@ pub unsafe extern "C" fn baml_rt_sync_exit(worker: *mut OSWorker, key_hdr: u64, 
                     .saturating_sub(ids.len() as u32);
             }
         }
-        let wakes = sched.atomic_locks.exit(task_ptr, task_gen, &ids);
-        for (t, g) in wakes {
-            sched.wake_task(t, g);
-        }
+        sched.wake_tasks(sched.admissions.exit(task_ptr, task_gen, &ids));
     }
 }
 
@@ -627,30 +595,14 @@ pub unsafe extern "C" fn baml_rt_channel_new(
     let w = unsafe { &mut *worker };
     let type_args = [extract_type_object_ptr(value_from_parts(ty_hdr, ty_pay))
         .unwrap_or(w.sentinels().unknown_type)];
-    let ch = if capacity < 0 {
-        ChannelInner::unbounded()
-    } else {
-        ChannelInner::bounded(capacity.unsigned_abs())
-    };
+    let ch = ChannelInner::new(u64::try_from(capacity).ok());
     let inst = w.alloc_rust_arc_traced(raw_class_ptr(channel_cls), ch, &type_args);
     unsafe { write_out(out, inst) };
 }
 
-#[inline]
-fn wake_channel_peers(
-    w: &OSWorker,
-    wake: Option<(*mut BexTask, u32)>,
-    skipped: Vec<(*mut BexTask, u32)>,
-) {
-    if (wake.is_some() || !skipped.is_empty())
-        && let Some(sched) = Scheduler::from_worker(w)
-    {
-        if let Some((wt, wg)) = wake {
-            sched.wake_task(wt, wg);
-        }
-        for (wt, wg) in skipped {
-            sched.wake_task(wt, wg);
-        }
+fn wake_from(w: &OSWorker, wakes: WakeList) {
+    if let Some(sched) = Scheduler::from_worker(w) {
+        sched.wake_tasks(wakes);
     }
 }
 
@@ -668,11 +620,10 @@ pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
         return i64::from(CHANNEL_WAIT_CLOSED);
     };
     let val = value_from_parts(val_hdr, val_pay);
-    let mut skipped = Vec::new();
-    let (status, wake) =
-        Scheduler::apply_try_send_outcome(w.heap(), ch, val, ch.try_send(val, &mut skipped));
-    wake_channel_peers(w, wake, skipped);
-    i64::from(status)
+    let mut wakes = WakeList::default();
+    let status = ch.try_send(w.heap(), val, &mut wakes);
+    wake_from(w, wakes);
+    status as i64
 }
 
 /// Non-suspending receive attempt (`0` = received into `*out`, `1` = empty/would-block, `2` = closed).
@@ -688,12 +639,11 @@ pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
         unsafe { write_out(out, Value::NULL) };
         return i64::from(CHANNEL_WAIT_CLOSED);
     };
-    let mut skipped = Vec::new();
-    let (status, val, wake) =
-        Scheduler::apply_try_recv_outcome(w.heap(), ch, ch.try_recv(&mut skipped));
-    wake_channel_peers(w, wake, skipped);
+    let mut wakes = WakeList::default();
+    let (status, val) = ch.try_recv(w.heap(), &mut wakes);
+    wake_from(w, wakes);
     unsafe { write_out(out, val) };
-    i64::from(status)
+    status as i64
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
@@ -702,12 +652,7 @@ pub unsafe extern "C" fn baml_rt_channel_close(worker: *mut OSWorker, ch_hdr: u6
     let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
         return;
     };
-    let wakes = ch.close();
-    if let Some(sched) = Scheduler::from_worker(w) {
-        for (wt, wg) in wakes {
-            sched.wake_task(wt, wg);
-        }
-    }
+    wake_from(w, ch.close());
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
