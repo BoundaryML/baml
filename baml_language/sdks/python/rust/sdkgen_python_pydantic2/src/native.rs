@@ -535,20 +535,49 @@ pub(crate) fn render_codecs(
     out.push_str("}\n\n");
 
     // Function type parameter names (for keyword-arg calls on returned FnRef closures).
+    // Prefer signatures with named parameters over anonymous `(None, ...)` ones.
     out.push_str(
         "# Function type key -> parameter names tuple (for keyword-arg calls on FnRef).\nFN_PARAM_NAMES = {\n",
     );
-    let mut seen_fn_keys: HashSet<String> = HashSet::new();
+    let mut fn_param_map: BTreeMap<String, Vec<Option<String>>> = BTreeMap::new();
     for sig in &ctx.fn_specs {
         let key = NTy::Function(Box::new(sig.clone())).key(plan);
-        if !seen_fn_keys.insert(key.clone()) {
-            continue;
+        let names: Vec<Option<String>> = sig.params.iter().map(|(n, _)| n.clone()).collect();
+        let replace = match fn_param_map.get(&key) {
+            None => true,
+            Some(prev) => prev.iter().all(Option::is_none) && names.iter().any(Option::is_some),
+        };
+        if replace {
+            fn_param_map.insert(key, names);
         }
-        let pnames = py_tuple_items(sig.params.iter().map(|(n, _)| match n {
+    }
+    for (key, names) in &fn_param_map {
+        let pnames = py_tuple_items(names.iter().map(|n| match n {
             Some(name) => py_string(name),
             None => "None".to_string(),
         }));
-        writeln!(out, "    {}: ({pnames}),", py_string(&key)).unwrap();
+        writeln!(out, "    {}: ({pnames}),", py_string(key)).unwrap();
+    }
+    out.push_str("}\n\n");
+
+    // Per-function return closure parameter names (avoids structural key collisions).
+    out.push_str(
+        "# Exported function describe name -> returned closure parameter names.\nFN_RETURN_PARAM_NAMES = {\n",
+    );
+    for func in plan.functions.values().flatten() {
+        let mut ret = &func.ret;
+        while let NTy::Optional(inner) = ret {
+            ret = inner;
+        }
+        if let NTy::Function(sig) = ret
+            && sig.params.iter().any(|(n, _)| n.is_some())
+        {
+            let pnames = py_tuple_items(sig.params.iter().map(|(n, _)| match n {
+                Some(name) => py_string(name),
+                None => "None".to_string(),
+            }));
+            writeln!(out, "    {}: ({pnames}),", py_string(&func.describe_name)).unwrap();
+        }
     }
     out.push_str("}\n\n");
 
@@ -1102,7 +1131,10 @@ mod tests {
             root.contains("    def __new__(cls, name, age, nick=None):"),
             "{root}"
         );
-        assert!(root.contains("    @property\n    def name(self):"), "{root}");
+        assert!(
+            root.contains("    @property\n    def name(self):"),
+            "{root}"
+        );
         assert!(!root.contains("PersonRef"), "{root}");
         assert!(!root.contains("StringRef"), "{root}");
         assert!(!root.contains("BytesRef"), "{root}");
@@ -1120,7 +1152,10 @@ mod tests {
             stub.contains("    def downgrade(self) -> _WeakRef[Person]: ..."),
             "{stub}"
         );
-        assert!(stub.contains("    def release(self) -> None: ..."), "{stub}");
+        assert!(
+            stub.contains("    def release(self) -> None: ..."),
+            "{stub}"
+        );
         assert!(
             stub.contains("    @property\n    def name(self) -> str: ..."),
             "{stub}"
@@ -1130,7 +1165,9 @@ mod tests {
             "{stub}"
         );
         assert!(
-            stub.contains("async def birthday(p: Person, *, _baml: _BamlOptions | None = None) -> Person: ..."),
+            stub.contains(
+                "async def birthday(p: Person, *, _baml: _BamlOptions | None = None) -> Person: ..."
+            ),
             "{stub}"
         );
         assert!(

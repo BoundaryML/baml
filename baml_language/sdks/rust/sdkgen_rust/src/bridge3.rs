@@ -296,7 +296,7 @@ pub(crate) struct NativeParam {
 ///
 /// - Strings take `impl AsRef<str>` (inline UTF-8)
 /// - Bytes take `impl AsRef<[u8]>` (inline bytes)
-/// - BigInts take `impl Borrow<BigInt>` (inline bigint)
+/// - `BigInt`s take `impl Borrow<BigInt>` (inline bigint)
 /// - Classes / `ListRef` / `MapRef` / `TupleRef` / `FutureRef` take `impl Borrow<T>`
 /// - Non-null unions take `impl Into<Union>`
 /// - Optionals `T?` take `Option<&str>`, `Option<&[u8]>`, `Option<&BigInt>`,
@@ -788,6 +788,7 @@ pub(crate) fn emit_class_handle(
         let raw_stem = field_str.trim_start_matches("r#");
         let setter_ident = alloc_unique(&format!("set_{raw_stem}"));
         let resolved_prop = resolve(&prop.ty, analysis);
+        #[allow(clippy::items_after_statements)]
         enum OptionalSetterKind {
             SingleArm(Ty),
             MultiArmUnion(TokenStream),

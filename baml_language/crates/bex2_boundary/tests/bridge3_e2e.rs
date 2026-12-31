@@ -6,9 +6,9 @@
 //! - Flat container ops: `baml_lib_alloc`, `baml_lib_alloc_typed`, `field_*`, `list_*`, `map_*`, `tuple_*`
 //! - H2: Weak handle downgrade/upgrade under STW GC + 1:1 identity dedup
 //! - H3: `BAML_LIB_TOO_SMALL` staging via `baml_lib_take` with zero handle leaks
-//!       and strictly-once execution on mutators (`list_pop`, `list_remove`, `map_delete`)
+//!   and strictly-once execution on mutators (`list_pop`, `list_remove`, `map_delete`)
 //! - H8: Runtime invariance rejection (`Box<string>` -> `Box<int>`, `List<string>` -> `int[]`,
-//!       `List<Team>` -> `(Team | Person)[]`)
+//!   `List<Team>` -> `(Team | Person)[]`)
 //! - H9: `field_get` / `field_set` `expected_type_id` validation
 #![cfg(all(unix, not(target_env = "musl")))]
 #![allow(
@@ -108,7 +108,7 @@ fn put_slot_bigint(buf: &mut Vec<u8>, neg: bool, le_mag: &[u8]) {
 }
 
 fn read_slot_str(b: &[u8]) -> &str {
-    assert_eq!(b[0], SLOT_STRING, "expected SLOT_STRING tag, got {:?}", b);
+    assert_eq!(b[0], SLOT_STRING, "expected SLOT_STRING tag, got {b:?}");
     let len = read_u32(&b[1..5]) as usize;
     assert_eq!(b.len(), 5 + len);
     std::str::from_utf8(&b[5..]).unwrap()
@@ -135,8 +135,7 @@ fn read_u32(b: &[u8]) -> u32 {
 fn read_ref_handle(b: &[u8]) -> (u64, u8, u32) {
     assert_eq!(
         b[0], SLOT_REF_HANDLE,
-        "expected SLOT_REF_HANDLE tag, got {:?}",
-        b
+        "expected SLOT_REF_HANDLE tag, got {b:?}"
     );
     (read_u64(&b[1..9]), b[9], read_u32(&b[10..14]))
 }

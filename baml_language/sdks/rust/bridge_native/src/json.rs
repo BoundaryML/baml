@@ -164,57 +164,75 @@ fn encode_number(number: &Number, w: &mut Writer<'_>) {
     }
 }
 
-impl EncodeDynamic for Json {
-    fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        match self {
-            Json::Null => w.slot_null(),
-            Json::Bool(b) => w.slot_bool(*b),
-            Json::Number(n) => encode_number(n, w),
-            Json::String(s) => w.slot_string(s),
-            Json::Array(items) => {
-                if !w.enter() {
-                    return;
-                }
-                let linked = std::sync::Arc::clone(w.linked_arc());
-                let res = ObjectHandle::alloc_typed(
-                    &linked,
-                    r#"{"kind":"list","of":{"kind":"unknown"}}"#,
-                    |iw| {
-                        iw.count(items.len());
-                        for item in items {
-                            item.encode_dynamic(iw);
-                        }
-                    },
-                );
-                w.leave();
-                match res {
-                    Ok(h) => w.slot_handle(h.handle()),
-                    Err(e) => w.refuse(e.to_string()),
-                }
-            }
-            Json::Object(entries) => {
-                if !w.enter() {
-                    return;
-                }
-                let linked = std::sync::Arc::clone(w.linked_arc());
-                let res = ObjectHandle::alloc_typed(
-                    &linked,
-                    r#"{"kind":"map","key":{"kind":"string"},"value":{"kind":"unknown"}}"#,
-                    |iw| {
-                        iw.count(entries.len());
-                        for (key, value) in entries {
-                            iw.slot_string(key);
-                            value.encode_dynamic(iw);
-                        }
-                    },
-                );
-                w.leave();
-                match res {
-                    Ok(h) => w.slot_handle(h.handle()),
-                    Err(e) => w.refuse(e.to_string()),
-                }
+fn json_exceeds_depth(val: &Json, depth: usize) -> bool {
+    match val {
+        Json::Array(items) => {
+            depth >= super::wire::MAX_DEPTH
+                || items.iter().any(|item| json_exceeds_depth(item, depth + 1))
+        }
+        Json::Object(entries) => {
+            depth >= super::wire::MAX_DEPTH
+                || entries
+                    .values()
+                    .any(|value| json_exceeds_depth(value, depth + 1))
+        }
+        _ => false,
+    }
+}
+
+fn encode_json_checked(val: &Json, w: &mut Writer<'_>) {
+    match val {
+        Json::Null => w.slot_null(),
+        Json::Bool(b) => w.slot_bool(*b),
+        Json::Number(n) => encode_number(n, w),
+        Json::String(s) => w.slot_string(s),
+        Json::Array(items) => {
+            let linked = std::sync::Arc::clone(w.linked_arc());
+            let res = ObjectHandle::alloc_typed(
+                &linked,
+                r#"{"kind":"list","of":{"kind":"alias","qualified_name":"baml.json.json"}}"#,
+                |iw| {
+                    iw.count(items.len());
+                    for item in items {
+                        encode_json_checked(item, iw);
+                    }
+                },
+            );
+            match res {
+                Ok(h) => w.slot_handle(h.handle()),
+                Err(e) => w.refuse(e.to_string()),
             }
         }
+        Json::Object(entries) => {
+            let linked = std::sync::Arc::clone(w.linked_arc());
+            let res = ObjectHandle::alloc_typed(
+                &linked,
+                r#"{"kind":"map","key":{"kind":"string"},"value":{"kind":"alias","qualified_name":"baml.json.json"}}"#,
+                |iw| {
+                    iw.count(entries.len());
+                    for (key, value) in entries {
+                        iw.slot_string(key);
+                        encode_json_checked(value, iw);
+                    }
+                },
+            );
+            match res {
+                Ok(h) => w.slot_handle(h.handle()),
+                Err(e) => w.refuse(e.to_string()),
+            }
+        }
+    }
+}
+
+impl EncodeDynamic for Json {
+    fn encode_dynamic(&self, w: &mut Writer<'_>) {
+        if json_exceeds_depth(self, 0) {
+            w.fail(super::error::EncodeError::TooDeep {
+                limit: super::wire::MAX_DEPTH,
+            });
+            return;
+        }
+        encode_json_checked(self, w);
     }
 }
 

@@ -46,7 +46,7 @@ const OK: i32 = 0;
 const TOO_SMALL: i32 = 1;
 const SMALL_BUF: usize = 4096;
 
-/// Shared core handle carrying a live [`Handle`] plus the [`Linked`] runtime
+/// Shared core handle carrying a live [`Handle`] plus the `Linked` runtime
 /// tables of the SDK instance that owns it.
 #[derive(Clone)]
 pub struct ObjectHandle {
@@ -698,6 +698,7 @@ impl<T> ListRef<T> {
         Ok(self.len()? == 0)
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     pub fn set(&self, index: usize, value: impl SlotInput<T>) -> Result<(), HandleError> {
         let api = self.inner.linked.api()?;
         let mut buf = EncodeBuf::new();
@@ -715,6 +716,7 @@ impl<T> ListRef<T> {
         Ok(())
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     pub fn insert(&self, index: usize, value: impl SlotInput<T>) -> Result<(), HandleError> {
         let api = self.inner.linked.api()?;
         let mut buf = EncodeBuf::new();
@@ -733,6 +735,7 @@ impl<T> ListRef<T> {
         Ok(())
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     pub fn push(&self, value: impl SlotInput<T>) -> Result<(), HandleError> {
         let api = self.inner.linked.api()?;
         let mut buf = EncodeBuf::new();
@@ -865,14 +868,117 @@ impl<T> EncodeDynamic for ListRef<T> {
         w.slot_handle(self.inner.handle());
     }
 }
-impl<T> FromDynamic for ListRef<T> {
+fn release_unadopted_slot_handle(linked: &Arc<Linked>, bytes: &[u8]) {
+    if bytes.first() == Some(&tag::REF_HANDLE)
+        && bytes.len() >= 9
+        && let Ok(raw) = <[u8; 8]>::try_from(&bytes[1..9])
+    {
+        let hid = u64::from_le_bytes(raw);
+        if hid != 0
+            && let Ok(api) = linked.api()
+        {
+            unsafe {
+                (api.release)(hid);
+            }
+        }
+    }
+}
+
+fn slot_matches_dynamic<E: FromDynamic>(
+    linked: &Arc<Linked>,
+    bytes: &[u8],
+) -> Result<bool, DecodeError> {
+    let mut er = Reader::new(bytes, linked);
+    match E::from_dynamic(&mut er) {
+        Ok(Some(_)) => Ok(er.finish().is_ok()),
+        Ok(None) => {
+            release_unadopted_slot_handle(linked, bytes);
+            Ok(false)
+        }
+        Err(e) => {
+            release_unadopted_slot_handle(linked, bytes);
+            Err(e)
+        }
+    }
+}
+
+impl<T: FromDynamic> FromDynamic for ListRef<T> {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        Ok(
-            try_read_ref_handle_dynamic(r, handle_kind::LIST)?.map(|inner| Self {
-                inner,
-                _marker: PhantomData,
-            }),
-        )
+        const RC_ERR_TYPE_MISMATCH: i32 = -5;
+        const RC_ERR_INDEX_OUT_OF_BOUNDS: i32 = -6;
+        let pos = r.position();
+        if r.u8()? == tag::REF_HANDLE {
+            let id_pos = r.position();
+            let id = r.u64()?;
+            let kind = r.u8()?;
+            let _type_id = r.u32()?;
+            if kind == handle_kind::LIST {
+                let linked = r.linked_arc();
+                if let Ok(api) = linked.api() {
+                    // Probe runtime element type via non-mutating out-of-bounds
+                    // `list_set(id, u64::MAX, probe)`: `list_set` validates
+                    // element type BEFORE bounds checking, returning OOB (3) on
+                    // match and TYPE_MISMATCH (4) on mismatch.
+                    let null_slot = [tag::NULL];
+                    let null_rc = unsafe {
+                        (api.list_set)(id, u64::MAX, null_slot.as_ptr(), null_slot.len())
+                    };
+                    let null_ok = if T::ACCEPTS_NULL {
+                        null_rc != RC_ERR_TYPE_MISMATCH
+                    } else {
+                        null_rc != RC_ERR_INDEX_OUT_OF_BOUNDS
+                    };
+                    let probe_ok = if let Some(probe) = T::probe_slot() {
+                        let prc =
+                            unsafe { (api.list_set)(id, u64::MAX, probe.as_ptr(), probe.len()) };
+                        prc != RC_ERR_TYPE_MISMATCH
+                    } else {
+                        true
+                    };
+                    if null_ok && probe_ok {
+                        let mut len = 0u64;
+                        let rc = unsafe { (api.list_len)(id, &raw mut len) };
+                        if rc == OK {
+                            let mut all_ok = true;
+                            for idx in 0..len {
+                                let Ok(bytes) = run_staged_op(
+                                    &linked,
+                                    id,
+                                    |out, cap, out_len, take_id| unsafe {
+                                        (api.list_get)(id, idx, out, cap, out_len, take_id)
+                                    },
+                                ) else {
+                                    all_ok = false;
+                                    break;
+                                };
+                                match slot_matches_dynamic::<T>(&linked, &bytes) {
+                                    Ok(true) => {}
+                                    Ok(false) => {
+                                        all_ok = false;
+                                        break;
+                                    }
+                                    Err(e) => {
+                                        unsafe {
+                                            (api.release)(id);
+                                        }
+                                        return Err(e);
+                                    }
+                                }
+                            }
+                            if all_ok {
+                                let handle = r.adopt_handle(id_pos, id)?;
+                                return Ok(Some(Self {
+                                    inner: ObjectHandle::from_parts(handle, linked),
+                                    _marker: PhantomData,
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        r.seek(pos);
+        Ok(None)
     }
 }
 
@@ -1010,6 +1116,7 @@ impl<K, V> MapRef<K, V> {
         Ok(self.len()? == 0)
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     pub fn contains_key(&self, key: impl SlotInput<K>) -> Result<bool, HandleError> {
         let api = self.inner.linked.api()?;
         let mut kbuf = EncodeBuf::new();
@@ -1025,6 +1132,7 @@ impl<K, V> MapRef<K, V> {
         Ok(present != 0)
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     pub fn set(&self, key: impl SlotInput<K>, value: impl SlotInput<V>) -> Result<(), HandleError> {
         let api = self.inner.linked.api()?;
         let mut kbuf = EncodeBuf::new();
@@ -1073,6 +1181,7 @@ impl<K, V> MapRef<K, V> {
 }
 
 impl<K, V: Decode> MapRef<K, V> {
+    #[allow(clippy::needless_pass_by_value)]
     pub fn get(&self, key: impl SlotInput<K>) -> Result<Option<V>, Error> {
         let api = self.inner.linked.api()?;
         let _window = super::host::Window::open();
@@ -1106,6 +1215,7 @@ impl<K, V: Decode> MapRef<K, V> {
         Ok(Some(v))
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     pub fn delete(&self, key: impl SlotInput<K>) -> Result<Option<V>, Error> {
         let api = self.inner.linked.api()?;
         let _window = super::host::Window::open();
@@ -1206,14 +1316,170 @@ impl<K, V> EncodeDynamic for MapRef<K, V> {
         w.slot_handle(self.inner.handle());
     }
 }
-impl<K, V> FromDynamic for MapRef<K, V> {
+impl<K: FromDynamic, V: FromDynamic> FromDynamic for MapRef<K, V> {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        Ok(
-            try_read_ref_handle_dynamic(r, handle_kind::MAP)?.map(|inner| Self {
-                inner,
-                _marker: PhantomData,
-            }),
-        )
+        const RC_ERR_TYPE_MISMATCH: i32 = -5;
+        let pos = r.position();
+        if r.u8()? == tag::REF_HANDLE {
+            let id_pos = r.position();
+            let id = r.u64()?;
+            let kind = r.u8()?;
+            let _type_id = r.u32()?;
+            if kind == handle_kind::MAP {
+                let linked = r.linked_arc();
+                if let Ok(api) = linked.api() {
+                    // Probe map value type via sentinel key (only when absent; immediately deleted).
+                    let probe_key: &[u8] = &[
+                        tag::STRING,
+                        18,
+                        0,
+                        0,
+                        0,
+                        b'_',
+                        b'_',
+                        b'b',
+                        b'a',
+                        b'm',
+                        b'l',
+                        b'_',
+                        b'p',
+                        b'r',
+                        b'o',
+                        b'b',
+                        b'e',
+                        b'_',
+                        b'k',
+                        b'e',
+                        b'y',
+                        b'_',
+                        b'_',
+                    ];
+                    let mut present = 0u8;
+                    let has_rc = unsafe {
+                        (api.map_has)(id, probe_key.as_ptr(), probe_key.len(), &raw mut present)
+                    };
+                    let mut type_ok = true;
+                    if has_rc == OK && present == 0 {
+                        let null_slot = [tag::NULL];
+                        let nrc = unsafe {
+                            (api.map_set)(
+                                id,
+                                probe_key.as_ptr(),
+                                probe_key.len(),
+                                null_slot.as_ptr(),
+                                null_slot.len(),
+                            )
+                        };
+                        if nrc == OK {
+                            let mut deleted = 0u8;
+                            let mut buf = [0u8; 64];
+                            let mut out_len = 0usize;
+                            let mut take_id = 0u64;
+                            unsafe {
+                                (api.map_delete)(
+                                    id,
+                                    probe_key.as_ptr(),
+                                    probe_key.len(),
+                                    &raw mut deleted,
+                                    buf.as_mut_ptr(),
+                                    buf.len(),
+                                    &raw mut out_len,
+                                    &raw mut take_id,
+                                );
+                            }
+                            if !V::ACCEPTS_NULL {
+                                type_ok = false;
+                            }
+                        } else if nrc == RC_ERR_TYPE_MISMATCH && V::ACCEPTS_NULL {
+                            type_ok = false;
+                        }
+                        if type_ok && let Some(probe) = V::probe_slot() {
+                            let prc = unsafe {
+                                (api.map_set)(
+                                    id,
+                                    probe_key.as_ptr(),
+                                    probe_key.len(),
+                                    probe.as_ptr(),
+                                    probe.len(),
+                                )
+                            };
+                            if prc == OK {
+                                let mut deleted = 0u8;
+                                let mut buf = [0u8; 64];
+                                let mut out_len = 0usize;
+                                let mut take_id = 0u64;
+                                unsafe {
+                                    (api.map_delete)(
+                                        id,
+                                        probe_key.as_ptr(),
+                                        probe_key.len(),
+                                        &raw mut deleted,
+                                        buf.as_mut_ptr(),
+                                        buf.len(),
+                                        &raw mut out_len,
+                                        &raw mut take_id,
+                                    );
+                                }
+                            } else if prc == RC_ERR_TYPE_MISMATCH {
+                                type_ok = false;
+                            }
+                        }
+                    }
+                    if type_ok
+                        && let Ok(bytes) =
+                            run_staged_op(&linked, id, |out, cap, out_len, take_id| unsafe {
+                                (api.map_entries)(id, out, cap, out_len, take_id)
+                            })
+                    {
+                        let mut er = Reader::new(&bytes, &linked);
+                        let mut all_ok = false;
+                        if let Ok(count) = er.u32() {
+                            all_ok = true;
+                            for _ in 0..count {
+                                match K::from_dynamic(&mut er) {
+                                    Ok(Some(_)) => {}
+                                    Ok(None) => {
+                                        all_ok = false;
+                                        break;
+                                    }
+                                    Err(e) => {
+                                        unsafe {
+                                            (api.release)(id);
+                                        }
+                                        return Err(e);
+                                    }
+                                }
+                                match V::from_dynamic(&mut er) {
+                                    Ok(Some(_)) => {}
+                                    Ok(None) => {
+                                        all_ok = false;
+                                        break;
+                                    }
+                                    Err(e) => {
+                                        unsafe {
+                                            (api.release)(id);
+                                        }
+                                        return Err(e);
+                                    }
+                                }
+                            }
+                            if all_ok && er.finish().is_err() {
+                                all_ok = false;
+                            }
+                        }
+                        if all_ok {
+                            let handle = r.adopt_handle(id_pos, id)?;
+                            return Ok(Some(Self {
+                                inner: ObjectHandle::from_parts(handle, linked),
+                                _marker: PhantomData,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        r.seek(pos);
+        Ok(None)
     }
 }
 
@@ -1316,17 +1582,6 @@ impl<T> EncodeDynamic for TupleRef<T> {
         w.slot_handle(self.inner.handle());
     }
 }
-impl<T> FromDynamic for TupleRef<T> {
-    fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        Ok(
-            try_read_ref_handle_dynamic(r, handle_kind::TUPLE)?.map(|inner| Self {
-                inner,
-                _marker: PhantomData,
-            }),
-        )
-    }
-}
-
 macro_rules! impl_tuple_ref_access {
     ($n:expr; $($t:ident $it:ident $idx:tt $getter:ident),+) => {
         impl<$($t: Decode),+> TupleRef<($($t,)+)> {
@@ -1335,6 +1590,62 @@ macro_rules! impl_tuple_ref_access {
                     self.get_at::<$t>($idx)
                 }
             )+
+        }
+
+        impl<$($t: FromDynamic),+> FromDynamic for TupleRef<($($t,)+)> {
+            fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
+                let pos = r.position();
+                if r.u8()? == tag::REF_HANDLE {
+                    let id_pos = r.position();
+                    let id = r.u64()?;
+                    let kind = r.u8()?;
+                    let _type_id = r.u32()?;
+                    if kind == handle_kind::TUPLE {
+                        let linked = r.linked_arc();
+                        if let Ok(api) = linked.api() {
+                            let mut len = 0u64;
+                            let rc = unsafe { (api.tuple_len)(id, &raw mut len) };
+                            if rc == OK && len == $n {
+                                let mut all_ok = true;
+                                $(
+                                    if all_ok {
+                                        match run_staged_op(&linked, id, |out, cap, out_len, take_id| unsafe {
+                                            (api.tuple_get)(id, $idx, out, cap, out_len, take_id)
+                                        }) {
+                                            Ok(bytes) => {
+                                                match slot_matches_dynamic::<$t>(&linked, &bytes) {
+                                                    Ok(true) => {}
+                                                    Ok(false) => {
+                                                        all_ok = false;
+                                                    }
+                                                    Err(e) => {
+                                                        unsafe {
+                                                            (api.release)(id);
+                                                        }
+                                                        return Err(e);
+                                                    }
+                                                }
+                                            }
+                                            Err(_) => {
+                                                all_ok = false;
+                                            }
+                                        }
+                                    }
+                                )+
+                                if all_ok {
+                                    let handle = r.adopt_handle(id_pos, id)?;
+                                    return Ok(Some(Self {
+                                        inner: ObjectHandle::from_parts(handle, linked),
+                                        _marker: PhantomData,
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+                r.seek(pos);
+                Ok(None)
+            }
         }
 
         impl<$($t: BamlType),+> TupleRef<($($t,)+)> {
@@ -1373,6 +1684,26 @@ impl_tuple_ref_access!(9; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 g
 impl_tuple_ref_access!(10; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9);
 impl_tuple_ref_access!(11; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10);
 impl_tuple_ref_access!(12; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11);
+impl_tuple_ref_access!(13; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12);
+impl_tuple_ref_access!(14; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13);
+impl_tuple_ref_access!(15; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14);
+impl_tuple_ref_access!(16; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15);
+impl_tuple_ref_access!(17; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16);
+impl_tuple_ref_access!(18; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17);
+impl_tuple_ref_access!(19; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18);
+impl_tuple_ref_access!(20; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19);
+impl_tuple_ref_access!(21; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20);
+impl_tuple_ref_access!(22; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21);
+impl_tuple_ref_access!(23; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21, T22 I22 22 get_22);
+impl_tuple_ref_access!(24; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21, T22 I22 22 get_22, T23 I23 23 get_23);
+impl_tuple_ref_access!(25; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21, T22 I22 22 get_22, T23 I23 23 get_23, T24 I24 24 get_24);
+impl_tuple_ref_access!(26; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21, T22 I22 22 get_22, T23 I23 23 get_23, T24 I24 24 get_24, T25 I25 25 get_25);
+impl_tuple_ref_access!(27; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21, T22 I22 22 get_22, T23 I23 23 get_23, T24 I24 24 get_24, T25 I25 25 get_25, T26 I26 26 get_26);
+impl_tuple_ref_access!(28; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21, T22 I22 22 get_22, T23 I23 23 get_23, T24 I24 24 get_24, T25 I25 25 get_25, T26 I26 26 get_26, T27 I27 27 get_27);
+impl_tuple_ref_access!(29; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21, T22 I22 22 get_22, T23 I23 23 get_23, T24 I24 24 get_24, T25 I25 25 get_25, T26 I26 26 get_26, T27 I27 27 get_27, T28 I28 28 get_28);
+impl_tuple_ref_access!(30; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21, T22 I22 22 get_22, T23 I23 23 get_23, T24 I24 24 get_24, T25 I25 25 get_25, T26 I26 26 get_26, T27 I27 27 get_27, T28 I28 28 get_28, T29 I29 29 get_29);
+impl_tuple_ref_access!(31; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21, T22 I22 22 get_22, T23 I23 23 get_23, T24 I24 24 get_24, T25 I25 25 get_25, T26 I26 26 get_26, T27 I27 27 get_27, T28 I28 28 get_28, T29 I29 29 get_29, T30 I30 30 get_30);
+impl_tuple_ref_access!(32; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11, T12 I12 12 get_12, T13 I13 13 get_13, T14 I14 14 get_14, T15 I15 15 get_15, T16 I16 16 get_16, T17 I17 17 get_17, T18 I18 18 get_18, T19 I19 19 get_19, T20 I20 20 get_20, T21 I21 21 get_21, T22 I22 22 get_22, T23 I23 23 get_23, T24 I24 24 get_24, T25 I25 25 get_25, T26 I26 26 get_26, T27 I27 27 get_27, T28 I28 28 get_28, T29 I29 29 get_29, T30 I30 30 get_30, T31 I31 31 get_31);
 
 macro_rules! impl_tuple_ref_baml_type {
     (@step [$($acc:ident),*]) => {};
@@ -1390,10 +1721,8 @@ macro_rules! impl_tuple_ref_baml_type {
 }
 
 impl_tuple_ref_baml_type!(
-    T0, T1, T2, T3, T4, T5, T6, T7,
-    T8, T9, T10, T11, T12, T13, T14, T15,
-    T16, T17, T18, T19, T20, T21, T22, T23,
-    T24, T25, T26, T27, T28, T29, T30, T31,
+    T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20,
+    T21, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31,
 );
 
 // ───────────── FutureRef<T, E> ─────────────
@@ -1471,7 +1800,7 @@ where
 {
     pub fn await_with_timeout(self, timeout_ms: u64) -> FutureAwait<T, E> {
         let linked = Arc::clone(&self.inner.linked);
-        let handle = self.inner.handle.clone();
+        let handle = self.inner.handle;
         FutureAwait {
             fut: Box::pin(async move {
                 super::library::await_future_ref(
@@ -1599,6 +1928,7 @@ where
         self.call_ref_sync_with_options(args, CallOptions::default())
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     pub fn call_ref_sync_with_options(
         &self,
         args: Args,

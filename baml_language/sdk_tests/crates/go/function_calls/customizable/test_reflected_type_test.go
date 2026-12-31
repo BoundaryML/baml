@@ -41,7 +41,11 @@ func Test_reflected_type_top_level_and_runtime_produced_values(t *testing.T) {
 
 func Test_reflected_type_primitive_literal_and_nominal_descriptors(t *testing.T) {
 	ctx := context.Background()
-	primitives, err := baml_sdk.GoTypeTestsReflectedPrimitives(ctx)
+	primitivesRef, err := baml_sdk.GoTypeTestsReflectedPrimitives(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer primitivesRef.Close()
 	wantPrimitives := []baml_go.BAMLType{
 		baml_go.PrimitiveBAMLType(baml_go.StringType),
 		baml_go.PrimitiveBAMLType(baml_go.IntType),
@@ -52,17 +56,23 @@ func Test_reflected_type_primitive_literal_and_nominal_descriptors(t *testing.T)
 		baml_go.PrimitiveBAMLType(baml_go.BytesType),
 		baml_go.MetaTypeBAMLType(),
 	}
+	primitives, err := primitivesRef.Slice(ctx, 0, len(wantPrimitives))
 	if err != nil || !equalTypeSlices(primitives, wantPrimitives) {
 		t.Fatalf("primitive descriptors = %#v, %v", primitives, err)
 	}
 
-	literals, err := baml_sdk.GoTypeTestsReflectedLiterals(ctx)
+	literalsRef, err := baml_sdk.GoTypeTestsReflectedLiterals(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer literalsRef.Close()
 	wantLiterals := []baml_go.BAMLType{
 		baml_go.StringLiteralBAMLType("literal"),
 		baml_go.IntLiteralBAMLType(42),
 		baml_go.BigintLiteralBAMLType("42"),
 		baml_go.BoolLiteralBAMLType(true),
 	}
+	literals, err := literalsRef.Slice(ctx, 0, len(wantLiterals))
 	if err != nil || !equalTypeSlices(literals, wantLiterals) {
 		t.Fatalf("literal descriptors = %#v, %v", literals, err)
 	}
@@ -110,25 +120,44 @@ func Test_reflected_type_composes_through_optional_containers_and_classes(t *tes
 	}
 
 	wantList := []baml_go.BAMLType{integer, baml_go.OptionalBAMLType(stringType)}
-	gotList, err := baml_sdk.GoTypeTestsRoundTripTypeList(ctx, wantList)
-	if err != nil || !equalTypeSlices(gotList, wantList) {
-		t.Fatalf("type list = %#v, %v", gotList, err)
+	inList, err := baml_sdk.NewListRef[baml_go.BAMLType](ctx, wantList...)
+	if err != nil {
+		t.Fatal(err)
 	}
-	wantMap := map[string]baml_go.BAMLType{"int": integer, "string": stringType}
-	gotMap, err := baml_sdk.GoTypeTestsRoundTripTypeMap(ctx, wantMap)
-	if err != nil || !equalTypeMaps(gotMap, wantMap) {
-		t.Fatalf("type map = %#v, %v", gotMap, err)
+	defer inList.Close()
+	gotListRef, err := baml_sdk.GoTypeTestsRoundTripTypeList(ctx, inList)
+	if err != nil || gotListRef != inList {
+		t.Fatalf("type list = %#v, %v", gotListRef, err)
+	}
+	if gotList, err := gotListRef.Slice(ctx, 0, len(wantList)); err != nil || !equalTypeSlices(gotList, wantList) {
+		t.Fatalf("type list slice = %#v, %v", gotList, err)
 	}
 
-	wantBox := baml_sdk.GoTypeTestsTypeBox{
-		Direct:  integer,
-		List:    wantList,
-		Mapping: wantMap,
+	wantMap := map[string]baml_go.BAMLType{"int": integer, "string": stringType}
+	inMap, err := baml_sdk.NewMapRefFrom[string, baml_go.BAMLType](ctx, wantMap)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer inMap.Close()
+	gotMapRef, err := baml_sdk.GoTypeTestsRoundTripTypeMap(ctx, inMap)
+	if err != nil || gotMapRef != inMap {
+		t.Fatalf("type map = %#v, %v", gotMapRef, err)
+	}
+
+	wantBox, err := baml_sdk.NewGoTypeTestsTypeBox(ctx, integer, nil, inList, inMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wantBox.Close()
 	gotBox, err := baml_sdk.GoTypeTestsRoundTripTypeBox(ctx, wantBox)
-	if err != nil || !gotBox.Direct.Equal(wantBox.Direct) || gotBox.Optional != nil ||
-		!equalTypeSlices(gotBox.List, wantBox.List) || !equalTypeMaps(gotBox.Mapping, wantBox.Mapping) {
+	if err != nil || gotBox != wantBox {
 		t.Fatalf("type class = %#v, %v", gotBox, err)
+	}
+	if direct, err := gotBox.Direct(ctx); err != nil || !direct.Equal(integer) {
+		t.Fatalf("type class Direct = %#v, %v", direct, err)
+	}
+	if opt, err := gotBox.Optional(ctx); err != nil || opt != nil {
+		t.Fatalf("type class Optional = %#v, %v", opt, err)
 	}
 }
 
@@ -141,8 +170,7 @@ func Test_reflected_type_closed_dynamic_unions_and_callback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotType, ok := gotClosed.AsType()
-	if !ok || !gotType.Equal(integer) {
+	if arm, ok := gotClosed.(baml_sdk.StringOrTypeType); !ok || !arm.Value.Equal(integer) {
 		t.Fatalf("closed union = %#v, %v", gotClosed, ok)
 	}
 
@@ -150,8 +178,7 @@ func Test_reflected_type_closed_dynamic_unions_and_callback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dynamicType, ok := gotDynamic.AsType()
-	if !ok || !dynamicType.Equal(integer) {
+	if arm, ok := gotDynamic.(baml_sdk.BoolOrIntOrStringOrTypeType); !ok || !arm.Value.Equal(integer) {
 		t.Fatalf("dynamic union = %#v (%T)", gotDynamic, gotDynamic)
 	}
 
@@ -172,19 +199,6 @@ func equalTypeSlices(left, right []baml_go.BAMLType) bool {
 	}
 	for index := range left {
 		if !left[index].Equal(right[index]) {
-			return false
-		}
-	}
-	return true
-}
-
-func equalTypeMaps(left, right map[string]baml_go.BAMLType) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for key, leftValue := range left {
-		rightValue, ok := right[key]
-		if !ok || !leftValue.Equal(rightValue) {
 			return false
 		}
 	}

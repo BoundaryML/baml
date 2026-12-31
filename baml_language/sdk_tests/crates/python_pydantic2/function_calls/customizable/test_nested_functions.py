@@ -5,10 +5,12 @@ function can be one too.
 """
 
 import importlib.util
+import typing
 
 import pytest
 
 import baml_sdk  # pyright: ignore[reportUnusedImport] — initializes the BAML runtime
+from baml_sdk import ListRef
 from baml_sdk.nested_functions import (
     MaybeFn,
     Scaler,
@@ -62,7 +64,8 @@ async def test_nested_functions_list_elements():
     fns = await make_fns(3)
     assert [f.call_sync(2) for f in fns] == [5, 6]  # pyright: ignore[reportFunctionMemberAccess]
     assert await apply_all(fns, 2) == 11
-    assert await apply_all([lambda x: x, fns[0]], 2) == 7
+    mixed = ListRef[typing.Callable[[int], int]]([lambda x: x, fns[0]])
+    assert await apply_all(mixed, 2) == 7
 
 
 @pytest.mark.skipif(

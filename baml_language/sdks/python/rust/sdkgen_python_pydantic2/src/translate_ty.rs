@@ -10,6 +10,7 @@ use crate::{
     routing::{LeafPath, route},
 };
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TranslateCtx {
     pub(crate) current_leaf: LeafPath,

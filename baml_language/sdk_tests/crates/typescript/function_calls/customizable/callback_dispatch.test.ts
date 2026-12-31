@@ -77,7 +77,7 @@ describe("callback_dispatch", async () => {
       calls.push(value);
       return String(value);
     };
-    expect(await baml.call_repeatedly(callback, 3)).toEqual([
+    expect([...(await baml.call_repeatedly(callback, 3))]).toEqual([
       "0",
       "1",
       "2",

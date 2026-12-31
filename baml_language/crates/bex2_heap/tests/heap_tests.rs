@@ -1497,7 +1497,7 @@ fn weak_root_visitor_forwards_live_and_clears_dead() {
     mutator
         .safepoint()
         .remove_extra_weak_root_visitor(visit_weak, (&raw const weak).cast::<c_void>());
-    drop(weak);
+    let _ = weak;
     mutator.collect_minor(0);
     mutator.collect_major(0);
 }

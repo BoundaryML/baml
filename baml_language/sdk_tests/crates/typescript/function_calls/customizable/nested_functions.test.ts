@@ -63,7 +63,7 @@ describe("function_calls — nested functions", async () => {
   // SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
   it("nested_functions_list_elements", async () => {
     const fns = await make_fns(3);
-    expect(fns.map((f) => (f as any).callSync(2))).toEqual([5, 6]);
+    expect([...fns].map((f) => f.callSync(2))).toEqual([5, 6]);
     expect(await apply_all(fns, 2)).toBe(11);
   });
 

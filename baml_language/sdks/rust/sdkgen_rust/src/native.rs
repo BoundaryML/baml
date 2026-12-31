@@ -652,13 +652,8 @@ pub(crate) fn type_json(ty: &Ty, analysis: &Analysis) -> TokenStream {
             quote! { <crate::baml_bridge::Json as crate::baml_bridge::codec::BamlType>::baml_type() }
         }
         Ty::TypeAlias(name) if analysis.is_recursive_alias(name) => {
-            if is_expanding(name) {
-                simple("unknown")
-            } else if let Some(body) = analysis.recursive_body(name) {
-                expanding(name, || type_json(body, analysis))
-            } else {
-                simple("unknown")
-            }
+            let qn = baml_sdkgen_types::describe_name(name);
+            quote! { crate::baml_bridge::serde_json::json!({ "kind": "alias", "qualified_name": #qn }) }
         }
         Ty::TypeVar(v) => {
             let ident = idents::ident(v.as_str());
@@ -1500,10 +1495,17 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
         }
     }
 
+    let baml_type_body = if let Some(alias) = &union_enum.recursive_alias {
+        let qn = baml_sdkgen_types::describe_name(alias);
+        quote! { crate::baml_bridge::serde_json::json!({ "kind": "alias", "qualified_name": #qn }) }
+    } else {
+        quote! { crate::baml_bridge::union_type(::std::vec![#(#written_member_types),*]) }
+    };
+
     quote! {
         impl #impl_generics crate::baml_bridge::codec::BamlType for #ident #ty_generics {
             fn baml_type() -> crate::baml_bridge::serde_json::Value {
-                crate::baml_bridge::union_type(::std::vec![#(#written_member_types),*])
+                #baml_type_body
             }
         }
 
@@ -2037,6 +2039,14 @@ pub(crate) fn root_items(analysis: &Analysis) -> TokenStream {
         __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9);
         __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10);
         __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10, T11 I11);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10, T11 I11, T12 I12);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10, T11 I11, T12 I12, T13 I13);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10, T11 I11, T12 I12, T13 I13, T14 I14);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10, T11 I11, T12 I12, T13 I13, T14 I14, T15 I15);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10, T11 I11, T12 I12, T13 I13, T14 I14, T15 I15, T16 I16);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10, T11 I11, T12 I12, T13 I13, T14 I14, T15 I15, T16 I16, T17 I17);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10, T11 I11, T12 I12, T13 I13, T14 I14, T15 I15, T16 I16, T17 I17, T18 I18);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10, T11 I11, T12 I12, T13 I13, T14 I14, T15 I15, T16 I16, T17 I17, T18 I18, T19 I19);
 
         #[derive(Debug, Clone, Default)]
         pub struct BamlOptions {

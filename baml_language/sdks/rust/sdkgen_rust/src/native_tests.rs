@@ -238,7 +238,9 @@ fn class_codec_is_straight_line_in_field_order() {
         "{lib}"
     );
     assert!(
-        lib.contains("pubfnset_name(&self,value:impl::core::convert::AsRef<::core::primitive::str>"),
+        lib.contains(
+            "pubfnset_name(&self,value:impl::core::convert::AsRef<::core::primitive::str>"
+        ),
         "{lib}"
     );
     assert!(lib.contains("pubfnclear_nick(&self)"), "{lib}");
@@ -784,7 +786,9 @@ fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
     // `null` inside the alias is the whole union's: the field getter returns an optional
     // of the flat union of the rest.
     assert!(
-        lib.contains("pubfnv(&self)->::std::result::Result<::std::option::Option<crate::BoolOrIntOrString>,"),
+        lib.contains(
+            "pubfnv(&self)->::std::result::Result<::std::option::Option<crate::BoolOrIntOrString>,"
+        ),
         "{lib}"
     );
     assert!(lib.contains("pubfnclear_v(&self)"), "{lib}");
@@ -1208,7 +1212,9 @@ fn function_field_nested_unions_and_constructor_keyword_params_compile_cleanly()
     // Comment [12]: nested `int | string` inside function field synthesized `IntOrString`.
     assert!(lib.contains("pubenumIntOrString{"), "{lib}");
     assert!(
-        lib.contains("pubfncb(&self)->::std::result::Result<crate::baml_bridge::FnRef<(crate::IntOrString),"),
+        lib.contains(
+            "pubfncb(&self)->::std::result::Result<crate::baml_bridge::FnRef<(crate::IntOrString),"
+        ),
         "{lib}"
     );
     // Comment [3]: throws type in function shape is delimited with `^{...}`.
@@ -1405,7 +1411,7 @@ fn bridge3_single_type_surface_emits_explicit_container_ctors_and_no_ref_split()
         account.clone(),
         class(
             &account,
-            vec![("owner", cls(&person)), ("billing", Ty::TypeAlias(billing.clone()))],
+            vec![("owner", cls(&person)), ("billing", Ty::TypeAlias(billing))],
         ),
     );
     pool.insert(
@@ -1415,13 +1421,18 @@ fn bridge3_single_type_surface_emits_explicit_container_ctors_and_no_ref_split()
     let Symbol::Class(mut counter_cls) = class(&counter, vec![("value", Ty::Int)]) else {
         unreachable!();
     };
-    counter_cls
-        .instance_methods
-        .push(function(&name("user", &[], "inc"), vec![("by", Ty::Int)], Ty::Int));
+    counter_cls.instance_methods.push(function(
+        &name("user", &[], "inc"),
+        vec![("by", Ty::Int)],
+        Ty::Int,
+    ));
     pool.insert(counter.clone(), Symbol::Class(counter_cls));
     pool.insert(
         document.clone(),
-        class(&document, vec![("title", Ty::String), ("payload", Ty::Uint8Array)]),
+        class(
+            &document,
+            vec![("title", Ty::String), ("payload", Ty::Uint8Array)],
+        ),
     );
     pool.insert(
         invalid_age.clone(),
@@ -1436,8 +1447,18 @@ fn bridge3_single_type_surface_emits_explicit_container_ctors_and_no_ref_split()
         let n = name("user", &[], fn_name);
         pool.insert(n.clone(), Symbol::Function(function(&n, args, ret)));
     };
-    add_fn(&mut pool, "rename_team", vec![("t", cls(&team)), ("new_name", Ty::String)], cls(&team));
-    add_fn(&mut pool, "add_tag", vec![("t", cls(&team)), ("tag", Ty::String)], Ty::Int);
+    add_fn(
+        &mut pool,
+        "rename_team",
+        vec![("t", cls(&team)), ("new_name", Ty::String)],
+        cls(&team),
+    );
+    add_fn(
+        &mut pool,
+        "add_tag",
+        vec![("t", cls(&team)), ("tag", Ty::String)],
+        Ty::Int,
+    );
     add_fn(
         &mut pool,
         "make_roster",
@@ -1447,7 +1468,12 @@ fn bridge3_single_type_surface_emits_explicit_container_ctors_and_no_ref_split()
             value: Box::new(opt(cls(&person))),
         },
     );
-    add_fn(&mut pool, "make_cycle", vec![("a", cls(&team)), ("b", cls(&team))], cls(&team));
+    add_fn(
+        &mut pool,
+        "make_cycle",
+        vec![("a", cls(&team)), ("b", cls(&team))],
+        cls(&team),
+    );
     add_fn(
         &mut pool,
         "process_steps",
@@ -1489,23 +1515,46 @@ fn bridge3_single_type_surface_emits_explicit_container_ctors_and_no_ref_split()
         Ty::Future(Box::new(cls(&team)), Box::new(Ty::Never)),
     );
     add_fn(&mut pool, "force_gc", vec![], Ty::Null);
-    add_fn(&mut pool, "echo_doc", vec![("d", cls(&document))], cls(&document));
+    add_fn(
+        &mut pool,
+        "echo_doc",
+        vec![("d", cls(&document))],
+        cls(&document),
+    );
     let mut adult_fn = function(
         &name("user", &[], "set_adult_age"),
         vec![("p", cls(&person)), ("age", Ty::Int)],
         Ty::Null,
     );
     adult_fn.throws = Some(cls(&invalid_age));
-    pool.insert(name("user", &[], "set_adult_age"), Symbol::Function(adult_fn));
-    add_fn(&mut pool, "echo_string", vec![("s", Ty::String)], Ty::String);
-    add_fn(&mut pool, "echo_bigint", vec![("n", Ty::Bigint)], Ty::Bigint);
+    pool.insert(
+        name("user", &[], "set_adult_age"),
+        Symbol::Function(adult_fn),
+    );
+    add_fn(
+        &mut pool,
+        "echo_string",
+        vec![("s", Ty::String)],
+        Ty::String,
+    );
+    add_fn(
+        &mut pool,
+        "echo_bigint",
+        vec![("n", Ty::Bigint)],
+        Ty::Bigint,
+    );
     add_fn(
         &mut pool,
         "make_pair",
         vec![("a", Ty::Int), ("b", Ty::String)],
         Ty::Tuple(Box::new([Ty::Int, Ty::String])),
     );
-    add_fn(&mut pool, "inspect_cache", vec![("e", cls(&cache_entry))], cls(&cache_entry));
+    add_fn(
+        &mut pool,
+        "inspect_cache",
+        vec![("e", cls(&cache_entry))],
+        cls(&cache_entry),
+    );
 
     let generated = to_source_code_for_backend(
         &pool,
@@ -1540,9 +1589,21 @@ fn bridge3_single_type_surface_emits_explicit_container_ctors_and_no_ref_split()
         "from_rust",
         "to_rust",
     ] {
-        assert!(!lib.contains(forbidden), "unexpected `{forbidden}` in generated lib.rs");
+        assert!(
+            !lib.contains(forbidden),
+            "unexpected `{forbidden}` in generated lib.rs"
+        );
     }
-    assert!(lib.contains("impl<T:crate::baml_bridge::codec::BamlType>crate::baml_bridge::ListRef<T>"), "{lib}");
-    assert!(lib.contains("pubfnempty()->::std::result::Result<Self,crate::baml_bridge::Error>"), "{lib}");
-    assert!(lib.contains("macro_rules!__baml_impl_tuple_ref_new"), "{lib}");
+    assert!(
+        lib.contains("impl<T:crate::baml_bridge::codec::BamlType>crate::baml_bridge::ListRef<T>"),
+        "{lib}"
+    );
+    assert!(
+        lib.contains("pubfnempty()->::std::result::Result<Self,crate::baml_bridge::Error>"),
+        "{lib}"
+    );
+    assert!(
+        lib.contains("macro_rules!__baml_impl_tuple_ref_new"),
+        "{lib}"
+    );
 }

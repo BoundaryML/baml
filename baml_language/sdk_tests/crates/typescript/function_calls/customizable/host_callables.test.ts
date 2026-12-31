@@ -1,5 +1,5 @@
 import { CancelToken  } from "./baml_sdk/baml/spawn/index.js";
-import { BamlAbortError, BamlError, BamlPanic  } from "./baml_sdk/index.js";
+import { BamlAbortError, BamlError, BamlPanic, ListRef } from "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 import { callback_probe  } from "./baml_sdk/index.js";
 import {
@@ -109,8 +109,14 @@ describe("function_calls — generated SDK host callables", async () => {
 
   it("baml_closure_decodes_multiple_args_and_structured_return_values", async () => {
     const build = await make_pair_builder(30);
-    expect(build.callSync(12, "Ada")).toEqual(new Person({ name: "Ada", age: 42 }));
-    expect(build.callSync(5, "Grace")).toEqual(new Person({ name: "Grace", age: 35 }));
+    const ada = build.callSync(12, "Ada");
+    expect(ada).toBeInstanceOf(Person);
+    expect(ada.name).toBe("Ada");
+    expect(ada.age).toBe(42);
+    const grace = build.callSync(5, "Grace");
+    expect(grace).toBeInstanceOf(Person);
+    expect(grace.name).toBe("Grace");
+    expect(grace.age).toBe(35);
   });
 
   it("baml_closure_is_reusable_and_retains_mutable_captures", async () => {
@@ -250,7 +256,11 @@ describe("function_calls — generated SDK host callables", async () => {
   });
 
   it("host_callables_round_trips_a_typed_baml_error_through_typed_catch_and_propagation", async () => {
-    const typedValue = new ValidationError({ code: 422, message: "invalid profile", fields: ["name"] });
+    const typedValue = new ValidationError({
+      code: 422,
+      message: "invalid profile",
+      fields: new ListRef<string>("string", ["name"]),
+    });
     const callback = (): string => { throw new BamlError("validation failed", { value: typedValue }); };
     const asyncCallback = async (): Promise<string> => {
       await Promise.resolve();
@@ -265,7 +275,7 @@ describe("function_calls — generated SDK host callables", async () => {
       } catch (caught) {
         expect(caught).toBeInstanceOf(BamlError);
         expect((caught as BamlError).value).toBeInstanceOf(ValidationError);
-        expect((caught as BamlError).value).toEqual(typedValue);
+        expect((caught as BamlError).value).toBe(typedValue);
       }
     }
   });
@@ -307,12 +317,19 @@ describe("function_calls — generated SDK host callables", async () => {
   });
 
   it("host_callables_returns_and_invokes_a_host_callable_nested_in_a_list", async () => {
-    const factory = () => [(value: number) => `nested-list-${value}`];
+    const fnToken = { fn: { params: ["int"], returns: "string" } };
+    const factory = () =>
+      new ListRef<(arg0: number) => string | Promise<string>>(fnToken, [
+        (value: number) => `nested-list-${value}`,
+      ]);
     await expect(call_returned_callback_in_list(factory, 7)).resolves.toBe("nested-list-7");
-    const asyncFactory = async () => [async (value: number) => {
-      await Promise.resolve();
-      return `nested-list-${value}`;
-    }];
+    const asyncFactory = async () =>
+      new ListRef<(arg0: number) => string | Promise<string>>(fnToken, [
+        async (value: number) => {
+          await Promise.resolve();
+          return `nested-list-${value}`;
+        },
+      ]);
     await expect(call_returned_callback_in_list(asyncFactory, 7)).resolves.toBe("nested-list-7");
   });
 
@@ -404,7 +421,7 @@ describe("function_calls — generated SDK host callables", async () => {
       return `item-${x}`;
     };
 
-    await expect(call_repeatedly(cb, 5)).resolves.toEqual([
+    expect([...(await call_repeatedly(cb, 5))]).toEqual([
       "item-0",
       "item-1",
       "item-2",
@@ -421,7 +438,7 @@ describe("function_calls — generated SDK host callables", async () => {
       return `${x}`;
     };
 
-    await expect(call_repeatedly(cb, 0)).resolves.toEqual([]);
+    expect([...(await call_repeatedly(cb, 0))]).toEqual([]);
     expect(invocations).toEqual([]);
   });
 
@@ -461,9 +478,9 @@ describe("function_calls — optional-arg host callables (the combination)", asy
     // `callback(x)` supplies neither optional; both are dropped before dispatch,
     // so the callback runs with no `$opts` object and its own `?? 8` / `?? 9`
     // fill them, yielding `5*100 + 8*10 + 9 = 589`.
-    await expect(
-      call_callback_with_optional_args_all_unset(cb, 5),
-    ).resolves.toEqual([589]);
+    expect([
+      ...(await call_callback_with_optional_args_all_unset(cb, 5)),
+    ]).toEqual([589]);
   });
 
   it("host_callables_delivers_a_single_supplied_optional_by_name_defaulting_the_rest", async () => {
@@ -472,16 +489,16 @@ describe("function_calls — optional-arg host callables (the combination)", asy
     // Optionals cross by name, so each supplied value lands in `$opts` and the
     // omitted one falls back to the default — including the case where the
     // leading `y` is skipped while `z` is supplied.
-    await expect(
-      call_callback_with_optional_args_partially_set(cb, 5),
-    ).resolves.toEqual([529, 583]);
+    expect([
+      ...(await call_callback_with_optional_args_partially_set(cb, 5)),
+    ]).toEqual([529, 583]);
   });
 
   it("host_callables_delivers_both_supplied_optionals_in_one_opts_object", async () => {
     // `callback(x, y = 2, z = 3)` supplies both optionals; both arrive in `$opts`
     // and override the callback's defaults.
-    await expect(
-      call_callback_with_optional_args_all_set(cb, 5),
-    ).resolves.toEqual([523]);
+    expect([
+      ...(await call_callback_with_optional_args_all_set(cb, 5)),
+    ]).toEqual([523]);
   });
 });

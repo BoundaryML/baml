@@ -98,9 +98,21 @@ var BytesCodec = &Codec[[]byte]{
 }
 
 var BigintCodec = &Codec[*big.Int]{
-	Type:   kind("bigint"),
-	Encode: func(w *Writer, v *big.Int, _ int) { w.WriteSlotBigInt(v) },
-	Decode: func(r *Reader, _ int) *big.Int { return r.ReadSlotBigInt() },
+	Type: kind("bigint"),
+	Encode: func(w *Writer, v *big.Int, _ int) {
+		if v == nil {
+			w.WriteSlotNull()
+			return
+		}
+		w.WriteSlotBigInt(v)
+	},
+	Decode: func(r *Reader, _ int) *big.Int {
+		if r.PeekSlotTag() == int(SlotNull) {
+			r.U8()
+			return nil
+		}
+		return r.ReadSlotBigInt()
+	},
 }
 
 func intCodec[T int | int8 | int16 | int32 | uint | uint8 | uint16 | uint32 | uint64 | uintptr]() *Codec[T] {
@@ -302,6 +314,257 @@ func buildCodec[T any]() (*Codec[T], error) {
 	}, nil
 }
 
+// AliasType returns a Codec Type callback for a named recursive BAML alias.
+func AliasType(qn string) func(*Program) (any, error) {
+	return func(*Program) (any, error) {
+		return map[string]any{"kind": "alias", "qualified_name": qn}, nil
+	}
+}
+
+func classTypeByName(qn string) func(*Program) (any, error) {
+	return func(p *Program) (any, error) {
+		if err := p.Ensure(); err != nil {
+			return nil, err
+		}
+		t, ok := p.lib.desc.typeByName(qn)
+		if !ok || t == nil {
+			return nil, fmt.Errorf("type %q is not listed by this native library", qn)
+		}
+		return map[string]any{"kind": "class", "id": t.ID, "qualified_name": t.QualifiedName}, nil
+	}
+}
+
+var nullCodec = &Codec[baml_go.Null]{
+	Type:   kind("null"),
+	Encode: func(w *Writer, _ baml_go.Null, _ int) { w.WriteSlotNull() },
+	Decode: func(r *Reader, _ int) baml_go.Null { r.ReadSlotNull(); return baml_go.Null{} },
+}
+
+var bamlTypeCodec = &Codec[baml_go.BAMLType]{
+	Type:   kind("type"),
+	Encode: func(w *Writer, v baml_go.BAMLType, _ int) { w.WriteSlotReflectedType(v) },
+	Decode: func(r *Reader, _ int) baml_go.BAMLType { return r.SDReflectedType() },
+}
+
+func writeMediaSlotByName(w *Writer, qn string, url *string, rawBytes []byte, b64, mimeType, fileName *string, err error) {
+	if err != nil {
+		w.Fail(err)
+		return
+	}
+	p := w.program()
+	if p == nil || p.lib == nil {
+		w.Failf("media type %q requires a loaded library", qn)
+		return
+	}
+	t, ok := p.lib.desc.typeByName(qn)
+	if !ok || t == nil {
+		w.Failf("media type %q is not listed by this native library", qn)
+		return
+	}
+	sw := w.subWriter()
+	sw.U32(5)
+	if url == nil {
+		sw.WriteSlotNull()
+	} else {
+		sw.WriteSlotString(*url)
+	}
+	if rawBytes == nil {
+		sw.WriteSlotNull()
+	} else {
+		sw.WriteSlotBytes(rawBytes)
+	}
+	if b64 == nil {
+		sw.WriteSlotNull()
+	} else {
+		sw.WriteSlotString(*b64)
+	}
+	if mimeType == nil {
+		sw.WriteSlotNull()
+	} else {
+		sw.WriteSlotString(*mimeType)
+	}
+	if fileName == nil {
+		sw.WriteSlotNull()
+	} else {
+		sw.WriteSlotString(*fileName)
+	}
+	if sw.err != nil {
+		w.Fail(sw.err)
+		return
+	}
+	ctx := w.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h, aerr := p.lib.Alloc(ctx, t.ID, sw.B)
+	if aerr != nil {
+		w.Fail(aerr)
+		return
+	}
+	w.WriteSlotHandle(h)
+	h.Release()
+}
+
+func readMediaSlotByName(r *Reader, qn string) (*string, []byte, *string, *string, *string) {
+	h := r.ReadSlotRefHandle(HandleKindInstance, -1)
+	if r.err != nil || h == nil {
+		return nil, nil, nil, nil, nil
+	}
+	defer h.Release()
+	if r.prog == nil || r.prog.lib == nil {
+		r.Failf("media type %q requires a loaded library", qn)
+		return nil, nil, nil, nil, nil
+	}
+	t, ok := r.prog.lib.desc.typeByName(qn)
+	if !ok || t == nil {
+		r.Failf("media type %q is not listed by this native library", qn)
+		return nil, nil, nil, nil, nil
+	}
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	readOptStr := func(idx uint32) *string {
+		if r.err != nil {
+			return nil
+		}
+		b, err := r.prog.lib.FieldGet(ctx, h, t.ID, idx)
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		fr := Reader{B: b, ctx: ctx, prog: r.prog}
+		if fr.PeekSlotTag() == int(SlotNull) {
+			return nil
+		}
+		s := fr.ReadSlotString()
+		if fr.err != nil {
+			r.Fail(fr.err)
+			return nil
+		}
+		return &s
+	}
+	readOptBytes := func(idx uint32) []byte {
+		if r.err != nil {
+			return nil
+		}
+		b, err := r.prog.lib.FieldGet(ctx, h, t.ID, idx)
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		fr := Reader{B: b, ctx: ctx, prog: r.prog}
+		if fr.PeekSlotTag() == int(SlotNull) {
+			return nil
+		}
+		raw := fr.ReadSlotBytes()
+		if fr.err != nil {
+			r.Fail(fr.err)
+			return nil
+		}
+		return raw
+	}
+	return readOptStr(0), readOptBytes(1), readOptStr(2), readOptStr(3), readOptStr(4)
+}
+
+var imageCodec = &Codec[baml_go.Image]{
+	Type: classTypeByName("baml.media.Image"),
+	Encode: func(w *Writer, v baml_go.Image, _ int) {
+		url, raw, b64, mime, name, err := v.NativeFields()
+		writeMediaSlotByName(w, "baml.media.Image", url, raw, b64, mime, name, err)
+	},
+	Decode: func(r *Reader, _ int) baml_go.Image {
+		url, raw, b64, mime, name := readMediaSlotByName(r, "baml.media.Image")
+		return baml_go.NewImageFromNativeFields(url, raw, b64, mime, name)
+	},
+}
+
+var audioCodec = &Codec[baml_go.Audio]{
+	Type: classTypeByName("baml.media.Audio"),
+	Encode: func(w *Writer, v baml_go.Audio, _ int) {
+		url, raw, b64, mime, name, err := v.NativeFields()
+		writeMediaSlotByName(w, "baml.media.Audio", url, raw, b64, mime, name, err)
+	},
+	Decode: func(r *Reader, _ int) baml_go.Audio {
+		url, raw, b64, mime, name := readMediaSlotByName(r, "baml.media.Audio")
+		return baml_go.NewAudioFromNativeFields(url, raw, b64, mime, name)
+	},
+}
+
+var videoCodec = &Codec[baml_go.Video]{
+	Type: classTypeByName("baml.media.Video"),
+	Encode: func(w *Writer, v baml_go.Video, _ int) {
+		url, raw, b64, mime, name, err := v.NativeFields()
+		writeMediaSlotByName(w, "baml.media.Video", url, raw, b64, mime, name, err)
+	},
+	Decode: func(r *Reader, _ int) baml_go.Video {
+		url, raw, b64, mime, name := readMediaSlotByName(r, "baml.media.Video")
+		return baml_go.NewVideoFromNativeFields(url, raw, b64, mime, name)
+	},
+}
+
+var pdfCodec = &Codec[baml_go.Pdf]{
+	Type: classTypeByName("baml.media.Pdf"),
+	Encode: func(w *Writer, v baml_go.Pdf, _ int) {
+		url, raw, b64, mime, name, err := v.NativeFields()
+		writeMediaSlotByName(w, "baml.media.Pdf", url, raw, b64, mime, name, err)
+	},
+	Decode: func(r *Reader, _ int) baml_go.Pdf {
+		url, raw, b64, mime, name := readMediaSlotByName(r, "baml.media.Pdf")
+		return baml_go.NewPdfFromNativeFields(url, raw, b64, mime, name)
+	},
+}
+
+type opaqueBAMLInput interface {
+	BAMLInput() baml_go.Input
+}
+
+type opaqueBAMLDecode interface {
+	BAMLDecode(baml_go.Value) (any, error)
+}
+
+func opaqueClassCodec(t reflect.Type, qn string) *erased {
+	return &erased{
+		typ: classTypeByName(qn),
+		encode: func(w *Writer, v any, _ int) {
+			if IsNilInput(v) {
+				w.WriteSlotNull()
+				return
+			}
+			in, ok := v.(opaqueBAMLInput)
+			if !ok {
+				w.Failf("cannot encode opaque %s: missing BAMLInput", qn)
+				return
+			}
+			owner, _ := baml_go.NativeOpaqueInputOwner(in.BAMLInput())
+			h, _ := owner.(*Handle)
+			w.WriteSlotHandle(h)
+		},
+		decode: func(r *Reader, _ int) any {
+			if r.PeekSlotTag() == int(SlotNull) {
+				r.U8()
+				return reflect.Zero(t).Interface()
+			}
+			h := r.ReadSlotRefHandle(HandleKindObject, -1)
+			if r.err != nil || h == nil {
+				return reflect.Zero(t).Interface()
+			}
+			zero := reflect.Zero(t).Interface()
+			dec, ok := zero.(opaqueBAMLDecode)
+			if !ok {
+				r.Failf("cannot decode opaque %s: missing BAMLDecode", qn)
+				return zero
+			}
+			x, err := dec.BAMLDecode(baml_go.NativeOpaqueValue(h))
+			if err != nil {
+				r.Fail(err)
+				return zero
+			}
+			return x
+		},
+	}
+}
+
 func reflectCodec(t reflect.Type, depth int) (*erased, error) {
 	if depth > 64 {
 		return nil, fmt.Errorf("Go type %s is nested too deeply for a BAML type", t)
@@ -313,6 +576,20 @@ func reflectCodec(t reflect.Type, depth int) (*erased, error) {
 		if er, ok := c.(eraser); ok {
 			return er.erase(), nil
 		}
+	}
+	switch t {
+	case reflect.TypeFor[baml_go.Null]():
+		return nullCodec.erase(), nil
+	case reflect.TypeFor[baml_go.BAMLType]():
+		return bamlTypeCodec.erase(), nil
+	case reflect.TypeFor[baml_go.Image]():
+		return imageCodec.erase(), nil
+	case reflect.TypeFor[baml_go.Audio]():
+		return audioCodec.erase(), nil
+	case reflect.TypeFor[baml_go.Video]():
+		return videoCodec.erase(), nil
+	case reflect.TypeFor[baml_go.Pdf]():
+		return pdfCodec.erase(), nil
 	}
 	// Check for BAMLCodec defined directly on t (either a value type like an
 	// enum, or a pointer handle type like *Person / *ListRef[T] where t.Elem()
@@ -330,6 +607,19 @@ func reflectCodec(t reflect.Type, depth int) (*erased, error) {
 			}
 			if er, ok := out[0].Interface().(eraser); ok {
 				return er.erase(), nil
+			}
+		}
+	}
+	if t.Kind() == reflect.Struct &&
+		t.Implements(reflect.TypeOf((*opaqueBAMLInput)(nil)).Elem()) &&
+		t.Implements(reflect.TypeOf((*opaqueBAMLDecode)(nil)).Elem()) {
+		if t.Implements(reflect.TypeOf((*baml_go.DynamicClass)(nil)).Elem()) {
+			qn := reflect.Zero(t).Interface().(baml_go.DynamicClass).BAMLClassName()
+			return opaqueClassCodec(t, qn), nil
+		}
+		if t.Implements(reflect.TypeOf((*baml_go.DynamicType)(nil)).Elem()) {
+			if desc, err := baml_go.NativeTypeDesc(reflect.Zero(t).Interface().(baml_go.DynamicType).BAMLType()); err == nil && desc.Name != "" {
+				return opaqueClassCodec(t, desc.Name), nil
 			}
 		}
 	}

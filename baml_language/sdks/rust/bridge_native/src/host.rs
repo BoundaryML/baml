@@ -513,7 +513,7 @@ const HOST_CALLABLE: &str = "baml.errors.HostCallable";
 
 impl HostCallable {
     fn read_from_handle(
-        handle: super::handles::ObjectHandle,
+        handle: &super::handles::ObjectHandle,
         type_id: u32,
     ) -> Result<Self, DecodeError> {
         let read_field = |idx: u32| -> Result<Vec<u8>, DecodeError> {
@@ -582,7 +582,7 @@ impl FromDynamic for HostCallable {
         }
         let handle = r.adopt_handle(id_pos, id)?;
         Self::read_from_handle(
-            super::handles::ObjectHandle::from_parts(handle, r.linked_arc()),
+            &super::handles::ObjectHandle::from_parts(handle, r.linked_arc()),
             type_id,
         )
         .map(Some)
@@ -692,9 +692,7 @@ impl Reply {
                 Some(bytes) => super::wire::EncodeBuf::from_slice(bytes),
                 // A nested call's cancel or deadline (no bytes came): the
                 // outer call ends as the Cancelled panic, as today.
-                None => {
-                    Self::panic_bytes(CANCELLED_CLASS, thrown.message(), linked).unwrap_or_default()
-                }
+                None => Self::panic_bytes(CANCELLED_CLASS, thrown.message(), linked),
             };
             return Self {
                 status: REPLY_PANIC,
@@ -713,11 +711,7 @@ impl Reply {
         })
     }
 
-    fn panic_bytes(
-        class: &str,
-        message: &str,
-        linked: &Arc<Linked>,
-    ) -> Option<super::wire::EncodeBuf> {
+    fn panic_bytes(class: &str, message: &str, linked: &Arc<Linked>) -> super::wire::EncodeBuf {
         let mut bytes = super::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
         w.u8(tag::PANIC_RECORD);
@@ -726,7 +720,7 @@ impl Reply {
         w.str("message");
         w.slot_string(message);
         let _ = w.finish_sent();
-        Some(bytes)
+        bytes
     }
 
     /// The answer to a host call the host gave up on: the call ran out of
@@ -735,14 +729,14 @@ impl Reply {
     pub(crate) fn cancelled(linked: &Arc<Linked>) -> Self {
         Self {
             status: REPLY_PANIC,
-            bytes: Self::panic_bytes(CANCELLED_CLASS, CANCELLED_MESSAGE, linked)
-                .unwrap_or_default(),
+            bytes: Self::panic_bytes(CANCELLED_CLASS, CANCELLED_MESSAGE, linked),
             sent: Sent::default(),
         }
     }
 
     /// A panic of the host's own: an instance of
     /// `baml.panics.HostContractViolation` as a flat `PANIC_RECORD`.
+    #[allow(dead_code)]
     fn contract_violation(message: &str, linked: &Arc<Linked>) -> Self {
         let mut bytes = super::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
@@ -784,13 +778,10 @@ impl Reply {
     /// lists the class; else a contract violation.
     pub(crate) fn bridge_failure(what: &str, linked: &Arc<Linked>) -> Self {
         let message = format!("VM internal error: bridge failure: {what}");
-        match Self::panic_bytes("baml.panics.SdkPanic", &message, linked) {
-            Some(bytes) => Self {
-                status: REPLY_PANIC,
-                bytes,
-                sent: Sent::default(),
-            },
-            None => Self::contract_violation(&message, linked),
+        Self {
+            status: REPLY_PANIC,
+            bytes: Self::panic_bytes("baml.panics.SdkPanic", &message, linked),
+            sent: Sent::default(),
         }
     }
 }

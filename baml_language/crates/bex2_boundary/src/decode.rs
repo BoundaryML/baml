@@ -168,7 +168,7 @@ pub fn decode_slot_value(
     bytes: &[u8],
 ) -> Result<Value, String> {
     inputs.handles.attach_from_worker(cx.worker());
-    let mut d = Decoder::new(inputs, cx, bytes, false, ScanMode::None);
+    let mut d = Decoder::new(inputs, cx, bytes, true, ScanMode::None);
     let r = (|| {
         let v = d.decode_slot(ty)?;
         if d.r.remaining() != 0 {
@@ -194,8 +194,13 @@ pub fn decode_alloc_slots(
     ty: &Ty,
     bytes: &[u8],
 ) -> Result<Value, String> {
+    static NEXT_ALLOC_SCOPE: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(1 << 63);
     inputs.handles.attach_from_worker(cx.worker());
-    let mut d = Decoder::new(inputs, cx, bytes, false, ScanMode::None);
+    let hv_scope = NEXT_ALLOC_SCOPE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    inputs.handles.open_call_host_values(hv_scope);
+    let mut d = Decoder::new(inputs, cx, bytes, true, ScanMode::None);
+    d.hv_scope = hv_scope;
     let r = (|| {
         let v = d.alloc_from_flat_slots(ty)?;
         if d.r.remaining() != 0 {
@@ -207,6 +212,7 @@ pub fn decode_alloc_slots(
         Ok(v)
     })();
     d.report_unkept(r.is_err());
+    inputs.handles.forget_call_host_values(hv_scope);
     r
 }
 
@@ -287,6 +293,7 @@ struct Decoder<'a, 'c> {
     program: &'a Program,
     handles: &'a HandleTable,
     call: u64,
+    hv_scope: u64,
     at: Accepted,
     cx: &'c mut Cx,
     bytes: &'a [u8],
@@ -320,6 +327,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             program: inputs.program,
             handles: inputs.handles,
             call: inputs.call,
+            hv_scope: inputs.call,
             at: inputs.at,
             cx,
             bytes,
@@ -388,6 +396,14 @@ impl<'a, 'c> Decoder<'a, 'c> {
         let mut ty = ty;
         while let Ty::Alias(_, body) = ty {
             ty = body;
+        }
+        if matches!(ty, Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..)) {
+            return Err(
+                "this position has a type the compiled code does not know at run time (a type \
+                 parameter, a recursive type alias, or a resource, prompt or associated type), so the \
+                 library cannot check a value for it"
+                    .to_string(),
+            );
         }
         let tag = self.r.u8()?;
         match tag {
@@ -560,7 +576,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
         for m in members {
             let m = unwrap_alias(m);
             match m {
-                Ty::Int | Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => {
+                Ty::Int | Ty::Unknown => {
                     return Ok(Value::int(i));
                 }
                 Ty::Literal(Lit::Int(lit)) if *lit == i => return Ok(Value::int(i)),
@@ -597,7 +613,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
         for m in members {
             let m = unwrap_alias(m);
             match m {
-                Ty::String | Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => {
+                Ty::String | Ty::Unknown => {
                     return Ok(self.w().alloc_string_val(s));
                 }
                 Ty::Literal(Lit::String(lit)) if lit.as_ref() == s => {
@@ -641,7 +657,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
         for m in members {
             let m = unwrap_alias(m);
             match m {
-                Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => return Ok(val),
+                Ty::Unknown => return Ok(val),
                 Ty::Interface(iface_id) => {
                     if self.check_implements_interface(val, *iface_id)? {
                         return Ok(val);
@@ -1060,7 +1076,8 @@ impl<'a, 'c> Decoder<'a, 'c> {
             return Err("a host value was used twice".to_string());
         }
         let call = self.call;
-        if let Some(v) = self.handles.call_host_value(call, token) {
+        let scope = self.hv_scope;
+        if let Some(v) = self.handles.call_host_value(scope, token) {
             return Ok(v);
         }
         self.tokens[idx].1 = true;
@@ -1071,7 +1088,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             call,
             token,
         );
-        Ok(self.handles.remember_call_host_value(call, token, v))
+        Ok(self.handles.remember_call_host_value(scope, token, v))
     }
 
     fn check_variant(&self, id: TypeId, idx: u32) -> Result<(), String> {
@@ -1166,12 +1183,9 @@ fn unwrap_alias(mut ty: &Ty) -> &Ty {
 fn accepts_null(ty: &Ty) -> bool {
     let (members, nullable) = flat_view(unwrap_alias(ty));
     nullable
-        || members.iter().any(|m| {
-            matches!(
-                unwrap_alias(m),
-                Ty::Null | Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..)
-            )
-        })
+        || members
+            .iter()
+            .any(|m| matches!(unwrap_alias(m), Ty::Null | Ty::Unknown))
 }
 
 fn ty_accepts_bool(ty: &Ty, b: bool) -> bool {
@@ -1179,30 +1193,29 @@ fn ty_accepts_bool(ty: &Ty, b: bool) -> bool {
         .0
         .iter()
         .any(|m| match unwrap_alias(m) {
-            Ty::Bool | Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => true,
+            Ty::Bool | Ty::Unknown => true,
             Ty::Literal(Lit::Bool(lit)) => *lit == b,
             _ => false,
         })
 }
 
+#[allow(clippy::float_cmp)]
 fn ty_accepts_float(ty: &Ty, f: f64) -> bool {
     flat_view(unwrap_alias(ty))
         .0
         .iter()
         .any(|m| match unwrap_alias(m) {
-            Ty::Float | Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => true,
+            Ty::Float | Ty::Unknown => true,
             Ty::Literal(Lit::Float(s)) => s.parse::<f64>().is_ok_and(|lit| lit == f),
             _ => false,
         })
 }
 
 fn ty_accepts_bytes(ty: &Ty) -> bool {
-    flat_view(unwrap_alias(ty)).0.iter().any(|m| {
-        matches!(
-            unwrap_alias(m),
-            Ty::Bytes | Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..)
-        )
-    })
+    flat_view(unwrap_alias(ty))
+        .0
+        .iter()
+        .any(|m| matches!(unwrap_alias(m), Ty::Bytes | Ty::Unknown))
 }
 
 fn ty_accepts_bigint(ty: &Ty, neg: bool, limbs: &[u64]) -> bool {
@@ -1210,7 +1223,7 @@ fn ty_accepts_bigint(ty: &Ty, neg: bool, limbs: &[u64]) -> bool {
         .0
         .iter()
         .any(|m| match unwrap_alias(m) {
-            Ty::Bigint | Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => true,
+            Ty::Bigint | Ty::Unknown => true,
             Ty::Literal(Lit::Bigint(lit)) => bigint_is_literal(lit, neg, limbs),
             _ => false,
         })
@@ -1221,7 +1234,7 @@ fn ty_accepts_enum(ty: &Ty, id: TypeId, variant: u32) -> bool {
         .0
         .iter()
         .any(|m| match unwrap_alias(m) {
-            Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => true,
+            Ty::Unknown => true,
             Ty::Enum(eid) => *eid == id,
             Ty::EnumVariant(eid, v) => *eid == id && *v == variant,
             _ => false,
@@ -1233,21 +1246,17 @@ fn ty_accepts_host_value(program: &Program, ty: &Ty) -> bool {
         .0
         .iter()
         .any(|m| match unwrap_alias(m) {
-            Ty::HostValue | Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => {
-                true
-            }
+            Ty::HostValue | Ty::Unknown => true,
             Ty::Class(id) => is_host_value_type(program, *id),
             _ => false,
         })
 }
 
 fn ty_accepts_type(ty: &Ty) -> bool {
-    flat_view(unwrap_alias(ty)).0.iter().any(|m| {
-        matches!(
-            unwrap_alias(m),
-            Ty::Type | Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..)
-        )
-    })
+    flat_view(unwrap_alias(ty))
+        .0
+        .iter()
+        .any(|m| matches!(unwrap_alias(m), Ty::Type | Ty::Unknown))
 }
 
 fn pick_host_fn_ty(ty: &Ty) -> Option<&FnTy> {
@@ -1293,12 +1302,6 @@ fn realized_eq_canonical(
     b: &RealizedTy<bex2_heap_types::TypeHead>,
     depth: usize,
 ) -> bool {
-    if depth > 64 {
-        return false;
-    }
-    if a == b {
-        return true;
-    }
     fn flatten_realized<'t>(
         ty: &'t RealizedTy<bex2_heap_types::TypeHead>,
         out: &mut Vec<&'t RealizedTy<bex2_heap_types::TypeHead>>,
@@ -1319,6 +1322,12 @@ fn realized_eq_canonical(
             other => out.push(other),
         }
     }
+    if depth > 64 {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
     match (a, b) {
         (RealizedTy::List(x), RealizedTy::List(y)) => realized_eq_canonical(x, y, depth + 1),
         (RealizedTy::Map { key: ak, value: av }, RealizedTy::Map { key: bk, value: bv }) => {
@@ -1338,6 +1347,25 @@ fn realized_eq_canonical(
                     .iter()
                     .zip(ys)
                     .all(|(x, y)| realized_eq_canonical(x, y, depth + 1))
+        }
+        (
+            RealizedTy::Function {
+                params: pa,
+                ret: ra,
+                throws: ta,
+            },
+            RealizedTy::Function {
+                params: pb,
+                ret: rb,
+                throws: tb,
+            },
+        ) => {
+            pa.len() == pb.len()
+                && pa.iter().zip(pb).all(|(x, y)| {
+                    x.mode == y.mode && realized_eq_canonical(&x.ty, &y.ty, depth + 1)
+                })
+                && realized_eq_canonical(ra, rb, depth + 1)
+                && realized_eq_canonical(ta, tb, depth + 1)
         }
         (RealizedTy::Union(_), _) | (_, RealizedTy::Union(_)) => {
             let (mut am, mut an) = (Vec::new(), false);
@@ -1481,10 +1509,12 @@ fn enum_by_name(program: &Program, id: TypeId, name: &str) -> Result<u32, String
         })
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn exact_float(i: i64) -> Option<f64> {
     #[allow(clippy::cast_precision_loss)]
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0; // 2^63
     let f = i as f64;
-    if f.is_finite() && f as i64 == i {
+    if (-LIMIT..LIMIT).contains(&f) && f as i64 == i {
         Some(f)
     } else {
         None

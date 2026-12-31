@@ -36,7 +36,10 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use common::{LibResult, OK, RETURNED, arg, cat, env_path, i64b, workspace_target};
+use common::{
+    LibResult, OK, RETURNED, args_of, env_path, no_args, read_ref_handle, slot_handle, slot_int,
+    workspace_target,
+};
 use libloading::Library;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
@@ -124,6 +127,15 @@ fn with_library<R>(
         let mut n = 0usize;
         let rc = init(std::ptr::null(), err.as_mut_ptr(), err.len(), &raw mut n);
         assert_eq!(rc, OK, "init: {}", String::from_utf8_lossy(&err[..n]));
+        #[allow(clippy::items_after_statements)]
+        struct ShutdownGuard(unsafe extern "C" fn());
+        #[allow(clippy::items_after_statements)]
+        impl Drop for ShutdownGuard {
+            fn drop(&mut self) {
+                unsafe { (self.0)() };
+            }
+        }
+        let _guard = ShutdownGuard(*shutdown);
         let len = describe(std::ptr::null_mut(), 0);
         let mut buf = vec![0u8; len];
         describe(buf.as_mut_ptr(), buf.len());
@@ -146,9 +158,7 @@ fn with_library<R>(
             out.truncate(r.len as usize);
             (rc, r, out)
         };
-        let out = f(&d, dg, &call);
-        shutdown();
-        out
+        f(&d, dg, &call)
     }
 }
 
@@ -188,7 +198,7 @@ fn class_ref(d: &Json, q: &str) -> Json {
 #[test]
 fn every_kind_is_described() {
     with_library(kinds(), |d, _, _| {
-        assert_eq!(d["format"], 5);
+        assert_eq!(d["format"], 7);
         let kinds: Vec<&str> = func(d, "Scalars")["params"]
             .as_array()
             .unwrap()
@@ -357,17 +367,38 @@ fn methods_are_exported_with_their_class() {
                 .iter()
                 .all(|n| n.starts_with("Counter.") || n.starts_with("geo.Point."))
         );
+        let p = kinds();
+        let alloc: libloading::Symbol<
+            '_,
+            unsafe extern "C" fn(u32, *const u8, usize, *mut u64) -> i32,
+        > = unsafe { p.lib.get(b"baml_lib_alloc").unwrap() };
+        let release: libloading::Symbol<'_, unsafe extern "C" fn(u64) -> i32> =
+            unsafe { p.lib.get(b"baml_lib_release").unwrap() };
+        let counter_payload = args_of(&[slot_int(5)]);
+        let mut counter_h = 0u64;
+        assert_eq!(
+            unsafe {
+                alloc(
+                    counter as u32,
+                    counter_payload.as_ptr(),
+                    counter_payload.len(),
+                    &raw mut counter_h,
+                )
+            },
+            OK
+        );
         let (rc, r, out) = call(
             bump["id"].as_u64().unwrap(),
-            &cat(&[arg(i64b(5)), arg(i64b(2))]),
+            &args_of(&[slot_handle(counter_h), slot_int(2)]),
         );
+        assert_eq!(unsafe { release(counter_h) }, OK);
         assert_eq!(
             (rc, r.status),
             (OK, RETURNED),
             "{}",
             String::from_utf8_lossy(&out)
         );
-        assert_eq!(out, i64b(7));
+        assert_eq!(out, slot_int(7));
     });
 }
 
@@ -449,9 +480,13 @@ fn other_packages_as_call_targets() {
             !n.starts_with("baml.") || n.starts_with("baml.spawn.") || n.starts_with("baml.time.")
         }));
         assert_eq!(func(d, "Scalars")["id"], expected_scalars_id);
-        let (rc, r, _) = call(new["id"].as_u64().unwrap(), &[]);
+        let (rc, r, out) = call(new["id"].as_u64().unwrap(), &no_args());
         assert_eq!(rc, OK);
-        assert!(r.status == RETURNED || r.status == 6, "status {}", r.status);
+        assert_eq!(r.status, RETURNED, "status {}", r.status);
+        let (tok_h, _, _) = read_ref_handle(&out);
+        let release: libloading::Symbol<'_, unsafe extern "C" fn(u64) -> i32> =
+            unsafe { p.lib.get(b"baml_lib_release").unwrap() };
+        assert_eq!(unsafe { release(tok_h) }, OK);
     });
 }
 
@@ -569,6 +604,7 @@ const OLD_DIFFERENCES: &[&str] = &[
     "type baml.time.Duration.kind: \"opaque\" -> \"class\"",
     "type baml.time.Duration.type_params: added 0",
     "type ids differ",
+    "format differs",
 ];
 
 fn diff_describes(old: &Json, new: &Json) -> Vec<String> {

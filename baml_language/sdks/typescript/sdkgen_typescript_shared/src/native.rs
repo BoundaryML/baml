@@ -661,6 +661,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
 
     // Function types with optional parameters: canonical key -> [[name, optional], ...].
     let mut fn_layouts: BTreeMap<String, Vec<(Option<String>, bool)>> = BTreeMap::new();
+    #[allow(clippy::items_after_statements)]
     fn collect_ts_fn_layouts(
         plan: &NativePlan,
         ty: &NTy,
@@ -675,7 +676,9 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
                         sig.params
                             .iter()
                             .enumerate()
-                            .map(|(i, (n, _))| (n.clone(), sig.optional.get(i).copied().unwrap_or(false)))
+                            .map(|(i, (n, _))| {
+                                (n.clone(), sig.optional.get(i).copied().unwrap_or(false))
+                            })
                             .collect()
                     });
                 }
@@ -1207,7 +1210,10 @@ mod tests {
     fn supported_function_gets_a_body_that_calls_the_library() {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
-        assert!(root.contains("export class Person extends _BamlRef {"), "{root}");
+        assert!(
+            root.contains("export class Person extends _BamlRef {"),
+            "{root}"
+        );
         assert!(!root.contains("PersonRef"), "{root}");
         assert!(!root.contains("fromJs"), "{root}");
         assert!(!root.contains("toJs"), "{root}");

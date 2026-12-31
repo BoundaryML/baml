@@ -12,6 +12,8 @@
 //! - Stale handle `rc == 5` (`ReleasedHandleError`)
 //! - H1 1,000-call interning leak test (`nativeStats().handle_counts`)
 
+#![allow(clippy::print_stderr)]
+
 mod common;
 
 use std::{

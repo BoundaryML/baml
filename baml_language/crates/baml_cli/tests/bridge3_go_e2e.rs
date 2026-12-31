@@ -13,6 +13,7 @@
 //! - H1 1,000-call interning leak test (`handle_counts` constant across 1,000 calls)
 
 #![cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+#![allow(clippy::print_stderr)]
 
 mod common;
 

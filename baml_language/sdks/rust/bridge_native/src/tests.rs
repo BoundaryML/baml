@@ -161,15 +161,15 @@ fn flat_dynamic_scalars_enums_and_panic_records_round_trip() {
     let mut panic_bytes = Vec::new();
     panic_bytes.push(crate::tag::PANIC_RECORD);
     let cls = b"baml.panics.DivisionByZero";
-    panic_bytes.extend_from_slice(&(cls.len() as u32).to_le_bytes());
+    panic_bytes.extend_from_slice(&u32::try_from(cls.len()).unwrap().to_le_bytes());
     panic_bytes.extend_from_slice(cls);
     panic_bytes.extend_from_slice(&1u32.to_le_bytes());
     let fname = b"message";
-    panic_bytes.extend_from_slice(&(fname.len() as u32).to_le_bytes());
+    panic_bytes.extend_from_slice(&u32::try_from(fname.len()).unwrap().to_le_bytes());
     panic_bytes.extend_from_slice(fname);
     panic_bytes.push(crate::tag::STRING);
     let msg = b"divide by zero";
-    panic_bytes.extend_from_slice(&(msg.len() as u32).to_le_bytes());
+    panic_bytes.extend_from_slice(&u32::try_from(msg.len()).unwrap().to_le_bytes());
     panic_bytes.extend_from_slice(msg);
     let mut r = Reader::new(&panic_bytes, &l);
     let got = decode_dynamic(&mut r).unwrap();
@@ -648,40 +648,42 @@ fn retire_generation_clears_target_generation_and_respects_other_libs_and_window
 fn tuples_through_arity_32_implement_baml_value() {
     fn assert_baml_value<T: crate::BamlValue>() {}
     assert_baml_value::<crate::TupleRef<(i64, i64, i64, i64, i64, i64, i64, i64, i64)>>();
-    assert_baml_value::<crate::TupleRef<(
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-    )>>();
+    assert_baml_value::<
+        crate::TupleRef<(
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        )>,
+    >();
 }
 
 #[test]

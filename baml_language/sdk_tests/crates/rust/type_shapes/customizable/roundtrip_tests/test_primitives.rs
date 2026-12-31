@@ -90,14 +90,7 @@ async fn test_primitives_round_trip_uint8_array() {
 
 #[tokio::test]
 async fn test_primitives_round_trip_primitives() {
-    let p = Primitives {
-        int_field: 1,
-        float_field: 1.5,
-        string_field: "s".to_string(),
-        bool_field: true,
-        null_field: (),
-        uint8array_field: b"ab".to_vec(),
-    };
+    let p = Primitives::new(1, 1.5, "s", true, (), b"ab").unwrap();
     assert_eq!(round_trip_primitives(p.clone()).await.unwrap(), p);
 }
 
@@ -108,17 +101,10 @@ async fn test_primitives_round_trip_primitives_float_field_accepts_int() {
     // the param-level widening above.
     //
     // DIVERGENCE(rust): construction-time coercion is meaningless here — the
-    // struct field is statically `f64` and an integer literal would not
-    // compile. Pin only what is expressible: constructing the struct with a
-    // whole-valued `f64` field and round-tripping it.
-    let p = Primitives {
-        int_field: 1,
-        float_field: 2.0,
-        string_field: "s".to_string(),
-        bool_field: true,
-        null_field: (),
-        uint8array_field: b"ab".to_vec(),
-    };
+    // constructor parameter is statically `f64` and an integer literal would
+    // not compile. Pin only what is expressible: constructing the instance
+    // with a whole-valued `f64` field and round-tripping it.
+    let p = Primitives::new(1, 2.0, "s", true, (), b"ab").unwrap();
     let result = round_trip_primitives(p).await.unwrap();
-    assert_eq!(result.float_field, 2.0);
+    assert_eq!(result.float_field().unwrap(), 2.0);
 }

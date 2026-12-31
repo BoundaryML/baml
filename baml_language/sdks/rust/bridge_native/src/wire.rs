@@ -193,6 +193,7 @@ impl EncodeBuf {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn splice(&mut self, at: usize, remove: usize, bytes: &[u8]) {
         match self {
             Self::Inline { buf, len } => {
@@ -339,7 +340,7 @@ impl<'a> Writer<'a> {
         self.error.take()
     }
 
-    fn fail(&mut self, error: EncodeError) {
+    pub(crate) fn fail(&mut self, error: EncodeError) {
         if self.error.is_none() {
             self.error = Some(error);
         }

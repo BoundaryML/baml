@@ -84,7 +84,7 @@ async def test_repeated_dispatches_invoke_callback_in_order():
         calls.append(value)
         return str(value)
 
-    assert await baml.call_repeatedly(callback, 3) == ["0", "1", "2"]
+    assert list(await baml.call_repeatedly(callback, 3)) == ["0", "1", "2"]
     assert calls == [0, 1, 2]
 
 

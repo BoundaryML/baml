@@ -303,7 +303,7 @@ pub(crate) fn translate_native_ty(ty: &Ty, ctx: &TranslateCtx, is_output: bool) 
         Ty::Media(MediaKind::Generic) => TranslatedType::bare("unknown"),
 
         Ty::List(inner) => {
-            let t = translate_native_ty(inner, ctx, true);
+            let t = translate_native_ty(inner, ctx, is_output);
             TranslatedType {
                 expr: format!("_ListRef<{}>", t.expr),
                 imports: t.imports,
@@ -311,7 +311,7 @@ pub(crate) fn translate_native_ty(ty: &Ty, ctx: &TranslateCtx, is_output: bool) 
         }
         Ty::Map { key, value, .. } => {
             let kt = translate_native_ty(key, ctx, true);
-            let vt = translate_native_ty(value, ctx, true);
+            let vt = translate_native_ty(value, ctx, is_output);
             let mut imports = kt.imports;
             imports.extend(vt.imports);
             TranslatedType {
@@ -324,7 +324,7 @@ pub(crate) fn translate_native_ty(ty: &Ty, ctx: &TranslateCtx, is_output: bool) 
             let parts: Vec<String> = items
                 .iter()
                 .map(|item| {
-                    let t = translate_native_ty(item, ctx, true);
+                    let t = translate_native_ty(item, ctx, is_output);
                     imports.extend(t.imports);
                     t.expr
                 })
@@ -394,28 +394,55 @@ pub(crate) fn translate_native_ty(ty: &Ty, ctx: &TranslateCtx, is_output: bool) 
             }
         }
         Ty::Function { params, ret, .. } => {
-            let param_names: Vec<String> = params
+            let required_names: Vec<String> = params
                 .iter()
                 .enumerate()
+                .filter(|(_, p)| p.mode != CodegenFunctionParamMode::Optional)
                 .map(|(idx, p)| {
                     p.name
                         .as_ref()
                         .map_or_else(|| format!("arg{idx}"), |n| n.as_str().to_string())
                 })
                 .collect();
-            let param_refs: Vec<&str> = param_names.iter().map(String::as_str).collect();
-            let projected = crate::leaf::safe_required_param_names(&param_refs, false);
+            let required_refs: Vec<&str> = required_names.iter().map(String::as_str).collect();
+            let has_optional = params
+                .iter()
+                .any(|p| p.mode == CodegenFunctionParamMode::Optional);
             if is_output {
-                // Returned BAML closure: async callable + `.callSync(...)`.
+                // Returned BAML closure: async callable + `.callSync(...)` with trailing `$opts`.
                 let ret_t = translate_native_ty(ret, ctx, true);
                 let mut imports = ret_t.imports;
-                let mut args_parts = Vec::new();
-                for (safe, p) in projected.into_iter().zip(params.iter()) {
+                let mut projected_required =
+                    crate::leaf::safe_required_param_names(&required_refs, true).into_iter();
+                let mut positional = Vec::new();
+                let mut optional = Vec::new();
+                for (idx, p) in params.iter().enumerate() {
                     let pt = translate_native_ty(&p.ty, ctx, false);
                     imports.extend(pt.imports);
-                    args_parts.push(format!("{safe}: {}", pt.expr));
+                    let name = p
+                        .name
+                        .as_ref()
+                        .map_or_else(|| format!("arg{idx}"), |n| n.as_str().to_string());
+                    if p.mode == CodegenFunctionParamMode::Optional {
+                        optional.push(format!(
+                            "{}?: {} | undefined",
+                            crate::leaf::option_field_name(&name),
+                            pt.expr
+                        ));
+                    } else {
+                        let safe = projected_required
+                            .next()
+                            .expect("every required callback parameter has a projected name");
+                        positional.push(format!("{safe}: {}", pt.expr));
+                    }
                 }
-                let args = args_parts.join(", ");
+                let up = "../".repeat(ctx.current_leaf.segments.len());
+                let prefix = if up.is_empty() { "./" } else { &up };
+                optional.push(format!(
+                    "$baml?: import(\"{prefix}_invocation.js\").BamlOptions | null | undefined"
+                ));
+                positional.push(format!("$opts?: {{ {} }} | undefined", optional.join("; ")));
+                let args = positional.join(", ");
                 let r = ret_t.expr;
                 TranslatedType {
                     expr: format!("((({args}) => Promise<{r}>) & {{ callSync({args}): {r} }})"),
@@ -425,11 +452,33 @@ pub(crate) fn translate_native_ty(ty: &Ty, ctx: &TranslateCtx, is_output: bool) 
                 // Host callback passed to BAML: receives live native values, returns sync or Promise.
                 let ret_t = translate_native_ty(ret, ctx, false);
                 let mut imports = ret_t.imports;
+                let mut projected_required =
+                    crate::leaf::safe_required_param_names(&required_refs, has_optional)
+                        .into_iter();
                 let mut positional = Vec::new();
-                for (safe, p) in projected.into_iter().zip(params.iter()) {
+                let mut optional = Vec::new();
+                for (idx, p) in params.iter().enumerate() {
                     let pt = translate_native_ty(&p.ty, ctx, true);
                     imports.extend(pt.imports);
-                    positional.push(format!("{safe}: {}", pt.expr));
+                    let name = p
+                        .name
+                        .as_ref()
+                        .map_or_else(|| format!("arg{idx}"), |n| n.as_str().to_string());
+                    if p.mode == CodegenFunctionParamMode::Optional {
+                        optional.push(format!(
+                            "{}?: {} | undefined",
+                            crate::leaf::option_field_name(&name),
+                            pt.expr
+                        ));
+                    } else {
+                        let safe = projected_required
+                            .next()
+                            .expect("every required callback parameter has a projected name");
+                        positional.push(format!("{safe}: {}", pt.expr));
+                    }
+                }
+                if !optional.is_empty() {
+                    positional.push(format!("$opts?: {{ {} }}", optional.join("; ")));
                 }
                 let r = ret_t.expr;
                 let ret_expr = if matches!(ret.as_ref(), Ty::Function { .. }) {
@@ -1338,7 +1387,11 @@ mod tests {
             ("bigint", Ty::Bigint, "bigint"),
             ("class", person.clone(), "Person"),
             ("list_string", list(boxed(Ty::String)), "_ListRef<string>"),
-            ("list_class", list(boxed(person.clone())), "_ListRef<Person>"),
+            (
+                "list_class",
+                list(boxed(person.clone())),
+                "_ListRef<Person>",
+            ),
             (
                 "map_opt_class",
                 Ty::Map {
@@ -1379,7 +1432,7 @@ mod tests {
         );
         assert_eq!(
             translate_native_ty(&cb, &ctx(&[]), true).expr,
-            "(((arg0: Person) => Promise<null>) & { callSync(arg0: Person): null })"
+            "(((arg0: Person, $opts?: { $baml?: import(\"./_invocation.js\").BamlOptions | null | undefined } | undefined) => Promise<null>) & { callSync(arg0: Person, $opts?: { $baml?: import(\"./_invocation.js\").BamlOptions | null | undefined } | undefined): null })"
         );
     }
 }

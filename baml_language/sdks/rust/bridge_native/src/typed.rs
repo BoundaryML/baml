@@ -226,21 +226,7 @@ impl Decode for Json {
 }
 impl BamlType for Json {
     fn baml_type() -> Json {
-        json!({
-            "kind": "optional",
-            "of": {
-                "kind": "union",
-                "members": [
-                    { "kind": "bool" },
-                    { "kind": "int" },
-                    { "kind": "float" },
-                    { "kind": "string" },
-                    { "kind": "bigint" },
-                    { "kind": "list", "of": { "kind": "unknown" } },
-                    { "kind": "map", "key": { "kind": "string" }, "value": { "kind": "unknown" } },
-                ],
-            },
-        })
+        json!({ "kind": "alias", "qualified_name": "baml.json.json" })
     }
 }
 

@@ -23,8 +23,15 @@ fn tagged(r: &mut Reader<'_>, want: u8) -> Result<bool, DecodeError> {
     Ok(r.u8()? == want)
 }
 
+const PROBE_INT: &[u8] = &[tag::INT, 0, 0, 0, 0, 0, 0, 0, 0];
+const PROBE_FLOAT: &[u8] = &[tag::FLOAT, 0, 0, 0, 0, 0, 0, 0, 0];
+const PROBE_BOOL: &[u8] = &[tag::BOOL, 0];
+const PROBE_STRING: &[u8] = &[tag::STRING, 0, 0, 0, 0];
+const PROBE_BYTES: &[u8] = &[tag::BYTES, 0, 0, 0, 0];
+const PROBE_BIGINT: &[u8] = &[tag::BIGINT, 0, 0, 0, 0, 0];
+
 macro_rules! scalar {
-    ($ty:ty, $tag:ident, $read:ident) => {
+    ($ty:ty, $tag:ident, $read:ident, $probe:expr) => {
         impl EncodeDynamic for $ty {
             #[inline]
             fn encode_dynamic(&self, w: &mut Writer<'_>) {
@@ -32,6 +39,9 @@ macro_rules! scalar {
             }
         }
         impl FromDynamic for $ty {
+            fn probe_slot() -> Option<&'static [u8]> {
+                Some($probe)
+            }
             #[inline]
             fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
                 Ok(if tagged(r, tag::$tag)? {
@@ -44,8 +54,8 @@ macro_rules! scalar {
     };
 }
 
-scalar!(i64, INT, i64);
-scalar!(bool, BOOL, bool);
+scalar!(i64, INT, i64, PROBE_INT);
+scalar!(bool, BOOL, bool, PROBE_BOOL);
 
 impl EncodeDynamic for f64 {
     #[inline]
@@ -54,6 +64,9 @@ impl EncodeDynamic for f64 {
     }
 }
 impl FromDynamic for f64 {
+    fn probe_slot() -> Option<&'static [u8]> {
+        Some(PROBE_FLOAT)
+    }
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         Ok(match r.u8()? {
             tag::FLOAT => Some(r.f64()?),
@@ -77,6 +90,9 @@ impl EncodeDynamic for String {
     }
 }
 impl FromDynamic for String {
+    fn probe_slot() -> Option<&'static [u8]> {
+        Some(PROBE_STRING)
+    }
     #[inline]
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         Ok(if tagged(r, tag::STRING)? {
@@ -94,6 +110,9 @@ impl EncodeDynamic for BigInt {
     }
 }
 impl FromDynamic for BigInt {
+    fn probe_slot() -> Option<&'static [u8]> {
+        Some(PROBE_BIGINT)
+    }
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         Ok(match r.u8()? {
             tag::BIGINT => Some(r.bigint()?),
@@ -116,6 +135,9 @@ impl EncodeDynamic for Vec<u8> {
     }
 }
 impl FromDynamic for Vec<u8> {
+    fn probe_slot() -> Option<&'static [u8]> {
+        Some(PROBE_BYTES)
+    }
     #[inline]
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         Ok(if tagged(r, tag::BYTES)? {
@@ -133,6 +155,7 @@ impl EncodeDynamic for () {
     }
 }
 impl FromDynamic for () {
+    const ACCEPTS_NULL: bool = true;
     #[inline]
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         Ok(tagged(r, tag::NULL)?.then_some(()))
@@ -155,6 +178,10 @@ impl<T: EncodeDynamic> EncodeDynamic for Option<T> {
     }
 }
 impl<T: FromDynamic> FromDynamic for Option<T> {
+    const ACCEPTS_NULL: bool = true;
+    fn probe_slot() -> Option<&'static [u8]> {
+        T::probe_slot()
+    }
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         let start = r.position();
         let b = r.u8()?;
@@ -186,6 +213,7 @@ impl EncodeDynamic for Value {
     }
 }
 impl FromDynamic for Value {
+    const ACCEPTS_NULL: bool = true;
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         decode_dynamic(r).map(Some)
     }

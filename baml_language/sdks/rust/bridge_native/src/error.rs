@@ -242,51 +242,54 @@ impl<E> From<SdkError> for Error<E> {
 /// The value a BAML call threw or panicked with, decoded from the library's
 /// self-describing form.
 #[derive(Debug, Clone)]
-pub struct ThrownValue {
-    value: Arc<Value>,
+struct ThrownValueInner {
+    value: Value,
     /// The call ended `Panicked` (or `Cancelled`, `TimedOut`), not `Threw`.
     panic: bool,
-    message: Arc<str>,
+    message: Box<str>,
     /// The panic as the library wrote it (self-describing), passed back
     /// unchanged by a callback that forwards it.
-    bytes: Option<Arc<[u8]>>,
+    bytes: Option<Box<[u8]>>,
     /// Live handle when the thrown value crossed in ref mode (`TAG_REF_HANDLE`).
     ref_handle: Option<(super::handles::ObjectHandle, u8, u32)>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ThrownValue(Arc<ThrownValueInner>);
+
 impl PartialEq for ThrownValue {
     fn eq(&self, other: &Self) -> bool {
-        self.value == other.value
-            && self.panic == other.panic
-            && self.message == other.message
-            && self.bytes == other.bytes
+        self.0.value == other.0.value
+            && self.0.panic == other.0.panic
+            && self.0.message == other.0.message
+            && self.0.bytes == other.0.bytes
     }
 }
 
 impl ThrownValue {
     pub(crate) fn new(value: Value) -> Self {
         let message = value.message().into();
-        Self {
-            value: Arc::new(value),
+        Self(Arc::new(ThrownValueInner {
+            value,
             panic: false,
             message,
             bytes: None,
             ref_handle: None,
-        }
+        }))
     }
 
     pub(crate) fn panic(value: Value, message: &str) -> Self {
-        Self {
-            value: Arc::new(value),
+        Self(Arc::new(ThrownValueInner {
+            value,
             panic: true,
             message: message.into(),
             bytes: None,
             ref_handle: None,
-        }
+        }))
     }
 
     pub(crate) fn with_bytes(mut self, bytes: &[u8]) -> Self {
-        self.bytes = Some(bytes.into());
+        Arc::make_mut(&mut self.0).bytes = Some(bytes.into());
         self
     }
 
@@ -296,14 +299,14 @@ impl ThrownValue {
         kind: u8,
         type_id: u32,
     ) -> Self {
-        self.ref_handle = Some((handle, kind, type_id));
+        Arc::make_mut(&mut self.0).ref_handle = Some((handle, kind, type_id));
         self
     }
 
     /// Attempts to downcast a thrown ref-mode handle to a concrete `*Ref` type
     /// (for example `InvalidAgeRef` in S10).
     pub fn downcast<T: super::handles::RefObject>(&self) -> Option<T> {
-        let (handle, kind, type_id) = self.ref_handle.as_ref()?;
+        let (handle, kind, type_id) = self.0.ref_handle.as_ref()?;
         if *kind != T::expected_handle_kind() {
             return None;
         }
@@ -317,26 +320,26 @@ impl ThrownValue {
     }
 
     pub(crate) fn bytes(&self) -> Option<&[u8]> {
-        self.bytes.as_deref()
+        self.0.bytes.as_deref()
     }
 
     pub fn value(&self) -> &Value {
-        &self.value
+        &self.0.value
     }
 
     /// Whether BAML panicked (a callback that forwards it panics too).
     pub fn is_panic(&self) -> bool {
-        self.panic
+        self.0.panic
     }
 
     pub(crate) fn message(&self) -> &str {
-        &self.message
+        &self.0.message
     }
 }
 
 impl fmt::Display for ThrownValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.value.class_name() {
+        match self.0.value.class_name() {
             Some(name) => write!(f, "the thrown BAML `{name}` value"),
             None => write!(f, "the thrown BAML value"),
         }

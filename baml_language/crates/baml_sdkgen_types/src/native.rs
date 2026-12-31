@@ -1787,11 +1787,7 @@ mod tests {
             Ty::Int,
             Ty::Never,
         )));
-        let plan = plan_with(
-            func(vec![with_future.clone()], Ty::Int),
-            vec![],
-            NativeCaps::ALL,
-        );
+        let plan = plan_with(func(vec![with_future], Ty::Int), vec![], NativeCaps::ALL);
         assert_eq!(
             plan.function("user.f").unwrap().params[0].1.key(&plan),
             "list(fn(future(int)!null)->int!null)"

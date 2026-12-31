@@ -817,6 +817,7 @@ impl Library {
     }
 
     /// Allocates a fresh process-unique staging id for `baml_lib_take`.
+    #[allow(clippy::unused_self)]
     pub(crate) fn new_take_id(&self) -> u64 {
         new_id()
     }
@@ -1090,7 +1091,7 @@ impl Library {
         let (ret_ty, throws_ty) = match self.handles.origin(handle) {
             Some(Origin::Typed(Ty::Future(v, e))) => (Some(*v), Some(*e)),
             Some(Origin::Untyped) => (None, None),
-            Some(Origin::Object) | Some(Origin::Typed(_)) => {
+            Some(Origin::Object | Origin::Typed(_)) => {
                 return Err((-5, format!("handle {handle:#x} does not name a future")));
             }
             None => {
@@ -1365,8 +1366,14 @@ impl Library {
     /// taken yet, else as an event carrying `call` (which may name a call
     /// that already returned: tasks outlive the call that started them).
     fn post_host_call(&self, call: u64, host_fn: u64, args: Vec<u8>, slot: Arc<ReplySlot>) -> u64 {
-        let reply = new_id();
         let running = lock(&self.running);
+        if running
+            .get(&call)
+            .is_some_and(|e| e.ctl.cause() != CAUSE_NONE)
+        {
+            return 0;
+        }
+        let reply = new_id();
         let sync = running.get(&call).and_then(|e| e.sync.clone());
         lock(&self.replies).insert(
             reply,
@@ -1805,7 +1812,7 @@ enum Target {
     /// self-describing arguments and result.
     Callable(u64, FnTy),
     /// A `Future` handle awaited via `baml_lib_future_await`.
-    Future(u64, Option<Ty>, Option<Ty>),
+    Future(u64, Option<Ty>, #[allow(dead_code)] Option<Ty>),
 }
 
 struct CallReq {

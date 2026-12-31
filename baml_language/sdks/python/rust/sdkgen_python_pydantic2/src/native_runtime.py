@@ -523,12 +523,26 @@ class TraceUsageError(Exception):
 _NOT_INSTANTIABLE = 9
 
 
+_ALIAS_QN_BY_ID: dict[int, str] = {}
+_property = property
+
+
+def register_alias(alias, qn: str):
+    """Registers a runtime recursive/named alias object so `ListRef[Alias]` /
+    `MapRef[str, Alias]` can lower it to `{"kind": "alias", "qualified_name": qn}`."""
+    _ALIAS_QN_BY_ID[id(alias)] = qn
+    return alias
+
+
 def _qn_of_class(st, cls):
     """The `describe` name of a generated class or enum (unparametrized)."""
     origin = typing.get_origin(cls)
     if origin is not None:
         cls = origin
-    baml_qn = getattr(cls, "_baml_qn", None)
+    try:
+        baml_qn = getattr(cls, "_baml_qn", None)
+    except Exception:
+        baml_qn = None
     if baml_qn is not None:
         return baml_qn
     qn = st.class_qn.get(cls)
@@ -545,6 +559,17 @@ def _desc_of_pytype(st, t):
     `MapRef[K, V]`, `TupleRef[T1, T2]`, or `f[...]`) as a `describe` type,
     or None when it has no BAML form."""
     import typing as _ty
+
+    alias_qn = _ALIAS_QN_BY_ID.get(id(t))
+    if alias_qn is not None:
+        return {"kind": "alias", "qualified_name": alias_qn}
+    if isinstance(t, TypeAliasType):
+        tname = getattr(t, "__name__", None)
+        if tname is not None:
+            for a in st.describe.get("aliases", ()):
+                aqn = a.get("qualified_name", "")
+                if aqn == tname or aqn.endswith(f".{tname}"):
+                    return {"kind": "alias", "qualified_name": aqn}
 
     if t is int:
         return {"kind": "int"}
@@ -594,6 +619,25 @@ def _desc_of_pytype(st, t):
     if origin is FutureRef:
         ok = _desc_of_pytype(st, args[0]) if args else {"kind": "unknown"}
         return None if ok is None else {"kind": "future", "of": ok, "throws": {"kind": "never"}}
+    import collections.abc as _cabc
+    if origin is _cabc.Callable:
+        if len(args) == 2 and isinstance(args[0], list):
+            params = []
+            for a in args[0]:
+                dt = _desc_of_pytype(st, a)
+                if dt is None:
+                    return None
+                params.append(dt)
+            ret = _desc_of_pytype(st, args[1])
+            if ret is None:
+                return None
+            return {
+                "kind": "function",
+                "params": params,
+                "returns": ret,
+                "throws": {"kind": "never"},
+            }
+        return None
     if origin is _ty.Union or isinstance(t, types.UnionType):
         members = [a for a in args if a is not type(None) and a is not None]
         nullable = len(members) < len(args)
@@ -664,6 +708,25 @@ def _join(types):
 def _desc_of_value(st, v):
     """The type a host value has, as a `describe` type (for inference), or
     None when the value says nothing (an empty container)."""
+    if isinstance(v, ListRef):
+        elem_t = getattr(v, "_elem_t", None)
+        if elem_t is not None:
+            return {"kind": "list", "of": elem_t}
+        el = _join([t for x in list(v) if (t := _desc_of_value(st, x)) is not None])
+        return {"kind": "list", "of": el} if el is not None else None
+    if isinstance(v, MapRef):
+        key_t = getattr(v, "_key_t", None) or {"kind": "string"}
+        val_t = getattr(v, "_val_t", None)
+        if val_t is not None:
+            return {"kind": "map", "key": key_t, "value": val_t}
+        vt = _join([t for x in v.values() if (t := _desc_of_value(st, x)) is not None])
+        return {"kind": "map", "key": key_t, "value": vt} if vt is not None else None
+    if isinstance(v, TupleRef):
+        items_t = getattr(v, "_items_t", None)
+        if items_t is not None:
+            return {"kind": "tuple", "items": list(items_t)}
+        elems = [t for x in tuple(v) if (t := _desc_of_value(st, x)) is not None]
+        return {"kind": "tuple", "items": elems} if len(elems) == len(v) else None
     if isinstance(v, BamlRef):
         if v._baml_desc_ty is not None:
             return v._baml_desc_ty
@@ -723,22 +786,27 @@ def _infer(st, tmpl, v, obs, invariant):
         return
     if v is None:
         return
-    if k == "list" and isinstance(v, (list, tuple)):
+    if k == "list" and isinstance(v, (list, tuple, ListRef)):
         el = _desc_of_value(st, v)
         if el is not None and tmpl["of"].get("kind") == "erased":
             _record(tmpl["of"], el["of"], obs, True)
+        elif isinstance(v, ListRef) and getattr(v, "_elem_t", None) is not None:
+            _record(tmpl["of"], v._elem_t, obs, True)
         else:
-            for x in v:
+            for x in (list(v) if isinstance(v, ListRef) else v):
                 _infer(st, tmpl["of"], x, obs, True)
-    elif k == "map" and isinstance(v, Mapping):
+    elif k == "map" and isinstance(v, (Mapping, MapRef)):
         el = _desc_of_value(st, v)
         if el is not None and tmpl["value"].get("kind") == "erased":
             _record(tmpl["value"], el["value"], obs, True)
+        elif isinstance(v, MapRef) and getattr(v, "_val_t", None) is not None:
+            _record(tmpl["value"], v._val_t, obs, True)
         else:
             for x in v.values():
                 _infer(st, tmpl["value"], x, obs, True)
-    elif k == "tuple" and isinstance(v, (list, tuple)):
-        for t, x in zip(tmpl["items"], v):
+    elif k == "tuple" and isinstance(v, (list, tuple, TupleRef)):
+        items = tuple(v) if isinstance(v, TupleRef) else v
+        for t, x in zip(tmpl["items"], items):
             _infer(st, t, x, obs, invariant)
     elif k == "union":
         params = [m for m in tmpl["members"] if m.get("kind") == "erased"]
@@ -2575,7 +2643,7 @@ class _State:
             for f in self.func_desc_by_fi
         ]
         self.func_ref_decoders = [
-            self.build_slot_decoder(f["returns"], f.get("throws"))
+            self.build_slot_decoder(f["returns"], f.get("throws"), c.FUNCS[i])
             if (f is not None and self.fids[i] >= 0)
             else None
             for i, f in enumerate(self.func_desc_by_fi)
@@ -2713,6 +2781,12 @@ class _State:
         return entry[2] if entry is not None else qn
 
     def instance_by_name(self, qn, fields):
+        cls = self.host_type(qn)
+        if cls is not None and isinstance(cls, type) and issubclass(cls, BamlRef):
+            try:
+                return cls._alloc_from_mapping(fields)
+            except Exception:
+                pass
         return NativeObject(self.fqn(qn), fields)
 
     def name_of_host(self, cls):
@@ -2720,7 +2794,10 @@ class _State:
         origin = typing.get_origin(cls)
         if origin is not None:
             cls = origin
-        baml_qn = getattr(cls, "_baml_qn", None)
+        try:
+            baml_qn = getattr(cls, "_baml_qn", None)
+        except Exception:
+            baml_qn = None
         if baml_qn is not None:
             return baml_qn
         qn = self.class_qn.get(cls)
@@ -2939,14 +3016,6 @@ class _State:
             # Narrow union member by runtime kind / tid.
             t = self._narrow_union_member(t, kind, tid)
         if kind == _HANDLE_KIND_INSTANCE:
-            ref_cls = self.ref_class_by_tid.get(tid)
-            if ref_cls is not None:
-                return self.intern_proxy(
-                    hid,
-                    ("instance", tid),
-                    lambda st, h, tk: ref_cls._from_handle(st, h, tk),
-                )
-            # Fallback for classes without a generated *Ref class (e.g. generic/opaque).
             if tid < len(self.types):
                 td = self.types[tid]
                 qn = td["qualified_name"]
@@ -2970,6 +3039,16 @@ class _State:
                         )
                     finally:
                         self.lib.baml_lib_release(hid)
+            ref_cls = self.ref_class_by_tid.get(tid)
+            if ref_cls is not None:
+                return self.intern_proxy(
+                    hid,
+                    ("instance", tid),
+                    lambda st, h, tk: ref_cls._from_handle(st, h, tk),
+                )
+            # Fallback for classes without a generated *Ref class (e.g. generic/opaque).
+            if tid < len(self.types):
+                td = self.types[tid]
                 if td.get("kind") == "opaque":
                     qn = td["qualified_name"]
                     host_cls = self.host_type(qn)
@@ -3094,9 +3173,25 @@ class _State:
             fields[fname], p = self.decode_slot(b, p, None)
         return self.instance_by_name(class_name, fields), p
 
-    def build_slot_decoder(self, ret_t, throws_t=None):
+    def build_slot_decoder(self, ret_t, throws_t=None, fn_name=None):
+        ret_pnames = (
+            getattr(self.codecs, "FN_RETURN_PARAM_NAMES", {}).get(fn_name)
+            if fn_name is not None
+            else None
+        )
+
         def _dec(data):
-            return self.decode_slot(data, 0, ret_t)[0]
+            val = self.decode_slot(data, 0, ret_t)[0]
+            if ret_pnames is not None and type(val) is NativeClosure:
+                old = val._spec
+                if old.names != ret_pnames:
+                    new_spec = FnSpec(ret_pnames, old.key, optional=old.optional)
+                    ft = self.fn_types.get(old)
+                    if ft is not None:
+                        self.fn_types[new_spec] = ft
+                    val._spec = new_spec
+            return val
+
         if throws_t is not None:
             setattr(_dec, "throws", throws_t)
         return _dec
@@ -3105,6 +3200,8 @@ class _State:
         if not isinstance(v, BamlRef):
             return False
         k = t.get("kind")
+        if k == "alias":
+            return True
         kind = v._baml_inst_kind
         tid = v._baml_inst_tid
         if k == "class":
@@ -3113,15 +3210,36 @@ class _State:
             if kind != _HANDLE_KIND_LIST:
                 return False
             elem_t = getattr(v, "_elem_t", None)
-            return elem_t is None or self._type_key_of(elem_t) == self._type_key_of(t.get("of"))
+            want_of = t.get("of")
+            if (
+                elem_t is None
+                or elem_t.get("kind") == "alias"
+                or (want_of is not None and want_of.get("kind") in ("unknown", "alias"))
+            ):
+                return True
+            return self._type_key_of(elem_t) == self._type_key_of(want_of)
         if k == "map":
             if kind != _HANDLE_KIND_MAP:
                 return False
             key_t = getattr(v, "_key_t", None)
             val_t = getattr(v, "_val_t", None)
-            if key_t is not None and self._type_key_of(key_t) != self._type_key_of(t.get("key")):
-                return False
-            return val_t is None or self._type_key_of(val_t) == self._type_key_of(t.get("value"))
+            want_key = t.get("key")
+            want_val = t.get("value")
+            if (
+                key_t is not None
+                and key_t.get("kind") != "alias"
+                and want_key is not None
+                and want_key.get("kind") not in ("unknown", "alias")
+            ):
+                if self._type_key_of(key_t) != self._type_key_of(want_key):
+                    return False
+            if (
+                val_t is None
+                or val_t.get("kind") == "alias"
+                or (want_val is not None and want_val.get("kind") in ("unknown", "alias"))
+            ):
+                return True
+            return self._type_key_of(val_t) == self._type_key_of(want_val)
         if k == "tuple":
             if kind != _HANDLE_KIND_TUPLE:
                 return False
@@ -3130,7 +3248,10 @@ class _State:
                 return True
             want = t.get("items", ())
             return len(items_t) == len(want) and all(
-                self._type_key_of(a) == self._type_key_of(b) for a, b in zip(items_t, want)
+                a.get("kind") == "alias"
+                or b.get("kind") in ("unknown", "alias")
+                or self._type_key_of(a) == self._type_key_of(b)
+                for a, b in zip(items_t, want)
             )
         if k == "future":
             if kind != _HANDLE_KIND_FUTURE:
@@ -3162,7 +3283,7 @@ class _State:
         # 1. Existing live handles (`BamlRef`, `NativeClosure`, `NativeHandle`, `BamlOpaque`).
         if isinstance(v, BamlRef):
             v._require_live()
-            if k not in ("unknown", "interface", "erased"):
+            if k not in ("unknown", "interface", "erased", "alias"):
                 if k == "union":
                     if not any(self._matches_ref_type(m, v) for m in t["members"]):
                         bad_value("a union member", v)

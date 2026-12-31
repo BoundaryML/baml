@@ -15,13 +15,8 @@ async fn test_optional_round_trip_optional_int() {
 
 #[tokio::test]
 async fn test_optional_round_trip_optional_resume() {
-    let r = Resume {
-        name: "ada".to_string(),
-    };
-    assert_eq!(
-        round_trip_optional_resume(Some(r.clone())).await.unwrap(),
-        Some(r)
-    );
+    let r = Resume::new("ada").unwrap();
+    assert_eq!(round_trip_optional_resume(Some(&r)).await.unwrap(), Some(r));
     assert_eq!(round_trip_optional_resume(None).await.unwrap(), None);
 }
 
@@ -44,36 +39,25 @@ async fn test_optional_round_trip_optional_union() {
 
 #[tokio::test]
 async fn test_optional_round_trip_resume() {
-    let r = Resume {
-        name: "grace".to_string(),
-    };
+    let r = Resume::new("grace").unwrap();
     assert_eq!(round_trip_resume(r.clone()).await.unwrap(), r);
 }
 
 #[tokio::test]
 async fn test_optional_round_trip_optional_container() {
-    let c = OptionalContainer {
-        optional_int: None,
-        optional_class: Some(Resume {
-            name: "x".to_string(),
-        }),
-        optional_union: Some(IntOrString::String("y".to_string())),
-    };
+    let r = Resume::new("x").unwrap();
+    let c =
+        OptionalContainer::new(None, Some(&r), Some(IntOrString::String("y".to_string()))).unwrap();
     assert_eq!(round_trip_optional_container(c.clone()).await.unwrap(), c);
 }
 
 // SDK_PARITY_LINT(skip): exercises the Rust struct constructor and struct update syntax
 #[tokio::test]
 async fn test_optional_constructor_leaves_optional_fields_none_rust_only() {
-    let request = SetupLinkRequest::new("proj_1".to_string(), "staging".to_string());
-    assert_eq!(
-        request,
-        SetupLinkRequest {
-            project_id: "proj_1".to_string(),
-            name: "staging".to_string(),
-            max_deployments: None,
-        }
-    );
+    let request = SetupLinkRequest::new("proj_1", "staging", None).unwrap();
+    assert_eq!(request.project_id().unwrap(), "proj_1");
+    assert_eq!(request.name().unwrap(), "staging");
+    assert_eq!(request.max_deployments().unwrap(), None);
     assert_eq!(
         round_trip_setup_link_request(&request).await.unwrap(),
         request
@@ -83,35 +67,24 @@ async fn test_optional_constructor_leaves_optional_fields_none_rust_only() {
 // SDK_PARITY_LINT(skip): exercises the Rust struct constructor and struct update syntax
 #[tokio::test]
 async fn test_optional_constructor_with_struct_update_survives_new_optional_fields_rust_only() {
-    // The same caller source, compiled against the request before and
-    // after it gained `expires_in_days` and `label`: required fields go
-    // through `new`, optional ones through struct update syntax.
-    macro_rules! build_request {
-        ($request:ident) => {
-            $request {
-                max_deployments: Some(5),
-                ..$request::new("proj_1".to_string(), "staging".to_string())
-            }
-        };
-    }
-    let before = build_request!(SetupLinkRequest);
-    assert_eq!(before.max_deployments, Some(5));
+    // Under Bridge3 Format v7, generated classes are opaque `ObjectHandle`
+    // newtypes without public fields or struct update syntax; optional fields
+    // are set via setters and cleared via `clear_*`.
+    let before = SetupLinkRequest::new("proj_1", "staging", None).unwrap();
+    before.set_max_deployments(5).unwrap();
+    assert_eq!(before.max_deployments().unwrap(), Some(5));
     assert_eq!(
         round_trip_setup_link_request(&before).await.unwrap(),
         before
     );
 
-    let after = build_request!(SetupLinkRequestNext);
-    assert_eq!(
-        after,
-        SetupLinkRequestNext {
-            project_id: "proj_1".to_string(),
-            name: "staging".to_string(),
-            max_deployments: Some(5),
-            expires_in_days: None,
-            label: None,
-        }
-    );
+    let after = SetupLinkRequestNext::new("proj_1", "staging", None, None, None).unwrap();
+    after.set_max_deployments(5).unwrap();
+    assert_eq!(after.project_id().unwrap(), "proj_1");
+    assert_eq!(after.name().unwrap(), "staging");
+    assert_eq!(after.max_deployments().unwrap(), Some(5));
+    assert_eq!(after.expires_in_days().unwrap(), None);
+    assert_eq!(after.label().unwrap(), None);
     assert_eq!(
         round_trip_setup_link_request_next(&after).await.unwrap(),
         after

@@ -246,7 +246,7 @@ impl Encoder<'_> {
         out: &mut Vec<u8>,
     ) -> Result<Vec<HostValueHold>, String> {
         let mut e = self.enc(out);
-        let r = if classify_thrown(value) == ThrownKind::Panicked {
+        let r = if classify_thrown(value) == ThrownKind::Panicked || class_of(value).is_some() {
             e.put_panic_slot(value)
         } else {
             e.put_leaf_only_slot(value)

@@ -17,6 +17,7 @@
 //! — the opaque host error, rehydratable via `HostCallable::downcast_ref` on
 //! the same host.
 
+use baml_sdk::ListRef;
 use baml_sdk::host_callable_tests::{
     Person, ValidationError, call_callback_with_optional_args_all_set,
     call_callback_with_optional_args_all_unset, call_callback_with_optional_args_partially_set,
@@ -89,20 +90,13 @@ async fn test_baml_closure_is_a_native_callable_with_host_language_arguments() {
 #[tokio::test]
 async fn test_baml_closure_decodes_multiple_args_and_structured_return_values() {
     let build = make_pair_builder(30).await.unwrap();
-    assert_eq!(
-        build.call_sync((12, "Ada".to_string())).unwrap(),
-        Person {
-            name: "Ada".to_string(),
-            age: 42,
-        }
-    );
-    assert_eq!(
-        build.call_sync((5, "Grace".to_string())).unwrap(),
-        Person {
-            name: "Grace".to_string(),
-            age: 35,
-        }
-    );
+    let ada = build.call_sync((12, "Ada".to_string())).unwrap();
+    assert_eq!(ada.name().unwrap(), "Ada");
+    assert_eq!(ada.age().unwrap(), 42);
+
+    let grace = build.call_sync((5, "Grace".to_string())).unwrap();
+    assert_eq!(grace.name().unwrap(), "Grace");
+    assert_eq!(grace.age().unwrap(), 35);
 }
 
 #[tokio::test]
@@ -320,16 +314,8 @@ async fn test_host_callables_throwing_callable_bamlerror_wrapping_codegenned_cla
     // callback's declared throws class IS the closure's error type, so
     // returning `Err(ValidationError { .. })` is the typed-throw surface.
     let cb = |_x: i64| -> Result<String, ValidationError> {
-        Err(ValidationError {
-            code: 4,
-            message: "bad shape".to_string(),
-            fields: vec![
-                "name".to_string(),
-                "age".to_string(),
-                "email".to_string(),
-                "phone".to_string(),
-            ],
-        })
+        let fields = ListRef::<String>::new(["name", "age", "email", "phone"]).unwrap();
+        Err(ValidationError::new(4, "bad shape", &fields).unwrap())
     };
 
     let result = call_with_typed_throws(cb, 1).await.unwrap();
@@ -343,11 +329,8 @@ async fn test_host_callables_throwing_callable_bamlerror_propagates_back_with_ty
     // fields preserved on the pydantic instance — the engine transports it as
     // a real `ValidationError` class instance both directions, never
     // collapsing to a stringified HostCallable metadata blob.
-    let raised = ValidationError {
-        code: 7,
-        message: "propagated through".to_string(),
-        fields: vec!["x".to_string(), "y".to_string()],
-    };
+    let fields = ListRef::<String>::new(["x", "y"]).unwrap();
+    let raised = ValidationError::new(7, "propagated through", &fields).unwrap();
 
     let cb = {
         let raised = raised.clone();
@@ -362,9 +345,9 @@ async fn test_host_callables_throwing_callable_bamlerror_propagates_back_with_ty
     let baml_sdk::baml_bridge::Error::Thrown { value, .. } = err else {
         panic!("expected the typed throw, got {err}");
     };
-    assert_eq!(value.code, 7);
-    assert_eq!(value.message, "propagated through");
-    assert_eq!(value.fields, ["x", "y"]);
+    assert_eq!(value.code().unwrap(), 7);
+    assert_eq!(value.message().unwrap(), "propagated through");
+    assert_eq!(value.fields().unwrap().slice(0, 2).unwrap(), ["x", "y"]);
 }
 
 #[tokio::test]
@@ -521,12 +504,9 @@ async fn test_host_callables_class_callback_round_trips_pydantic_model() {
     // boundary: BAML encodes the `Person` for the engine→host call; the
     // Python dispatcher decodes it into the codegen-emitted pydantic model;
     // the user callback receives a `Person` instance.
-    let cb = |p: Person| format!("{} is {}", p.name, p.age);
+    let cb = |p: Person| format!("{} is {}", p.name().unwrap(), p.age().unwrap());
 
-    let person = Person {
-        name: "Ada".to_string(),
-        age: 37,
-    };
+    let person = Person::new("Ada", 37).unwrap();
     let result = call_with_class_callback(cb, person).await.unwrap();
     assert_eq!(result, "Ada is 37");
 }
@@ -549,7 +529,7 @@ async fn test_host_callables_call_repeatedly_invokes_callback_n_times() {
 
     let results = call_repeatedly(cb, 5).await.unwrap();
     assert_eq!(
-        results,
+        results.slice(0, 5).unwrap(),
         (0..5).map(|i| format!("item-{i}")).collect::<Vec<_>>()
     );
     assert_eq!(*invocations.lock().unwrap(), (0..5).collect::<Vec<i64>>());
@@ -571,7 +551,7 @@ async fn test_host_callables_call_repeatedly_with_zero_n_returns_empty_list() {
     };
 
     let results = call_repeatedly(cb, 0).await.unwrap();
-    assert_eq!(results, Vec::<String>::new());
+    assert_eq!(results.len().unwrap(), 0);
     assert_eq!(*invocations.lock().unwrap(), Vec::<i64>::new());
 }
 
@@ -649,12 +629,10 @@ async fn test_host_callables_optional_args_all_unset_apply_host_defaults() {
     // `callback(x)` supplies neither optional. Both are dropped before
     // dispatch, so the Python callback runs with only `x` and its own
     // defaults fill `y`/`z` (8 and 9), yielding `5*100 + 8*10 + 9 = 589`.
-    assert_eq!(
-        call_callback_with_optional_args_all_unset(optional_args_cb, 5)
-            .await
-            .unwrap(),
-        [589]
-    );
+    let results = call_callback_with_optional_args_all_unset(optional_args_cb, 5)
+        .await
+        .unwrap();
+    assert_eq!(results.slice(0, 1).unwrap(), [589]);
 }
 
 #[tokio::test]
@@ -665,22 +643,18 @@ async fn test_host_callables_optional_args_partially_set_deliver_by_name() {
     // value is delivered as a keyword and the omitted one falls back to the
     // host default (`y`→8, `z`→9) — including the case where the *leading*
     // optional `y` is skipped while `z` is supplied.
-    assert_eq!(
-        call_callback_with_optional_args_partially_set(optional_args_cb, 5)
-            .await
-            .unwrap(),
-        [529, 583]
-    );
+    let results = call_callback_with_optional_args_partially_set(optional_args_cb, 5)
+        .await
+        .unwrap();
+    assert_eq!(results.slice(0, 2).unwrap(), [529, 583]);
 }
 
 #[tokio::test]
 async fn test_host_callables_optional_args_all_set_deliver_both() {
     // `callback(x, y = 2, z = 3)` supplies both optionals; both arrive by
     // name and override the host defaults, yielding `500 + 20 + 3 = 523`.
-    assert_eq!(
-        call_callback_with_optional_args_all_set(optional_args_cb, 5)
-            .await
-            .unwrap(),
-        [523]
-    );
+    let results = call_callback_with_optional_args_all_set(optional_args_cb, 5)
+        .await
+        .unwrap();
+    assert_eq!(results.slice(0, 1).unwrap(), [523]);
 }

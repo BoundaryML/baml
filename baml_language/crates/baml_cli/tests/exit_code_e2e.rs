@@ -361,8 +361,8 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     assert!(!rust.contains("create_token_sync"), "{rust}");
     assert!(!rust.contains("pub fn create_token("), "{rust}");
     assert!(rust.contains("\"groupId\""), "{rust}");
-    assert!(rust.contains("pub next_cursor:"), "{rust}");
-    assert!(rust.contains("rename = \"nextCursor\""), "{rust}");
+    assert!(rust.contains("pub fn next_cursor("), "{rust}");
+    assert!(rust.contains("\"deploymentGroups.Page\""), "{rust}");
 
     let python = std::fs::read_to_string(
         tmp.path()
@@ -371,10 +371,9 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     .unwrap();
     assert!(python.contains("def create_token("), "{python}");
     assert!(python.contains("group_id"), "{python}");
+    assert!(python.contains("def next_cursor(self):"), "{python}");
     assert!(
-        python.contains(
-            "next_cursor: typing.Optional[str] = pydantic.Field(default=None, alias=\"nextCursor\")"
-        ),
+        python.contains("_baml_qn = \"deploymentGroups.Page\""),
         "{python}"
     );
 }

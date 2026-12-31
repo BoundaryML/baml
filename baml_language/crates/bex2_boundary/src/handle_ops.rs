@@ -565,6 +565,10 @@ pub fn list_set(lib: &Library, handle: u64, index: u64, bytes: &[u8]) -> Result<
             let live_arr = scope.get(r_arr);
             let live_elem = scope.get(r_elem);
             if let Some(elem_tp) = Worker::list_elem_type(live_arr)
+                && !matches!(
+                    unsafe { bex2_abi::abi::value_layout(live_elem) },
+                    Some(bex2_embed::heap::ObjectLayout::HostClosure)
+                )
                 && !scope.worker().is_type(live_elem, elem_tp)
             {
                 return Err(set_last_error(
@@ -614,6 +618,10 @@ pub fn list_insert(lib: &Library, handle: u64, index: u64, bytes: &[u8]) -> Resu
             let live_arr = scope.get(r_arr);
             let live_elem = scope.get(r_elem);
             if let Some(elem_tp) = Worker::list_elem_type(live_arr)
+                && !matches!(
+                    unsafe { bex2_abi::abi::value_layout(live_elem) },
+                    Some(bex2_embed::heap::ObjectLayout::HostClosure)
+                )
                 && !scope.worker().is_type(live_elem, elem_tp)
             {
                 return Err(set_last_error(
@@ -664,6 +672,10 @@ pub fn list_push(lib: &Library, handle: u64, bytes: &[u8]) -> Result<(), i32> {
             let live_arr = scope.get(r_arr);
             let live_elem = scope.get(r_elem);
             if let Some(elem_tp) = Worker::list_elem_type(live_arr)
+                && !matches!(
+                    unsafe { bex2_abi::abi::value_layout(live_elem) },
+                    Some(bex2_embed::heap::ObjectLayout::HostClosure)
+                )
                 && !scope.worker().is_type(live_elem, elem_tp)
             {
                 return Err(set_last_error(
@@ -946,7 +958,11 @@ pub fn map_set(lib: &Library, handle: u64, key_bytes: &[u8], val_bytes: &[u8]) -
                     ));
                 }
                 let live_val = scope.get(r_val);
-                if !scope.worker().is_type(live_val, vt) {
+                if !matches!(
+                    unsafe { bex2_abi::abi::value_layout(live_val) },
+                    Some(bex2_embed::heap::ObjectLayout::HostClosure)
+                ) && !scope.worker().is_type(live_val, vt)
+                {
                     return Err(set_last_error(
                         RC_ERR_TYPE_MISMATCH,
                         "type_mismatch",
@@ -1275,14 +1291,14 @@ fn format_repr<'s>(
     match unsafe { value_layout(val) } {
         Some(ObjectLayout::String | ObjectLayout::SmallString | ObjectLayout::StringSlice) => {
             if let Some(s) = scope.worker().str(val) {
-                out.push_str(&format!("{s:?}"));
+                let _ = std::fmt::Write::write_fmt(out, format_args!("{s:?}"));
             } else {
                 out.push_str("<string>");
             }
         }
         Some(ObjectLayout::Bytes) => {
             let len = Worker::bytes_len(val).unwrap_or(0);
-            out.push_str(&format!("bytes(len={len})"));
+            let _ = std::fmt::Write::write_fmt(out, format_args!("bytes(len={len})"));
         }
         Some(ObjectLayout::BigInt) => {
             if let Some(s) = scope.worker().format(val) {
@@ -1302,11 +1318,11 @@ fn format_repr<'s>(
                 .map(qualified_class_name)
                 .unwrap_or_else(|| "Instance".to_string());
             if is_cycle {
-                out.push_str(&format!("{cls_name}(<cycle>)"));
+                let _ = std::fmt::Write::write_fmt(out, format_args!("{cls_name}(<cycle>)"));
                 return;
             }
             if depth >= MAX_REPR_DEPTH {
-                out.push_str(&format!("{cls_name}(...)"));
+                let _ = std::fmt::Write::write_fmt(out, format_args!("{cls_name}(...)"));
                 return;
             }
             ancestors.push(r_val);
@@ -1336,7 +1352,7 @@ fn format_repr<'s>(
             let cls_name = class_of(val)
                 .map(qualified_class_name)
                 .unwrap_or_else(|| "Opaque".to_string());
-            out.push_str(&format!("<{cls_name}>"));
+            let _ = std::fmt::Write::write_fmt(out, format_args!("<{cls_name}>"));
         }
         Some(ObjectLayout::Array) => {
             if is_cycle {
@@ -1359,7 +1375,10 @@ fn format_repr<'s>(
                 format_repr(scope, r_it, depth + 1, ancestors, out);
             }
             if total > item_roots.len() {
-                out.push_str(&format!(", ... ({} more)", total - item_roots.len()));
+                let _ = std::fmt::Write::write_fmt(
+                    out,
+                    format_args!(", ... ({} more)", total - item_roots.len()),
+                );
             }
             out.push(']');
             ancestors.pop();
@@ -1393,7 +1412,10 @@ fn format_repr<'s>(
                 format_repr(scope, r_v, depth + 1, ancestors, out);
             }
             if total > entry_roots.len() {
-                out.push_str(&format!(", ... ({} more)", total - entry_roots.len()));
+                let _ = std::fmt::Write::write_fmt(
+                    out,
+                    format_args!(", ... ({} more)", total - entry_roots.len()),
+                );
             }
             out.push('}');
             ancestors.pop();
@@ -1432,7 +1454,7 @@ fn format_repr<'s>(
         Some(ObjectLayout::Future) => out.push_str("<future>"),
         Some(ObjectLayout::Type) => {
             let realized = unsafe { &(*value_as_raw_ptr(val).cast::<TypeObject>()).ty };
-            out.push_str(&format!("<type {realized}>"));
+            let _ = std::fmt::Write::write_fmt(out, format_args!("<type {realized}>"));
         }
         _ => out.push_str("<object>"),
     }

@@ -191,10 +191,38 @@ func (*ListRef[T]) BAMLCodec() (*Codec[*ListRef[T]], error) {
 	}, nil
 }
 
+// BAMLType makes *ListRef[T] work with baml_go.TypeOf.
+func (*ListRef[T]) BAMLType() baml_go.BAMLType {
+	return baml_go.ListBAMLType(baml_go.TypeOf[T]())
+}
+
 // AllocListRef explicitly allocates a live BAML list on the heap containing elems.
 func AllocListRef[T any](ctx context.Context, prog *Program, elems ...T) (*ListRef[T], error) {
 	if err := prog.Ensure(); err != nil {
 		return nil, err
+	}
+	if reflect.TypeFor[T]() == reflect.TypeFor[any]() {
+		typeJSON := []byte(`{"kind":"list","of":{"kind":"alias","qualified_name":"baml.json.json"}}`)
+		h, err := AllocTypedContainer(ctx, prog, typeJSON, len(elems), func(w *Writer) {
+			for _, el := range elems {
+				w.JSON(prog, el, 0)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		ops := ListOps[T]{
+			DecodeElem: func(r *Reader) T {
+				v := r.ReadSlotJSON(0)
+				if v == nil {
+					var zero T
+					return zero
+				}
+				return v.(T)
+			},
+			EncodeElem: func(w *Writer, v T) { w.JSON(prog, v, 0) },
+		}
+		return WrapListRef(prog, h, ops), nil
 	}
 	elemCodec, err := CodecFor[T]()
 	if err != nil {
@@ -203,6 +231,18 @@ func AllocListRef[T any](ctx context.Context, prog *Program, elems ...T) (*ListR
 	elemDesc, err := elemCodec.Type(prog)
 	if err != nil {
 		return nil, err
+	}
+	hasNil := false
+	for _, el := range elems {
+		if IsNilInput(el) {
+			hasNil = true
+			break
+		}
+	}
+	if hasNil {
+		if dm, ok := elemDesc.(map[string]any); !ok || dm["kind"] != "optional" {
+			elemDesc = map[string]any{"kind": "optional", "of": elemDesc}
+		}
 	}
 	typeJSON, err := json.Marshal(map[string]any{"kind": "list", "of": elemDesc})
 	if err != nil {
@@ -478,6 +518,11 @@ func (*MapRef[K, V]) BAMLCodec() (*Codec[*MapRef[K, V]], error) {
 	}, nil
 }
 
+// BAMLType makes *MapRef[K, V] work with baml_go.TypeOf.
+func (*MapRef[K, V]) BAMLType() baml_go.BAMLType {
+	return baml_go.MapBAMLType(baml_go.TypeOf[K](), baml_go.TypeOf[V]())
+}
+
 // AllocMapRef explicitly allocates a live BAML map on the heap from entries.
 func AllocMapRef[K comparable, V any](ctx context.Context, prog *Program, entries ...MapEntry[K, V]) (*MapRef[K, V], error) {
 	if err := prog.Ensure(); err != nil {
@@ -486,6 +531,43 @@ func AllocMapRef[K comparable, V any](ctx context.Context, prog *Program, entrie
 	kc, err := CodecFor[K]()
 	if err != nil {
 		return nil, err
+	}
+	if reflect.TypeFor[V]() == reflect.TypeFor[any]() {
+		kd, err := kc.Type(prog)
+		if err != nil {
+			return nil, err
+		}
+		typeJSON, err := json.Marshal(map[string]any{
+			"kind":  "map",
+			"key":   kd,
+			"value": map[string]any{"kind": "alias", "qualified_name": "baml.json.json"},
+		})
+		if err != nil {
+			return nil, err
+		}
+		h, err := AllocTypedContainer(ctx, prog, typeJSON, len(entries), func(w *Writer) {
+			for _, e := range entries {
+				kc.Encode(w, e.Key, 0)
+				w.JSON(prog, e.Value, 0)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		ops := MapOps[K, V]{
+			EncodeKey: func(w *Writer, k K) { kc.Encode(w, k, 0) },
+			DecodeKey: func(r *Reader) K { return kc.Decode(r, 0) },
+			DecodeVal: func(r *Reader) V {
+				v := r.ReadSlotJSON(0)
+				if v == nil {
+					var zero V
+					return zero
+				}
+				return v.(V)
+			},
+			EncodeVal: func(w *Writer, v V) { w.JSON(prog, v, 0) },
+		}
+		return WrapMapRef(prog, h, ops), nil
 	}
 	vc, err := CodecFor[V]()
 	if err != nil {
@@ -498,6 +580,18 @@ func AllocMapRef[K comparable, V any](ctx context.Context, prog *Program, entrie
 	vd, err := vc.Type(prog)
 	if err != nil {
 		return nil, err
+	}
+	hasNil := false
+	for _, e := range entries {
+		if IsNilInput(e.Value) {
+			hasNil = true
+			break
+		}
+	}
+	if hasNil {
+		if dm, ok := vd.(map[string]any); !ok || dm["kind"] != "optional" {
+			vd = map[string]any{"kind": "optional", "of": vd}
+		}
 	}
 	typeJSON, err := json.Marshal(map[string]any{"kind": "map", "key": kd, "value": vd})
 	if err != nil {
@@ -727,6 +821,11 @@ func WrapTuple2Ref[T0, T1 any](
 	})
 }
 
+// BAMLType makes *Tuple2Ref[T0, T1] work with baml_go.TypeOf.
+func (*Tuple2Ref[T0, T1]) BAMLType() baml_go.BAMLType {
+	return baml_go.TupleBAMLType(baml_go.TypeOf[T0](), baml_go.TypeOf[T1]())
+}
+
 // BAMLCodec makes *Tuple2Ref[T0, T1] usable inside containers and generic type arguments.
 func (*Tuple2Ref[T0, T1]) BAMLCodec() (*Codec[*Tuple2Ref[T0, T1]], error) {
 	c0, err := CodecFor[T0]()
@@ -885,6 +984,186 @@ func WrapTupleRef(
 	return InternWrapper(h, func(h *Handle) *TupleRef {
 		return &TupleRef{ObjectHandle: NewObjectHandle(prog, h), decoders: decoders}
 	})
+}
+
+// AllocTupleRef explicitly allocates an arbitrary-arity live BAML tuple on the heap.
+func AllocTupleRef(ctx context.Context, prog *Program, elems ...any) (*TupleRef, error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	itemDescs := make([]any, len(elems))
+	itemCodecs := make([]*erased, len(elems))
+	decoders := make([]func(*Reader) any, len(elems))
+	for i, el := range elems {
+		if el == nil {
+			itemDescs[i] = map[string]any{"kind": "null"}
+			itemCodecs[i] = nullCodec.erase()
+			decoders[i] = func(r *Reader) any { r.ReadSlotNull(); return nil }
+			continue
+		}
+		ec, err := reflectCodec(reflect.TypeOf(el), 0)
+		if err != nil {
+			return nil, err
+		}
+		desc, err := ec.typ(prog)
+		if err != nil {
+			return nil, err
+		}
+		itemDescs[i] = desc
+		itemCodecs[i] = ec
+		c := ec
+		decoders[i] = func(r *Reader) any { return c.decode(r, 0) }
+	}
+	typeJSON, err := json.Marshal(map[string]any{"kind": "tuple", "items": itemDescs})
+	if err != nil {
+		return nil, err
+	}
+	h, err := AllocTypedContainer(ctx, prog, typeJSON, len(elems), func(w *Writer) {
+		for i, el := range elems {
+			itemCodecs[i].encode(w, el, 0)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return WrapTupleRef(prog, h, decoders), nil
+}
+
+// MatchListHandle probes a live list handle (without consuming r) to verify its
+// runtime element type (for empty lists and optionality via non-mutating OOB
+// `list_set(h, ^uint64(0), probe)`) and every element via matchElem.
+func MatchListHandle(r *Reader, hid uint64, acceptsNull bool, probe []byte, matchElem func(*Reader) bool) bool {
+	if r == nil || r.prog == nil || r.prog.lib == nil || hid == 0 {
+		return false
+	}
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ob := getOpBuf()
+	defer putOpBuf(ob)
+	ob.inA = []byte{SlotNull}
+	nullRc := r.prog.lib.api.listSet(hid, ^uint64(0), ob)
+	if acceptsNull {
+		if nullRc == rcErrTypeMismatch {
+			return false
+		}
+	} else {
+		if nullRc == rcErrIndexOutOfBounds {
+			return false
+		}
+	}
+	if len(probe) > 0 {
+		ob.inA = probe
+		if r.prog.lib.api.listSet(hid, ^uint64(0), ob) == rcErrTypeMismatch {
+			return false
+		}
+	}
+	tmp := &Handle{id: hid, lib: r.prog.lib}
+	n, err := r.prog.lib.ListLen(ctx, tmp)
+	if err != nil {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		raw, err := r.prog.lib.ListGet(ctx, tmp, i)
+		if err != nil {
+			return false
+		}
+		er := Reader{B: raw, ctx: ctx, prog: r.prog, discard: true}
+		if !matchElem(&er) || er.err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchMapHandle probes a live map handle (without consuming r) to verify its
+// runtime value type (for empty maps & optionality) and every entry.
+func MatchMapHandle(r *Reader, hid uint64, acceptsNull bool, probe []byte, matchKey, matchVal func(*Reader) bool) bool {
+	if r == nil || r.prog == nil || r.prog.lib == nil || hid == 0 {
+		return false
+	}
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeKey := []byte{
+		SlotString, 18, 0, 0, 0,
+		'_', '_', 'b', 'a', 'm', 'l', '_', 'p', 'r', 'o', 'b', 'e', '_', 'k', 'e', 'y', '_', '_',
+	}
+	ob := getOpBuf()
+	defer putOpBuf(ob)
+	ob.inA = probeKey
+	hasRc := r.prog.lib.api.mapHas(hid, ob)
+	if hasRc == rcOK && ob.outU8 == 0 {
+		ob.inA = probeKey
+		ob.inB = []byte{SlotNull}
+		nrc := r.prog.lib.api.mapSet(hid, ob)
+		if nrc == rcOK {
+			ob.inA = probeKey
+			r.prog.lib.api.mapDelete(hid, ob)
+			if !acceptsNull {
+				return false
+			}
+		} else if nrc == rcErrTypeMismatch && acceptsNull {
+			return false
+		}
+		if len(probe) > 0 {
+			ob.inA = probeKey
+			ob.inB = probe
+			prc := r.prog.lib.api.mapSet(hid, ob)
+			if prc == rcOK {
+				ob.inA = probeKey
+				r.prog.lib.api.mapDelete(hid, ob)
+			} else if prc == rcErrTypeMismatch {
+				return false
+			}
+		}
+	}
+	tmp := &Handle{id: hid, lib: r.prog.lib}
+	raw, err := r.prog.lib.MapEntries(ctx, tmp)
+	if err != nil {
+		return false
+	}
+	er := Reader{B: raw, ctx: ctx, prog: r.prog, discard: true}
+	n := er.Len()
+	for i := 0; i < n; i++ {
+		if !matchKey(&er) || er.err != nil {
+			return false
+		}
+		if !matchVal(&er) || er.err != nil {
+			return false
+		}
+	}
+	return er.err == nil && er.P == len(er.B)
+}
+
+// MatchTupleHandle probes a live tuple handle (without consuming r) to verify
+// arity and every slot type, used for multi-tuple union decoding.
+func MatchTupleHandle(r *Reader, hid uint64, matchSlots ...func(*Reader) bool) bool {
+	if r == nil || r.prog == nil || r.prog.lib == nil || hid == 0 {
+		return false
+	}
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tmp := &Handle{id: hid, lib: r.prog.lib}
+	n, err := r.prog.lib.TupleLen(ctx, tmp)
+	if err != nil || n != len(matchSlots) {
+		return false
+	}
+	for i, matchSlot := range matchSlots {
+		raw, err := r.prog.lib.TupleGet(ctx, tmp, i)
+		if err != nil {
+			return false
+		}
+		er := Reader{B: raw, ctx: ctx, prog: r.prog, discard: true}
+		if !matchSlot(&er) || er.err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func (t *TupleRef) Len(ctx context.Context) (int, error) {

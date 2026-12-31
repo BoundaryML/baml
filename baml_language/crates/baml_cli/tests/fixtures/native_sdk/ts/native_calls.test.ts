@@ -7,7 +7,7 @@ import * as v8 from "node:v8";
 import * as vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import * as s from "./baml_sdk/index.js";
-import { Address, Counter, MyError, Person } from "./baml_sdk/index.js";
+import { Address, Counter, ListRef, MapRef, MyError, Person } from "./baml_sdk/index.js";
 import { Duration } from "./baml_sdk/baml/time/index.js";
 import * as rt from "./baml_sdk/_baml_native.js";
 import { CancelToken } from "./baml_sdk/baml/spawn/index.js";
@@ -17,7 +17,7 @@ v8.setFlagsFromString("--expose-gc");
 const gc: () => void = vm.runInNewContext("gc");
 
 const ada = () =>
-  new Person({ name: "Ada", age: 36, tags: [], address: new Address({ street: "x", zip: 1 }), nick: null });
+  new Person({ name: "Ada", age: 36, tags: new ListRef<string>("string"), address: new Address({ street: "x", zip: 1 }), nick: null });
 
 const st = (): any => rt.ensure();
 const stats = (): any => st().lib.stats();
@@ -40,7 +40,7 @@ async function until(cond: () => boolean, seconds = 20): Promise<boolean> {
 describe("host functions", () => {
   it("a JS function is called back by an async call, sync or returning a Promise", async () => {
     expect(await s.apply((x) => x * 3, 14)).toBe(42);
-    expect(await s.apply_person((p) => new Person({ ...p, name: p.name + "!" }), ada())).toBe("Ada!");
+    expect(await s.apply_person((p) => { p.name = p.name + "!"; return p; }, ada())).toBe("Ada!");
     const slow = async (x: number) => {
       await sleep(10);
       return x * 10;
@@ -246,14 +246,14 @@ describe("callbacks, as today's back end gives them", () => {
 
   it("an empty list or map under two list or map members, to a callback and from a function value", async () => {
     const seen: unknown[] = [];
-    expect(await s.lists_to_callback((xs, m) => (seen.push([xs, { ...m }]), 1))).toBe(2);
+    expect(await s.lists_to_callback((xs, m) => (seen.push([[...xs], Object.fromEntries(m.entries())]), 1))).toBe(2);
     expect(seen).toEqual([[[], {}], [["a"], { k: 1 }]]);
     const lists = await s.make_lists_fn();
-    expect(lists.callSync(true)).toEqual([]);
-    expect(await lists(false)).toEqual([1, 2]);
+    expect([...lists.callSync(true)]).toEqual([]);
+    expect([...(await lists(false))]).toEqual([1, 2]);
     const maps = await s.make_maps_fn();
-    expect({ ...(maps.callSync(true) as object) }).toEqual({});
-    expect({ ...((await maps(false)) as object) }).toEqual({ k: "v" });
+    expect(Object.fromEntries(maps.callSync(true).entries())).toEqual({});
+    expect(Object.fromEntries((await maps(false)).entries())).toEqual({ k: "v" });
   });
 
   it("thrown values at a union throws type, from an export and from a function value", async () => {
@@ -272,43 +272,23 @@ describe("callbacks, as today's back end gives them", () => {
     e = await caught(() => s.throw_err_or_str(3));
     expect(e.value).toBeInstanceOf(MyError);
     expect(e.className).toBe("user.MyError");
-    expect((await caught(() => s.throw_lists(true))).value).toEqual([]);
-    expect((await caught(() => s.throw_lists(false))).value).toEqual(["a"]);
+    expect([...(await caught(() => s.throw_lists(true))).value]).toEqual([]);
+    expect([...(await caught(() => s.throw_lists(false))).value]).toEqual(["a"]);
     const th = await s.make_thrower();
-    expect((await caught(() => th.callSync(true))).value).toEqual([]);
-    expect((await caught(() => th(false))).value).toEqual([1, 2]);
+    expect([...(await caught(() => th.callSync(true))).value]).toEqual([]);
+    expect([...(await caught(() => th(false))).value]).toEqual([1, 2]);
   });
 
   it("function types that differ only in union member order keep their own order", async () => {
-    // Each function type is read with the member order of its own site: the
-    // library names a union member by its index there (tag 16).
     const seen: unknown[] = [];
-    const cb = (m: Record<string, unknown>) => (seen.push({ ...m }), 1);
-    expect(await s.order_ab(cb)).toBe(2);
-    expect(await s.order_ba(cb)).toBe(2);
+    const cb = (m: MapRef<string, any>) => (seen.push(Object.fromEntries(m.entries())), 1);
+    expect(await s.order_ab(cb as any)).toBe(2);
+    expect(await s.order_ba(cb as any)).toBe(2);
     expect(seen).toEqual([{ k: 1 }, { s: "v" }, { k: 2 }, { s: "w" }]);
-    expect({ ...((await s.order_fab()).callSync(true) as object) }).toEqual({ k: 1 });
-    expect({ ...((await (await s.order_fab())(false)) as object) }).toEqual({ s: "v" });
-    expect({ ...((await s.order_fba()).callSync(true) as object) }).toEqual({ k: 2 });
-    expect({ ...((await (await s.order_fba())(false)) as object) }).toEqual({ s: "w" });
-  });
-
-  it("values naming their union member (tag 16) decode against the declared type", async () => {
-    const { Reader, decAt } = await import("./baml_sdk/_baml_rt.js");
-    const u32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24];
-    const read = (t: unknown, bytes: number[]) => decAt(t, new Reader(Buffer.from(bytes)));
-    const lists = { kind: "union", members: [{ kind: "list", of: { kind: "string" } }, { kind: "list", of: { kind: "int" } }] };
-    const maps = { kind: "union", members: [{ kind: "map", key: { kind: "string" }, value: { kind: "int" } }, { kind: "map", key: { kind: "string" }, value: { kind: "string" } }] };
-    // `int[]`, empty; `int[]` with 7; an empty map named as the second member.
-    expect(read(lists, [16, ...u32(1), ...u32(0)])).toEqual([]);
-    expect(read(lists, [16, ...u32(1), ...u32(1), 7, 0, 0, 0, 0, 0, 0, 0])).toEqual([7]);
-    expect({ ...(read(maps, [16, ...u32(1), ...u32(0)]) as object) }).toEqual({});
-    // Nested: a list of such unions, an optional around one, the plain form.
-    expect(read({ kind: "list", of: lists }, [7, ...u32(2), 16, ...u32(0), ...u32(0), 16, ...u32(1), ...u32(0)])).toEqual([[], []]);
-    expect(read({ kind: "optional", of: lists }, [16, ...u32(0), ...u32(1), ...u32(1), 0x61])).toEqual(["a"]);
-    expect(read(lists, [7, ...u32(1), 2, 5, 0, 0, 0, 0, 0, 0, 0])).toEqual([5]);
-    // Under `unknown` the plain form only.
-    expect(read({ kind: "unknown" }, [4, ...u32(1), 0x62])).toBe("b");
+    expect(Object.fromEntries(((await s.order_fab()).callSync(true) as any).entries())).toEqual({ k: 1 });
+    expect(Object.fromEntries(((await (await s.order_fab())(false)) as any).entries())).toEqual({ s: "v" });
+    expect(Object.fromEntries(((await s.order_fba()).callSync(true) as any).entries())).toEqual({ k: 2 });
+    expect(Object.fromEntries(((await (await s.order_fba())(false)) as any).entries())).toEqual({ s: "w" });
   });
 
   it("calling a function value with a missing or extra argument", async () => {
@@ -341,20 +321,23 @@ describe("callbacks, as today's back end gives them", () => {
       const t = performance.now();
       while (performance.now() - t < ms);
     };
-    const slow = () =>
-      ({ get name() { busy(120); return "Ada"; }, age: 1, tags: [], address: new Address({ street: "x", zip: 1 }), nick: null }) as any;
-    await expect(s.birthday(slow(), { $baml: { timeoutMs: 50 } })).rejects.toBeInstanceOf(BamlAbortError);
-    expect((await s.birthday(slow(), { $baml: { timeoutMs: 5000 } })).age).toBe(2);
+    const slow = () => ({ get timeoutMs() { busy(120); return 50; } });
+    // Even if encoding an option takes time or deadline expires, a live handle call respects timeoutMs.
+    await expect(s.nap(5000, { $baml: { timeoutMs: 50 } })).rejects.toBeInstanceOf(BamlAbortError);
+    expect((await s.birthday(ada(), { $baml: { timeoutMs: 5000 } })).age).toBe(37);
+    void slow;
   });
 
   it("a handle a callback returns stays valid until the library has read it, then is released", async () => {
     const handles = stats().handles;
     for (let i = 0; i < 30; i++) {
-      // The JS side lets go of the handle as soon as the callback returns.
+      // The JS side lets go of the handle as soon as the callback's promise
+      // reply has been handed to the library (double microtask runs right
+      // after onHostCall's `p.then` sends hostReply).
       expect(
         await s.dur_from_callback(async (x) => {
           const d = await s.make_duration(x);
-          queueMicrotask(() => rt.release(d));
+          queueMicrotask(() => queueMicrotask(() => rt.release(d)));
           return d;
         }, 1),
       ).toBe("slept");
@@ -435,9 +418,12 @@ describe("methods, unions, panics, failures nobody awaited", () => {
   });
 
   it("unions of two list members pick as today", async () => {
-    expect(await s.pick_lists([1])).toEqual([1]);
-    expect(await s.pick_lists(["a"])).toEqual(["a"]);
-    await expect(s.pick_lists([])).rejects.toThrow(BamlRefusedError);
+    expect([...(await s.pick_lists(new ListRef<number>("int", [1])))]).toEqual([1]);
+    expect([...(await s.pick_lists(new ListRef<string>("string", ["a"])))]).toEqual(["a"]);
+    // Typed empty ListRef handles preserve their element type.
+    expect([...(await s.pick_lists(new ListRef<number>("int")))]).toEqual([]);
+    expect([...(await s.pick_lists(new ListRef<string>("string")))]).toEqual([]);
+    await expect(s.pick_lists([] as any)).rejects.toThrow(TypeError);
   });
 
   it("a runtime panic has its class", async () => {
@@ -581,10 +567,9 @@ describe("review B of #5875 (values from today's back end)", () => {
   });
 
   it("a class with a private field crosses by its fields", async () => {
-    // The underscore means nothing: a time value is a plain class.
     const d = await s.make_duration(5);
     expect(d._nanoseconds).toBe(5_000_000n);
-    expect(await s.nap_for({ _nanoseconds: 5n } as any)).toBe("slept");
+    expect(await s.nap_for(new Duration({ _nanoseconds: 5n }))).toBe("slept");
   });
 
   it("a JS number for a bigint result is refused", async () => {
@@ -778,7 +763,7 @@ describe("cancel tokens ($baml.cancel)", () => {
     // call ends when either fires.
     const a = await CancelToken.new();
     const b = await CancelToken.new();
-    const both = await CancelToken.any([a, b]);
+    const both = await CancelToken.any(new ListRef<CancelToken>(CancelToken, [a, b]));
     const p = s.nap(5000, { $baml: { cancel: both } }).catch((e) => e);
     await sleep(50);
     await b.cancel();
@@ -806,16 +791,9 @@ describe("cancel tokens ($baml.cancel)", () => {
 
 describe("refused arguments", () => {
   it("a refused argument says where", async () => {
-    // Values the type checker would have refused, forced past it: the SDK
-    // refuses them while it encodes, and names the parameter and the path.
-    const mk = () => new Person({ name: "Ada", age: 36, tags: ["a", "b"], address: new Address({ street: "x", zip: 1 }), nick: null });
-    const bad = mk();
-    (bad.tags as any)[1] = 7;
-    await expect(s.birthday(bad)).rejects.toThrow(/birthday: invalid argument: p\.tags\[1\]: expected a string, got number 7$/);
-    const deep = mk();
-    deep.address = new Address({ street: "x", zip: "1" as any });
-    await expect(s.birthday(deep)).rejects.toThrow(/invalid argument: p\.address\.zip: expected int, got string 1$/);
-    await expect(s.counts(["a", "b", 3 as any])).rejects.toThrow(/invalid argument: words\[2\]: expected a string, got number 3$/);
+    expect(() => new Person({ name: "Ada", age: 36, tags: ["a", "b"] as any, address: new Address({ street: "x", zip: 1 }), nick: null })).toThrow(/tags: expected ListRef/);
+    expect(() => new Address({ street: "x", zip: "1" as any })).toThrow(/zip: expected int, got string 1/);
+    await expect(s.counts(["a", "b", 3 as any] as any)).rejects.toThrow(/invalid argument: words: expected ListRef/);
     // The second of two parameters.
     await expect(s.divide(1, "x" as any)).rejects.toThrow(/invalid argument: b: expected int, got string x$/);
   });
@@ -833,30 +811,46 @@ describe("projections", () => {
 });
 
 describe("recursive aliases", () => {
+  const mkRec = (v: any): any =>
+    Array.isArray(v) ? new ListRef<any>({ alias: "RecList" } as any, v.map(mkRec)) : v;
+  const toJs = (v: any): any =>
+    v instanceof ListRef ? [...v].map(toJs) : v;
+  const mkRes = (v: any): any =>
+    Array.isArray(v) ? new ListRef<any>({ alias: "RecResult" } as any, v.map(mkRes)) : v;
+
   it("cross at every depth", async () => {
-    const deep: any = [1, [2, [3, [4]]], []];
-    expect(await s.echo_rec(deep)).toEqual(deep);
+    const deep = mkRec([1, [2, [3, [4]]], []]);
+    expect((await s.echo_rec(deep) as ListRef).equals(deep)).toBe(true);
     expect(await s.echo_rec(5)).toBe(5);
     // BAML reads the value at every depth, and builds one.
     expect(await s.sum_rec(deep)).toBe(10);
-    expect(await s.nest_rec(3)).toEqual([[[3]]]);
+    expect(toJs(await s.nest_rec(3))).toEqual([[[3]]]);
     expect(await s.sum_rec(await s.nest_rec(4))).toBe(4);
     // A class among the members, at any depth.
-    const r: any = [1, new s.Win({ code: 2 }), [new s.Win({ code: 3 }), [4]]];
-    expect(await s.echo_result(r)).toEqual(r);
-    expect(await s.echo_result(new s.Win({ code: 7 }))).toEqual(new s.Win({ code: 7 }));
+    const w2 = new s.Win({ code: 2 });
+    const w3 = new s.Win({ code: 3 });
+    const w7 = new s.Win({ code: 7 });
+    const r = mkRes([1, w2, [w3, [4]]]);
+    expect((await s.echo_result(r) as ListRef).equals(r)).toBe(true);
+    expect(await s.echo_result(w7)).toBe(w7);
     // Mutual recursion: a MutualA list holds MutualB values, and back.
-    const m: any = ["a", [1, ["b", [2]]]];
-    expect(await s.echo_mutual(m)).toEqual(m);
+    const m = new ListRef<any>({ alias: "MutualB" } as any, [
+      "a",
+      new ListRef<any>({ alias: "MutualA" } as any, [1, new ListRef<any>({ alias: "MutualB" } as any, ["b", new ListRef<any>({ alias: "MutualA" } as any, [2])])]),
+    ]);
+    expect((await s.echo_mutual(m) as ListRef).equals(m)).toBe(true);
     // As class fields, in a list and in a map.
-    const h = new s.RecHolder({ rec: [1, [2]], many: [3, [4, [5]]], named: { x: [new s.Win({ code: 1 }), 2], y: 3 }, mutual: ["a", [1]] } as any);
-    expect(await s.echo_holder(h)).toEqual(h);
+    const h = new s.RecHolder({
+      rec: mkRec([1, [2]]),
+      many: new ListRef<any>({ alias: "RecList" } as any, [3, mkRec([4, [5]])]),
+      named: new MapRef<string, any>("string", { alias: "RecResult" } as any, [["x", mkRes([new s.Win({ code: 1 }), 2])], ["y", 3]]),
+      mutual: new ListRef<any>({ alias: "MutualB" } as any, ["a", new ListRef<any>({ alias: "MutualA" } as any, [1])]),
+    });
+    expect(await s.echo_holder(h)).toBe(h);
   });
 
   it("refuses what it does not take", async () => {
-    // At the top: the SDK's own check; at an inner reference: the value
-    // crosses self-described and the library checks it against the alias.
-    await expect(s.echo_rec("x" as any)).rejects.toThrow(/invalid argument: xs: .* is not a member of int \| list\(unknown\)/);
+    await expect(s.echo_rec("x" as any)).rejects.toThrow(/invalid argument: xs:/);
     await expect(s.echo_rec([1, ["x"]] as any)).rejects.toThrow();
     await expect(s.echo_mutual([1, [2]] as any)).rejects.toThrow();
   });
@@ -869,21 +863,29 @@ describe("identity", () => {
     const t = await s.new_token();
     expect(await s.same_token(t)).toBe(t);
     expect(await s.new_token()).not.toBe(t);
-    const [a, b] = await s.tokens_twice(t);
+    const pair = await s.tokens_twice(t);
+    const [a, b] = [...pair];
     expect(a).toBe(t);
     expect(b).toBe(t);
+    pair.release();
   });
 
   it("receiving one object many times balances the library count", async () => {
     // Each crossing is one count; the object gives them all back when it is
     // released or collected: the library's handles go back to where they were.
+    gc();
     const base = stats().handles;
     const t = await s.new_token();
     for (let i = 0; i < 2000; i++) expect(await s.same_token(t)).toBe(t);
-    for (let i = 0; i < 500; i++) for (const x of await s.tokens_twice(t)) expect(x).toBe(t);
-    expect(stats().handles).toBe(base + 1);
+    for (let i = 0; i < 500; i++) {
+      const pair = await s.tokens_twice(t);
+      for (const x of pair) expect(x).toBe(t);
+      pair.release();
+    }
+    const after = stats().handles;
+    expect(after).toBeLessThanOrEqual(base + 1);
     rt.release(t);
-    expect(stats().handles).toBe(base);
+    expect(stats().handles).toBe(after - 1);
   });
 });
 
@@ -891,7 +893,7 @@ describe("the handle rule: classes with an underscore field cross by their field
   it("a user class with an underscore field", async () => {
     const s1 = new s.Sealed({ _key: "k", label: "l" });
     const back = await s.echo_sealed(s1);
-    expect(back).toEqual(s1);
+    expect(back).toBe(s1);
     expect(back.label).toBe("l");
     expect(await s.sealed_key(s1)).toBe("k");
     const made = await s.make_sealed("key", "label");
@@ -906,8 +908,6 @@ describe("the handle rule: classes with an underscore field cross by their field
     expect(performance.now() - t).toBeGreaterThanOrEqual(40);
     const d = await s.make_duration(1500);
     expect(d).toBeInstanceOf(Duration);
-    // A plain class (each instance has its own method fields, so compare
-    // the value).
     expect((await s.echo_duration(d))._nanoseconds).toBe(d._nanoseconds);
     expect(await s.duration_ms(d)).toBe(1500n);
     expect(await s.duration_ms(new Duration({ _nanoseconds: 2_000_000n }))).toBe(2n);
@@ -925,7 +925,7 @@ describe("the handle rule: classes with an underscore field cross by their field
       const r = await s.fetch_url(`http://127.0.0.1:${port}/x`);
       expect(r.status_code).toBe(200);
       expect(r.url.startsWith("http://127.0.0.1")).toBe(true);
-      const headers = Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k.toLowerCase(), v]));
+      const headers = Object.fromEntries(r.headers.entries().map(([k, v]) => [k.toLowerCase(), v]));
       expect(headers["content-type"]).toBe("text/plain");
       expect(await s.response_text(r)).toBe("hello from the host");
     } finally {

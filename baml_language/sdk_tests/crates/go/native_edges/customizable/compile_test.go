@@ -17,19 +17,19 @@ import (
 // NA = int?; and unions the library writes as one type (E0 | E0.A, also
 // nullable and as a class field, E0.A | E0.B, E0[] | E0.A[]).
 var (
-	_ func(context.Context, *baml_sdk.StringOrIntOrBool, ...baml_go.CallOption) (*baml_sdk.StringOrIntOrBool, error) = baml_sdk.Direct
-	_                                                                                                                  = baml_sdk.RoundTripHolder
-	_                                                                                                                  = baml_sdk.Ib
-	_                                                                                                                  = baml_sdk.ThroughAlias
-	_                                                                                                                  = baml_sdk.NestedList
-	_                                                                                                                  = baml_sdk.DefTwo
-	_                                                                                                                  = baml_sdk.WithDefTwoA
-	_ func(context.Context, int64, ...baml_go.CallOption) ([]int64, error)                                             = baml_sdk.WithNew
-	_                                                                                                                  = baml_sdk.GivesLists
-	_ func(context.Context, *baml_sdk.IntOrBool, ...baml_go.CallOption) (*baml_sdk.IntOrBool, error)                   = baml_sdk.FlatRepeated
-	_ func(context.Context, baml_sdk.IntOrBool, ...baml_go.CallOption) (baml_sdk.IntOrBool, error)                     = baml_sdk.FlatAliasRepeated
-	_ func(context.Context, *baml_sdk.IntOrBool, ...baml_go.CallOption) (*baml_sdk.IntOrBool, error)                   = baml_sdk.FlatDeepNull
-	_ func(context.Context, *int64, ...baml_go.CallOption) (*int64, error)                                             = baml_sdk.FlatNullableAlias
+	_ func(context.Context, baml_sdk.BoolOrIntOrString, ...baml_go.CallOption) (baml_sdk.BoolOrIntOrString, error) = baml_sdk.Direct
+	_                                                                                                              = baml_sdk.RoundTripHolder
+	_                                                                                                              = baml_sdk.Ib
+	_                                                                                                              = baml_sdk.ThroughAlias
+	_                                                                                                              = baml_sdk.NestedList
+	_                                                                                                              = baml_sdk.DefTwo
+	_                                                                                                              = baml_sdk.WithDefTwoA
+	_ func(context.Context, int64, ...baml_go.CallOption) (*baml_sdk.ListRef[int64], error)                        = baml_sdk.WithNew
+	_                                                                                                              = baml_sdk.GivesLists
+	_ func(context.Context, baml_sdk.BoolOrInt, ...baml_go.CallOption) (baml_sdk.BoolOrInt, error)                 = baml_sdk.FlatRepeated
+	_ func(context.Context, baml_sdk.BoolOrInt, ...baml_go.CallOption) (baml_sdk.BoolOrInt, error)                 = baml_sdk.FlatAliasRepeated
+	_ func(context.Context, baml_sdk.BoolOrInt, ...baml_go.CallOption) (baml_sdk.BoolOrInt, error)                 = baml_sdk.FlatDeepNull
+	_ func(context.Context, *int64, ...baml_go.CallOption) (*int64, error)                                         = baml_sdk.FlatNullableAlias
 )
 
 // SDK_PARITY_LINT(skip): a build check of the package the Go native back end generates, which no other SDK has

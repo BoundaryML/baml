@@ -521,7 +521,7 @@ fn emit_native(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStream, S
     let mut seen_from: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     if !is_generic && !has_host_callable {
-        seen_from.insert(format!("&{}", ident));
+        seen_from.insert(format!("&{ident}"));
         from_impls.push(quote! {
             impl ::std::convert::From<&#ident> for #ident {
                 fn from(value: &#ident) -> Self {
@@ -575,6 +575,7 @@ fn emit_native(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStream, S
                     let ref_key = format!("&{key}");
                     if !is_hc && seen_from.insert(ref_key) {
                         from_impls.push(quote! {
+                            #[allow(clippy::clone_on_copy)]
                             impl #bounded_generics ::std::convert::From<&#payload>
                                 for #ident #type_generics
                             {
@@ -586,6 +587,7 @@ fn emit_native(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStream, S
                         if !is_generic {
                             let enc = crate::native::encode(ty, &quote! { *self }, ctx);
                             slot_impls.push(quote! {
+                                #[allow(clippy::explicit_auto_deref)]
                                 impl crate::baml_bridge::SlotInput<#ident> for &#payload {
                                     fn encode_slot(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
                                         #enc

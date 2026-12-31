@@ -241,6 +241,7 @@ impl<'a> Parser<'a> {
 }
 
 /// One type, as a shape spells it.
+#[allow(dead_code)]
 pub(crate) fn parse_ty(shape: &str) -> Option<ShapeTy> {
     let mut p = Parser::new(shape);
     let ty = p.ty()?;

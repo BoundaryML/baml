@@ -423,7 +423,7 @@ function unsupportedToken(token: unknown): never {
   throw new TypeError(`unsupported TypeScript type token: ${rendered}`);
 }
 
-const PRIMITIVE_TOKENS = new Set(["int", "float", "string", "bool", "null", "bytes", "uint8array", "bigint", "unknown"]);
+const PRIMITIVE_TOKENS = new Set(["int", "float", "string", "bool", "null", "bytes", "uint8array", "bigint", "unknown", "never"]);
 
 function descOfToken(st: State, token: any): any {
   if (token instanceof BamlType) return descOfToken(st, token._token);
@@ -433,11 +433,26 @@ function descOfToken(st: State, token: any): any {
   if (token === Uint8Array) return { kind: "bytes" };
   if (typeof token === "string") {
     if (token === "uint8array") return { kind: "bytes" };
+    if (token === "json") return { kind: "alias", qualified_name: "baml.json.json" };
     if (PRIMITIVE_TOKENS.has(token)) return { kind: token };
     return unsupportedToken(token);
   }
   if (typeof token === "function") return namedDesc(st, token, []);
   if (token !== null && typeof token === "object") {
+    if ("alias" in token && typeof token.alias === "string") {
+      return { kind: "alias", qualified_name: token.alias };
+    }
+    if ("fn" in token && token.fn !== null && typeof token.fn === "object") {
+      const params = Array.isArray(token.fn.params)
+        ? token.fn.params.map((p: any) => descOfToken(st, p))
+        : [];
+      return {
+        kind: "function",
+        params,
+        returns: descOfToken(st, token.fn.returns ?? "null"),
+        throws: descOfToken(st, token.fn.throws ?? "never"),
+      };
+    }
     if ("class" in token) {
       const args = token.args === undefined ? [] : token.args;
       if (!Array.isArray(args)) return unsupportedToken(token);
@@ -2115,14 +2130,37 @@ export class State {
       case "list": {
         if (v._kind !== HANDLE_KIND_LIST) return false;
         const elemT = (v as ListRef)._elemT;
-        return elemT === undefined || this.typeKeyOf(elemT) === this.typeKeyOf(t.of);
+        if (
+          elemT === undefined ||
+          elemT.kind === "alias" ||
+          t.of?.kind === "unknown" ||
+          t.of?.kind === "alias"
+        ) {
+          return true;
+        }
+        return this.typeKeyOf(elemT) === this.typeKeyOf(t.of);
       }
       case "map": {
         if (v._kind !== HANDLE_KIND_MAP) return false;
         const keyT = (v as MapRef)._keyT;
         const valT = (v as MapRef)._valT;
-        if (keyT !== undefined && this.typeKeyOf(keyT) !== this.typeKeyOf(t.key)) return false;
-        return valT === undefined || this.typeKeyOf(valT) === this.typeKeyOf(t.value);
+        if (
+          keyT !== undefined &&
+          keyT.kind !== "alias" &&
+          t.key?.kind !== "unknown" &&
+          t.key?.kind !== "alias"
+        ) {
+          if (this.typeKeyOf(keyT) !== this.typeKeyOf(t.key)) return false;
+        }
+        if (
+          valT === undefined ||
+          valT.kind === "alias" ||
+          t.value?.kind === "unknown" ||
+          t.value?.kind === "alias"
+        ) {
+          return true;
+        }
+        return this.typeKeyOf(valT) === this.typeKeyOf(t.value);
       }
       case "tuple": {
         if (v._kind !== HANDLE_KIND_TUPLE) return false;
@@ -2131,7 +2169,13 @@ export class State {
         const want = t.items ?? [];
         return (
           itemsT.length === want.length &&
-          itemsT.every((a: any, i: number) => this.typeKeyOf(a) === this.typeKeyOf(want[i]))
+          itemsT.every(
+            (a: any, i: number) =>
+              a?.kind === "alias" ||
+              want[i]?.kind === "unknown" ||
+              want[i]?.kind === "alias" ||
+              this.typeKeyOf(a) === this.typeKeyOf(want[i]),
+          )
         );
       }
       case "future": {
@@ -2143,6 +2187,7 @@ export class State {
       }
       case "unknown":
       case "interface":
+      case "alias":
         return true;
       default:
         return false;
@@ -3472,7 +3517,7 @@ export class State {
         if (/^missing required argument `/.test(msg)) {
           throw new BamlInvalidArgumentError(`${fqn}: ${msg}`, { value: msg, className: "baml.errors.InvalidArgument" });
         }
-        if (/was not issued with (?:this parameter's|the) exact type/.test(msg)) {
+        if (/was not issued with (?:this parameter's|the) exact type|does not match expected type/.test(msg)) {
           throw new BamlError(`baml.errors.TypeMismatch: ${fqn}: ${msg}`, { value: msg, className: "baml.errors.TypeMismatch" });
         }
         throw new BamlRefusedError(`${fqn}: ${msg}`, { value: msg });
@@ -3824,6 +3869,17 @@ function checkTimeout(timeoutMs: unknown): number {
 }
 
 function describeThrown(value: unknown): string {
+  if (value instanceof BamlRef) {
+    try {
+      if ("message" in value) {
+        const msg = (value as Record<string, unknown>).message;
+        if (typeof msg === "string") return msg;
+      }
+      return value.repr();
+    } catch {
+      return String(value);
+    }
+  }
   try {
     return typeof value === "string" ? value : (JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? `${v}n` : v)) ?? String(value));
   } catch {

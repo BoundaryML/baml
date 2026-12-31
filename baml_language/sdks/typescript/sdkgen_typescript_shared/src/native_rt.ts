@@ -197,6 +197,14 @@ export function checkJson(v: unknown): void {
       for (let k = x.length - 1; k >= 0; k--) stack.push([x[k], `${at}[${k}]`, depth + 1]);
       continue;
     }
+    if (
+      typeof x === "object" &&
+      x !== null &&
+      typeof (x as { _kind?: unknown })._kind === "number" &&
+      ((x as { _kind: number })._kind === 4 || (x as { _kind: number })._kind === 5)
+    ) {
+      continue;
+    }
     if (typeof x === "object" && (Object.getPrototypeOf(x) === Object.prototype || Object.getPrototypeOf(x) === null)) {
       for (const [k, y] of Object.entries(x as Record<string, unknown>)) stack.push([y, `${at}[${JSON.stringify(k)}]`, depth + 1]);
       continue;

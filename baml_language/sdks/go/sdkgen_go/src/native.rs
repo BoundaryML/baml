@@ -1409,7 +1409,7 @@ impl<'a> NativeRenderer<'a> {
 
     // ------------------------------------------------------------ recursive aliases
 
-    fn alias_body(&self, name: &Name) -> (GoTy, bool) {
+    pub(crate) fn alias_body(&self, name: &Name) -> (GoTy, bool) {
         let Symbol::TypeAlias(alias) = &self.pool[name] else {
             unreachable!("a recursive alias reference names an alias")
         };
@@ -1482,7 +1482,7 @@ impl<'a> NativeRenderer<'a> {
         type_key(&self.expand_aliases(ty, &mut Vec::new()))
     }
 
-    fn alias_codec(&mut self, name: &Name) -> (String, String) {
+    pub(crate) fn alias_codec(&mut self, name: &Name) -> (String, String) {
         if let Some(pair) = self.alias_codecs.get(name) {
             return pair.clone();
         }
@@ -1498,7 +1498,11 @@ impl<'a> NativeRenderer<'a> {
         let (body, defined) = self.alias_body(name);
         let body_go = self.go_type(&body, &owner);
         let value = if defined {
-            format!("{body_go}(v)")
+            if body_go.starts_with('*') {
+                format!("({body_go})(v)")
+            } else {
+                format!("{body_go}(v)")
+            }
         } else {
             "v".to_string()
         };
@@ -1773,7 +1777,12 @@ impl<'a> NativeRenderer<'a> {
             GoTy::DynamicUnion { key, nullable } => {
                 self.native_import();
                 self.register_members(key.members(), owner);
-                if *nullable {
+                let has_json = key.members().iter().any(|m| matches!(m, GoTy::Json));
+                if has_json {
+                    line(format!(
+                        "\u{1}w.DynamicUnionWithJSON({NATIVE}.Program, {value}, {depth})"
+                    ))
+                } else if *nullable {
                     line(format!("\u{1}w.Any({NATIVE}.Program, {value}, {depth})"))
                 } else {
                     format!(
@@ -1887,6 +1896,7 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
+    #[allow(clippy::only_used_in_recursion)]
     fn register_members(&mut self, members: &[GoTy], owner: &BaseName) {
         for member in members {
             match member {
@@ -2341,7 +2351,7 @@ impl<'a> NativeRenderer<'a> {
                     format!("\u{1}r.ReadSlotBigIntLiteral({literal})")
                 }
             },
-            GoTy::Json => format!("\u{1}r.ReadSlotAny({depth})"),
+            GoTy::Json => format!("\u{1}r.ReadSlotJSON({depth})"),
             GoTy::HostValue => {
                 self.runtime_import();
                 format!("{}(\u{1}r)", self.host_value_decoder())
@@ -2368,7 +2378,9 @@ impl<'a> NativeRenderer<'a> {
                 let decoder = self.media_decoder(*kind);
                 format!("{decoder}(\u{1}r, {depth})")
             }
-            GoTy::Class(name, args) if args.is_empty() && self.bridge3_class_has_handle_ty(name) => {
+            GoTy::Class(name, args)
+                if args.is_empty() && self.bridge3_class_has_handle_ty(name) =>
+            {
                 self.decode_slot_expr(ty, owner, "\u{1}r")
             }
             GoTy::TypedUnion(_)
@@ -2383,7 +2395,10 @@ impl<'a> NativeRenderer<'a> {
             }
             GoTy::DynamicUnion { key, nullable } => {
                 self.register_members(key.members(), owner);
-                if *nullable {
+                let has_json = key.members().iter().any(|m| matches!(m, GoTy::Json));
+                if has_json {
+                    format!("\u{1}r.ReadSlotJSON({depth})")
+                } else if *nullable {
                     format!("\u{1}r.ReadSlotAny({depth})")
                 } else {
                     format!(
@@ -3562,7 +3577,8 @@ mod tests {
             "{native_functions}"
         );
         assert!(
-            native_functions.contains("func (*Box[T]) BAMLCodec() (*bamllib.Codec[*Box[T]], error)"),
+            native_functions
+                .contains("func (*Box[T]) BAMLCodec() (*bamllib.Codec[*Box[T]], error)"),
             "{native_functions}"
         );
         assert!(!native_functions.contains("CallDynamic"));
@@ -3653,7 +3669,10 @@ mod tests {
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         let manifest = file(&generated, "native/native.go");
-        assert!(functions.contains("type IntOrString interface"), "{functions}");
+        assert!(
+            functions.contains("type IntOrString interface"),
+            "{functions}"
+        );
         assert!(
             functions.contains("BAMLDecodeIntOrStringSlot(r)"),
             "{functions}"
@@ -4499,11 +4518,7 @@ mod tests {
             ),
             class(
                 &person,
-                vec![
-                    ("name", Ty::String),
-                    ("age", Ty::Int),
-                    ("team", cls(&team)),
-                ],
+                vec![("name", Ty::String), ("age", Ty::Int), ("team", cls(&team))],
             ),
             class(&free_plan, vec![("max_teams", Ty::Int)]),
             class(
@@ -4521,10 +4536,7 @@ mod tests {
             ),
             class(
                 &account,
-                vec![
-                    ("owner", cls(&person)),
-                    ("billing", Ty::TypeAlias(billing.clone())),
-                ],
+                vec![("owner", cls(&person)), ("billing", Ty::TypeAlias(billing))],
             ),
             class(&cache_entry, vec![("key", Ty::String), ("hits", Ty::Int)]),
             class(&progress, vec![("step", Ty::Int), ("label", Ty::String)]),
@@ -4533,10 +4545,7 @@ mod tests {
                 &document,
                 vec![("title", Ty::String), ("payload", Ty::Uint8Array)],
             ),
-            class(
-                &invalid_age,
-                vec![("age", Ty::Int), ("reason", Ty::String)],
-            ),
+            class(&invalid_age, vec![("age", Ty::Int), ("reason", Ty::String)]),
             function(
                 &user("rename_team"),
                 vec![argument("t", cls(&team)), argument("new_name", Ty::String)],
@@ -4588,8 +4597,16 @@ mod tests {
                 cls(&document),
             ),
             set_adult_age,
-            function(&user("echo_string"), vec![argument("s", Ty::String)], Ty::String),
-            function(&user("echo_bigint"), vec![argument("n", Ty::Bigint)], Ty::Bigint),
+            function(
+                &user("echo_string"),
+                vec![argument("s", Ty::String)],
+                Ty::String,
+            ),
+            function(
+                &user("echo_bigint"),
+                vec![argument("n", Ty::Bigint)],
+                Ty::Bigint,
+            ),
             function(
                 &user("make_pair"),
                 vec![argument("a", Ty::Int), argument("b", Ty::String)],
@@ -4623,7 +4640,10 @@ mod tests {
             "ToGo(",
             "FromGo(",
         ] {
-            assert!(!fns.contains(forbidden), "unexpected {forbidden} in:\n{fns}");
+            assert!(
+                !fns.contains(forbidden),
+                "unexpected {forbidden} in:\n{fns}"
+            );
         }
 
         // If `go` is installed, verify `go vet ./...` and `go test -c` on both
@@ -4761,8 +4781,20 @@ func TestCompileSurface(t *testing.T) {
         // 1. `reflect` package with a wide 14-arm union (including classes with ReflectedType/Media fields)
         let r_type = reflect("Type");
         let r_arms = [
-            "Array", "Class", "Enum", "Float", "Function", "Int", "Literal", "Map", "Media",
-            "Null", "Primitive", "String", "Tuple", "Union",
+            "Array",
+            "Class",
+            "Enum",
+            "Float",
+            "Function",
+            "Int",
+            "Literal",
+            "Map",
+            "Media",
+            "Null",
+            "Primitive",
+            "String",
+            "Tuple",
+            "Union",
         ];
         let mut symbols: Vec<(Name, Symbol)> = Vec::new();
         let mut r_union_members = Vec::new();
@@ -4781,7 +4813,7 @@ func TestCompileSurface(t *testing.T) {
         symbols.push((
             r_type.clone(),
             Symbol::TypeAlias(baml_sdkgen_types::TypeAlias {
-                name: r_type.clone(),
+                name: r_type,
                 resolves_to: Ty::Union(r_union_members.into()),
                 recursive: true,
                 origin: origin(),
@@ -4903,7 +4935,9 @@ func TestCompileSurface(t *testing.T) {
             "{baml_nat}"
         );
         assert!(
-            baml_nat.contains("baml_go.ReturnedFunction[func(context.Context, ...baml_go.CallOption) (T, error)]"),
+            baml_nat.contains(
+                "baml_go.ReturnedFunction[func(context.Context, ...baml_go.CallOption) (T, error)]"
+            ),
             "{baml_nat}"
         );
 

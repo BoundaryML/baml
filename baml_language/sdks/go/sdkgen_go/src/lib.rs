@@ -23,8 +23,8 @@ use std::{
 use baml_base::{ConcreteMediaKind, Name as BaseName};
 pub use baml_sdkgen_types::DEFAULT_PACKAGE_NAME;
 use baml_sdkgen_types::{
-    Class, ClassCrossing, Enum, Function, FunctionArgument, Name, NamingConvention,
-    SkipWarning, Symbol, SymbolPool, Ty, TypeAlias,
+    Class, ClassCrossing, Enum, Function, FunctionArgument, Name, NamingConvention, SkipWarning,
+    Symbol, SymbolPool, Ty, TypeAlias,
 };
 use baml_type::{ParamTy, RESERVED_USER_PACKAGE};
 
@@ -42,9 +42,7 @@ mod formatting;
 pub use formatting::GoGenerationError;
 use names::{BamlFqn, GoName, GoNameKind, GoNames, GoPackageName, GoVisibility};
 use packages::{GoPackage, GoPackages};
-use rendering::{
-    CallbackTypeParameterIdent, GeneratorIdent, GoImports, ReferenceWrapperMethod,
-};
+use rendering::{CallbackTypeParameterIdent, GeneratorIdent, GoImports, ReferenceWrapperMethod};
 use types::{
     GoFunctionKey, GoLiteral, GoTupleKey, GoTy, GoTypeProjection, GoUnionKey, literal_surface,
 };
@@ -2562,7 +2560,10 @@ fn render_types(
 
     let mut out = String::from(BANNER);
     let _ = writeln!(out, "package {}\n", context.current_package.as_str());
-    out.push_str(&native::used_imports(&type_renderer.imports.render(), &body));
+    out.push_str(&native::used_imports(
+        &type_renderer.imports.render(),
+        &body,
+    ));
     out.push_str(&body);
     native::plain_aliases(&out)
 }

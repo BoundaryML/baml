@@ -886,10 +886,12 @@ func (r *Reader) AdoptHandle(id uint64) *Handle {
 		r.Failf("a zero handle")
 		return nil
 	}
-	h := r.prog.lib.newHandle(id)
 	if r.discard {
-		h.Release()
-	} else if r.generic {
+		r.prog.lib.releaseRaw(id)
+		return nil
+	}
+	h := r.prog.lib.newHandle(id)
+	if r.generic {
 		r.handles = append(r.handles, h)
 	}
 	return h

@@ -26,16 +26,16 @@ pub mod slot_tag {
     pub const BYTES: u8 = 5;
     /// Flat arbitrary-precision integer leaf (both directions): `u8` negative + `u32` len + LE magnitude bytes.
     pub const BIGINT: u8 = 6;
-    /// Listed enum variant: `u32` type_id + `u32` variant_idx.
+    /// Listed enum variant: `u32` `type_id` + `u32` `variant_idx`.
     pub const ENUM: u8 = 7;
-    /// Unlisted enum variant: `str` enum_name + `str` variant_name.
+    /// Unlisted enum variant: `str` `enum_name` + `str` `variant_name`.
     pub const UNLISTED_ENUM: u8 = 8;
-    /// Host -> Lib live heap handle: `u64` handle_id.
+    /// Host -> Lib live heap handle: `u64` `handle_id`.
     pub const HANDLE: u8 = 9;
-    /// Lib -> Host live heap handle: `u64` handle_id + `u8` handle_kind + `u32` type_id
+    /// Lib -> Host live heap handle: `u64` `handle_id` + `u8` `handle_kind` + `u32` `type_id`
     /// (`u32::MAX` for unnamed handles: list/map/tuple/fn/future).
     pub const REF_HANDLE: u8 = 10;
-    /// Host -> Lib host function id: `u64` host_fn_id.
+    /// Host -> Lib host function id: `u64` `host_fn_id`.
     pub const HOST_FUNCTION: u8 = 11;
     /// Host value token (both directions): `u64` token.
     pub const HOST_VALUE: u8 = 12;
@@ -44,7 +44,7 @@ pub mod slot_tag {
     /// Omitted optional argument (export calls, callable invocations, and host callbacks): 0 payload bytes.
     pub const OMITTED: u8 = 14;
     /// Flat panic record (no handles, non-recursive):
-    /// `str` class_name + `u32` field_count + (`str` field_name + flat leaf slot)*.
+    /// `str` `class_name` + `u32` `field_count` + (`str` `field_name` + flat leaf slot)*.
     pub const PANIC_RECORD: u8 = 15;
 }
 

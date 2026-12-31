@@ -30,4 +30,3 @@ func TestEverythingReturnsToZero(t *testing.T) {
 	})
 	t.Logf("host functions %d, host values %d, handles %d, library %v", l.HostFnCount(), l.HostValueCount(), l.HandleCount(), stats())
 }
-

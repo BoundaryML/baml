@@ -117,6 +117,36 @@ func (r *Reader) thrown(kind string) (string, string, any, uint32) {
 		if m, ok := v["message"].(string); ok {
 			message = m
 		}
+	default:
+		var h *Handle
+		if hc, ok := value.(handleCarrier); ok {
+			h = hc.Handle()
+		} else if raw, ok := value.(*Handle); ok {
+			h = raw
+		}
+		if h != nil && r.prog != nil && r.prog.lib != nil {
+			ctx := context.Background()
+			if refTypeID != ^uint32(0) && int(refTypeID) < len(r.prog.lib.desc.Types) {
+				for idx, f := range r.prog.lib.desc.Types[refTypeID].Fields {
+					if f.Name == "message" {
+						if rawField, err := r.prog.lib.FieldGet(ctx, h, refTypeID, uint32(idx)); err == nil {
+							fr := Reader{B: rawField, prog: r.prog}
+							if fr.PeekSlotTag() == int(SlotString) {
+								if s := fr.ReadSlotString(); fr.err == nil {
+									message = s
+								}
+							}
+						}
+						break
+					}
+				}
+			}
+			if message == "" {
+				if rep, err := r.prog.lib.Repr(ctx, h); err == nil {
+					message = rep
+				}
+			}
+		}
 	}
 	return className, message, value, refTypeID
 }
@@ -221,6 +251,68 @@ func (r *Reader) ReadSlotAny(depth int) any {
 			return nil
 		}
 		if hkind == HandleKindInstance && r.prog != nil {
+			if r.prog.lib != nil && int(typeID) < len(r.prog.lib.desc.Types) {
+				qn := r.prog.lib.desc.Types[typeID].QualifiedName
+				switch qn {
+				case "baml.media.Image", "baml.media.Audio", "baml.media.Video", "baml.media.Pdf":
+					defer h.Release()
+					ctx := r.ctx
+					if ctx == nil {
+						ctx = context.Background()
+					}
+					readOptStr := func(idx uint32) *string {
+						if r.err != nil {
+							return nil
+						}
+						b, err := r.prog.lib.FieldGet(ctx, h, typeID, idx)
+						if err != nil {
+							r.Fail(err)
+							return nil
+						}
+						fr := Reader{B: b, ctx: ctx, prog: r.prog}
+						if fr.PeekSlotTag() == int(SlotNull) {
+							return nil
+						}
+						s := fr.ReadSlotString()
+						if fr.err != nil {
+							r.Fail(fr.err)
+							return nil
+						}
+						return &s
+					}
+					readOptBytes := func(idx uint32) []byte {
+						if r.err != nil {
+							return nil
+						}
+						b, err := r.prog.lib.FieldGet(ctx, h, typeID, idx)
+						if err != nil {
+							r.Fail(err)
+							return nil
+						}
+						fr := Reader{B: b, ctx: ctx, prog: r.prog}
+						if fr.PeekSlotTag() == int(SlotNull) {
+							return nil
+						}
+						raw := fr.ReadSlotBytes()
+						if fr.err != nil {
+							r.Fail(fr.err)
+							return nil
+						}
+						return raw
+					}
+					url, raw, b64, mime, name := readOptStr(0), readOptBytes(1), readOptStr(2), readOptStr(3), readOptStr(4)
+					switch qn {
+					case "baml.media.Image":
+						return baml_go.NewImageFromNativeFields(url, raw, b64, mime, name)
+					case "baml.media.Audio":
+						return baml_go.NewAudioFromNativeFields(url, raw, b64, mime, name)
+					case "baml.media.Video":
+						return baml_go.NewVideoFromNativeFields(url, raw, b64, mime, name)
+					case "baml.media.Pdf":
+						return baml_go.NewPdfFromNativeFields(url, raw, b64, mime, name)
+					}
+				}
+			}
 			if dec, ok := r.prog.refDecoders[typeID]; ok {
 				return dec(h)
 			}
@@ -243,6 +335,70 @@ func (r *Reader) ReadSlotAny(depth int) any {
 		r.Failf("unknown wire slot tag %d", tag)
 		return nil
 	}
+}
+
+// ReadSlotJSON reads one flat Format v7 slot as a plain Go JSON value,
+// recursively decoding JSON list/map handles into `[]any` and `map[string]any`.
+func (r *Reader) ReadSlotJSON(depth int) any {
+	if !r.Enter(depth) {
+		return nil
+	}
+	if r.PeekSlotTag() == int(SlotRefHandle) {
+		hid, hkind, _, ok := r.PeekSlotRefHandle()
+		if ok && (hkind == HandleKindList || hkind == HandleKindMap) && r.prog != nil && r.prog.lib != nil {
+			r.P += 14 // consume SlotRefHandle (1+8+1+4)
+			h := r.AdoptHandle(hid)
+			if h == nil {
+				return nil
+			}
+			defer h.Release()
+			ctx := r.ctx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if hkind == HandleKindList {
+				n, err := r.prog.lib.ListLen(ctx, h)
+				if err != nil {
+					r.Fail(err)
+					return nil
+				}
+				out := make([]any, n)
+				for i := 0; i < n && r.err == nil; i++ {
+					raw, err := r.prog.lib.ListGet(ctx, h, i)
+					if err != nil {
+						r.Fail(err)
+						return nil
+					}
+					er := Reader{B: raw, ctx: ctx, prog: r.prog}
+					out[i] = er.ReadSlotJSON(depth + 1)
+					if er.err != nil {
+						r.Fail(er.err)
+						return nil
+					}
+				}
+				return out
+			}
+			raw, err := r.prog.lib.MapEntries(ctx, h)
+			if err != nil {
+				r.Fail(err)
+				return nil
+			}
+			er := Reader{B: raw, ctx: ctx, prog: r.prog}
+			n := er.Len()
+			out := make(map[string]any, n)
+			for i := 0; i < n && er.err == nil; i++ {
+				k := er.ReadSlotString()
+				v := er.ReadSlotJSON(depth + 1)
+				out[k] = v
+			}
+			if er.err != nil {
+				r.Fail(er.err)
+				return nil
+			}
+			return out
+		}
+	}
+	return r.ReadSlotAny(depth)
 }
 
 type visitKey struct {
@@ -339,6 +495,63 @@ func (w *Writer) JSON(p *Program, v any, depth int) {
 		return
 	}
 	w.writeJSON(p, reflect.ValueOf(v), nil, "$", depth)
+}
+
+// DynamicUnionWithJSON writes v for a dynamic union containing baml.json.json
+// alongside other members (such as media, enums, or class handles).
+func (w *Writer) DynamicUnionWithJSON(p *Program, v any, depth int) {
+	if w.err != nil {
+		return
+	}
+	switch x := v.(type) {
+	case baml_go.Image:
+		imageCodec.Encode(w, x, depth)
+		return
+	case *baml_go.Image:
+		if x == nil {
+			w.WriteSlotNull()
+		} else {
+			imageCodec.Encode(w, *x, depth)
+		}
+		return
+	case baml_go.Audio:
+		audioCodec.Encode(w, x, depth)
+		return
+	case *baml_go.Audio:
+		if x == nil {
+			w.WriteSlotNull()
+		} else {
+			audioCodec.Encode(w, *x, depth)
+		}
+		return
+	case baml_go.Video:
+		videoCodec.Encode(w, x, depth)
+		return
+	case *baml_go.Video:
+		if x == nil {
+			w.WriteSlotNull()
+		} else {
+			videoCodec.Encode(w, *x, depth)
+		}
+		return
+	case baml_go.Pdf:
+		pdfCodec.Encode(w, x, depth)
+		return
+	case *baml_go.Pdf:
+		if x == nil {
+			w.WriteSlotNull()
+		} else {
+			pdfCodec.Encode(w, *x, depth)
+		}
+		return
+	}
+	if p != nil {
+		if enc, ok := p.encoderFor(v); ok {
+			enc(w, v, depth)
+			return
+		}
+	}
+	w.JSON(p, v, depth)
 }
 
 func validateJSON(v reflect.Value, active map[visitKey]bool, path string, depth int) error {
@@ -497,6 +710,62 @@ func (w *Writer) writeJSON(p *Program, v reflect.Value, active map[visitKey]bool
 		w.WriteSlotFloat(f)
 	case reflect.String:
 		w.WriteSlotString(v.String())
+	case reflect.Slice:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			w.Failf("encode baml.json.json at %s: byte slices are not JSON", path)
+			return
+		}
+		if p == nil || p.lib == nil {
+			w.Failf("encode baml.json.json at %s: slice requires a loaded library", path)
+			return
+		}
+		ctx := w.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		n := v.Len()
+		h, err := AllocTypedContainer(ctx, p, []byte(`{"kind":"list","of":{"kind":"alias","qualified_name":"baml.json.json"}}`), n, func(iw *Writer) {
+			for i := 0; i < n && iw.err == nil; i++ {
+				iw.writeJSON(p, v.Index(i), active, fmt.Sprintf("%s[%d]", path, i), depth+1)
+			}
+		})
+		if err != nil {
+			w.Fail(err)
+			return
+		}
+		w.WriteSlotHandle(h)
+		h.Release()
+	case reflect.Map:
+		if v.Type().Key().Kind() != reflect.String {
+			w.Failf("encode baml.json.json at %s: map keys must be strings, got %s", path, v.Type().Key())
+			return
+		}
+		if p == nil || p.lib == nil {
+			w.Failf("encode baml.json.json at %s: map requires a loaded library", path)
+			return
+		}
+		ctx := w.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		keys := v.MapKeys()
+		sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+		h, err := AllocTypedContainer(ctx, p, []byte(`{"kind":"map","key":{"kind":"string"},"value":{"kind":"alias","qualified_name":"baml.json.json"}}`), len(keys), func(iw *Writer) {
+			for _, k := range keys {
+				if iw.err != nil {
+					break
+				}
+				ks := k.String()
+				iw.WriteSlotString(ks)
+				iw.writeJSON(p, v.MapIndex(k), active, fmt.Sprintf("%s.%s", path, ks), depth+1)
+			}
+		})
+		if err != nil {
+			w.Fail(err)
+			return
+		}
+		w.WriteSlotHandle(h)
+		h.Release()
 	default:
 		w.Failf("encode baml.json.json at %s: unsupported Go type %s (construct a *ListRef or *MapRef handle explicitly)", path, v.Type())
 	}
@@ -547,9 +816,52 @@ func (w *Writer) anyReflect(p *Program, v reflect.Value, active map[visitKey]boo
 			w.WriteSlotBytes(v.Bytes())
 			return
 		}
-		w.Failf("plain Go slice %s cannot cross the BAML ABI; construct a *ListRef explicitly", v.Type())
+		if p == nil || p.lib == nil {
+			w.Failf("plain Go slice %s cannot cross the BAML ABI; construct a *ListRef explicitly", v.Type())
+			return
+		}
+		ctx := w.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		n := v.Len()
+		h, err := AllocTypedContainer(ctx, p, []byte(`{"kind":"list","of":{"kind":"unknown"}}`), n, func(iw *Writer) {
+			for i := 0; i < n && iw.err == nil; i++ {
+				iw.anyWrite(p, v.Index(i).Interface(), active, depth+1)
+			}
+		})
+		if err != nil {
+			w.Fail(err)
+			return
+		}
+		w.WriteSlotHandle(h)
+		h.Release()
 	case reflect.Map:
-		w.Failf("plain Go map %s cannot cross the BAML ABI; construct a *MapRef explicitly", v.Type())
+		if p == nil || p.lib == nil || v.Type().Key().Kind() != reflect.String {
+			w.Failf("plain Go map %s cannot cross the BAML ABI; construct a *MapRef explicitly", v.Type())
+			return
+		}
+		ctx := w.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		keys := v.MapKeys()
+		sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+		h, err := AllocTypedContainer(ctx, p, []byte(`{"kind":"map","key":{"kind":"string"},"value":{"kind":"unknown"}}`), len(keys), func(iw *Writer) {
+			for _, k := range keys {
+				if iw.err != nil {
+					break
+				}
+				iw.WriteSlotString(k.String())
+				iw.anyWrite(p, v.MapIndex(k).Interface(), active, depth+1)
+			}
+		})
+		if err != nil {
+			w.Fail(err)
+			return
+		}
+		w.WriteSlotHandle(h)
+		h.Release()
 	default:
 		w.Failf("values of Go type %s cannot cross dynamically yet", v.Type())
 	}

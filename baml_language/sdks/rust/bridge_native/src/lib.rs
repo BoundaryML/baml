@@ -37,8 +37,8 @@ pub use error::{
 };
 pub use function::{BamlFunction, CallOptions, CancelHandle, FunctionArgs, Handle};
 pub use handles::{
-    DecodeMapKey, FnRef, FutureAwait, FutureRef, ListRef, MapRef, ObjectHandle,
-    RefObject, SlotInput, TupleRef, WeakHandle, WeakRef, handle_kind,
+    DecodeMapKey, FnRef, FutureAwait, FutureRef, ListRef, MapRef, ObjectHandle, RefObject,
+    SlotInput, TupleRef, WeakHandle, WeakRef, handle_kind,
 };
 pub use host::{HostCallable, HostCallback, HostValue, markers};
 // reexports
@@ -236,6 +236,15 @@ pub mod codec {
     /// `Ok(None)` when the value is not of this type (the caller may read
     /// it again as another type from the same position).
     pub trait FromDynamic: Sized {
+        /// Whether this type accepts a `null` slot (e.g. `Option<T>`, `()`, `Value`).
+        const ACCEPTS_NULL: bool = false;
+
+        /// Optional static Format v7 wire slot for a representative value of this
+        /// type, used to probe empty list handles (`baml_lib_list_set(h, u64::MAX, ...)`).
+        fn probe_slot() -> Option<&'static [u8]> {
+            None
+        }
+
         fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError>;
     }
 

@@ -122,13 +122,13 @@ type cEvent struct {
 }
 
 type callBuf struct {
-	args   Writer
-	reply  Writer
-	out    []byte
-	res    cResult
-	argv   [8]uintptr
-	wt     waiter
-	reader Reader
+	args    Writer
+	reply   Writer
+	out     []byte
+	res     cResult
+	argv    [8]uintptr
+	wt      waiter
+	reader  Reader
 	discard func(status uint32, data []byte)
 	read    epochRead
 	reading bool

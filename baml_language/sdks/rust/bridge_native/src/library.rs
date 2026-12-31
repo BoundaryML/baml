@@ -3028,7 +3028,8 @@ fn runtime_error_message(linked: &Arc<Linked>, value: &Value) -> String {
             && let Some(def) = linked.described(*type_id)
             && let TypeKind::Class(fields) = &def.kind
             && let Some(idx) = fields.iter().position(|(name, _)| name == "message")
-            && let Ok(raw) = obj.field_get_bytes(*type_id, idx as u32)
+            && let Ok(idx) = u32::try_from(idx)
+            && let Ok(raw) = obj.field_get_bytes(*type_id, idx)
         {
             let mut r = Reader::new(&raw, linked);
             if let Ok(msg) = <String as super::codec::Decode>::decode(&mut r) {
