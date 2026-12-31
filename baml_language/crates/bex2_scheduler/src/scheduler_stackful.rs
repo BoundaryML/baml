@@ -23,7 +23,6 @@ pub(super) use crate::stack::{
 use crate::{
     deque::ChaseLevDeque,
     park::{GlobalQueue, OSWorkerParker, ParkHost, SchedulerParkState, Watchdog},
-    pkg_init::InitEntry,
     roots::RootTaskOutcome,
     switch::{baml_rt_finalizer_loop_trampoline, baml_rt_task_boot_trampoline, enter_task},
     task::{BexTask, RunItem},
@@ -689,7 +688,7 @@ impl BexScheduler {
         }
         #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
         self.run_root(worker, true, |task| {
-            InitEntry::Function(init_fn).install(task);
+            crate::pkg_init::InitEntry::Function(init_fn).install(task);
         });
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
