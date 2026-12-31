@@ -4256,12 +4256,53 @@ pub mod __glue {
         }
     }
 
+    /// Runs `f` on the stack of the worker's thread and catches a panic. BAML tasks
+    /// have small stacks without a guard page, so Rust code that needs more would
+    /// overwrite the memory of another task.
+    ///
+    /// # Safety
+    /// Compiled BAML called this, so the task is on its own stack.
+    unsafe fn catch_on_thread_stack<R>(
+        ctx: *mut BamlCtx,
+        f: impl FnOnce() -> R,
+    ) -> std::thread::Result<R> {
+        struct Call<F, R> {
+            f: Option<F>,
+            result: Option<std::thread::Result<R>>,
+        }
+        unsafe extern "C" fn run<F: FnOnce() -> R, R>(call: *mut c_void) {
+            let call = unsafe { &mut *call.cast::<Call<F, R>>() };
+            call.result = call
+                .f
+                .take()
+                .map(|f| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
+        }
+        fn entry<F: FnOnce() -> R, R>(_: &Call<F, R>) -> unsafe extern "C" fn(*mut c_void) {
+            run::<F, R>
+        }
+
+        let mut call = Call {
+            f: Some(f),
+            result: None,
+        };
+        let run = entry(&call);
+        let data = (&raw mut call).cast();
+        unsafe {
+            if ctx.is_null() {
+                run(data);
+            } else {
+                ffi::baml_native_rt_on_thread_stack(ctx, run, data);
+            }
+        }
+        call.result.expect("the call ran")
+    }
+
     /// Catches any Rust unwind in a bare-scalar synchronous `extern "C"` shim and
     /// converts the panic into a BAML `UserPanic` without `RootMarkGuard` or `RawVal`
     /// boxing overhead.
     #[inline]
     pub unsafe fn catch_bare_scalar<R: Default>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) -> R {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        match unsafe { catch_on_thread_stack(ctx, f) } {
             Ok(val) => {
                 if unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ctx) != 0 } {
                     R::default()
@@ -4280,10 +4321,11 @@ pub mod __glue {
     /// worker GC root mark, and converts the panic into a BAML `UserPanic` (`NB-75`, `NB-92`).
     #[inline]
     pub unsafe fn catch_sync(ctx: *mut BamlCtx, out: *mut RawVal, f: impl FnOnce()) {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let run = || {
             let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
             f();
-        })) {
+        };
+        match unsafe { catch_on_thread_stack(ctx, run) } {
             Ok(()) => {
                 if unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ctx) != 0 } {
                     unsafe { write_out(out, RawVal::NULL) };
@@ -4302,10 +4344,11 @@ pub mod __glue {
         ctx: *mut BamlCtx,
         f: impl FnOnce() -> *mut c_void,
     ) -> *mut c_void {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let run = || {
             let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
             f()
-        })) {
+        };
+        match unsafe { catch_on_thread_stack(ctx, run) } {
             Ok(op) => {
                 if unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ctx) != 0 } {
                     ptr::null_mut()

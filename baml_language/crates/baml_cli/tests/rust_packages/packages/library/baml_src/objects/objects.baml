@@ -89,6 +89,26 @@ rust function edit_map(counts: map<string, int>) -> int?
 //rust:allow_object_writes
 rust function remove_key(counts: map<Key, int>, key: Key) -> int?
 
+enum Mode { A B C }
+
+implements baml.ops.Equals for Mode {
+    // `A` and `C` are the same key.
+    function eq(self, other: Self) -> bool throws never {
+        self is Mode.B == (other is Mode.B)
+    }
+
+    function hash(self, state: baml.hash.Hasher) -> void throws never {
+        1.hash(state)
+    }
+}
+
+function same<T extends baml.ops.Equals>(a: T, b: T) -> bool {
+    a.eq(b)
+}
+
+//rust:allow_object_writes
+rust function set_mode(counts: map<Mode, int>, mode: Mode, count: int) -> null
+
 //rust:allow_object_writes
 rust function make_users(count: int) -> User[]
 
@@ -243,6 +263,19 @@ testset "panics" {
         };
         assert.is_true(message.includes("as a key of a BAML map"));
         assert.equal(counts.length(), 1)
+    }
+    test "for a map key that Rust cannot hash" {
+        assert.is_true(same(Mode.A, Mode.C));
+        let counts: map<Mode, int> = {};
+        let message = {
+            set_mode(counts, Mode.A, 1);
+            "no error"
+        } catch_all_panics (e) {
+            let p: baml.panics.UserPanic => p.message,
+            _ => "another error",
+        };
+        assert.is_true(message.includes("as a key of a BAML map"));
+        assert.equal(counts.length(), 0)
     }
     test "for a value of another type" {
         let message = { replace([1, 2], "text").to_string() } catch_all_panics (e) {

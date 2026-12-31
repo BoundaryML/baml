@@ -36,6 +36,7 @@ use bex2_heap_types::{
 };
 use num_bigint::{BigInt, Sign};
 
+use crate::native_stack::{on_thread_stack, stack_is_low, with_type_walk_stack};
 pub(crate) use crate::static_materialize::HookKind;
 
 /// O(1) lookup of a compiled C-ABI class hook via [`crate::static_materialize::MaterializedProgram`],
@@ -498,20 +499,24 @@ pub(crate) fn substitute_template_ty(
     tt: &TyTemplate<TypeHead>,
     type_args: &[RealizedTy<TypeHead>],
 ) -> RealizedTy<TypeHead> {
-    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    tt.substitute(type_args, &ctx)
-        .unwrap_or(RealizedTy::Unknown)
+    with_type_walk_stack(w, || {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        tt.substitute(type_args, &ctx)
+            .unwrap_or(RealizedTy::Unknown)
+    })
 }
 
 /// Deterministic 64-bit hash of a [`RealizedTy<TypeHead>`] via canonical
 /// `baml_type::normalize::normalize`, so equivalent types (`int | string` vs
 /// `string | int`, aliases vs targets) produce identical hashes.
 pub(crate) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
-    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(&normal, &mut hasher);
-    std::hash::Hasher::finish(&hasher)
+    with_type_walk_stack(w, || {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&normal, &mut hasher);
+        std::hash::Hasher::finish(&hasher)
+    })
 }
 
 /// Canonical equivalence check for two [`RealizedTy<TypeHead>`] values.
@@ -520,8 +525,10 @@ pub(crate) fn canonical_types_eq(
     a: &RealizedTy<TypeHead>,
     b: &RealizedTy<TypeHead>,
 ) -> bool {
-    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
+    with_type_walk_stack(w, || {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
+    })
 }
 
 /// Returns the method index of `"hash"` on `baml.ops.Equals`, if present.
@@ -591,6 +598,12 @@ pub(crate) unsafe fn hash_value_depth_fast(
     active: &mut Vec<usize>,
     depth: usize,
 ) -> Result<u32, FastHashErr> {
+    if stack_is_low(w) {
+        let worker = ptr::from_mut(w);
+        return on_thread_stack(w, || unsafe {
+            hash_value_depth_fast(&mut *worker, val, active, depth)
+        });
+    }
     if depth >= MAX_RECURSION_DEPTH {
         return Err(FastHashErr::Unhashable(
             "TypeError: maximum recursion depth exceeded while hashing key".to_string(),
@@ -1294,6 +1307,11 @@ impl<const HOOKS: bool> Formatter<'_, HOOKS> {
         nested: bool,
     ) -> Result<(), NeedsResumable> {
         use std::fmt::Write as _;
+        if stack_is_low(self.w) {
+            return on_thread_stack(self.w, || unsafe {
+                self.value(val, depth, skip_top_hook, nested)
+            });
+        }
         if depth >= self.style.max_depth || (depth > 0 && self.full()) {
             self.out.push_str(self.style.marker);
             return Ok(());
@@ -3962,6 +3980,12 @@ unsafe fn value_eq_core(
     }
     if let (Some(a), Some(b)) = (lhs.as_float(), rhs.as_float()) {
         return Ok(a == b || (a.is_nan() && b.is_nan()));
+    }
+    if stack_is_low(mode.worker()) {
+        let worker = ptr::from_ref(mode.worker());
+        return on_thread_stack(unsafe { &*worker }, || unsafe {
+            value_eq_core(mode, lhs, rhs, depth, steps)
+        });
     }
     let ll_opt = unsafe { value_layout(lhs) };
     let rl_opt = unsafe { value_layout(rhs) };
@@ -9200,6 +9224,20 @@ pub(crate) unsafe fn compare_structural_depth_fast(
 ) -> Result<std::cmp::Ordering, NeedsResumable> {
     use std::cmp::Ordering as StdOrdering;
 
+    if stack_is_low(w) {
+        let worker = ptr::from_mut(w);
+        return on_thread_stack(w, || unsafe {
+            compare_structural_depth_fast(
+                &mut *worker,
+                compare_iface,
+                lhs,
+                rhs,
+                active,
+                allow_custom,
+                depth,
+            )
+        });
+    }
     if depth >= MAX_RECURSION_DEPTH {
         return Ok(StdOrdering::Equal);
     }
@@ -9558,6 +9596,20 @@ pub(crate) unsafe fn hash_structural_depth_fast(
     allow_custom: bool,
     depth: usize,
 ) -> Result<bool, NeedsResumable> {
+    if stack_is_low(w) {
+        let worker = ptr::from_mut(w);
+        return on_thread_stack(w, || unsafe {
+            hash_structural_depth_fast(
+                &mut *worker,
+                equals_iface,
+                val,
+                buf,
+                active,
+                allow_custom,
+                depth,
+            )
+        });
+    }
     if depth >= MAX_RECURSION_DEPTH {
         w.throw_panic(RtPanic::UserPanic("Cannot hash a cyclic value"));
         return Ok(false);

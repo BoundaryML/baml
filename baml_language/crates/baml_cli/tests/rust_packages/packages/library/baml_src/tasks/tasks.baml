@@ -42,6 +42,14 @@ rust function was_cancelled() -> bool
 //rust:async
 rust function add_all(into: Item[], count: int) -> null
 
+function endless(x: int) -> int {
+    let digits = x.to_string();
+    if (digits.starts_with("-")) {
+        return x;
+    }
+    endless(x + 1) + digits.length()
+}
+
 testset "calling BAML from Rust" {
     test "with objects" {
         let items = [Item { name: "a" }, Item { name: "b" }];
@@ -109,6 +117,18 @@ testset "calling BAML from Rust" {
             _ => "another error",
         };
         assert.equal(text, "division by zero")
+    }
+    test "a stack overflow in BAML goes through Rust" {
+        // Each level also calls Rust functions of the standard library.
+        let forever = (x: int) -> int { endless(x) };
+        for (let _round in [1, 2, 3]) {
+            let text = { apply((i, _) -> { forever(i) }, 1).to_string() } catch_all_panics (e) {
+                baml.panics.StackOverflow => "stack overflow",
+                _ => "another error",
+            };
+            assert.equal(text, "stack overflow");
+            assert.equal(slow_square(3), 9)
+        }
     }
     test "Rust calls BAML, which calls Rust" {
         let nested = (i: int, item: Item) -> int {

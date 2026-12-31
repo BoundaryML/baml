@@ -1344,6 +1344,17 @@ fn call_sync_variants() {
     }
 }
 
+/// Code that runs on the calling thread has no task, and so no other stack to
+/// move to when it calls Rust.
+#[test]
+fn rust_functions_in_a_call_without_a_task() {
+    let h = main_host();
+    let before = h.stats()["sync_inline"].as_u64().unwrap();
+    assert_eq!(h.sync("std_work", &int_arg(12)), (RETURNED, i64b(2)));
+    assert!(h.stats()["sync_inline"].as_u64().unwrap() > before);
+    assert_eq!(h.run("std_work", &int_arg(12)), (RETURNED, i64b(2)));
+}
+
 /// A host thread with a 64 KiB stack can call, sync and async: the call
 /// never runs on the host thread's stack.
 #[test]

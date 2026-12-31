@@ -8,7 +8,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    fmt,
+    fmt, ptr,
 };
 
 use baml_type::{RealizedTy, TyTemplate};
@@ -29,6 +29,7 @@ use crate::{
         parse_decimal_bigint, parse_enum_variant_str, parse_json_map_key, realize_json_ty,
         realize_json_ty_to_type_ptr, store_class_type_args, ty_accepts_null,
     },
+    native_stack::{on_thread_stack, stack_has_less_than, stack_is_low},
     ops::{
         MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num, map_set, read_str,
         resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
@@ -868,9 +869,16 @@ impl<'de> Visitor<'de> for JsonNodeSeed<'_> {
     }
 }
 
+/// More stack than parsing a [`JsonNode`] with 128 levels takes.
+const JSON_NODE_STACK: usize = 256 * 1024;
+
 /// Parses a JSON string directly into a [`JsonNode`] via `serde_json::Deserializer`,
 /// skipping the intermediate `serde_json::Value` (`IndexMap`) allocation.
-pub(crate) fn parse_json_str_to_node(raw: &str) -> Result<JsonNode, String> {
+pub(crate) fn parse_json_str_to_node(w: &OSWorker, raw: &str) -> Result<JsonNode, String> {
+    // The seeds below have no worker to ask at each of their 128 levels.
+    if stack_has_less_than(w, JSON_NODE_STACK) {
+        return on_thread_stack(w, || parse_json_str_to_node(w, raw));
+    }
     let mut de = serde_json::Deserializer::from_str(raw);
     let mut num_err = None;
     let res = JsonNodeSeed {
@@ -935,6 +943,10 @@ impl<'de> DeserializeSeed<'de> for NumberTokenOrDynamicJsonSeed<'_> {
     where
         D: de::Deserializer<'de>,
     {
+        if stack_is_low(self.w) {
+            let worker = ptr::from_ref::<OSWorker>(self.w);
+            return on_thread_stack(unsafe { &*worker }, || self.deserialize(deserializer));
+        }
         if self.depth >= MAX_RECURSION_DEPTH {
             *self.side_err = Some(StreamSideErr::Fallback);
             return Err(de::Error::custom("depth"));
@@ -1233,6 +1245,10 @@ impl<'de> DeserializeSeed<'de> for StreamDynamicJsonSeed<'_> {
     where
         D: de::Deserializer<'de>,
     {
+        if stack_is_low(self.w) {
+            let worker = ptr::from_ref::<OSWorker>(self.w);
+            return on_thread_stack(unsafe { &*worker }, || self.deserialize(deserializer));
+        }
         if self.depth >= MAX_RECURSION_DEPTH {
             *self.side_err = Some(StreamSideErr::Fallback);
             return Err(de::Error::custom("depth"));
@@ -1655,6 +1671,10 @@ impl<'de> DeserializeSeed<'de> for StreamTypedSeed<'_, '_> {
     where
         D: de::Deserializer<'de>,
     {
+        if stack_is_low(self.w) {
+            let worker = ptr::from_ref::<OSWorker>(self.w);
+            return on_thread_stack(unsafe { &*worker }, || self.deserialize(deserializer));
+        }
         if self.depth >= MAX_RECURSION_DEPTH {
             *self.side_err = Some(StreamSideErr::Fallback);
             return Err(de::Error::custom("depth"));
@@ -2805,6 +2825,12 @@ unsafe fn decode_baml_val_depth(
     opts: JsonReadOpts,
     active: &mut Vec<usize>,
 ) -> DirectToOutcome {
+    if stack_is_low(w) {
+        let worker = ptr::from_mut(w);
+        return on_thread_stack(w, || unsafe {
+            decode_baml_val_depth(&mut *worker, val, ty, type_args, depth, opts, active)
+        });
+    }
     if depth > MAX_RECURSION_DEPTH {
         return DirectToOutcome::Fallback;
     }
@@ -3254,6 +3280,12 @@ unsafe fn validate_baml_json_acyclic(
     depth: usize,
     active: &mut Vec<usize>,
 ) -> bool {
+    if stack_is_low(w) {
+        let worker = ptr::from_mut(w);
+        return on_thread_stack(w, || unsafe {
+            validate_baml_json_acyclic(&mut *worker, val, depth, active)
+        });
+    }
     if depth >= MAX_RECURSION_DEPTH {
         return false;
     }

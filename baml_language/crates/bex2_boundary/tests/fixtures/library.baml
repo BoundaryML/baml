@@ -171,6 +171,16 @@ function churn(n: int) -> int throws never {
     total
 }
 
+// Never waits, and calls Rust functions of the standard library, directly and
+// from the runtime, which hashes and compares the map key.
+function std_work(n: int) -> int throws never {
+    let text = n.to_string() + "-" + n.to_string();
+    let seen: map<string[], string[]> = {};
+    seen.set(text.split("-"), text.split("-"));
+    let same = seen.get([n.to_string(), n.to_string()]) == text.split("-");
+    if (same && text.starts_with(n.to_string())) { text.split("-").length() } else { 0 }
+}
+
 // Function values and futures as handles (calls with target kind 1).
 
 function add2(a: int, b: int) -> int throws never { a + b }

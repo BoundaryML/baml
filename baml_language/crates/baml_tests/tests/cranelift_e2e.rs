@@ -4873,3 +4873,82 @@ fn e2e_inline_functions_three_hop_transitive_no_direct_dep() {
     assert_eq!(outputs[0], outputs[1]);
     assert_eq!(outputs[0], "TRANSITIVE@app.baml:4#main_test");
 }
+
+/// A native walk over a deep value must not run off the end of a task's stack.
+///
+/// Each case recurses to `StackOverflow` inside `spawn`, walking a 110-deep
+/// value at every level, so the last walks start with almost no stack left.
+/// Guard pages turn an overrun into a crash instead of silent corruption of the
+/// neighbouring stack.
+#[test]
+fn e2e_deep_native_walks_near_the_stack_limit() {
+    const CASES: [&str; 7] = ["eq", "string", "hash", "decode", "compare", "type", "yaml"];
+    let source = r#"
+class N { v: int, next: N?, }
+type J = int | J[] | map<string, J>;
+
+function chain(n: int) -> N {
+    let r = N { v: 0, next: null };
+    for (let i = 0; i < n; i += 1) { r = N { v: i, next: r }; }
+    r
+}
+function nest(n: int) -> J {
+    let r: J = 1;
+    for (let i = 0; i < n; i += 1) { r = if (i % 2 == 0) { [r] } else { { "k": r } }; }
+    r
+}
+function deep_type(n: int) -> reflect.Type {
+    let t: reflect.TypeView = reflect.Type.of<int>();
+    for (let i = 0; i < n; i += 1) { t = t.array(); }
+    t.as_type()
+}
+
+const N1 = chain(110);
+const N2 = chain(110);
+const J1 = nest(110);
+const JS = baml.json.stringify(J1);
+const T1 = deep_type(100);
+
+function walk(which: string) -> int {
+    if (which == "eq") { return if (N1 == N2) { 1 } else { 0 }; }
+    if (which == "string") { return N1.to_string().length(); }
+    if (which == "hash") { let m: map<J, int> = {}; m.set(J1, 1); return m.length(); }
+    if (which == "decode") { baml.json.decode<J>(JS); return 1; }
+    if (which == "compare") { baml._compare_structural_default(N1, N2); return 1; }
+    if (which == "type") { let m: map<reflect.Type, int> = {}; m.set(T1, 1); return T1.to_baml().length(); }
+    baml.yaml.parse(JS);
+    1
+}
+function recurse(which: string) -> int {
+    walk(which) + recurse(which)
+}
+function main_test(which: string) -> string {
+    let f = spawn {
+        recurse(which).to_string() catch_all (e) {
+            baml.panics.StackOverflow => "caught StackOverflow",
+            _ => "other: " + e.to_string(),
+        }
+    };
+    await f
+}
+"#;
+    let program = link_single_package(source, O2.opt_level);
+    let pack = single(&program, "main_test", "deep_native_walks");
+    let exe = Exe::link(
+        "deep_native_walks",
+        &compile_root(&program, Some(&pack), &O2),
+    );
+    for stack_kb in ["64", "256"] {
+        for case in CASES {
+            let envs = [
+                ("BAML_STACK_GUARD_PAGES", "1"),
+                ("BAML_TASK_STACK_KB", stack_kb),
+            ];
+            assert_eq!(
+                exe.run_ok(&["--which", case], &envs),
+                "caught StackOverflow",
+                "{case} on a {stack_kb} KiB stack"
+            );
+        }
+    }
+}

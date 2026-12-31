@@ -5546,7 +5546,7 @@ pub(crate) unsafe fn start_json_parse_from_str(
         }
         Err(crate::json_stream::DirectParseErr::Fallback) => {}
     }
-    let json_node = match crate::json_stream::parse_json_str_to_node(raw) {
+    let json_node = match crate::json_stream::parse_json_str_to_node(w, raw) {
         Ok(n) => n,
         Err(msg) => {
             throw_json_parse_error(w, &msg);
@@ -5589,7 +5589,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
         }
         Err(crate::json_stream::DirectParseErr::Fallback) => {}
     }
-    let json_node = match crate::json_stream::parse_json_str_to_node(&raw) {
+    let json_node = match crate::json_stream::parse_json_str_to_node(w, &raw) {
         Ok(n) => n,
         Err(msg) => {
             throw_json_parse_error(w, &msg);

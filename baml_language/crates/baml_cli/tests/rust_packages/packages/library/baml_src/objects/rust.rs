@@ -1,6 +1,6 @@
 use baml_library::{
     Any, Array, Baml, BamlStr, Handle, Json, JsonRef, Map, Ref, Str, Type, impls, root,
-    root::objects::{Key, Odd, Team, User},
+    root::objects::{Key, Mode, Odd, Team, User},
 };
 
 use crate::Package;
@@ -157,6 +157,15 @@ impl impls::root::objects::Namespace for Package {
         key: Handle<'s, Key>,
     ) -> Option<i64> {
         baml.get_mut(&counts).remove(&key)
+    }
+
+    fn set_mode<'s>(
+        baml: &mut Baml<'s>,
+        counts: Handle<'s, Map<Mode, i64>>,
+        mode: Mode,
+        count: i64,
+    ) {
+        baml.get_mut(&counts).insert(mode, count);
     }
 
     fn make_users<'s>(baml: &mut Baml<'s>, count: i64) -> Handle<'s, Array<User>> {

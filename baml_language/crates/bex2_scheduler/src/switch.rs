@@ -29,7 +29,8 @@ use crate::task::{
 
 /// Calls `run(data)` on the stack of the worker's thread, which is larger than
 /// that of a task and has a guard page. There `run` cannot call compiled code or
-/// suspend.
+/// suspend. Calls it directly when already on that stack: a second switch would
+/// start at the same address and overwrite the frames of the first.
 ///
 /// # Safety
 /// `worker` must be the running one, and `run` must not unwind.
@@ -39,13 +40,22 @@ pub unsafe fn call_on_thread_stack(
     data: *mut core::ffi::c_void,
 ) {
     unsafe {
-        if (&*worker).ext.current_task.is_null() {
-            // Not in a task, so this is that stack already.
-            run(data);
-        } else {
+        let task = (&*worker).ext.current_task.cast::<BexTask>();
+        if !task.is_null() && is_on_stack_of(&*task) {
             call_on_scheduler_stack(worker, run, data);
+        } else {
+            run(data);
         }
     }
+}
+
+/// Whether the caller runs on the stack of `task`.
+#[inline]
+fn is_on_stack_of(task: &BexTask) -> bool {
+    let marker = 0u8;
+    let here = (&raw const marker).addr();
+    let lowest = task.stack_limit.addr() - crate::stack::RUNTIME_STACK_RESERVE;
+    (lowest..task.boot_fp).contains(&here)
 }
 
 /// Cold handler reached from `return_to_scheduler` if compiled code attempts to

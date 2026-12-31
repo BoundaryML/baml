@@ -14,11 +14,14 @@ use baml_type::{
 use bex2_abi::{OSWorker, write_out};
 use bex2_heap_types::{ClassKind, TypeHead, Value};
 
-use crate::reflect::{
-    alloc_kind_view, alloc_type_val, alloc_union_view, classify_native_type, read_string_arg,
-    read_type_ty, throw_compilation_error,
-    type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
-    value_concrete_ty,
+use crate::{
+    native_stack::with_type_walk_stack,
+    reflect::{
+        alloc_kind_view, alloc_type_val, alloc_union_view, classify_native_type, read_string_arg,
+        read_type_ty, throw_compilation_error,
+        type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
+        value_concrete_ty,
+    },
 };
 
 #[inline]
@@ -181,7 +184,7 @@ pub unsafe extern "C" fn reflect_type_to_baml(
         return;
     };
     let ctx = RuntimeTypeContext::from_worker(w);
-    match render_baml_source(ctx, &ty) {
+    match with_type_walk_stack(w, || render_baml_source(ctx, &ty)) {
         Ok(rendered) => {
             let s = w.alloc_string_val(&rendered);
             unsafe { write_out(out, s) };
@@ -211,7 +214,7 @@ pub unsafe extern "C" fn reflect_type_validate_renderable(
         return;
     };
     let ctx = RuntimeTypeContext::from_worker(w);
-    if let Err(msg) = validate_renderable(ctx, &ty) {
+    if let Err(msg) = with_type_walk_stack(w, || validate_renderable(ctx, &ty)) {
         throw_compilation_error(w, "E0001", &msg);
         return;
     }
