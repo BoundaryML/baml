@@ -454,6 +454,85 @@ test "array_clear_returns_array_after" {
     assert.equal(xs, expected)
 }
 
+// ─── take_all ─────────────────────────────────────────────────────────────────
+
+class ArrayTakeAllItem {
+    name: string
+}
+
+class ArrayTakeAllCart {
+    items: ArrayTakeAllItem[]
+    customer: string
+}
+
+function array_take_all_returns_contents() -> int[] {
+    let xs = [1, 2, 3];
+    xs.take_all()
+}
+
+test "array_take_all_returns_contents_in_order" {
+    assert.equal(array_take_all_returns_contents(), [1, 2, 3])
+}
+
+function array_take_all_empties_every_reference() -> bool {
+    let xs = [1, 2, 3];
+    let alias = xs;
+    let taken = xs.take_all();
+    taken == [1, 2, 3] && xs.length() == 0 && alias.length() == 0
+}
+
+test "array_take_all_empties_every_reference" {
+    assert.is_true(array_take_all_empties_every_reference())
+}
+
+function array_take_all_is_independent() -> bool {
+    let xs = [1, 2];
+    let taken = xs.take_all();
+    xs.push(10);
+    let original_push_stays = taken == [1, 2] && xs == [10];
+    taken.push(3);
+    original_push_stays && taken == [1, 2, 3] && xs == [10]
+}
+
+test "array_take_all_is_independent_both_ways" {
+    assert.is_true(array_take_all_is_independent())
+}
+
+function array_take_all_empty() -> bool {
+    let xs: int[] = [];
+    let taken = xs.take_all();
+    xs.push(1);
+    taken.length() == 0 && xs == [1]
+}
+
+test "array_take_all_empty" {
+    assert.is_true(array_take_all_empty())
+}
+
+function array_take_all_class_field() -> bool {
+    let lamp = ArrayTakeAllItem { name: "lamp" };
+    let cart = ArrayTakeAllCart { items: [lamp], customer: "Ada" };
+    let old = cart.items.take_all();
+    // The element is handed over, not copied.
+    lamp.name = "desk lamp";
+    old.length() == 1
+        && old[0].name == "desk lamp"
+        && cart.items.length() == 0
+        && cart.customer == "Ada"
+}
+
+test "array_take_all_class_field" {
+    assert.is_true(array_take_all_class_field())
+}
+
+test "array_take_all_keeps_runtime_element_type" {
+    let xs: (int | string)[] = [1, 2];
+    assert.is_true(reflect.Type.of_value(xs.take_all()) == reflect.Type.of<(int | string)[]>());
+    // `xs` is now empty; both it and what it hands over keep the type.
+    assert.is_true(reflect.Type.of_value(xs) == reflect.Type.of<(int | string)[]>());
+    assert.is_true(reflect.Type.of_value(xs.take_all()) == reflect.Type.of<(int | string)[]>())
+}
+
 // ─── remove_at ────────────────────────────────────────────────────────────────
 
 test "array_remove_at_returns_removed_element" {

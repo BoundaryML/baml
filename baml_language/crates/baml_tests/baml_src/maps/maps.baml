@@ -232,6 +232,79 @@ test "map_clear_makes_get_return_null" {
     assert.equal(map_clear_makes_get_return_null_main(), null)
 }
 
+// ─── take_all ─────────────────────────────────────────────────────────────────
+
+class MapTakeAllStore {
+    stock: map<string, int>
+    name: string
+}
+
+function map_take_all_empties_every_reference() -> bool {
+    let m = { "a": 1, "b": 2 };
+    let alias = m;
+    let taken = m.take_all();
+    taken == { "a": 1, "b": 2 } && m.length() == 0 && alias.length() == 0 && !m.has("a")
+}
+
+test "map_take_all_returns_contents_and_empties_every_reference" {
+    assert.is_true(map_take_all_empties_every_reference())
+}
+
+function map_take_all_keeps_order() -> string[] {
+    let m = { "z": 1, "a": 2, "m": 3 };
+    // Replacing a value keeps the key's position; re-adding a key moves it last.
+    m["z"] = 10;
+    let _ = m.delete("a");
+    m["a"] = 20;
+    m.take_all().keys().collect()
+}
+
+test "map_take_all_keeps_insertion_order" {
+    assert.equal(map_take_all_keeps_order(), ["z", "m", "a"])
+}
+
+function map_take_all_is_independent() -> bool {
+    let m = { "a": 1 };
+    let taken = m.take_all();
+    m["b"] = 2;
+    let original_insert_stays = taken == { "a": 1 } && m == { "b": 2 };
+    taken["c"] = 3;
+    original_insert_stays && taken == { "a": 1, "c": 3 } && m == { "b": 2 }
+}
+
+test "map_take_all_is_independent_both_ways" {
+    assert.is_true(map_take_all_is_independent())
+}
+
+function map_take_all_empty() -> bool {
+    let m: map<string, int> = {};
+    let taken = m.take_all();
+    m["a"] = 1;
+    taken.length() == 0 && m.length() == 1
+}
+
+test "map_take_all_empty" {
+    assert.is_true(map_take_all_empty())
+}
+
+function map_take_all_class_field() -> bool {
+    let store = MapTakeAllStore { stock: { "lamp": 4 }, name: "main" };
+    let old = store.stock.take_all();
+    old == { "lamp": 4 } && store.stock.length() == 0 && store.name == "main"
+}
+
+test "map_take_all_class_field" {
+    assert.is_true(map_take_all_class_field())
+}
+
+test "map_take_all_keeps_runtime_key_and_value_types" {
+    let m: map<int, string?> = { 1: "one" };
+    assert.is_true(reflect.Type.of_value(m.take_all()) == reflect.Type.of<map<int, string?>>());
+    // `m` is now empty; both it and what it hands over keep the types.
+    assert.is_true(reflect.Type.of_value(m) == reflect.Type.of<map<int, string?>>());
+    assert.is_true(reflect.Type.of_value(m.take_all()) == reflect.Type.of<map<int, string?>>())
+}
+
 // ─── has integrates with new methods ──────────────────────────────────────────
 
 function map_has_after_delete_main() -> bool {

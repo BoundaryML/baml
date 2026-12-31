@@ -750,6 +750,27 @@ class Array<T> {
         `
     }
 
+    /// Removes every element and returns them in a new array, leaving
+    /// `length() == 0`.
+    ///
+    /// A swap with a new, empty array: the array object is emptied, not
+    /// replaced, so every other reference to it observes the empty array too.
+    /// The returned array is independent of `self`; the elements are moved
+    /// as-is, not copied. `O(n)`.
+    ///
+    /// # Examples
+    /// ```baml
+    /// let xs = [1, 2, 3];
+    /// xs.take_all()   // [1, 2, 3]
+    /// xs              // []
+    /// xs.take_all()   // []
+    /// ```
+    function take_all(self) -> T[] throws never {
+        let taken = self.slice(0, self.length());
+        self.clear();
+        taken
+    }
+
     /// Removes and returns the first element, or `null` if the array is empty.
     ///
     /// `O(n)`, because every later element shifts forward — `pop` is the `O(1)`
@@ -1119,6 +1140,27 @@ class Map<K, V> {
                 return;
             }
         `
+    }
+
+    /// Removes every entry and returns them in a new map, in the same order,
+    /// leaving `length() == 0`.
+    ///
+    /// A swap with a new, empty map: the map object is emptied, not replaced,
+    /// so every other reference to it observes the empty map too. The returned
+    /// map is independent of `self`; the keys and values are moved as-is, not
+    /// copied. `O(n)`.
+    ///
+    /// # Examples
+    /// ```baml
+    /// let m = { "a": 1, "b": 2 };
+    /// m.take_all()   // {"a": 1, "b": 2}
+    /// m              // {}
+    /// m.take_all()   // {}
+    /// ```
+    function take_all(self) -> map<K, V> throws never {
+        let taken: map<K, V> = { ...self };
+        self.clear();
+        taken
     }
 }
 
