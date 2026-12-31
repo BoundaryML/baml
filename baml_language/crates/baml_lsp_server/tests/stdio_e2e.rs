@@ -1,7 +1,3 @@
-//! In-process end-to-end transcript through the real runtime: the owner
-//! thread, the read pool, and the ingress scheduler are all live; only the
-//! stdio pipe is replaced by a capturing sink.
-
 use std::{
     path::Path,
     sync::Arc,
@@ -13,10 +9,7 @@ use baml_lsp::{
     discovery::NativeFs,
     executor::{Executors, ThreadPool},
 };
-use baml_lsp_server::{
-    lsp_ingress::TransportKind,
-    lsp_runtime::{LspRuntime, Sink, SinkDelivery, SubmitResult},
-};
+use baml_lsp_server::lsp_runtime::{LspRuntime, Sink, SinkDelivery, SubmitResult};
 use lsp_server::{Message, Notification, Request, RequestId};
 use lsp_types::Url;
 use parking_lot::Mutex;
@@ -27,7 +20,6 @@ use parking_lot::Mutex;
 /// measure speed.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// The transcript's live wire: everything the server sent, in order.
 #[derive(Clone, Default)]
 struct Wire {
     messages: Arc<Mutex<Vec<Message>>>,
@@ -46,8 +38,6 @@ impl Wire {
         self.messages.lock().clone()
     }
 
-    /// Block until `pick` finds something in the transcript, or fail loudly
-    /// with the whole transcript.
     fn wait_for<T>(&self, what: &str, pick: impl Fn(&[Message]) -> Option<T>) -> T {
         let started = Instant::now();
         loop {
@@ -98,8 +88,6 @@ impl Wire {
         })
     }
 
-    /// The newest `publishDiagnostics` for `uri` whose diagnostics satisfy
-    /// `accept`.
     fn diagnostics(
         &self,
         what: &str,
@@ -137,9 +125,9 @@ fn file_uri(path: &Path) -> Url {
     Url::from_file_path(path).expect("absolute path")
 }
 
-const VALID: &str = "class Point {\n    x int\n    y int\n}\n";
-const BROKEN: &str = "class Broken {\n    v NoSuchType\n}\n";
-const FIXED: &str = "class Broken {\n    v int\n}\n";
+const VALID: &str = "class Point {\n    x: int\n    y: int\n}\n";
+const BROKEN: &str = "class Broken {\n    v: NoSuchType\n}\n";
+const FIXED: &str = "class Broken {\n    v: int\n}\n";
 
 #[test]
 fn stdio_transcript_end_to_end() {
@@ -158,7 +146,7 @@ fn stdio_transcript_end_to_end() {
 
     let wire = Wire::default();
     let session = runtime
-        .open_session(TransportKind::Stdio, wire.sink(), Arc::new(|| {}), None)
+        .open_session(wire.sink(), Arc::new(|| {}), None)
         .session_id;
     let submit = |message: Message| {
         let started = Instant::now();
@@ -174,7 +162,6 @@ fn stdio_transcript_end_to_end() {
         }
     };
 
-    // initialize → initialized
     submit(request(
         1,
         "initialize",
@@ -199,7 +186,6 @@ fn stdio_transcript_end_to_end() {
     );
     submit(notification("initialized", serde_json::json!({})));
 
-    // didOpen the broken file → a non-empty publish for it.
     submit(notification(
         "textDocument/didOpen",
         serde_json::json!({
@@ -229,7 +215,6 @@ fn stdio_transcript_end_to_end() {
         "the unresolved type is an error: {published:?}"
     );
 
-    // didChange fixing the error → an empty publish for it.
     submit(notification(
         "textDocument/didChange",
         serde_json::json!({
@@ -244,7 +229,6 @@ fn stdio_transcript_end_to_end() {
     );
     assert_eq!(cleared.version, Some(2));
 
-    // formatting → a response (a document already formatted yields no edits).
     submit(request(
         2,
         "textDocument/formatting",
@@ -260,7 +244,6 @@ fn stdio_transcript_end_to_end() {
         formatted.error
     );
 
-    // shutdown → exit
     submit(request(3, "shutdown", serde_json::Value::Null));
     let shutdown = wire.response(3);
     assert!(
@@ -273,8 +256,6 @@ fn stdio_transcript_end_to_end() {
         SubmitResult::Exited { normal: true }
     ));
 
-    // Responses arrived in request order, and nothing was logged to the
-    // client at ERROR level.
     let transcript = wire.snapshot();
     let response_ids: Vec<RequestId> = transcript
         .iter()

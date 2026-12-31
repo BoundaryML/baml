@@ -210,16 +210,16 @@ test "csv_papaparse_line_endings_inside_quotes" {
 }
 
 class SpectrumAB {
-    a string
-    b string
+    a: string
+    b: string
 }
 
 class SpectrumAddress {
-    first string
-    last string
-    address string
-    city string
-    zip string
+    first: string
+    last: string
+    address: string
+    city: string
+    zip: string
 }
 
 function csv_spectrum_core_fixtures() -> string {
@@ -348,10 +348,10 @@ test "csv_encoding_lossy" {
 // ─── Null semantics ─────────────────────────────────────────────────────────
 
 class NullProbe {
-    a string
-    s string
-    so string?
-    io int?
+    a: string
+    s: string
+    so: string?
+    io: int?
 }
 
 function csv_null_semantics_empty_unquoted() -> string {
@@ -419,13 +419,13 @@ enum Verdict {
 }
 
 class FullRow {
-    name string
-    count int
-    big bigint
-    ratio float
-    flag bool
-    verdict Verdict
-    at baml.time.Instant
+    name: string
+    count: int
+    big: bigint
+    ratio: float
+    flag: bool
+    verdict: Verdict
+    at: baml.time.Instant
 }
 
 function csv_decode_all_cell_types() -> string {
@@ -454,8 +454,8 @@ test "csv_decode_all_cell_types" {
 }
 
 class Pos {
-    first string
-    second int
+    first: string
+    second: int
 }
 
 function csv_decode_positional() -> string {
@@ -506,7 +506,7 @@ test "csv_decode_missing_column_is_header_error" {
 }
 
 class OnlyFirst {
-    first string
+    first: string
 }
 
 function csv_decode_extra_columns_ignored() -> string {
@@ -541,7 +541,7 @@ test "csv_duplicate_column_matched_is_header_error" {
 }
 
 class IntRow {
-    n int
+    n: int
 }
 
 function csv_decode_error_details() -> string {
@@ -581,7 +581,7 @@ test "csv_decode_rejects_locale_numbers" {
 }
 
 class FloatRow {
-    x float
+    x: float
 }
 
 function csv_decode_rejects_nonfinite_floats() -> string {
@@ -980,11 +980,11 @@ test "csv_rows_validates_eagerly" {
 }
 
 class Inner {
-    x string
+    x: string
 }
 
 class Nested {
-    inner Inner
+    inner: Inner
 }
 
 function csv_rows_rejects_nested_class() -> string {
@@ -1042,13 +1042,13 @@ test "csv_options_validation" {
 // ─── Writing ────────────────────────────────────────────────────────────────
 
 class OutRow {
-    id int
-    note string?
+    id: int
+    note: string?
 }
 
 class Pos2 {
-    a int
-    b int
+    a: int
+    b: int
 }
 
 function csv_writer_buffer_basics() -> string {
@@ -1287,8 +1287,8 @@ test "csv_create_then_fs_read" {
 // ─── Markdown rendering ─────────────────────────────────────────────────────
 
 class MdRow {
-    metric string
-    value float
+    metric: string
+    value: float
 }
 
 function csv_to_markdown_truncation() -> string {
@@ -1537,8 +1537,8 @@ test "csv_caller_owned_handles_stay_open" {
 }
 
 class DatedRow {
-    day baml.time.PlainDate
-    at baml.time.PlainDateTime
+    day: baml.time.PlainDate
+    at: baml.time.PlainDateTime
 }
 
 function csv_plaindate_cells_roundtrip() -> string {

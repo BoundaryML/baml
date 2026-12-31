@@ -19,7 +19,7 @@ use sdk_test_harness_runner::fixtures;
 
 use crate::{CodegenCtx, Overlay, load_fixture, write_codegen_output};
 
-const RUNTIME_GO_SUM: &str = include_str!("../../../sdks/go/baml_go/go.sum");
+const NATIVE_RUNTIME_GO_SUM: &str = include_str!("../../../sdks/go/baml_go/bamllib/go.sum");
 
 fn ty_string() -> Ty {
     Ty::String
@@ -76,18 +76,24 @@ pub fn run_all(ctx: &CodegenCtx) {
 
     for fixture in fixtures {
         let loaded = load_fixture(&ctx.fixtures_root, fixture);
-        let output = sdkgen_go::to_source_code_with_bytecode(
+        let output = sdkgen_go::try_to_source_code(
             &loaded.pool,
-            &loaded.baml_bytecode,
-            NamingConvention::Language,
-            "baml.local/sdk/baml_sdk",
-        );
+            &sdkgen_go::GoGenOptions {
+                naming_convention: NamingConvention::Language,
+                sdk_import_path: "baml.local/sdk/baml_sdk",
+                package_name: sdkgen_go::DEFAULT_PACKAGE_NAME,
+                max_typed_union_arity: sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY,
+            },
+            Some(fixture),
+        )
+        .unwrap_or_else(|error| panic!("fixture `{fixture}`: {error}"));
         stage_output(&ctx.crate_dir, fixture, output);
         if *fixture == RENAMED_FIXTURE {
-            stage_renamed_sdk(&ctx.crate_dir, &loaded.pool, &loaded.baml_bytecode);
+            stage_renamed_sdk(&ctx.crate_dir, &loaded.pool, fixture);
         }
     }
     stage_package_edges(&ctx.crate_dir);
+    stage_native_edges(&ctx.crate_dir);
 }
 
 /// This fixture is also generated a second time with `package_name` set,
@@ -96,17 +102,17 @@ pub fn run_all(ctx: &CodegenCtx) {
 const RENAMED_FIXTURE: &str = "docstrings_etc";
 const RENAMED_PACKAGE: &str = "docs_sdk";
 
-fn stage_renamed_sdk(crate_dir: &Path, pool: &SymbolPool, baml_bytecode: &[u8]) {
+fn stage_renamed_sdk(crate_dir: &Path, pool: &SymbolPool, fixture: &str) {
     let sdk_import_path = format!("baml.local/sdk/{RENAMED_PACKAGE}");
-    let output = sdkgen_go::try_to_source_code_with_bytecode_and_options(
+    let output = sdkgen_go::try_to_source_code(
         pool,
-        baml_bytecode,
         &sdkgen_go::GoGenOptions {
             naming_convention: NamingConvention::Language,
             sdk_import_path: &sdk_import_path,
             package_name: RENAMED_PACKAGE,
-            max_typed_union_arity: sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY,
+            max_typed_union_arity: sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY,
         },
+        Some(fixture),
     )
     .unwrap_or_else(|error| panic!("fixture `{RENAMED_FIXTURE}`: {error}"));
     write_codegen_output(
@@ -148,9 +154,9 @@ fn stage_output(crate_dir: &Path, fixture: &str, output: sdkgen_go::Generated) {
     overlay.copy_tree(&customizable, "");
     overlay.file(
         "go.mod",
-        "module baml.local/sdk\n\ngo 1.23\n\nrequire github.com/boundaryml/baml-go v0.0.0\n\nrequire google.golang.org/protobuf v1.36.6 // indirect\n\nreplace github.com/boundaryml/baml-go => ../../../../../sdks/go/baml_go\n",
+        "module baml.local/sdk\n\ngo 1.26.0\n\nrequire github.com/ebitengine/purego v0.11.3\n",
     );
-    overlay.file("go.sum", RUNTIME_GO_SUM);
+    overlay.file("go.sum", NATIVE_RUNTIME_GO_SUM);
     overlay.install();
 }
 
@@ -285,7 +291,6 @@ fn stage_package_edges(crate_dir: &Path) {
                 generic_params: vec![],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: ty_class(context.clone(), vec![]),
@@ -308,14 +313,12 @@ fn stage_package_edges(crate_dir: &Path) {
                 docstring: None,
                 arguments: vec![
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("models"),
                         docstring: None,
                         ty: ty_string(),
                         default: None,
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("value"),
                         docstring: None,
                         ty: ty_class(models.clone(), vec![]),
@@ -338,7 +341,6 @@ fn stage_package_edges(crate_dir: &Path) {
                 generic_params: vec![],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: ty_class(envelope.clone(), vec![]),
@@ -360,7 +362,6 @@ fn stage_package_edges(crate_dir: &Path) {
                 generic_params: vec![],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: ty_class(enum_holder.clone(), vec![]),
@@ -385,7 +386,6 @@ fn stage_package_edges(crate_dir: &Path) {
                 docstring: None,
                 arguments: vec![
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("callback"),
                         docstring: None,
                         ty: ty_callable(
@@ -398,7 +398,6 @@ fn stage_package_edges(crate_dir: &Path) {
                         default: None,
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("value"),
                         docstring: None,
                         ty: ty_union(vec![ty_string(), ty_class(models.clone(), vec![])]),
@@ -461,7 +460,6 @@ fn stage_package_edges(crate_dir: &Path) {
                 generic_params: vec![],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("sessions"),
                     docstring: None,
                     ty: Ty::List(Box::new(ty_class(session.clone(), vec![]))),
@@ -485,12 +483,17 @@ fn stage_package_edges(crate_dir: &Path) {
             baml_sdkgen_types::ClassCrossing::Stream,
         ),
     ]);
-    let output = sdkgen_go::to_source_code_with_bytecode(
+    let output = sdkgen_go::try_to_source_code(
         &pool,
-        &[],
-        NamingConvention::Language,
-        "baml.local/sdk/baml_sdk",
-    );
+        &sdkgen_go::GoGenOptions {
+            naming_convention: NamingConvention::Language,
+            sdk_import_path: "baml.local/sdk/baml_sdk",
+            package_name: sdkgen_go::DEFAULT_PACKAGE_NAME,
+            max_typed_union_arity: sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY,
+        },
+        None,
+    )
+    .unwrap_or_else(|error| panic!("fixture `package_edges`: {error}"));
     stage_output(crate_dir, "package_edges", output);
 }
 
@@ -502,14 +505,12 @@ fn synthetic_defaulted_extract(
 ) -> (Name, Symbol) {
     let mut arguments = vec![
         FunctionArgument {
-            injected: false,
             name: BaseName::new("text"),
             docstring: None,
             ty: ty_string(),
             default: None,
         },
         FunctionArgument {
-            injected: false,
             name: BaseName::new("tone"),
             docstring: None,
             ty: ty_string(),
@@ -520,7 +521,6 @@ fn synthetic_defaulted_extract(
     ];
     if include_on_event {
         arguments.push(FunctionArgument {
-            injected: true,
             name: BaseName::new("on_event"),
             docstring: None,
             ty: ty_union(vec![ty_callable(vec![ty_string()], Ty::Null), Ty::Null]),
@@ -594,6 +594,151 @@ fn synthetic_capability_class(
     (name, Symbol::Class(class))
 }
 
+/// A Go-only fixture of shapes that broke the native back end and that no
+/// shared fixture happened to contain (review of #5857): a union holding an
+/// optional union, also through an alias and as a class field; a doc
+/// comment that mentions `big.` above a function that does not spell
+/// `big.Int`; a function with two defaulted parameters; a parameter named
+/// `new`; and a union with two list members (generated when returned,
+/// skipped when taken). Its
+/// `native_vet` test type-checks the native package.
+fn stage_native_edges(crate_dir: &Path) {
+    let user = |name: &str| Name::new(BaseName::new("user"), vec![], BaseName::new(name));
+    let ab = user("AB");
+    let holder = user("Holder");
+    let nested = || {
+        ty_union(vec![
+            ty_union(vec![ty_int(), ty_string(), Ty::Null]),
+            ty_bool(),
+        ])
+    };
+    let through_alias = || {
+        ty_union(vec![
+            ty_union(vec![ty_alias(ab.clone()), Ty::Null]),
+            ty_bool(),
+        ])
+    };
+    let mut documented = round_trip_function(user("ib"), ty_union(vec![ty_int(), Ty::Bigint]));
+    if let Symbol::Function(function) = &mut documented.1 {
+        function.docstring = Some("Returns a big.Int or an int. See big.NewInt.".to_string());
+    }
+    let mut def_two = round_trip_function(user("def_two"), ty_int());
+    if let Symbol::Function(function) = &mut def_two.1 {
+        function.arguments = synthetic_method(
+            "def_two",
+            vec![("a", ty_int(), true), ("b", ty_int(), true)],
+            ty_int(),
+        )
+        .arguments;
+    }
+    // A parameter named `new`: the body must not call Go's `new`.
+    let mut with_new = round_trip_function(user("with_new"), Ty::List(Box::new(ty_int())));
+    if let Symbol::Function(function) = &mut with_new.1 {
+        function.arguments =
+            synthetic_method("with_new", vec![("new", ty_int(), false)], ty_int()).arguments;
+    }
+    // A union with two list members: returned, it is generated; taken, it
+    // is skipped (the library cannot pick the member of a list).
+    let ambiguous_lists = ty_union(vec![
+        Ty::List(Box::new(ty_int())),
+        Ty::List(Box::new(ty_string())),
+    ]);
+    let mut gives_lists = round_trip_function(user("gives_lists"), ambiguous_lists.clone());
+    if let Symbol::Function(function) = &mut gives_lists.1 {
+        function.arguments =
+            synthetic_method("gives_lists", vec![("n", ty_int(), false)], ty_int()).arguments;
+    }
+    let mut takes_lists = round_trip_function(user("takes_lists"), ty_int());
+    if let Symbol::Function(function) = &mut takes_lists.1 {
+        function.arguments = synthetic_method(
+            "takes_lists",
+            vec![("x", ambiguous_lists.clone(), false)],
+            ty_int(),
+        )
+        .arguments;
+    }
+    // The four flat-union cases of format 3: a member repeated inside an
+    // optional union, an alias repeating a member, null nested two unions
+    // deep, and null added to an alias that is already nullable.
+    let a1 = user("A1");
+    let na = user("NA");
+    let repeated = ty_union(vec![
+        ty_union(vec![ty_int(), ty_bool(), Ty::Null]),
+        ty_bool(),
+    ]);
+    let alias_repeated = ty_union(vec![ty_alias(a1.clone()), ty_bool()]);
+    let deep_null = ty_union(vec![
+        ty_union(vec![ty_union(vec![ty_bool(), Ty::Null]), ty_int()]),
+        ty_bool(),
+    ]);
+    let nullable_alias = ty_union(vec![ty_alias(na.clone()), Ty::Null]);
+    // Unions the library writes as one type, with no member index: an enum
+    // next to its own variant (also nullable, and in a class field), two
+    // variants of one enum, and lists of an enum and of its variant.
+    let e0 = user("E0");
+    let variant = |name: &str| Ty::EnumVariant(e0.clone(), BaseName::new(name));
+    let enum_and_variant = || ty_union(vec![ty_enum(e0.clone()), variant("A")]);
+    let collapsed_holder = user("CollapsedHolder");
+    let pool = SymbolPool::from([
+        synthetic_enum(e0.clone(), &["A", "B"]),
+        round_trip_function(user("enum_and_variant"), enum_and_variant()),
+        round_trip_function(
+            user("nullable_variant_and_enum"),
+            ty_union(vec![
+                ty_union(vec![variant("A"), Ty::Null]),
+                ty_enum(e0.clone()),
+            ]),
+        ),
+        round_trip_function(
+            user("two_variants"),
+            ty_union(vec![variant("A"), variant("B")]),
+        ),
+        round_trip_function(
+            user("enum_lists"),
+            ty_union(vec![
+                Ty::List(Box::new(ty_enum(e0.clone()))),
+                Ty::List(Box::new(variant("A"))),
+            ]),
+        ),
+        synthetic_class(collapsed_holder.clone(), vec![("v", enum_and_variant())]),
+        round_trip_function(
+            user("round_trip_collapsed_holder"),
+            ty_class(collapsed_holder, vec![]),
+        ),
+        synthetic_type_alias(a1, ty_union(vec![ty_int(), ty_bool()]), false),
+        synthetic_type_alias(na, ty_union(vec![ty_int(), Ty::Null]), false),
+        round_trip_function(user("flat_repeated"), repeated),
+        round_trip_function(user("flat_alias_repeated"), alias_repeated),
+        round_trip_function(user("flat_deep_null"), deep_null),
+        round_trip_function(user("flat_nullable_alias"), nullable_alias),
+        synthetic_type_alias(ab.clone(), ty_union(vec![ty_int(), ty_string()]), false),
+        synthetic_class(holder.clone(), vec![("v", nested())]),
+        round_trip_function(user("direct"), nested()),
+        round_trip_function(user("through_alias"), through_alias()),
+        round_trip_function(user("round_trip_holder"), ty_class(holder, vec![])),
+        round_trip_function(user("nested_list"), Ty::List(Box::new(nested()))),
+        documented,
+        def_two,
+        with_new,
+        gives_lists,
+        takes_lists,
+    ]);
+    let output = sdkgen_go::try_to_source_code(
+        &pool,
+        &sdkgen_go::GoGenOptions {
+            naming_convention: NamingConvention::Language,
+            sdk_import_path: "baml.local/sdk/baml_sdk",
+            package_name: sdkgen_go::DEFAULT_PACKAGE_NAME,
+            max_typed_union_arity: sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY,
+        },
+        None,
+    )
+    .unwrap_or_else(|error| panic!("fixture `{NATIVE_EDGES}`: {error}"));
+    stage_output(crate_dir, NATIVE_EDGES, output);
+}
+
+const NATIVE_EDGES: &str = "native_edges";
+
 fn synthetic_method(name: &str, arguments: Vec<(&str, Ty, bool)>, return_type: Ty) -> Function {
     Function {
         name: BaseName::new(name),
@@ -602,7 +747,6 @@ fn synthetic_method(name: &str, arguments: Vec<(&str, Ty, bool)>, return_type: T
         arguments: arguments
             .into_iter()
             .map(|(name, ty, defaulted)| FunctionArgument {
-                injected: false,
                 name: BaseName::new(name),
                 docstring: None,
                 ty,
@@ -661,7 +805,6 @@ fn round_trip_function(name: Name, ty: Ty) -> (Name, Symbol) {
         generic_params: vec![],
         docstring: None,
         arguments: vec![FunctionArgument {
-            injected: false,
             name: BaseName::new("value"),
             docstring: None,
             ty: ty.clone(),

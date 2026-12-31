@@ -1,26 +1,34 @@
 //! `baml mir`: print the MIR of a project, a file, a package or a snippet.
 //!
+//! At `O0` it prints each package as it is lowered. At `O1` and `O2` it prints
+//! the linked program after the optimizer, the code a build compiles: the
+//! optimizer runs on whole programs, never on one package.
+//!
 //! A debugging aid for compiler work, hidden from `--help`. Its text is not a
 //! stable format: it changes whenever MIR or its printer does.
 
 use std::{
     collections::BTreeMap,
+    convert::Infallible,
     fmt::Write as _,
+    ops::ControlFlow,
     path::{Path, PathBuf},
 };
 
 use anyhow::Result;
+use baml_bcu::{FuncId, LocalFunc, mir::visit::MirVisitor};
 use baml_db::{
-    CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot, SourceRootKind,
+    CheckedWorld, LinkedNames, ProjectDatabase, ProjectDiagnostics, SourceRoot, SourceRootKind,
     baml_compiler2_hir::{contributions::Definition, loc::DeclRef, package::world_roots},
     baml_compiler2_hir_ty::render::Viewpoint,
     baml_compiler2_mir::{
         BcuLookup, BcuResolver, BinOp, CellId, Constant, FuncKey, InlineCallee, IntrinsicOp,
         MirFunction, MirFunctionBody, MirFunctionKind, Operand, OptLevel, Place, Rule, RuntimeTy,
         Rvalue, StatementKind, Subject, Terminator, Violation, count_violations,
-        definition_display_name, lower_package, pretty::display_function,
+        definition_display_name, lower_package, pretty::display_function, verify, verify_linked,
     },
 };
+use baml_mir_linker::LinkedMirProgram;
 use clap::{Args, ValueEnum};
 
 use crate::{
@@ -32,6 +40,10 @@ use crate::{
 #[derive(Args, Debug)]
 #[command(after_long_help = "\
 The output is a debugging aid, not a stable format.
+
+O0 is each package as it is lowered. O1 and O2 are the linked program after
+the optimizer, the code a build compiles, and include the functions a build
+leaves out because nothing reaches them.
 
 Examples:
   Print the MIR of one file:
@@ -66,7 +78,7 @@ pub struct MirArgs {
     #[arg(long)]
     pub all_packages: bool,
 
-    /// The optimization level to lower at.
+    /// The optimization level.
     #[arg(long, value_enum, default_value_t = MirOpt::O2)]
     pub opt: MirOpt,
 
@@ -104,18 +116,14 @@ impl From<MirOpt> for OptLevel {
     }
 }
 
-/// What a run of the command produced.
 enum Dump {
-    /// The source has errors: their rendering, for stderr.
     Refused(String),
-    /// The MIR text, and one message per body lowering failed on.
     Printed {
         text: String,
         compiler_bugs: Vec<String>,
     },
 }
 
-/// The printed MIR or counts. JSON is the text as one string.
 #[derive(Debug, serde::Serialize)]
 #[serde(transparent)]
 pub(crate) struct MirText(String);
@@ -167,22 +175,34 @@ impl MirArgs {
         baml_env::set_unsafe_compilation();
         let (db, package) = self.load(project_dir)?;
         let diagnostics = ProjectDiagnostics::collect(&db);
-        if let Err(refused) = CheckedWorld::check(&diagnostics, package) {
-            return Ok(Dump::Refused(
-                crate::check_command::render_project_diagnostics(&db, refused.errors()),
-            ));
-        }
+        let world = match CheckedWorld::check(&diagnostics, package) {
+            Ok(world) => world,
+            Err(refused) => {
+                return Ok(Dump::Refused(
+                    crate::check_command::render_project_diagnostics(&db, refused.errors()),
+                ));
+            }
+        };
 
         let roots = self.roots(&db, package)?;
-        let opt = OptLevel::from(self.opt);
         let mut printer = Printer {
             db: &db,
-            opt,
             text: String::new(),
             compiler_bugs: Vec::new(),
             stats: self.stats.then(Stats::default),
-            verification: self.verify.then(Verification::default),
+            verification: self.verify.then(|| Verification {
+                linked: OptLevel::from(self.opt) != OptLevel::Zero,
+                ..Verification::default()
+            }),
             matched: 0,
+        };
+        let program = match OptLevel::from(self.opt) {
+            OptLevel::Zero => None,
+            opt @ (OptLevel::One | OptLevel::Two) => Some(printer.link(&world, package, opt)),
+        };
+        let names = match &program {
+            Some(Some(program)) => Some(LinkedNames::new(&db, package, program)?),
+            Some(None) | None => None,
         };
         for &root in &roots {
             if roots.len() > 1 && !self.stats && !self.verify {
@@ -192,7 +212,14 @@ impl MirArgs {
                     Viewpoint::canonical(&db).display_package(root)
                 );
             }
-            printer.package(root, &|name| self.selects(name));
+            match (&program, &names) {
+                (None, _) => printer.package(root, &|name| self.selects(name)),
+                (Some(Some(program)), Some(names)) => {
+                    printer.linked_package(program, names, root, &|name| self.selects(name));
+                }
+                // Not linked, which is reported.
+                (Some(_), _) => {}
+            }
         }
         if !self.functions.is_empty() && printer.matched == 0 && printer.compiler_bugs.is_empty() {
             crate::usage_bail!(
@@ -211,8 +238,6 @@ impl MirArgs {
             text = stats.render();
         }
         if let Some(verification) = verification {
-            // A whole standard library package breaks rules at thousands
-            // of sites; its counts are the point there, not the list.
             let whole_standard_library = self.functions.is_empty()
                 && roots
                     .iter()
@@ -225,21 +250,13 @@ impl MirArgs {
         })
     }
 
-    /// The database and the package the command is about, loaded the way
-    /// `run` loads a project, a standalone file or an `-e` expression.
     fn load(&self, project_dir: Option<&Path>) -> Result<(ProjectDatabase, SourceRoot)> {
         if self.path.is_some() && project_dir.is_some() {
             crate::usage_bail!("`PATH` and `--project-dir` both name the sources; pass one.");
         }
-        let file = self
-            .path
-            .as_deref()
-            // A directory is a project whatever it is named; a missing
-            // `.baml` path is reported as a missing file.
-            .filter(|path| {
-                path.is_file()
-                    || (!path.is_dir() && path.extension().is_some_and(|ext| ext == "baml"))
-            });
+        let file = self.path.as_deref().filter(|path| {
+            path.is_file() || (!path.is_dir() && path.extension().is_some_and(|ext| ext == "baml"))
+        });
         let project_dir = match file {
             Some(_) => None,
             None => self.path.as_deref().or(project_dir),
@@ -253,8 +270,6 @@ impl MirArgs {
             let source = crate::run_command::load_standalone_source(file)?;
             return Ok((source.db, source.package));
         }
-        // Outside any project the standard library is still a program to
-        // print with `--package` or `--all-packages`.
         let project =
             crate::project_session::ProjectSession::open_lenient(project_dir, None, "baml mir")?;
         if project.resolved.package.files.is_empty() && self.package.is_none() && !self.all_packages
@@ -264,7 +279,6 @@ impl MirArgs {
         Ok((project.db, project.package))
     }
 
-    /// The packages to print, in the program's own order.
     fn roots(&self, db: &ProjectDatabase, package: SourceRoot) -> Result<Vec<SourceRoot>> {
         let world = world_roots(db, package);
         if self.all_packages {
@@ -289,7 +303,6 @@ impl MirArgs {
                 names.join(", ")
             );
         }
-        // A display label does not identify a package: two may share one.
         if chosen.len() > 1 {
             crate::usage_bail!(
                 "{} packages are named `{name}`; `--package` cannot tell them apart",
@@ -299,7 +312,6 @@ impl MirArgs {
         Ok(chosen)
     }
 
-    /// Whether `--function` lets the item named `name` through.
     fn selects(&self, name: &str) -> bool {
         self.functions.is_empty()
             || self.functions.iter().any(|wanted| {
@@ -313,7 +325,6 @@ impl MirArgs {
 
 struct Printer<'a> {
     db: &'a ProjectDatabase,
-    opt: OptLevel,
     text: String,
     compiler_bugs: Vec<String>,
     stats: Option<Stats>,
@@ -322,67 +333,114 @@ struct Printer<'a> {
 }
 
 impl Printer<'_> {
+    /// Prints `root`'s package as it is lowered.
     fn package(&mut self, root: SourceRoot, selects: &dyn Fn(&str) -> bool) {
         let db = self.db;
-        let opt = self.opt;
-        let lowered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            lower_package(db, root, opt)
+        let what = || {
+            let viewpoint = Viewpoint::canonical(db);
+            format!("lowering `{}` to MIR", viewpoint.display_package(root))
+        };
+        let lowered = caught(|| {
+            lower_package(db, root, OptLevel::Zero)
                 .as_ref()
                 .cloned()
                 .map_err(|error| error.to_string())
-        }));
+        });
         let module = match lowered {
-            Ok(Ok(module)) => module,
-            failed => {
-                let pkg = Viewpoint::canonical(db).display_package(root).into_owned();
-                let failed = failed.map(|res| res.map(|_| ()));
-                self.report(&pkg, failed);
-                return;
-            }
+            Ok(module) => module,
+            Err(message) => return self.report(&what(), &message),
         };
-        let resolver = match BcuResolver::new(db, root, &module) {
-            Ok(resolver) => resolver,
-            Err(error) => {
-                let pkg = Viewpoint::canonical(db).display_package(root).into_owned();
-                self.report(&pkg, Ok(Err(error.to_string())));
-                return;
-            }
-        };
+        match BcuResolver::new(db, root, &module) {
+            Ok(resolver) => self.functions(&resolver, module.funcs.iter_locals(), selects),
+            Err(error) => self.report(&what(), &error.to_string()),
+        }
+    }
 
-        for (func_id, local_func) in module.funcs.iter_locals() {
+    /// Links `package`'s world and optimizes it at `opt`, as a build does.
+    /// `None` when that fails, which it reports.
+    fn link(
+        &mut self,
+        world: &CheckedWorld<'_>,
+        package: SourceRoot,
+        opt: OptLevel,
+    ) -> Option<LinkedMirProgram> {
+        caught(|| {
+            world
+                .compile_linked_mir(opt)
+                .map_err(|error| error.to_string())
+        })
+        .map_err(|message| {
+            let viewpoint = Viewpoint::canonical(self.db);
+            let package = viewpoint.display_package(package).to_string();
+            self.report(
+                &format!("compiling the program of `{package}` to MIR"),
+                &message,
+            );
+        })
+        .ok()
+    }
+
+    /// Prints the functions of `root`'s package in the linked `program`.
+    fn linked_package(
+        &mut self,
+        program: &LinkedMirProgram,
+        names: &LinkedNames<'_, '_>,
+        root: SourceRoot,
+        selects: &dyn Fn(&str) -> bool,
+    ) {
+        // A package without files has no code in a program.
+        let Some(package) = names.package_of(root) else {
+            return;
+        };
+        let functions = program.package(package).func_range.clone().map(|id| {
+            let id = FuncId::new(id);
+            (id, &program.func(id).1)
+        });
+        self.functions(&names.in_package(package), functions, selects);
+    }
+
+    fn functions<'m, 'db>(
+        &mut self,
+        lookup: &dyn BcuLookup<'db>,
+        functions: impl Iterator<Item = (FuncId, &'m LocalFunc)>,
+        selects: &dyn Fn(&str) -> bool,
+    ) {
+        let db = self.db;
+        for (func_id, local_func) in functions {
             let mir = &local_func.body;
             let callee = InlineCallee::Func(func_id);
             let (name, kind) = match &local_func.key {
                 FuncKey::Free { .. }
                 | FuncKey::Method { .. }
                 | FuncKey::InterfaceDefault { .. }
+                | FuncKey::DefaultImplMethod { .. }
                 | FuncKey::ImplMethod { .. } => {
-                    (resolver.func_display_name(func_id), ItemKind::Function)
+                    (lookup.func_display_name(func_id), ItemKind::Function)
                 }
                 FuncKey::GlobalInit(global_id) => {
-                    let name = match resolver.resolve_global(*global_id) {
+                    let name = match lookup.resolve_global(*global_id) {
                         Some(DeclRef::Source(binding)) => {
                             definition_display_name(db, Definition::Let(binding))
                         }
-                        _ => resolver.func_display_name(func_id),
+                        _ => lookup.func_display_name(func_id),
                     };
                     (name, ItemKind::GlobalInit)
                 }
-                FuncKey::PackageInit => {
-                    (resolver.func_display_name(func_id), ItemKind::PackageInit)
+                FuncKey::PackageInit => (lookup.func_display_name(func_id), ItemKind::PackageInit),
+                FuncKey::TagThunk { .. } | FuncKey::FunctionTagThunk { .. } => {
+                    continue;
                 }
-                FuncKey::TestInit | FuncKey::TagThunk { .. } => continue,
             };
             let selected = selects(&name)
                 || (matches!(kind, ItemKind::GlobalInit)
-                    && selects(&resolver.func_display_name(func_id)));
+                    && selects(&lookup.func_display_name(func_id)));
             if !selected {
                 continue;
             }
             self.matched += 1;
             let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(verification) = &mut self.verification {
-                    verification.function_tree(&resolver, &callee, mir);
+                    verification.function_tree(lookup, &callee, mir);
                 } else if let Some(stats) = &mut self.stats {
                     match kind {
                         ItemKind::Function => stats.functions += 1,
@@ -391,8 +449,7 @@ impl Printer<'_> {
                     }
                     stats.function_tree(mir, false);
                 } else {
-                    self.text
-                        .push_str(&display_function(&resolver, &callee, mir));
+                    self.text.push_str(&display_function(lookup, &callee, mir));
                     self.text.push('\n');
                 }
             }));
@@ -417,26 +474,17 @@ impl Printer<'_> {
         }
     }
 
-    /// Records a package lowering failure or panic. Lowering runs only
-    /// on checked code, so either is a compiler bug.
-    fn report(&mut self, name: &str, lowered: std::thread::Result<Result<(), String>>) {
-        let message = match lowered {
-            Ok(Ok(())) => return,
-            Ok(Err(message)) => message,
-            Err(panic) => panic_message(&*panic).map_or_else(
-                || "panicked".to_string(),
-                |message| format!("panicked: {message}"),
-            ),
-        };
+    /// Records that `what` failed. Only checked code gets this far, so it is
+    /// a compiler bug.
+    fn report(&mut self, what: &str, message: &str) {
         if let Some(stats) = &mut self.stats {
             stats.lowering_failures += 1;
         }
         if let Some(verification) = &mut self.verification {
             verification.lowering_failures += 1;
         }
-        self.compiler_bugs.push(format!(
-            "internal compiler error: lowering `{name}` to MIR failed: {message}"
-        ));
+        self.compiler_bugs
+            .push(format!("internal compiler error: {what} failed: {message}"));
     }
 }
 
@@ -446,7 +494,16 @@ enum ItemKind {
     PackageInit,
 }
 
-/// A caught panic's message.
+/// `run`, with a panic as its error.
+fn caught<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|panic| {
+        Err(panic_message(&*panic).map_or_else(
+            || "panicked".to_string(),
+            |message| format!("panicked: {message}"),
+        ))
+    })
+}
+
 fn panic_message(panic: &(dyn std::any::Any + Send)) -> Option<String> {
     panic
         .downcast_ref::<String>()
@@ -454,16 +511,14 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> Option<String> {
         .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()))
 }
 
-/// The most sites listed per rule.
 const SITES_PER_RULE: usize = 20;
 
-/// What `--verify` found: per contract rule, the sites that break it and
-/// those it cannot judge, and the bodies the structural verifier rejects.
 #[derive(Default)]
 struct Verification {
+    /// Whether the bodies are of the linked program.
+    linked: bool,
     bodies: usize,
     lowering_failures: usize,
-    /// Bodies the structural verifier panicked on, not yet reported.
     structural: Vec<(String, String)>,
     structural_failures: usize,
     violations: BTreeMap<Rule, Vec<(String, Violation)>>,
@@ -478,27 +533,24 @@ impl Verification {
         function: &MirFunction,
     ) {
         self.check(lookup, Subject::Function { callee, function });
-        for lambda in &function.lambdas {
-            let (kind, ordinal) = lambda
-                .synthetic
-                .expect("lambda MirFunction carries synthetic identity metadata");
-            let lambda_callee = InlineCallee::synthetic(callee.clone(), kind, ordinal);
+        for (index, lambda) in function.lambdas.iter().enumerate() {
+            let lambda_callee = callee.child(index, lambda);
             self.function_tree(lookup, &lambda_callee, lambda);
         }
     }
 
     fn check<'db>(&mut self, lookup: &dyn BcuLookup<'db>, subject: Subject<'_>) {
         let Subject::Function { callee, function } = subject;
-        // A function written in Rust is checked as a declaration: it has no
-        // body to count.
         match &function.kind {
             MirFunctionKind::Bytecode(_) => self.bodies += 1,
             MirFunctionKind::Builtin { .. } => {}
         }
-        // The structural rules assert; a failure is a compiler bug, reported
-        // with the function's name once the body is done.
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            baml_db::baml_compiler2_mir::verify(lookup, subject);
+            if self.linked {
+                verify_linked(lookup, subject);
+            } else {
+                verify(lookup, subject);
+            }
         })) {
             let name = lookup.inline_callee_display_name(callee);
             self.structural.push((
@@ -590,8 +642,6 @@ impl Verification {
     }
 }
 
-/// Counts of the MIR constructs the compiler work is measured by, taken
-/// from the lowered bodies and their declared local types.
 #[derive(Default)]
 struct Stats {
     functions: usize,
@@ -642,168 +692,10 @@ impl Stats {
                 _ => {}
             }
         }
+        let mut walk = StatsWalk { stats: self, body };
         for block in &body.blocks {
-            for statement in &block.statements {
-                match &statement.kind {
-                    StatementKind::Assign { value, .. } => self.rvalue(value),
-                    StatementKind::Intrinsic { op, args } => {
-                        *self.intrinsics.entry(intrinsic_name(*op)).or_default() += 1;
-                        let omitted = args.iter().filter(|arg| is_omitted(arg)).count();
-                        self.omitted += omitted;
-                        if omitted > 0 {
-                            self.intrinsics_with_omitted += 1;
-                        }
-                    }
-                    StatementKind::VirtualFieldStore {
-                        receiver, value, ..
-                    } => self.operands([receiver, value]),
-                    StatementKind::StoreGlobal { value, .. } => self.operands([value]),
-                    StatementKind::Drop(_)
-                    | StatementKind::FreshCell { .. }
-                    | StatementKind::Nop => {}
-                }
-            }
-            if let Some(terminator) = &block.terminator {
-                self.terminator(body, terminator);
-            }
+            let ControlFlow::Continue(()) = walk.visit_block(block);
         }
-    }
-
-    fn rvalue(&mut self, value: &Rvalue) {
-        match value {
-            Rvalue::Use(operand) => self.operands([operand]),
-            Rvalue::Narrow(operand) => {
-                self.narrows += 1;
-                self.operands([operand]);
-            }
-            Rvalue::Widen(operand) => {
-                self.widens += 1;
-                self.operands([operand]);
-            }
-            Rvalue::BinaryOp {
-                op,
-                kind,
-                left,
-                right,
-            } => {
-                if matches!(op, BinOp::Eq | BinOp::Ne) && (is_omitted(left) || is_omitted(right)) {
-                    self.omitted_compares += 1;
-                }
-                let name = op
-                    .typed_name(*kind)
-                    .map_or_else(|| format!("{kind} {op}"), str::to_string);
-                *self.binary_ops.entry(name).or_default() += 1;
-                self.operands([left, right]);
-            }
-            Rvalue::UnaryOp { op, operand } => {
-                *self.unary_ops.entry(op.to_string()).or_default() += 1;
-                self.operands([operand]);
-            }
-            Rvalue::Convert { from, to, operand } => {
-                *self
-                    .conversions
-                    .entry(format!("{from}_to_{to}"))
-                    .or_default() += 1;
-                self.operands([operand]);
-            }
-            Rvalue::IsType { operand, .. } if value.null_test().is_some() => {
-                self.null_tests += 1;
-                self.operands([operand]);
-            }
-            Rvalue::ConcatStrings(operands) | Rvalue::Array(_, operands) => {
-                self.operands(operands);
-            }
-            Rvalue::Map(_, _, entries) => {
-                for (key, value) in entries {
-                    self.operands([key, value]);
-                }
-            }
-            Rvalue::Aggregate { fields, .. } => self.operands(fields),
-            Rvalue::IsType { operand, .. }
-            | Rvalue::IsTypeTag { operand, .. }
-            | Rvalue::SatisfiesBound { ty: operand, .. }
-            | Rvalue::MakeBoundMethod {
-                receiver: operand, ..
-            }
-            | Rvalue::MakeVirtualBoundMethod {
-                receiver: operand, ..
-            }
-            | Rvalue::VirtualFieldAccess {
-                receiver: operand, ..
-            }
-            | Rvalue::MakeGenericFunctionFromValue { value: operand, .. } => {
-                self.operands([operand]);
-            }
-            Rvalue::MakeClosure { captures, .. } => self.operands(captures),
-            Rvalue::MakeVirtualFunction { type_args, .. } => {
-                self.make_virtual_function += 1;
-                self.operands(type_args);
-            }
-            Rvalue::Heap { args, .. } => {
-                self.operands(args);
-            }
-            Rvalue::TraceHookSettings { .. }
-            | Rvalue::Uint8Array(_)
-            | Rvalue::Discriminant(_)
-            | Rvalue::TypeTag(_)
-            | Rvalue::Len(_)
-            | Rvalue::IsOmitted(_)
-            | Rvalue::Take(_)
-            | Rvalue::MakeGenericFunction { .. }
-            | Rvalue::LoadType { .. }
-            | Rvalue::CurrentPackage => {}
-        }
-    }
-
-    fn terminator(&mut self, body: &MirFunctionBody, terminator: &Terminator) {
-        match terminator {
-            Terminator::VirtualCall {
-                args,
-                ntypeargs,
-                self_arg,
-                ..
-            } => {
-                let kind = args
-                    .get(ntypeargs + self_arg)
-                    .map_or("other", |operand| dispatch_kind(body, operand));
-                *self.virtual_calls.entry(kind).or_default() += 1;
-                self.operands(args);
-            }
-            Terminator::Call { callee, args, .. } | Terminator::CallValue { callee, args, .. } => {
-                self.operands([callee]);
-                self.operands(args);
-            }
-            Terminator::Branch {
-                condition: operand, ..
-            }
-            | Terminator::NarrowBind {
-                source: operand, ..
-            }
-            | Terminator::Switch {
-                discriminant: operand,
-                ..
-            }
-            | Terminator::Spawn { plan: operand, .. }
-            | Terminator::Throw { value: operand } => self.operands([operand]),
-            Terminator::Rethrow { value, context } => self.operands([value, context]),
-            Terminator::HeapCall {
-                type_args, args, ..
-            } => {
-                self.operands(type_args);
-                self.operands(args);
-            }
-            Terminator::Goto { .. }
-            | Terminator::Return
-            | Terminator::Unreachable
-            | Terminator::Await { .. } => {}
-        }
-    }
-
-    fn operands<'o>(&mut self, operands: impl IntoIterator<Item = &'o Operand>) {
-        self.omitted += operands
-            .into_iter()
-            .filter(|operand| is_omitted(operand))
-            .count();
     }
 
     fn render(&self) -> String {
@@ -862,7 +754,86 @@ impl Stats {
     }
 }
 
-/// The kinds a virtual call's dispatch operand can be declared as.
+/// Counts what the blocks of `body` hold.
+struct StatsWalk<'a> {
+    stats: &'a mut Stats,
+    body: &'a MirFunctionBody,
+}
+
+impl MirVisitor<'_> for StatsWalk<'_> {
+    fn visit_statement_kind(&mut self, kind: &StatementKind) -> ControlFlow<Infallible> {
+        if let StatementKind::Intrinsic { op, args } = kind {
+            *self
+                .stats
+                .intrinsics
+                .entry(intrinsic_name(*op))
+                .or_default() += 1;
+            if args.iter().any(is_omitted) {
+                self.stats.intrinsics_with_omitted += 1;
+            }
+        }
+        self.super_statement_kind(kind)
+    }
+
+    fn visit_rvalue(&mut self, value: &Rvalue) -> ControlFlow<Infallible> {
+        let stats = &mut *self.stats;
+        match value {
+            Rvalue::Narrow(_) => stats.narrows += 1,
+            Rvalue::Widen(_) => stats.widens += 1,
+            Rvalue::BinaryOp {
+                op,
+                kind,
+                left,
+                right,
+            } => {
+                if matches!(op, BinOp::Eq | BinOp::Ne) && (is_omitted(left) || is_omitted(right)) {
+                    stats.omitted_compares += 1;
+                }
+                let name = op
+                    .typed_name(*kind)
+                    .map_or_else(|| format!("{kind} {op}"), str::to_string);
+                *stats.binary_ops.entry(name).or_default() += 1;
+            }
+            Rvalue::UnaryOp { op, .. } => {
+                *stats.unary_ops.entry(op.to_string()).or_default() += 1;
+            }
+            Rvalue::Convert { from, to, .. } => {
+                *stats
+                    .conversions
+                    .entry(format!("{from}_to_{to}"))
+                    .or_default() += 1;
+            }
+            Rvalue::IsType { .. } if value.null_test().is_some() => stats.null_tests += 1,
+            Rvalue::MakeVirtualFunction { .. } => stats.make_virtual_function += 1,
+            _ => {}
+        }
+        self.super_rvalue(value)
+    }
+
+    fn visit_terminator(&mut self, terminator: &Terminator) -> ControlFlow<Infallible> {
+        if let Terminator::VirtualCall {
+            args,
+            ntypeargs,
+            self_arg,
+            ..
+        } = terminator
+        {
+            let kind = args
+                .get(ntypeargs + self_arg)
+                .map_or("other", |operand| dispatch_kind(self.body, operand));
+            *self.stats.virtual_calls.entry(kind).or_default() += 1;
+        }
+        self.super_terminator(terminator)
+    }
+
+    fn visit_operand(&mut self, operand: &Operand) -> ControlFlow<Infallible> {
+        if is_omitted(operand) {
+            self.stats.omitted += 1;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 const DISPATCH_KINDS: [&str; 8] = [
     "class",
     "interface",
@@ -874,7 +845,6 @@ const DISPATCH_KINDS: [&str; 8] = [
     "other",
 ];
 
-/// A map's entries, largest count first, then by key.
 fn sorted_by_count<K: Clone + Ord>(counts: &BTreeMap<K, usize>) -> Vec<(K, usize)> {
     let mut entries: Vec<(K, usize)> = counts.iter().map(|(k, v)| (k.clone(), *v)).collect();
     entries.sort_by(|(left_key, left), (right_key, right)| {
@@ -889,14 +859,13 @@ fn is_omitted(operand: &Operand) -> bool {
 
 fn intrinsic_name(op: IntrinsicOp) -> &'static str {
     match op {
-        IntrinsicOp::Log(_) => "log",
         IntrinsicOp::BindType { .. } => "bind_type",
         IntrinsicOp::ApplyTraceHook => "apply_trace_hook",
         IntrinsicOp::BuiltinTraceHook(_) => "builtin_trace_hook",
+        IntrinsicOp::KeepAlive => "keep_alive",
     }
 }
 
-/// The declared type of the local an operand reads, when it reads one.
 fn operand_ty<'b>(body: &'b MirFunctionBody, operand: &Operand) -> Option<&'b RuntimeTy> {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => match place {
@@ -909,7 +878,6 @@ fn operand_ty<'b>(body: &'b MirFunctionBody, operand: &Operand) -> Option<&'b Ru
     }
 }
 
-/// The kind of type a virtual call's dispatch operand is declared as.
 fn dispatch_kind(body: &MirFunctionBody, operand: &Operand) -> &'static str {
     if let Operand::Constant(constant) = operand {
         return match constant {
@@ -1096,18 +1064,90 @@ mod tests {
                 .and_then(|count| count.parse::<usize>().ok())
                 .unwrap_or_else(|| panic!("no row for {}:\n{text}", rule.name()))
         };
-        // `a ?? b` tests `a` with `is_type(_, null)`, never `== null`: every
-        // rule has its row, and none has a site.
         for rule in Rule::ALL {
             assert_eq!(row(rule), 0, "{text}");
         }
-        // The rows are printed whatever was verified: `f` was.
         assert!(
             text.lines().any(|line| {
                 line.split_whitespace().collect::<Vec<_>>() == ["bodies", "verified", "1"]
             }),
             "{text}"
         );
+    }
+
+    /// What `functions` print of `source` at `opt`.
+    fn at(opt: MirOpt, source: &str, functions: &[&str]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("probe.baml");
+        std::fs::write(&file, source).unwrap();
+        let mut args = args(&file, functions, false);
+        args.opt = opt;
+        printed(args.dump(None).unwrap())
+    }
+
+    /// O1 and O2 are the program a build compiles: only the optimizer that
+    /// runs on it inlines, from the standard library too.
+    #[test]
+    fn o2_prints_the_linked_program() {
+        let source = "function double(x: int) -> int { x * 2 }\n\
+                      function main() -> int { double(21) + [1, 2].length() }\n";
+        for opt in [MirOpt::O0, MirOpt::O1] {
+            let text = at(opt, source, &["main"]);
+            assert!(text.contains("call const fn user.double("), "{text}");
+        }
+        insta::assert_snapshot!(at(MirOpt::O2, source, &["main"]), @"
+        fn user.main() -> int {
+            // Locals:
+            let _0: int // _0 // return
+            let _1: int
+            let _2: int[]
+
+            bb0: {
+                _2 = [const 1_i64, const 2_i64]: int[];
+                _1 = len(_2);
+                _0 = int_add const 42_i64, copy _1;
+                return;
+            }
+        }
+        ");
+    }
+
+    #[test]
+    fn a_linked_program_is_selected_counted_and_verified_by_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("probe.baml");
+        std::fs::write(&file, "function main() -> int { [1].length() }\n").unwrap();
+        for opt in [MirOpt::O1, MirOpt::O2] {
+            let args = |functions: &[&str]| {
+                let mut args = args(&file, functions, false);
+                args.opt = opt;
+                args
+            };
+            let mut push = args(&["Array.push"]);
+            push.package = Some("baml".to_owned());
+            let text = printed(push.dump(None).unwrap());
+            assert!(text.starts_with("fn baml.Array.push("), "{text}");
+            assert_eq!(text.matches("\nfn ").count(), 0, "{text}");
+
+            let mut stats = args(&[]);
+            stats.stats = true;
+            let text = printed(stats.dump(None).unwrap());
+            let row = text.lines().next().unwrap();
+            assert_eq!(
+                row.split_whitespace().collect::<Vec<_>>(),
+                ["functions", "1"]
+            );
+
+            let mut verify = args(&[]);
+            verify.verify = true;
+            let text = printed(verify.dump(None).unwrap());
+            assert!(
+                text.lines().any(|line| {
+                    line.split_whitespace().collect::<Vec<_>>() == ["bodies", "verified", "1"]
+                }),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,3 @@
-//! The dispatch decision: what a dispatch becomes, from the declared type
-//! of what it dispatches on and the frame of the body it is in.
-
 use baml_base::Name;
 use baml_compiler2_hir::loc::FunctionLoc;
 use baml_compiler2_hir_ty::extern_loc::FunctionRef;
@@ -11,11 +8,8 @@ use crate::{
     RuntimeLowering, TyTemplate, TyTemplateInterface,
 };
 
-/// What a dispatch becomes. See [`decide`].
 pub(crate) enum Decision<'db> {
-    /// The dispatch stays: the set of types it can meet is open.
     Stays,
-    /// A direct use of one function.
     Direct(Resolved<'db>),
     /// One arm per member of a union, in order. Every arm but the last tests
     /// its member; the last takes what is left. An arm is `Direct`, or
@@ -23,13 +17,11 @@ pub(crate) enum Decision<'db> {
     Split(Vec<Arm<'db>>),
 }
 
-/// A function and the instantiation of its owner frame.
 pub(crate) struct Resolved<'db> {
     pub(crate) func: FunctionRef<'db>,
     pub(crate) frame: Vec<Ty<DeclName>>,
 }
 
-/// One arm of a [`Decision::Split`].
 pub(crate) struct Arm<'db> {
     pub(crate) member: Ty<DeclName>,
     pub(crate) decision: Decision<'db>,
@@ -47,12 +39,12 @@ pub(crate) struct Arm<'db> {
 ///   opaque leaf types `type`, a resource, a prompt AST and a Rust value,
 ///   which have no subtypes. The function is the checker's selection,
 ///   `resolve_implementation`: the method an explicit impl provides or the
-///   default it adopts, or a structural interface's default.
+///   default it adopts, or the interface's `default implements` fallback.
 /// - A type that carries the frame's type variables (`Box<T>`, `T[]`, or an
 ///   interface argument `T`) does not have one run-time type: it has one per
 ///   realization of `T`, and which function runs can depend on it (an
-///   `implements Equals for Box<int>` runs for `T = int`, the structural
-///   default for any other `T`). It is `Direct` only when an explicit impl
+///   `implements Equals for Box<int>` runs for `T = int`, the `default
+///   implements` fallback for any other `T`). It is `Direct` only when an explicit impl
 ///   matches it with `T` held rigid and none of that impl's parameters that
 ///   `T` reaches has a bound: such a blanket impl (`implements<T> Iterable
 ///   for T[]`) matches every realization, and coherence rejects any other
@@ -61,12 +53,13 @@ pub(crate) struct Arm<'db> {
 ///   runs for all of them. A bounded blanket impl (`implements<U extends
 ///   Named> Shape for Box<U>`) is not taken over a variable: it matches only
 ///   the realizations that satisfy the bound, and when the frame's `T` is not
-///   known to satisfy it another selection (a structural default) runs for
+///   known to satisfy it another selection (`default implements`) runs for
 ///   the rest; reading the frame's bounds to prove it is not done here, so
-///   such a member stays. A structural default is never taken for a type
+///   such a member stays. A `default implements` fallback is never taken for a type
 ///   with type variables. Each of these stays dispatched in the generic body
-///   and becomes direct in every inlined copy where `T` is known, since the
-///   inliner substitutes `T` and this decision runs again last.
+///   and becomes direct in every expanded copy of an `inline` function where
+///   `T` is known, since expansion substitutes `T` and this decision runs
+///   last. The linker decides the copies its inliner makes.
 /// - `Stays` when `receiver` stands for an open set of types: an interface
 ///   value, a type parameter, a projection, `unknown`; a type with type
 ///   variables that no unbounded explicit impl matches (above). Also, without
@@ -132,8 +125,6 @@ pub(crate) fn decide<'db>(
     Decision::Split(arms)
 }
 
-/// The members of `ty`, a union's flattened, each literal or enum variant
-/// as the type it is a value of, each once.
 fn collect_members(ty: &Ty<DeclName>, members: &mut Vec<Ty<DeclName>>) {
     let member = match ty {
         Ty::Union(parts) => {
@@ -153,7 +144,6 @@ fn collect_members(ty: &Ty<DeclName>, members: &mut Vec<Ty<DeclName>>) {
     }
 }
 
-/// [`decide`] for a type that is not a union, a literal or an enum variant.
 fn decide_member<'db>(
     db: &'db dyn crate::Db,
     params: &[ParamTy],
@@ -185,10 +175,6 @@ fn has_type_variable(ty: &Ty<DeclName>) -> bool {
     baml_type::contains_ty_where(ty, &|ty| matches!(ty, Ty::TypeVar(_)))
 }
 
-/// Whether `member`, a type that is not a union, a literal or an enum
-/// variant, is of a kind with one run-time type per realization of its type
-/// variables, each of which has a slot in `params`. The cases are listed at
-/// [`decide`].
 fn exact(params: &[ParamTy], member: &Ty<DeclName>) -> bool {
     let exact = match member {
         Ty::Int
@@ -224,12 +210,12 @@ fn exact(params: &[ParamTy], member: &Ty<DeclName>) -> bool {
         )
 }
 
-/// The language's structural default for `iface_tn`'s `method` on `ty`,
-/// when that is what the checker's selection names for it: no explicit impl
-/// applies and `ty` has no type variables. For `==`, which calls it directly
-/// only where `ty` is a closed builtin type; this is not a dispatch the
-/// checker accepted, so no selection is not a compiler bug.
-pub(crate) fn structural_default<'db>(
+/// The interface's `default implements` fallback for `iface_tn`'s `method` on
+/// `ty`, when that is what the checker's selection names for it: no explicit
+/// impl applies and `ty` has no type variables. For `==`, which calls it
+/// directly only where `ty` is a closed builtin type; this is not a dispatch
+/// the checker accepted, so no selection is not a compiler bug.
+pub(crate) fn default_impl_fallback<'db>(
     db: &'db dyn crate::Db,
     ty: &Ty<DeclName>,
     iface_tn: &DeclName,
@@ -239,19 +225,19 @@ pub(crate) fn structural_default<'db>(
         return None;
     }
     let selection = resolve_interface_method(db, ty, iface_tn, &[], method)?;
-    selection.structural.then_some(selection.resolved)
+    selection.is_default_impl.then_some(selection.resolved)
 }
 
 /// What the checker's selection, `resolve_implementation`, names for
 /// `method` of `iface_tn<iface_args>` on a value of type `self_ty`, its type
 /// variables held rigid. An explicit impl is found by `resolve_impl`, the
 /// selection the optimizer's devirtualization uses, and names the method it
-/// provides or the interface default it adopts (`method_with_frame`). The
-/// language's default for a structural interface names its native function
-/// for the interface's primary method, and the interface's default body,
-/// over `[Self]`, for every other method. Where the implementation lives does
-/// not matter: a package served from its interface is resolved like one
-/// compiled from source.
+/// provides or the interface default it adopts (`method_with_frame`). A
+/// `default implements<T> I for T` fallback names its provided method or the
+/// interface's default body, over `[Self]`, and derived tuple `Compare` names
+/// its native comparison helper. Where the implementation lives does not
+/// matter: a package served from its interface is resolved like one compiled
+/// from source.
 fn resolve_interface_method<'db>(
     db: &'db dyn crate::Db,
     self_ty: &Ty<DeclName>,
@@ -260,7 +246,7 @@ fn resolve_interface_method<'db>(
     method: &Name,
 ) -> Option<Selection<'db>> {
     use baml_compiler2_hir_ty::impls::{
-        ResolvedImplementation, interface_default_body, resolve_implementation,
+        ResolvedImplementation, RigidBounds, interface_default_body, resolve_implementation,
     };
     use baml_type::interned::{ClosedTy, InferInterface, Ty as Interned};
     let plain = |ty: &Interned| ClosedTy::try_from(ty).ok().map(|ty| ty.to_plain());
@@ -270,7 +256,7 @@ fn resolve_interface_method<'db>(
         iface_args.iter().map(Interned::from_plain).collect(),
         Box::new([]),
     );
-    match resolve_implementation(db, &receiver, &interface)? {
+    match resolve_implementation(db, RigidBounds::Assume, &receiver, &interface)? {
         ResolvedImplementation::Explicit(resolved) => {
             // A bounded parameter bound to a type with type variables holds
             // only for the realizations that satisfy the bound.
@@ -291,26 +277,31 @@ fn resolve_interface_method<'db>(
             Some(Selection {
                 resolved: Resolved { func, frame },
                 unbounded_explicit,
-                structural: false,
+                is_default_impl: false,
             })
         }
-        ResolvedImplementation::StructuralDefault(kind) => {
-            let resolved = if let Some(native_fn) = kind.native_function_for(method.as_str()) {
+        ResolvedImplementation::DefaultImpl(default_impl) => {
+            let func = default_impl.method_body(db, iface_tn, method)?;
+            let frame = vec![self_ty.clone()];
+            Some(Selection {
+                resolved: Resolved { func, frame },
+                unbounded_explicit: false,
+                is_default_impl: true,
+            })
+        }
+        ResolvedImplementation::DerivedTupleCompare => {
+            let resolved = if method.as_str() == "cmp" {
                 let func = baml_compiler2_hir_ty::callable::lang_function(
                     db,
                     baml_base::LangPackage::Baml,
                     &[],
-                    native_fn,
+                    "_compare_structural_default",
                 )?;
-                let frame = if kind.native_type_arg_count() == 0 {
-                    Vec::new()
-                } else {
-                    vec![self_ty.clone()]
-                };
-                Resolved { func, frame }
+                Resolved {
+                    func,
+                    frame: Vec::new(),
+                }
             } else {
-                // The structural interfaces are not generic, so a default
-                // body's frame is `[Self]`.
                 Resolved {
                     func: interface_default_body(db, iface_tn, method)?,
                     frame: vec![self_ty.clone()],
@@ -319,26 +310,21 @@ fn resolve_interface_method<'db>(
             Some(Selection {
                 resolved,
                 unbounded_explicit: false,
-                structural: true,
+                is_default_impl: true,
             })
         }
     }
 }
 
-/// What [`resolve_interface_method`] selected, and how.
 struct Selection<'db> {
     resolved: Resolved<'db>,
     /// An explicit impl none of whose bounded parameters is bound to a type
     /// with type variables: it selects the same function for every
     /// realization of those variables.
     unbounded_explicit: bool,
-    /// The language's structural default.
-    structural: bool,
+    is_default_impl: bool,
 }
 
-/// [`decide`] for the dispatch on `receiver` through `iface`'s `method` in
-/// `body`, with the receiver's declared type. `None` when no declaration
-/// states the operand's type (a capture), which nothing can judge.
 pub(crate) fn decide_dispatch<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     params: &[ParamTy],
@@ -352,7 +338,6 @@ pub(crate) fn decide_dispatch<'db>(
     Some((ty, decision))
 }
 
-/// [`decide`] for a type-keyed reference whose `Self` is `self_ty`.
 pub(crate) fn decide_type_keyed<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     params: &[ParamTy],
@@ -370,40 +355,6 @@ pub(crate) fn decide_type_keyed<'db>(
         },
         None => Decision::Stays,
     }
-}
-
-/// [`decide_type_keyed`] for the class a value was found to be, at a call
-/// that control may never reach: a test the call sits behind may rule the
-/// class out (a `Fish` copied into `if (v is Walks) { v.walk() }`), and the
-/// class then need not implement the interface. The call stays as it is
-/// there.
-pub(crate) fn decide_found_class<'db>(
-    lookup: &(impl BcuLookup<'db> + ?Sized),
-    params: &[ParamTy],
-    class: &TyTemplate,
-    iface: &TyTemplateInterface,
-    method: &str,
-) -> Decision<'db> {
-    let implemented = || {
-        let class = frame_ty(lookup, class, params)?;
-        let iface_name = lookup.resolve_type_def(iface.name)?;
-        let iface_args = iface
-            .generics
-            .iter()
-            .map(|arg| frame_ty(lookup, arg, params))
-            .collect::<Option<Vec<_>>>()?;
-        resolve_interface_method(
-            lookup.db(),
-            &class,
-            &iface_name,
-            &iface_args,
-            &Name::new(method),
-        )
-    };
-    if implemented().is_none() {
-        return Decision::Stays;
-    }
-    decide_type_keyed(lookup, params, class, iface, method)
 }
 
 fn decide_through<'db>(

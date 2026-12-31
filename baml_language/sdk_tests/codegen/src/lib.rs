@@ -8,8 +8,8 @@
 //! [`ProjectDatabase`], gates on diagnostics, installs each generator's output
 //! through the same filesystem transaction `baml generate` uses, and stages the
 //! `customizable/` overlay of ported tests into the generated tree.
-//! Generator-specific entry points live in submodules like [`cpp`],
-//! [`python_pydantic2`] and [`typescript`].
+//! Generator-specific entry points live in submodules like [`go`],
+//! [`python_pydantic2`], [`rust`], and [`typescript`].
 //!
 //! Every entry point is driven by the `sdk_test_codegen` binary
 //! (`src/main.rs`), which a generator crate's `setup.sh` runs before its tests.
@@ -42,15 +42,10 @@ use std::{
 use baml_db::{ProjectDatabase, SourceRootSpec, baml_compiler_diagnostics::Severity};
 use baml_sdkgen_types::{GeneratedOutputFile, SymbolPool, write_generated_output};
 
-pub mod cpp;
-pub mod csharp;
 pub mod go;
-pub mod java;
 pub mod python_pydantic2;
 pub mod rust;
-pub mod swift;
 pub mod typescript;
-pub mod typescript_web;
 
 /// Where one generator's codegen reads from and writes to.
 ///
@@ -136,19 +131,17 @@ where
 /// `baml_src/` root.
 pub type UserBamlFile = (PathBuf, String);
 
-/// Output of [`load_fixture`]: everything a generator needs to call
-/// its language-specific `to_source_code` entry point.
+/// Output of [`load_fixture`]: everything a generator needs to emit a native
+/// SDK and link against the fixture's compiled native shared library.
 pub struct LoadedFixture {
     pub baml_src: PathBuf,
     pub pool: SymbolPool,
     pub user_baml_files: Vec<UserBamlFile>,
-    pub baml_bytecode: Vec<u8>,
+    pub shared_lib: PathBuf,
 }
 
-/// Discover .baml files for one fixture, gate on diagnostics, and
-/// build the codegen `SymbolPool` + inlined-files list. Panics with
-/// the fixture name in the message on any compile error so a broken
-/// `.baml` source doesn't masquerade as a codegen bug.
+/// Discover .baml files for one fixture, gate on diagnostics, build the
+/// codegen `SymbolPool`, and ensure its native shared library is compiled.
 pub fn load_fixture(fixtures_root: &Path, fixture: &str) -> LoadedFixture {
     let baml_src = fixtures_root.join(fixture).join("baml_src");
     let canonical = fs::canonicalize(&baml_src)
@@ -188,12 +181,7 @@ pub fn load_fixture(fixtures_root: &Path, fixture: &str) -> LoadedFixture {
         );
     }
 
-    let pool = baml_ide::build_symbol_pool(&db, root);
-    let program = db
-        .get_bytecode(root)
-        .unwrap_or_else(|e| panic!("fixture `{fixture}`: bytecode compilation failed: {e:?}"));
-    let baml_bytecode = baml_artifact::encode(baml_artifact::ArtifactKind::Program, &program)
-        .unwrap_or_else(|e| panic!("fixture `{fixture}`: bytecode serialization failed: {e}"));
+    let pool = symbol_pool(&db, root);
     let user_baml_files: Vec<UserBamlFile> = source_files
         .iter()
         .map(|sf| {
@@ -203,12 +191,144 @@ pub fn load_fixture(fixtures_root: &Path, fixture: &str) -> LoadedFixture {
         })
         .collect();
 
+    let workspace_root = fixtures_root
+        .parent()
+        .and_then(Path::parent)
+        .expect("fixtures_root not at <workspace>/sdk_tests/fixtures");
+    let shared_lib = ensure_native_shared_lib(workspace_root, &canonical, fixture, &baml_files);
+
     LoadedFixture {
         baml_src: canonical,
         pool,
         user_baml_files,
-        baml_bytecode,
+        shared_lib,
     }
+}
+
+/// Compile `fixture` once to `<workspace>/target/sdk-native-libs/<fixture>/lib<fixture>.<ext>`
+/// via `baml-cli build --shared`, skipping if already newer than `baml-cli`,
+/// `libbex2_boundary.a`, and every `.baml` file in `baml_src`.
+#[allow(clippy::disallowed_methods)]
+fn ensure_native_shared_lib(
+    workspace_root: &Path,
+    baml_src: &Path,
+    fixture: &str,
+    baml_files: &[PathBuf],
+) -> PathBuf {
+    let out_path = sdk_test_harness_runner::native_fixture_library(workspace_root, fixture);
+    let cli = std::env::var_os("BAML_CLI")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            workspace_root
+                .join("target")
+                .join("debug")
+                .join(if cfg!(windows) {
+                    "baml-cli.exe"
+                } else {
+                    "baml-cli"
+                })
+        });
+    assert!(
+        cli.is_file(),
+        "baml-cli not found at {} (set BAML_CLI or run `cargo build -p baml_cli`)",
+        cli.display()
+    );
+    let boundary_lib = std::env::var_os("BAML_BOUNDARY_LIB")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            workspace_root
+                .join("target")
+                .join("debug")
+                .join(if cfg!(windows) {
+                    "bex2_boundary.lib"
+                } else {
+                    "libbex2_boundary.a"
+                })
+        });
+    assert!(
+        boundary_lib.is_file(),
+        "boundary lib not found at {} (set BAML_BOUNDARY_LIB or run `cargo build -p bex2_boundary --features library`)",
+        boundary_lib.display()
+    );
+    let std_lib_dir = std::env::var_os("BAML_NATIVE_STD_LIB_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root.join("target").join("debug"));
+
+    if let Ok(out_mtime) = fs::metadata(&out_path).and_then(|m| m.modified()) {
+        let up_to_date = [&cli, &boundary_lib]
+            .into_iter()
+            .chain(baml_files.iter())
+            .all(|dep| {
+                fs::metadata(dep)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|dep_mtime| dep_mtime <= out_mtime)
+            });
+        if up_to_date {
+            return out_path;
+        }
+    }
+
+    let out_dir = out_path.parent().expect("shared lib parent");
+    fs::create_dir_all(out_dir)
+        .unwrap_or_else(|e| panic!("failed to create {}: {e}", out_dir.display()));
+    let project_dir = out_dir.join("_project");
+    if project_dir.exists() {
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+    fs::create_dir_all(&project_dir)
+        .unwrap_or_else(|e| panic!("failed to create {}: {e}", project_dir.display()));
+    fs::write(
+        project_dir.join("baml.toml"),
+        format!("[package]\nname = \"{fixture}\"\n"),
+    )
+    .expect("write fixture baml.toml");
+    let link_dst = project_dir.join("baml_src");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(baml_src, &link_dst).expect("symlink fixture baml_src");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(baml_src, &link_dst).expect("symlink fixture baml_src");
+
+    let mut cmd = std::process::Command::new(&cli);
+    cmd.args([
+        "build",
+        "--shared",
+        "--project-dir",
+        project_dir.to_str().expect("UTF-8 project_dir"),
+        "-o",
+        out_path.to_str().expect("UTF-8 out_path"),
+        "--boundary-lib",
+        boundary_lib.to_str().expect("UTF-8 boundary_lib"),
+        "--std-lib-dir",
+        std_lib_dir.to_str().expect("UTF-8 std_lib_dir"),
+    ]);
+    // Fixtures with direct stdlib entrypoint tests (`baml.fs.open`,
+    // `baml.fs.exists`, `baml.http.fetch`, `baml.sys.argv`) also export those
+    // stdlib modules explicitly alongside the default `CancelToken` and
+    // reachable handle classes.
+    if matches!(fixture, "type_shapes" | "function_calls") {
+        cmd.args([
+            "--export-packages",
+            "baml.spawn.CancelToken,baml.fs,baml.http,baml.sys",
+        ]);
+    }
+    let output = cmd
+        .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+        .env("DO_NOT_TRACK", "1")
+        .env("BAML_TELEMETRY", "off")
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run {}: {e}", cli.display()));
+    let _ = fs::remove_dir_all(&project_dir);
+    assert!(
+        output.status.success(),
+        "fixture `{fixture}`: `baml-cli build --shared` failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    out_path
 }
 
 /// Symlink every file in `customizable_dir` into `dst_dir`. Used by the C++,
@@ -338,10 +458,10 @@ impl Overlay {
     /// the file they point at.
     pub fn rewrite_content(&mut self, rewrite: impl Fn(&str, &[u8]) -> Option<Vec<u8>>) {
         for (relative, entry) in &mut self.entries {
-            if let Entry::Content(contents) = entry {
-                if let Some(rewritten) = rewrite(relative, contents) {
-                    *contents = rewritten;
-                }
+            if let Entry::Content(contents) = entry
+                && let Some(rewritten) = rewrite(relative, contents)
+            {
+                *contents = rewritten;
             }
         }
     }
@@ -549,4 +669,28 @@ pub fn write_if_changed(path: &Path, contents: &[u8]) {
     }
     fs::write(path, contents)
         .unwrap_or_else(|error| panic!("failed to write {}: {error}", path.display()));
+}
+
+/// Build the SDK symbol pool for `root` purely from `.bmeta` package interfaces.
+pub(crate) fn symbol_pool(db: &ProjectDatabase, root: baml_base::SourceRoot) -> SymbolPool {
+    let program = baml_db::program_meta_packages(db, root);
+    let inputs: Vec<baml_sdkpool::PoolPackage<'_>> = program
+        .packages
+        .iter()
+        .map(|package| baml_sdkpool::PoolPackage {
+            meta: package.artifacts,
+            language: match package.kind {
+                baml_mir_linker::PackageKind::Language(lang) => Some(lang),
+                baml_mir_linker::PackageKind::Ordinary => None,
+            },
+            edges: package
+                .edges
+                .iter()
+                .map(|edge| (edge.name.clone(), edge.target.as_usize()))
+                .collect(),
+            label: package.display_name.clone(),
+        })
+        .collect();
+    baml_sdkpool::pool_from_bmeta(&inputs, program.root.as_usize())
+        .unwrap_or_else(|err| panic!("failed to build symbol pool from .bmeta: {err}"))
 }

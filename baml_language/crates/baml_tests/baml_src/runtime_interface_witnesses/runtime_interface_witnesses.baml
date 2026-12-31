@@ -16,14 +16,50 @@ const RiwTestClient = openai.ResponsesClient.new(
     base_url = "http://localhost:1234",
 )
 
-function riw_extract_person<T>(input: string) -> T {
-    client: RiwTestClient
-    prompt: `Extract a person from ${input}.\n${ctx.output_format()}`
+function riw_extract_person_spec<T>(input: string) -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "riw_extract_person",
+        target_function: riw_extract_person<T>,
+        args: { "input": input },
+        default_client: ai.clients.resolve(RiwTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Extract a person from ${input}.\n${ctx.output_format()}`,
+    }
 }
 
-function riw_extract_equivalent_person<T>() -> T {
-    client: RiwTestClient
-    prompt: `${ctx.output_format()}`
+function riw_extract_person<T>(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    riw_extract_person_spec<T>(input = input).call(client = client, on_event = on_event)
+}
+
+function riw_extract_person_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function riw_extract_person_render_prompt<T>(input: string) -> ai.Prompt {
+    riw_extract_person_spec<T>(input = input).prompt()
+}
+
+function riw_extract_equivalent_person_spec<T>() -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "riw_extract_equivalent_person",
+        target_function: riw_extract_equivalent_person<T>,
+        args: {},
+        default_client: ai.clients.resolve(RiwTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function riw_extract_equivalent_person<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    riw_extract_equivalent_person_spec<T>().call(client = client, on_event = on_event)
+}
+
+function riw_extract_equivalent_person_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function riw_extract_equivalent_person_render_prompt<T>() -> ai.Prompt {
+    riw_extract_equivalent_person_spec<T>().prompt()
 }
 
 interface RiwGreeter {
@@ -33,9 +69,23 @@ interface RiwGreeter {
     }
 }
 
-function riw_extract_greeter<T>(input: string) -> T {
-    client: RiwTestClient
-    prompt: `Extract from ${input}.\n${ctx.output_format()}`
+function riw_extract_greeter_spec<T>(input: string) -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "riw_extract_greeter",
+        target_function: riw_extract_greeter<T>,
+        args: { "input": input },
+        default_client: ai.clients.resolve(RiwTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Extract from ${input}.\n${ctx.output_format()}`,
+    }
+}
+
+function riw_extract_greeter<T>(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    riw_extract_greeter_spec<T>(input = input).call(client = client, on_event = on_event)
+}
+
+function riw_extract_greeter_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
 }
 
 interface RiwNamedWithRequiredMethod {
@@ -88,8 +138,8 @@ test "scenario_four_pattern_one_uses_typed_anchor_and_runtime_leaves" {
     );
     //# Read a rigid runtime class through its witnessed static interface.
     let type ScenarioPerson = person_t;
-    let prompt = riw_extract_person@render_prompt<ScenarioPerson>("sample").text();
-    let person: RiwPersonAnchor = riw_extract_person@parse<ScenarioPerson>(`{"name":"Ada","contact_email":"ada@example.com","favorite_editor":"vim"}`) else {
+    let prompt = riw_extract_person_render_prompt<ScenarioPerson>("sample").text();
+    let person: RiwPersonAnchor = riw_extract_person_parse<ScenarioPerson>(`{"name":"Ada","contact_email":"ada@example.com","favorite_editor":"vim"}`) else {
         throw "the runtime class does not implement RiwPersonAnchor"
     };
     let runtime_leaf = reflect.Class.get_field<string>(person, "favorite_editor");
@@ -136,12 +186,12 @@ test "equivalent_witnessed_definitions_render_and_parse_identically" {
     );
     let type LeftPerson = left;
     let type RightPerson = right;
-    let left_prompt = riw_extract_equivalent_person@render_prompt<LeftPerson>().text();
-    let right_prompt = riw_extract_equivalent_person@render_prompt<RightPerson>().text();
-    let l: RiwPersonAnchor = riw_extract_equivalent_person@parse<LeftPerson>(`{"name":"Ada","email":"ada@example.com"}`) else {
+    let left_prompt = riw_extract_equivalent_person_render_prompt<LeftPerson>().text();
+    let right_prompt = riw_extract_equivalent_person_render_prompt<RightPerson>().text();
+    let l: RiwPersonAnchor = riw_extract_equivalent_person_parse<LeftPerson>(`{"name":"Ada","email":"ada@example.com"}`) else {
         throw "left does not implement RiwPersonAnchor"
     };
-    let r: RiwPersonAnchor = riw_extract_equivalent_person@parse<RightPerson>(`{"name":"Ada","email":"ada@example.com"}`) else {
+    let r: RiwPersonAnchor = riw_extract_equivalent_person_parse<RightPerson>(`{"name":"Ada","email":"ada@example.com"}`) else {
         throw "right does not implement RiwPersonAnchor"
     };
 
@@ -162,7 +212,7 @@ test "witness_inherits_interface_default_methods" {
     );
     let is_member = person_t.implements(reflect.Type.of<RiwGreeter>());
     let type GreeterPerson = person_t;
-    let person: RiwGreeter = riw_extract_greeter@parse<GreeterPerson>(`{"name":"Ada"}`) else {
+    let person: RiwGreeter = riw_extract_greeter_parse<GreeterPerson>(`{"name":"Ada"}`) else {
         throw "the runtime class does not implement RiwGreeter"
     };
     assert.is_true(is_member);

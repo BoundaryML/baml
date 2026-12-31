@@ -1,5 +1,3 @@
-//! A tree with nothing missing: what an error-free parse promises, as a type.
-
 use std::ops::Deref;
 
 use crate::{
@@ -19,8 +17,6 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub struct CompleteTree<'t>(&'t FileTree);
 
-/// The tree holds a `Missing` or a `Bogus`: `node` is the first node found
-/// with one in a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Incomplete {
     pub node: AnyNodeId,
@@ -43,20 +39,15 @@ impl Deref for CompleteTree<'_> {
 }
 
 impl CompleteTree<'_> {
-    /// A required part, which the tree has.
     pub fn present<T>(&self, part: Result<T, Missing>) -> T {
         part.unwrap_or_else(|_| unreachable!("a `CompleteTree` holds no `Missing`"))
     }
 
-    /// A `Bogus` alternative, which the tree has none of: the arm for it is
-    /// `tree.absent(bogus)`, and diverges.
     pub fn absent(&self, _bogus: Id<Bogus>) -> ! {
         unreachable!("a `CompleteTree` holds no `Bogus`")
     }
 }
 
-/// Whether the tree under `root` (itself included) holds no `Missing` and no
-/// `Bogus`.
 pub fn check(arenas: &Arenas, root: AnyNodeId) -> Result<(), Incomplete> {
     struct Completeness {
         current: AnyNodeId,

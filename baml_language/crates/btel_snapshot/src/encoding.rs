@@ -69,39 +69,26 @@ fn string(w: &mut impl Write, value: &BexStr) -> io::Result<()> {
     w.write_all(value.as_bytes())
 }
 
-/// What a blob that is one string writes before the string: the header, no
-/// children, no objects, and a root value that is a string of some length.
 pub(crate) const STRING_BLOB_HEADER_BYTES: usize = encode::STRING_BLOB_PREFIX_BYTES;
 const _: () = assert!(STRING_BLOB_HEADER_BYTES as u64 == HEADER_BYTES + 4 + 4 + 1 + 1 + 4);
 
-/// The bytes of the blob `id` that is one string of `len` bytes, up to the
-/// string itself.
 pub(crate) fn string_blob_header(id: CasId, len: u32) -> [u8; STRING_BLOB_HEADER_BYTES] {
     encode::string_blob_prefix(id, len)
 }
 
-/// Reusable maps from a capture's objects and blobs to their numbers in the
-/// blob being written. Any snapshot's blobs may share one; it holds nothing
-/// between writes.
 #[derive(Default)]
 pub struct BlobScratch {
-    /// Object to local number, [`UNNUMBERED`] for every other object and
-    /// between writes.
     local: Vec<u32>,
-    /// Blob to its slot in the child table, likewise.
     slots: Vec<u32>,
 }
 
 impl Blob<'_> {
-    /// Stream this blob's canonical bytes without cloning owners or
-    /// allocating an encoded payload. The writer chooses its own buffering.
     pub fn write(&self, scratch: &mut BlobScratch, w: &mut impl Write) -> io::Result<()> {
         let s = &self.snapshot.0.graph;
         let shape = &self.snapshot.0.shape;
         let entry = self.entry();
         let root = match entry.content {
             Content::Capture(root) => root,
-            // Encoded once, when the group was made.
             Content::Definition(at) => return w.write_all(s.definitions[at as usize].bytes()),
         };
         let members = &shape.members[entry.members.indexes()];
@@ -126,8 +113,6 @@ impl Blob<'_> {
         }
         #[cfg(debug_assertions)]
         {
-            // Shaping measured this blob; a second walk checks that writing
-            // agrees, without costing release builds anything.
             let mut length = Length::default();
             walk::infallible(walk::root(&mut length, &mut stored, s, root));
             for id in members {
@@ -226,7 +211,6 @@ impl Resolver for Stored<'_> {
     }
     fn content_len(&mut self, s: &Graph, id: StringId) -> usize {
         match self.shape.string_home(id) {
-            // The blob is the string and what is written before it.
             Some(blob) => {
                 let blob = &self.shape.blobs[blob.0 as usize];
                 usize::try_from(blob.encoded_len)
@@ -309,7 +293,6 @@ mod tests {
     fn binary_values_preserve_omission_nan_bigints_cycles_and_first_reference_order() {
         let pool = SnapshotPool::unbounded(Limits::default());
         let mut b = pool.try_acquire().unwrap();
-        // Reserved first, referenced second: it is numbered second.
         let later = b.leaves().object(O::Cell(V::Null)).unwrap();
         let cycle = b.leaves().reserve().unwrap();
         let cycle_id = cycle.id();
@@ -345,30 +328,30 @@ mod tests {
             <[u8; 16]>::deserialize_reader(&mut r).unwrap(),
             *snapshot.root_id().as_bytes()
         );
-        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 0); // child blobs
-        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 2); // objects
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 1); // argument root
+        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 0);
+        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 2);
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 1);
         assert_eq!(u64::deserialize_reader(&mut r).unwrap(), 7);
         assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 7);
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0); // null
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 1); // omitted
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0);
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 1);
         assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 5);
         assert_eq!(String::deserialize_reader(&mut r).unwrap(), "content");
         assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 4);
         assert_eq!(u64::deserialize_reader(&mut r).unwrap(), nan);
         assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 6);
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0); // negative
-        assert_eq!(u64::deserialize_reader(&mut r).unwrap(), 7); // significant bits
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0);
+        assert_eq!(u64::deserialize_reader(&mut r).unwrap(), 7);
         assert_eq!(u64::deserialize_reader(&mut r).unwrap(), 123);
         for local in [0, 1] {
-            assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 7); // object ref
+            assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 7);
             assert_eq!(u32::deserialize_reader(&mut r).unwrap(), local);
         }
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 5); // cell definition
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 5);
         assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 7);
-        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 0); // self cycle
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 5); // cell definition
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0); // null
+        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 0);
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 5);
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0);
         assert!(r.is_empty());
     }
     #[test]

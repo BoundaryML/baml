@@ -16,9 +16,9 @@
 // locals compare correctly.
 
 class ArraySortItem {
-    key int
-    label string
-    nullable int?
+    key: int
+    label: string
+    nullable: int?
 }
 
 test "array_literal" {

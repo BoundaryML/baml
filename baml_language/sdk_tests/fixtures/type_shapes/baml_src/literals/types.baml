@@ -7,13 +7,13 @@
 // into Python — see 18b.
 
 class Literals {
-  literal_42 42
+  literal_42: 42
   // literal_neg_one -1 — parser rejects bare `-1` in field-type position;
   // see 18b §"negative literal in field-type position".
-  literal_draft "draft"
-  literal_escaped "has \"quotes\""
-  literal_true true
-  literal_false false
+  literal_draft: "draft"
+  literal_escaped: "has \"quotes\""
+  literal_true: true
+  literal_false: false
 }
 
 function return_literal42() -> 42 {

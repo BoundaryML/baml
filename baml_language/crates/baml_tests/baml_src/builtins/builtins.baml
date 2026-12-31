@@ -7,16 +7,16 @@
 // body is moved into a helper function where locals are not boxed.
 
 class BuiltinsPoint {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 class BuiltinsPerson {
-    name string
-    age int
-    location BuiltinsPoint
-    hobbies string[]
-    scores map<string, int>
+    name: string
+    age: int
+    location: BuiltinsPoint
+    hobbies: string[]
+    scores: map<string, int>
 }
 
 // Helper: binds the method-call result to a local before returning — safe inside

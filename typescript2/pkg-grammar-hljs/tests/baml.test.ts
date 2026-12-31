@@ -18,30 +18,23 @@ const fixturesDir = join(
 );
 const snapshotsDir = join(import.meta.dirname, 'snapshots');
 
-// Fixtures that exercise the showcase-style BAML surface (declaration blocks,
-// prompts with Jinja, clients, retry policies, template strings). These must
+// Fixtures that exercise the showcase-style BAML surface. These must
 // score relevance > 0 so hljs auto-detection has a chance on real BAML.
 const SHOWCASE_FIXTURES = new Set([
-  'generators.baml',
-  'baml_tests__retry_policy_valid_retry.baml',
-  'baml_tests__template_string_decls.baml',
   'baml_tests__class_decls.baml',
   'baml_tests__enum_decls.baml',
-  'lsp_syntax_functions__jinja_control_prompt.baml',
 ]);
 
 // The showcase__* fixtures are showcase-style by
-// construction (real-world files: clients, prompts, generators, tests).
+// construction (real-world files: clients, prompts, tests).
 const isShowcase = (name: string) =>
   SHOWCASE_FIXTURES.has(name) || name.startsWith('showcase__');
 
 // Representative fixtures whose highlighted HTML is snapshotted.
 const SNAPSHOT_FIXTURES = new Set([
-  'showcase__sentiment__sentiment.baml', // client<llm>, prompt #"..."# with Jinja
-  'generators.baml', // generator config blocks
-  'baml_tests__retry_policy_valid_retry.baml', // client + retry_policy blocks
-  'lsp_syntax_functions__jinja_control_prompt.baml', // {% for %} control flow in prompt
-  'baml_tests__const_let_else_defer.baml', // statements: const/let/defer/watch/for/while
+  'showcase__golden_sample.baml', // declarations, prompts, match, lambdas, tests
+  'showcase__sentiment__sentiment.baml', // client values and a prompt template
+  'baml_tests__const_let_else_defer.baml', // statements: const/let/defer/for/while
 ]);
 
 function fixturePaths(dir = fixturesDir): string[] {

@@ -15,8 +15,8 @@
 // ============================================================================
 
 class Tree {
-    value string
-    children Tree[]
+    value: string
+    children: Tree[]
 }
 
 // deep_copy_object: result is structural, compare with `assert.equal`.
@@ -39,8 +39,8 @@ test "deep_copy_object" {
 // ── deep_copy_independence ────────────────────────────────────────────────────
 
 class Node {
-    value int
-    children Node[]
+    value: int
+    children: Node[]
 }
 
 // Mutate the original after copying; the copy's nested value must stay at 2.
@@ -61,7 +61,7 @@ test "deep_copy_independence" {
 // ── deep_copy_nested_arrays_in_class ─────────────────────────────────────────
 
 class Matrix {
-    data int[][]
+    data: int[][]
 }
 
 function deep_copy_nested_arrays_helper() -> int {
@@ -78,7 +78,7 @@ test "deep_copy_nested_arrays_in_class" {
 // ── deep_copy_map_in_class ───────────────────────────────────────────────────
 
 class Container {
-    values map<string, int>
+    values: map<string, int>
 }
 
 function deep_copy_map_helper() -> int {
@@ -97,17 +97,17 @@ test "deep_copy_map_in_class" {
 // ── deep_copy_complex_nested_structure ───────────────────────────────────────
 
 class DeepInner {
-    value int
+    value: int
 }
 
 class DeepMiddle {
-    inner DeepInner
-    list DeepInner[]
+    inner: DeepInner
+    list: DeepInner[]
 }
 
 class DeepOuter {
-    middle DeepMiddle
-    data map<string, DeepInner>
+    middle: DeepMiddle
+    data: map<string, DeepInner>
 }
 
 // Modify multiple parts of the original; copy must return sum of original
@@ -180,8 +180,8 @@ test "eq_different_primitives" {
 // ── simple objects ────────────────────────────────────────────────────────────
 
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 test "eq_simple_objects" {
@@ -208,7 +208,7 @@ test "eq_nested_objects_different" {
 // ── container with arrays ─────────────────────────────────────────────────────
 
 class ArrayContainer {
-    data int[]
+    data: int[]
 }
 
 test "eq_with_arrays" {
@@ -218,7 +218,7 @@ test "eq_with_arrays" {
 // ── container with maps ───────────────────────────────────────────────────────
 
 class MapContainer {
-    values map<string, int>
+    values: map<string, int>
 }
 
 test "eq_with_maps" {

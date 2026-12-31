@@ -19,17 +19,10 @@
 
 use std::time::Duration;
 
-use baml_sdk::baml_bridge::Map;
-// SPECULATIVE: the low-level bridge surface mirrors python's `baml_bridge`
-// (`get_runtime`, `call_function`, `BamlCallContext`); provisional until the
-// Rust bridge pins it.
-use baml_sdk::baml::json_sync;
-use baml_sdk::baml_bridge::runtime::{BamlCallContext, call_function, get_runtime};
-// SPECULATIVE: `LoadDocError`, the generated error type for the union
-// `throws ParseError | TimeoutError` contract, is a provisional name — the
-// generator's naming for throws-union enums is not pinned yet.
-use baml_sdk::raises_test::{LoadDoc_sync, LoadDocError, ParseError, Reparse_sync};
-use baml_sdk::throws_test::{DoPanic, MyError, ParseJson_sync, ThrowMyError_sync};
+use baml_sdk::baml::json;
+use baml_sdk::baml::spawn::CancelToken;
+use baml_sdk::raises_test::{LoadDoc, ParseError, ParseErrorOrTimeoutError, Reparse};
+use baml_sdk::throws_test::{DoPanic, MyError, ParseJson, SleepMs_with_options, ThrowMyError};
 
 // stdlib native builtins (`baml.json.parse`, `baml.sys.*`) can't be called as
 // top-level entry points, so the fixture wraps each in a bytecode function
@@ -40,12 +33,12 @@ const _BAD_JSON: &str = "{not valid json";
 // `baml.json.parse` on bad input → `Error::Thrown` whose `value` is a
 // `json::ParseError` (a plain generated struct). Proves stdlib error classes
 // surface structured, independent of any `throws` clause.
-#[test]
-fn test_errors_stdlib_error_surfaces_as_baml_error() {
-    match ParseJson_sync(_BAD_JSON.to_string()) {
+#[tokio::test]
+async fn test_errors_stdlib_error_surfaces_as_baml_error() {
+    match ParseJson(_BAD_JSON.to_string()).await {
         Err(baml_sdk::baml_bridge::Error::Thrown { value, .. }) => {
             // `isinstance(..., json::ParseError)` is the static type of `value`.
-            let _: json::ParseError = value;
+            let _: json::ParseError = *value;
         }
         Err(other) => panic!("expected Error::Thrown, got {other:?}"),
         Ok(_) => panic!("expected Error::Thrown, got Ok"),
@@ -54,11 +47,11 @@ fn test_errors_stdlib_error_surfaces_as_baml_error() {
 
 // A user `throw` of a declared error → `Error::Thrown` whose `value` is
 // the declared user error instance itself (not a `.code` sub-field).
-#[test]
-fn test_errors_user_throw_surfaces_declared_instance() {
-    match ThrowMyError_sync() {
+#[tokio::test]
+async fn test_errors_user_throw_surfaces_declared_instance() {
+    match ThrowMyError().await {
         Err(baml_sdk::baml_bridge::Error::Thrown { value, .. }) => {
-            let _: MyError = value;
+            let _: MyError = *value;
         }
         Err(other) => panic!("expected Error::Thrown, got {other:?}"),
         Ok(_) => panic!("expected Error::Thrown, got Ok"),
@@ -75,28 +68,27 @@ fn test_errors_user_throw_surfaces_declared_instance() {
 // `throws ParseError` (single) and `LoadDoc` declares
 // `throws ParseError | TimeoutError` (union); both throw `ParseError`, so
 // their `class_name` must agree.
-#[test]
-fn test_errors_union_throws_preserves_class_name() {
+#[tokio::test]
+async fn test_errors_union_throws_preserves_class_name() {
     // DIVERGENCE(rust): `Error::Thrown` has no runtime `class_name` field —
     // the thrown class (`user.raises_test.ParseError`) is carried by the
     // static type instead. The single-throws value decodes to `ParseError`
     // itself; the union-throws value decodes to the generated throws-union
     // enum, whose variant is the class identity. Both arms naming
     // `ParseError` is the `class_name` agreement.
-    match Reparse_sync("x".to_string()) {
+    match Reparse("x".to_string()).await {
         Err(baml_sdk::baml_bridge::Error::Thrown { value, .. }) => {
-            let _: ParseError = value;
+            let _: ParseError = *value;
         }
         Err(other) => panic!("expected Error::Thrown, got {other:?}"),
         Ok(_) => panic!("expected Error::Thrown, got Ok"),
     }
-    match LoadDoc_sync("x".to_string()) {
-        // SPECULATIVE: the throws-union enum's variant shape is provisional.
-        Err(baml_sdk::baml_bridge::Error::Thrown {
-            value: LoadDocError::ParseError(value),
-            ..
-        }) => {
-            let _: ParseError = value;
+    match LoadDoc("x".to_string()).await {
+        Err(baml_sdk::baml_bridge::Error::Thrown { value, .. }) => {
+            let ParseErrorOrTimeoutError::ParseError(inner) = *value else {
+                panic!("expected ParseError variant, got {value:?}");
+            };
+            let _: ParseError = inner;
         }
         Err(other) => panic!("expected a thrown ParseError variant, got {other:?}"),
         Ok(_) => panic!("expected Error::Thrown, got Ok"),
@@ -117,12 +109,12 @@ fn test_errors_host_invalid_argument_wraps_baml_errors_invalid_argument() {
 // A user-initiated panic via `baml.sys.panic` → `Error::Panic` (python:
 // `BamlPanic` whose `.value` is a `baml.panics.UserPanic`, routed by the
 // namespace check, distinct from a host-synthesized `SdkPanic`).
-#[test]
-fn test_errors_user_panic_surfaces_as_baml_panic() {
+#[tokio::test]
+async fn test_errors_user_panic_surfaces_as_baml_panic() {
     // DIVERGENCE(rust): `Error::Panic` carries only the rendered message +
     // trace — the `UserPanic`-vs-`SdkPanic` class routing is not decodable
     // host-side, so the arm match is the assertion.
-    let result = DoPanic("user-initiated boom".to_string());
+    let result = DoPanic("user-initiated boom".to_string()).await;
     assert!(matches!(
         result,
         Err(baml_sdk::baml_bridge::Error::Panic { .. })
@@ -136,23 +128,14 @@ async fn test_errors_cancellation_surfaces_as_baml_panic() {
     // DIVERGENCE(rust): tokio has no cross-task cancellation exception — the
     // aborted call itself resolves to `Err(Error::Panic)` (the cancellation
     // panic) instead of a `CancelledError` carrying a `reason`.
-    let rt = get_runtime();
-    let ctx = BamlCallContext::new();
-
-    let _abort_soon = async {
+    let token = CancelToken::new().await.unwrap();
+    let cancel_token = token.clone();
+    let abort_soon = async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        ctx.abort();
+        cancel_token.cancel().await.unwrap();
     };
 
-    let (result, ()) = tokio::join!(
-        call_function(
-            rt,
-            "user.throws_test.SleepMs",
-            Map::from([("ms".to_string(), 2000)]),
-            &ctx,
-        ),
-        _abort_soon
-    );
+    let (result, ()) = tokio::join!(SleepMs_with_options(2000, &token), abort_soon);
     assert!(matches!(
         result,
         Err(baml_sdk::baml_bridge::Error::Panic { .. })
@@ -161,9 +144,9 @@ async fn test_errors_cancellation_surfaces_as_baml_panic() {
 
 // `str(e)` is non-empty — guards the `@trace` / telemetry path, which
 // records `str(e)`.
-#[test]
-fn test_errors_str_is_non_empty() {
-    let err = match ParseJson_sync(_BAD_JSON.to_string()) {
+#[tokio::test]
+async fn test_errors_str_is_non_empty() {
+    let err = match ParseJson(_BAD_JSON.to_string()).await {
         Err(err) => err,
         Ok(_) => panic!("expected ParseJson to fail"),
     };
@@ -211,9 +194,9 @@ fn _python_traceback_line(line: &str) -> String {
 // `trace` is the list of rendered BAML stack frames (one per frame),
 // pointing into the throwing function's `.baml` source (python surfaces it
 // as `.baml_trace`).
-#[test]
-fn test_errors_baml_error_carries_baml_trace() {
-    let trace = match ThrowMyError_sync() {
+#[tokio::test]
+async fn test_errors_baml_error_carries_baml_trace() {
+    let trace = match ThrowMyError().await {
         Err(baml_sdk::baml_bridge::Error::Thrown { trace, .. }) => trace,
         Err(other) => panic!("expected Error::Thrown, got {other:?}"),
         Ok(_) => panic!("expected Error::Thrown, got Ok"),
@@ -235,12 +218,12 @@ fn test_errors_baml_error_carries_baml_trace() {
 // The BAML frames are spliced into the exception's Python traceback, so
 // `traceback.format_exception` renders the `.baml` source frame inline (not
 // as a detached blob).
-#[test]
-fn test_errors_baml_trace_spliced_into_python_traceback() {
+#[tokio::test]
+async fn test_errors_baml_trace_spliced_into_python_traceback() {
     // DIVERGENCE(rust): there is no host traceback to splice into. The
     // closest surface is the error's `Display` rendering, so this asserts
     // every wire trace line is rendered there inline.
-    let err = match ParseJson_sync(_BAD_JSON.to_string()) {
+    let err = match ParseJson(_BAD_JSON.to_string()).await {
         Err(err) => err,
         Ok(_) => panic!("ParseJson did not raise BamlError"),
     };

@@ -24,7 +24,6 @@ index!(BigintId);
 index!(TypeId);
 index!(NameId);
 
-/// An index range in one typed arena. Relocation cannot invalidate it.
 #[repr(C)]
 pub struct Range<T> {
     start: u32,
@@ -70,7 +69,6 @@ impl<T> Range<T> {
         self.start as usize..self.start as usize + self.len as usize
     }
 }
-/// Copied bytes and the content digest computed while copying them.
 #[derive(Clone, Copy, Debug)]
 pub struct Uint8ArrayData {
     pub(crate) range: Range<u8>,
@@ -95,8 +93,6 @@ pub enum TypeIdentity {
     /// definition's.
     Defined(DefinitionRef),
 }
-/// How a captured type renders a head: its name, or what identifies it when
-/// it has none to show.
 impl baml_type::HeadDisplay for TypeIdentity {
     fn head_display_name(&self) -> String {
         match self {
@@ -141,14 +137,11 @@ pub enum SnapshotValue {
         name: LabelId,
     },
     Truncated(Limit),
-    /// A value the producer withheld, and why (format 6).
     Redacted(RedactionReason),
 }
 
-/// Why a producer withheld a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RedactionReason {
-    /// Its field or class is declared redacted.
     Declared,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,8 +174,6 @@ pub enum SnapshotObject {
     Uint8Array {
         data: Uint8ArrayData,
     },
-    /// A `uint8array` whose bytes were not captured: its length, and nothing
-    /// of its content.
     Uint8ArrayTruncated {
         original_len: usize,
     },
@@ -214,14 +205,11 @@ pub enum SnapshotObject {
         is_enum: bool,
     },
     Cell(SnapshotValue),
-    /// Identity within this snapshot, with neither content nor a source handle.
     NonSnapshotableValue {},
     Descriptive {
         kind: Description,
         name: Option<LabelId>,
     },
-    /// A media value: its kind and where its content comes from. Its bytes
-    /// are captured, as base64 text, only when the value holds them.
     Media {
         kind: ConcreteMediaKind,
         mime_type: Option<LabelId>,
@@ -264,8 +252,6 @@ impl SnapshotObject {
         }
     }
 }
-/// Where a media value's content comes from, as the runtime holds it. `data`
-/// is the base64 text of content already loaded from the URL or file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaSource {
     Url {
@@ -306,22 +292,18 @@ impl From<SnapshotValue> for SnapshotRoot {
     }
 }
 
-/// A captured bigint and the digest of its content, found once.
 #[derive(Debug)]
 pub(crate) struct Bigint {
     pub(crate) value: Arc<BigInt>,
     pub(crate) digest: hash::Digest,
 }
-/// A captured type description, with its digest and encoded length.
 #[derive(Debug)]
 pub(crate) struct Type {
     pub(crate) ty: OwnedType,
     pub(crate) leaf: hash::TypeLeaf,
-    /// Whether a head names a recorded definition.
     pub(crate) defined: bool,
 }
 
-/// A declaration's name, and the definition it is recorded by, if any.
 #[derive(Debug)]
 pub(crate) struct Declared {
     pub(crate) name: DeclarationName,
@@ -333,21 +315,14 @@ pub(crate) struct Declared {
 #[derive(Default)]
 pub(crate) struct Graph {
     pub(crate) objects: Arena<SnapshotObject>,
-    /// List items and argument slots, each list's contiguous.
     pub(crate) values: Arena<SnapshotValue>,
-    /// Map entries, each object's contiguous.
     pub(crate) entries: Arena<MapEntry>,
-    /// String-named instance fields, each object's contiguous.
     pub(crate) fields: Arena<FieldEntry>,
-    /// `uint8array` content.
     pub(crate) bytes: Arena<u8>,
-    /// Content: string values and media text.
     pub(crate) strings: Arena<BexStr>,
-    /// Names, written where they are used.
     pub(crate) labels: Arena<BexStr>,
     pub(crate) bigints: Arena<Bigint>,
     pub(crate) types: Arena<Type>,
-    /// The names of the declarations among the objects.
     pub(crate) names: Arena<Declared>,
     /// The definition groups the capture carries to its writers, each after
     /// the groups it names: those its stream had not carried yet.

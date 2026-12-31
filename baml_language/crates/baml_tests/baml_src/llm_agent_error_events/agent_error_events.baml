@@ -17,14 +17,24 @@ class AeeValue {
     value: int,
 }
 
-function AeeExtract(text: string) -> AeeValue {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function AeeExtract_spec(text: string) -> ai.FunctionSpec<AeeValue> {
+    ai.FunctionSpec<AeeValue> {
+        spec_name: "AeeExtract",
+        target_function: AeeExtract,
+        args: { "text": text },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         ${text}
 
         ${ctx.output_format()}
-    `
+    `,
+    }
+}
+
+function AeeExtract(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> AeeValue {
+    AeeExtract_spec(text = text).call(client = client, on_event = on_event)
 }
 
 class AeeScriptedClient {
@@ -136,7 +146,7 @@ function aee_run(
         tool_errors = tool_errors,
         on_event = listen,
     );
-    let spec = AeeExtract@spec("How many?");
+    let spec = AeeExtract_spec("How many?");
     spec.toolbox = ai.tools.Toolbox.new(
         [ai.tools.tool(aee_failing_tool, name = "aee_failing_tool", description = "Always fails.")],
     );

@@ -60,8 +60,8 @@ test "array_input" {
 }
 
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 function magnitude_squared(p: Point) -> int {

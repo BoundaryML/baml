@@ -1,12 +1,3 @@
-//! Type expressions: `int`, `map<K, V>`, `T?`, `T[]`, `A | B`, `(a: A) -> R`,
-//! `(Base as Iface).Item`, literal types. Modifiers and unions are nodes,
-//! built around the operand they apply to.
-//!
-//! Nothing crosses function boundaries. A type is parsed greedily (a function
-//! type binds looser than `|`), and E0175, the one diagnostic that depends on
-//! a construct's surroundings, is decided afterwards from the finished tree by
-//! [`report_ambiguous_unions`].
-
 use baml_syntax::{
     Token,
     nodes::{
@@ -16,10 +7,10 @@ use baml_syntax::{
         UnionArm, UnionType,
     },
     token::{
-        Ident, KindSet, TokenIdx, TokenKind, TokenSet as _, ctx, kw, lit, punct,
+        Ident, KindSet, TokenIdx, TokenKind, TokenSet as _, ctx, lit, punct,
         sets::{LiteralTypeToken, NameToken, StringToken},
     },
-    tree::{AnyNode as _, AnyNodeId, Bogus, Id, Missing, NodeUnion as _, SepItem, TokenRange},
+    tree::{AnyNode as _, AnyNodeId, Id, Missing, NodeUnion as _, SepItem, TokenRange},
 };
 
 use crate::{
@@ -31,13 +22,10 @@ use crate::{
     parser::{Parse, Parser},
 };
 
-/// Token kinds legal as a `.member` name: names plus the declaration keywords
-/// a declaration may use as a member name.
 pub(crate) const MEMBER_NAME: KindSet = Ident::KINDS.union(KindSet::new(&[
     TokenKind::Class,
     TokenKind::Enum,
     TokenKind::Function,
-    TokenKind::Implements,
     TokenKind::Implement,
     TokenKind::Extends,
     TokenKind::Requires,
@@ -45,16 +33,13 @@ pub(crate) const MEMBER_NAME: KindSet = Ident::KINDS.union(KindSet::new(&[
 ]));
 const _: () = assert!(MEMBER_NAME.is_subset(NameToken::KINDS));
 
-use crate::lookahead::PATH_SEGMENT;
+use crate::lookahead::{PATH_SEGMENT, at_throws_clause};
 const _: () = assert!(PATH_SEGMENT.is_subset(NameToken::KINDS));
 
 const NUMBER: KindSet = KindSet::new(&[TokenKind::Bigint, TokenKind::Integer, TokenKind::Float]);
 
-/// What starts a type besides a name, a string or a number.
 const TYPE_START_PUNCT: KindSet = KindSet::new(&[TokenKind::LParen, TokenKind::Less]);
 
-/// After a type at depth zero, where a `>` closes nothing: each extra one is
-/// skipped and all of them are reported once, at the first.
 pub(crate) fn reject_unmatched_greater(p: &mut Parser<'_, '_>) {
     let mark = p.cur.mark();
     let mut extra = 0usize;
@@ -72,16 +57,15 @@ pub(crate) fn reject_unmatched_greater(p: &mut Parser<'_, '_>) {
     }
 }
 
-/// Whether the current token can start a type.
 pub(crate) fn is_at_type_start(cur: Cursor<'_>) -> bool {
-    cur.at_ident()
+    // `throws` ends a type; it never begins one.
+    (cur.at_ident() && !cur.at(TokenKind::Throws))
         || cur.at_in::<StringToken>()
         || cur.at_set(NUMBER)
         || cur.at_set(TYPE_START_PUNCT)
         || (cur.at(TokenKind::Minus) && cur.kind(1).is_some_and(|k| NUMBER.contains(k)))
 }
 
-/// The start token of a parsed type, for nodes wrapping it.
 fn type_mark(p: &Parser<'_, '_>, ty: AnyType) -> Mark {
     let id = ty
         .any_node_id()
@@ -89,28 +73,18 @@ fn type_mark(p: &Parser<'_, '_>, ty: AnyType) -> Mark {
     Mark::at(p.out.span(id).start())
 }
 
-/// A type expression; `Err` when nothing here starts one. The entry point
-/// from outside this module: once the whole type is built, its ambiguous
-/// function/union boundaries are reported (E0175).
 pub(crate) fn any_type(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
     let ty = type_expr(p)?;
     report_ambiguous_unions(p, ty);
     Ok(ty)
 }
 
-/// One union operand with its modifiers, for a position whose own `|` means
-/// something else (a pattern alternative). A function type's return and
-/// `throws` unions are still its own, and reported as ambiguous where they
-/// are.
 pub(crate) fn type_operand(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
     let ty = type_postfix(p)?;
     report_ambiguous_unions(p, ty);
     Ok(ty)
 }
 
-/// A type expression: one union operand, or several joined by `|`. Within
-/// this module every type is parsed through here; [`any_type`] adds the
-/// post-parse report.
 fn type_expr(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
     p.enter_nesting("a type")?;
     let result = type_expr_at(p);
@@ -130,7 +104,6 @@ fn type_expr_at(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
         let ended = ty.is_err();
         arms.push(UnionArm { pipe, ty });
         if ended {
-            // The union ends on its trailing pipe; the member is reported.
             break;
         }
     }
@@ -142,7 +115,6 @@ fn type_expr_at(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
     Ok(AnyType::Union(p.alloc(mark, UnionType { first, arms })))
 }
 
-/// One union operand with its postfix modifiers: `T`, `T?`, `T[]`, `T[]?`.
 fn type_postfix(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
     let mut ty = type_primary(p)?;
     let mark = type_mark(p, ty);
@@ -159,15 +131,6 @@ fn type_postfix(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
 }
 
 fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
-    // The removed `unreflect(expr)` still parses as a type atom so it recovers
-    // cleanly: E0098 points at it, and the position is `Bogus`.
-    if p.cur.at(TokenKind::Unreflect) && p.cur.nth_is(1, TokenKind::LParen) {
-        return Ok(AnyType::Bogus(removed_unreflect(p)));
-    }
-
-    // Function values cannot declare their own generic parameters, so a
-    // leading `<...>` on a function type is rejected; the list is skipped and
-    // the `(...) -> R` parsed so the rest of the file still parses.
     if p.cur.at(TokenKind::Less) {
         p.error_here("a function type cannot declare generic parameters");
         skip_angle_group(&mut p.cur);
@@ -194,8 +157,6 @@ fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
         )));
     }
     if let Some(open) = p.cur.eat::<lit::BacktickStart>() {
-        // A literal type is a quoted string or a number; a template is read
-        // for its extent and reported.
         p.error(
             "a backtick string is not a type; a literal type is a quoted string or a number",
             p.cur.token_range(open.idx),
@@ -206,8 +167,6 @@ fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
         ));
     }
 
-    // Negative numeric literal type: `-42`. Floats still error, as the
-    // positive case does.
     if p.cur.at(TokenKind::Minus)
         && p.cur.kind(1).is_some_and(|k| NUMBER.contains(k))
         && let Some(minus) = p.cur.eat::<punct::Minus>()
@@ -226,7 +185,9 @@ fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
         )));
     }
 
-    if let Some(head) = p.cur.eat_set::<NameToken>(Ident::KINDS) {
+    if !p.cur.at(TokenKind::Throws)
+        && let Some(head) = p.cur.eat_set::<NameToken>(Ident::KINDS)
+    {
         return Ok(AnyType::Path(path_type(p, head)));
     }
     if let Some(l) = p.cur.eat::<punct::LParen>() {
@@ -235,8 +196,6 @@ fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
     Err(p.missing("type"))
 }
 
-/// "float literal values are not supported" for the float token `idx`;
-/// `sign` prefixes the quoted text.
 fn reject_float_literal_type(p: &mut Parser<'_, '_>, sign: &str, idx: TokenIdx) {
     let text = p.cur.text_of(idx);
     let range = p.cur.token_range(idx);
@@ -246,14 +205,12 @@ fn reject_float_literal_type(p: &mut Parser<'_, '_>, sign: &str, idx: TokenIdx) 
     );
 }
 
-/// `segment<Args>` after the path's first name.
 pub(crate) fn path_type(p: &mut Parser<'_, '_>, head: Token![NameToken]) -> Id<PathType> {
     let mark = Mark::of(head);
     let head = p.name(head);
     let segments = path_segments(p, |p| {
         p.expect_name(PATH_SEGMENT, "type name segment after '.'")
     });
-    // After a dangling `.` nothing more is read for this path.
     let complete = segments.last().is_none_or(|segment| segment.name.is_ok());
     let segments = p.out.alloc_list(segments);
     let args = if complete && let Some(l) = p.cur.eat::<punct::Less>() {
@@ -271,7 +228,6 @@ pub(crate) fn path_type(p: &mut Parser<'_, '_>, head: Token![NameToken]) -> Id<P
     )
 }
 
-/// `T, Item = U>` on a type, after its `<`.
 impl Parse for TypeArgs {
     type Head = Token!["<"];
     fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
@@ -284,9 +240,7 @@ impl Parse for TypeArgs {
     }
 }
 
-/// `None` (reported) when nothing here starts a type argument.
 fn type_arg_or_assoc_binding(p: &mut Parser<'_, '_>) -> Option<AnyTypeArg> {
-    // `Iterator<Item = int>`: the name is the associated type bound.
     if p.cur.at_ident()
         && p.cur.nth_is(1, TokenKind::Equals)
         && let Some(name) = p.eat_name(Ident::KINDS)
@@ -301,7 +255,6 @@ fn type_arg_or_assoc_binding(p: &mut Parser<'_, '_>) -> Option<AnyTypeArg> {
     type_expr(p).ok().map(AnyTypeArg::Type)
 }
 
-/// One element of a parenthesized group, before the group's kind is known.
 struct GroupElement {
     mark: Mark,
     end: TokenIdx,
@@ -310,13 +263,6 @@ struct GroupElement {
     sep: Option<Token![","]>,
 }
 
-/// After a `(`: a parenthesized type `(A | B)`, a function type
-/// `(a: A, B) -> R throws E`, or a qualified projection `(Base as Iface).Item`.
-/// The group is parsed once and the wrapper is decided by what is actually
-/// there: `as` after a first unnamed type makes it a projection, `->` after
-/// the `)` a function type, a single unnamed element a parenthesized type;
-/// anything else is an error. No lookahead decides anything a later consume
-/// has to trust.
 fn paren_group(p: &mut Parser<'_, '_>, l: Token!["("]) -> AnyType {
     let mark = Mark::of(l);
     match p.attempt(|p| paren_group_contents(p, l)) {
@@ -325,9 +271,6 @@ fn paren_group(p: &mut Parser<'_, '_>, l: Token!["("]) -> AnyType {
     }
 }
 
-/// The group opened by `l` as the node it turns out to be, or `Err` with the
-/// diagnostic when it is none of them: its elements were parsed for their own
-/// diagnostics and are discarded.
 fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyType, ParseError> {
     let mark = Mark::of(l);
 
@@ -383,11 +326,8 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
             })
             .collect();
         let params = p.out.alloc_list(params);
-        // Bare return and `throws` unions are owned by the function. A pipe
-        // followed by another function head is reported as ambiguous once the
-        // whole type is built, instead of silently choosing this grouping.
         let ret = type_expr(p);
-        let throws = p.cur.eat::<kw::Throws>().map(|kw| throws_clause(p, kw));
+        let throws = eat_throws(p).map(|kw| throws_clause(p, kw));
         return Ok(AnyType::Function(p.alloc(
             mark,
             FunctionType {
@@ -423,9 +363,6 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
         return Ok(AnyType::Tuple(p.alloc(mark, TupleType { l, elements, r })));
     }
 
-    // Named parameters are only legal in a function type; a group of several
-    // types is neither a type nor a tuple. The element types were parsed for
-    // their diagnostics; the group itself is recovered as one `Bogus`.
     let message = if had_named {
         "Named parameters in type expression require `->` to form a function type"
     } else {
@@ -468,9 +405,6 @@ pub(crate) fn qualified_path_expr(p: &mut Parser<'_, '_>, l: Token!["("]) -> Any
     }
 }
 
-/// The rest of `(Base as Interface).Member` once `base` and the `as` are
-/// consumed. One node serves type position (an associated type) and
-/// expression position (a qualified item): same spelling, same structure.
 fn qualified_projection(
     p: &mut Parser<'_, '_>,
     l: Token!["("],
@@ -495,6 +429,15 @@ fn qualified_projection(
     )
 }
 
+/// The `throws` of a clause, if the cursor is at one.
+pub(crate) fn eat_throws(p: &mut Parser<'_, '_>) -> Option<Token!["throws"]> {
+    if at_throws_clause(p.cur) {
+        p.cur.eat::<ctx::Throws>()
+    } else {
+        None
+    }
+}
+
 /// `E` after a function type's `throws`: the operand is part of the type
 /// being built.
 fn throws_clause(p: &mut Parser<'_, '_>, kw: Token!["throws"]) -> Id<ThrowsClause> {
@@ -502,7 +445,6 @@ fn throws_clause(p: &mut Parser<'_, '_>, kw: Token!["throws"]) -> Id<ThrowsClaus
     p.alloc(Mark::of(kw), ThrowsClause { kw, ty })
 }
 
-/// `E` after a declaration's `throws`: a type expression of its own.
 impl Parse for ThrowsClause {
     type Head = Token!["throws"];
     fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
@@ -511,9 +453,6 @@ impl Parse for ThrowsClause {
     }
 }
 
-/// `name:` / `name?:` opening a named function-type parameter, if the next
-/// tokens have that shape. The shape is read with `eat` after the look, so a
-/// disagreement is a diagnostic, never a wrong node.
 fn function_type_param_name(p: &mut Parser<'_, '_>) -> Option<FunctionTypeParamName> {
     let named = p.cur.at_set(crate::expr::EXPR_NAME)
         && (p.cur.nth_is(1, TokenKind::Colon)
@@ -521,8 +460,7 @@ fn function_type_param_name(p: &mut Parser<'_, '_>) -> Option<FunctionTypeParamN
     if !named {
         return None;
     }
-    crate::items::reject_reserved_trace_parameter(p);
-    let name = p.eat_name(crate::expr::EXPR_NAME)?;
+    let name = crate::items::eat_parameter_name(p)?;
     let question = p.cur.eat::<punct::Question>();
     let Some(colon) = p.cur.eat::<punct::Colon>() else {
         unreachable!("the shape was checked: a colon follows")
@@ -534,8 +472,6 @@ fn function_type_param_name(p: &mut Parser<'_, '_>) -> Option<FunctionTypeParamN
     })
 }
 
-/// A `= default` after a named function-type parameter: consumed and
-/// rejected; the tokens stay unowned, the expression's own diagnostics stay.
 fn reject_function_type_default(p: &mut Parser<'_, '_>) {
     if !p.cur.at(TokenKind::Equals) {
         return;
@@ -554,8 +490,6 @@ fn reject_function_type_default(p: &mut Parser<'_, '_>) {
     );
 }
 
-/// If not at `)`: report the stray token and skip to the balancing `)` (left
-/// for the caller), stopping at a `}` or an unbalanced `]`.
 fn recover_to_paren_close(p: &mut Parser<'_, '_>) {
     if p.cur.at(TokenKind::RParen) {
         return;
@@ -590,8 +524,6 @@ fn recover_to_paren_close(p: &mut Parser<'_, '_>) {
     }
 }
 
-/// Skip a `<…>` group (a rejected generic parameter list), never past the
-/// bracket or separator that encloses it.
 fn skip_angle_group(cur: &mut Cursor<'_>) {
     debug_assert!(cur.at(TokenKind::Less));
     let mut depth = 0u32;
@@ -618,33 +550,6 @@ fn skip_angle_group(cur: &mut Cursor<'_>) {
     }
 }
 
-/// The removed `unreflect(expr)` type atom: E0098, consumed as a `Bogus`.
-/// The operand is parsed for its own diagnostics and discarded.
-fn removed_unreflect(p: &mut Parser<'_, '_>) -> Id<Bogus> {
-    let mark = p.cur.mark();
-    let error = ParseError::RemovedFeature {
-        message: "`unreflect` was removed; bind the runtime type first with `let type T = <expr>;` and write `T` here".to_string(),
-        range: p.cur.error_range(),
-    };
-    p.cur.skip(); // unreflect
-    p.cur.skip(); // (
-    if p.cur.at(TokenKind::RParen) {
-        p.error_here("`unreflect` requires an operand");
-    } else if at_expression_start(p.cur) {
-        p.discard(|p| {
-            let _operand = expr(p, Restrictions::empty());
-        });
-    }
-    if p.cur.at(TokenKind::RParen) {
-        p.cur.skip();
-    } else {
-        p.unexpected("')'");
-    }
-    p.bogus_since(mark, error)
-}
-
-// ----- ambiguous function/union boundaries (E0175) ---------------------------------
-
 /// Report every pipe in `root` that could belong to two owners.
 ///
 /// A function type is greedy and binds looser than `|`, so `(A) -> B | C` is
@@ -668,8 +573,6 @@ fn report_ambiguous_unions(p: &mut Parser<'_, '_>, root: AnyType) {
     }
 }
 
-/// The ambiguous pipes under `ty`, grouped by owner. `owner` is the function
-/// whose operand territory `ty` is in, if any.
 fn collect_ambiguous_pipes(
     p: &Parser<'_, '_>,
     ty: AnyType,
@@ -741,8 +644,6 @@ fn collect_ambiguous_pipes(
     }
 }
 
-/// A function's return or `throws` operand: a pipe followed by a function
-/// type is ambiguous, and the whole operand is `owner`'s territory.
 fn collect_operand_pipes(
     p: &Parser<'_, '_>,
     operand: AnyType,
@@ -765,9 +666,6 @@ fn collect_operand_pipes(
     collect_ambiguous_pipes(p, operand, Some(owner), out);
 }
 
-/// Whether `ty` reads as a function type from the outside: one, or one under
-/// postfix modifiers or whole-type parentheses, which do not settle whom a
-/// pipe before it belongs to.
 fn is_function_shaped(p: &Parser<'_, '_>, mut ty: AnyType) -> bool {
     loop {
         ty = match ty {
@@ -788,13 +686,10 @@ fn is_function_shaped(p: &Parser<'_, '_>, mut ty: AnyType) -> bool {
     }
 }
 
-/// Whether the tree under `ty` holds no `Missing` and no `Bogus`.
 fn is_complete(p: &Parser<'_, '_>, ty: AnyType) -> bool {
     baml_syntax::complete::check(p.out.arenas(), ty.node_id()).is_ok()
 }
 
-/// E0175 for each of `pipes`, with two explicit groupings of the owner
-/// function type spanning `span`.
 fn render_ambiguous_unions(p: &mut Parser<'_, '_>, span: TokenRange, pipes: &[TokenIdx]) {
     let cur = &p.cur;
     let range = cur.sig_range(span);

@@ -1,5 +1,5 @@
 class Shared {
-  side string
+  side: string
 }
 
 enum Clash {

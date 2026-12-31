@@ -1,0 +1,12 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:10:25]
+ 10 │ function call(callback: (box: Box<int>) -> int) -> int {
+    ·                         ───────────┬──────────
+    ·                                    ╰── expected `Named`, found `int`
+    ╰────

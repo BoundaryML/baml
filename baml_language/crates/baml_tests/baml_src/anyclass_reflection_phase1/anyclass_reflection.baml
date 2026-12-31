@@ -3,8 +3,8 @@
 test "requires_and_bounded_impl_membership_agree_for_real_classes" {
     let result = root.mixed_phase1_support.call(
         `
-            class Record { label string }
-            class Box<T> { value T }
+            class Record { label: string }
+            class Box<T> { value: T }
 
             interface Tagged requires reflect.AnyClass {
                 function tag(self) -> string throws never
@@ -40,7 +40,7 @@ test "requires_and_bounded_impl_membership_agree_for_real_classes" {
 test "membership_is_class_only_and_kind_views_are_ordinary_classes" {
     let result = root.mixed_phase1_support.call(
         `
-            class Point { x int }
+            class Point { x: int }
             enum Color { Red }
             interface Marker {}
             type Callback = (value: int) -> string throws never
@@ -93,9 +93,10 @@ test "reflected_membership_and_static_field_handles_agree_with_narrowing" {
     let result = root.mixed_phase1_support.call(
         `
             /// Point docs
+            @sap.Alias(name = "point")
             class Point {
-                x int @sap.Description("x coordinate")
-                @@sap.Alias("point")
+                @sap.Description(text = "x coordinate")
+                x: int
             }
 
             function main() -> bool {
@@ -137,9 +138,9 @@ test "concrete_members_keep_precedence_until_explicitly_narrowed" {
     let result = root.mixed_phase1_support.call(
         `
             class ExistingFields {
-                name string
+                name: string
                 type int
-                attributes string
+                attributes: string
             }
 
             class ExistingMethods {

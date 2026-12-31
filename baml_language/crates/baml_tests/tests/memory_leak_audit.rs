@@ -1,10 +1,3 @@
-//! Memory-leak audit repro (temporary, for the 50GB LSP RSS investigation).
-//!
-//! Simulates a long editing session: repeatedly mutates a file's text (like
-//! didChange with FULL sync) and runs the diagnostics pipeline, printing RSS.
-//!
-//! Run with:
-//!   cargo test -p baml_tests --test memory_leak_audit -- --nocapture --ignored
 #![allow(clippy::disallowed_methods)]
 
 use baml_tests::engine::TestDbExt;
@@ -36,7 +29,6 @@ fn rss_mb() -> f64 {
 
 #[cfg(unix)]
 fn phys_footprint_mb() -> f64 {
-    // Use current phys footprint via task_info would be better; fall back to ps
     let pid = std::process::id();
     let out = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &pid.to_string()])
@@ -98,18 +90,16 @@ fn editing_session_memory_growth() {
     let full_lsp_path = std::env::var("MEM_AUDIT_FULL").is_ok();
 
     for i in 1..=iters {
-        // Simulate a keystroke: full-text update with a tiny change.
         let text = project_source(50, i);
         db.file(&file_path, &text);
         let diags = baml_db::collect_compiler2_diagnostics(&db);
 
-        // Simulate the rest of an editor's didChange path: bytecode
-        // generation on top of the diagnostics sweep.
         if full_lsp_path && diags.is_empty() {
             let package = db
                 .workspace_root()
                 .unwrap_or_else(|| unreachable!("the audit adds one workspace root"));
-            let _bytecode = db.get_bytecode(package);
+            let _linked = baml_db::CheckedWorld::collect(&db, package)
+                .map(|world| world.compile_linked_mir(baml_db::OptLevel::One));
         }
 
         if i % 50 == 0 {

@@ -85,7 +85,7 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0015
 
   × unknown tag `rust_type`
-    ╭─[rust_items.baml:47:7]
- 47 │     @@rust_type
-    ·       ─────────
+    ╭─[rust_items.baml:46:2]
+ 46 │ @rust_type
+    ·  ─────────
     ╰────

@@ -10,32 +10,43 @@
       }
     }
   },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
   "files": {
     "ignoreUnknown": false,
     "includes": [
       "**",
-      "!dist/**",
-      "!**/dist/**",
-      "!node_modules/**",
-      "!**/node_modules/**",
-      "!**/.next/**",
+      "!dist",
+      "!**/dist",
+      "!node_modules",
+      "!**/node_modules",
+      "!**/.next",
       "!app-developer-docs/next-env.d.ts",
-      "!**/.react-email/**",
-      "!**/baml_client/**",
+      "!**/.react-email",
+      "!**/baml_client",
+      "!**/convex/_generated",
+      "!pkg-grammar/baml.sublime-syntax",
       "!pkg-grammar/baml.tmLanguage.json",
       "!app-vscode-ext/syntaxes/baml.tmLanguage.json",
-      "!app-beps/**",
-      "!**/.turbo/**",
+      "!pkg-grammar-hljs/tests/snapshots",
+      "!app-beps",
+      "!**/.turbo",
       "!**/*.min.*",
-      "!app-website/public/aiesyd26/**",
-      "!pkg-editor/src/themes/**",
-      "!bun.lock",
-      "!**/.vscode-test/**",
-      "!**/tools/oxlint/anti-slop/**",
-      "!**/build/**",
-      "!**/.git/**",
-      "!**/coverage/**",
-      "!**/.nyc_output/**"
+      "!**/*.svg",
+      "!**/*.md",
+      "!app-website/public/aiesyd26",
+      "!app-website/public/aiesyd26.html",
+      "!app-website/public/privacy.html",
+      "!app-website/public/terms.html",
+      "!**/.vscode-test",
+      "!**/tools/oxlint/anti-slop",
+      "!**/build",
+      "!**/.git",
+      "!**/coverage",
+      "!**/.nyc_output"
     ]
   },
   "formatter": {
@@ -56,22 +67,24 @@
       "a11y": {
         "noStaticElementInteractions": "off"
       },
+      "complexity": {
+        "useIndexOf": "error"
+      },
       "correctness": {
+        "noComponentHookFactories": "off",
         "noInvalidUseBeforeDeclaration": "off",
+        "noNestedComponentDefinitions": "off",
         "noUnusedImports": "error",
         "noUnusedVariables": {
           "fix": "none",
           "level": "warn"
         },
         "useExhaustiveDependencies": "warn",
-        "useHookAtTopLevel": "error"
-      },
-      "nursery": {
-        "noNestedComponentDefinitions": "off",
-        "useIndexOf": "error",
+        "useHookAtTopLevel": "error",
         "useUniqueElementIds": "off"
       },
-      "recommended": true,
+      "nursery": {},
+      "preset": "recommended",
       "style": {
         "noCommonJs": "error",
         "noInferrableTypes": "error",
@@ -112,13 +125,15 @@
         }
       },
       "includes": [
-        "pkg-editor/package.json",
         "pkg-grammar/src/baml.ts",
         "pkg-grammar-treesitter/grammar.js"
       ]
     },
     {
-      "includes": ["pkg-grammar-treesitter/grammar.js"],
+      "includes": [
+        "pkg-grammar-treesitter/grammar.js",
+        "app-website/jsonl-loader.js"
+      ],
       "linter": {
         "rules": {
           "style": {
@@ -126,11 +141,21 @@
           }
         }
       }
+    },
+    {
+      "includes": ["app-website/convex/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "useFilenamingConvention": "off"
+          }
+        }
+      }
     }
   ],
   "vcs": {
     "clientKind": "git",
-    "defaultBranch": "canary",
+    "defaultBranch": "main",
     "enabled": true,
     "useIgnoreFile": true
   }

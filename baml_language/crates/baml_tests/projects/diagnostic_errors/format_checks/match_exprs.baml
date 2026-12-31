@@ -2,15 +2,15 @@
 // as well as pattern matching formatting permutations
 
 class MatchSuccess {
-    data string
+    data: string
 }
 
 class MatchFailure {
-    reason string
+    reason: string
 }
 
 class ArrayPatternTriviaBox {
-    values int[]
+    values: int[]
 }
 
 enum MatchStatus {

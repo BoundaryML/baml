@@ -2,7 +2,7 @@
 // wire-type algebra. The generated package must still compile without
 // dangling imports or partial declarations.
 class Payload {
-  values (string | int)[]
+  values: (string | int)[]
 }
 
 function round_trip_payload(payload: Payload) -> Payload {

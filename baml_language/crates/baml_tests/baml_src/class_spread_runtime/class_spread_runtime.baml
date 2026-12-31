@@ -92,3 +92,74 @@ function csr_spread_with_omitted_defaults() -> bool {
 test "spread_factory_call_with_omitted_defaults_preserves_caller_frame" {
     assert.is_true(csr_spread_with_omitted_defaults())
 }
+
+// ─── Members run in source order ────────────────────────────────────────────
+
+class CsrPoint {
+    x: int,
+    y: int,
+    z: int,
+}
+
+function csr_logged(log: string[], name: string, value: int) -> int {
+    log.push(name);
+    value
+}
+
+function csr_logged_point(log: string[], name: string) -> CsrPoint {
+    log.push(name);
+    CsrPoint { x: 7, y: 8, z: 9 }
+}
+
+function csr_spread_between_fields() -> string {
+    let log: string[] = [];
+    let p = CsrPoint {
+        x: csr_logged(log, "x", 1),
+        ...csr_logged_point(log, "first"),
+        y: csr_logged(log, "y", 2),
+        ...csr_logged_point(log, "second"),
+        z: csr_logged(log, "z", 3),
+    };
+    `${log.join(",")} ${p.x} ${p.y} ${p.z}`
+}
+
+test "spread_and_fields_run_in_source_order_and_later_ones_win" {
+    assert.equal(csr_spread_between_fields(), "x,first,y,second,z 7 8 3")
+}
+
+function csr_move(p: CsrPoint) -> int {
+    p.y = 100;
+    5
+}
+
+function csr_field_changes_spread_source() -> string {
+    let p = CsrPoint { x: 1, y: 2, z: 3 };
+    let q = CsrPoint { ...p, x: csr_move(p) };
+    `${q.x} ${q.y} ${q.z} ${p.y}`
+}
+
+test "a_field_after_a_spread_cannot_change_what_was_copied" {
+    assert.equal(csr_field_changes_spread_source(), "5 2 3 100")
+}
+
+function csr_point_at(y: int) -> CsrPoint {
+    CsrPoint { x: 0, y: y, z: 0 }
+}
+
+// The checker reads members in the order they run, so the spread sees the
+// `5` that the field before it wrote.
+function csr_field_narrows_for_spread() -> int {
+    let at: int? = null;
+    let p = CsrPoint {
+        x: {
+            at = 5;
+            1
+        },
+        ...csr_point_at(at),
+    };
+    p.y
+}
+
+test "a_spread_sees_what_an_earlier_field_assigned" {
+    assert.equal(csr_field_narrows_for_spread(), 5)
+}

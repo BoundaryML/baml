@@ -78,9 +78,7 @@ mod tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommentKind {
-    /// `// …`, to the end of its line.
     Line,
-    /// `/* … */`, possibly spanning lines.
     Block,
 }
 
@@ -88,12 +86,8 @@ pub enum CommentKind {
 /// one side of it — a comment counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Gap {
-    /// Nothing but the edge of the file.
     Edge,
-    /// Spaces at most: the token is on the comment's line.
     Inline,
-    /// This many line breaks, blank lines included: a blank line separates
-    /// them when there are two or more.
     Lines(NonZeroU32),
 }
 
@@ -102,7 +96,6 @@ impl Gap {
         NonZeroU32::new(newlines).map_or(Self::Inline, Self::Lines)
     }
 
-    /// Whether a line ends between the two.
     pub fn is_line_break(self) -> bool {
         match self {
             Self::Edge | Self::Lines(_) => true,
@@ -110,7 +103,6 @@ impl Gap {
         }
     }
 
-    /// Whether at least one blank line lies between the two.
     pub fn has_blank_line(self) -> bool {
         match self {
             Self::Lines(newlines) => newlines.get() >= 2,
@@ -119,20 +111,14 @@ impl Gap {
     }
 }
 
-/// Where a comment sits on its line, relative to the code around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Placement {
-    /// No code before it on its line.
     OwnLine,
-    /// Code before it on its line, none after.
     EndOfLine,
-    /// Code on both sides of it on its line.
     SameLine,
 }
 
 impl Placement {
-    /// The placement of a comment with a line break before it or not, and
-    /// after it or not.
     fn of(break_before: bool, break_after: bool) -> Self {
         match (break_before, break_after) {
             (true, _) => Self::OwnLine,
@@ -146,39 +132,33 @@ impl Placement {
 /// order the comments of one node are printed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Position {
-    /// Before the node.
     Leading,
     /// Inside the node, directly after the given token of its own, with no
     /// child beside the comment to attach to; `None` only for a comment at
     /// the start of a file that has nothing but comments.
-    Dangling { after: Option<TokenIdx> },
-    /// After the node.
+    Dangling {
+        after: Option<TokenIdx>,
+    },
     Trailing,
 }
 
-/// One comment of the file and the node it is attached to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceComment {
     pub token: TokenIdx,
     pub kind: CommentKind,
     pub placement: Placement,
-    /// What separates it from the token before it.
     pub before: Gap,
-    /// What separates it from the token after it.
     pub after: Gap,
     pub node: AnyNodeId,
     pub position: Position,
 }
 
 impl SourceComment {
-    /// The comment as written, without the blanks a line comment may run
-    /// up to its line break with.
     pub fn text(self, tree: &FileTree) -> &str {
         tree.token_text(self.token).trim_end()
     }
 }
 
-/// Every plain comment of one file, attached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comments {
     /// Each comment token exactly once, sorted by node, then position, then
@@ -187,7 +167,6 @@ pub struct Comments {
 }
 
 impl Comments {
-    /// Attach every comment of `tree`; `index` is `tree`'s.
     pub fn from_tree(tree: &FileTree, index: &TreeIndex) -> Self {
         debug_assert!(index.is_for(tree), "an index is read against its own tree");
         let mut comments = Sweep::new(tree, index).comments();
@@ -197,27 +176,21 @@ impl Comments {
         }
     }
 
-    /// Every comment, grouped by node.
     pub fn all(&self) -> &[SourceComment] {
         &self.comments
     }
 
-    /// Every comment attached to `node`, in print order: leading, dangling,
-    /// trailing.
     pub fn of(&self, node: AnyNodeId) -> &[SourceComment] {
         let start = self.comments.partition_point(|c| c.node < node);
         let end = start + self.comments[start..].partition_point(|c| c.node == node);
         &self.comments[start..end]
     }
 
-    /// The comments before `node`.
     pub fn leading(&self, node: AnyNodeId) -> &[SourceComment] {
         let of = self.of(node);
         &of[..of.partition_point(|c| c.position == Position::Leading)]
     }
 
-    /// The comments inside `node` that no child of it carries, in source
-    /// order; each knows the token of `node` it follows.
     pub fn dangling(&self, node: AnyNodeId) -> &[SourceComment] {
         let of = self.of(node);
         let start = of.partition_point(|c| c.position == Position::Leading);
@@ -225,7 +198,6 @@ impl Comments {
         &of[start..end]
     }
 
-    /// The comments dangling in `node` directly after its token `token`.
     pub fn dangling_after(&self, node: AnyNodeId, token: TokenIdx) -> &[SourceComment] {
         let position = Position::Dangling { after: Some(token) };
         let of = self.of(node);
@@ -234,15 +206,11 @@ impl Comments {
         &of[start..end]
     }
 
-    /// The comments after `node`.
     pub fn trailing(&self, node: AnyNodeId) -> &[SourceComment] {
         let of = self.of(node);
         &of[of.partition_point(|c| c.position != Position::Trailing)..]
     }
 
-    /// What separates `node`, its leading comments included, from the token
-    /// before it: what a list layout reads to keep a blank line between two
-    /// items.
     pub fn gap_before_node(&self, tree: &FileTree, node: AnyNodeId) -> Gap {
         self.leading(node).first().map_or_else(
             || gap_before(tree.tokens(), tree.arenas().span(node).start()),
@@ -251,7 +219,6 @@ impl Comments {
     }
 }
 
-/// Whether a token is a comment the formatter places: a trivia comment (see `comment_kind`).
 pub fn is_comment(kind: TokenKind) -> bool {
     comment_kind(kind).is_some()
 }
@@ -274,7 +241,6 @@ fn comment_kind(kind: TokenKind) -> Option<CommentKind> {
     }
 }
 
-/// What separates `token` from the previous token that is not a blank.
 pub fn gap_before(tokens: &Tokens, token: TokenIdx) -> Gap {
     let mut newlines = 0;
     for earlier in (0..token.0).rev().map(TokenIdx) {
@@ -287,7 +253,6 @@ pub fn gap_before(tokens: &Tokens, token: TokenIdx) -> Gap {
     Gap::Edge
 }
 
-/// What separates `token` from the next token that is not a blank.
 pub fn gap_after(tokens: &Tokens, token: TokenIdx) -> Gap {
     let mut newlines = 0;
     for later in (token.0 + 1..len(tokens)).map(TokenIdx) {
@@ -313,16 +278,12 @@ const SEPARATORS: KindSet =
 /// line comment (`a, // c`); a `|` is a token, which starts a new line then.
 const TUCKED: KindSet = KindSet::new(&[TokenKind::Comma, TokenKind::Semicolon]);
 
-/// A token a node owns, and that node.
 #[derive(Debug, Clone, Copy)]
 struct Owned {
     token: TokenIdx,
     owner: AnyNodeId,
 }
 
-/// A comment and the nearest owned token on each side of it, gathered in
-/// two passes over the tokens so that a run of comments costs no more than
-/// the tokens it spans.
 #[derive(Debug, Clone, Copy)]
 struct Found {
     token: TokenIdx,
@@ -331,7 +292,6 @@ struct Found {
     next: Option<Owned>,
 }
 
-/// The passes that attach a file's comments.
 struct Sweep<'t> {
     tree: &'t FileTree,
     index: &'t TreeIndex,
@@ -363,7 +323,6 @@ impl<'t> Sweep<'t> {
             .map(|owner| Owned { token, owner })
     }
 
-    /// The newline tokens strictly between `a` and `b`.
     fn newlines_between(&self, a: TokenIdx, b: TokenIdx) -> u32 {
         self.newlines[b.index()] - self.newlines[a.index() + 1]
     }
@@ -374,7 +333,7 @@ impl<'t> Sweep<'t> {
         let mut prev = None;
         for token in tokens.iter() {
             // A comment inside a run of tokens a node covers without reading
-            // them (a removed item's body, a jinja argument) is printed with
+            // them is printed with
             // that run: it is owned, so it is no comment here.
             match (comment_kind(tokens.kind(token)), self.owned(token)) {
                 (Some(kind), None) => found.push(Found {
@@ -406,7 +365,6 @@ impl<'t> Sweep<'t> {
             .collect()
     }
 
-    /// The node `comment` belongs to and how (see the module doc).
     fn attach(&self, comment: Found) -> SourceComment {
         let tokens = self.tree.tokens();
         let Found {
@@ -417,8 +375,6 @@ impl<'t> Sweep<'t> {
         } = comment;
         let enclosing = match (prev, next) {
             (Some(prev), Some(next)) => self.index.common_ancestor(prev.owner, next.owner),
-            // Before the first token or after the last: outside every node
-            // but the root.
             (None, _) | (_, None) => self.tree.root_id(),
         };
         let child = |owned: Owned| {
@@ -441,7 +397,6 @@ impl<'t> Sweep<'t> {
                     },
                 )
             });
-        // The item before a separator the enclosing node owns.
         let before_separator = || {
             prev.filter(|prev| {
                 prev.owner == enclosing && SEPARATORS.contains(tokens.kind(prev.token))
@@ -546,7 +501,6 @@ impl<'t> Sweep<'t> {
         }
     }
 
-    /// The nearest token before `token` that a node owns.
     fn owned_before(&self, token: TokenIdx) -> Option<Owned> {
         (0..token.0)
             .rev()
@@ -554,7 +508,6 @@ impl<'t> Sweep<'t> {
             .find_map(|earlier| self.owned(earlier))
     }
 
-    /// The child of `enclosing` that `descendant` is or lies under.
     fn child_of(&self, enclosing: AnyNodeId, descendant: AnyNodeId) -> AnyNodeId {
         self.index
             .ancestors(descendant)

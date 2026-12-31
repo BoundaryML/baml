@@ -12,19 +12,19 @@ from baml_sdk import host_callable_tests as baml
 
 
 # SDK_PARITY_LINT(skip): Python thread, event loop, and ContextVar semantics
-def test_sync_entry_sync_callback_python_only():
+async def test_sync_entry_sync_callback_python_only():
     calls = []
 
     def callback(value):
         calls.append(value)
         return value + 1
 
-    assert baml.call_int_callback_sync(callback, 6) == 7
+    assert await baml.call_int_callback(callback, 6) == 7
     assert calls == [6]
 
 
 # SDK_PARITY_LINT(skip): Python thread, event loop, and ContextVar semantics
-def test_sync_entry_async_callback_python_only():
+async def test_sync_entry_async_callback_python_only():
     calls = []
 
     async def callback(value):
@@ -32,12 +32,12 @@ def test_sync_entry_async_callback_python_only():
         calls.append(value)
         return value + 1
 
-    assert baml.call_int_callback_sync(callback, 6) == 7
+    assert await baml.call_int_callback(callback, 6) == 7
     assert calls == [6]
 
 
 # SDK_PARITY_LINT(skip): Python thread, event loop, and ContextVar semantics
-def test_sync_callback_runs_on_sync_callers_thread_python_only():
+async def test_sync_callback_runs_on_sync_callers_thread_python_only():
     caller_thread = threading.get_ident()
     local = threading.local()
     local.request = "A"
@@ -48,7 +48,7 @@ def test_sync_callback_runs_on_sync_callers_thread_python_only():
         local.request = "body ran"
         return value
 
-    assert baml.call_int_callback_sync(callback, 7) == 7
+    assert await baml.call_int_callback(callback, 7) == 7
     assert local.request == "body ran"
 
 
@@ -92,30 +92,12 @@ async def test_sync_entry_in_running_loop_with_sync_callback_python_only():
         assert asyncio.get_running_loop() is loop
         return value
 
-    assert baml.call_int_callback_sync(callback, 7) == 7
+    assert await baml.call_int_callback(callback, 7) == 7
     assert asyncio.get_running_loop() is loop
 
 
 # SDK_PARITY_LINT(skip): Python thread, event loop, and ContextVar semantics
-@pytest.mark.asyncio
-async def test_sync_entry_in_running_loop_with_self_contained_async_callback_python_only():
-    caller_loop = asyncio.get_running_loop()
-
-    async def callback(value):
-        # The calling loop is blocked by the sync entry. Do not capture a
-        # Future/Event from it here or require reentrant application-loop polls.
-        callback_loop = asyncio.get_running_loop()
-        assert callback_loop is not caller_loop
-        await asyncio.sleep(0)
-        return value
-
-    assert baml.call_int_callback_sync(callback, 7) == 7
-    assert asyncio.get_running_loop() is caller_loop
-    await asyncio.sleep(0)
-
-
-# SDK_PARITY_LINT(skip): Python thread, event loop, and ContextVar semantics
-def test_sync_callback_inherits_call_time_context_python_only():
+async def test_sync_callback_inherits_call_time_context_python_only():
     request = contextvars.ContextVar("request", default="missing")
 
     def callback(value):
@@ -124,7 +106,7 @@ def test_sync_callback_inherits_call_time_context_python_only():
 
     request.set("at definition")
     request.set("at call")
-    assert baml.call_int_callback_sync(callback, 7) == 7
+    assert await baml.call_int_callback(callback, 7) == 7
     assert request.get() == "at call"
 
 
@@ -223,16 +205,19 @@ async def test_to_thread_sync_entry_inherits_copied_application_context_python_o
     caller_thread = threading.get_ident()
 
     def work():
-        worker_thread = threading.get_ident()
-        assert worker_thread != caller_thread
-        assert request.get() == "A"
-
-        def callback(value):
-            assert threading.get_ident() == worker_thread
+        async def _run():
+            worker_thread = threading.get_ident()
+            assert worker_thread != caller_thread
             assert request.get() == "A"
-            return value
 
-        return baml.call_int_callback_sync(callback, 7)
+            def callback(value):
+                assert threading.get_ident() == worker_thread
+                assert request.get() == "A"
+                return value
+
+            return await baml.call_int_callback(callback, 7)
+
+        return asyncio.run(_run())
 
     assert await asyncio.to_thread(work) == 7
     assert request.get() == "A"
@@ -282,7 +267,7 @@ def test_callback_reuse_after_previous_application_loop_is_closed_python_only():
 
 
 # SDK_PARITY_LINT(skip): Python ContextVar semantics with a bridge-owned loop
-def test_sync_entry_async_callback_copies_context_across_suspension_python_only():
+async def test_sync_entry_async_callback_copies_context_across_suspension_python_only():
     request = contextvars.ContextVar("request", default="missing")
     request.set("caller")
 
@@ -293,7 +278,7 @@ def test_sync_entry_async_callback_copies_context_across_suspension_python_only(
         assert request.get() == "callback"
         return value
 
-    assert baml.call_int_callback_sync(callback, 7) == 7
+    assert await baml.call_int_callback(callback, 7) == 7
     assert request.get() == "caller"
 
 
@@ -351,7 +336,7 @@ async def test_cancelled_waiter_keeps_host_context_through_cleanup_python_only()
     from baml_sdk.baml.spawn import CancelToken
 
     request = contextvars.ContextVar("request", default="missing")
-    ctx = CancelToken.new_sync()
+    ctx = await CancelToken.new()
     entered = asyncio.Event()
     release = asyncio.Event()
     exited = asyncio.Event()
@@ -376,7 +361,7 @@ async def test_cancelled_waiter_keeps_host_context_through_cleanup_python_only()
         request.reset(token)
     try:
         await asyncio.wait_for(entered.wait(), 3)
-        ctx.cancel_sync()
+        await ctx.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(pending, 3)
         assert observed == []

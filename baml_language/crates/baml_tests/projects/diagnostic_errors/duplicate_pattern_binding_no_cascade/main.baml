@@ -1,6 +1,6 @@
 class Person {
-    age int
-    name string
+    age: int
+    name: string
 }
 
 function string_last(person: Person) -> int {

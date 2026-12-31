@@ -113,7 +113,6 @@ class Future<T, E> {
         _task_stack(self._id())
     }
 
-    /// (internal) The id the engine knows this future's task by.
     //baml:trust_me_bro
     function _id(self) -> int throws never {
         `
@@ -125,11 +124,6 @@ class Future<T, E> {
     }
 }
 
-/// (internal) What holds up the task settling future `future_id`: that
-/// task, every task it waits on, directly or through others, and any deadlock
-/// among them, as the stuck-task report prints them. Empty when no task
-/// settles it. The engine answers it, pausing every task to read it.
-//baml:effects Env
 //baml:trust_me_bro(suspend)
 function _task_report(future_id: int) -> string throws never {
     `
@@ -142,9 +136,6 @@ function _task_report(future_id: int) -> string throws never {
     `
 }
 
-/// (internal) The stack of the task settling future `future_id`, or `null`
-/// when no task does. The engine answers it, pausing every task to read it.
-//baml:effects Env
 //baml:trust_me_bro(suspend)
 function _task_stack(future_id: int) -> root.errors.StackTrace? throws never {
     `
@@ -156,11 +147,6 @@ function _task_stack(future_id: int) -> root.errors.StackTrace? throws never {
         }
     `
 }
-
-// BEP-034 combinators over a homogeneous array of futures (all sharing value
-// type `T` and error type `E`). The inputs are already running, so awaiting
-// them — even in a loop — runs them concurrently; the combinator just decides
-// how to combine the results. Each returns a new `Future`, so they compose.
 
 /// A task returned a value.
 class Success<T> {
@@ -234,9 +220,6 @@ function all<T, E>(futures: root.future.Future<T, E>[]) -> root.future.Future<T[
             // un-awaited future `f`, which never throws).
             (await f) catch (e) {
                 let e => {
-                    // A future failed: cancel the rest, then re-throw. Cancelling an
-                    // already-settled future is a no-op, so cancelling `f` itself is
-                    // harmless.
                     futures.map((g) -> { g.cancel() });
                     // Drain inputs that ALREADY failed (settlement can outrun the
                     // in-order awaits): their errors are parked fire-and-forget and
@@ -268,12 +251,6 @@ class AllFailed<E> {
     errors: E[],
 }
 
-/// (internal) BEP-034 internal primitive: suspend until the FIRST of `futures` settles —
-/// whether it succeeds, fails, or is cancelled — and return its index in input
-/// order. The inputs are already running, so this only decides *which* settled
-/// first; it never re-throws (callers `await futures[i]` to observe the value
-/// or error).
-//baml:dispatches none
 //baml:trust_me_bro(suspend)
 function __await_any<T, E>(futures: root.future.Future<T, E>[]) -> int throws never {
     `
@@ -293,8 +270,6 @@ function __await_any<T, E>(futures: root.future.Future<T, E>[]) -> int throws ne
 function race<T, E>(futures: root.future.Future<T, E>[]) -> root.future.Future<T, E> {
     spawn {
         let i = root.future.__await_any(futures);
-        // The winner is already settled; cancelling it is a no-op, so a blanket
-        // cancel cleanly stops just the losers.
         futures.map((f) -> { f.cancel() });
         await futures[i]
     }
@@ -308,10 +283,6 @@ function any<T, Err>(
     futures: root.future.Future<T, Err>[],
 ) -> root.future.Future<T, root.future.AllFailed<Err>> {
     spawn {
-        // `winners` holds the first success (0 or 1 element — an array stands in
-        // for an optional so we avoid a nullable local). `remaining` shrinks as
-        // settled losers are dropped so the next `__await_any` doesn't keep
-        // re-reporting the same one.
         let winners: T[] = [];
         let remaining = futures;
         while (remaining.length() > 0) {
@@ -340,16 +311,11 @@ function any<T, Err>(
                     let e => null,
                 };
             }
-            // Drop `f` (failed or cancelled) and keep going.
             remaining = remaining.slice(0, i).concat(
                 remaining.slice(i + 1, remaining.length()),
             );
         }
         if (winners.length() == 0) {
-            // Everything settled without a success: collect the errors by walking
-            // the ORIGINAL futures so `AllFailed.errors` is in INPUT order (the
-            // main loop observes settlement order). Cancelled inputs are skipped —
-            // they neither win nor contribute an error.
             let errors: Err[] = [];
             let j = 0;
             while (j < futures.length()) {
@@ -372,7 +338,6 @@ function any<T, Err>(
             let failure: root.future.AllFailed<Err> = root.future.AllFailed { errors: errors };
             throw failure;
         }
-        // A success was recorded; cancel the losers and return it.
         futures.map((g) -> { g.cancel() });
         winners[0]
     }
@@ -403,7 +368,6 @@ function with_timeout<T, E>(limit: root.time.Duration, body: () -> T throws E) -
     // Wait for `work` to settle. Only the caller's own cancellation ends this
     // wait early, and it propagates as itself, never as a timeout.
     let _ = root.future.__await_any([work]);
-    // `work` has settled, so awaiting it only reads its outcome.
     (await work) catch (e) {
         root.panics.Cancelled => {
             if (!token.is_cancelled()) {

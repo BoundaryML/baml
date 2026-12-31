@@ -9,14 +9,14 @@
 // a class field whose declared shape lowers through the flatten path.
 
 class T {
-  v int
+  v: int
 }
 
 class UnionContainer {
-  null_to_end int | null | string
-  dedup int | int | string
-  singleton_unwrap int | int
-  optional_plus_null T? | string
+  null_to_end: int | null | string
+  dedup: int | int | string
+  singleton_unwrap: int | int
+  optional_plus_null: T? | string
 }
 
 function round_trip_null_to_end(u: int | null | string) -> int | null | string {

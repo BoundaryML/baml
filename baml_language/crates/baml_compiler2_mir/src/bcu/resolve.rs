@@ -1,6 +1,3 @@
-//! Reverse resolver (`BcuResolver`) from a finalized [`BcuModule`]'s flat `u32`
-//! IDs back to Salsa/HIR/TIR database identities.
-
 use std::cell::{OnceCell, RefCell};
 
 use baml_base::{Name, SourceFile, SourceRoot, Span};
@@ -15,7 +12,7 @@ use baml_compiler2_hir::{
         interface_data, let_data, method_owner,
     },
     loc::{DeclRef, ImplLoc},
-    package::{is_served_from_interface, package_functions, package_items, visible_packages},
+    package::{is_served_from_interface, package_items, visible_packages},
 };
 use baml_compiler2_hir_ty::{
     extern_loc::{
@@ -33,7 +30,6 @@ use super::{
     decl_impl_key_from_identity,
 };
 
-/// Why a [`BcuModule`]'s dependency table does not bind against a database.
 pub type BcuResolveError = baml_type::wire::BindError;
 
 #[salsa::tracked(returns(ref))]
@@ -61,7 +57,6 @@ fn extern_impl_index(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<DeclImpl
     map
 }
 
-/// Resolve a top-level global [`DeclName`] back to its [`HirGlobalRef`].
 pub(super) fn resolve_global_by_decl<'db>(
     db: &'db dyn crate::Db,
     decl: &DeclName,
@@ -145,8 +140,6 @@ fn resolve_impl_key_with<'db>(
     })
 }
 
-/// Resolve a [`FuncKey`] to its [`ResolvedFunc`] using any [`BcuLookup`] and
-/// dependency-slot resolver.
 pub(super) fn resolve_func_key_with<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     resolve_slot: impl Fn(DepSlot) -> Option<SourceRoot>,
@@ -210,6 +203,14 @@ pub(super) fn resolve_func_key_with<'db>(
             DeclRef::External(ext_iface) => extern_interface_method(db, ext_iface.head(db), name)
                 .map(|ext| ResolvedFunc::Function(DeclRef::External(ext))),
         },
+        FuncKey::DefaultImplMethod { interface, name } => {
+            let iface_head = lookup.resolve_type_def(*interface)?;
+            let default_impl =
+                baml_compiler2_hir_ty::impls::interface_default_impl(db, &iface_head)?;
+            default_impl
+                .provided_method(db, name)
+                .map(ResolvedFunc::Function)
+        }
         FuncKey::ImplMethod {
             slot,
             impl_key,
@@ -236,7 +237,6 @@ pub(super) fn resolve_func_key_with<'db>(
             Some(ResolvedFunc::GlobalInit(global))
         }
         FuncKey::PackageInit => Some(ResolvedFunc::PackageInit(lookup.root())),
-        FuncKey::TestInit => Some(ResolvedFunc::TestInit(lookup.root())),
         FuncKey::TagThunk {
             owner,
             member,
@@ -247,34 +247,29 @@ pub(super) fn resolve_func_key_with<'db>(
             member: *member,
             index: *index,
         }),
+        FuncKey::FunctionTagThunk { function, index } => {
+            match resolve_func_key_with(lookup, resolve_slot, function)? {
+                ResolvedFunc::Function(function) => Some(ResolvedFunc::FunctionTagThunk {
+                    function,
+                    index: *index,
+                }),
+                _ => None,
+            }
+        }
     }
 }
 
-/// Reverse resolver from a [`BcuModule`]'s flat `u32` IDs back to Salsa/HIR/TIR
-/// database identities (`SourceRoot`, `SourceFile`, `Span`, `DeclName`,
-/// `ClassRef`, `EnumRef`, `InterfaceRef`, `AliasRef`, `GlobalRef`, `FunctionRef`).
-///
-/// File tables, reverse type indices, and resolved `FuncId` entries are
-/// populated lazily on first use so constructing a resolver is $O(|\text{deps}|)$.
 pub struct BcuResolver<'a, 'db> {
     db: &'db dyn crate::Db,
     root: SourceRoot,
     module: &'a BcuModule,
-    /// `slot_roots[slot.0 as usize]` = `SourceRoot` bound to `slot`.
     pub(super) slot_roots: Vec<SourceRoot>,
-    /// Lazily populated `files[bcu_file_id.as_usize()]` = matching `SourceFile`.
     files: OnceCell<Vec<Option<SourceFile>>>,
-    /// Lazily populated reverse index `DeclName -> TypeDefId` for O(1) `find_type_def`.
     type_def_by_decl: OnceCell<FxHashMap<DeclName, TypeDefId>>,
-    /// Memoized `FuncId -> Option<ResolvedFunc<'db>>`.
     func_cache: RefCell<FxHashMap<FuncId, Option<ResolvedFunc<'db>>>>,
 }
 
 impl<'a, 'db> BcuResolver<'a, 'db> {
-    /// Bind every [`DepSlot`] of `module` against `db` rooted at `root`.
-    ///
-    /// File paths, reverse type indices, and function targets are resolved
-    /// lazily on first access.
     pub fn new(
         db: &'db dyn crate::Db,
         root: SourceRoot,
@@ -339,8 +334,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                 }
             }
 
-            // Fallback for unowned foreign slots (e.g., synthetic fixtures without
-            // `foreign_file_owners`).
             if resolved.iter().any(Option::is_none) {
                 let mut foreign_path_to_file: FxHashMap<String, SourceFile> = FxHashMap::default();
                 for &dep_root in &self.slot_roots[1..] {
@@ -386,6 +379,13 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         })
     }
 
+    pub(crate) fn resolve_dep_slot(&self, slot: baml_type::wire::DepSlot) -> SourceRoot {
+        self.slot_roots
+            .get(slot.0 as usize)
+            .copied()
+            .unwrap_or(self.root)
+    }
+
     fn type_def_index(&self) -> &FxHashMap<DeclName, TypeDefId> {
         self.type_def_by_decl.get_or_init(|| {
             let mut map =
@@ -409,23 +409,32 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         })
     }
 
-    /// Resolve a [`DepSlot`] to its bound [`SourceRoot`].
     pub fn resolve_slot(&self, slot: DepSlot) -> Option<SourceRoot> {
         self.slot_roots.get(slot.0 as usize).copied()
     }
 
-    /// The bound [`SourceRoot`]s for `module.dependencies` in declaration order
-    /// (slots `1..=dependencies.len()`, excluding `DepSlot::SELF`).
-    pub fn dependency_roots(&self) -> &[SourceRoot] {
-        &self.slot_roots[1..]
-    }
-
-    /// Resolve a [`BcuFileId`] back to its [`SourceFile`].
     pub fn resolve_file(&self, file: BcuFileId) -> Option<SourceFile> {
         self.files_table().get(file.as_usize()).copied().flatten()
     }
 
-    /// Resolve a [`BcuSpan`] back to a `baml_base::Span`.
+    pub(crate) fn file_meta(&self, file: BcuFileId) -> Option<(SourceRoot, &str, &[u32])> {
+        let idx = file.as_usize();
+        let path = self.module.files.get(idx)?.as_str();
+        let line_starts = self
+            .module
+            .file_line_starts
+            .get(idx)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let owner = self
+            .module
+            .foreign_file_owners
+            .iter()
+            .find_map(|&(fid, slot)| (fid == file).then(|| self.resolve_dep_slot(slot)))
+            .unwrap_or(self.root);
+        Some((owner, path, line_starts))
+    }
+
     pub fn resolve_span(&self, span: BcuSpan) -> Option<Span> {
         let source_file = self.resolve_file(span.file)?;
         Some(Span::new(
@@ -434,7 +443,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         ))
     }
 
-    /// Resolve a [`WireName`] to its [`DeclName`].
     pub fn resolve_wire_name(&self, wn: &WireName) -> Option<DeclName> {
         let root = self.resolve_slot(wn.slot())?;
         Some(DeclName::in_root(
@@ -444,7 +452,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         ))
     }
 
-    /// Resolve a [`TypeDefId`] to its [`DeclName`].
     pub fn resolve_type_def(&self, id: TypeDefId) -> Option<DeclName> {
         match self.module.type_defs.get(id)? {
             TableEntry::Local(local) => Some(DeclName::in_root(
@@ -456,7 +463,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         }
     }
 
-    /// Resolve a [`GlobalId`] to its [`DeclName`].
     pub fn resolve_global_name(&self, id: GlobalId) -> Option<DeclName> {
         match self.module.globals.get(id)? {
             TableEntry::Local(local) => Some(DeclName::in_root(
@@ -468,13 +474,11 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         }
     }
 
-    /// Resolve a [`GlobalId`] to its [`HirGlobalRef`].
     pub fn resolve_global(&self, id: GlobalId) -> Option<HirGlobalRef<'db>> {
         let decl = self.resolve_global_name(id)?;
         resolve_global_by_decl(self.db, &decl)
     }
 
-    /// Resolve a [`FuncId`] to its [`ResolvedFunc`] (memoized per `FuncId`).
     pub fn resolve_func(&self, id: FuncId) -> Option<ResolvedFunc<'db>> {
         if let Some(&cached) = self.func_cache.borrow().get(&id) {
             return cached;
@@ -495,9 +499,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                         FuncKey::PackageInit => {
                             return Some(ResolvedFunc::PackageInit(self.root));
                         }
-                        FuncKey::TestInit => {
-                            return Some(ResolvedFunc::TestInit(self.root));
-                        }
                         FuncKey::TagThunk {
                             owner,
                             member,
@@ -510,8 +511,11 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                                 index: *index,
                             });
                         }
+                        // Its function's own key names it.
+                        FuncKey::FunctionTagThunk { .. } => {}
                         FuncKey::GlobalInit(_) => {
-                            let base = package_functions(self.db, self.root).len();
+                            let base =
+                                super::lower::bcu_declared_functions(self.db, self.root).len();
                             if idx >= base {
                                 let init_plan =
                                     baml_compiler2_hir_ty::globals::package_global_init_plan(
@@ -527,8 +531,11 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                         FuncKey::Free(_)
                         | FuncKey::Method { .. }
                         | FuncKey::InterfaceDefault { .. }
+                        | FuncKey::DefaultImplMethod { .. }
                         | FuncKey::ImplMethod { .. } => {
-                            if let Some(&loc) = package_functions(self.db, self.root).get(idx) {
+                            if let Some(&loc) =
+                                super::lower::bcu_declared_functions(self.db, self.root).get(idx)
+                            {
                                 return Some(ResolvedFunc::Function(DeclRef::Source(loc)));
                             }
                         }
@@ -540,7 +547,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         }
     }
 
-    /// Resolve a [`FuncKey`] to its [`ResolvedFunc`].
     pub fn resolve_func_key(&self, key: &FuncKey) -> Option<ResolvedFunc<'db>> {
         resolve_func_key_with(self, |slot| self.resolve_slot(slot), key)
     }

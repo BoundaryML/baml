@@ -21,13 +21,6 @@ func Test_opaque_rust_type_round_trips_and_remains_reusable(t *testing.T) {
 	}
 
 	for iteration := 0; iteration < 3; iteration++ {
-		text, err := b.GoCodegenRustTypeEdgesReadOpaqueResponse(ctx, response)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if text != "owned by BAML" {
-			t.Fatalf("unexpected body %q", text)
-		}
 		response, err = b.GoCodegenRustTypeEdgesRoundTripOpaqueResponse(ctx, response)
 		if err != nil {
 			t.Fatal(err)
@@ -41,13 +34,13 @@ func Test_opaque_rust_type_round_trips_and_remains_reusable(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			text, err := b.GoCodegenRustTypeEdgesReadOpaqueResponse(ctx, response)
+			roundTripped, err := b.GoCodegenRustTypeEdgesRoundTripOpaqueResponse(ctx, response)
 			if err != nil {
 				errors <- err
 				return
 			}
-			if text != "owned by BAML" {
-				errors <- fmt.Errorf("unexpected concurrent body %q", text)
+			if roundTripped.StatusCode != 207 || roundTripped.Headers["x-baml-go"] != "opaque" {
+				errors <- fmt.Errorf("unexpected concurrent metadata: %#v", roundTripped)
 			}
 		}()
 	}
@@ -55,6 +48,14 @@ func Test_opaque_rust_type_round_trips_and_remains_reusable(t *testing.T) {
 	close(errors)
 	for err := range errors {
 		t.Error(err)
+	}
+
+	text, err := b.GoCodegenRustTypeEdgesReadOpaqueResponse(ctx, response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != "owned by BAML" {
+		t.Fatalf("unexpected body %q", text)
 	}
 }
 
@@ -68,12 +69,20 @@ func Test_opaque_rust_type_nested_containers_classes_and_null(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	responses, err := b.GoCodegenRustTypeEdgesRoundTripOpaqueResponses(ctx, []baml.HttpResponse{first, second})
+	third, err := b.GoCodegenRustTypeEdgesMakeOpaqueResponse(ctx, "third")
 	if err != nil {
 		t.Fatal(err)
 	}
-	responseMap, err := b.GoCodegenRustTypeEdgesRoundTripOpaqueResponseMap(ctx, map[string]baml.HttpResponse{"first": first, "second": second})
+	fourth, err := b.GoCodegenRustTypeEdgesMakeOpaqueResponse(ctx, "fourth")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	responses, err := b.GoCodegenRustTypeEdgesRoundTripOpaqueResponses(ctx, []baml.HttpResponse{first, third})
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseMap, err := b.GoCodegenRustTypeEdgesRoundTripOpaqueResponseMap(ctx, map[string]baml.HttpResponse{"fourth": fourth})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,8 +107,8 @@ func Test_opaque_rust_type_nested_containers_classes_and_null(t *testing.T) {
 	}{
 		"response": {decoded.Response, "first"},
 		"optional": {*decoded.OptionalResponse, "second"},
-		"list":     {decoded.Responses[1], "second"},
-		"map":      {decoded.ResponsesByName["first"], "first"},
+		"list":     {decoded.Responses[1], "third"},
+		"map":      {decoded.ResponsesByName["fourth"], "fourth"},
 	} {
 		text, err := b.GoCodegenRustTypeEdgesReadOpaqueResponse(ctx, item.response)
 		if err != nil {
@@ -141,13 +150,12 @@ func Test_opaque_rust_type_default_and_host_callback_positions(t *testing.T) {
 	if called != 1 {
 		t.Fatalf("callback called %d times, want 1", called)
 	}
+	// Both handles remain valid across round-trips; the response body is single-read.
+	if _, err := b.GoCodegenRustTypeEdgesRoundTripOpaqueResponse(ctx, original); err != nil {
+		t.Fatalf("original after callback: %v", err)
+	}
 	text, err = b.GoCodegenRustTypeEdgesReadOpaqueResponse(ctx, returned)
 	if err != nil || text != "callback body" {
 		t.Fatalf("callback response: body=%q err=%v", text, err)
-	}
-	// Both the callback result and the original remain independently reusable.
-	text, err = b.GoCodegenRustTypeEdgesReadOpaqueResponse(ctx, original)
-	if err != nil || text != "callback body" {
-		t.Fatalf("original after callback: body=%q err=%v", text, err)
 	}
 }

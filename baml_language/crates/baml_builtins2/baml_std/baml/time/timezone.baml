@@ -47,8 +47,6 @@ class AmbiguousTimeError {
 /// prefer an identifier for anything scheduled ahead, and an offset for a
 /// timestamp already stamped by someone else.
 class TimeZoneOffset {
-    /// (internal) The offset east of UTC in nanoseconds. Invariant: within ±24
-    /// hours inclusive.
     _nanoseconds: int,
 
     /// The UTC (zero) offset.
@@ -117,7 +115,6 @@ class TimeZoneOffset {
     {
         match (_tz_offset_at(timezone, at._nanoseconds)) {
             null => throw UnknownTimezoneError { timezone: timezone },
-            // `?? 0` is unreachable: the null arm above already matched.
             let offset => TimeZoneOffset {
                 _nanoseconds: offset ?? 0,
             },
@@ -218,7 +215,6 @@ class TimeZoneOffset {
 /// - `baml.panics.HostUnavailable` if the host provides no timezone database at
 ///   all. Nothing the caller could have done differently, so it takes the panic
 ///   channel rather than the error one.
-//baml:effects Clock
 //rust:async
 rust "std_time" function system_timezone() -> string throws root.errors.Io
 
@@ -244,7 +240,6 @@ rust "std_time" function system_timezone() -> string throws root.errors.Io
 ///
 /// - `baml.panics.HostUnavailable` if timezone data is unavailable. `throws
 ///   never` still holds: this is the panic channel, not the error one.
-//baml:effects Clock
 //rust:async
 rust "std_time" function _tz_offset_at(timezone: string, at_ns: bigint) -> int? throws never
 
@@ -276,7 +271,6 @@ rust "std_time" function _tz_offset_at(timezone: string, at_ns: bigint) -> int? 
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if timezone data is unavailable.
-//baml:effects Clock
 //rust:async
 rust "std_time" function _tz_to_instant(
     timezone: string,

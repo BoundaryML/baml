@@ -46,28 +46,21 @@ const USER: &str = "user";
 /// package called `native_rt` would collide with.
 const RUST_NAMES: [&str; 5] = ["std", "core", "alloc", "impls", "native_rt"];
 
-/// By hand: `_` is the wildcard pattern, and inside a method `self` is the value.
-const NEVER_FIRST: [&str; 2] = ["_", "self"];
+/// By hand: `_` is the wildcard pattern, inside a method `self` is the value,
+/// and no type starts with `throws`.
+const NEVER_FIRST: [&str; 3] = ["_", "self", "throws"];
 
-/// Where a name is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Position {
-    /// A namespace directly in its package: `root.name`.
     TopLevelNamespace,
-    /// A namespace inside another one: `root.outer.name`.
     NestedNamespace,
-    /// What a package calls one of its dependencies: `name.Item`.
     Dependency,
     /// The same in a stdlib package, which names its siblings itself. Other
     /// packages have an edge to each of them already.
     StdlibDependency,
-    /// `[package].name`: what `-p` takes, and what other packages call it
-    /// unless their dependency key says otherwise.
     Package,
 }
 
-/// Why `name` can't be used at `position`, as a clause to put in an error;
-/// `None` when it can.
 pub fn why_refused(name: &str, position: Position) -> Option<String> {
     match position {
         Position::TopLevelNamespace if dependency_root_segments().any(|root| root == name) => Some(
@@ -119,8 +112,6 @@ pub fn why_refused(name: &str, position: Position) -> Option<String> {
     }
 }
 
-/// A package name as close to `name` as the rules allow: `my-app` becomes
-/// `my_app`.
 pub fn package_name_like(name: &str) -> String {
     let spelled = with_underscores(name).to_ascii_lowercase();
     let spelled = spelled.trim_matches('_').to_string();
@@ -133,26 +124,22 @@ pub fn package_name_like(name: &str) -> String {
     }
 }
 
-/// `name` with a `_` for every character no BAML name can have.
 pub fn with_underscores(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
 }
 
-/// Whether the parser takes `name` after a `.` in a path.
 fn is_path_segment(name: &str) -> bool {
-    is_one_of(name, PATH_SEGMENT)
+    is_one_of(name, PATH_SEGMENT) && !name.contains('$')
 }
 
-/// Whether `name.Item` reads as a path wherever a path can be written.
 fn starts_a_path(name: &str) -> bool {
     is_one_of(name, Ident::KINDS)
         && !is_one_of(name, LiteralExprToken::KINDS.union(CatchKw::KINDS))
         && !NEVER_FIRST.contains(&name)
 }
 
-/// Whether `name` is a single token of one of `kinds`.
 fn is_one_of(name: &str, kinds: KindSet) -> bool {
     let tokens = lex(name);
     tokens.len() == 1 && kinds.contains(tokens.kind(TokenIdx(0)))
@@ -176,15 +163,15 @@ mod tests {
 
     use super::*;
 
-    /// Every word the lexer knows, from its own token table, every stdlib
-    /// package, and names that are neither.
     fn names() -> impl Iterator<Item = &'static str> {
         TokenKind::ALL
             .iter()
             .map(|kind| kind.describe().trim_matches('`'))
             .filter(|text| text.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
             .chain(LangPackage::ALL.map(LangPackage::manifest_name))
-            .chain(["root", "env", "user", "vendor", "auth", "2v", "my-auth"])
+            .chain([
+                "root", "env", "user", "vendor", "auth", "2v", "my-auth", "my$auth",
+            ])
     }
 
     fn refused(position: Position) -> String {
@@ -200,11 +187,11 @@ mod tests {
     fn refused_package_names() {
         assert_eq!(
             refused(Position::Package),
-            "2v _ ai anthropic assert await aws baml break catch catch_all catch_all_panics \
+            "2v _ ai anthropic assert ast await aws baml break catch catch_all catch_all_panics \
              class claude_code codex continue defer else enum env extends false for function \
-             generator google if implement implements in instanceof interface is let log match \
-             my-auth null openai reflect requires retry_policy return root sap self spawn \
-             template_string test testing testset throw throws trace true typesafeai user \
+             google if implement in interface is let log match \
+             my$auth my-auth null openai reflect requires return root sap self spawn \
+             test testing testset throw throws trace true typesafeai user \
              vercel while"
         );
         for name in ["std", "core", "alloc", "impls", "native_rt"] {
@@ -237,13 +224,11 @@ mod tests {
         }
     }
 
-    /// Any valid TOML key is a dependency name, keywords included, unless it
-    /// is one of these.
     #[test]
     fn refused_dependency_names() {
         assert_eq!(
             refused(Position::Dependency),
-            "ai anthropic assert aws baml claude_code codex env google log openai \
+            "ai anthropic assert ast aws baml claude_code codex env google log openai \
              reflect root sap testing trace typesafeai user vercel"
         );
         assert_eq!(refused(Position::StdlibDependency), "env root");
@@ -254,9 +239,9 @@ mod tests {
         let nested = refused(Position::NestedNamespace);
         assert_eq!(
             nested,
-            "2v break catch catch_all continue defer else extends for generator if \
-             implement implements in instanceof is let match my-auth requires \
-             retry_policy return root template_string test testset throw throws while"
+            "2v break catch catch_all continue defer else extends for if \
+             implement in is let match my$auth my-auth requires \
+             return root test testset throw while"
         );
         for name in names() {
             assert_eq!(

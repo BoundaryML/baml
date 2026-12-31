@@ -3,10 +3,10 @@ type JsonAlias = baml.json.json
 type UserRecursiveJson = null | bool | int | float | string | UserRecursiveJson[] | map<string, UserRecursiveJson>
 
 class JsonBox {
-  payload baml.json.json
-  list baml.json.json[]
-  mapping map<string, baml.json.json>
-  nullable baml.json.json?
+  payload: baml.json.json
+  list: baml.json.json[]
+  mapping: map<string, baml.json.json>
+  nullable: baml.json.json?
 }
 
 function round_trip_json(value: baml.json.json) -> baml.json.json {

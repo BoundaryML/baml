@@ -3,7 +3,7 @@
 // strictness across assignments and returns) by hitting the intrinsic path
 // directly.
 
-class User { name string }
+class User { name: string }
 
 // Direct strictness via the intrinsic: a `type` value cannot be assigned
 // to a non-`type` slot. Validates Phase 2's strictness all the way through

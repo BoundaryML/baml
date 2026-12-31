@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,7 @@ export function BepGoodReferenceToggle({
   canEdit = true,
 }: BepGoodReferenceToggleProps) {
   const [isUpdating, setIsUpdating] = useState(false);
-  const toggleGoodReference = useMutation(api.beps.toggleGoodReference);
+  const toggleGoodReference = useBepMutation(api.beps.toggleGoodReference);
 
   const handleToggle = async () => {
     if (!canEdit) return;

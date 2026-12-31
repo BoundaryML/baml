@@ -3,7 +3,6 @@ source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
 method Greet  methods.baml:6-8
-effects: none
 
     function Greet(self) -> string {
         "Hello"

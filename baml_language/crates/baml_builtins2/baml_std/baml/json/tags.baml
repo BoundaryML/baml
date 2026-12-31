@@ -1,4 +1,4 @@
-/// Rename a class field or enum variant on the JSON wire (`@baml.json.Rename("wire_key")`).
+/// Rename a class field or enum variant on the JSON wire (`@baml.json.Rename(key = "wire_key")`).
 class Rename {
     key: string,
 
@@ -39,7 +39,7 @@ class Fallback {
     }
 }
 
-/// Omit `null`-valued fields when encoding a class to JSON (`@@baml.json.OmitNulls`).
+/// Omit `null`-valued fields when encoding a class to JSON (`@baml.json.OmitNulls`).
 class OmitNulls {
     implements reflect.Tag {}
 

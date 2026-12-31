@@ -1,0 +1,263 @@
+"""Values: the native back end accepts a value exactly when today's back end
+accepts it, and gives the same value back (values.baml)."""
+
+import asyncio
+import decimal
+import enum
+import fractions
+
+import pytest
+
+import baml_sdk as s
+from baml_sdk import C0, Color, Lonely
+from baml_sdk.baml import UNSET, BamlError
+
+
+class IE(enum.IntEnum):
+    ONE = 1
+
+
+class MyFloat(float):
+    pass
+
+
+class C0Sub(C0):
+    pass
+
+
+class Duck:
+    a = 5
+
+
+async def refused(fn, v):
+    with pytest.raises(TypeError):
+        await fn(v)
+
+
+def test_a_null_inside_a_union_member_refuses_other_values():
+    async def main():
+        await refused(s.mn_int, {"k": 5})
+        await refused(s.ln_int, [5])
+        await refused(s.ln_int, ["s", 7])
+        await refused(s.tn_int, (5, 1))
+        assert await s.mn_int({"k": None}) == {"k": None}
+        assert await s.ln_int([None]) == [None]
+        assert await s.tn_int((None, 1)) == (None, 1)
+        assert await s.mn_int(3) == 3
+        # A dict that is not a map of nulls is the class, as today.
+        assert await s.mn_cls({"a": 1}) == C0(a=1)
+        assert await s.mn_cls(C0(a=1)) == C0(a=1)
+
+    asyncio.run(main())
+
+
+def test_elements_inside_a_union_member_are_checked():
+    async def main():
+        await refused(s.u_truemap, {"k": 1})
+        assert await s.u_truemap({"k": True}) == {"k": True}
+        await refused(s.u_booltuple, (1, 2))
+        assert await s.u_booltuple((True, 2)) == (True, 2)
+        await refused(s.u_bigintlit, [5])
+        assert await s.u_bigintlit([1, 2]) == [1, 2]
+        await refused(s.u_intlist, [True])
+        assert await s.u_intlist([1]) == [1]
+
+    asyncio.run(main())
+
+
+def test_a_container_with_a_tuple_or_class_takes_the_member_the_value_fits():
+    async def main():
+        t = await s.mk_lc()
+        assert await s.lc(t) == t
+        assert await s.lc([1, 2]) == [1, 2]
+        assert await s.st((7, 2)) == (7, 2)
+        assert await s.st(["a"]) == ["a"]
+        assert await s.msc({"a": 1}) == C0(a=1)
+        assert await s.msc({"a": "x"}) == {"a": "x"}
+        assert await s.mbc({"a": 1}) == C0(a=1)
+
+    asyncio.run(main())
+
+
+def test_values_today_refuses_are_refused():
+    async def main():
+        for fn, v in [
+            (s.p_int, IE.ONE),
+            (s.p_float, 2**60 + 1),
+            (s.p_float, decimal.Decimal("1.5")),
+            (s.p_float, fractions.Fraction(1, 2)),
+            (s.p_float, IE.ONE),
+            (s.p_bigint, True),
+            (s.p_bigint, IE.ONE),
+            (s.p_string, Color.Red),
+            (s.p_bytes, 3),
+            (s.p_bytes, [1, 2]),
+            (s.p_bytes, memoryview(b"mv")),
+            (s.p_strlist, "abc"),
+            (s.p_strlist, {"a"}),
+            (s.p_strlist, {"k": 1}),
+            (s.p_tup2, "ab"),
+            (s.p_strmap, {Color.Red: 1}),
+            (s.p_cls, Duck()),
+            (s.p_unknown, {1: 2}),
+            (s.p_unknown, IE.ONE),
+        ]:
+            await refused(fn, v)
+        with pytest.raises(UnicodeEncodeError):
+            await s.p_string("\ud800")
+
+    asyncio.run(main())
+
+
+def test_values_today_accepts_are_accepted():
+    async def main():
+        assert await s.p_float(2**70) == float(2**70)
+        assert await s.p_int_or_float(2**70) == float(2**70)
+        assert await s.p_cls({"a": 1}) == C0(a=1)
+        assert await s.p_cls_or_int({"a": 1}) == C0(a=1)
+        assert await s.p_tup2(["a", "b"]) == ("a", "b")
+        assert await s.p_strlist(("a",)) == ["a"]
+        assert await s.p_unknown(MyFloat(1.5)) == 1.5
+        assert await s.p_unknown(C0Sub(a=3)) == C0(a=3)
+        assert await s.p_unknown(2**70) == 2**70
+        keys = {"__class__": 1, "model_fields": 2, "__dict__": 3}
+        assert await s.p_unknown(keys) == keys
+
+    asyncio.run(main())
+
+
+def test_the_type_baml_code_sees_through_unknown():
+    async def main():
+        assert await s.kind(5) == "int"
+        assert await s.kind(2**70) == "bigint"
+        assert await s.kind(1.5) == "float"
+
+    asyncio.run(main())
+
+
+def test_a_class_reached_only_through_unknown_crosses_both_ways():
+    async def main():
+        lonely = await s.make_lonely()
+        assert isinstance(lonely, Lonely) and lonely.q == 3
+        assert await s.p_unknown(Lonely(q=4)) == Lonely(q=4)
+        assert await s.p_unknown(Lonely(q=5)) == Lonely(q=5)
+
+    asyncio.run(main())
+
+
+def test_a_missing_argument_is_an_invalid_argument_error():
+    with pytest.raises(BamlError) as e:
+        asyncio.run(s.u_opt_alias(UNSET))
+    assert e.value.class_name == "baml.errors.InvalidArgument"
+
+
+def test_a_thrown_enum_names_its_enum():
+    with pytest.raises(BamlError) as e:
+        asyncio.run(s.throw_color(1))
+    assert e.value.value == Color.Red
+    assert e.value.class_name == "user.Color"
+
+
+def test_unions_cross_flat():
+    from baml_sdk import FlatHolder
+
+    async def main():
+        for fn, values in [
+            (s.fu1, [1, True, None]),
+            (s.fu2, [1, True]),
+            (s.fu3, [True, 1, None]),
+            (s.fu4, [1, None]),
+            (s.fu5, [Color.Red, Color.Green]),
+            (s.fu6, [Color.Red, Color.Green, None]),
+        ]:
+            for v in values:
+                assert await fn(v) == v, (fn, v)
+        h = FlatHolder(a=None, b=True, c=Color.Green, d=[Color.Red, None], e={"k": None, "l": 2})
+        assert await s.fu_holder(h) == h
+        with pytest.raises(BamlError) as e:
+            await s.fu_throw(1)
+        assert e.value.value is True
+        with pytest.raises(BamlError) as e:
+            await s.fu_throw_enum(1)
+        assert e.value.value == Color.Green
+
+    asyncio.run(main())
+
+
+def test_enum_variant_types_extra_keys_and_tuples_as_today():
+    async def main():
+        assert await s.p_variant(Color.Red) == Color.Red
+        await refused(s.p_variant, Color.Green)
+        assert await s.p_variants(Color.Red) == Color.Red
+        await refused(s.p_variants, Color.Green)
+        # A dict with a key the class does not have is refused.
+        await refused(s.p_cls, {"a": 1, "b": 2})
+        assert await s.p_cls_or_int({"a": 1}) == C0(a=1)
+        await refused(s.p_cls_or_int, {"a": 1, "b": 2})
+        t = await s.lt((7, 2))
+        assert t == (7, 2) and isinstance(t, tuple)
+        l = await s.lt([7, 2])
+        assert l == [7, 2] and isinstance(l, list)
+
+    asyncio.run(main())
+
+
+def test_a_mapping_for_a_class_is_checked_like_an_instance():
+    import collections
+    class MyDict(dict):
+        pass
+
+    async def main():
+        # No pydantic coercion: each value is checked as for an instance.
+        for bad in [{"a": "1"}, {"a": True}, {"a": 1.0}, {}]:
+            await refused(s.p_cls, bad)
+        assert await s.p_cls(collections.OrderedDict(a=1)) == C0(a=1)
+        assert await s.p_cls(MyDict(a=2)) == C0(a=2)
+        # BAML field names, not Python attribute names.
+        assert (await s.p_aliased({"model_config": "x"})).model_dump(by_alias=True) == {"model_config": "x"}
+        await refused(s.p_aliased, {"model_config_": "x"})
+
+    asyncio.run(main())
+
+
+def test_a_member_of_another_enum_is_not_this_enum():
+    class Shade(str, enum.Enum):
+        Red = "Red"
+
+    async def main():
+        assert await s.p_color(Color.Red) == Color.Red
+        assert await s.p_color("Red") == Color.Red
+        await refused(s.p_color, Shade.Red)
+        await refused(s.p_color_or_str, Shade.Red)
+        await refused(s.p_color_map, {Shade.Red: 1})
+        assert await s.p_color_map({Color.Red: 1}) == {Color.Red: 1}
+
+    asyncio.run(main())
+
+
+def test_user_exceptions_pass_through_unchanged():
+    from collections.abc import Mapping
+
+    class Raising(Mapping):
+        def __getitem__(self, k):
+            raise LookupError("mine")
+
+        def __iter__(self):
+            raise LookupError("mine")
+
+        def __len__(self):
+            return 1
+
+    async def main():
+        with pytest.raises(LookupError, match="mine"):
+            await s.p_cls(Raising())
+        # Not taken for "the member does not fit": the union does not swallow it.
+        with pytest.raises(LookupError, match="mine"):
+            await s.p_cls_or_int(Raising())
+
+    asyncio.run(main())
+
+
+def test_a_list_through_unknown_is_matched_element_by_element():
+    # A deliberate difference: today's back end gives -1 here.
+    assert asyncio.run(s.len_unknown([1, 2])) == 2

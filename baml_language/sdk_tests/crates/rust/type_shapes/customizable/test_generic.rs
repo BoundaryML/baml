@@ -38,17 +38,17 @@
 /// actual `"hello"` payload with "does not match any member of union
 /// [Void { ... }, Class(... WrapperMarker ...)]" — the same shape as
 /// the streaming smoke's error.
-#[test]
-fn test_generic_generic() {
+#[tokio::test]
+async fn test_generic_generic() {
     // ADAPTATION(rust): the anonymous `T | WrapperMarker` return union
     // synthesizes the arm-named generic enum `TOrWrapperMarker<T>`; with
     // `T = String` the returned string decodes into the `T` variant (decode
     // trial order is declaration order).
-    use baml_sdk::generics::{TOrWrapperMarker, make_wrapper_methods_sync};
+    use baml_sdk::generics::{TOrWrapperMarker, make_wrapper_methods};
 
-    let w = make_wrapper_methods_sync("hello".to_string()).unwrap();
+    let w = make_wrapper_methods("hello".to_string()).await.unwrap();
     assert_eq!(
-        w.get_value_or_marker_sync().unwrap(),
+        w.get_value_or_marker().await.unwrap(),
         TOrWrapperMarker::T("hello".to_string())
     );
 }
@@ -71,10 +71,10 @@ fn test_generic_generic() {
 /// Until outbound decoding preserves the generic parameterization of a
 /// returned `WrapperMethods<string>`, the re-encoded receiver has empty
 /// class args and the call is rejected at the inbound boundary.
-#[test]
-fn test_generic_generic_wrapper_get_value() {
-    use baml_sdk::generics::make_wrapper_methods_sync;
+#[tokio::test]
+async fn test_generic_generic_wrapper_get_value() {
+    use baml_sdk::generics::make_wrapper_methods;
 
-    let w = make_wrapper_methods_sync("hello".to_string()).unwrap();
-    assert_eq!(w.get_value_sync().unwrap(), "hello");
+    let w = make_wrapper_methods("hello".to_string()).await.unwrap();
+    assert_eq!(w.get_value().await.unwrap(), "hello");
 }

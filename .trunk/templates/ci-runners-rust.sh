@@ -3,13 +3,11 @@
 # job's env: cargo puts the profile env, the features and the package set in the fingerprint
 # of each unit.
 set -euo pipefail
-# The template env sets MISE_DATA_DIR.
 : "${MISE_DATA_DIR:?the template env must set MISE_DATA_DIR}"
 
 SRC=/home/runner/work/baml/baml
 cd "${SRC}/baml_language"
 export PATH="${MISE_DATA_DIR}/bin:${PATH}" MISE_TRUSTED_CONFIG_PATHS="${SRC}"
-# Every job sets CARGO_INCREMENTAL=0.
 export CARGO_INCREMENTAL=0
 # build.rs puts BAML_GIT_SHA in the artifacts. Each job reads the basis marker and sets the
 # same value, so the baked units stay fresh. The jobs print the variant: change it on every
@@ -17,9 +15,8 @@ export CARGO_INCREMENTAL=0
 BAML_GIT_SHA=$(git -C "${SRC}" rev-parse HEAD)
 export BAML_GIT_SHA
 echo "${BAML_GIT_SHA}" >/cache/trunk-template-basis-sha
-echo "trunk-warm-template-v16" >/cache/trunk-template-variant
+echo "trunk-warm-template-v17" >/cache/trunk-template-variant
 
-# The packages with wasm_support, as the wasm32 and pre-commit jobs select them.
 metadata=$(cargo metadata --no-deps --format-version 1)
 wasm_names=$(jq -r '.packages[] | select(.source == null and .metadata.ci.wasm_support != false) | .name' <<<"${metadata}")
 wasm_packages=()
@@ -36,9 +33,6 @@ cargo build --tests --bins -p baml_tests -p baml_cli -p baml_pack_host --all-fea
 RUSTDOCFLAGS="-D warnings" cargo doc --all --no-deps
 # The cargo commands of the sdk setup scripts, one package for each command.
 cargo build -p sdk_test_codegen
-cargo build -p bridge_cffi
-cargo build -p bridge_java
-cargo build -p bridge_cffi --no-default-features --features ring-crypto,bundle-http
 
 # cargo test (x86_64-unknown-linux-musl)
 (
@@ -58,17 +52,3 @@ cargo build -p cargo-stow
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 CLIPPY_CONF_DIR="${PWD}/clippy-wasm" cargo clippy "${wasm_packages[@]}" --target wasm32-unknown-unknown \
 	--all-features --locked -- -D warnings -W clippy::disallowed-types
-
-# Typecheck, Unit Tests and Browser Tests: `pnpm --filter pkg-playground build:wasm`.
-(
-	cd "${SRC}/typescript2/pkg-playground"
-	mise exec github:rustwasm/wasm-pack -- wasm-pack build ../../baml_language/crates/bridge_wasm \
-		--target web --out-dir ../../../typescript2/pkg-playground/wasm --release
-)
-
-# wasm-pack test
-cargo check -p bridge_wasm --target wasm32-unknown-unknown
-(
-	cd crates/bridge_wasm
-	mise exec node github:rustwasm/wasm-pack -- wasm-pack test --node
-)

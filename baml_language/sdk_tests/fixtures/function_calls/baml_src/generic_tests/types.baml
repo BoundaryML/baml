@@ -24,7 +24,7 @@
 // a concrete `GenericBox<int>` and the method reports the bound type name. Also
 // the fully-bound (`GenericBox<int>`) and outbound (`-> GenericBox<T>`) vehicle.
 class GenericBox<T> {
-  value T
+  value: T
 
   // Reflect the class-level binding the caller pinned at construction.
   function get(self) -> string {
@@ -78,9 +78,9 @@ class GenericBox<T> {
 // each binding by name into the static frame's own params (`[D, E]`), with no
 // phantom class params — the case the named wire exists for (01pt5).
 class NamedStatic<A, B, C> {
-  first A
-  second B
-  third C
+  first: A
+  second: B
+  third: C
 
   function make<D, E>(d: D, e: E) -> string {
     reflect.Type.of<D | E>().to_string()
@@ -88,44 +88,44 @@ class NamedStatic<A, B, C> {
 }
 
 class GenericPair<A, B> {
-  first A
-  second B
+  first: A
+  second: B
 }
 
 class GenericRecursive<T> {
-  value T
-  next GenericRecursive<T>?
+  value: T
+  next: GenericRecursive<T>?
 }
 
 // One TypeVar reused across every field-shape position: a bare `T`, a list, a
 // map value, an optional, and a union arm.
 class ContainerShapes<T> {
-  item T
-  items T[]
-  by_key map<string, T>
-  maybe T?
-  mixed T | string | null
+  item: T
+  items: T[]
+  by_key: map<string, T>
+  maybe: T?
+  mixed: T | string | null
 }
 
 // A concrete user class to bind `T` to in the inference/return cases.
 class StringIntPair {
-  my_string string
-  my_int int
+  my_string: string
+  my_int: int
 }
 
 // Multiple TypeVars on one class, each in a different field shape (drives the
 // multi-TypeVar free-function case): a bare `A`, a list of `B`, a map of `C`.
 class GenericTriple<A, B, C> {
-  first A
-  second B[]
-  third map<string, C>
+  first: A
+  second: B[]
+  third: map<string, C>
 }
 
 // Go projection adversaries: the class and method/free-function TypeVars
 // normalize to the same exported identifier and must still share one
 // collision-safe helper/signature scope without changing their wire names.
 class GenericNameCollision<foo_bar> {
-  value foo_bar
+  value: foo_bar
 
   function pair<fooBar>(self, other: fooBar) -> string {
     reflect.Type.of<foo_bar | fooBar>().to_string()

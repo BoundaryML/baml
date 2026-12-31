@@ -19,7 +19,6 @@ pub struct Column {
     pub name: &'static str,
     #[serde(rename = "type")]
     pub sql_type: &'static str,
-    /// A BAML value column: supports bracket navigation, rendered on output.
     pub value: bool,
     pub doc: &'static str,
 }
@@ -34,7 +33,6 @@ pub struct Relation {
 }
 
 impl Relation {
-    /// The `CREATE TEMP VIEW` statement for this relation.
     pub fn create_sql(&self) -> String {
         self.view.to_owned()
     }
@@ -232,7 +230,7 @@ const NETWORK_EVENTS_DOC: &str = "[{event_name, payload, timestamp}] in time ord
 
 pub const SPANS: Relation = Relation {
     name: "spans",
-    doc: "One row per completed span: a retained function call (LLM functions, $trace spans, promoted calls), a future (a spawned future, or a host's root call), or a network span (an HTTP request the runtime made).",
+    doc: "One row per completed span: a retained function call ($trace spans, promoted calls), a future (a spawned future, or a host's root call), or a network span (an HTTP request the runtime made).",
     columns: &[
         col("span_id", "text", "<recording_id>:<n>"),
         col("span_type", "text", "function, future or network_span"),
@@ -594,7 +592,6 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("span_announcements", "parent_span_id", ""),
 ];
 
-/// The kind of `relation.column` when it is an indexable id.
 pub fn key(relation: &str, column: &str) -> Option<&'static str> {
     KEYS.iter()
         .find(|(r, c, _)| r.eq_ignore_ascii_case(relation) && c.eq_ignore_ascii_case(column))
@@ -622,9 +619,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Whether `step` scans what the query builds itself (a co-routine, a
-    /// materialized subquery, constant rows such as the network provider
-    /// tables): it reads no recording's rows.
     fn scans_built_rows(plan: &[(i64, i64, String)], step: &str) -> bool {
         let Some(scanned) = step.strip_prefix("SCAN ") else {
             return false;
@@ -655,10 +649,8 @@ mod tests {
                 continue;
             }
             let inner = !outer_loops.insert(*parent) || detail(*parent).starts_with("CORRELATED");
-            // A compound view's second branch is a second outer loop.
             let compound =
                 detail(*parent).starts_with("COMPOUND") || detail(*parent).starts_with("UNION ALL");
-            // json_each walks one row's command arguments.
             let rescans = step.ends_with("(rec=?)")
                 || (inner
                     && !compound
@@ -685,21 +677,17 @@ mod tests {
             let sql = format!("SELECT * FROM {}", relation.name);
             assert_no_rescan(relation.name, &plan(&conn, &sql));
         }
-        // Keyed filters narrow to one row per branch, on an index.
         for (relation, column, _) in super::KEYS {
             let sql = format!(
                 "SELECT * FROM {relation} WHERE __{column}_rec = 1 AND __{column}_key = x'0000000000000001'"
             );
             let plan = plan(&conn, &sql);
-            // A future's own future_id is derived from its parent: that
-            // branch reads the recording's futures once.
             if *column != "future_id" {
                 assert_no_rescan(relation, &plan);
                 assert!(
                     plan.iter()
                         .filter(|(_, _, step)| step.starts_with("SCAN "))
                         .all(|(_, _, step)| {
-                            // Only the view's own rows, already narrowed.
                             step == &format!("SCAN {relation}")
                                 || step.contains("VIRTUAL TABLE")
                                 || scans_built_rows(&plan, step)
@@ -710,7 +698,6 @@ mod tests {
         }
     }
 
-    /// Every relation's documented columns are exactly its view's columns.
     #[test]
     fn documented_columns_match_views() {
         let conn = connection();
@@ -723,7 +710,6 @@ mod tests {
                 names.iter().partition(|name| name.starts_with("__"));
             let documented: Vec<&str> = relation.columns.iter().map(|c| c.name).collect();
             assert_eq!(actual, documented, "{}", relation.name);
-            // Hidden columns are exactly the stored parts of its keyed ids.
             let keyed: Vec<String> = super::KEYS
                 .iter()
                 .filter(|(r, _, _)| *r == relation.name)

@@ -6,8 +6,8 @@
 //! `Terminator::HeapCall`, and `MirFunctionKind::Builtin`.
 
 use baml_bcu::mir::{
-    BlockId as MirBlockId, Constant, IntrinsicOp, MirFunctionBody, MirFunctionKind, Operand as MOp,
-    Place, Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
+    BlockId as MirBlockId, Constant, MirFunctionBody, MirFunctionKind, Operand as MOp, Place,
+    Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
 };
 use baml_mir_linker::LinkedMirProgram;
 use baml_native_plan::{
@@ -33,8 +33,6 @@ pub(crate) struct SuspendAnalysis {
     pub(crate) recursive_scc: Vec<u32>,
 }
 
-/// Checks whether a place (or nested base/index) indexes into a container that
-/// may invoke a BAML hook (Map `hash`/`eq`, which runs via `resumable_op`).
 fn place_may_suspend(place: &Place) -> bool {
     match place {
         Place::Index { base, kind, .. } => {
@@ -101,7 +99,8 @@ fn rvalue_may_suspend(rv: &Rvalue) -> bool {
         | Rvalue::LoadType { .. }
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::Uint8Array(_)
-        | Rvalue::CurrentPackage => false,
+        | Rvalue::Site(_)
+        | Rvalue::PackageConst(_) => false,
     }
 }
 
@@ -131,7 +130,7 @@ fn body_has_map_place_index(body: &MirFunctionBody) -> bool {
                         return true;
                     }
                 }
-                StatementKind::FreshCell { .. } | StatementKind::Drop(_) | StatementKind::Nop => {}
+                StatementKind::FreshCell { .. } | StatementKind::Nop => {}
             }
         }
         if let Some(term) = &bb.terminator {
@@ -203,8 +202,6 @@ fn body_has_map_place_index(body: &MirFunctionBody) -> bool {
     false
 }
 
-/// Computes exact per-function `may_suspend` and recursive call-graph SCCs in a
-/// single pass (zero whole-module retry loop).
 pub(crate) fn analyze_may_suspend(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -233,17 +230,10 @@ pub(crate) fn analyze_may_suspend(
         }
         for bb in &body.blocks {
             for st in &bb.statements {
-                match &st.kind {
-                    StatementKind::Assign { value, .. } => {
-                        if rvalue_may_suspend(value) {
-                            local = true;
-                        }
-                    }
-                    StatementKind::Intrinsic {
-                        op: IntrinsicOp::Log(_),
-                        ..
-                    } => local = true,
-                    _ => {}
+                if let StatementKind::Assign { value, .. } = &st.kind
+                    && rvalue_may_suspend(value)
+                {
+                    local = true;
                 }
             }
             match &bb.terminator {
@@ -393,7 +383,6 @@ fn recursive_components(succ: &[Vec<usize>]) -> Vec<u32> {
 }
 
 impl FnCx<'_, '_> {
-    /// `await future`: inline read of a ready future, else `baml_rt_await_slow`.
     pub(crate) fn lower_await(
         &mut self,
         bb: usize,
@@ -433,7 +422,6 @@ impl FnCx<'_, '_> {
         Ok(())
     }
 
-    /// `spawn plan` through `baml_rt_spawn_plan_direct`.
     pub(crate) fn lower_spawn(
         &mut self,
         bb: usize,
@@ -452,7 +440,6 @@ impl FnCx<'_, '_> {
         Ok(())
     }
 
-    /// Modifier-free `spawn { body }` through `baml_rt_spawn_closure_typed`.
     pub(crate) fn lower_plain_spawn(
         &mut self,
         bb: usize,

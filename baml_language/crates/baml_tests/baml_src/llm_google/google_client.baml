@@ -15,9 +15,19 @@
 
 // Two system messages on purpose: Google MERGES them into one
 // `systemInstruction` (PLAN §5) rather than demoting the second to a user turn.
-function GoogleEcho(question: string) -> string {
-    client: "google/gemini-2.5-flash"
-    prompt: `${role("system")}Be brief.${role("system")}Answer in one word.${role("user")}${question}`
+function GoogleEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "GoogleEcho",
+        target_function: GoogleEcho,
+        args: { "question": question },
+        default_client: google.GeminiClient.new(model = "gemini-2.5-flash"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}Be brief.${role("system")}Answer in one word.${role("user")}${question}`,
+    }
+}
+
+function GoogleEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    GoogleEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 /// Report the weather for a city.
@@ -26,10 +36,19 @@ function weather_lookup(city: string) -> string {
     answer
 }
 
-function GoogleToolEcho(question: string) -> string {
-    client: "google/gemini-2.5-flash"
-    tools: [weather_lookup]
-    prompt: `${role("user")}${question}`
+function GoogleToolEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "GoogleToolEcho",
+        target_function: GoogleToolEcho,
+        args: { "question": question },
+        default_client: google.GeminiClient.new(model = "gemini-2.5-flash"),
+        toolbox: ai.tools.Toolbox.new([ai.tools.tool(weather_lookup)]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}${question}`,
+    }
+}
+
+function GoogleToolEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    GoogleToolEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // One completed non-streaming Gemini turn.
@@ -64,7 +83,7 @@ function google_request_shape() -> string {
                     google.SafetySetting.new("HARM_CATEGORY_HARASSMENT", "BLOCK_ONLY_HIGH"),
                 ],
             );
-            let result = ai.Agent.new(client = cl).run(GoogleEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
             let sent = mock.last_request();
             let body = sent.json();
             [
@@ -111,7 +130,7 @@ function google_request_omits_unset_fields() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let _ = ai.Agent.new(client = cl).run(GoogleEcho@spec("Say pong."));
+            let _ = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
             mock.last_request().body
         },
     )
@@ -145,7 +164,7 @@ function google_request_body_passthrough() -> string {
                 temperature = 0.5,
                 top_k = 40,
             );
-            let _ = ai.Agent.new(client = cl).run(GoogleEcho@spec("Say pong."));
+            let _ = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
             let body = mock.last_request().json();
             [
                 baml.json.path<float>(body, ".generationConfig.temperature").to_string(),
@@ -176,7 +195,7 @@ function google_tool_declarations() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let _ = ai.Agent.new(client = cl).run(GoogleToolEcho@spec("Weather in NYC?"));
+            let _ = ai.Agent.new(client = cl).run(GoogleToolEcho_spec("Weather in NYC?"));
             let body = mock.last_request().json();
             [
                 baml.json.path<string>(body, ".tools[0].functionDeclarations[0].name"),
@@ -366,7 +385,7 @@ function google_empty_response_e2e() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            ai.Agent.new(client = cl).run(GoogleEcho@spec("Say pong.")).value
+            ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong.")).value
                 catch_all (e) {
                 _ => {
                     match (e) {
@@ -435,7 +454,7 @@ function google_tool_loop_replays_signature(signature_json: string) -> string {
                 base_url = mock.base_url(),
             );
             let result = ai.Agent.new(client = cl).run(
-                GoogleToolEcho@spec("Weather in NYC?"),
+                GoogleToolEcho_spec("Weather in NYC?"),
             );
             let replay = mock.last_request().json();
             [
@@ -468,14 +487,34 @@ test "google_tool_loop_without_signature" {
 
 // ─── media lowering ──────────────────────────────────────────────────────────
 
-function GoogleVision(img: image) -> string {
-    client: "google/gemini-2.5-flash"
-    prompt: `${role("user")}Describe this.${img}`
+function GoogleVision_spec(img: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "GoogleVision",
+        target_function: GoogleVision,
+        args: { "img": img },
+        default_client: google.GeminiClient.new(model = "gemini-2.5-flash"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Describe this.${img}`,
+    }
 }
 
-function GoogleWatch(clip: video) -> string {
-    client: "google/gemini-2.5-flash"
-    prompt: `${role("user")}Summarize this.${clip}`
+function GoogleVision(img: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    GoogleVision_spec(img = img).call(client = client, on_event = on_event)
+}
+
+function GoogleWatch_spec(clip: video) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "GoogleWatch",
+        target_function: GoogleWatch,
+        args: { "clip": clip },
+        default_client: google.GeminiClient.new(model = "gemini-2.5-flash"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Summarize this.${clip}`,
+    }
+}
+
+function GoogleWatch(clip: video, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    GoogleWatch_spec(clip = clip).call(client = client, on_event = on_event)
 }
 
 // Vertex resolves media URLs server-side, so an http(s) URL rides through as
@@ -485,7 +524,7 @@ function GoogleWatch(clip: video) -> string {
 function vertex_media_url_passthrough() -> string {
     let img = baml.media.Image.from_url("https://example.test/cat.png", null);
     let input = ai.ModelTurnInput {
-        prompt: GoogleVision@spec(img).prompt_template,
+        prompt: GoogleVision_spec(img).prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: string.type(),
@@ -520,7 +559,7 @@ function google_media_url_inlined() -> string {
         (mock: root.llm_mock.MockJsonServer) -> {
             let img = baml.media.Image.from_url(`${mock.base_url()}/cat.png`, null);
             let input = ai.ModelTurnInput {
-        prompt: GoogleVision@spec(img).prompt_template,
+        prompt: GoogleVision_spec(img).prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: string.type(),
@@ -550,7 +589,7 @@ test "google_media_url_inlined" {
 function google_media_youtube_passthrough() -> string {
     let clip = baml.media.Video.from_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ", null);
     let input = ai.ModelTurnInput {
-        prompt: GoogleWatch@spec(clip).prompt_template,
+        prompt: GoogleWatch_spec(clip).prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: string.type(),
@@ -598,7 +637,7 @@ function google_stream_decode() -> string {
                 base_url = mock.base_url(),
             );
             let stream = ai.stream.from_spec<string>(
-                GoogleEcho@spec("Say pong."),
+                GoogleEcho_spec("Say pong."),
                 client = cl,
             );
             let final = stream.final();
@@ -630,7 +669,7 @@ function google_stream_usage_splits_the_cache() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = GoogleEcho@spec("Say pong.");
+            let spec = GoogleEcho_spec("Say pong.");
             let turn = cl
                 .invoke_stream(
                 ai.ModelTurnInput {
@@ -666,7 +705,7 @@ function _stream_failure_label(events: string[]) -> string {
                 base_url = mock.base_url(),
             );
             let stream = ai.stream.from_spec<string>(
-                GoogleEcho@spec("Say pong."),
+                GoogleEcho_spec("Say pong."),
                 client = cl,
             );
             stream.final() catch_all (e) {
@@ -801,7 +840,7 @@ function vertex_request_shape() -> string {
                 base_url = mock.base_url(),
                 temperature = 0.25,
             );
-            let result = ai.Agent.new(client = cl).run(GoogleEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
             let sent = mock.last_request();
             let body = sent.json();
             [
@@ -831,7 +870,7 @@ function vertex_request_timeout() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_canned_turn())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let spec = GoogleEcho@spec("Say pong.");
+            let spec = GoogleEcho_spec("Say pong.");
             let input = ai.ModelTurnInput {
                 prompt: spec.prompt_template,
                 journal: ai.Journal { log: [] },
@@ -863,7 +902,7 @@ test "vertex_request_timeout" {
 // `anthropic_version` field — and WITHOUT `model`, which on this platform is
 // named by the endpoint URL and not passed in the body.
 function vertex_claude_raw_predict() -> string {
-    let spec = GoogleEcho@spec("Say pong.");
+    let spec = GoogleEcho_spec("Say pong.");
     let input = ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
@@ -896,24 +935,44 @@ test "vertex_claude_raw_predict" {
     assert.contains(got, "|vertex-2023-10-16|absent|8192|user")
 }
 
-// Claude on Vertex is the Anthropic Messages body, so a `${cache(args)}` in the
+// Claude on Vertex is the Anthropic Messages body, so a `${cache(args = args)}` in the
 // prompt is `cache_control: args` on the block before it there too. The same
 // client aimed at a Gemini model has no cache marker and sends nothing for it.
-function VertexCached(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}Follow the rules.${cache({ "type": "ephemeral", "ttl": "1h" })}${role("user")}${question}`
+function VertexCached_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "VertexCached",
+        target_function: VertexCached,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}Follow the rules.${cache(args = { "type": "ephemeral", "ttl": "1h" })}${role("user")}${question}`,
+    }
 }
 
-function VertexCacheDefault(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}Follow the rules.${cache()}${role("user")}${question}`
+function VertexCached(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    VertexCached_spec(question = question).call(client = client, on_event = on_event)
+}
+
+function VertexCacheDefault_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "VertexCacheDefault",
+        target_function: VertexCacheDefault,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}Follow the rules.${cache()}${role("user")}${question}`,
+    }
+}
+
+function VertexCacheDefault(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    VertexCacheDefault_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function _vertex_cached_body(model: string, default_args: bool = false) -> string {
     let spec = if (default_args) {
-        VertexCacheDefault@spec("Say pong.")
+        VertexCacheDefault_spec("Say pong.")
     } else {
-        VertexCached@spec("Say pong.")
+        VertexCached_spec("Say pong.")
     };
     let input = ai.ModelTurnInput {
         prompt: spec.prompt_template,
@@ -961,7 +1020,7 @@ test "vertex_cache_default_args" {
 // …and a caller who wants it back puts it in `request_body`, which merges
 // after the Vertex constants.
 function vertex_claude_model_override() -> string {
-    let spec = GoogleEcho@spec("Say pong.");
+    let spec = GoogleEcho_spec("Say pong.");
     let input = ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
@@ -1047,7 +1106,7 @@ function vertex_stream_decode() -> string {
                 base_url = mock.base_url(),
             );
             let stream = ai.stream.from_spec<string>(
-                GoogleEcho@spec("Say pong."),
+                GoogleEcho_spec("Say pong."),
                 client = cl,
             );
             let final = stream.final();
@@ -1083,7 +1142,7 @@ function vertex_stream_first_token_timeout() -> string {
             // starts at dispatch, so a slow connect can spend the 20ms before
             // the response opens, and the timeout is then thrown at open.
             let outcome = ai.stream.from_spec<string>(
-                GoogleEcho@spec("Say pong."),
+                GoogleEcho_spec("Say pong."),
                 client = cl,
             ).final() catch_all (e) {
                 let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
@@ -1116,7 +1175,7 @@ function google_error_taxonomy() -> string {
                     api_key = "test-key",
                     base_url = mock.base_url(),
                 );
-                ai.Agent.new(client = cl).run(GoogleEcho@spec("Say pong.")).value
+                ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong.")).value
                     catch_all (e) {
                     _ => {
                         match (e) {
@@ -1191,7 +1250,7 @@ test "google_missing_key_resolve" {
 function google_missing_key_invoke() -> string {
     let cl = _google_missing_key_client();
     let input = ai.ModelTurnInput {
-        prompt: GoogleEcho@spec("Say pong.").prompt_template,
+        prompt: GoogleEcho_spec("Say pong.").prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: string.type(),
@@ -1226,12 +1285,22 @@ test "google_missing_key_invoke" {
 
 // ─── live ────────────────────────────────────────────────────────────────────
 
-function LiveGeminiEcho(question: string) -> string {
-    client: "google/gemini-2.5-flash"
-    prompt: `
+function LiveGeminiEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "LiveGeminiEcho",
+        target_function: LiveGeminiEcho,
+        args: { "question": question },
+        default_client: google.GeminiClient.new(model = "gemini-2.5-flash"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
+}
+
+function LiveGeminiEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveGeminiEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function live_gemini_answers() -> bool {
@@ -1248,7 +1317,7 @@ function live_vertex_answers() -> bool {
         credentials_json = env.INTEG_TESTS_GOOGLE_APPLICATION_CREDENTIALS_CONTENT,
         location = baml.env.get("GOOGLE_CLOUD_LOCATION") ?? "us-central1",
     );
-    let result = ai.Agent.new(client = cl).run(LiveGeminiEcho@spec("Say pong."));
+    let result = ai.Agent.new(client = cl).run(LiveGeminiEcho_spec("Say pong."));
     result.value.trim().length() > 0
 }
 
@@ -1280,7 +1349,7 @@ testset "live" with testing.Sequential() {
 // `functionResponse.parts`. Both backends lower the same way.
 
 function _google_media_input() -> ai.ModelTurnInput {
-    let spec = GoogleToolEcho@spec("Weather in NYC?");
+    let spec = GoogleToolEcho_spec("Weather in NYC?");
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: root.llm_mock.media_journal("google/gemini-2.5-flash", root.llm_mock.media_png()),

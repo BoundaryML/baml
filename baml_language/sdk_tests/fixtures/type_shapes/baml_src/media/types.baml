@@ -5,23 +5,23 @@
 // frontend for the same variants but aren't emitted into Python (see 18b).
 
 class Media {
-  image_field image
-  audio_field audio
-  video_field video
-  pdf_field pdf
+  image_field: image
+  audio_field: audio
+  video_field: video
+  pdf_field: pdf
 }
 
 class MediaShapes {
-  optional_image image?
-  images image[]
-  optional_images image?[]
-  images_by_name map<string, image>
-  optional_list image[]?
+  optional_image: image?
+  images: image[]
+  optional_images: image?[]
+  images_by_name: map<string, image>
+  optional_list: image[]?
 }
 
 // A nominal type whose projected component collides with the image primitive.
 class Image {
-  label string
+  label: string
 }
 
 function return_image(url: string, mime: string?) -> image {

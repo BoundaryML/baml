@@ -31,28 +31,58 @@
 // Per the corpus convention, every case body is a top-level `function` and the
 // `test` block only asserts (test-block local-boxing VM bug).
 
-function LiveSmokeOpenAi(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function LiveSmokeOpenAi_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "LiveSmokeOpenAi",
+        target_function: LiveSmokeOpenAi,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
 }
 
-function LiveSmokeAnthropic(question: string) -> string {
-    client: "anthropic/claude-haiku-4-5"
-    prompt: `
-        Reply with exactly one word.
-        ${question}
-    `
+function LiveSmokeOpenAi(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveSmokeOpenAi_spec(question = question).call(client = client, on_event = on_event)
 }
 
-function LiveSmokeGoogle(question: string) -> string {
-    client: "google/gemini-2.5-flash"
-    prompt: `
+function LiveSmokeAnthropic_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "LiveSmokeAnthropic",
+        target_function: LiveSmokeAnthropic,
+        args: { "question": question },
+        default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
+}
+
+function LiveSmokeAnthropic(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveSmokeAnthropic_spec(question = question).call(client = client, on_event = on_event)
+}
+
+function LiveSmokeGoogle_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "LiveSmokeGoogle",
+        target_function: LiveSmokeGoogle,
+        args: { "question": question },
+        default_client: google.GeminiClient.new(model = "gemini-2.5-flash"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
+        Reply with exactly one word.
+        ${question}
+    `,
+    }
+}
+
+function LiveSmokeGoogle(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveSmokeGoogle_spec(question = question).call(client = client, on_event = on_event)
 }
 
 class LiveSmokeColor {
@@ -61,26 +91,46 @@ class LiveSmokeColor {
 
 // A 16x16 solid red PNG. The answer can only be right if the model received
 // the pixels: before claude-code sent media on stdin, it saw a placeholder.
-function LiveSmokeClaudeCodeImage(picture: image) -> LiveSmokeColor {
-    client: "claude-code/haiku"
-    prompt: `
+function LiveSmokeClaudeCodeImage_spec(picture: image) -> ai.FunctionSpec<LiveSmokeColor> {
+    ai.FunctionSpec<LiveSmokeColor> {
+        spec_name: "LiveSmokeClaudeCodeImage",
+        target_function: LiveSmokeClaudeCodeImage,
+        args: { "picture": picture },
+        default_client: claude_code.ClaudeCodeClient.new(model = "haiku"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         What is the dominant color of this image? Answer with one lowercase word.
         ${picture}
-    `
+    `,
+    }
+}
+
+function LiveSmokeClaudeCodeImage(picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LiveSmokeColor {
+    LiveSmokeClaudeCodeImage_spec(picture = picture).call(client = client, on_event = on_event)
 }
 
 // Codex model ids change too often to pin one here, so this leaves the model
 // to the local Codex configuration.
 const LiveSmokeCodexClient = codex.CodexClient.new();
 
-function LiveSmokeCodexImage(picture: image) -> LiveSmokeColor {
-    client: LiveSmokeCodexClient
-    prompt: `
+function LiveSmokeCodexImage_spec(picture: image) -> ai.FunctionSpec<LiveSmokeColor> {
+    ai.FunctionSpec<LiveSmokeColor> {
+        spec_name: "LiveSmokeCodexImage",
+        target_function: LiveSmokeCodexImage,
+        args: { "picture": picture },
+        default_client: ai.clients.resolve(LiveSmokeCodexClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         What is the dominant color of this image? Answer with one lowercase word.
         ${picture}
-    `
+    `,
+    }
+}
+
+function LiveSmokeCodexImage(picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LiveSmokeColor {
+    LiveSmokeCodexImage_spec(picture = picture).call(client = client, on_event = on_event)
 }
 
 // Deliberately weak assertions: these prove the wire path (auth, request shape,

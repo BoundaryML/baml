@@ -28,7 +28,6 @@ use crate::{
     util::{BitSet, to_u32},
 };
 
-/// A terminator of a planned block.
 #[derive(Clone, Debug)]
 pub(crate) enum PTerm {
     Goto(usize),
@@ -99,7 +98,6 @@ pub(crate) struct PBlock {
     pub(crate) term: PTerm,
 }
 
-/// A function after planning and local compaction.
 #[derive(Clone, Debug)]
 pub(crate) struct PlannedFunction {
     pub(crate) name: String,
@@ -109,31 +107,24 @@ pub(crate) struct PlannedFunction {
     pub(crate) entry: usize,
     pub(crate) frame_size: u32,
     pub(crate) sites: Vec<SiteEntry>,
-    /// Debug frame-chain index parallel to `sites` (`u32::MAX` if none).
     pub(crate) site_debug_chains: Vec<u32>,
 }
 
-/// Module-level context for planning one function.
 pub(crate) struct PlanCtx<'a> {
     pub(crate) config: &'a RuntimeConfig,
     pub(crate) func_is_import: &'a [bool],
     pub(crate) func_results: &'a [usize],
     pub(crate) first_site_id: u32,
-    /// Table index of the resume thunk (dynamic `.wasm` mode), or `0` in `.o` mode.
-    pub(crate) thunk_table_index: u32,
-    /// `FuncId` of the resume thunk (relocatable `.o` mode), if any.
+    /// `FuncId` of the resume thunk, if any.
     pub(crate) thunk_func: Option<FuncId>,
 }
 
-/// Conservative engine call-stack charge per frame (16-byte aligned).
-/// Because `compact_locals` shrinks local counts dramatically, this stays tiny.
 pub(crate) fn engine_frame_charge(num_locals: usize) -> u32 {
     let bytes = 64usize.saturating_add(num_locals.saturating_mul(8));
     let rounded = bytes.next_multiple_of(FRAME_ALIGN);
     u32::try_from(rounded).unwrap_or(MAX_FRAME_SIZE)
 }
 
-/// Whether `f` has any reachable suspendable safepoint needing a resume thunk.
 pub(crate) fn needs_resume_thunk(f: &Function) -> bool {
     f.abi == FunctionAbi::Baml
         && reachable_blocks(f).iter().any(|&b| {
@@ -176,7 +167,6 @@ fn w(i: Instruction<'static>) -> Inst {
     Inst::Wasm(i)
 }
 
-/// One spillable entity (either a 16B `Value` pair, an 8B `RawRef`, or a `Scalar`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Spill {
     Value { header: u32, payload: u32 },
@@ -218,27 +208,18 @@ impl Spill {
 struct SiteInfo {
     block: usize,
     live_after: BitSet,
-    /// All entities live across this site that must be in frame slots.
     spills: Vec<Spill>,
-    /// Subset of `spills` that must actually be written before this call
-    /// (excludes entities already guaranteed clean in their slot!).
     dirty_spills: Vec<Spill>,
     id: Option<u32>,
     landing: Option<usize>,
 }
 
-/// Placeholder constant for `frame_size` patched after `compact_locals` computes
-/// the final `engine_frame_charge`.
 struct FramePatch {
     block: usize,
     inst: usize,
-    /// `true` = `I32Const(frame_size)` (prologue subtract); `false` = `I32Const(frame_size)` (tail call add).
     is_add: bool,
 }
 
-/// Plans `f`: validates, analyzes liveness, allocates shared spill slots,
-/// computes clean-in-slot dirty sets, expands safepoints, compacts locals,
-/// computes final `engine_frame_charge`, and runs the compile-time GC verifier.
 pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, EmitError> {
     let reachable_list = reachable_blocks(f);
     let mut reachable = vec![false; f.blocks.len()];
@@ -249,7 +230,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
     validate_ir(f, &reachable)?;
     let (live_in, live_out) = compute_liveness(f, &reachable);
 
-    // Collect all safepoint blocks and compute `live_after` for each.
     let mut raw_sites: Vec<(usize, SafepointCall, BitSet, Vec<Spill>)> = Vec::new();
     for &bi in &reachable_list {
         let Some(Terminator::Safepoint(sc)) = &f.blocks[bi].term else {
@@ -263,7 +243,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
         for r in &sc.results {
             live_after.remove(r.0 as usize);
         }
-        // Keep Value pairs paired in live_after if either half is live.
         let snapshot: Vec<usize> = live_after.iter().collect();
         for l in snapshot {
             if let Some(p) = f.locals[l].partner {
@@ -303,7 +282,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
         raw_sites.push((bi, (**sc).clone(), live_after, spills));
     }
 
-    // Decide whether the function needs a linear-memory frame.
     let any_site = raw_sites.iter().any(|(_, sc, _, _)| sc.effects.is_site());
     let any_spill = raw_sites.iter().any(|(_, _, _, sp)| !sp.is_empty());
     let any_suspend = raw_sites.iter().any(|(_, sc, _, _)| sc.effects.may_suspend);
@@ -327,12 +305,9 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
         }
     };
 
-    // Assign spill slots using interference-based slot sharing across sites!
     let (spill_slots, slot_for_local, base_frame_size) =
         assign_shared_spill_slots(f, &raw_sites, &live_in, &live_out, has_frame)?;
 
-    // Compute clean-in-slot dirty tracking (forward dataflow) to skip
-    // redundant spills of unmodified locals.
     let dirty_map = compute_dirty_spills(f, &reachable, &raw_sites, &spill_slots);
 
     // Order sites: suspendable sites first (dense `br_table` resume dispatch!),
@@ -386,7 +361,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
             site_debug_chains.push(f.block_debug_chain.get(&bi).copied().unwrap_or(u32::MAX));
             site_entries.push(build_site_entry(
                 base_frame_size,
-                ctx.thunk_table_index,
                 ctx.thunk_func,
                 &info.spills,
                 &spill_slots,
@@ -403,7 +377,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
             site_debug_chains.push(f.block_debug_chain.get(&bi).copied().unwrap_or(u32::MAX));
             site_entries.push(build_site_entry(
                 base_frame_size,
-                0,
                 None,
                 &info.spills,
                 &spill_slots,
@@ -411,7 +384,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
         }
     }
 
-    // Expand CFG into `PlannedFunction`.
     let mut exp = Expander {
         f,
         ctx,
@@ -443,10 +415,8 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
         site_debug_chains,
     };
 
-    // Compact non-parameter locals BEFORE charging `engine_frame_charge`!
     compact_locals(&mut pf);
 
-    // Add engine stack charge (based on compacted local count!) and patch frame_size.
     if has_frame && ctx.config.engine_stack_charge {
         let charge = engine_frame_charge(pf.local_types.len());
         let final_size = base_frame_size
@@ -474,7 +444,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
         }
     }
 
-    // Run compile-time GC-root verifier!
     let mut site_entry_idx_by_block: FxHashMap<usize, usize> = FxHashMap::default();
     for (entry_idx, &idx) in suspend_indices.iter().chain(&other_indices).enumerate() {
         if has_frame {
@@ -499,7 +468,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
 
 fn build_site_entry(
     frame_size: u32,
-    thunk_table_index: u32,
     thunk_func: Option<FuncId>,
     spills: &[Spill],
     spill_slots: &FxHashMap<Spill, u32>,
@@ -521,7 +489,7 @@ fn build_site_entry(
     refs.sort_unstable_by_key(|r| r.offset);
     SiteEntry {
         frame_size,
-        thunk_table_index,
+        thunk_table_index: 0,
         thunk_func,
         refs,
     }
@@ -535,8 +503,6 @@ enum SpillPool {
     Scalar4,
 }
 
-/// Assigns frame spill slots with interference-based sharing across non-overlapping
-/// live ranges, preserving exact alignment (`Value`: 16B, `RawRef`: 8B, `Scalar`: 4B/8B).
 #[allow(clippy::type_complexity)]
 fn assign_shared_spill_slots(
     f: &Function,
@@ -556,8 +522,6 @@ fn assign_shared_spill_slots(
     all_spills.sort_unstable();
     all_spills.dedup();
 
-    // Two spills interfere if they are ever simultaneously live at any block
-    // boundary or safepoint site.
     let n = all_spills.len();
     let mut interferes: Vec<BitSet> = (0..n).map(|_| BitSet::new(n)).collect();
     let mark_clique = |interferes: &mut [BitSet], live: &BitSet| {
@@ -678,13 +642,11 @@ fn compute_dirty_spills(
     let site_by_block: FxHashMap<usize, &(usize, SafepointCall, BitSet, Vec<Spill>)> =
         raw_sites.iter().map(|r| (r.0, r)).collect();
 
-    // Precompute which spill indices share each slot offset.
     let mut slot_sharers: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
     for (i, &sp) in all_spills.iter().enumerate() {
         slot_sharers.entry(spill_slots[&sp]).or_default().push(i);
     }
 
-    // Precompute locals written inside each block's instructions.
     let mut written_in_block: Vec<BitSet> = (0..f.blocks.len()).map(|_| BitSet::new(n)).collect();
     for (bi, blk) in f.blocks.iter().enumerate() {
         if !reachable[bi] {
@@ -701,7 +663,6 @@ fn compute_dirty_spills(
         }
     }
 
-    // Build predecessor lists for reachable blocks.
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); f.blocks.len()];
     for (bi, blk) in f.blocks.iter().enumerate() {
         if !reachable[bi] {
@@ -754,20 +715,17 @@ fn compute_dirty_spills(
                 changed = true;
             }
 
-            // Apply block instruction writes.
             let mut cur = clean_in[bi].clone();
             for wi in written_in_block[bi].iter() {
                 cur.remove(wi);
             }
             clean_at_call[bi] = cur.clone();
 
-            // Apply safepoint spills & call result writes.
             if let Some((_, sc, _, spills)) = site_by_block.get(&bi) {
                 if sc.effects.is_site() {
                     for &sp in spills {
                         let si = idx_of[&sp];
                         if !cur.contains(si) {
-                            // Writing this spill invalidates any other spill sharing its slot.
                             for &other in &slot_sharers[&spill_slots[&sp]] {
                                 cur.remove(other);
                             }
@@ -843,6 +801,10 @@ fn compute_liveness(f: &Function, reachable: &[bool]) -> (Vec<BitSet>, Vec<BitSe
                 Inst::Wasm(Instruction::LocalGet(l)) => note_use(LocalId(*l), u, d),
                 Inst::Wasm(Instruction::LocalSet(l) | Instruction::LocalTee(l)) => {
                     d.insert(*l as usize);
+                }
+                Inst::KeepAlive(header, payload) => {
+                    note_use(*header, u, d);
+                    note_use(*payload, u, d);
                 }
                 _ => {}
             }
@@ -959,6 +921,10 @@ fn validate_ir(f: &Function, reachable: &[bool]) -> Result<(), EmitError> {
                 Inst::Wasm(
                     Instruction::LocalGet(l) | Instruction::LocalSet(l) | Instruction::LocalTee(l),
                 ) => check_local(bi, LocalId(*l))?,
+                Inst::KeepAlive(h, p) => {
+                    check_local(bi, *h)?;
+                    check_local(bi, *p)?;
+                }
                 Inst::FrameAddr(off) => {
                     if !(*off == 0
                         || (f.has_scratch() && (FRAME_HEADER_SIZE..=f.scratch_end).contains(off)))
@@ -1232,8 +1198,6 @@ impl Expander<'_, '_> {
         }
     }
 
-    /// Emits reloads. When `refs_only` is `true` (normal call return path),
-    /// skips ALL scalar reloads because wasm locals survive calls untouched!
     fn reload_code(
         &self,
         out: &mut Vec<Inst>,
@@ -1331,12 +1295,14 @@ impl Expander<'_, '_> {
         }
     }
 
-    /// Lowers `Inst::FrameAddr(off)` with constant-offset folding into an
-    /// immediately following memory load instruction!
     fn lower_user_insts(&self, insts: &[Inst]) -> Vec<Inst> {
         let mut out = Vec::with_capacity(insts.len());
         let mut i = 0;
         while i < insts.len() {
+            if matches!(insts[i], Inst::KeepAlive(..)) {
+                i += 1;
+                continue;
+            }
             if let Inst::FrameAddr(off) = insts[i] {
                 if let Some(Inst::Wasm(next_w)) = insts.get(i + 1)
                     && let Some(folded) = fold_load_offset(next_w, u64::from(off))
@@ -1402,10 +1368,8 @@ impl Expander<'_, '_> {
                 term: PTerm::Exit,
             });
         }
-        // Prologue block at index `nb`.
         self.new_block(vec![], PTerm::Exit);
 
-        // Shared unwind exit: return zeros.
         let mut unwind_insts = Vec::new();
         for &t in &f.results {
             Self::push_zero(&mut unwind_insts, t);
@@ -1423,7 +1387,7 @@ impl Expander<'_, '_> {
             }
             let Some(term) = &block.term else { continue };
             let mut insts = std::mem::take(&mut self.blocks[bi].insts);
-            insts.pop(); // remove placeholder `unreachable`
+            insts.pop();
             let pterm = match term {
                 Terminator::Goto(t) => PTerm::Goto(t.index()),
                 Terminator::Branch {
@@ -1472,7 +1436,6 @@ impl Expander<'_, '_> {
                     let site = site_by_block[&bi];
                     let eff = sc.effects;
                     if let Some(id) = site.id {
-                        // Clean-in-slot: only spill dirty (unspilled / modified) locals!
                         self.spill_code(&mut insts, &site.dirty_spills);
                         insts.extend([
                             w(Instruction::LocalGet(self.my())),
@@ -1493,9 +1456,6 @@ impl Expander<'_, '_> {
                     let next = sc.next.index();
 
                     if eff.may_suspend {
-                        // 1. Separate resume landing (outside the normal loop SCC!):
-                        //    deliver resume_value, reload ALL spills (refs + scalars),
-                        //    check exception if may_throw, jump directly to next/exc.
                         if let Some(k) = site.landing {
                             let mut li = Vec::new();
                             self.delivery_code(&mut li, sc.resume);
@@ -1514,8 +1474,6 @@ impl Expander<'_, '_> {
                             landings[k] = self.new_block(li, land_term);
                         }
 
-                        // 2. Normal call return path: check suspend; if NOT suspended,
-                        //    reload ONLY refs (if may_collect) — ZERO scalar reloads!
                         let st_local = self.load_status(&mut insts);
                         let c = self.cond_local();
                         insts.extend([
@@ -1564,7 +1522,6 @@ impl Expander<'_, '_> {
             self.blocks[bi].term = pterm;
         }
 
-        // Prologue.
         let entry = f.entry.index();
         let my = self.my();
         let prologue_insts;
@@ -1617,9 +1574,6 @@ impl Expander<'_, '_> {
                     }
                 };
 
-                // Overflow-safe stack check:
-                //   my = fp - frame_size;
-                //   overflow = (my <u worker.stack_limit) | (my >u fp);
                 let alloc_block_idx = if has_resume { self.blocks.len() } else { nb };
                 let alloc_insts = vec![
                     w(Instruction::LocalGet(fp)),
@@ -1712,7 +1666,6 @@ fn fold_load_offset(inst: &Instruction<'static>, extra: u64) -> Option<Instructi
     })
 }
 
-/// Builds the body of a resume thunk `(my: i32)` for a BAML function.
 pub(crate) fn thunk_body(
     target: FuncId,
     wasm_params: &[ValType],
@@ -1782,4 +1735,59 @@ pub(crate) fn thunk_body(
         }
     }
     (locals, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Callee, Effects, FuncId, FunctionAbi, ResumeDelivery, SafepointCall};
+
+    #[test]
+    fn keep_alive_keeps_boxed_pair_live_across_safepoint() {
+        let make_func = |with_keep_alive: bool| {
+            let mut func = Function::new("keep_alive_test", FunctionAbi::Baml, &[], &[]);
+            let val = func.new_value_local();
+            let b0 = func.entry;
+            let b1 = func.new_block();
+
+            func.push(b0, Inst::Wasm(Instruction::I64Const(0)));
+            func.push(b0, Inst::Wasm(Instruction::LocalSet(val.header.0)));
+            func.push(b0, Inst::Wasm(Instruction::I64Const(0)));
+            func.push(b0, Inst::Wasm(Instruction::LocalSet(val.payload.0)));
+            func.terminate(
+                b0,
+                Terminator::Safepoint(Box::new(SafepointCall {
+                    callee: Callee::Direct(FuncId(1)),
+                    args: vec![],
+                    results: vec![],
+                    effects: Effects::ALL,
+                    resume: ResumeDelivery::None,
+                    next: b1,
+                    on_exception: None,
+                })),
+            );
+
+            if with_keep_alive {
+                func.push(b1, Inst::KeepAlive(val.header, val.payload));
+            }
+            func.terminate(b1, Terminator::Return(vec![]));
+            (func, val)
+        };
+
+        let (without_fn, val_no) = make_func(false);
+        let (_, live_out_no) = compute_liveness(&without_fn, &[true, true]);
+        assert!(
+            !live_out_no[0].contains(val_no.header.0 as usize)
+                && !live_out_no[0].contains(val_no.payload.0 as usize),
+            "without KeepAlive, dead boxed locals must not be live across the safepoint"
+        );
+
+        let (with_fn, val_yes) = make_func(true);
+        let (_, live_out_yes) = compute_liveness(&with_fn, &[true, true]);
+        assert!(
+            live_out_yes[0].contains(val_yes.header.0 as usize)
+                && live_out_yes[0].contains(val_yes.payload.0 as usize),
+            "KeepAlive must keep boxed (header, payload) live across the preceding safepoint"
+        );
+    }
 }

@@ -15,19 +15,16 @@ forms below are derived from the real lexer
 grammar (typescript2/pkg-grammar/src/baml.ts).
 
 Notable BAML shapes this definition covers:
-  - declaration blocks: class / enum / interface / function / client<llm> /
-    generator / retry_policy / template_string / test / testset / type
-  - deprecated hash strings #"..."# (1-3 hash levels) with Jinja {{ ... }} /
-    {% ... %} / {# ... #} template markup inside
+  - declaration blocks: class / enum / interface / function / test /
+    testset / type
   - backtick strings `...` (1-3 tick levels) with ${ ... } interpolation
   - byte strings b"..." with \xHH escapes, raw strings r"..."
   - string escapes, matching the compiler
-  - attributes @name(...) and @@name(...) as meta
+  - attributes @name(...) as meta
   - env.VAR environment references
   - int / float / bigint (42n) numeric literals
 
-No `illegal` patterns are used (BAML prompts contain arbitrary prose, so any
-illegal pattern would be a false-positive machine); `result.illegal` is always
+No `illegal` patterns are used; `result.illegal` is always
 false for this language.
 */
 
@@ -49,7 +46,6 @@ export default function baml(hljs) {
     $pattern: /\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*/,
     built_in: ['env', 'root', 'baml'],
     keyword: [
-      // top-level declaration keywords (lexer TokenKind)
       'class',
       'enum',
       'interface',
@@ -58,15 +54,9 @@ export default function baml(hljs) {
       'extends',
       'requires',
       'function',
-      'client',
-      'generator',
       'test',
       'testset|3',
-      'retry_policy|10',
-      'template_string|10',
-      'type_builder|10',
       'type',
-      // control flow keywords
       'if',
       'else',
       'for',
@@ -83,15 +73,10 @@ export default function baml(hljs) {
       'catch_all|3',
       'throws',
       'spawn|2',
+      'macro',
       'await',
       'defer|2',
-      // other keywords
-      'watch|2',
-      'instanceof',
       'is',
-      'dynamic',
-      // contextual keywords (`x.upcast<T>()`, `field as class_field`,
-      // `spawn ... with`, `test ... with`)
       'as',
       'upcast',
       'with',
@@ -114,91 +99,6 @@ export default function baml(hljs) {
     'variable.language': ['self', '_'],
   };
 
-  // --- Jinja template markup (inside prompt / template_string bodies) -------
-
-  const JINJA_KEYWORDS = {
-    $pattern: /[A-Za-z_][A-Za-z0-9_]*/,
-    built_in: ['ctx', 'env', '_'],
-    keyword: [
-      'for',
-      'endfor',
-      'if',
-      'elif',
-      'else',
-      'endif',
-      'in',
-      'set',
-      'and',
-      'or',
-      'not',
-      'filter',
-      'endfilter',
-      'macro',
-      'endmacro',
-      'raw',
-      'endraw',
-    ],
-    literal: ['true', 'false', 'null'],
-  };
-
-  const JINJA_INNER_STRING = {
-    scope: 'string',
-    variants: [
-      { begin: /"/, end: /"/ },
-      { begin: /'/, end: /'/ },
-    ],
-  };
-
-  const JINJA_NUMBER = {
-    match: /\b\d+(?:\.\d+)?\b/,
-    relevance: 0,
-    scope: 'number',
-  };
-
-  const JINJA_COMMENT = {
-    begin: /\{#/,
-    end: /#\}/,
-    scope: 'comment',
-  };
-
-  // {{ expression }}
-  const JINJA_EXPRESSION = {
-    begin: /\{\{/,
-    contains: [JINJA_INNER_STRING, JINJA_NUMBER],
-    end: /\}\}/,
-    keywords: JINJA_KEYWORDS,
-    scope: 'template-variable',
-  };
-
-  // {% statement %}
-  const JINJA_TAG = {
-    begin: /\{%/,
-    contains: [JINJA_INNER_STRING, JINJA_NUMBER],
-    end: /%\}/,
-    keywords: JINJA_KEYWORDS,
-    scope: 'template-tag',
-  };
-
-  const JINJA_MODES = [JINJA_COMMENT, JINJA_TAG, JINJA_EXPRESSION];
-
-  // --- Strings ---------------------------------------------------------------
-
-  // Raw strings: #"..."#, ##"..."##, ###"..."###. The lexer allows any number
-  // of hashes; 3 levels cover realistic code. Prompt bodies use these, so the
-  // Jinja modes live inside. A raw string opener is a strong BAML signal.
-  const rawString = (hashes) => {
-    const h = '#'.repeat(hashes);
-    return {
-      begin: h + '"',
-      contains: JINJA_MODES,
-      end: '"' + h,
-      relevance: 5,
-      scope: 'string',
-    };
-  };
-  // Longest opener first so ###" is not consumed as #" with leading hashes.
-  const RAW_STRINGS = [rawString(3), rawString(2), rawString(1)];
-
   // Escapes, matching the compiler (baml_base::escape). Every literal kind
   // shares one set; strings add ASCII \xHH and \uHHHH / \u{H...}, byte strings
   // take any \xHH. Any other backslash pair is a compile error: it is consumed
@@ -216,7 +116,6 @@ export default function baml(hljs) {
   };
   const OTHER_BACKSLASH = { match: /\\./, relevance: 0 };
 
-  // Byte string: b"...".
   const BYTE_STRING = {
     begin: /\bb"/,
     contains: [BYTE_ESCAPE, OTHER_BACKSLASH],
@@ -233,11 +132,9 @@ export default function baml(hljs) {
     scope: 'string',
   };
 
-  // Plain double-quoted string. Prompt bodies may also be plain quoted
-  // strings, so Jinja markup is recognized here too (harmless elsewhere).
   const QUOTED_STRING = {
     begin: /"/,
-    contains: [STRING_ESCAPE, OTHER_BACKSLASH, ...JINJA_MODES],
+    contains: [STRING_ESCAPE, OTHER_BACKSLASH],
     end: /"/,
     relevance: 0,
     scope: 'string',
@@ -263,8 +160,6 @@ export default function baml(hljs) {
     scope: 'subst',
   };
 
-  // Backtick strings: `...`, ``...``, ```...``` (multi-tick delimiters let a
-  // shorter tick run appear as content). Same escapes as quoted strings.
   const backtickString = (ticks) => {
     const t = '`'.repeat(ticks);
     return {
@@ -279,8 +174,6 @@ export default function baml(hljs) {
     backtickString(2),
     backtickString(1),
   ];
-
-  // --- Numbers -----------------------------------------------------------------
 
   // bigint (42n) before float (1.5, 1e10, 1.5e-3) before integer, mirroring the
   // lexer's ordering. No leading-dot floats in BAML (`.5` is not a float).
@@ -302,74 +195,34 @@ export default function baml(hljs) {
     relevance: 0,
   };
 
-  // --- Attributes ----------------------------------------------------------------
-
-  // Field attributes @alias(...) / @assert / @stream.done and block attributes
-  // @@dynamic / @@alias(...). Dotted paths are part of the attribute name.
   const ATTRIBUTE = {
+    match: /@\$?[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*/,
+    relevance: 0,
     scope: 'meta',
-    variants: [
-      {
-        match: /@@\$?[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*/,
-        relevance: 5,
-      },
-      {
-        match: /@\$?[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*/,
-        relevance: 0,
-      },
-    ],
   };
-
-  // --- env.VAR references ------------------------------------------------------
 
   const ENV_VAR = {
     match: [/\benv\b/, /\./, IDENT],
     scope: { 1: 'built_in', 3: 'variable.constant' },
   };
 
-  // --- Declarations (titles) -----------------------------------------------------
-
-  // client<llm> Name { ... }  — the single strongest BAML signal.
-  const CLIENT_LLM_DECL = {
-    match: [/\bclient\b/, /\s*<\s*/, IDENT, /\s*>\s*/, IDENT],
-    relevance: 10,
-    scope: { 1: 'keyword', 3: 'type', 5: 'title.class' },
-  };
-
-  // client Name { ... } (no <llm> type argument)
-  const CLIENT_DECL = {
-    match: [/\bclient\b/, /\s+/, IDENT, /(?=\s*\{)/],
-    scope: { 1: 'keyword', 3: 'title.class' },
-  };
-
-  // class / enum / interface Name
   const TYPE_DECL = {
     match: [/\b(?:class|enum|interface)\b/, /\s+/, IDENT],
     scope: { 1: 'keyword', 3: 'title.class' },
   };
 
-  // type Alias = ... (also `type Item` associated types in interfaces)
   const TYPE_ALIAS_DECL = {
     match: [/\btype\b/, /\s+/, IDENT],
     scope: { 1: 'keyword', 3: 'title.class' },
   };
 
-  // function Name(...) -> Ret
   const FUNCTION_DECL = {
     match: [/\bfunction\b/, /\s+/, IDENT],
     scope: { 1: 'keyword', 3: 'title.function' },
   };
 
-  // template_string Name(...) #"..."#
-  const TEMPLATE_STRING_DECL = {
-    match: [/\btemplate_string\b/, /\s+/, IDENT],
-    relevance: 10,
-    scope: { 1: 'keyword', 3: 'title.function' },
-  };
-
-  // retry_policy / generator / testset / test Name { ... }
   const NAMED_BLOCK_DECL = {
-    match: [/\b(?:retry_policy|generator|testset|test)\b/, /\s+/, IDENT],
+    match: [/\b(?:testset|test)\b/, /\s+/, IDENT],
     scope: { 1: 'keyword', 3: 'title' },
   };
 
@@ -379,10 +232,6 @@ export default function baml(hljs) {
     scope: 'operator',
   };
 
-  // Shared contents of an interpolated expression. The list includes
-  // NESTED_BRACES, and NESTED_BRACES reuses the list, so arbitrarily deep
-  // `{ ... }` nesting inside `${ ... }` is tracked and only the balancing `}`
-  // closes the interpolation.
   const INTERPOLATION_CONTAINS = [
     hljs.C_LINE_COMMENT_MODE,
     hljs.C_BLOCK_COMMENT_MODE,
@@ -403,17 +252,13 @@ export default function baml(hljs) {
     contains: [
       hljs.C_LINE_COMMENT_MODE,
       hljs.C_BLOCK_COMMENT_MODE,
-      ...RAW_STRINGS,
       BYTE_STRING,
       RAW_QUOTED_STRING,
       ...BACKTICK_STRINGS,
       QUOTED_STRING,
-      CLIENT_LLM_DECL,
-      CLIENT_DECL,
       TYPE_DECL,
       TYPE_ALIAS_DECL,
       FUNCTION_DECL,
-      TEMPLATE_STRING_DECL,
       NAMED_BLOCK_DECL,
       ATTRIBUTE,
       ENV_VAR,

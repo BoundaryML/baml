@@ -1,8 +1,3 @@
-// Internal helpers behind `ai.wire`: credential normalization, credential sanitizing,
-// request-body merging, and journal sanitization. Nothing here is part of the
-// public ai surface.
-
-/// (internal) A credential value, or `null` when it is blank (see `ai.wire.resolve_credential`).
 function _configured(value: string) -> string? {
     if (value.trim() == "") {
         null
@@ -21,8 +16,6 @@ rust function _sanitize_text(text: string) -> string throws never
 /// `REDACTED` for a credential-named header, else as itself.
 rust function _sanitize_request_header(name: string, value: string) -> string throws never
 
-/// (internal) Recursive merge of one patch value into one base value. Public entry point
-/// is `ai.wire.merge_request_body`; this is the arm that recurses on objects.
 function _merge_json(base: baml.json.json, patch: baml.json.json) -> baml.json.json {
     match (patch) {
         let patch_object: map<string, baml.json.json> => {
@@ -36,8 +29,6 @@ function _merge_json(base: baml.json.json, patch: baml.json.json) -> baml.json.j
                     }
                     null
                 },
-                // a non-object base is replaced by the override object; the
-                // loop below still drops its null (delete) entries.
                 _ => null,
             };
             for (let (let key, let value) in patch_object.entries()) {
@@ -47,8 +38,6 @@ function _merge_json(base: baml.json.json, patch: baml.json.json) -> baml.json.j
                         null
                     },
                     _ => {
-                        // `out.get(key)` is null for a key the base lacks, which
-                        // recurses into the "non-object base" arm above.
                         let _ = out.set(key, _merge_json(out.get(key), value));
                         null
                     },
@@ -110,7 +99,6 @@ function _flush_orphaned_calls(out: root.events.Event[], pending: string[]) -> v
     pending.clear();
 }
 
-/// (internal) Mark one tool call answered.
 function _resolve_pending_call(pending: string[], id: string) -> void {
     if let index: int = pending.index_of(id) {
         let _ = pending.remove_at(index);

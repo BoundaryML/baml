@@ -8,14 +8,14 @@ enum ResponseState {
 }
 
 class EnumMatrix {
-  state ResponseState
-  optional_state ResponseState?
-  states ResponseState[]
-  optional_states ResponseState?[]
-  states_by_name map<string, ResponseState>
-  optional_states_by_name map<string, ResponseState?>
-  optional_list ResponseState[]?
-  optional_map map<string, ResponseState>?
+  state: ResponseState
+  optional_state: ResponseState?
+  states: ResponseState[]
+  optional_states: ResponseState?[]
+  states_by_name: map<string, ResponseState>
+  optional_states_by_name: map<string, ResponseState?>
+  optional_list: ResponseState[]?
+  optional_map: map<string, ResponseState>?
 }
 
 function round_trip_state(value: ResponseState) -> ResponseState {

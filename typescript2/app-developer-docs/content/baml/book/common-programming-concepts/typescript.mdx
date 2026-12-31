@@ -7,7 +7,7 @@ sectionKeys:
   strings: strings
   functions: functions
   returns: blocks
-  ai: ai-functions
+  ai: calling-a-model
   comments: comments
   branching: ternaries
   loops: loops
@@ -34,7 +34,7 @@ The same code works in BAML. Both languages reject assigning a string to `remain
 
 BAML requires an initial value for every `let`.
 
-Use `let`. Canary's `const` currently allows reassignment.
+Use `let` inside functions. Local `const` currently emits a warning and allows reassignment, while top-level bindings use `const` and cannot be reassigned.
 
 </PerspectiveNote>
 
@@ -81,8 +81,8 @@ BAML splits TypeScript's `number` into `int` for integers and `float` for floati
 | `2 ** 10` | `2.pow(10)` | `1024` |
 
 - A `float` annotation doesn't convert an integer. Use `285 / 100.0`.
-- Integers range from −2⁶² to 2⁶²−1. Overflow panics.
-- Division by zero panics for both numeric types.
+- Integers are signed 64-bit (−2⁶³ to 2⁶³−1). Arithmetic overflow wraps in two's complement.
+- Integer division or remainder by zero panics (`baml.panics.DivisionByZero`). Float division by zero follows IEEE 754 (`Infinity`, `-Infinity`, or `NaN`), as in TypeScript.
 
 </PerspectiveSection>
 
@@ -244,13 +244,13 @@ A final expression gives the block a value and execution continues. An explicit 
 
 <PerspectiveSection kind="added">
 
-## AI functions
+## Calling a model
 
-<BamlProject id="listing-03-06" file="baml_src/main.baml" regions={["client", "summarize"]} />
+<BamlProject id="listing-03-06" file="baml_src/main.baml" regions={["client", "prompt-helper", "summarize"]} />
 
 - `summarize(text)` calls the model and returns a `string` inside BAML.
-- `summarize@parse(response)` parses supplied text without a model call.
-- `summarize@render_prompt(text)` renders messages without a model call.
+- `summarize_spec(text).parse(response)` parses supplied text without a model call.
+- `summarize_spec(text).prompt()` renders messages without a model call.
 
 Model calls need provider credentials. For concurrent calls, use [spawn and await](/baml/book/concurrency).
 

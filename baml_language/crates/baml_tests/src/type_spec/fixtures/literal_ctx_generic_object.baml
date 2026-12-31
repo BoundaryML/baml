@@ -2,7 +2,7 @@
 // container-valued field: `Box<(int | string)[]>` determines `T` before
 // `[1]` is checked, so the literal is built as `(int | string)[]`.
 class LcBox<T> {
-    value T
+    value: T
 }
 
 function box_array() -> LcBox<(int | string)[]> throws never {

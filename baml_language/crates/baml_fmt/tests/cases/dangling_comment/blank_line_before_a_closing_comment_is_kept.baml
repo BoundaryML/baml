@@ -1,5 +1,5 @@
 class A {
-  x int
+  x: int
 
   // trailing note
 }

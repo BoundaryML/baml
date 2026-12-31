@@ -10,7 +10,7 @@ interface Loop {}
 implement<T extends Loop> Loop for T {}
 
 class C {
-    x int
+    x: int
 }
 
 function f(c: C, l: Loop, b: bool) -> unknown throws never {

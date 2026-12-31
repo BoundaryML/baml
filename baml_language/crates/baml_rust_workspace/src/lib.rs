@@ -1,8 +1,3 @@
-//! Generates Rust code for BAML packages that have Rust functions.
-//!
-//! [`package`] is for the packages of users. [`std_crates`] is for the standard
-//! library, whose generated code is checked in.
-
 mod ident;
 pub mod mod_lines;
 pub mod package;

@@ -1,7 +1,3 @@
-//! The protocol layer driven end to end against `GlobalState`: a real
-//! thread pool, a recording client sender per session, and an in-memory
-//! `ProjectFs` that counts every read and every discovery walk.
-
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
@@ -19,8 +15,6 @@ use baml_lsp::{
 };
 use lsp_types::{PublishDiagnosticsParams, Url};
 use serde_json::{Value, json};
-
-// ── Fakes ────────────────────────────────────────────────────────────────
 
 #[derive(Default)]
 struct RecordingSender {
@@ -62,9 +56,6 @@ impl RecordingSender {
     }
 }
 
-/// An in-memory filesystem: `projects` are project-root directories; a
-/// `.baml` file belongs to the innermost project root above it. Once a
-/// `baml.toml` or `baml.workspace.toml` is written, what is on disk decides.
 #[derive(Default)]
 struct MemFs {
     files: Mutex<HashMap<PathBuf, String>>,
@@ -165,9 +156,6 @@ impl ProjectFs for MemFs {
     }
 }
 
-/// An executor that parks jobs until the test runs them, so a test can
-/// interleave owner-side work (a `$/cancelRequest`, an injected event)
-/// between a job's spawn and its execution without racing a real thread.
 #[derive(Default)]
 struct ManualExecutor {
     jobs: Mutex<Vec<Job>>,
@@ -195,14 +183,11 @@ impl Executor for ManualExecutor {
     }
 }
 
-// ── Harness ──────────────────────────────────────────────────────────────
-
 struct Harness {
     state: GlobalState,
     fs: Arc<MemFs>,
     senders: HashMap<SessionKey, Arc<RecordingSender>>,
     _temp: tempfile::TempDir,
-    /// A canonical, real directory (so URI canonicalization is exercised).
     ws: PathBuf,
 }
 
@@ -238,8 +223,6 @@ impl Harness {
         &self.senders[&session]
     }
 
-    /// Open a session and run `initialize` (+ `initialized`) with the
-    /// harness workspace as the one folder.
     fn init_session(&mut self, session: SessionKey, encodings: &[lsp_types::PositionEncodingKind]) {
         let ws = self.ws.clone();
         self.init_session_with_folders(session, encodings, std::slice::from_ref(&ws));
@@ -267,7 +250,6 @@ impl Harness {
         self.notify(session, "initialized", json!({})).unwrap();
     }
 
-    /// Dispatch a request and drain events until its response arrives.
     fn request(
         &mut self,
         session: SessionKey,
@@ -334,9 +316,6 @@ impl Harness {
         })
     }
 
-    /// Fire every tail whose debounce would have elapsed, then handle events
-    /// until nothing is pending: no event for a quiet period, no armed
-    /// deadline, no diagnostics job in flight.
     fn settle(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
@@ -355,7 +334,7 @@ impl Harness {
     }
 }
 
-const BAD_SOURCE: &str = "class A {\n  x Undefined\n}\n";
+const BAD_SOURCE: &str = "class A {\n  x: Undefined\n}\n";
 
 fn has_error(publication: &PublishDiagnosticsParams) -> bool {
     publication
@@ -364,15 +343,11 @@ fn has_error(publication: &PublishDiagnosticsParams) -> bool {
         .any(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────
-
-/// initialize → didOpen → debounce → publishDiagnostics with the client's
-/// URI, the document version, and a real error for bad source.
 #[test]
 fn open_bad_document_publishes_versioned_diagnostics() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let uri = h.uri("main.baml");
@@ -392,7 +367,6 @@ fn open_bad_document_publishes_versioned_diagnostics() {
         .unwrap();
     assert_eq!(diagnostic.range.start.line, 1, "{diagnostic:?}");
     assert_eq!(diagnostic.source.as_deref(), Some("baml"));
-    // Only initialized sessions receive publications; nothing else was sent.
     assert!(
         h.sender(s)
             .methods()
@@ -403,8 +377,6 @@ fn open_bad_document_publishes_versioned_diagnostics() {
     );
 }
 
-/// The opened buffer is authoritative: didOpen never reads it from disk,
-/// neither inline nor through the discovery it triggers.
 #[test]
 fn did_open_never_reads_the_opened_file() {
     let io = Arc::new(ManualExecutor::default());
@@ -412,20 +384,20 @@ fn did_open_never_reads_the_opened_file() {
         Executors {
             requests: Arc::new(ThreadPool::new(2)),
             diagnostics: Arc::new(ThreadPool::new(2)),
+            macros: Arc::new(Inline),
             io: io.clone(),
         },
         None,
     );
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("main.baml"), "// stale disk copy\n");
-    h.fs.write(h.ws.join("other.baml"), "class Other { y int }\n");
+    h.fs.write(h.ws.join("other.baml"), "class Other { y: int }\n");
     let s = SessionKey(1);
-    // No workspace folders: the project is discovered from the open.
     h.init_session_with_folders(s, &[], &[]);
     h.fs.reset_counters();
 
     let uri = h.uri("main.baml");
-    h.open(s, &uri, 1, "class A { x Other }\n");
+    h.open(s, &uri, 1, "class A { x: Other }\n");
     assert!(
         h.fs.reads().is_empty(),
         "didOpen is inline and read nothing"
@@ -440,7 +412,6 @@ fn did_open_never_reads_the_opened_file() {
         "one discovery walk for the enclosing project"
     );
     assert_eq!(h.fs.reads(), vec![h.ws.join("other.baml")]);
-    // The buffer (which references Other from disk) is what got checked.
     let last = h.sender(s).publications_for(&uri).last().cloned().unwrap();
     assert!(last.diagnostics.is_empty(), "{last:?}");
     assert!(
@@ -452,22 +423,16 @@ fn did_open_never_reads_the_opened_file() {
     );
 }
 
-/// A file opened in a *subdirectory* before discovery lands mints a
-/// provisional root at its directory; discovery must then merge it into the
-/// enclosing project in ONE mutation batch — the removal of the provisional
-/// root and the upsert of the discovered root land together, and the
-/// single-workspace guard must not see the ghost of the provisional root.
 #[test]
 fn subdirectory_open_merges_into_the_discovered_project() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    h.fs.write(h.ws.join("baml_src/other.baml"), "class Other { y int }\n");
+    h.fs.write(h.ws.join("baml_src/other.baml"), "class Other { y: int }\n");
     let s = SessionKey(1);
-    // No workspace folders: the project is discovered from the open.
     h.init_session_with_folders(s, &[], &[]);
 
     let uri = h.uri("baml_src/_nested/a.baml");
-    h.open(s, &uri, 1, "class A { x Other }\n");
+    h.open(s, &uri, 1, "class A { x: Other }\n");
     h.settle();
 
     let workspace_roots: Vec<_> = h.state.roots().workspace_roots().collect();
@@ -484,20 +449,14 @@ fn subdirectory_open_merges_into_the_discovered_project() {
             .all(|e| !h.state.is_provisional_root(&e.path)),
         "no provisional root survives the merge"
     );
-    // The document stayed served across the merge: its buffer resolves
-    // `Other` from the project and checks clean.
     let last = h.sender(s).publications_for(&uri).last().cloned().unwrap();
     assert!(last.diagnostics.is_empty(), "{last:?}");
-    // And subsequent edits are routed: no NoRootForPath rejection.
-    h.change(s, &uri, 2, "class A { x Other y int }\n");
+    h.change(s, &uri, 2, "class A { x: Other y: int }\n");
     h.settle();
     let last = h.sender(s).publications_for(&uri).last().cloned().unwrap();
     assert_eq!(last.version, Some(2));
 }
 
-/// Two workspace folders are two projects in one server: each is its own
-/// root with its own diagnostics, and a declaration in one never reaches
-/// the other — the same class name in both is two types.
 #[test]
 fn two_workspace_folders_are_two_roots() {
     let mut h = Harness::new();
@@ -506,11 +465,11 @@ fn two_workspace_folders_are_two_roots() {
     h.fs.add_project(&b);
     h.fs.write(
         a.join("baml_src/point.baml"),
-        "class Point {\n    x int\n}\nfunction use_a(p: Point) -> int {\n    p.x\n}\n",
+        "class Point {\n    x: int\n}\nfunction use_a(p: Point) -> int {\n    p.x\n}\n",
     );
     h.fs.write(
         b.join("baml_src/point.baml"),
-        "class Point {\n    y string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n",
+        "class Point {\n    y: string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n",
     );
     let s = SessionKey(1);
     h.init_session_with_folders(
@@ -529,8 +488,6 @@ fn two_workspace_folders_are_two_roots() {
     roots.sort();
     assert_eq!(roots, vec![a.clone(), b.clone()], "one root per folder");
 
-    // Each project checks clean against its own `Point`: were the two
-    // roots one world, `Point` would be declared twice.
     let a_uri = Url::from_file_path(a.join("baml_src/point.baml")).unwrap();
     let b_uri = Url::from_file_path(b.join("baml_src/point.baml")).unwrap();
     for uri in [&a_uri, &b_uri] {
@@ -538,9 +495,8 @@ fn two_workspace_folders_are_two_roots() {
         assert!(last.diagnostics.is_empty(), "{uri}: {last:?}");
     }
 
-    // Hover in `b` resolves `b`'s `Point`, never `a`'s.
     let b_source =
-        "class Point {\n    y string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n";
+        "class Point {\n    y: string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n";
     h.open(s, &b_uri, 1, b_source);
     let response = h
         .request(
@@ -553,7 +509,6 @@ fn two_workspace_folders_are_two_roots() {
     assert!(markdown.contains("y: string"), "b's Point: {markdown}");
     assert!(!markdown.contains("x: int"), "not a's Point: {markdown}");
 
-    // An error in `a` is published for `a` alone; `b` is untouched.
     let bad_uri = Url::from_file_path(a.join("baml_src/bad.baml")).unwrap();
     h.open(s, &bad_uri, 1, BAD_SOURCE);
     h.settle();
@@ -569,15 +524,13 @@ fn two_workspace_folders_are_two_roots() {
     assert!(b_last.diagnostics.is_empty(), "b stays clean: {b_last:?}");
 }
 
-/// A folder added after `initialize` is discovered and served like the
-/// first: there is no one-workspace slot to lose.
 #[test]
 fn a_folder_added_later_is_discovered_not_refused() {
     let mut h = Harness::new();
     let (a, b) = (h.ws.join("a"), h.ws.join("b"));
     h.fs.add_project(&a);
     h.fs.add_project(&b);
-    h.fs.write(a.join("baml_src/a.baml"), "class A {\n    x int\n}\n");
+    h.fs.write(a.join("baml_src/a.baml"), "class A {\n    x: int\n}\n");
     h.fs.write(b.join("baml_src/b.baml"), BAD_SOURCE);
     let s = SessionKey(1);
     h.init_session_with_folders(
@@ -618,9 +571,6 @@ fn a_folder_added_later_is_discovered_not_refused() {
     );
 }
 
-/// A folder withdrawn after `initialize` takes its projects with it: the
-/// root is removed and its markers cleared in every editor. Projects under
-/// the folders that remain are untouched.
 #[test]
 fn a_folder_removed_later_drops_its_roots() {
     let mut h = Harness::new();
@@ -676,17 +626,13 @@ fn a_folder_removed_later_drops_its_roots() {
     );
 }
 
-/// An open document keeps its project served after its folder is
-/// withdrawn; closing the document lets the project go — the rule that
-/// removes a provisional root with its last document, applied to a
-/// discovered one.
 #[test]
 fn an_open_document_keeps_a_withdrawn_folders_project_until_it_closes() {
     let mut h = Harness::new();
     let (a, b) = (h.ws.join("a"), h.ws.join("b"));
     h.fs.add_project(&a);
     h.fs.add_project(&b);
-    h.fs.write(a.join("baml_src/a.baml"), "class A {\n    x int\n}\n");
+    h.fs.write(a.join("baml_src/a.baml"), "class A {\n    x: int\n}\n");
     h.fs.write(b.join("baml_src/b.baml"), BAD_SOURCE);
     let s = SessionKey(1);
     h.init_session_with_folders(
@@ -744,11 +690,6 @@ fn an_open_document_keeps_a_withdrawn_folders_project_until_it_closes() {
     );
 }
 
-/// A folder the host itself announces (`baml lsp --workspace`, the root
-/// `baml playground` starts on) is discovered before any client connects,
-/// its standing diagnostics reach the session that initializes later, and a
-/// client withdrawing the same folder does not take the host's project
-/// with it.
 #[test]
 fn a_host_folder_is_discovered_without_a_session_and_outlives_a_withdrawal() {
     let mut h = Harness::new();
@@ -799,7 +740,6 @@ fn a_host_folder_is_discovered_without_a_session_and_outlives_a_withdrawal() {
     ));
 }
 
-/// A watched-files event touches exactly its URIs: three reads, no walk.
 #[test]
 fn watched_files_reload_exactly_the_named_paths() {
     let mut h = Harness::new();
@@ -810,14 +750,14 @@ fn watched_files_reload_exactly_the_named_paths() {
         "baml_src/c.baml",
         "baml_src/d.baml",
     ] {
-        h.fs.write(h.ws.join(name), "class A { x int }\n");
+        h.fs.write(h.ws.join(name), "class A { x: int }\n");
     }
     let s = SessionKey(1);
     h.init_session(s, &[]);
     h.settle();
     h.fs.reset_counters();
 
-    h.fs.write(h.ws.join("baml_src/a.baml"), "class A { x Undefined }\n");
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class A { x: Undefined }\n");
     let changes: Vec<Value> = ["baml_src/a.baml", "baml_src/b.baml", "baml_src/c.baml"]
         .iter()
         .map(|name| json!({ "uri": h.uri(name), "type": 2 }))
@@ -853,12 +793,9 @@ fn watched_files_reload_exactly_the_named_paths() {
     );
 }
 
-/// A folder that can't be a namespace is one error, on the first file in it,
-/// and the names that don't resolve because of it are not reported. Renaming
-/// the folder clears it.
 #[test]
 fn a_misnamed_folder_is_the_only_error_until_it_is_renamed() {
-    const CLIENT: &str = "class Client { id string }\n";
+    const CLIENT: &str = "class Client { id: string }\n";
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.write(
@@ -911,8 +848,6 @@ fn a_misnamed_folder_is_the_only_error_until_it_is_renamed() {
     }
 }
 
-/// A folder that gets a `baml.toml` stops being a namespace of the project
-/// around it, and is one again when the `baml.toml` goes.
 #[test]
 fn a_manifest_makes_a_folder_its_own_package() {
     let mut h = Harness::new();
@@ -923,7 +858,7 @@ fn a_manifest_makes_a_folder_its_own_package() {
     );
     h.fs.write(
         h.ws.join("baml_src/tools/tool.baml"),
-        "class Tool { id string }\n",
+        "class Tool { id: string }\n",
     );
     let s = SessionKey(1);
     h.init_session(s, &[]);
@@ -954,8 +889,6 @@ fn a_manifest_makes_a_folder_its_own_package() {
     assert!(!main_has_error(&h));
 }
 
-/// A burst of edits: the final publication is for the final version and the
-/// owner queue is empty afterwards.
 #[test]
 fn rapid_edit_burst_ends_on_the_last_version() {
     let mut h = Harness::new();
@@ -963,16 +896,15 @@ fn rapid_edit_burst_ends_on_the_last_version() {
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let uri = h.uri("main.baml");
-    h.open(s, &uri, 1, "class A { x int }\n");
+    h.open(s, &uri, 1, "class A { x: int }\n");
     for version in 2..=201 {
         h.change(
             s,
             &uri,
             version,
-            &format!("class A {{ x int }}\n// {version}\n"),
+            &format!("class A {{ x: int }}\n// {version}\n"),
         );
         if version % 50 == 0 {
-            // Interleave ticks so passes start (and get cancelled) mid-burst.
             h.state.on_tick(Instant::now() + DIAGNOSTICS_DEBOUNCE * 2);
             while let Ok(event) = h.state.events().try_recv() {
                 h.state.handle_event(event);
@@ -987,8 +919,6 @@ fn rapid_edit_burst_ends_on_the_last_version() {
     assert!(h.state.next_deadline().is_none());
 }
 
-/// Two sessions with different encodings each get their own conversion of
-/// the same candidate; the ranges differ after a multibyte character.
 #[test]
 fn each_session_is_published_in_its_own_encoding() {
     let mut h = Harness::new();
@@ -998,8 +928,7 @@ fn each_session_is_published_in_its_own_encoding() {
     h.init_session(utf16, &[lsp_types::PositionEncodingKind::UTF16]);
     h.init_session(utf8, &[lsp_types::PositionEncodingKind::UTF8]);
     let uri = h.uri("main.baml");
-    // "😀" is 4 UTF-8 bytes / 2 UTF-16 units before the error on its line.
-    h.open(utf16, &uri, 3, "class A {\n  x \"😀\" | Undefined\n}\n");
+    h.open(utf16, &uri, 3, "class A {\n  x: \"😀\" | Undefined\n}\n");
     h.settle();
 
     let for_utf16 = h
@@ -1025,12 +954,10 @@ fn each_session_is_published_in_its_own_encoding() {
     assert_eq!(s16.line, 1);
     assert_eq!(s8.line, 1);
     assert_eq!(s8.character, s16.character + 2, "utf16={s16:?} utf8={s8:?}");
-    // The version belongs to the session that has the document open.
     assert_eq!(for_utf16.version, Some(3));
     assert_eq!(for_utf8.version, None);
 }
 
-/// Formatting round-trips through the snapshot pool.
 #[test]
 fn formatting_request_runs_on_the_pool() {
     let mut h = Harness::new();
@@ -1038,10 +965,8 @@ fn formatting_request_runs_on_the_pool() {
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let uri = h.uri("main.baml");
-    let text = "class   A {\n        x   int\n}\n";
+    let text = "class   A {\n        x:   int\n}\n";
     h.open(s, &uri, 1, text);
-    // Let discovery land first: a mutation mid-request is `ContentModified`
-    // (the client's cue to retry), not what this test is about.
     h.settle();
     let result = h
         .request(
@@ -1061,7 +986,6 @@ fn formatting_request_runs_on_the_pool() {
         edits[0].new_text
     );
 
-    // A file the database does not have is FileNotFound.
     let missing = h.uri("missing.baml");
     let error = h
         .request(s, "textDocument/formatting", json!({ "textDocument": { "uri": missing }, "options": { "tabSize": 4, "insertSpaces": true } }))
@@ -1069,9 +993,6 @@ fn formatting_request_runs_on_the_pool() {
     assert!(matches!(error, LspError::FileNotFound(_)), "{error:?}");
 }
 
-/// The database holds `\n` line endings, but the edit applies to the
-/// editor's CRLF buffer: a formatted CRLF buffer needs no edit, and an
-/// unformatted one is formatted with CRLF.
 #[test]
 fn formatting_keeps_a_crlf_buffer_crlf() {
     let mut h = Harness::new();
@@ -1085,7 +1006,7 @@ fn formatting_keeps_a_crlf_buffer_crlf() {
         s,
         &unformatted,
         1,
-        "class   B {\r\n        y   int\r\n}\r\n",
+        "class   B {\r\n        y:   int\r\n}\r\n",
     );
     let ignored = h.uri("ignored.baml");
     h.open(
@@ -1113,14 +1034,12 @@ fn formatting_keeps_a_crlf_buffer_crlf() {
     assert_eq!(format(&mut h, &ignored), None);
 }
 
-/// didClose on a file that vanished from disk removes it and clears its
-/// markers.
 #[test]
 fn closing_a_vanished_file_removes_it_and_clears_markers() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("main.baml"), BAD_SOURCE);
-    h.fs.write(h.ws.join("keep.baml"), "class Keep { k int }\n");
+    h.fs.write(h.ws.join("keep.baml"), "class Keep { k: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let uri = h.uri("main.baml");
@@ -1141,11 +1060,9 @@ fn closing_a_vanished_file_removes_it_and_clears_markers() {
     assert!(h.state.file_text(&h.ws.join("keep.baml")).is_some());
 }
 
-/// Stdlib documents map back to the database and never create editor overlays.
 #[test]
 fn stdlib_paths_round_trip_through_the_materialized_directory() {
     let stdlib_temp = tempfile::tempdir().unwrap();
-    // Deliberately the non-canonical spelling: the owner canonicalizes it.
     let mut h = Harness::with_stdlib_dir(Some(stdlib_temp.path().to_path_buf()));
     let s = SessionKey(1);
     h.init_session(s, &[]);
@@ -1171,7 +1088,6 @@ fn stdlib_paths_round_trip_through_the_materialized_directory() {
         db_path
     );
 
-    // Opening a stdlib document is accepted, tracks no overlay, mints no root.
     let roots_before = h.state.roots().entries().len();
     h.open(s, &uri, 1, "// user edit of a read-only file\n");
     assert!(h.state.open_document(&db_path).is_none());
@@ -1183,8 +1099,6 @@ fn stdlib_paths_round_trip_through_the_materialized_directory() {
     );
 }
 
-/// A document under no project gets a provisional root that lives exactly
-/// as long as the document is open.
 #[test]
 fn detached_document_gets_a_provisional_root_until_closed() {
     let mut h = Harness::new();
@@ -1206,7 +1120,6 @@ fn detached_document_gets_a_provisional_root_until_closed() {
     h.close(s, &uri);
     assert!(!h.state.is_provisional_root(&root));
     assert!(h.state.roots().workspace_roots().next().is_none());
-    // The removed root's markers were cleared immediately.
     let last = h.sender(s).publications_for(&uri).last().cloned().unwrap();
     assert!(last.diagnostics.is_empty(), "{last:?}");
     h.settle();
@@ -1216,9 +1129,6 @@ fn detached_document_gets_a_provisional_root_until_closed() {
     );
 }
 
-/// A document opened through a link before its project is known is the link's
-/// target. Once the project loads it is the project's file, with the editor's
-/// text, and its later notifications reach it.
 #[cfg(unix)]
 #[test]
 fn a_document_opened_through_a_link_follows_its_project() {
@@ -1227,7 +1137,7 @@ fn a_document_opened_through_a_link_follows_its_project() {
     std::fs::create_dir_all(ws.join("baml_src")).unwrap();
     std::fs::create_dir(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, ws.join("baml_src/out")).unwrap();
-    let disk = "class OnDisk { x int }\n";
+    let disk = "class OnDisk { x: int }\n";
     let in_package = ws.join("baml_src/out/a.baml");
     h.fs.write(outside.join("a.baml"), disk);
     h.fs.write(in_package.clone(), disk);
@@ -1236,7 +1146,7 @@ fn a_document_opened_through_a_link_follows_its_project() {
     let s = SessionKey(1);
     h.init_session_with_folders(s, &[], &[]);
     let uri = Url::from_file_path(&in_package).unwrap();
-    h.open(s, &uri, 1, "class Opened { x int }\n");
+    h.open(s, &uri, 1, "class Opened { x: int }\n");
     assert!(h.state.open_document(&outside.join("a.baml")).is_some());
     h.state.add_host_folder(&ws);
     h.settle();
@@ -1251,17 +1161,15 @@ fn a_document_opened_through_a_link_follows_its_project() {
         let file = snap.db().get_file(&in_package).expect("the project's file");
         file.text(snap.db()).clone()
     };
-    assert_eq!(text(&h), "class Opened { x int }\n");
-    h.change(s, &uri, 2, "class Changed { x int }\n");
-    assert_eq!(text(&h), "class Changed { x int }\n");
+    assert_eq!(text(&h), "class Opened { x: int }\n");
+    h.change(s, &uri, 2, "class Changed { x: int }\n");
+    assert_eq!(text(&h), "class Changed { x: int }\n");
     h.close(s, &uri);
     h.settle();
     assert!(h.state.open_document(&in_package).is_none());
     assert_eq!(text(&h), disk);
 }
 
-/// A workspace folder is the same one when it is withdrawn as when it was
-/// added, also if a package loaded since holds a link to it.
 #[cfg(unix)]
 #[test]
 fn a_folder_behind_a_link_can_be_withdrawn() {
@@ -1273,7 +1181,7 @@ fn a_folder_behind_a_link_can_be_withdrawn() {
     std::os::unix::fs::symlink(&dep, &link).unwrap();
     for project in [&ws, &dep] {
         h.fs.add_project(project);
-        h.fs.write(project.join("baml_src/a.baml"), "class A { x int }\n");
+        h.fs.write(project.join("baml_src/a.baml"), "class A { x: int }\n");
     }
     let s = SessionKey(1);
     h.init_session_with_folders(s, &[], &[ws.clone(), link.clone()]);
@@ -1299,16 +1207,14 @@ fn a_folder_behind_a_link_can_be_withdrawn() {
     assert_eq!(roots, [ws.as_path()]);
 }
 
-/// A name the compiler cannot hold is refused on its own: the rest of the
-/// project loads and changes, and the editor is told what was left out.
 #[cfg(unix)]
 #[test]
 fn a_file_with_an_impossible_name_does_not_stop_its_project() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     let good = h.ws.join("baml_src/good.baml");
-    h.fs.write(good.clone(), "class A { x int }\n");
-    h.fs.write(h.ws.join("baml_src/bad\\disk.baml"), "class B { x int }\n");
+    h.fs.write(good.clone(), "class A { x: int }\n");
+    h.fs.write(h.ws.join("baml_src/bad\\disk.baml"), "class B { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let bad = h.ws.join("baml_src/bad\\open.baml");
@@ -1319,7 +1225,7 @@ fn a_file_with_an_impossible_name_does_not_stop_its_project() {
             "uri": Url::from_file_path(&bad).unwrap(),
             "languageId": "baml",
             "version": 1,
-            "text": "class C { x int }\n",
+            "text": "class C { x: int }\n",
         } }),
     );
     assert!(
@@ -1342,22 +1248,19 @@ fn a_file_with_an_impossible_name_does_not_stop_its_project() {
     );
 }
 
-/// A document can be fine in the package that stands in for its project and
-/// have no possible name in the project itself. It is then not served any
-/// more, as if it were opened now, and the rest of the project is.
 #[cfg(unix)]
 #[test]
 fn a_document_its_project_cannot_hold_is_given_up_when_the_project_loads() {
     let mut h = Harness::new();
     let bad = h.ws.join("baml_src/bad\\dir/a.baml");
     let good = h.ws.join("baml_src/good.baml");
-    h.fs.write(bad.clone(), "class A { x int }\n");
-    h.fs.write(good.clone(), "class B { x int }\n");
+    h.fs.write(bad.clone(), "class A { x: int }\n");
+    h.fs.write(good.clone(), "class B { x: int }\n");
     h.fs.add_project(&h.ws);
     let s = SessionKey(1);
     h.init_session_with_folders(s, &[], &[]);
     let uri = Url::from_file_path(&bad).unwrap();
-    h.open(s, &uri, 1, "class Opened { x int }\n");
+    h.open(s, &uri, 1, "class Opened { x: int }\n");
     assert!(h.state.open_document(&bad).is_some());
     let ws = h.ws.clone();
     h.state.add_host_folder(&ws);
@@ -1369,7 +1272,6 @@ fn a_document_its_project_cannot_hold_is_given_up_when_the_project_loads() {
     assert!(snap.db().get_file(&bad).is_none());
 }
 
-/// Lifecycle gating and unsupported methods.
 #[test]
 fn request_gating_and_unsupported_methods() {
     let mut h = Harness::new();
@@ -1432,9 +1334,8 @@ fn request_gating_and_unsupported_methods() {
     h.notify(s, "$/setTrace", json!({ "value": "off" }))
         .unwrap();
 
-    // A malformed incremental range (a nonexistent line) is InvalidParams.
     let uri = h.uri("main.baml");
-    h.open(s, &uri, 1, "class A { x int }\n");
+    h.open(s, &uri, 1, "class A { x: int }\n");
     let error = h
         .notify(
             s,
@@ -1449,12 +1350,10 @@ fn request_gating_and_unsupported_methods() {
     let error = h.request(s, "shutdown", Value::Null).unwrap_err();
     assert!(matches!(error, LspError::RequestFailed(_)), "{error:?}");
     h.notify(s, "exit", Value::Null).unwrap();
-    // The database survives shutdown.
     assert!(h.state.file_text(&h.ws.join("main.baml")).is_some());
     h.settle();
 }
 
-/// The event enum is handled exhaustively; a `Call` runs on the owner.
 #[test]
 fn call_events_run_on_the_owner() {
     let mut h = Harness::new();
@@ -1470,9 +1369,6 @@ fn call_events_run_on_the_owner() {
     assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
-// ── Position-based features (2.3b) ──────────────────────────────────────────
-
-/// The LSP position of `needle`'s first byte in ASCII-only `text`.
 fn pos_of(text: &str, needle: &str) -> lsp_types::Position {
     let offset = text
         .find(needle)
@@ -1483,11 +1379,10 @@ fn pos_of(text: &str, needle: &str) -> lsp_types::Position {
     lsp_types::Position { line, character }
 }
 
-const TYPES_FIXTURE: &str = "class Person {\n    name string\n}\n";
+const TYPES_FIXTURE: &str = "class Person {\n    name: string\n}\n";
 const FUNCS_FIXTURE: &str = "/// Greets someone.\nfunction greet(p: Person) -> string {\n    \
 p.name\n}\n\nfunction tally(xs: int[]) -> int? {\n    xs.at(0)\n}\n";
 
-/// A settled single-session workspace with the two feature fixtures.
 fn feature_harness() -> Harness {
     let mut harness = Harness::new();
     harness.fs.add_project(&harness.ws);
@@ -1500,196 +1395,6 @@ fn feature_harness() -> Harness {
     harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
     harness.settle();
     harness
-}
-
-/// A lens-enabled workspace: one file with a runnable function and a test,
-/// plus a recording open-panel handler installed *before* `initialize` (the
-/// capability is read there).
-const LENS_FIXTURE: &str = "function greet(name: string) -> string {\n    name\n}\n\n\
-                            test \"greets\" {\n    assert.is_true(greet(\"a\") == \"a\")\n}\n";
-
-type PanelLog = Arc<std::sync::Mutex<Vec<baml_lsp::OpenPanelRequest>>>;
-
-fn lens_harness() -> (Harness, PanelLog) {
-    let mut harness = Harness::new();
-    harness.fs.add_project(&harness.ws);
-    harness.fs.write(harness.ws.join("lens.baml"), LENS_FIXTURE);
-    let log: PanelLog = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let recorder = Arc::clone(&log);
-    harness
-        .state
-        .set_open_panel_handler(Arc::new(move |request: &baml_lsp::OpenPanelRequest| {
-            recorder.lock().unwrap().push(request.clone());
-        }));
-    harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
-    harness.settle();
-    (harness, log)
-}
-
-/// A lens is a fully-resolved button for `baml.openBamlPanel`, positioned on
-/// the item's name, carrying the workspace root it belongs to.
-#[test]
-fn code_lenses_run_functions_and_tests_through_the_panel_command() {
-    let (mut harness, _log) = lens_harness();
-    let uri = harness.uri("lens.baml");
-    let response = harness
-        .request(
-            SessionKey(1),
-            "textDocument/codeLens",
-            serde_json::json!({ "textDocument": { "uri": uri } }),
-        )
-        .expect("code lenses succeed");
-    let lenses = response.as_array().expect("lens array");
-    assert_eq!(
-        lenses.len(),
-        2,
-        "one per function and test, got: {lenses:?}"
-    );
-
-    let project = harness.ws.to_string_lossy().into_owned();
-    let function_lens = &lenses[0];
-    assert_eq!(function_lens["command"]["command"], "baml.openBamlPanel");
-    assert_eq!(
-        function_lens["command"]["arguments"][0],
-        serde_json::json!({ "projectPath": project, "functionName": "greet" })
-    );
-    // Positioned on the name token, not the whole declaration.
-    assert_eq!(function_lens["range"]["start"]["line"], 0);
-    assert_eq!(
-        function_lens["range"]["start"]["character"],
-        serde_json::json!(9)
-    );
-
-    let test_lens = &lenses[1];
-    assert_eq!(
-        test_lens["command"]["arguments"][0],
-        serde_json::json!({ "projectPath": project, "testName": "greets" })
-    );
-    assert_eq!(test_lens["command"]["title"], "▶ Run test");
-
-    // Lenses ship resolved: `codeLens/resolve` is the identity.
-    let resolved = harness
-        .request(SessionKey(1), "codeLens/resolve", function_lens.clone())
-        .expect("resolve succeeds");
-    assert_eq!(&resolved, function_lens);
-}
-
-/// Clicking a lens round-trips: the argument the server produced is the
-/// argument it accepts, and it reaches the host as a resolved request.
-#[test]
-fn executing_a_lens_command_reaches_the_host() {
-    let (mut harness, log) = lens_harness();
-    let uri = harness.uri("lens.baml");
-    let lenses = harness
-        .request(
-            SessionKey(1),
-            "textDocument/codeLens",
-            serde_json::json!({ "textDocument": { "uri": uri } }),
-        )
-        .expect("code lenses succeed");
-    let arguments = lenses[1]["command"]["arguments"].clone();
-
-    harness
-        .request(
-            SessionKey(1),
-            "workspace/executeCommand",
-            serde_json::json!({ "command": "baml.openBamlPanel", "arguments": arguments }),
-        )
-        .expect("the command runs");
-
-    let recorded = log.lock().unwrap();
-    assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].project, harness.ws);
-    assert_eq!(recorded[0].test_name.as_deref(), Some("greets"));
-    assert!(recorded[0].function_name.is_none());
-}
-
-/// A bare open (no argument) resolves to the workspace root; an argument
-/// naming something that is not a root is rejected rather than guessed at.
-#[test]
-fn panel_command_resolves_the_project_or_rejects_it() {
-    let (mut harness, log) = lens_harness();
-    harness
-        .request(
-            SessionKey(1),
-            "workspace/executeCommand",
-            serde_json::json!({ "command": "baml.openBamlPanel", "arguments": [] }),
-        )
-        .expect("a bare open uses the workspace root");
-    assert_eq!(log.lock().unwrap()[0].project, harness.ws);
-
-    let error = harness
-        .request(
-            SessionKey(1),
-            "workspace/executeCommand",
-            serde_json::json!({
-                "command": "baml.openBamlPanel",
-                "arguments": [{ "projectPath": "/not/a/root" }],
-            }),
-        )
-        .expect_err("a non-root project path is rejected");
-    assert!(matches!(error, LspError::InvalidParams(_)), "got {error:?}");
-    assert_eq!(
-        log.lock().unwrap().len(),
-        1,
-        "nothing further reached the host"
-    );
-
-    let error = harness
-        .request(
-            SessionKey(1),
-            "workspace/executeCommand",
-            serde_json::json!({ "command": "baml.unknownCommand", "arguments": [] }),
-        )
-        .expect_err("unknown commands are not silently accepted");
-    assert!(
-        matches!(error, LspError::RequestNotSupported(_)),
-        "got {error:?}"
-    );
-}
-
-/// Without a playground host there are no lenses to click, and the command
-/// is not advertised — so `initialize` says so and the request is refused.
-#[test]
-fn a_host_without_a_playground_advertises_no_lenses() {
-    let mut harness = Harness::new();
-    harness.fs.add_project(&harness.ws);
-    harness.fs.write(harness.ws.join("lens.baml"), LENS_FIXTURE);
-    let sender = Arc::new(RecordingSender::default());
-    harness.senders.insert(SessionKey(1), Arc::clone(&sender));
-    harness.state.open_session(SessionKey(1), sender);
-    let result = harness
-        .request(
-            SessionKey(1),
-            "initialize",
-            serde_json::json!({
-                "processId": null,
-                "capabilities": {},
-                "workspaceFolders": [{
-                    "uri": Url::from_file_path(&harness.ws).unwrap(),
-                    "name": "ws",
-                }],
-            }),
-        )
-        .unwrap();
-    assert!(result["capabilities"]["codeLensProvider"].is_null());
-    assert!(result["capabilities"]["executeCommandProvider"].is_null());
-    harness
-        .notify(SessionKey(1), "initialized", json!({}))
-        .unwrap();
-    harness.settle();
-
-    let error = harness
-        .request(
-            SessionKey(1),
-            "workspace/executeCommand",
-            serde_json::json!({ "command": "baml.openBamlPanel", "arguments": [] }),
-        )
-        .expect_err("no host, no command");
-    assert!(
-        matches!(error, LspError::RequestNotSupported(_)),
-        "got {error:?}"
-    );
 }
 
 fn position_params(uri: &Url, position: lsp_types::Position) -> Value {
@@ -1729,10 +1434,7 @@ fn completion_after_a_dot_offers_the_receivers_members() {
          (`xs.at(…)`, not the UFCS `T[].at(xs, …)`), got {:?}",
         at["detail"]
     );
-    // The edit is explicit: the server decides what an item replaces, never
-    // the editor's idea of a word boundary.
     assert!(at["textEdit"]["range"].is_object(), "{at:#?}");
-    // Ranked by the ide layer; the wire preserves that order.
     let ranks: Vec<&str> = items
         .iter()
         .filter_map(|item| item["sortText"].as_str())
@@ -1742,13 +1444,9 @@ fn completion_after_a_dot_offers_the_receivers_members() {
     assert_eq!(ranks, sorted, "items arrive best-first");
 }
 
-/// Two cursors on the same qualifier: one bare, one after a typed `_`.
 const INTERNALS_FIXTURE: &str = "function a() -> int throws never {\n    baml.time.AAA\n    0\n}\n\n\
                                  function b() -> int throws never {\n    baml.time._BBB\n    0\n}\n";
 
-/// The editor half of the `_`-privacy rule: the stdlib's internals are
-/// absent until the reader asks for them, and asking means a SECOND request
-/// — which is why the list is always incomplete.
 #[test]
 fn a_typed_underscore_re_asks_for_the_stdlibs_internals() {
     let mut harness = feature_harness();
@@ -1793,8 +1491,6 @@ fn a_typed_underscore_re_asks_for_the_stdlibs_internals() {
     );
 }
 
-/// F2 over the wire: the capability, the prepare step, the edit, and the
-/// refusal a reader is meant to read.
 #[test]
 fn rename_edits_every_reference_and_refuses_what_it_cannot_cover() {
     const SOURCE: &str = r#"enum Status {
@@ -1811,10 +1507,8 @@ function pick(s: Status) -> Status throws never {
     harness.open(SessionKey(1), &uri, 1, SOURCE);
     harness.settle();
 
-    let capabilities = baml_lsp::dispatch::server_capabilities(
-        baml_lsp::position_codec::PositionEncoding::UTF16,
-        false,
-    );
+    let capabilities =
+        baml_lsp::dispatch::server_capabilities(baml_lsp::position_codec::PositionEncoding::UTF16);
     let Some(lsp_types::OneOf::Right(rename)) = capabilities.rename_provider else {
         unreachable!("rename is advertised with options, not a bare bool");
     };
@@ -1824,7 +1518,6 @@ function pick(s: Status) -> Status throws never {
         "prepareProvider is what greys F2 out on a refused position"
     );
 
-    // `prepareRename` on the enum's name returns just that token.
     let prepared = harness
         .request(
             SessionKey(1),
@@ -1837,7 +1530,6 @@ function pick(s: Status) -> Status throws never {
     assert_eq!(prepared["range"]["start"]["character"], 5);
     assert_eq!(prepared["range"]["end"]["character"], 11);
 
-    // The edit covers the declaration and both annotations.
     let edit = harness
         .request(
             SessionKey(1),
@@ -1861,8 +1553,6 @@ function pick(s: Status) -> Status throws never {
         assert_eq!(one["newText"], "State");
     }
 
-    // A variant's references are known to be incomplete, so the server
-    // refuses rather than half-applying — and says why.
     let error = harness
         .request(
             SessionKey(1),
@@ -1877,10 +1567,6 @@ function pick(s: Status) -> Status throws never {
     );
 }
 
-/// An interface method and its implementations are one name, and they
-/// routinely live in different files — so the edit crosses file boundaries
-/// and `WorkspaceEdit.changes` must carry one entry per URI. This is the
-/// protocol half the ide-layer tests cannot see.
 #[test]
 fn rename_spans_every_file_an_interface_is_implemented_in() {
     const IFACE: &str = "interface Shows {\n    function show(self) -> string throws never\n}\n";
@@ -1923,10 +1609,6 @@ fn rename_spans_every_file_an_interface_is_implemented_in() {
     );
 }
 
-/// Stdlib sources are served as read-only editor documents, so F2 inside one
-/// is a position a reader can actually reach — and must be refused, because
-/// the declaration is not theirs to rewrite. The refusal names the symbol, so
-/// it can only pass by resolving the right one.
 #[test]
 fn rename_refuses_inside_a_read_only_stdlib_document() {
     let mut harness = feature_harness();
@@ -1939,7 +1621,6 @@ fn rename_refuses_inside_a_read_only_stdlib_document() {
         .unwrap_or_else(|| unreachable!("a `<builtin>/` path maps to a stdlib URI"));
     assert_eq!(uri.scheme(), "baml-stdlib");
 
-    // A stdlib document may be opened; the overlay is refused elsewhere.
     harness.open(SessionKey(1), &uri, 1, &text);
     harness.settle();
 
@@ -1959,14 +1640,11 @@ fn rename_refuses_inside_a_read_only_stdlib_document() {
 
 #[test]
 fn completion_is_advertised_with_its_trigger_characters() {
-    let capabilities = baml_lsp::dispatch::server_capabilities(
-        baml_lsp::position_codec::PositionEncoding::UTF16,
-        false,
-    );
+    let capabilities =
+        baml_lsp::dispatch::server_capabilities(baml_lsp::position_codec::PositionEncoding::UTF16);
     let completion = capabilities
         .completion_provider
         .expect("completion is always available; it needs no host");
-    // `.` opens member/qualifier lists; `@` opens attribute names.
     assert_eq!(
         completion.trigger_characters,
         Some(vec![".".to_owned(), "@".to_owned()])
@@ -1990,8 +1668,6 @@ fn hover_renders_the_resolved_signature() {
         markdown.contains("function greet(p: Person) -> string throws never"),
         "resolved signature with explicit throws, got:\n{markdown}"
     );
-    // rust-analyzer's shape: the owning path fenced above the declaration,
-    // docs below a separator (not `///` inside the fence).
     assert!(
         markdown.starts_with("```baml\nroot\n```\n\n---\n\n"),
         "the reader's own package leads as `root`, separated from the item, got:\n{markdown}"
@@ -2014,8 +1690,6 @@ fn method_hover_owner_is_the_receiver_subject_type() {
         )
         .expect("hover succeeds");
     let markdown = response["contents"]["value"].as_str().expect("markdown");
-    // The owner fence spells the receiver subject the way the reader writes
-    // it — the impl/companion generics (`T[]`), never a companion class path.
     assert!(
         markdown.starts_with("```baml\nT[]\n```\n\n---\n\n"),
         "the companion subject type leads, got:\n{markdown}"
@@ -2055,7 +1729,6 @@ fn references_include_the_declaration_on_request() {
         .request(SessionKey(1), "textDocument/references", params)
         .expect("references succeed");
     let locations = response.as_array().expect("location array");
-    // The declaration plus the parameter-type use in funcs.baml.
     assert_eq!(locations.len(), 2, "got: {locations:?}");
     assert!(
         locations
@@ -2080,7 +1753,6 @@ fn document_symbols_nest_members_with_distinct_ranges() {
     assert_eq!(symbols[0]["name"], "Person");
     let children = symbols[0]["children"].as_array().expect("members nest");
     assert_eq!(children[0]["name"], "name");
-    // The class's full range extends past its selection range.
     assert_ne!(
         symbols[0]["range"]["end"],
         symbols[0]["selectionRange"]["end"]
@@ -2112,7 +1784,6 @@ fn workspace_symbols_cover_user_and_materialized_stdlib() {
         "user symbol found, got: {symbols:?}"
     );
 
-    // Even with a legacy disk directory configured, use read-only documents.
     let response = harness
         .request(
             SessionKey(1),
@@ -2229,7 +1900,6 @@ fn semantic_tokens_delta_edits_only_the_changed_region() {
     let data = full["data"].as_array().expect("token data");
     assert!(!data.is_empty(), "fixture produces tokens");
 
-    // Unchanged document → an empty edit list against the same baseline.
     let delta = harness
         .request(
             SessionKey(1),
@@ -2246,7 +1916,6 @@ fn semantic_tokens_delta_edits_only_the_changed_region() {
         "got: {delta}"
     );
 
-    // Append a declaration; the delta must be an edit, not a full resend.
     let changed =
         format!("{FUNCS_FIXTURE}\nfunction shout(p: Person) -> string {{\n    p.name\n}}\n");
     harness.open(SessionKey(1), &funcs, 1, FUNCS_FIXTURE);
@@ -2266,7 +1935,6 @@ fn semantic_tokens_delta_edits_only_the_changed_region() {
     let edits = delta["edits"].as_array().expect("edits, not a full resend");
     assert_eq!(edits.len(), 1, "one contiguous edit, got: {delta}");
 
-    // A stale/unknown baseline falls back to full tokens.
     let fallback = harness
         .request(
             SessionKey(1),
@@ -2357,7 +2025,7 @@ fn inlay_hints_appear_for_inferred_let_types() {
 fn inlay_hint_labels_link_to_type_and_parameter_definitions() {
     let mut harness = Harness::new();
     harness.fs.add_project(&harness.ws);
-    let fixture = "class File { name string }\nfunction make_file() -> File { File { name: \"x\" } }\nfunction consume(file: File) -> string { file.name }\nfunction main() -> string { let chosen = make_file(); consume(chosen) }\n";
+    let fixture = "class File { name: string }\nfunction make_file() -> File { File { name: \"x\" } }\nfunction consume(file: File) -> string { file.name }\nfunction main() -> string { let chosen = make_file(); consume(chosen) }\n";
     harness.fs.write(harness.ws.join("main.baml"), fixture);
     harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
     harness.settle();
@@ -2395,22 +2063,18 @@ fn inlay_hint_labels_link_to_type_and_parameter_definitions() {
     );
 }
 
-// ── 2.3b-3 substrate: cancellation, incremental sync, diffing, rescue ────
-
-/// `$/cancelRequest` cancels the running read's Salsa token: the parked job
-/// unwinds with `Cancelled::Local` at its first query entry and reports
-/// `RequestCanceled`; an uncancelled request on the same lane completes.
 #[test]
 fn cancel_request_unwinds_the_running_read() {
     let manual = Arc::new(ManualExecutor::default());
     let executors = Executors {
         requests: Arc::clone(&manual) as Arc<dyn Executor>,
         diagnostics: Arc::new(Inline),
+        macros: Arc::new(Inline),
         io: Arc::new(Inline),
     };
     let mut h = Harness::with_executors(executors, None);
     h.fs.add_project(&h.ws);
-    h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     h.settle();
@@ -2450,7 +2114,6 @@ fn cancel_request_unwinds_the_running_read() {
         other => panic!("expected RequestCanceled, got {other:?}"),
     }
 
-    // Control: the same request without a cancel completes normally.
     let rx = dispatch_hover(&mut h, 10);
     manual.run_all();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -2466,10 +2129,6 @@ fn cancel_request_unwinds_the_running_read() {
     }
 }
 
-/// Incremental change events apply in order, each against the text produced
-/// by the ones before it, with ranges measured in the session's negotiated
-/// encoding (UTF-16 here: 🐑 is two units). A rangeless event still replaces
-/// the whole document, so FULL-sync clients keep working.
 #[test]
 fn incremental_changes_apply_in_order_with_utf16_positions() {
     let mut h = Harness::new();
@@ -2478,10 +2137,8 @@ fn incremental_changes_apply_in_order_with_utf16_positions() {
     h.init_session(s, &[]);
     let uri = h.uri("main.baml");
     let path = h.ws.join("main.baml");
-    h.open(s, &uri, 1, "/// doc\nclass A {\n  s string\n}\n");
+    h.open(s, &uri, 1, "/// doc\nclass A {\n  s: string\n}\n");
 
-    // Two deltas in one batch: the second is positioned in the coordinates
-    // produced by the first (`🐑🐑` occupies UTF-16 units 4..8).
     h.notify(
         s,
         "textDocument/didChange",
@@ -2502,7 +2159,7 @@ fn incremental_changes_apply_in_order_with_utf16_positions() {
     .unwrap();
     assert_eq!(
         h.state.file_text(&path).as_deref(),
-        Some("/// 🐑 sheep\nclass A {\n  s string\n}\n")
+        Some("/// 🐑 sheep\nclass A {\n  s: string\n}\n")
     );
     assert_eq!(
         h.state.open_document(&path).unwrap().version,
@@ -2510,8 +2167,6 @@ fn incremental_changes_apply_in_order_with_utf16_positions() {
         "the overlay tracks the change's version"
     );
 
-    // A rangeless event replaces the document; a delta after it applies to
-    // the replacement.
     h.notify(
         s,
         "textDocument/didChange",
@@ -2530,13 +2185,11 @@ fn incremental_changes_apply_in_order_with_utf16_positions() {
     assert_eq!(h.state.file_text(&path).as_deref(), Some("class C {}\n"));
 }
 
-/// Per-file diffing: a pass after an edit republishes only the files whose
-/// text or diagnostics changed; the untouched file is not resent.
 #[test]
 fn unchanged_files_are_not_republished() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    h.fs.write(h.ws.join("clean.baml"), "class Clean { x int }\n");
+    h.fs.write(h.ws.join("clean.baml"), "class Clean { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     let bad_uri = h.uri("bad.baml");
@@ -2551,7 +2204,7 @@ fn unchanged_files_are_not_republished() {
         h.sender(s).publications_for(&bad_uri).last().unwrap()
     ));
 
-    h.change(s, &bad_uri, 2, "class A {\n  x AlsoUndefined\n}\n");
+    h.change(s, &bad_uri, 2, "class A {\n  x: AlsoUndefined\n}\n");
     h.settle();
 
     assert_eq!(
@@ -2564,9 +2217,6 @@ fn unchanged_files_are_not_republished() {
     assert!(has_error(bad_after.last().unwrap()));
 }
 
-/// A session that initializes after the workspace has settled receives the
-/// standing diagnostics in full (per-file diffing must not starve it), and
-/// the recompute does not respam the session that already has them.
 #[test]
 fn a_late_session_receives_standing_diagnostics_in_full() {
     let mut h = Harness::new();
@@ -2580,8 +2230,6 @@ fn a_late_session_receives_standing_diagnostics_in_full() {
     let s1_before = h.sender(s1).publications_for(&bad_uri).len();
     assert!(s1_before > 0);
 
-    // No workspace folders: nothing but the new-session schedule triggers
-    // the publication pass.
     let s2 = SessionKey(2);
     h.init_session_with_folders(s2, &[], &[]);
     h.settle();
@@ -2598,22 +2246,18 @@ fn a_late_session_receives_standing_diagnostics_in_full() {
     );
 }
 
-/// A scratch document outside every project mints a provisional root, and
-/// the real project announced afterwards is discovered and served beside
-/// it: there is no one-workspace slot to hold. Closing the scratch document
-/// removes only its own root.
 #[test]
 fn a_detached_document_and_a_discovered_project_are_served_together() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
     let s = SessionKey(1);
     h.init_session_with_folders(s, &[], &[]);
 
     let scratch_dir = tempfile::tempdir().unwrap();
     let scratch = scratch_dir.path().canonicalize().unwrap();
     let scratch_uri = Url::from_file_path(scratch.join("scratch.baml")).unwrap();
-    h.open(s, &scratch_uri, 1, "class S { y int }\n");
+    h.open(s, &scratch_uri, 1, "class S { y: int }\n");
     h.settle();
     let roots: Vec<PathBuf> = h
         .state
@@ -2624,7 +2268,6 @@ fn a_detached_document_and_a_discovered_project_are_served_together() {
     assert_eq!(roots, vec![scratch.clone()], "the scratch dir is a root");
     assert!(h.state.is_provisional_root(&scratch));
 
-    // The client announces the real workspace folder: discovered at once.
     h.notify(
         s,
         "workspace/didChangeWorkspaceFolders",
@@ -2659,7 +2302,6 @@ fn a_detached_document_and_a_discovered_project_are_served_together() {
         "the project checks clean: {last:?}"
     );
 
-    // Closing the scratch document removes its provisional root and nothing else.
     h.close(s, &scratch_uri);
     h.settle();
     let roots: Vec<PathBuf> = h
@@ -2672,21 +2314,8 @@ fn a_detached_document_and_a_discovered_project_are_served_together() {
     assert!(!h.state.is_provisional_root(&scratch));
 }
 
-/// A diagnostics pass unwound by `PropagatedPanic` retries; one unwound by
-/// a REAL panic does not.
-///
-/// Salsa raises `PropagatedPanic` whenever the thread computing a query this
-/// pass blocked on released its claim by unwinding for anything other than
-/// that thread's own `$/cancelRequest` — a mutation cancelling the producer
-/// included. So it usually means the same thing `PendingWrite` means, and
-/// refusing to retry stalled diagnostics until the next edit every time a
-/// request and the pass raced one keystroke. A genuine panic still stops the
-/// retry, on the `Panicked` arm, where the panicking thread has already
-/// logged the message and backtrace.
 #[test]
 fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
-    // `true` = a real panic, `false` = salsa's `PropagatedPanic`. Passed as
-    // a flag so the outcome is built inside, where its types are in scope.
     let park_a_pass = |real_panic: bool| {
         let outcome = if real_panic {
             Err(TaskFailure::Panicked("boom".to_owned()))
@@ -2697,15 +2326,14 @@ fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
         let executors = Executors {
             requests: Arc::new(Inline),
             diagnostics: Arc::clone(&manual) as Arc<dyn Executor>,
+            macros: Arc::new(Inline),
             io: Arc::new(Inline),
         };
         let mut h = Harness::with_executors(executors, None);
         h.fs.add_project(&h.ws);
-        h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
+        h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
         let s = SessionKey(1);
         h.init_session(s, &[]);
-        // Apply the queued discovery mutations before any snapshot can park
-        // on the manual lane (a parked snapshot would block `apply`).
         while let Ok(event) = h.state.events().try_recv() {
             h.state.handle_event(event);
         }
@@ -2717,7 +2345,6 @@ fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
             .expect("the discovered project root")
             .root;
 
-        // Fire the tail: the pass parks on the manual lane, in flight.
         h.state.on_tick(Instant::now() + DIAGNOSTICS_DEBOUNCE * 2);
         while let Ok(event) = h.state.events().try_recv() {
             h.state.handle_event(event);
@@ -2738,7 +2365,6 @@ fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
             h.state.events().try_recv(),
             Ok(OwnerEvent::DiagnosticsDue { .. })
         );
-        // Cleanup: run the parked pass so its snapshot drops before the state.
         manual.run_all();
         reposted
     };
@@ -2754,12 +2380,57 @@ fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
     );
 }
 
+/// While macros run, edits land and other roots are checked, and an edit in that
+/// time is checked even when the macros fail.
+#[test]
+fn an_edit_while_macros_run_is_checked_after_them() {
+    let macros = Arc::new(ManualExecutor::default());
+    let executors = Executors {
+        requests: Arc::new(Inline),
+        diagnostics: Arc::new(Inline),
+        macros: Arc::clone(&macros) as Arc<dyn Executor>,
+        io: Arc::new(Inline),
+    };
+    let mut h = Harness::with_executors(executors, None);
+    h.state
+        .set_macro_expander(Arc::new(|_: &mut baml_db::ProjectDatabase, _| {
+            panic!("boom")
+        }));
+    h.fs.add_project(&h.ws);
+    // The declaration of a macro is checked too, not only its uses.
+    let text = "macro function m(n: int) -> ast.Item[] { [] }\n";
+    h.fs.write(h.ws.join("main.baml"), text);
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    let pump = |h: &mut Harness| {
+        while let Ok(event) = h.state.events().try_recv() {
+            h.state.handle_event(event);
+        }
+    };
+    pump(&mut h);
+    h.state.on_tick(Instant::now() + DIAGNOSTICS_DEBOUNCE * 2);
+    pump(&mut h);
+    assert_eq!(macros.parked(), 1, "the macros wait on their own lane");
+
+    let uri = h.uri("main.baml");
+    h.open(s, &uri, 1, &format!("{text}class A {{ x int }}\n"));
+    h.state.on_tick(Instant::now() + DIAGNOSTICS_DEBOUNCE * 2);
+    pump(&mut h);
+    assert_eq!(macros.parked(), 1, "one pass at a time");
+
+    macros.run_all();
+    pump(&mut h);
+    assert_eq!(macros.parked(), 1, "the edit is checked");
+    macros.run_all();
+    pump(&mut h);
+    assert_eq!(macros.parked(), 0, "the same text is not");
+}
+
 // ── Workspaces ───────────────────────────────────────────────────────────
 
 const BOT: &str = "function greet(u: identity.User) -> string { u.name }\n";
-const USER: &str = "class User { name string }\n";
+const USER: &str = "class User { name: string }\n";
 
-/// `apps/bot`, which uses `packages/identity`.
 fn desk() -> Harness {
     let h = Harness::new();
     let package = |name: &str| format!("[package]\nname = \"{name}\"\n");
@@ -2805,8 +2476,6 @@ fn last_has_error(h: &Harness, session: SessionKey, file: &str) -> bool {
         .is_some_and(has_error)
 }
 
-/// Names of another package resolve, whichever folder is open, and follow
-/// unsaved edits in that package.
 #[test]
 fn a_package_sees_the_packages_it_depends_on() {
     for opened in ["", "apps/bot"] {
@@ -2843,7 +2512,7 @@ fn a_package_sees_the_packages_it_depends_on() {
 
         let user = h.uri("packages/identity/baml_src/user.baml");
         h.open(s, &user, 1, USER);
-        h.change(s, &user, 2, "class User { full_name string }\n");
+        h.change(s, &user, 2, "class User { full_name: string }\n");
         h.settle();
         assert!(
             last_has_error(&h, s, "apps/bot/baml_src/main.baml"),
@@ -2852,8 +2521,6 @@ fn a_package_sees_the_packages_it_depends_on() {
     }
 }
 
-/// Opening one file serves its package and what that depends on; closing it
-/// releases all of them.
 #[test]
 fn one_open_file_serves_its_workspace_until_it_closes() {
     let mut h = desk();
@@ -2870,7 +2537,6 @@ fn one_open_file_serves_its_workspace_until_it_closes() {
     assert_eq!(served(&h), Vec::<String>::new());
 }
 
-/// A project kept only by an open document keeps its dependencies.
 #[test]
 fn a_kept_package_keeps_what_it_depends_on() {
     let mut h = desk();
@@ -2893,12 +2559,10 @@ fn a_kept_package_keeps_what_it_depends_on() {
     assert!(!last_has_error(&h, s, "apps/bot/baml_src/main.baml"));
 }
 
-/// What is wrong with the layout shows on the manifest concerned and clears
-/// when it is fixed; what concerns no manifest is said once.
 #[test]
 fn layout_problems_show_until_they_are_fixed() {
     let mut h = desk();
-    h.fs.write(h.ws.join("stray.baml"), "class S { x int }\n");
+    h.fs.write(h.ws.join("stray.baml"), "class S { x: int }\n");
     let bot = h.ws.join("apps/bot/baml.toml");
     let fine = h.fs.files.lock().unwrap()[&bot].clone();
     h.fs.write(
@@ -2946,7 +2610,6 @@ fn layout_problems_show_until_they_are_fixed() {
     assert_eq!(said(&h), 1, "the stray file was already reported");
 }
 
-/// The editor shows what `baml check` would refuse a package for.
 #[test]
 fn a_package_the_cli_refuses_shows_why_in_the_editor() {
     let mut h = Harness::new();
@@ -2960,13 +2623,11 @@ fn a_package_the_cli_refuses_shows_why_in_the_editor() {
     assert!(message.contains("has no `baml_src/` folder"), "{message}");
 }
 
-/// A file outside the source folder is not in the package, even when the
-/// editor says it changed.
 #[test]
 fn a_changed_file_outside_the_source_folder_is_not_read() {
     let mut h = Harness::new();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"app\"\n");
-    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     h.settle();
@@ -2991,24 +2652,22 @@ fn watched(h: &mut Harness, s: SessionKey, file: &str, typ: i32) {
     .unwrap();
 }
 
-/// A discovery that started before a manifest changed doesn't undo what the
-/// one started after it found, whichever finishes last.
 #[test]
 fn the_latest_discovery_counts_whichever_finishes_last() {
     let manual = Arc::new(ManualExecutor::default());
     let executors = Executors {
         requests: Arc::new(Inline),
         diagnostics: Arc::new(Inline),
+        macros: Arc::new(Inline),
         io: Arc::clone(&manual) as Arc<dyn Executor>,
     };
     let mut h = Harness::with_executors(executors, None);
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"my-app\"\n");
-    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     assert_eq!(manual.parked(), 1);
     let before = manual.jobs.lock().unwrap().pop().unwrap();
-    // The first one has not reported yet, so nothing is known of the folder.
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"my_app\"\n");
     watched(&mut h, s, "baml.toml", 2);
     assert_eq!(manual.parked(), 1, "the change starts another discovery");
@@ -3024,8 +2683,6 @@ fn the_latest_discovery_counts_whichever_finishes_last() {
     assert_eq!(served(&h), [""]);
 }
 
-/// A dependency outside the opened folder that was missing is found when its
-/// manifest appears.
 #[test]
 fn a_missing_dependency_is_found_when_it_appears() {
     let mut h = desk();
@@ -3045,8 +2702,6 @@ fn a_missing_dependency_is_found_when_it_appears() {
     assert!(!last_has_error(&h, s, "apps/bot/baml_src/main.baml"));
 }
 
-/// An error about a missing source folder goes away when its first file is
-/// created, without touching the manifest.
 #[test]
 fn creating_the_first_source_file_clears_the_layout_error() {
     let mut h = Harness::new();
@@ -3058,7 +2713,7 @@ fn creating_the_first_source_file_clears_the_layout_error() {
     let shown = h.sender(s).publications_for(&manifest);
     assert!(!shown.last().unwrap().diagnostics.is_empty());
 
-    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x: int }\n");
     watched(&mut h, s, "baml_src/main.baml", 1);
     h.settle();
     let shown = h.sender(s).publications_for(&manifest);
@@ -3070,7 +2725,6 @@ fn creating_the_first_source_file_clears_the_layout_error() {
     );
 }
 
-/// Closing the last session releases what only its folders kept.
 #[test]
 fn closing_a_session_releases_its_roots() {
     let mut h = desk();
@@ -3083,20 +2737,18 @@ fn closing_a_session_releases_its_roots() {
     assert_eq!(served(&h), Vec::<String>::new());
 }
 
-/// An open file of a package inside another root stays in its own package when
-/// the outer root is loaded again.
 #[test]
 fn reloading_a_root_leaves_open_files_of_inner_roots_alone() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.add_project(h.ws.join("inner"));
-    h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
-    h.fs.write(h.ws.join("inner/b.baml"), "class B { x int }\n");
+    h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
+    h.fs.write(h.ws.join("inner/b.baml"), "class B { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     h.settle();
     let inner = h.uri("inner/b.baml");
-    h.open(s, &inner, 1, "class A { y int }\n");
+    h.open(s, &inner, 1, "class A { y: int }\n");
     h.state.spawn_discovery(h.ws.clone());
     h.settle();
     let owner = h
@@ -3111,12 +2763,12 @@ fn reloading_a_root_leaves_open_files_of_inner_roots_alone() {
     assert!(!last_has_error(&h, s, "inner/b.baml"));
 }
 
-/// A harness whose file reads wait until the test runs them.
 fn manual() -> (Arc<ManualExecutor>, Harness) {
     let manual = Arc::new(ManualExecutor::default());
     let executors = Executors {
         requests: Arc::new(Inline),
         diagnostics: Arc::new(Inline),
+        macros: Arc::new(Inline),
         io: Arc::clone(&manual) as Arc<dyn Executor>,
     };
     (manual, Harness::with_executors(executors, None))
@@ -3126,13 +2778,13 @@ fn manual() -> (Arc<ManualExecutor>, Harness) {
 fn closing_the_first_document_keeps_the_discovery_for_the_second() {
     let (manual, mut h) = manual();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"p\"\n");
-    h.fs.write(h.ws.join("baml_src/a.baml"), "class A { x int }\n");
-    h.fs.write(h.ws.join("baml_src/sub/b.baml"), "class B { x int }\n");
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class A { x: int }\n");
+    h.fs.write(h.ws.join("baml_src/sub/b.baml"), "class B { x: int }\n");
     let s = SessionKey(1);
     h.init_session_with_folders(s, &[], &[]);
     let (a, b) = (h.uri("baml_src/a.baml"), h.uri("baml_src/sub/b.baml"));
-    h.open(s, &a, 1, "class A { x int }\n");
-    h.open(s, &b, 1, "class B { x int }\n");
+    h.open(s, &a, 1, "class A { x: int }\n");
+    h.open(s, &b, 1, "class B { x: int }\n");
     h.close(s, &a);
     manual.run_all();
     h.settle();
@@ -3163,16 +2815,15 @@ fn a_bad_name_does_not_hide_a_missing_dependency() {
 fn a_discovery_does_not_undo_a_newer_reload() {
     let (manual, mut h) = manual();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"p\"\n");
-    h.fs.write(h.ws.join("baml_src/a.baml"), "class Old { x int }\n");
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class Old { x: int }\n");
     let s = SessionKey(1);
     h.init_session(s, &[]);
     manual.run_all();
     h.settle();
     watched(&mut h, s, "baml.toml", 2);
-    // It has read the old text, but reports only after the reload.
     manual.run_all();
     let late = h.state.events().try_recv().unwrap();
-    h.fs.write(h.ws.join("baml_src/a.baml"), "class New { x int }\n");
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class New { x: int }\n");
     watched(&mut h, s, "baml_src/a.baml", 2);
     manual.run_all();
     while let Ok(event) = h.state.events().try_recv() {
@@ -3219,9 +2870,9 @@ fn saving_the_first_source_file_clears_the_layout_error() {
     h.init_session(s, &[]);
     h.settle();
     let uri = h.uri("baml_src/main.baml");
-    h.open(s, &uri, 1, "class A { x int }\n");
+    h.open(s, &uri, 1, "class A { x: int }\n");
     h.settle();
-    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x: int }\n");
     watched(&mut h, s, "baml_src/main.baml", 1);
     h.settle();
     let shown = h.sender(s).publications_for(&h.uri("baml.toml"));

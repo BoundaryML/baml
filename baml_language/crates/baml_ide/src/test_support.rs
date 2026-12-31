@@ -1,18 +1,10 @@
-//! Test-only builders over the root-aware database API, plus the
-//! cursor-marker fixture machinery shared by every feature's tests.
-
 use std::path::{Path, PathBuf};
 
 use baml_base::{SourceFile, SourceRoot};
 use baml_db::ProjectDatabase;
-/// Root-aware fixture builders for a fresh [`ProjectDatabase`] — the one
-/// definition every test crate shares.
 pub(crate) use baml_db::testing::TestDbExt;
 use text_size::TextSize;
 
-/// The exported interface of a package whose only source is `source`,
-/// encoded as the blob a consumer mounts — built in a throwaway database so
-/// the consumer's database holds the interface and nothing else.
 pub(crate) fn export_blob(package: &str, source: &str) -> Vec<u8> {
     let mut db = ProjectDatabase::new();
     db.workspace(Path::new("/ide-export"));
@@ -25,43 +17,33 @@ pub(crate) fn export_blob(package: &str, source: &str) -> Vec<u8> {
     .unwrap_or_else(|e| unreachable!("a package interface serializes: {e}"))
 }
 
-// ── Cursor fixture machinery ─────────────────────────────────────────────────
-
-/// The cursor marker used in test sources: the cursor sits immediately to
-/// the LEFT of the marker.
 pub(crate) const CURSOR_MARKER: &str = "<[CURSOR]";
 
-/// A fixture project whose sources carried exactly one [`CURSOR_MARKER`].
 pub(crate) struct CursorTest {
     pub(crate) db: ProjectDatabase,
     pub(crate) cursor: Cursor,
 }
 
-/// Cursor position and context.
 pub(crate) struct Cursor {
     pub(crate) file: SourceFile,
     pub(crate) offset: TextSize,
 }
 
 impl CursorTest {
-    /// Create a new cursor test from source with a [`CURSOR_MARKER`].
     pub(crate) fn new(source: &str) -> Self {
         Self::with_filename("test.baml", source)
     }
 
-    /// Create a new cursor test with a specific filename.
     pub(crate) fn with_filename(filename: &str, source: &str) -> Self {
         let mut builder = CursorTestBuilder::default();
         builder.source(filename, source);
         builder.build()
     }
 
-    /// Create a builder for multi-file tests.
     pub(crate) fn builder() -> CursorTestBuilder {
         CursorTestBuilder::default()
     }
 
-    /// Format a file + byte-range as `"filename:line:col"` for assertions.
     pub(crate) fn format_file_range(
         &self,
         file: SourceFile,
@@ -76,7 +58,6 @@ impl CursorTest {
         format!("{filename}:{line}:{col}")
     }
 
-    /// [`Self::format_file_range`] plus ` -> TEXT` with the range's source text.
     pub(crate) fn format_file_range_with_text(
         &self,
         file: SourceFile,
@@ -90,7 +71,6 @@ impl CursorTest {
     }
 }
 
-/// Builder for cursor tests supporting multiple files.
 #[derive(Default)]
 pub(crate) struct CursorTestBuilder {
     sources: Vec<FixtureSource>,
@@ -103,7 +83,6 @@ struct FixtureSource {
 }
 
 impl CursorTestBuilder {
-    /// Add a source file to the test.
     pub(crate) fn source(&mut self, filename: &str, content: &str) -> &mut Self {
         let (clean_content, cursor_offset) = extract_cursor_marker(content);
 
@@ -116,9 +95,6 @@ impl CursorTestBuilder {
         self
     }
 
-    /// Build the cursor test.
-    ///
-    /// Panics unless exactly one source carried a cursor marker.
     pub(crate) fn build(self) -> CursorTest {
         let cursor_files: Vec<_> = self
             .sources
@@ -160,7 +136,6 @@ impl CursorTestBuilder {
     }
 }
 
-/// Extract the cursor marker from source, returning cleaned source and offset.
 fn extract_cursor_marker(source: &str) -> (String, Option<TextSize>) {
     if let Some(marker_pos) = source.find(CURSOR_MARKER) {
         let cursor_offset = TextSize::try_from(marker_pos)
@@ -176,7 +151,6 @@ fn extract_cursor_marker(source: &str) -> (String, Option<TextSize>) {
     }
 }
 
-/// Convert a byte offset to a 1-indexed (line, column) pair.
 pub(crate) fn offset_to_line_col(content: &str, offset: usize) -> (usize, usize) {
     let clamped = offset.min(content.len());
     let before = &content[..clamped];
@@ -186,39 +160,30 @@ pub(crate) fn offset_to_line_col(content: &str, offset: usize) -> (usize, usize)
     (line, column)
 }
 
-// ── Project fixture (no cursor) ──────────────────────────────────────────────
-
-/// A test project with multiple BAML files for project-level IDE features.
 pub(crate) struct ProjectTest {
     pub(crate) db: ProjectDatabase,
-    /// The package every source was added under: the fixture's `Workspace`
-    /// root.
     pub(crate) package: SourceRoot,
     pub(crate) files: Vec<SourceFile>,
 }
 
 impl ProjectTest {
-    /// Create a builder for multi-file project tests.
     pub(crate) fn builder() -> ProjectTestBuilder {
         ProjectTestBuilder::default()
     }
 }
 
-/// Builder for project tests supporting multiple files (no cursor).
 #[derive(Default)]
 pub(crate) struct ProjectTestBuilder {
     sources: Vec<(String, String)>,
 }
 
 impl ProjectTestBuilder {
-    /// Add a source file to the test project.
     pub(crate) fn source(&mut self, filename: &str, content: &str) -> &mut Self {
         self.sources
             .push((filename.to_string(), content.to_string()));
         self
     }
 
-    /// Build the project test.
     pub(crate) fn build(self) -> ProjectTest {
         let mut db = ProjectDatabase::default();
         let package = db.workspace(Path::new("/test"));

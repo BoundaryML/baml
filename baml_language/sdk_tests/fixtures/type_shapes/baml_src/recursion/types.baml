@@ -12,50 +12,50 @@
 // alias `RecList` in aliases/ already exercises the codegen path.
 
 class IntBinaryTree {
-  value int
-  left IntBinaryTree?
-  right IntBinaryTree?
+  value: int
+  left: IntBinaryTree?
+  right: IntBinaryTree?
 }
 
 class A {
-  b B?
+  b: B?
 }
 
 class B {
-  a A?
+  a: A?
 }
 
 // Two SCCs in a single file. {T1,T2,T3} forms one strongly connected
 // component; {T4,T5,T6} forms a separate SCC that doesn't reach the
 // first.
 class T1 {
-  via2 T2?
-  via3 T3?
+  via2: T2?
+  via3: T3?
 }
 
 class T2 {
-  via1 T1?
-  via3 T3?
+  via1: T1?
+  via3: T3?
 }
 
 class T3 {
-  via1 T1?
-  via2 T2?
+  via1: T1?
+  via2: T2?
 }
 
 class T4 {
-  via5 T5?
-  via6 T6?
+  via5: T5?
+  via6: T6?
 }
 
 class T5 {
-  via4 T4?
-  via6 T6?
+  via4: T4?
+  via6: T6?
 }
 
 class T6 {
-  via4 T4?
-  via5 T5?
+  via4: T4?
+  via5: T5?
 }
 
 function round_trip_int_binary_tree(t: IntBinaryTree) -> IntBinaryTree {

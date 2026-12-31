@@ -4,7 +4,6 @@ type ProcessInput = string | uint8array;
 /// How a standard stream is connected to its parent.
 type Stdio = "inherit" | "pipe" | "ignore";
 
-/// (internal) Resolved arguments for the native process operations.
 class _ProcessOptions {
     cwd: string?,
     /// Set environment overrides; null removes a variable.
@@ -101,7 +100,6 @@ class ReadPipeLines {
     }
 }
 
-/// (internal) Drop one trailing carriage return so CRLF input produces clean lines.
 function _strip_carriage_return(line: uint8array) -> uint8array throws never {
     match (line.at(line.length() - 1)) {
         13 => line.slice(0, line.length() - 1),
@@ -153,19 +151,15 @@ class Subprocess {
     }
 }
 
-/// (internal) The OS process behind a `Subprocess`.
 rust "std_process" class _SubprocessState {
     /// `timeout_nanos` is `null` to wait without a limit.
-    //baml:effects Process
     //rust:async
     rust function wait(self, timeout_nanos: bigint?) -> ProcessExit
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 
-    //baml:effects Process
     //rust:async
     rust function kill(self) -> void throws root.errors.Io
 
-    //baml:effects Process
     //rust:async
     rust function close(self) -> null throws never
 }
@@ -173,7 +167,6 @@ rust "std_process" class _SubprocessState {
 /// A system pipe for reading data, typically from another process.
 rust "std_process" class ReadPipe {
     /// Close the read pipe, releasing any resources.
-    //baml:effects Process
     //rust:async
     rust function close(self) -> void throws root.errors.Io
 
@@ -185,8 +178,6 @@ rust "std_process" class ReadPipe {
         }
     }
 
-    /// (internal) The Rust implementation of `read`.
-    //baml:effects Process
     //rust:async
     rust function _read(self, limit: int) -> uint8array? throws root.errors.Io
 
@@ -200,17 +191,12 @@ rust "std_process" class ReadPipe {
 /// A system pipe for writing data, typically to another process.
 rust "std_process" class WritePipe {
     /// Close the write pipe, delivering EOF. Call flush() first if needed.
-    //baml:effects Process
     //rust:async
     rust function close(self) -> void throws root.errors.Io
 
-    /// (internal) The Rust implementation of `write_some`.
-    //baml:effects Process
     //rust:async
     rust function _write_some(self, data: uint8array) -> int throws root.errors.Io
 
-    /// (internal) The Rust implementation of `flush`.
-    //baml:effects Process
     //rust:async
     rust function _flush(self) -> void throws root.errors.Io
 
@@ -275,8 +261,6 @@ function run(
     _run(program, args, options)
 }
 
-/// (internal) Direct command execution with resolved defaults.
-//baml:effects Process
 //rust:async
 rust "std_process" function _run(
     program: string,
@@ -321,8 +305,6 @@ function shell(
     _shell(command, options)
 }
 
-/// (internal) Shell execution with resolved defaults.
-//baml:effects Process
 //rust:async
 rust "std_process" function _shell(command: string, options: _ProcessOptions) -> ProcessOutput
     throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
@@ -365,8 +347,6 @@ function subprocess(
     })
 }
 
-/// (internal) Subprocess creation with resolved defaults.
-//baml:effects Process
 //rust:async
 rust "std_process" function _subprocess(
     program: string,
@@ -380,8 +360,6 @@ function sleep(delay: root.time.Duration) -> null throws never {
     _sleep(delay.to_nanoseconds())
 }
 
-/// (internal)
-//baml:effects Suspend
 //baml:trust_me_bro(suspend)
 function _sleep(delay_nanos: bigint) -> null throws never {
     `
@@ -397,7 +375,6 @@ function _sleep(delay_nanos: bigint) -> null throws never {
 /// Forces a full garbage collection and runs queued `cleanup()` finalizers before returning.
 /// Intended for deterministic tests and runtime diagnostics; production code should normally
 /// let the runtime schedule collections automatically.
-//baml:effects none
 //baml:trust_me_bro(suspend)
 function collect_garbage() -> null throws never {
     `
@@ -437,32 +414,26 @@ rust "std_sys" function argv() -> string[] throws never
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if the environment does not support process IDs (e.g. in a browser).
-//baml:effects Env
 //rust:async
 rust "std_sys" function pid() -> int throws never
 
 /// The program's working directory (the project directory for an embedded host).
-//baml:effects Env
 //rust:async
 rust "std_sys" function current_dir() -> string throws root.errors.Io
 
 /// The running host executable's absolute path.
-//baml:effects Env
 //rust:async
 rust "std_sys" function current_exe() -> string throws root.errors.Io
 
 /// The current user's home directory, when available.
-//baml:effects Env
 //rust:async
 rust "std_sys" function home_dir() -> string? throws root.errors.Io
 
 /// Host operating system: linux, macos, windows, or the platform's Rust OS name.
-//baml:effects Env
 //rust:async
 rust "std_sys" function platform() -> string throws never
 
 /// Target triple for this native host, including its libc.
-//baml:effects Env
 //rust:async
 rust "std_sys" function host_target() -> string throws root.errors.Io
 
@@ -474,7 +445,6 @@ class HostInfo {
     stderr_is_terminal: bool,
 }
 
-//baml:effects Env
 //rust:async
 rust "std_sys" function host_info() -> HostInfo throws root.errors.Io
 
@@ -541,7 +511,6 @@ rust "baml_runtime" class OsThread {
     }
 }
 
-/// (internal) Compares two `OsThread` handles by underlying OS thread identity.
 //baml:trust_me_bro
 function _os_thread_eq(lhs: OsThread, rhs: OsThread) -> bool throws never {
     `
@@ -552,7 +521,6 @@ function _os_thread_eq(lhs: OsThread, rhs: OsThread) -> bool throws never {
     `
 }
 
-/// (internal) Returns domain-tagged identity bytes for `OsThread.hash`.
 //baml:trust_me_bro
 function _os_thread_hash(thread: OsThread) -> uint8array throws never {
     `
@@ -563,7 +531,6 @@ function _os_thread_hash(thread: OsThread) -> uint8array throws never {
     `
 }
 
-/// (internal)
 //baml:trust_me_bro
 function _os_thread_spawn(name: string?, stack_size: int?) -> OsThread
     throws root.errors.InvalidArgument

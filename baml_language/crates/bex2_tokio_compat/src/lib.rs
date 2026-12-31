@@ -2,7 +2,7 @@
 //! that depend on third-party Tokio-coupled Rust crates (e.g., `sqlx`, `tonic`, `aws-sdk`).
 //!
 //! Never linked by `bex2_scheduler`, `bex2_runtime`, pure-compute binaries, or
-//! first-party `std_*` crates once migrated off `bex2_io_core`.
+//! first-party `std_*` crates.
 //!
 //! - **Native**: lazily initializes a slim multi-threaded Tokio runtime
 //!   (`"bex2-tokio-compat"`) on first call to [`TokioBridge::runtime_handle`],
@@ -39,10 +39,6 @@ impl fmt::Display for Elapsed {
 }
 
 impl std::error::Error for Elapsed {}
-
-// ============================================================================
-// Native Implementation (Multi-Threaded Tokio Runtime)
-// ============================================================================
 
 #[cfg(not(target_family = "wasm"))]
 mod imp {
@@ -106,7 +102,6 @@ mod imp {
     pub struct TokioTask<T>(JoinHandle<T>);
 
     impl<T> TokioTask<T> {
-        /// Explicitly requests abort of the underlying Tokio task.
         #[inline]
         pub fn abort(&self) {
             self.0.abort();
@@ -136,7 +131,6 @@ mod imp {
         }
     }
 
-    /// Sleeps for `duration` using Tokio's native timer driver.
     pub async fn sleep(duration: Duration) {
         let fut = {
             let _guard = TokioBridge::runtime_handle().enter();
@@ -145,7 +139,6 @@ mod imp {
         fut.await;
     }
 
-    /// Runs `fut` with a `duration` deadline using Tokio's native timer driver.
     pub async fn timeout<F: Future>(duration: Duration, fut: F) -> Result<F::Output, Elapsed> {
         let timed = {
             let _guard = TokioBridge::runtime_handle().enter();
@@ -154,10 +147,6 @@ mod imp {
         timed.await.map_err(|_| Elapsed)
     }
 }
-
-// ============================================================================
-// WebAssembly Implementation (Cooperative current_thread Tokio + Host Timers)
-// ============================================================================
 
 #[cfg(target_family = "wasm")]
 mod imp {
@@ -217,7 +206,6 @@ mod imp {
         }
     }
 
-    /// Cooperative pump invoked by `bex2_scheduler`'s stackless driver loop.
     struct PumpResetGuard;
     impl Drop for PumpResetGuard {
         fn drop(&mut self) {
@@ -353,7 +341,6 @@ mod imp {
     pub struct TokioTask<T>(TokioTaskInner<T>);
 
     impl<T> TokioTask<T> {
-        /// Explicitly requests abort/cancellation of the underlying task.
         #[inline]
         pub fn abort(&self) {
             match &self.0 {
@@ -388,10 +375,6 @@ mod imp {
             self.abort();
         }
     }
-
-    // ------------------------------------------------------------------------
-    // Host-timer-backed Sleep & Timeout (via bex2_scheduler native timers)
-    // ------------------------------------------------------------------------
 
     struct SleepState {
         fired: AtomicBool,
@@ -539,12 +522,10 @@ mod imp {
         }
     }
 
-    /// Sleeps for `duration` using `bex2_scheduler`'s host-timer-backed native timer.
     pub async fn sleep(duration: Duration) {
         HostSleep::new(duration).await;
     }
 
-    /// Runs `fut` with a `duration` deadline using `bex2_scheduler`'s host-timer-backed timer.
     pub async fn timeout<F: Future>(duration: Duration, fut: F) -> Result<F::Output, Elapsed> {
         HostTimeout {
             fut,
@@ -556,14 +537,11 @@ mod imp {
 
 pub use imp::{TokioBridge, TokioTask, sleep, timeout};
 
-/// Returns a handle to the lazily-initialized [`TokioBridge`] runtime.
 #[inline]
 pub fn runtime_handle() -> &'static Handle {
     TokioBridge::runtime_handle()
 }
 
-/// Spawns an async future onto the lazy [`TokioBridge`] runtime, returning a
-/// drop-cancellable [`TokioTask`].
 #[inline]
 pub fn tokio_spawn<F>(fut: F) -> TokioTask<F::Output>
 where
@@ -573,8 +551,6 @@ where
     TokioBridge::tokio_spawn(fut)
 }
 
-/// Spawns a blocking closure onto the lazy [`TokioBridge`] runtime, returning a
-/// drop-cancellable [`TokioTask`].
 #[inline]
 pub fn tokio_spawn_blocking<F, T>(f: F) -> TokioTask<T>
 where
@@ -650,14 +626,10 @@ mod tests {
         }
     }
 
-    /// `NB-75`: Verifies panicking `tokio_spawn` and `tokio_spawn_blocking` tasks propagate
-    /// cleanly as catchable unwinds, `TokioTask::drop` never panics (even on panicked/aborted
-    /// tasks), and the `TokioBridge` runtime remains healthy for subsequent tasks.
     #[test]
     fn nb75_panicking_tokio_task_caught_cleanly_and_drop_never_panics() {
         let rt = runtime_handle();
 
-        // 1. Panicking async task: caught cleanly, and dropping after panic never panics.
         let caught_async = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let task = tokio_spawn(async {
                 panic!("intentional tokio_spawn panic");
@@ -666,7 +638,6 @@ mod tests {
         }));
         assert!(caught_async.is_err(), "panicking tokio_spawn must unwind");
 
-        // 2. Panicking blocking task: caught cleanly.
         let caught_blocking = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let task = tokio_spawn_blocking(|| -> i64 {
                 panic!("intentional tokio_spawn_blocking panic");
@@ -678,7 +649,6 @@ mod tests {
             "panicking tokio_spawn_blocking must unwind"
         );
 
-        // 3. Dropping an unpolled task that already panicked must never panic in `Drop`.
         let done = Arc::new(AtomicBool::new(false));
         let done_bg = Arc::clone(&done);
         let panicked_unpolled = tokio_spawn(async move {
@@ -693,7 +663,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         drop(panicked_unpolled);
 
-        // 4. Runtime remains healthy for subsequent work!
         let ok_val = rt.block_on(tokio_spawn(async { 99_i64 }));
         assert_eq!(ok_val, 99);
     }

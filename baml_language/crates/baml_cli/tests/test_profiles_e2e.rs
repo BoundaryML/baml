@@ -122,7 +122,7 @@ fn cli_include_narrows_profile_instead_of_oring_with_it() {
 }
 
 #[test]
-fn bad_profiles_and_old_slash_selectors_are_actionable() {
+fn bad_profiles_are_actionable() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
 
@@ -134,21 +134,6 @@ fn bad_profiles_and_old_slash_selectors_are_actionable() {
         error.contains("regular") && error.contains("integration"),
         "{error}"
     );
-
-    let slash = run(
-        tmp.path(),
-        &["test", "-i", "integration::nested/hello_test"],
-    );
-    assert!(!slash.status.success());
-    let error = String::from_utf8_lossy(&slash.stderr);
-    assert!(error.contains("old `/` hierarchy separator"), "{error}");
-    assert!(error.contains("integration::nested::hello_test"), "{error}");
-
-    let rooted = run(tmp.path(), &["test", "-i", "rooted::nested/case"]);
-    assert!(!rooted.status.success());
-    let error = String::from_utf8_lossy(&rooted.stderr);
-    assert!(error.contains("old `/` hierarchy separator"), "{error}");
-    assert!(error.contains("rooted::nested::case"), "{error}");
 }
 
 #[test]
@@ -388,9 +373,6 @@ testset "transient" {
     assert!(!stdout(&retry).contains("(failed to expand)"));
 }
 
-/// Duplicate suffixes count the names a collector registered: an explicit
-/// `name#x` counts toward `name`, tests and testsets count apart, and editing
-/// an already-registered record does not change what later names get.
 #[test]
 fn registration_suffixes_count_registered_names() {
     let tmp = tempfile::tempdir().unwrap();

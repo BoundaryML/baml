@@ -18,9 +18,7 @@ class Field {
     /// `get_field` or `find_field`. Type-side descriptors returned by
     /// `reflect.Class.fields()` are intentionally ownerless.
     _owner: unknown?,
-    /// (internal) Owning class `reflect.Type` for tag & docstring lookup.
     _owner_ty: root.Type?,
-    /// (internal) Field index in `_owner_ty`'s class declaration.
     _index: int,
 
     /// This field's `///` documentation comment, or `null` if none was written.
@@ -31,12 +29,10 @@ class Field {
     //rust:allow_object_writes
     rust function has_tag<T extends root.FieldTag>(self) -> bool throws never
 
-    /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
     //rust:allow_object_writes
     rust function _tag_builder<T extends root.FieldTag>(self) -> (() -> T throws never)?
         throws never
 
-    /// (internal) All zero-arg pure tag builder thunks, in declaration order.
     //rust:allow_object_writes
     rust function _tag_builders(self) -> (() -> root.FieldTag throws never)[] throws never
 
@@ -73,10 +69,8 @@ class Field {
     }
 }
 
-/// (internal) A `Builder`'s state: the class it is defining, field by field.
 rust class _BuilderState {}
 
-/// (internal) How a `PendingType` is built from its roots.
 enum _PendingOp {
     Direct,
     Array,
@@ -93,15 +87,9 @@ class Builder {
     _resolved: root.Type?,
 
     /// Append one field in definition order.
-    ///
-    /// A recursive field carries metadata the same way a resolved one does:
-    /// `PendingType.meta(...)` produces the `WithMeta<PendingType>` row, and the
-    /// metadata survives the atomic group build.
-    function field(
-        self,
-        name: string,
-        ty: root.TypeView | root.WithMeta<root.Type> | PendingType | root.WithMeta<PendingType>,
-    ) -> Builder throws root.errors.CompilationError {
+    function field(self, name: string, ty: root.TypeView | PendingType) -> Builder
+        throws root.errors.CompilationError
+    {
         let row = match (ty) {
             let view: root.TypeView => view.as_type(),
             let other => other,
@@ -109,14 +97,9 @@ class Builder {
         self._field(name, row)
     }
 
-    /// (internal) Internal native backing `field`; a field type that is not
-    /// pending is a `type` value.
     //rust:allow_object_writes
-    rust function _field(
-        self,
-        name: string,
-        ty: root.Type | root.WithMeta<root.Type> | PendingType | root.WithMeta<PendingType>,
-    ) -> Builder throws root.errors.CompilationError
+    rust function _field(self, name: string, ty: root.Type | PendingType) -> Builder
+        throws root.errors.CompilationError
 
     /// Append every field of `some_class`, in declaration order, with all of
     /// its metadata: alias, description, docstring, other and skip.
@@ -138,7 +121,6 @@ class Builder {
         self._build(implementations)
     }
 
-    /// (internal) Internal native backing `build`; all arguments have been materialized.
     //rust:allow_object_writes
     rust function _build(self, implementations: root.interface.Implementation[]) -> root.Class
         throws root.errors.CompilationError
@@ -172,31 +154,10 @@ class PendingType {
         self._union(members)
     }
 
-    /// (internal) Internal native backing `union`; a member that is not
-    /// pending is a `type` value.
     //rust:allow_object_writes
     rust function _union(self, others: (root.Type | PendingType)[]) -> PendingType throws never
 
     /// Return the frozen type, or null while any referenced builder is pending.
     //rust:allow_object_writes
     rust function resolved(self) -> root.Type? throws never
-
-    /// Pair this pending reference with schema metadata, mirroring `reflect.Type.meta`.
-    /// Only `Builder.field` accepts the result.
-    function meta(
-        self,
-        alias: string? = null,
-        description: string? = null,
-        docstring: string? = null,
-        other: map<string, string>? = null,
-    ) -> root.WithMeta<PendingType> throws never {
-        let wrapped: root.WithMeta<PendingType> = root.WithMeta {
-            ty: self,
-            alias: alias,
-            description: description,
-            docstring: docstring,
-            other: root._copy_string_map(other),
-        };
-        wrapped
-    }
 }

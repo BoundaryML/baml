@@ -81,7 +81,7 @@ test "while_let_continue_re_tests_pattern" {
 
 // ─── destructuring patterns in the head ──────────────────────────────────────
 
-class Item { value int }
+class Item { value: int }
 
 // A class destructure pattern binds fields fresh each iteration. 3 + 2 + 1 = 6.
 function drain(start: int) -> int {
@@ -102,8 +102,8 @@ test "while_let_destructure_binds_fields_each_iteration" {
     assert.equal(drain(3), 6)
 }
 
-class WlInner { value int }
-class WlOuter { inner WlInner }
+class WlInner { value: int }
+class WlOuter { inner: WlInner }
 
 // A two-level destructure binds a deeply-nested field each iteration.
 // Drains WlOuter{WlInner{value}} from 3 down: 3 + 2 + 1 = 6.
@@ -249,8 +249,8 @@ test "while_let_zero_iterations_post_loop_throw_is_reachable" {
 // ─── scrutinee evaluation ────────────────────────────────────────────────────
 
 class Counter {
-    n int
-    calls int
+    n: int
+    calls: int
     function next(self) -> int | null {
         self.calls += 1;
         if self.n <= 0 {
@@ -307,9 +307,9 @@ test "while_let_nested_inner_break_does_not_exit_outer" {
 
 // ─── union-typed head binding ────────────────────────────────────────────────
 
-interface WlHasV { v int }
-class WlA { v int  implements WlHasV {} }
-class WlB { v int  implements WlHasV {} }
+interface WlHasV { v: int }
+class WlA { v: int  implements WlHasV {} }
+class WlB { v: int  implements WlHasV {} }
 class WlStop {}
 
 // A union-typed refutable binding `x: WlA | WlB` in the head matches either

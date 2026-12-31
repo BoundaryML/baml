@@ -1,7 +1,3 @@
-//! Backtick template strings. Block tags are structural: `${for …}` …
-//! `${endfor}` is one [`TemplateFor`] with its body nested inside; a stray
-//! closing tag is a `Bogus` part.
-
 use super::{AnyExpr, AnyForHeader, AnyStmt};
 use crate::{
     AnyNode, Node,
@@ -17,7 +13,6 @@ pub struct BacktickString {
 
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyTemplatePart {
-    /// Literal text, escapes included.
     Chunk(Token![TemplateChunk]),
     Interp(Id<TemplateInterp>),
     For(Id<TemplateFor>),
@@ -25,7 +20,6 @@ pub enum AnyTemplatePart {
     Bogus(Id<Bogus>),
 }
 
-/// `${ stmts; tail }` — an interpolation is a block body.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TemplateInterp {
     pub open: Token!["${"],
@@ -34,7 +28,6 @@ pub struct TemplateInterp {
     pub close: Result<Token!["}"], Missing>,
 }
 
-/// `${for …}` body `${endfor}`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TemplateFor {
     pub open: Id<TemplateForOpen>,
@@ -50,7 +43,6 @@ pub struct TemplateForOpen {
     pub close: Result<Token!["}"], Missing>,
 }
 
-/// `${if c}` … `${else if d}` … `${else}` … `${endif}`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TemplateIf {
     pub open: Id<TemplateIfOpen>,
@@ -68,7 +60,6 @@ pub struct TemplateIfOpen {
     pub close: Result<Token!["}"], Missing>,
 }
 
-/// `${else if d}` and the parts it guards.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TemplateElif {
     pub open: Token!["${"],
@@ -79,7 +70,6 @@ pub struct TemplateElif {
     pub parts: List<AnyTemplatePart>,
 }
 
-/// `${else}` and the parts it guards.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TemplateElse {
     pub open: Token!["${"],
@@ -88,7 +78,6 @@ pub struct TemplateElse {
     pub parts: List<AnyTemplatePart>,
 }
 
-/// `${endfor}` / `${endif}`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TemplateEndTag {
     pub open: Token!["${"],

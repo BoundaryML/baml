@@ -1,16 +1,11 @@
-//! Every `.baml` file the repo owns lexes without panicking and reproduces
-//! its text exactly from its tokens — the lossless-substrate property the
-//! tree relies on, checked on real inputs rather than only on unit cases.
-
 use std::path::Path;
 
 use baml_syntax::lexer::lex;
 
-const ROOTS: [&str; 4] = [
+const ROOTS: [&str; 3] = [
     "../baml_tests/baml_src",
     "../baml_tests/projects",
     "../baml_builtins2/baml_std",
-    "../../tools/type_quiz",
 ];
 
 #[test]

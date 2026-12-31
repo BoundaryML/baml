@@ -14,10 +14,9 @@
 
 use baml_sdk::baml_bridge::{ArgumentError, EncodeError, Json, Map, OptionalArg, serde_json::json};
 use baml_sdk::go_json_tests::{
-    JsonAlias, JsonBox, call_json_callback_sync, default_json_sync, json_callback_kind_sync,
-    json_kind_sync, json_path_string_or_sync, json_path_string_sync, round_trip_json_alias_sync,
-    round_trip_json_box_sync, round_trip_json_list_sync, round_trip_json_map_sync,
-    round_trip_json_sync,
+    JsonAlias, JsonBox, call_json_callback, default_json, json_callback_kind, json_kind,
+    json_path_string, json_path_string_or, round_trip_json, round_trip_json_alias,
+    round_trip_json_box, round_trip_json_list, round_trip_json_map,
 };
 
 /// Every JSON arm the Rust projection carries, nested.
@@ -43,10 +42,10 @@ fn narrowing_object() -> Json {
     })
 }
 
-#[test]
-fn test_canonical_json_round_trips_at_top_level_and_through_alias() {
+#[tokio::test]
+async fn test_canonical_json_round_trips_at_top_level_and_through_alias() {
     let want = canonical_json_fixture();
-    let got = round_trip_json_sync(want.clone()).unwrap();
+    let got = round_trip_json(want.clone()).await.unwrap();
     assert_eq!(got, want);
     // Integral floats stay floats, ints stay ints, and object keys keep
     // their `serde_json::Map` order.
@@ -59,22 +58,22 @@ fn test_canonical_json_round_trips_at_top_level_and_through_alias() {
     );
 
     let alias: JsonAlias = want.clone();
-    assert_eq!(round_trip_json_alias_sync(alias).unwrap(), want);
+    assert_eq!(round_trip_json_alias(alias).await.unwrap(), want);
 
     for scalar in [json!(null), json!(false), json!(0), json!(-0.25), json!("")] {
-        assert_eq!(round_trip_json_sync(scalar.clone()).unwrap(), scalar);
+        assert_eq!(round_trip_json(scalar.clone()).await.unwrap(), scalar);
     }
 }
 
-#[test]
-fn test_canonical_json_composes_through_containers_and_classes() {
+#[tokio::test]
+async fn test_canonical_json_composes_through_containers_and_classes() {
     let list = vec![canonical_json_fixture(), json!([]), json!(null)];
-    assert_eq!(round_trip_json_list_sync(list.clone()).unwrap(), list);
+    assert_eq!(round_trip_json_list(list.clone()).await.unwrap(), list);
 
     let mut mapping = Map::new();
     mapping.insert("z".to_string(), json!({ "nested": [1, 2] }));
     mapping.insert("a".to_string(), json!(null));
-    let got = round_trip_json_map_sync(mapping.clone()).unwrap();
+    let got = round_trip_json_map(mapping.clone()).await.unwrap();
     assert_eq!(got, mapping);
     assert_eq!(got.keys().collect::<Vec<_>>(), ["z", "a"]);
 
@@ -84,7 +83,7 @@ fn test_canonical_json_composes_through_containers_and_classes() {
         mapping,
         nullable: Some(json!([1, "two"])),
     };
-    assert_eq!(round_trip_json_box_sync(full.clone()).unwrap(), full);
+    assert_eq!(round_trip_json_box(full.clone()).await.unwrap(), full);
 
     // `json?` is `Option<Json>`: BAML null decodes as `None`, including a
     // `Some(Json::Null)` the host sent (the same BAML value).
@@ -94,28 +93,29 @@ fn test_canonical_json_composes_through_containers_and_classes() {
         mapping: Map::new(),
         nullable: None,
     };
-    assert_eq!(round_trip_json_box_sync(empty.clone()).unwrap(), empty);
+    assert_eq!(round_trip_json_box(empty.clone()).await.unwrap(), empty);
     let explicit_null = JsonBox {
         nullable: Some(Json::Null),
         ..empty.clone()
     };
-    assert_eq!(round_trip_json_box_sync(explicit_null).unwrap(), empty);
+    assert_eq!(round_trip_json_box(explicit_null).await.unwrap(), empty);
 }
 
-#[test]
-fn test_canonical_json_defaults_and_callbacks() {
-    assert_eq!(default_json_sync(OptionalArg::Unset).unwrap(), Json::Null);
+#[tokio::test]
+async fn test_canonical_json_defaults_and_callbacks() {
+    assert_eq!(default_json(OptionalArg::Unset).await.unwrap(), Json::Null);
     assert_eq!(
-        default_json_sync(json!({ "x": 1 })).unwrap(),
+        default_json(json!({ "x": 1 })).await.unwrap(),
         json!({ "x": 1 })
     );
 
     // A callback's return value encodes like an argument, wide integers
     // included.
-    let result = call_json_callback_sync(
+    let result = call_json_callback(
         |value: Json| json!({ "seen": value, "extra": [1.5, null, u64::MAX] }),
         json!(["arg"]),
     )
+    .await
     .unwrap();
     assert_eq!(
         result,
@@ -123,29 +123,34 @@ fn test_canonical_json_defaults_and_callbacks() {
     );
 }
 
-#[test]
-fn test_host_supplied_json_supports_typed_narrowing() {
+#[tokio::test]
+async fn test_host_supplied_json_supports_typed_narrowing() {
     let object = narrowing_object();
 
-    assert_eq!(json_kind_sync(object.clone()).unwrap(), "object");
-    assert_eq!(json_kind_sync(json!([1])).unwrap(), "array");
-    assert_eq!(json_kind_sync(json!("text")).unwrap(), "string");
-    assert_eq!(json_kind_sync(json!(3)).unwrap(), "other");
+    assert_eq!(json_kind(object.clone()).await.unwrap(), "object");
+    assert_eq!(json_kind(json!([1])).await.unwrap(), "array");
+    assert_eq!(json_kind(json!("text")).await.unwrap(), "string");
+    assert_eq!(json_kind(json!(3)).await.unwrap(), "other");
 
     assert_eq!(
-        json_path_string_sync(object.clone(), ".type".to_string()).unwrap(),
+        json_path_string(object.clone(), ".type".to_string())
+            .await
+            .unwrap(),
         "ok"
     );
     assert_eq!(
-        json_path_string_sync(object.clone(), ".nested.list[1].deep".to_string()).unwrap(),
+        json_path_string(object.clone(), ".nested.list[1].deep".to_string())
+            .await
+            .unwrap(),
         "found"
     );
     assert_eq!(
-        json_path_string_or_sync(
+        json_path_string_or(
             object.clone(),
             ".missing".to_string(),
             "fallback".to_string()
         )
+        .await
         .unwrap(),
         "fallback"
     );
@@ -154,7 +159,8 @@ fn test_host_supplied_json_supports_typed_narrowing() {
     // missing-field throw surfaces typed like every declared throw; the
     // python port pins the same case as `BamlError` matching
     // "missing field".
-    let err = json_path_string_sync(object, ".absent".to_string())
+    let err = json_path_string(object, ".absent".to_string())
+        .await
         .expect_err("the missing-field throw must surface to the caller");
     let baml_sdk::baml_bridge::Error::Thrown { value, .. } = err else {
         panic!("expected the typed PathError throw, got {err}");
@@ -162,13 +168,13 @@ fn test_host_supplied_json_supports_typed_narrowing() {
     assert!(value.message.contains("missing field"), "{}", value.message);
 }
 
-#[test]
-fn test_json_returned_from_host_callback_supports_typed_narrowing() {
+#[tokio::test]
+async fn test_json_returned_from_host_callback_supports_typed_narrowing() {
     // json returned from a host callback converts on the host-return path
     // (no argument coercion pass); it must narrow identically.
-    let result =
-        json_callback_kind_sync(|value: Json| json!({ "wrapped": value }), json!("payload"))
-            .unwrap();
+    let result = json_callback_kind(|value: Json| json!({ "wrapped": value }), json!("payload"))
+        .await
+        .unwrap();
     assert_eq!(result, "object");
 }
 
@@ -178,39 +184,43 @@ fn nested_json(depth: usize) -> Json {
     (0..depth).fold(json!(1), |inner, _| Json::Array(vec![inner]))
 }
 
-#[test]
-fn test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument() {
+#[tokio::test]
+async fn test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument() {
     let shallow = nested_json(30);
-    assert_eq!(round_trip_json_sync(shallow.clone()).unwrap(), shallow);
-    // The wire carries at most 100 nested messages: a deeper value is
+    assert_eq!(round_trip_json(shallow.clone()).await.unwrap(), shallow);
+    // The native wire carries at most 256 nested levels: a deeper value is
     // refused as an invalid argument before anything is sent, however deep,
     // never a crash.
-    for depth in [60, 1000] {
-        let err = round_trip_json_sync(nested_json(depth)).expect_err("too deep for the wire");
+    for depth in [257, 1000] {
+        let err = round_trip_json(nested_json(depth))
+            .await
+            .expect_err("too deep for the wire");
         let baml_sdk::baml_bridge::Error::Argument(ArgumentError { name, error }) = &err else {
             panic!("expected an invalid-argument refusal at depth {depth}, got {err}");
         };
         assert_eq!(name, "value", "depth {depth}");
         assert!(
-            matches!(error, EncodeError::TooDeep { limit: 100 }),
+            matches!(error, EncodeError::TooDeep { limit: 256 }),
             "depth {depth}: {error}"
         );
     }
 }
 
-#[test]
-fn test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result() {
+#[tokio::test]
+async fn test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result() {
     let shallow = nested_json(30);
     let returned = shallow.clone();
     assert_eq!(
-        call_json_callback_sync(move |_: Json| returned.clone(), json!(null)).unwrap(),
+        call_json_callback(move |_: Json| returned.clone(), json!(null))
+            .await
+            .unwrap(),
         shallow
     );
     // A result too deep for the wire is the bridge's own failure, fatal to
     // the call as a `baml.panics.SdkPanic`: never a crash, never the
     // callable's broken contract, never a catchable error.
-    for depth in [60, 200] {
-        let result = call_json_callback_sync(move |_: Json| nested_json(depth), json!(null));
+    for depth in [257, 300] {
+        let result = call_json_callback(move |_: Json| nested_json(depth), json!(null)).await;
         let Err(baml_sdk::baml_bridge::Error::Panic { class_name, .. }) = &result else {
             panic!("depth {depth}: expected a panic, got {result:?}");
         };

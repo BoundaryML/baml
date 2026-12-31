@@ -1,11 +1,3 @@
-//! What the type algebra requires of a nominal head.
-//!
-//! A *head* is what a `Class`, `Enum`, `Interface`, or `TypeAlias` refers to —
-//! the `N` parameter of the [`Ty`](crate::Ty) family. The compiler spells it as
-//! a [`QualifiedTypeName`](crate::QualifiedTypeName); the runtime substitutes a
-//! heap-anchored handle. The algebra is written against this trait so one
-//! implementation serves both.
-
 /// A nominal type head the algebra can canonicalize over.
 ///
 /// Purely a bundle of bounds — a head is opaque to the algebra, which only ever
@@ -78,46 +70,14 @@ impl TaggedTypeName {
         Self { tag, name }
     }
 
-    /// A spelling with no identity yet: what a boundary that has only a name
-    /// (a host's wire type) hands the engine, which resolves it to a
-    /// declaration before anything compares it. Its tag is
-    /// [`UNKNOWN`](crate::typetag::UNKNOWN) — no head — so it must be
-    /// resolved, never used as a key.
-    #[must_use]
-    pub fn spelled(name: crate::TypeName) -> Self {
-        Self {
-            tag: crate::typetag::TypeTag::from_i64(crate::typetag::UNKNOWN),
-            name: crate::DeclarationName::Declared(name),
-        }
-    }
-
-    /// This head's identity.
     #[must_use]
     pub fn tag(&self) -> crate::typetag::TypeTag {
         self.tag
     }
 
-    /// What this head is called. Display data — never an identity; compare
-    /// [`tag`](Self::tag) instead.
     #[must_use]
     pub fn name(&self) -> &crate::DeclarationName {
         &self.name
-    }
-
-    /// What this head is *called*, for output labels and diagnostics. Two
-    /// distinct declarations can share one display name; that is exactly why it
-    /// is not the identity.
-    #[must_use]
-    pub fn display_name(&self) -> crate::Name {
-        self.name.display_name()
-    }
-
-    /// The qualified name, when this head names a declaration that has one.
-    /// `None` for an anonymous declaration — which has no spelling any lookup
-    /// could resolve, and must not be handed a fabricated one.
-    #[must_use]
-    pub fn declared(&self) -> Option<&crate::TypeName> {
-        self.name.declared()
     }
 }
 

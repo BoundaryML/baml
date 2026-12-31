@@ -1,7 +1,3 @@
-# Prek/pre-commit configuration
-# Install: prek install (or: pre-commit install)
-# Run manually: prek run --all-files
-
 fail_fast: false
 
 exclude: |
@@ -11,11 +7,10 @@ exclude: |
   )$
 
 repos:
-  # Fast built-in hooks (no network, no environment setup)
   - repo: builtin
     hooks:
       - id: no-commit-to-branch
-        args: [-b, canary, -b, main]
+        args: [-b, main]
         always_run: true
         fail_fast: true
 
@@ -39,9 +34,6 @@ repos:
 
   - repo: local
     hooks:
-      # Priority ordering:
-      # 1: Formatters and validators (fmt, stow) - format/validate generated code
-      # 2: Linters (clippy) - final checks on formatted code
 
       - id: grammar-single-source
         name: tmLanguage grammar single-source check
@@ -60,14 +52,6 @@ repos:
         files: ^baml_language/
         priority: 2
 
-      - id: clang-format-cpp
-        name: clang-format (C++ SDK)
-        entry: bash -c 'cd baml_language && mise run fmt-cpp'
-        language: system
-        pass_filenames: false
-        files: ^baml_language/(sdks/cpp/|sdk_tests/crates/cpp/).*\.(h|cc)$
-        priority: 2
-
       - id: baml-fmt-stdlib
         name: baml fmt (stdlib)
         entry: bash -c 'cd baml_language && mise run fmt-stdlib'
@@ -76,20 +60,12 @@ repos:
         files: ^baml_language/crates/baml_builtins2/baml_std/.*\.baml$
         priority: 2
 
-      - id: baml-fmt-type-quiz
-        name: baml fmt (type quiz)
-        entry: bash -c 'cd baml_language && mise run fmt-type-quiz'
-        language: system
-        pass_filenames: false
-        files: ^baml_language/tools/type_quiz/.*\.baml$
-        priority: 2
-
       - id: cargo-stow
         name: cargo stow
         entry: bash -c 'cd baml_language && mise run stow'
         language: system
         pass_filenames: false
-        files: ^baml_language/(Cargo\.toml|stow\.toml|crates/.*/Cargo\.toml|crates/tools_stow/)
+        files: ^baml_language/((.*/)?Cargo\.toml|stow\.toml|crates/tools_stow/)
         priority: 2
 
       - id: validate-markdown
@@ -119,11 +95,3 @@ repos:
         priority: 4
         stages: [manual]
 
-      # Temporarily disabled while the Hawk check is paused in CI.
-      # - id: cargo-hawk
-      #   name: cargo hawk (dead public)
-      #   entry: bash -c 'cd baml_language && scripts/hawk'
-      #   language: system
-      #   pass_filenames: false
-      #   files: ^baml_language/(.*\.rs|.*Cargo\.toml|Cargo\.lock|hawk\.toml|scripts/hawk)$
-      #   priority: 5

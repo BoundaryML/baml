@@ -1,5 +1,4 @@
-// utils.ts
-import { type TestResult } from './types';
+import type { TestResult } from './types';
 
 export function parseJSONL<T>(jsonl: string): T[] {
   // eslint-disable-next-line @typescript-eslint/no-unsafe-return
@@ -13,12 +12,12 @@ export function parseJSONL<T>(jsonl: string): T[] {
 }
 
 const MODEL_COSTS_PER_1M_TOKENS = {
+  'claude-3-5-sonnet-20240620': [3, 15],
+  'claude-3-haiku-20240307': [0.25, 1.25],
   'gpt-3.5-turbo-0125': [0.5, 1.5],
   'gpt-4o-2024-05-13': [5, 15],
   'gpt-4o-2024-08-06': [2.5, 10],
   'gpt-4o-mini-2024-07-18': [0.15, 0.6],
-  'claude-3-haiku-20240307': [0.25, 1.25],
-  'claude-3-5-sonnet-20240620': [3, 15],
   'ollama-llama3.1': [0, 0],
 };
 
@@ -82,22 +81,8 @@ export function calculateAccuracy(
 
   return {
     accuracy: total === 0 ? 0 : (valid / total) * 100,
-    input_tokens: input_tokens,
-    output_tokens: output_tokens,
     cost: calculateCost(input_tokens, output_tokens, model),
-    tps: {
-      avg: tps.length === 0 ? 0 : tps.reduce((a, b) => a + b) / tps.length,
-      std:
-        tps.length === 0
-          ? 0
-          : Math.sqrt(
-              tps.reduce(
-                (a, b) =>
-                  a + Math.pow(b - tps.reduce((a, b) => a + b) / tps.length, 2),
-                0,
-              ) / tps.length,
-            ),
-    },
+    input_tokens: input_tokens,
     latency: {
       avg:
         latency.length === 0
@@ -110,12 +95,23 @@ export function calculateAccuracy(
               latency.reduce(
                 (a, b) =>
                   a +
-                  Math.pow(
-                    b - latency.reduce((a, b) => a + b) / latency.length,
-                    2,
-                  ),
+                  (b - latency.reduce((a, b) => a + b) / latency.length) ** 2,
                 0,
               ) / latency.length,
+            ),
+    },
+    output_tokens: output_tokens,
+    tps: {
+      avg: tps.length === 0 ? 0 : tps.reduce((a, b) => a + b) / tps.length,
+      std:
+        tps.length === 0
+          ? 0
+          : Math.sqrt(
+              tps.reduce(
+                (a, b) =>
+                  a + (b - tps.reduce((a, b) => a + b) / tps.length) ** 2,
+                0,
+              ) / tps.length,
             ),
     },
   };
@@ -140,15 +136,15 @@ export const calculateContent = (
       tps: { avg: number };
     };
   } = {
-    data: {
-      bfcl: calculateAccuracy(results, selectedModel, selectedTestType, 'bfcl'),
-      baml: calculateAccuracy(results, selectedModel, selectedTestType, 'baml'),
-    },
     best: {
       accuracy: 0,
-      latency: { avg: 0 },
       cost: 0,
+      latency: { avg: 0 },
       tps: { avg: 0 },
+    },
+    data: {
+      baml: calculateAccuracy(results, selectedModel, selectedTestType, 'baml'),
+      bfcl: calculateAccuracy(results, selectedModel, selectedTestType, 'bfcl'),
     },
   };
 

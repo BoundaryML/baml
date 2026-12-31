@@ -3,9 +3,7 @@ import { z } from 'zod';
 
 export type JsonPrimitive = boolean | null | number | string;
 export type JsonValue =
-  | JsonPrimitive
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+  JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 
 const jsonNumberSchema = z.number();
 const nonFiniteNumberSchema = z.union([

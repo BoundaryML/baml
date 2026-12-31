@@ -14,7 +14,8 @@ import (
 	"time"
 
 	baml_sdk "baml.local/sdk/baml_sdk"
-	baml_go "github.com/boundaryml/baml-go"
+	"baml.local/sdk/baml_sdk/baml"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 type callbackLifetimeMarker struct{ id uint64 }
@@ -31,6 +32,7 @@ func waitForFinalizers(t *testing.T, finalized *atomic.Int64, want int64) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for finalized.Load() < want && time.Now().Before(deadline) {
+		_ = baml.SysCollectGarbage(context.Background())
 		runtime.GC()
 		runtime.Gosched()
 		time.Sleep(10 * time.Millisecond)
@@ -258,12 +260,12 @@ func Test_host_callable_structured_round_trips(t *testing.T) {
 
 func Test_host_callable_closed_union_round_trips(t *testing.T) {
 	ctx := context.Background()
-	input := baml_sdk.NewStringOrIntFromInt(7)
-	got, err := baml_sdk.HostCallableTestsCallUnionRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.StringOrInt) baml_sdk.StringOrInt {
+	input := baml_sdk.NewIntOrStringFromInt(7)
+	got, err := baml_sdk.HostCallableTestsCallUnionRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.IntOrString) baml_sdk.IntOrString {
 		if integer, ok := value.AsInt(); !ok || integer != 7 {
 			t.Fatalf("union callback input = %#v", value)
 		}
-		return baml_sdk.NewStringOrIntFromString("seven")
+		return baml_sdk.NewIntOrStringFromString("seven")
 	}, input)
 	if err != nil {
 		t.Fatal(err)
@@ -272,11 +274,11 @@ func Test_host_callable_closed_union_round_trips(t *testing.T) {
 		t.Fatalf("union callback output = %#v", got)
 	}
 
-	nullable, err := baml_sdk.HostCallableTestsCallNullableUnionRoundtripCallback(ctx, func(_ context.Context, value *baml_sdk.StringOrInt) *baml_sdk.StringOrInt {
+	nullable, err := baml_sdk.HostCallableTestsCallNullableUnionRoundtripCallback(ctx, func(_ context.Context, value *baml_sdk.IntOrString) *baml_sdk.IntOrString {
 		if value != nil {
 			t.Fatalf("nullable union input = %#v; want nil", value)
 		}
-		result := baml_sdk.NewStringOrIntFromInt(11)
+		result := baml_sdk.NewIntOrStringFromInt(11)
 		return &result
 	}, nil)
 	if err != nil || nullable == nil {
@@ -285,7 +287,7 @@ func Test_host_callable_closed_union_round_trips(t *testing.T) {
 	if integer, ok := nullable.AsInt(); !ok || integer != 11 {
 		t.Fatalf("nullable union arm = %#v", nullable)
 	}
-	nullable, err = baml_sdk.HostCallableTestsCallNullableUnionRoundtripCallback(ctx, func(context.Context, *baml_sdk.StringOrInt) *baml_sdk.StringOrInt {
+	nullable, err = baml_sdk.HostCallableTestsCallNullableUnionRoundtripCallback(ctx, func(context.Context, *baml_sdk.IntOrString) *baml_sdk.IntOrString {
 		return nil
 	}, nullable)
 	if err != nil || nullable != nil {
@@ -295,12 +297,12 @@ func Test_host_callable_closed_union_round_trips(t *testing.T) {
 
 func Test_host_callable_closed_union_containers_and_nominal_arms(t *testing.T) {
 	ctx := context.Background()
-	listInput := []baml_sdk.StringOrInt{
-		baml_sdk.NewStringOrIntFromString("one"),
-		baml_sdk.NewStringOrIntFromInt(2),
+	listInput := []baml_sdk.IntOrString{
+		baml_sdk.NewIntOrStringFromString("one"),
+		baml_sdk.NewIntOrStringFromInt(2),
 	}
-	list, err := baml_sdk.HostCallableTestsCallUnionListRoundtripCallback(ctx, func(_ context.Context, values []baml_sdk.StringOrInt) []baml_sdk.StringOrInt {
-		return append(values, baml_sdk.NewStringOrIntFromString("three"))
+	list, err := baml_sdk.HostCallableTestsCallUnionListRoundtripCallback(ctx, func(_ context.Context, values []baml_sdk.IntOrString) []baml_sdk.IntOrString {
+		return append(values, baml_sdk.NewIntOrStringFromString("three"))
 	}, listInput)
 	if err != nil || len(list) != 3 {
 		t.Fatalf("nested union list = %#v, %v", list, err)
@@ -309,10 +311,10 @@ func Test_host_callable_closed_union_containers_and_nominal_arms(t *testing.T) {
 		t.Fatalf("nested union list arm = %#v", list[2])
 	}
 
-	unionMap, err := baml_sdk.HostCallableTestsCallUnionMapRoundtripCallback(ctx, func(_ context.Context, values map[string]baml_sdk.StringOrInt) map[string]baml_sdk.StringOrInt {
-		values["answer"] = baml_sdk.NewStringOrIntFromInt(42)
+	unionMap, err := baml_sdk.HostCallableTestsCallUnionMapRoundtripCallback(ctx, func(_ context.Context, values map[string]baml_sdk.IntOrString) map[string]baml_sdk.IntOrString {
+		values["answer"] = baml_sdk.NewIntOrStringFromInt(42)
 		return values
-	}, map[string]baml_sdk.StringOrInt{"label": baml_sdk.NewStringOrIntFromString("ok")})
+	}, map[string]baml_sdk.IntOrString{"label": baml_sdk.NewIntOrStringFromString("ok")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,33 +322,33 @@ func Test_host_callable_closed_union_containers_and_nominal_arms(t *testing.T) {
 		t.Fatalf("nested union map arm = %#v", unionMap["answer"])
 	}
 
-	person := baml_sdk.NewStringOrHostCallableTestsPersonOrHostCallableTestsCallbackMoodFromHostCallableTestsPerson(
+	person := baml_sdk.NewCallbackMoodOrPersonOrStringFromPerson(
 		baml_sdk.HostCallableTestsPerson{Name: "Ada", Age: 37},
 	)
-	nominal, err := baml_sdk.HostCallableTestsCallNominalUnionRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.StringOrHostCallableTestsPersonOrHostCallableTestsCallbackMood) baml_sdk.StringOrHostCallableTestsPersonOrHostCallableTestsCallbackMood {
-		if gotPerson, ok := value.AsHostCallableTestsPerson(); !ok || gotPerson.Name != "Ada" {
+	nominal, err := baml_sdk.HostCallableTestsCallNominalUnionRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.CallbackMoodOrPersonOrString) baml_sdk.CallbackMoodOrPersonOrString {
+		if gotPerson, ok := value.AsPerson(); !ok || gotPerson.Name != "Ada" {
 			t.Fatalf("nominal union input = %#v", value)
 		}
-		return baml_sdk.NewStringOrHostCallableTestsPersonOrHostCallableTestsCallbackMoodFromHostCallableTestsCallbackMood(
+		return baml_sdk.NewCallbackMoodOrPersonOrStringFromCallbackMood(
 			baml_sdk.HostCallableTestsCallbackMoodHAPPY,
 		)
 	}, person)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mood, ok := nominal.AsHostCallableTestsCallbackMood(); !ok || mood != baml_sdk.HostCallableTestsCallbackMoodHAPPY {
+	if mood, ok := nominal.AsCallbackMood(); !ok || mood != baml_sdk.HostCallableTestsCallbackMoodHAPPY {
 		t.Fatalf("nominal union output = %#v", nominal)
 	}
 }
 
 func Test_host_callable_closed_union_literal_optional_and_selected_empty_container_arms(t *testing.T) {
 	ctx := context.Background()
-	literalInput := baml_sdk.NewIntOrStringLiteralcd322617OrStringLiteral6ca6c75cFromStringLiteralcd322617()
-	literal, err := baml_sdk.HostCallableTestsCallLiteralUnionRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.IntOrStringLiteralcd322617OrStringLiteral6ca6c75c) baml_sdk.IntOrStringLiteralcd322617OrStringLiteral6ca6c75c {
-		if text, ok := value.AsStringLiteralcd322617(); !ok || text != "first" {
+	literalInput := baml_sdk.NewFirstOrIntOrSecondFromFirst()
+	literal, err := baml_sdk.HostCallableTestsCallLiteralUnionRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.FirstOrIntOrSecond) baml_sdk.FirstOrIntOrSecond {
+		if text, ok := value.AsFirst(); !ok || text != "first" {
 			t.Fatalf("literal union input = %#v", value)
 		}
-		return baml_sdk.NewIntOrStringLiteralcd322617OrStringLiteral6ca6c75cFromInt(9)
+		return baml_sdk.NewFirstOrIntOrSecondFromInt(9)
 	}, literalInput)
 	if err != nil {
 		t.Fatal(err)
@@ -375,12 +377,12 @@ func Test_host_callable_closed_union_literal_optional_and_selected_empty_contain
 		t.Fatalf("optional union states = %#v, %v", states, err)
 	}
 
-	emptyInts := baml_sdk.NewStringListOrIntListFromIntList([]int64{})
-	emptyStrings, err := baml_sdk.HostCallableTestsCallOverlappingContainerUnionCallback(ctx, func(_ context.Context, value baml_sdk.StringListOrIntList) baml_sdk.StringListOrIntList {
+	emptyInts := baml_sdk.NewIntListOrStringListFromIntList([]int64{})
+	emptyStrings, err := baml_sdk.HostCallableTestsCallOverlappingContainerUnionCallback(ctx, func(_ context.Context, value baml_sdk.IntListOrStringList) baml_sdk.IntListOrStringList {
 		if integers, ok := value.AsIntList(); !ok || len(integers) != 0 {
 			t.Fatalf("selected empty int-list arm = %#v", value)
 		}
-		return baml_sdk.NewStringListOrIntListFromStringList([]string{})
+		return baml_sdk.NewIntListOrStringListFromStringList([]string{})
 	}, emptyInts)
 	if err != nil {
 		t.Fatal(err)

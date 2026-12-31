@@ -1,14 +1,9 @@
-//! Phase 1 input validation and dependency locator binding.
-
 use baml_base::LangPackage;
 use baml_type::wire::{Dependencies, Digest};
 use rustc_hash::FxHashSet;
 
 use crate::types::{MirLinkError, MirPackageInput, PackageIdx, PackageKind};
 
-/// Validate package-graph structural invariants, module integrity, and
-/// `meta_digest` equality, then bind every package's `dependencies: Vec<Locator>`
-/// into a `DepSlot`-indexed `Vec<PackageIdx>` (`bound[0] = self`).
 pub(crate) fn validate_and_bind(
     inputs: &[MirPackageInput<'_>],
     root_package: PackageIdx,
@@ -26,7 +21,6 @@ pub(crate) fn validate_and_bind(
         ));
     }
 
-    // 1. Validate language-package uniqueness, edges, modules, and meta digests.
     let mut seen_languages = FxHashSet::default();
     let mut meta_digests = Vec::with_capacity(inputs.len());
 
@@ -66,7 +60,16 @@ pub(crate) fn validate_and_bind(
                 source,
             })?;
 
-        let actual = input.meta.payload_digest();
+        debug_assert!(
+            input
+                .meta_digest
+                .is_none_or(|known| known == input.meta.payload_digest()),
+            "the caller's digest of package `{}`'s interface is of another one",
+            input.display_name
+        );
+        let actual = input
+            .meta_digest
+            .unwrap_or_else(|| input.meta.payload_digest());
         if input.module.meta_digest != actual {
             return Err(MirLinkError::MetaDigestMismatch {
                 package: input.display_name.clone(),
@@ -77,7 +80,6 @@ pub(crate) fn validate_and_bind(
         meta_digests.push(actual);
     }
 
-    // 2. Bind each package's dependency slots by the edges that lead to them.
     let mut bound_all = Vec::with_capacity(inputs.len());
     for (pkg_index, input) in inputs.iter().enumerate() {
         let owner = PackageIdx::of(pkg_index);
@@ -95,7 +97,6 @@ fn find_language_package(inputs: &[MirPackageInput<'_>], lang: LangPackage) -> O
         .find_map(|(i, pkg)| (pkg.kind == PackageKind::Language(lang)).then(|| PackageIdx::of(i)))
 }
 
-/// A link's packages, as a dependency table is bound against them.
 struct LinkGraph<'a, 'p> {
     inputs: &'a [MirPackageInput<'p>],
     meta_digests: &'a [Digest],
@@ -108,7 +109,6 @@ impl baml_type::wire::PackageGraph for LinkGraph<'_, '_> {
         find_language_package(self.inputs, language)
     }
 
-    /// A language package is bound by identity, never through an edge.
     fn edge(&self, from: PackageIdx, edge: &baml_base::Name) -> Option<PackageIdx> {
         self.inputs[from.as_usize()]
             .edges

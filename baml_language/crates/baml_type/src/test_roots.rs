@@ -20,7 +20,6 @@ struct World {
     roots: HashMap<String, SourceRoot>,
 }
 
-/// Spellings every test may use, created in this (alphabetical) order.
 const PRELUDE: [&str; 8] = ["ai", "app", "baml", "dep", "me", "other", "reflect", "user"];
 
 static WORLD: LazyLock<Mutex<World>> = LazyLock::new(|| {
@@ -53,8 +52,6 @@ fn create(world: &mut World, package: &str) -> SourceRoot {
     root
 }
 
-/// The test root spelled `package`, created on first use and stable for the
-/// rest of the process.
 pub(crate) fn root(package: &str) -> SourceRoot {
     let mut world = WORLD
         .lock()
@@ -65,19 +62,14 @@ pub(crate) fn root(package: &str) -> SourceRoot {
     create(&mut world, package)
 }
 
-/// A head at the root namespace of the nameless workspace root — the
-/// compile-time counterpart of the wire's `TypeName::local`.
 pub(crate) fn local(name: Name) -> DeclName {
     DeclName::in_root(root("user"), Vec::new(), name)
 }
 
-/// The shape of the wire constructor `QualifiedTypeName::new(pkg, ns, name)`,
-/// so a test written against it reads the same with a test root.
 pub(crate) fn new(package: Name, namespace: Vec<Name>, name: Name) -> DeclName {
     DeclName::in_root(root(package.as_str()), namespace, name)
 }
 
-/// The language-root table over the test roots.
 pub(crate) fn lang() -> LangRoots {
     LangPackage::ALL
         .into_iter()
@@ -86,17 +78,14 @@ pub(crate) fn lang() -> LangRoots {
         })
 }
 
-/// `Class(name)` at the nameless workspace root, no type args.
 pub(crate) fn class(name: &str) -> Ty {
     Ty::Class(local(Name::new(name)), Box::new([]))
 }
 
-/// `Class(name, args)` at the nameless workspace root.
 pub(crate) fn class_with_args(name: &str, args: Vec<Ty>) -> Ty {
     Ty::Class(local(Name::new(name)), args.into())
 }
 
-/// The alias-equivalence context over `aliases` with the test language roots.
 pub(crate) fn alias_ctx(aliases: &std::collections::HashMap<DeclName, Ty>) -> AliasEquivCtx<'_> {
     AliasEquivCtx {
         aliases,
@@ -104,3 +93,38 @@ pub(crate) fn alias_ctx(aliases: &std::collections::HashMap<DeclName, Ty>) -> Al
         tuple_elements: crate::unify::TupleElements::StopAtDisjoint,
     }
 }
+
+/// One type holding `$child` in every position a type can hold another, with
+/// a projection's pins named `$pins` in that order. `$ty` is a family member.
+macro_rules! in_every_position {
+    ($ty:ident, $param:ident, $interface:ident, $head:expr, $pins:expr, $child:expr) => {{
+        let head = || $head;
+        let one = || Box::new([$child]);
+        let boxed = || Box::new($child);
+        $ty::Tuple(Box::new([
+            $ty::Class(head(), one()),
+            $ty::Interface(head(), one(), Box::new([(Name::new("Item"), $child)])),
+            $ty::List(boxed()),
+            $ty::Map {
+                key: boxed(),
+                value: boxed(),
+            },
+            $ty::Future(boxed(), boxed()),
+            $ty::Function {
+                params: Box::new([crate::$param::optional(Some(Name::new("x")), $child)]),
+                ret: boxed(),
+                throws: boxed(),
+            },
+            $ty::AssociatedTypeProjection {
+                base: boxed(),
+                interface: Box::new(crate::$interface {
+                    name: head(),
+                    generics: one(),
+                    associated_types: Box::new($pins.map(|pin| (Name::new(pin), $child))),
+                }),
+                member: Name::new("Out"),
+            },
+        ]))
+    }};
+}
+pub(crate) use in_every_position;

@@ -18,18 +18,16 @@ fn rust_classes_of_two_packages() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rust_class_packages");
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rust_class_packages");
     copy_sources(&workspace, &copy);
-    for command in [["check", "--rust"], ["test", "--native"]] {
+    for command in [["check", "--rust"].as_slice(), ["test"].as_slice()] {
         // Compiled BAML cannot switch between tasks on Windows yet.
         if cfg!(windows) && command[0] == "test" {
             continue;
         }
-        let output = run(&copy, &command);
+        let output = run(&copy, command);
         assert!(output.status.success(), "{command:?}\n{}", text(&output));
     }
 }
 
-/// Makes `to` the same as `from`, except for the output of baml and Cargo,
-/// which are kept for the next run.
 fn copy_sources(from: &Path, to: &Path) {
     let sources_in = |folder: &Path| {
         let entries = fs::read_dir(folder).unwrap().map(Result::unwrap);

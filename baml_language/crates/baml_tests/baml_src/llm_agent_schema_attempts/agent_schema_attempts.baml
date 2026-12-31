@@ -1,9 +1,19 @@
 // Offline LLM regressions for the schema-correction budget on the real ai.Agent.
 // InvalidSchemaClient always returns a complete turn that cannot parse as int.
 
-function SchemaAttemptSpec() -> int {
-    client: "openai/gpt-4o-mini"
-    prompt: `Return one integer. ${ctx.output_format()}`
+function SchemaAttemptSpec_spec() -> ai.FunctionSpec<int> {
+    ai.FunctionSpec<int> {
+        spec_name: "SchemaAttemptSpec",
+        target_function: SchemaAttemptSpec,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Return one integer. ${ctx.output_format()}`,
+    }
+}
+
+function SchemaAttemptSpec(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> int {
+    SchemaAttemptSpec_spec().call(client = client, on_event = on_event)
 }
 
 class InvocationProbe {
@@ -44,7 +54,7 @@ class InvalidSchemaClient {
 }
 
 function run_invalid_schema(agent: ai.Agent) -> string {
-    let _ = agent.run(SchemaAttemptSpec@spec());
+    let _ = agent.run(SchemaAttemptSpec_spec());
     "accepted"
 }
 
@@ -190,11 +200,11 @@ function direct_call_raw_output(client: ai.Client) -> string {
 }
 
 function spec_call_raw_output(client: ai.Client) -> string {
-    let value = SchemaAttemptSpec@spec().call(client = client);
+    let value = SchemaAttemptSpec_spec().call(client = client);
     `accepted ${value}`
 }
 
-test "direct LLM function call makes one request and throws the first reply" {
+test "a spec's `.call` makes one request and throws the first reply" {
     let probe = InvocationProbe { count: 0 };
     let raw_output = direct_call_raw_output(sequenced_client(probe)) catch (e) {
         ai.errors.ParseFailed => e.raw_output,
@@ -218,6 +228,6 @@ test "opt-in re-ask on a spec recovers with the second reply" {
     let probe = InvocationProbe { count: 0 };
     let agent = ai.Agent.new(client = sequenced_client(probe), schema_attempts = 2);
 
-    assert.equal(agent.run(SchemaAttemptSpec@spec()).value, 42);
+    assert.equal(agent.run(SchemaAttemptSpec_spec()).value, 42);
     assert.equal(probe.count, 2)
 }

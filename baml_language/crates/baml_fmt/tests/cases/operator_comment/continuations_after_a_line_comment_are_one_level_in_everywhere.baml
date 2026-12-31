@@ -7,8 +7,9 @@ const K // c
 class C {
     x // c
     : int,
+    @alias("y")
     y: int // c
-    @alias("y"),
+    ,
 }
 
 implement I for C {

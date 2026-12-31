@@ -24,23 +24,23 @@ from baml_sdk.generic_tests import (
     GenericRecursive,
     ContainerShapes,
     NamedStatic,
-    identity_sync,
-    second_of_sync,
-    tag_or_value_sync,
-    list_head_sync,
-    choose_sync,
-    read_items_sync,
-    make_triple_sync,
-    extract_sync,
-    wrap_sync,
-    parse_as_sync,
-    consume_int_wrapper_sync,
-    one_type_arg_sync,
-    two_type_args_sync,
-    make_int_box_sync,
-    make_int_container_sync,
-    make_nested_box_sync,
-    make_int_str_bool_triple_sync,
+    identity,
+    second_of,
+    tag_or_value,
+    list_head,
+    choose,
+    read_items,
+    make_triple,
+    extract,
+    wrap,
+    parse_as,
+    consume_int_wrapper,
+    one_type_arg,
+    two_type_args,
+    make_int_box,
+    make_int_container,
+    make_nested_box,
+    make_int_str_bool_triple,
 )
 
 
@@ -52,22 +52,22 @@ from baml_sdk.generic_tests import (
 # --- identity<T>(x: T) -> T : single TypeVar --------------------------------
 
 
-def test_generic_calls_identity_explicit():
-    assert identity_sync[int](5) == 5
-    assert identity_sync[str]("hi") == "hi"
+async def test_generic_calls_identity_explicit():
+    assert await identity[int](5) == 5
+    assert await identity[str]("hi") == "hi"
 
     pair = StringIntPair(my_string="a", my_int=1)
-    assert identity_sync[StringIntPair](pair) == pair
+    assert await identity[StringIntPair](pair) == pair
 
     box = GenericBox[GenericBox[str]](value=GenericBox[str](value="hello"))
-    assert identity_sync[GenericBox[GenericBox[str]]](box) == box
+    assert await identity[GenericBox[GenericBox[str]]](box) == box
 
     triple = GenericTriple[GenericBox[str], float, bool](
         first=GenericBox[str](value="hello"),
         second=[1.1, 2.2],
         third={"lorem": True, "ipsum": False},
     )
-    assert identity_sync[GenericTriple[GenericBox[str], float, bool]](triple) == triple
+    assert await identity[GenericTriple[GenericBox[str], float, bool]](triple) == triple
 
 
 async def test_generic_calls_identity_async_explicit():
@@ -79,22 +79,22 @@ async def test_generic_calls_identity_async_explicit():
 # --- tag_or_value<T>(x: T | string | null) -> string : TypeVar in a union ---
 
 
-def test_generic_calls_tag_or_value_explicit():
+async def test_generic_calls_tag_or_value_explicit():
     # `tag_or_value` reflects its bound `T` back as a string; `x` must inhabit
     # the substituted `T | string | null`. Proves `T` is bound from the
     # subscript.
-    assert tag_or_value_sync[int](5) == "int"
-    assert tag_or_value_sync[str]("plain") == "string"
+    assert await tag_or_value[int](5) == "int"
+    assert await tag_or_value[str]("plain") == "string"
     pair = StringIntPair(my_string="b", my_int=2)
-    assert "StringIntPair" in tag_or_value_sync[StringIntPair](pair)
+    assert "StringIntPair" in await tag_or_value[StringIntPair](pair)
 
 
 # --- make_triple<A, B, C>(...) -> GenericTriple<A, B, C> : multiple TypeVars -
 
 
-def test_generic_calls_make_triple_explicit():
+async def test_generic_calls_make_triple_explicit():
     # A=int, B=str, C=bool, bound positionally by the subscript.
-    t = make_triple_sync[int, str, bool](1, ["a", "b"], {"k": True})
+    t = await make_triple[int, str, bool](1, ["a", "b"], {"k": True})
     assert isinstance(t, GenericTriple)
     assert t.first == 1
     assert t.second == ["a", "b"]
@@ -106,19 +106,19 @@ def test_generic_calls_make_triple_explicit():
 # cleanest proof the inbound path does not rely on argument inference.
 
 
-def test_generic_calls_one_type_arg_explicit():
-    assert one_type_arg_sync[int]() == "int"
-    assert one_type_arg_sync[str]() == "string"
+async def test_generic_calls_one_type_arg_explicit():
+    assert await one_type_arg[int]() == "int"
+    assert await one_type_arg[str]() == "string"
     # Nested generic binding must encode fully (base class + concrete arg).
-    nested = one_type_arg_sync[GenericBox[int]]()
+    nested = await one_type_arg[GenericBox[int]]()
     assert "GenericBox" in nested and "int" in nested
 
 
-def test_generic_calls_two_type_args_explicit():
-    assert two_type_args_sync[int, str]() == "int | string"
+async def test_generic_calls_two_type_args_explicit():
+    assert await two_type_args[int, str]() == "int | string"
 
 
-def test_generic_calls_generic_free_fn_requires_binding():
+async def test_generic_calls_generic_free_fn_requires_binding():
     # Inbound-inference is now on, so a bare generic call no longer raises in the
     # SDK. But `one_type_arg<T>()` / `two_type_args<A,B>()` are return/body-only:
     # NO argument carries the TypeVar, so inference finds no evidence and the
@@ -130,17 +130,17 @@ def test_generic_calls_generic_free_fn_requires_binding():
     # test_one_type_arg_explicit / test_two_type_args_explicit. Inference of
     # value-carried TypeVars lives in test_generic_inference.py.)
     with pytest.raises(TypeError) as exc_one:
-        one_type_arg_sync()
+        await one_type_arg()
     assert "could not infer a type" in str(exc_one.value)
     assert "one_type_arg" in str(exc_one.value)
     with pytest.raises(TypeError) as exc_two:
-        two_type_args_sync()
+        await two_type_args()
     assert "could not infer a type" in str(exc_two.value)
 
 
 def test_generic_calls_subscript_wrong_arity_raises():
     with pytest.raises(TypeError) as exc:
-        two_type_args_sync[int]()  # needs two type args
+        two_type_args[int]()  # needs two type args
     assert str(exc.value) == "expected 2 type argument(s) for ['A', 'B'], got 1"
 
 
@@ -152,11 +152,11 @@ def test_generic_calls_subscript_wrong_arity_raises():
 # --- consume_int_wrapper(x: GenericBox<int>) -> int : fully-bound TypeVar ----
 
 
-def test_generic_calls_consume_int_wrapper_baseline():
+async def test_generic_calls_consume_int_wrapper_baseline():
     # No binding of any kind: a concretely-instantiated `GenericBox<int>` flows
     # in and the `int` field flows back out. Anchors the suite — if this breaks,
     # the generic *class* boundary regressed independent of TypeVar binding.
-    assert consume_int_wrapper_sync(GenericBox[int](value=9)) == 9
+    assert await consume_int_wrapper(GenericBox[int](value=9)) == 9
 
 
 # --- GenericBox<T>.get(self) -> string : class TypeVar from the receiver -----
@@ -164,20 +164,20 @@ def test_generic_calls_consume_int_wrapper_baseline():
 # so there's nothing to subscript — `T` rides on the parameterized receiver.
 
 
-def test_generic_calls_genericbox_get_explicit():
+async def test_generic_calls_genericbox_get_explicit():
     # `GenericBox[int](...)` carries the type arg; the host recovers it from the
     # receiver and seeds it as the method frame's class-level `T`.
     b = GenericBox[int](value=5)
-    assert b.get_sync() == "int"
+    assert await b.get() == "int"
 
 
 # --- GenericBox<T>.pair_with<U>(self, other: U) -> string : class T + method U
 
 
-def test_generic_calls_genericbox_pair_with_explicit():
+async def test_generic_calls_genericbox_pair_with_explicit():
     # `T` from the `GenericBox[int]` receiver, `U` from the method subscript.
     b = GenericBox[int](value=5)
-    assert b.pair_with_sync[str]("hello world") == "int | string"
+    assert await b.pair_with[str]("hello world") == "int | string"
 
 
 # --- GenericBox<T>.new<V>(value: V) -> GenericBox<V> : generic STATIC method --
@@ -185,18 +185,29 @@ def test_generic_calls_genericbox_pair_with_explicit():
 # class type args ride along.
 
 
-def test_generic_calls_genericbox_new_static_explicit():
-    box = GenericBox.new_sync[int](value=5)
+async def test_generic_calls_genericbox_new_static_explicit():
+    box = await GenericBox.new[int](value=5)
     assert isinstance(box, GenericBox)
     assert box.value == 5
 
 
-def test_generic_calls_generic_static_infers_binding():
+# SDK_PARITY_LINT(skip): the class-TypeVar static is covered by Go's Test_generic methods test and by Python and TypeScript here (review/gap-ledger)
+async def test_generic_calls_genericbox_static_class_type_param():
+    # `static_echo(value: T) -> T` uses its class's `T` with no receiver: the
+    # value binds it, or `_types=` names it; `static_pair(left: T, right: U)`
+    # binds both from the values.
+    assert await GenericBox.static_echo(11) == 11
+    assert await GenericBox.static_echo("x") == "x"
+    assert await GenericBox.static_echo(11, _types={"T": int}) == 11  # pyright: ignore[reportCallIssue]
+    assert await GenericBox.static_pair(11, "text") == "int | string"
+
+
+async def test_generic_calls_generic_static_infers_binding():
     # A generic static method's own `V` appears in a parameter (`value: V`), so
     # a bare call now INFERS it from the value — no subscript needed. (Was a hard
     # SDK error pre-inference; see test_generic_inference.py for the inference
     # suite. The explicit subscript form still works above.)
-    box = GenericBox.new_sync(value=5)
+    box = await GenericBox.new(value=5)
     assert isinstance(box, GenericBox)
     assert box.value == 5
 
@@ -207,19 +218,19 @@ def test_generic_calls_generic_static_infers_binding():
 # case the named wire exists for (01pt5).
 
 
-def test_generic_calls_named_static_distinct_typevar_names():
-    assert NamedStatic.make_sync[int, str](1, "x") == "int | string"
+async def test_generic_calls_named_static_distinct_typevar_names():
+    assert await NamedStatic.make[int, str](1, "x") == "int | string"
 
 
 # --- Negative: an instance method needing class args on an UN-parameterized
 # receiver must raise (the class TypeVars can't be recovered).
 
 
-def test_generic_calls_instance_method_unparameterized_receiver_raises():
+async def test_generic_calls_instance_method_unparameterized_receiver_raises():
     # `GenericBox(value=5)` (no `[int]`) carries no concrete class type args, so
     # `pair_with`'s class `T` can't be recovered host-side.
     with pytest.raises(TypeError) as exc:
-        GenericBox(value=5).pair_with_sync[str]("x")
+        await GenericBox(value=5).pair_with[str]("x")
     assert str(exc.value) == (
         "_types= on a generic method requires a receiver that carries its "
         "class type args (a reference, or a parameterized Pydantic instance)"
@@ -230,12 +241,12 @@ def test_generic_calls_instance_method_unparameterized_receiver_raises():
 # Nested generic. Binding-sensitive: body is `reflect.Type.of<A|B|C|D>()`.
 
 
-def test_generic_calls_extract_explicit():
+async def test_generic_calls_extract_explicit():
     pair = GenericPair[GenericPair[int, str], GenericPair[bool, float]](
         first=GenericPair[int, str](first=1, second="a"),
         second=GenericPair[bool, float](first=True, second=1.5),
     )
-    assert extract_sync[int, str, bool, float](pair) == ("int | string | bool | float")
+    assert await extract[int, str, bool, float](pair) == ("int | string | bool | float")
 
 
 # ===========================================================================
@@ -246,11 +257,11 @@ def test_generic_calls_extract_explicit():
 # --- parse_as<T>(source: string) -> T : return-position-only TypeVar --------
 
 
-def test_generic_calls_parse_as_explicit():
+async def test_generic_calls_parse_as_explicit():
     # `T` bound by the host via the subscript (Python surface for `$types`).
-    pair = parse_as_sync[StringIntPair]('{"my_string": "x", "my_int": 3}')
+    pair = await parse_as[StringIntPair]('{"my_string": "x", "my_int": 3}')
     assert pair == StringIntPair(my_string="x", my_int=3)
-    assert parse_as_sync[int]("42") == 42
+    assert await parse_as[int]("42") == 42
 
 
 # ===========================================================================
@@ -261,35 +272,35 @@ def test_generic_calls_parse_as_explicit():
 # --- second_of<T>(p: GenericPair<int, T>) -> T : partially-bound class param -
 
 
-def test_generic_calls_second_of_explicit():
-    assert second_of_sync[str](GenericPair[int, str](first=1, second="hi")) == "hi"
+async def test_generic_calls_second_of_explicit():
+    assert await second_of[str](GenericPair[int, str](first=1, second="hi")) == "hi"
     pair = StringIntPair(my_string="z", my_int=9)
     p = GenericPair[int, StringIntPair](first=0, second=pair)
-    assert second_of_sync[StringIntPair](p) == pair
+    assert await second_of[StringIntPair](p) == pair
 
 
 # --- list_head<T>(list: GenericRecursive<T>) -> T : recursive generic arg ----
 
 
-def test_generic_calls_list_head_explicit():
+async def test_generic_calls_list_head_explicit():
     linked_list = GenericRecursive[int](
         value=7, next=GenericRecursive[int](value=8, next=None)
     )
-    assert list_head_sync[int](linked_list) == 7
+    assert await list_head[int](linked_list) == 7
 
 
 # --- choose<T>(left: T, right: T) -> T : unification across two args ---------
 
 
-def test_generic_calls_choose_explicit():
-    assert choose_sync[int](1, 2) == 1
-    assert choose_sync[str]("a", "b") == "a"
+async def test_generic_calls_choose_explicit():
+    assert await choose[int](1, 2) == 1
+    assert await choose[str]("a", "b") == "a"
 
 
 # --- read_items<T>(shape: ContainerShapes<T>) -> T[] : one T, many fields ----
 
 
-def test_generic_calls_read_items_explicit():
+async def test_generic_calls_read_items_explicit():
     container = ContainerShapes[int](
         item=1,
         items=[1, 2, 3],
@@ -297,7 +308,7 @@ def test_generic_calls_read_items_explicit():
         maybe=None,
         mixed=None,
     )
-    assert read_items_sync[int](container) == [1, 2, 3]
+    assert await read_items[int](container) == [1, 2, 3]
 
 
 # ===========================================================================
@@ -308,8 +319,8 @@ def test_generic_calls_read_items_explicit():
 # --- wrap<T>(x: T) -> GenericBox<T> : bind `T`, return a generic over it ------
 
 
-def test_generic_calls_wrap_explicit():
-    w = wrap_sync[int](5)
+async def test_generic_calls_wrap_explicit():
+    w = await wrap[int](5)
     assert isinstance(w, GenericBox)
     assert w.value == 5
 
@@ -337,8 +348,8 @@ def _type_args(obj):
 # --- make_int_box() -> GenericBox<int> : one TypeVar, used once -------------
 
 
-def test_generic_calls_make_int_box_reified():
-    box = make_int_box_sync()
+async def test_generic_calls_make_int_box_reified():
+    box = await make_int_box()
     assert isinstance(box, GenericBox)
     assert _type_args(box) == (int,)
     assert box.value == 7
@@ -349,8 +360,8 @@ def test_generic_calls_make_int_box_reified():
 # optional, union) — the host must decode all of them off one instance.
 
 
-def test_generic_calls_make_int_container_reified():
-    c = make_int_container_sync()
+async def test_generic_calls_make_int_container_reified():
+    c = await make_int_container()
     assert isinstance(c, ContainerShapes)
     assert _type_args(c) == (int,)
     assert c.item == 1
@@ -365,8 +376,8 @@ def test_generic_calls_make_int_container_reified():
 # GenericBox out of the outer one's field.
 
 
-def test_generic_calls_make_nested_box_reified():
-    outer = make_nested_box_sync()
+async def test_generic_calls_make_nested_box_reified():
+    outer = await make_nested_box()
     assert isinstance(outer, GenericBox)
     # The outer box's single type arg is itself the parametrized `GenericBox[int]`.
     assert _type_args(outer) == (GenericBox[int],)
@@ -380,8 +391,8 @@ def test_generic_calls_make_nested_box_reified():
 # bool-valued map.
 
 
-def test_generic_calls_make_int_str_bool_triple_reified():
-    t = make_int_str_bool_triple_sync()
+async def test_generic_calls_make_int_str_bool_triple_reified():
+    t = await make_int_str_bool_triple()
     assert isinstance(t, GenericTriple)
     assert _type_args(t) == (int, str, bool)
     assert t.first == 1

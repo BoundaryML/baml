@@ -3,14 +3,14 @@ primitive, optional, array, union types
 ==================
 
 class TypeVariety {
-  simple string
-  optional string?
-  array int[]
-  nested int[][]
+  simple: string
+  optional: string?
+  array: int[]
+  nested: int[][]
   union_type: int | string
   optional_union: (int | string)?
-  union_array (int | string)[]
-  deeply_nested (int | (string | (bool | (float | null))))[]?
+  union_array: (int | string)[]
+  deeply_nested: (int | (string | (bool | (float | null))))[]?
 }
 
 ---
@@ -92,10 +92,10 @@ map and generic types, named type arguments
 ==================
 
 class Generics {
-  mapping map<string, int | string | bool>
-  deep map<string, map<string, int[]>>
-  named baml.iter.Iterator<Item = string, Error = never>
-  boxed Box<Box<User>>
+  mapping: map<string, int | string | bool>
+  deep: map<string, map<string, int[]>>
+  named: baml.iter.Iterator<Item = string, Error = never>
+  boxed: Box<Box<User>>
 }
 
 ---
@@ -166,9 +166,9 @@ function types with throws and currying
 
 class Callbacks {
   callback_field: (first: int, second: string) -> map<string, int>
-  plain (x: int, y: int) -> string
-  throwing (T) -> R throws E2
-  curried ((int) -> (int) -> (int) -> int) | ((string) -> (string) -> string)
+  plain: (x: int, y: int) -> string
+  throwing: (T) -> R throws E2
+  curried: ((int) -> (int) -> (int) -> int) | ((string) -> (string) -> string)
 }
 
 ---
@@ -262,10 +262,10 @@ literal types
 ==================
 
 class TestLiterals {
-  a "SingleLiteral"
-  b "Field" | "With" | "Multiple"
-  d 2 | 3
-  g "boolean" | true | false
+  a: "SingleLiteral"
+  b: "Field" | "With" | "Multiple"
+  d: 2 | 3
+  g: "boolean" | true | false
 }
 
 ---
@@ -311,7 +311,7 @@ map with literal-union keys
 ==================
 
 class Fields {
-  l2 map<"one" | "two" | ("three" | "four"), string>
+  l2: map<"one" | "two" | ("three" | "four"), string>
 }
 
 ---
@@ -345,11 +345,11 @@ tuple types: singleton, trailing comma, nested, function slot
 ==================
 
 class Tuples {
-  single (int,)
-  pair (int, string)
-  trailing (int, string,)
-  nested ((int, bool), string[])?
-  callback ((int) -> int, bool)
+  single: (int,)
+  pair: (int, string)
+  trailing: (int, string,)
+  nested: ((int, bool), string[])?
+  callback: ((int) -> int, bool)
 }
 
 ---

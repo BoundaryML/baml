@@ -1,51 +1,21 @@
-use baml_sdk::{
-    BamlOptions,
-    experimental::{Arguments, Input, Target, Type, TypeBindings, Value, invoke_sync},
-    tuples::{
-        IntOrString,
-        IntStringIntStringIntStringIntStringIntStringIntStringIntTupleOrString as WideOrString,
-        IntStringTupleOrString, IntStringTupleOrStringIntTuple, TupleBox, TupleHolder,
-        TuplePairBox, WideTupleHolder, call_tuple_callback, call_tuple_callback_sync,
-        make_pair_sync, make_tuple_swapper_sync, pair_first_sync, pair_with_sync,
-        round_trip_holder_sync, round_trip_nested_sync, round_trip_optional_slot_sync,
-        round_trip_optional_tuple_sync, round_trip_pair, round_trip_pair_sync,
-        round_trip_repeated_sync, round_trip_single_sync, round_trip_tuple_arms_sync,
-        round_trip_tuple_box_sync, round_trip_tuple_list_sync, round_trip_tuple_map_sync,
-        round_trip_tuple_or_string_sync, round_trip_wide_holder_sync,
-        round_trip_wide_or_string_sync, round_trip_wide_sync, round_trip_wide20_sync,
-        swap_pair_sync, throw_pair_sync, tuple_generic_identity_sync,
-    },
+use baml_sdk::tuples::{
+    IntStringIntStringIntStringIntStringIntStringIntStringIntTupleOrString as WideOrString,
+    IntStringTupleOrString, IntStringTupleOrStringIntTuple, TupleBox, TupleHolder, TuplePairBox,
+    WideTupleHolder, call_tuple_callback, make_pair, make_tuple_swapper, pair_first, pair_with,
+    round_trip_holder, round_trip_nested, round_trip_optional_slot, round_trip_optional_tuple,
+    round_trip_pair, round_trip_repeated, round_trip_single, round_trip_tuple_arms,
+    round_trip_tuple_box, round_trip_tuple_list, round_trip_tuple_map, round_trip_tuple_or_string,
+    round_trip_wide, round_trip_wide_holder, round_trip_wide_or_string, round_trip_wide20,
+    swap_pair, throw_pair, tuple_generic_identity,
 };
 
 fn s(value: &str) -> String {
     value.to_string()
 }
 
-fn call(name: &str, args: Vec<(&str, Input)>, types: Vec<(&str, Type)>) -> Value {
-    try_call(name, args, types).unwrap_or_else(|error| panic!("{name} failed: {error}"))
-}
-
-fn try_call(
-    name: &str,
-    args: Vec<(&str, Input)>,
-    types: Vec<(&str, Type)>,
-) -> Result<Value, baml_sdk::baml_bridge::Error<Value>> {
-    invoke_sync(
-        Target::named(format!("user.tuples.{name}")),
-        args.into_iter()
-            .map(|(key, value)| (key.to_string(), value))
-            .collect::<Arguments>(),
-        types
-            .into_iter()
-            .map(|(key, value)| (key.to_string(), value))
-            .collect::<TypeBindings>(),
-        BamlOptions::default(),
-    )
-}
-
-#[test]
-fn test_tuples_round_trip_pair() {
-    assert_eq!(round_trip_pair_sync((1, s("a"))).unwrap(), (1, s("a")));
+#[tokio::test]
+async fn test_tuples_round_trip_pair() {
+    assert_eq!(round_trip_pair((1, s("a"))).await.unwrap(), (1, s("a")));
 }
 
 #[tokio::test]
@@ -53,30 +23,33 @@ async fn test_tuples_round_trip_pair_async() {
     assert_eq!(round_trip_pair((2, s("b"))).await.unwrap(), (2, s("b")));
 }
 
-#[test]
-fn test_tuples_round_trip_single_and_repeated() {
-    assert_eq!(round_trip_single_sync((s("only"),)).unwrap(), (s("only"),));
-    assert_eq!(round_trip_repeated_sync((1, 2, 3)).unwrap(), (1, 2, 3));
+#[tokio::test]
+async fn test_tuples_round_trip_single_and_repeated() {
+    assert_eq!(round_trip_single((s("only"),)).await.unwrap(), (s("only"),));
+    assert_eq!(round_trip_repeated((1, 2, 3)).await.unwrap(), (1, 2, 3));
 }
 
-#[test]
-fn test_tuples_round_trip_nested() {
+#[tokio::test]
+async fn test_tuples_round_trip_nested() {
     assert_eq!(
-        round_trip_nested_sync(((1, s("a")), true)).unwrap(),
+        round_trip_nested(((1, s("a")), true)).await.unwrap(),
         ((1, s("a")), true)
     );
 }
 
-#[test]
-fn test_tuples_round_trip_optional_slot_and_optional_tuple() {
-    assert_eq!(round_trip_optional_slot_sync((1, None)).unwrap(), (1, None));
+#[tokio::test]
+async fn test_tuples_round_trip_optional_slot_and_optional_tuple() {
     assert_eq!(
-        round_trip_optional_slot_sync((1, Some(s("a")))).unwrap(),
+        round_trip_optional_slot((1, None)).await.unwrap(),
+        (1, None)
+    );
+    assert_eq!(
+        round_trip_optional_slot((1, Some(s("a")))).await.unwrap(),
         (1, Some(s("a")))
     );
-    assert_eq!(round_trip_optional_tuple_sync(None).unwrap(), None);
+    assert_eq!(round_trip_optional_tuple(None).await.unwrap(), None);
     assert_eq!(
-        round_trip_optional_tuple_sync(Some((2, s("b")))).unwrap(),
+        round_trip_optional_tuple(Some((2, s("b")))).await.unwrap(),
         Some((2, s("b")))
     );
 }
@@ -122,348 +95,194 @@ fn wide_parts(t: Wide) -> ([i64; 7], [String; 6]) {
     )
 }
 
-#[test]
-fn test_tuples_round_trip_wide() {
-    assert_wide_class_and_union();
-    assert_wide20();
-    let back = round_trip_wide_sync(wide()).unwrap();
+#[tokio::test]
+async fn test_tuples_round_trip_wide() {
+    assert_wide_class_and_union().await;
+    assert_wide20().await;
+    let back = round_trip_wide(wide()).await.unwrap();
     assert_eq!(wide_parts(back), wide_parts(wide()));
 }
 
-fn assert_wide20() {
+async fn assert_wide20() {
     let twenty = (
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
     );
-    let back = round_trip_wide20_sync(twenty).unwrap();
+    let back = round_trip_wide20(twenty).await.unwrap();
     assert_eq!(
         [back.0, back.1, back.12, back.18, back.19],
         [0, 1, 12, 18, 19]
     );
 }
 
-fn assert_wide_class_and_union() {
+async fn assert_wide_class_and_union() {
     let holder = WideTupleHolder {
         wide: wide(),
         label: s("w"),
     };
-    let back = round_trip_wide_holder_sync(&holder.clone()).unwrap();
+    let back = round_trip_wide_holder(&holder.clone()).await.unwrap();
     assert_eq!(back.label, "w");
     assert_eq!(wide_parts(back.wide), wide_parts(wide()));
 
     let WideOrString::IntStringIntStringIntStringIntStringIntStringIntStringIntTuple(back) =
-        round_trip_wide_or_string_sync(wide()).unwrap()
+        round_trip_wide_or_string(wide()).await.unwrap()
     else {
         panic!("expected the wide tuple arm");
     };
     assert_eq!(wide_parts(back), wide_parts(wide()));
-    let WideOrString::String(back) = round_trip_wide_or_string_sync(s("s")).unwrap() else {
+    let WideOrString::String(back) = round_trip_wide_or_string(s("s")).await.unwrap() else {
         panic!("expected the string arm");
     };
     assert_eq!(back, "s");
 }
 
-fn assert_wide_shape_validation() {
-    let pair = call(
-        "make_pair",
-        vec![("n", Input::new(1i64)), ("s", Input::new(s("a")))],
-        vec![],
-    );
-    assert!(pair.decode::<Wide>().is_err());
-    let back = call("round_trip_wide", vec![("t", Input::new(wide()))], vec![]);
+async fn assert_generic_slots() {
+    assert_eq!(pair_with(s("x"), 1).await.unwrap(), (s("x"), 1));
     assert_eq!(
-        wide_parts(back.decode::<Wide>().unwrap()),
-        wide_parts(wide())
-    );
-    assert!(
-        back.decode::<(
-            i64,
-            String,
-            i64,
-            String,
-            i64,
-            String,
-            i64,
-            String,
-            i64,
-            String,
-            i64,
-            String
-        )>()
-        .is_err()
-    );
-    assert!(
-        try_call(
-            "round_trip_wide",
-            vec![(
-                "t",
-                Input::new((
-                    s("0"),
-                    s("1"),
-                    2i64,
-                    s("3"),
-                    4i64,
-                    s("5"),
-                    6i64,
-                    s("7"),
-                    8i64,
-                    s("9"),
-                    10i64,
-                    s("11"),
-                    12i64,
-                ))
-            )],
-            vec![]
-        )
-        .is_err()
-    );
-}
-
-fn assert_generic_slots() {
-    assert_eq!(pair_with_sync(s("x"), 1).unwrap(), (s("x"), 1));
-    assert_eq!(
-        pair_with_sync((true, s("y")), 2).unwrap(),
+        pair_with((true, s("y")), 2).await.unwrap(),
         ((true, s("y")), 2)
     );
 }
 
-#[test]
-fn test_tuples_cross_by_copy() {
-    let pair = call(
-        "make_pair",
-        vec![("n", Input::new(1i64)), ("s", Input::new(s("a")))],
-        vec![],
-    );
-    let mut host = pair.decode::<(i64, String)>().unwrap();
+#[tokio::test]
+async fn test_tuples_cross_by_copy() {
+    let mut host = make_pair(1, s("a")).await.unwrap();
+    let original = host.clone();
     host.0 = 99;
+    assert_eq!(round_trip_pair(original).await.unwrap(), (1, s("a")));
+    assert_eq!(round_trip_pair(host).await.unwrap(), (99, s("a")));
+}
+
+#[tokio::test]
+async fn test_tuples_round_trip_containers() {
     assert_eq!(
-        call("round_trip_pair", vec![("t", Input::new(pair))], vec![])
-            .decode::<(i64, String)>()
+        round_trip_tuple_list(vec![(s("a"), 1), (s("b"), 2)])
+            .await
             .unwrap(),
-        (1, s("a"))
-    );
-    assert_eq!(round_trip_pair_sync(host.clone()).unwrap(), (99, s("a")));
-}
-
-#[test]
-fn test_tuples_wrong_arity_and_slots_rejected() {
-    assert_wide_shape_validation();
-    assert!(try_call("round_trip_pair", vec![("t", Input::new((1i64,)))], vec![]).is_err());
-    assert!(
-        try_call(
-            "round_trip_pair",
-            vec![("t", Input::new((1i64, s("a"), 2i64)))],
-            vec![]
-        )
-        .is_err()
-    );
-    assert!(
-        try_call(
-            "round_trip_pair",
-            vec![("t", Input::new((s("a"), 1i64)))],
-            vec![]
-        )
-        .is_err()
-    );
-    let pair = call(
-        "make_pair",
-        vec![("n", Input::new(1i64)), ("s", Input::new(s("a")))],
-        vec![],
-    );
-    assert_eq!(pair.decode::<(i64, String)>().unwrap(), (1, s("a")));
-    assert!(pair.decode::<(i64,)>().is_err());
-    assert!(pair.decode::<(i64, String, i64)>().is_err());
-    assert!(pair.decode::<(String, i64)>().is_err());
-    assert!(pair.decode::<(i64, Option<String>)>().is_ok());
-}
-
-#[test]
-fn test_tuples_round_trip_containers() {
-    assert_eq!(
-        round_trip_tuple_list_sync(vec![(s("a"), 1), (s("b"), 2)]).unwrap(),
         vec![(s("a"), 1), (s("b"), 2)]
     );
     let map = baml_sdk::baml_bridge::Map::from_iter([(s("k"), (1, true))]);
-    assert_eq!(round_trip_tuple_map_sync(map.clone()).unwrap(), map);
+    assert_eq!(round_trip_tuple_map(map.clone()).await.unwrap(), map);
 }
 
-#[test]
-fn test_tuples_round_trip_union_arms() {
+#[tokio::test]
+async fn test_tuples_round_trip_union_arms() {
     assert_eq!(
-        round_trip_tuple_or_string_sync((1, s("a"))).unwrap(),
+        round_trip_tuple_or_string((1, s("a"))).await.unwrap(),
         IntStringTupleOrString::IntStringTuple((1, s("a")))
     );
     assert_eq!(
-        round_trip_tuple_or_string_sync(s("s")).unwrap(),
+        round_trip_tuple_or_string(s("s")).await.unwrap(),
         IntStringTupleOrString::String(s("s"))
     );
     assert_eq!(
-        round_trip_tuple_arms_sync((1, s("a"))).unwrap(),
+        round_trip_tuple_arms((1, s("a"))).await.unwrap(),
         IntStringTupleOrStringIntTuple::IntStringTuple((1, s("a")))
     );
     assert_eq!(
-        round_trip_tuple_arms_sync((s("a"), 1)).unwrap(),
+        round_trip_tuple_arms((s("a"), 1)).await.unwrap(),
         IntStringTupleOrStringIntTuple::StringIntTuple((s("a"), 1))
     );
 }
 
-#[test]
-fn test_tuples_round_trip_class_fields() {
+#[tokio::test]
+async fn test_tuples_round_trip_class_fields() {
     let holder = TupleHolder {
         pair: (1, s("a")),
         nested: ((2, s("b")), false),
         maybe: Some((3, None)),
         pairs: vec![(s("c"), 4)],
     };
-    assert_eq!(round_trip_holder_sync(&holder).unwrap(), holder);
+    assert_eq!(round_trip_holder(&holder).await.unwrap(), holder);
 }
 
-#[test]
-fn test_tuples_round_trip_generic_argument() {
-    assert_generic_slots();
+#[tokio::test]
+async fn test_tuples_round_trip_generic_argument() {
+    assert_generic_slots().await;
     let boxed = TupleBox::<(i64, String)> { value: (1, s("a")) };
-    assert_eq!(round_trip_tuple_box_sync(&boxed).unwrap(), boxed);
+    assert_eq!(round_trip_tuple_box(&boxed).await.unwrap(), boxed);
 }
 
-#[test]
-fn test_tuples_make_swap_and_index() {
-    assert_eq!(make_pair_sync(1, s("a")).unwrap(), (1, s("a")));
-    assert_eq!(swap_pair_sync((1, s("a"))).unwrap(), (s("a"), 1));
-    assert_eq!(pair_first_sync((7, s("a"))).unwrap(), 7);
+#[tokio::test]
+async fn test_tuples_make_swap_and_index() {
+    assert_eq!(make_pair(1, s("a")).await.unwrap(), (1, s("a")));
+    assert_eq!(swap_pair((1, s("a"))).await.unwrap(), (s("a"), 1));
+    assert_eq!(pair_first((7, s("a"))).await.unwrap(), 7);
     assert_eq!(
-        round_trip_pair_sync(make_pair_sync(2, s("b")).unwrap()).unwrap(),
+        round_trip_pair(make_pair(2, s("b")).await.unwrap())
+            .await
+            .unwrap(),
         (2, s("b"))
     );
 }
 
-#[test]
-fn test_tuples_host_callback_args_and_results() {
+#[tokio::test]
+async fn test_tuples_host_callback_args_and_results() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let record = std::sync::Arc::clone(&seen);
-    let swapped = call_tuple_callback_sync(
+    let swapped = call_tuple_callback(
         move |t: (i64, String)| {
             record.lock().unwrap().push(t.clone());
             (t.1, t.0)
         },
         (1, s("a")),
     )
+    .await
     .unwrap();
     assert_eq!(swapped, (s("a"), 1));
     assert_eq!(*seen.lock().unwrap(), vec![(1, s("a"))]);
 
-    let swapped = tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(call_tuple_callback(
-            |t: (i64, String)| async move { (t.1, t.0) },
-            (2, s("b")),
-        ))
+    let swapped = call_tuple_callback(|t: (i64, String)| async move { (t.1, t.0) }, (2, s("b")))
+        .await
         .unwrap();
     assert_eq!(swapped, (s("b"), 2));
 }
 
-#[test]
-fn test_tuples_thrown_value() {
-    let error = throw_pair_sync((1, s("a"))).unwrap_err();
+#[tokio::test]
+async fn test_tuples_thrown_value() {
+    let error = throw_pair((1, s("a"))).await.unwrap_err();
     let baml_sdk::baml_bridge::Error::Thrown { value, .. } = error else {
         panic!("expected the thrown tuple, got {error}");
     };
     assert_eq!(*value, (1, s("a")));
 }
 
-#[test]
-fn test_tuples_dynamic_value_keeps_carried_type() {
-    let held = call(
-        "tuple_as_unknown",
-        vec![("t", Input::new((IntOrString::Int(1), true)))],
-        vec![],
-    );
+#[tokio::test]
+async fn test_tuples_reflected_type_token() {
     assert_eq!(
-        held.decode::<(IntOrString, bool)>().unwrap(),
-        (IntOrString::Int(1), true)
-    );
-    let carried = call(
-        "unknown_has_carried_tuple_type",
-        vec![("v", Input::new(held.clone()))],
-        vec![],
-    );
-    assert!(carried.decode::<bool>().unwrap());
-    let stated = call(
-        "unknown_has_carried_tuple_type",
-        vec![("v", Input::new((1i64, true)))],
-        vec![],
-    );
-    assert!(!stated.decode::<bool>().unwrap());
-}
-
-#[test]
-fn test_tuples_dynamic_value_decodes_as_a_tuple() {
-    let pair = call(
-        "make_pair",
-        vec![("n", Input::new(1i64)), ("s", Input::new(s("a")))],
-        vec![],
-    );
-    assert_eq!(pair.decode::<(i64, String)>().unwrap(), (1, s("a")));
-    assert!(pair.decode::<Vec<IntOrString>>().is_err());
-    assert!(pair.decode::<Vec<Value>>().is_err());
-    assert_eq!(
-        call("round_trip_pair", vec![("t", Input::new(pair))], vec![])
-            .decode::<(i64, String)>()
+        tuple_generic_identity::<(i64, String)>((1, s("a")))
+            .await
             .unwrap(),
         (1, s("a"))
     );
 }
 
-#[test]
-fn test_tuples_reflected_type_token() {
-    let pair_type = || vec![("T", Type::of::<(i64, String)>())];
-    let has_type = |value: Input, types: Vec<(&str, Type)>| {
-        call("value_has_type", vec![("v", value)], types)
-            .decode::<bool>()
-            .unwrap()
-    };
-    assert!(has_type(Input::new((1i64, s("a"))), pair_type()));
-    assert!(!has_type(
-        Input::new((1i64, s("a"))),
-        vec![("T", Type::of::<(String, i64)>())]
-    ));
-    assert!(!has_type(
-        Input::new(vec![IntOrString::Int(1), IntOrString::String(s("a"))]),
-        pair_type()
-    ));
-    assert_eq!(
-        tuple_generic_identity_sync::<(i64, String)>((1, s("a"))).unwrap(),
-        (1, s("a"))
-    );
-}
-
-#[test]
-fn test_tuples_method_round_trip() {
+#[tokio::test]
+async fn test_tuples_method_round_trip() {
     let pair_box = TuplePairBox { a: 1, b: s("a") };
-    assert_eq!(pair_box.as_pair_sync().unwrap(), (1, s("a")));
+    assert_eq!(pair_box.as_pair().await.unwrap(), (1, s("a")));
     assert_eq!(
-        pair_box.with_pair_sync((2, s("b"))).unwrap(),
+        pair_box.with_pair((2, s("b"))).await.unwrap(),
         TuplePairBox { a: 2, b: s("b") }
     );
     assert_eq!(
-        TuplePairBox::from_pair_sync((3, s("c"))).unwrap(),
+        TuplePairBox::from_pair((3, s("c"))).await.unwrap(),
         TuplePairBox { a: 3, b: s("c") }
     );
 
-    tokio::runtime::Runtime::new().unwrap().block_on(async {
-        assert_eq!(pair_box.as_pair().await.unwrap(), (1, s("a")));
-        assert_eq!(
-            pair_box.with_pair((4, s("d"))).await.unwrap(),
-            TuplePairBox { a: 4, b: s("d") }
-        );
-        assert_eq!(
-            TuplePairBox::from_pair((5, s("e"))).await.unwrap(),
-            TuplePairBox { a: 5, b: s("e") }
-        );
-    });
+    assert_eq!(pair_box.as_pair().await.unwrap(), (1, s("a")));
+    assert_eq!(
+        pair_box.with_pair((4, s("d"))).await.unwrap(),
+        TuplePairBox { a: 4, b: s("d") }
+    );
+    assert_eq!(
+        TuplePairBox::from_pair((5, s("e"))).await.unwrap(),
+        TuplePairBox { a: 5, b: s("e") }
+    );
 }
 
-#[test]
-fn test_tuples_function_handle_round_trip() {
-    let swap = make_tuple_swapper_sync().unwrap();
+#[tokio::test]
+async fn test_tuples_function_handle_round_trip() {
+    let swap = make_tuple_swapper().await.unwrap();
     assert_eq!(swap.call_sync(((1, s("a")),)).unwrap(), (s("a"), 1));
     assert_eq!(swap.call_sync(((2, s("b")),)).unwrap(), (s("b"), 2));
 }

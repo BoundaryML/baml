@@ -21,40 +21,7 @@ if (isTestRuntime("node")) {
 
 describe.runIf(isTestRuntime("node"))(
   "callable_reentry_typescript_only",
-  () => {
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_entry_rejects_callback_before_sync_reentry_typescript_only", () => {
-      const calls: Array<[string, number]> = [];
-      const leaf = (value: number) => {
-        calls.push(["leaf", value]);
-        return value + 1;
-      };
-      const callback = (value: number) => {
-        calls.push(["outer", value]);
-        return baml.call_int_callback_sync(leaf, value);
-      };
-      expect(() => baml.call_int_callback_sync(callback, 6)).toThrow(
-        /host callable.*async/i,
-      );
-      expect(calls).toEqual([]);
-    });
-
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_entry_rejects_callback_before_async_reentry_typescript_only", () => {
-      let ran = false;
-      const callback = (value: number) => {
-        ran = true;
-        return baml.call_int_callback((item) => item + 1, value);
-      };
-      expect(() =>
-        baml.call_int_callback_sync(
-          callback as unknown as (value: number) => number,
-          6,
-        ),
-      ).toThrow(/host callable.*async/i);
-      expect(ran).toBe(false); // No nested loop pumping on Node.
-    });
-
+  async () => {
     // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("async_reentry_preserves_async_local_storage_typescript_only", async () => {
       const request = new AsyncLocalStorage<string>();
@@ -87,55 +54,6 @@ describe.runIf(isTestRuntime("node"))(
         ["outer", 6],
         ["leaf", 6],
       ]);
-    });
-
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("promise_callback_sync_reentry_rejects_host_callback_typescript_only", async () => {
-      const seen: number[] = [];
-      const callback = async (value: number) => {
-        seen.push(value);
-        await nextTurn();
-        return baml.call_int_callback_sync((item) => item + 1, value);
-      };
-      await expect(
-        baml.call_int_callback(
-          callback as unknown as (value: number) => number,
-          6,
-        ),
-      ).rejects.toThrow(/host callable.*async/i);
-      expect(seen).toEqual([6]);
-      expect(await baml.call_int_callback((value) => value + 1, 6)).toBe(
-        7,
-      );
-    });
-
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_callback_sync_reentry_rejects_host_callback_typescript_only", async () => {
-      const seen: number[] = [];
-      const callback = (value: number) => {
-        seen.push(value);
-        return baml.call_int_callback_sync((item) => item + 1, value);
-      };
-      await expect(baml.call_int_callback(callback, 6)).rejects.toThrow(
-        /host callable.*async/i,
-      );
-      expect(seen).toEqual([6]);
-      expect(await baml.call_int_callback((value) => value + 1, 6)).toBe(
-        7,
-      );
-    });
-
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_entry_rejects_callback_before_recursive_reentry_typescript_only", () => {
-      const seen: number[] = [];
-      const callback = (value: number): number => {
-        seen.push(value);
-        return value === 0 ? 7 : baml.call_int_callback_sync(callback, value - 1);
-      };
-      expect(() => baml.call_int_callback_sync(callback, 3)).toThrow(
-        /host callable.*async/i,
-      );
-      expect(seen).toEqual([]);
     });
   },
 );

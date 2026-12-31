@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
+import { serverSecret } from "@/lib/bcs-convex";
 import type { FunctionReturnType } from "convex/server";
 import type { Id } from "../../../../../convex/_generated/dataModel";
 import { api, internal } from "../../../../../convex/_generated/api";
@@ -175,7 +176,6 @@ function isExportData(value: unknown): value is ExportData {
   );
 }
 
-// Callers should pass only markdown files.
 function flattenMarkdownForAgents(files: ExportFile[]): string {
   return files
     .map(
@@ -201,10 +201,6 @@ export async function OPTIONS(): Promise<Response> {
     headers: CORS_HEADERS,
   });
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Authentication Helper
-// ─────────────────────────────────────────────────────────────────────────────
 
 interface AuthenticatedUser {
   _id: string;
@@ -232,7 +228,7 @@ async function authenticateRequest(
     };
   }
 
-  const token = authHeader.slice(7); // Remove "Bearer " prefix
+  const token = authHeader.slice(7);
 
   if (!token) {
     return { error: "Empty token.", status: 401 };
@@ -253,10 +249,6 @@ async function authenticateRequest(
     };
   }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// POST - Create a new BEP
-// ─────────────────────────────────────────────────────────────────────────────
 
 interface CreateBepRequest {
   title: string;
@@ -281,7 +273,6 @@ export async function POST(request: NextRequest): Promise<Response> {
 
   const convex = new ConvexHttpClient(convexUrl);
 
-  // Authenticate via Bearer token
   const authResult = await authenticateRequest(request, convex);
   if ("error" in authResult) {
     return jsonResponse({ error: authResult.error }, authResult.status);
@@ -295,7 +286,6 @@ export async function POST(request: NextRequest): Promise<Response> {
     return jsonResponse({ error: "Invalid JSON body." }, 400);
   }
 
-  // Validate required fields
   if (!body.title || typeof body.title !== "string") {
     return jsonResponse({ error: "Missing or invalid 'title' field." }, 400);
   }
@@ -303,7 +293,6 @@ export async function POST(request: NextRequest): Promise<Response> {
     return jsonResponse({ error: "Missing or invalid 'content' field." }, 400);
   }
 
-  // Validate pages if provided
   if (body.pages) {
     if (!Array.isArray(body.pages)) {
       return jsonResponse({ error: "'pages' must be an array." }, 400);
@@ -325,7 +314,6 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
   }
 
-  // Get the next available BEP number
   let nextNumber: number;
   try {
     nextNumber = await convex.query(api.beps.getNextNumber, {});
@@ -339,9 +327,9 @@ export async function POST(request: NextRequest): Promise<Response> {
     );
   }
 
-  // Create the BEP
   try {
     const result = await convex.mutation(api.beps.create, {
+      secret: serverSecret(),
       number: nextNumber,
       title: body.title,
       content: body.content,
@@ -370,10 +358,6 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// PUT - Update an existing BEP
-// ─────────────────────────────────────────────────────────────────────────────
-
 interface UpdateBepRequest {
   number: number;
   title?: string;
@@ -399,7 +383,6 @@ export async function PUT(request: NextRequest): Promise<Response> {
 
   const convex = new ConvexHttpClient(convexUrl);
 
-  // Authenticate via Bearer token
   const authResult = await authenticateRequest(request, convex);
   if ("error" in authResult) {
     return jsonResponse({ error: authResult.error }, authResult.status);
@@ -413,12 +396,10 @@ export async function PUT(request: NextRequest): Promise<Response> {
     return jsonResponse({ error: "Invalid JSON body." }, 400);
   }
 
-  // Validate required fields
   if (typeof body.number !== "number") {
     return jsonResponse({ error: "Missing or invalid 'number' field." }, 400);
   }
 
-  // Must provide at least one thing to update
   if (!body.title && !body.content && !body.pages) {
     return jsonResponse(
       { error: "Must provide at least one of: 'title', 'content', or 'pages'." },
@@ -426,7 +407,6 @@ export async function PUT(request: NextRequest): Promise<Response> {
     );
   }
 
-  // Validate pages if provided
   if (body.pages) {
     if (!Array.isArray(body.pages)) {
       return jsonResponse({ error: "'pages' must be an array." }, 400);
@@ -448,7 +428,6 @@ export async function PUT(request: NextRequest): Promise<Response> {
     }
   }
 
-  // Find the BEP by number
   let beps: ListBepResult[];
   try {
     const bepsRaw = await convex.query(api.beps.list, { limit: BEP_LIST_PROBE_LIMIT });
@@ -477,9 +456,9 @@ export async function PUT(request: NextRequest): Promise<Response> {
     );
   }
 
-  // Use importVersion for updating (it handles pages correctly)
   try {
     const result = await convex.mutation(api.beps.importVersion, {
+      secret: serverSecret(),
       bepId: targetBep._id as Id<"beps">,
       title: body.title,
       // Omitted fields keep their current values (importVersion treats
@@ -630,7 +609,6 @@ export async function GET(request: NextRequest): Promise<Response> {
     return jsonResponse({ error: "Invalid BEP export payload shape." }, 502);
   }
 
-  // TODO: Align getFullBepForExport's generated return type with ExportData.
   const exportData = exportDataRaw;
   let selectedFiles: ExportFile[];
   let markdown: string;

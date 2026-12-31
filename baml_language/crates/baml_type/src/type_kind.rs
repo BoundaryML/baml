@@ -1,25 +1,26 @@
-//! Closed BEP-066 reflection-kind classification.
-
 use baml_base::{LangItem, lang_item};
 #[cfg(feature = "salsa")]
 use baml_base::{LangPackage, LangRoots, SourceRoot};
 
 #[cfg(feature = "salsa")]
-use crate::DeclName;
 use crate::{
-    Name, QualifiedTypeName, RealizedTy, TypeName,
+    DeclName,
     compiler_aliases::{self, CompilerAlias, Construction},
 };
+use crate::{Name, QualifiedTypeName, RealizedTy, TypeName};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TypeKind {
     Class,
+    GenericClass,
     Enum,
+    EnumVariant,
     Union,
     Literal,
     Array,
     Map,
     Interface,
+    GenericInterface,
     Primitive,
     Function,
     Tuple,
@@ -27,30 +28,35 @@ pub enum TypeKind {
 }
 
 impl TypeKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::Class,
+        Self::GenericClass,
         Self::Enum,
+        Self::EnumVariant,
         Self::Union,
         Self::Literal,
         Self::Array,
         Self::Map,
         Self::Interface,
+        Self::GenericInterface,
         Self::Primitive,
         Self::Function,
         Self::Tuple,
         Self::TypeAlias,
     ];
 
-    /// The kind's lowercase name, as messages spell it (`class-kind`).
     pub const fn name(self) -> &'static str {
         match self {
             Self::Class => "class",
+            Self::GenericClass => "generic-class",
             Self::Enum => "enum",
+            Self::EnumVariant => "enum-variant",
             Self::Union => "union",
             Self::Literal => "literal",
             Self::Array => "array",
             Self::Map => "map",
             Self::Interface => "interface",
+            Self::GenericInterface => "generic-interface",
             Self::Primitive => "primitive",
             Self::Function => "function",
             Self::Tuple => "tuple",
@@ -58,18 +64,18 @@ impl TypeKind {
         }
     }
 
-    /// The builtin class that is the sealed view for this kind, by identity:
-    /// `reflect.<Kind>` at the root of the package. [`Self::class_name`] and
-    /// `Self::class_decl` derive from it.
     pub const fn class(self) -> LangItem {
         match self {
             Self::Class => lang_item!(Reflect: Class),
+            Self::GenericClass => lang_item!(Reflect: GenericClass),
             Self::Enum => lang_item!(Reflect: Enum),
+            Self::EnumVariant => lang_item!(Reflect: EnumVariant),
             Self::Union => lang_item!(Reflect: Union),
             Self::Literal => lang_item!(Reflect: Literal),
             Self::Array => lang_item!(Reflect: Array),
             Self::Map => lang_item!(Reflect: Map),
             Self::Interface => lang_item!(Reflect: Interface),
+            Self::GenericInterface => lang_item!(Reflect: GenericInterface),
             Self::Primitive => lang_item!(Reflect: Primitive),
             Self::Function => lang_item!(Reflect: Function),
             Self::Tuple => lang_item!(Reflect: Tuple),
@@ -77,12 +83,10 @@ impl TypeKind {
         }
     }
 
-    /// [`Self::class`] by wire name.
     pub fn class_name(self) -> QualifiedTypeName {
         TypeName::of_lang_item(self.class())
     }
 
-    /// [`Self::class`] in the installed `reflect` package.
     #[cfg(feature = "salsa")]
     pub fn class_decl(self, reflect: SourceRoot) -> DeclName {
         let class = self.class();
@@ -90,18 +94,33 @@ impl TypeKind {
     }
 }
 
-/// Classify every realized runtime type into exactly one reflection kind.
-///
-/// Shape only — no head is inspected — so this answers the same at either head.
-pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
+pub fn classify_type_with<N: Clone>(
+    ty: &RealizedTy<N>,
+    class_type_params: impl FnOnce(&N) -> usize,
+    interface_arities: impl FnOnce(&N) -> (usize, usize),
+) -> TypeKind {
     match ty {
-        RealizedTy::Class(..) => TypeKind::Class,
+        RealizedTy::Class(head, args) => {
+            if args.len() < class_type_params(head) {
+                TypeKind::GenericClass
+            } else {
+                TypeKind::Class
+            }
+        }
         RealizedTy::Enum(..) => TypeKind::Enum,
+        RealizedTy::EnumVariant(..) => TypeKind::EnumVariant,
         RealizedTy::Union(..) => TypeKind::Union,
-        RealizedTy::Literal(..) | RealizedTy::EnumVariant(..) => TypeKind::Literal,
+        RealizedTy::Literal(..) => TypeKind::Literal,
         RealizedTy::List(..) => TypeKind::Array,
         RealizedTy::Map { .. } => TypeKind::Map,
-        RealizedTy::Interface(..) => TypeKind::Interface,
+        RealizedTy::Interface(head, args, assoc) => {
+            let (param_count, assoc_count) = interface_arities(head);
+            if args.len() < param_count || assoc.len() < assoc_count {
+                TypeKind::GenericInterface
+            } else {
+                TypeKind::Interface
+            }
+        }
         RealizedTy::Function { .. } => TypeKind::Function,
         RealizedTy::Tuple(..) => TypeKind::Tuple,
         RealizedTy::TypeAlias(..) => TypeKind::TypeAlias,
@@ -121,31 +140,27 @@ pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
     }
 }
 
-/// by wire name.
+pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
+    classify_type_with(ty, |_| 0, |_| (0, 0))
+}
+
 pub fn is_type_kind_class(name: &QualifiedTypeName) -> bool {
     name.package().as_str() == "reflect" && is_type_kind_class_path(name.namespace(), name.name())
 }
 
-/// [`is_type_kind_class`] for a compile-time head: the class must live in the
-/// installed `reflect` package.
 #[cfg(feature = "salsa")]
 pub fn is_type_kind_class_decl(lang: LangRoots, name: &DeclName) -> bool {
     lang.is(LangPackage::Reflect, name.root())
         && is_type_kind_class_path(name.namespace(), name.name())
 }
 
-/// A root-level `<Kind>` class inside the `reflect` package.
 fn is_type_kind_class_path(namespace: &[Name], name: &Name) -> bool {
     namespace.is_empty() && TypeKind::ALL.iter().any(|kind| kind.class().name() == name)
 }
 
-/// A builtin type and where its values actually come from, for the
-/// companion carrier class that stands in for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinCompanion {
-    /// The builtin type this class is the companion of.
     pub builtin: &'static str,
-    /// How a value of that builtin is produced instead.
     pub origin: &'static str,
     /// Whether the class actually declares methods. `baml.Bool` and
     /// `baml.Null` have entirely empty bodies — they exist only to give
@@ -166,7 +181,7 @@ pub struct BuiltinCompanion {
     /// Whether a carrier can be CONSTRUCTED and whether its path is worth
     /// offering are different questions — every carrier here answers `no` to
     /// the first — so a surface that hides names asks this, not merely
-    /// whether [`builtin_companion_of`] (or its `_decl` twin) matched.
+    /// whether [`builtin_companion_of_decl`] matched.
     ///
     /// Derived by
     /// [`CompilerAlias::members_reachable_without_carrier`](crate::compiler_aliases::CompilerAlias::members_reachable_without_carrier),
@@ -191,12 +206,7 @@ pub fn builtin_companion_of_decl(lang: LangRoots, name: &DeclName) -> Option<Bui
     companion(compiler_aliases::by_definition(lang, name)?)
 }
 
-/// `builtin_companion_of_decl` for a wire name (`baml.Int` spelled by the
-/// artifact's dependency edges).
-pub fn builtin_companion_of(name: &TypeName) -> Option<BuiltinCompanion> {
-    companion(compiler_aliases::by_type_name(name)?)
-}
-
+#[cfg(feature = "salsa")]
 fn companion(alias: &CompilerAlias) -> Option<BuiltinCompanion> {
     match alias.construction {
         Construction::Builtin {
@@ -217,7 +227,6 @@ mod tests {
     use super::*;
     use crate::test_roots;
 
-    /// `path` as a compile-time head over the test roots.
     fn decl(path: &str) -> DeclName {
         let wire = TypeName::from_dotted_path(path);
         test_roots::new(
@@ -231,7 +240,6 @@ mod tests {
     fn kind_names_are_closed_and_recognized() {
         for kind in TypeKind::ALL {
             assert!(is_type_kind_class(&kind.class_name()));
-            // Every view is a root-level class of `reflect`.
             assert!(kind.class().namespace().is_empty());
         }
         for path in ["reflect.Type", "reflect.class.Field", "reflect.enum.Value"] {
@@ -245,6 +253,36 @@ mod tests {
                 "user.JsonValue"
             ))),
             TypeKind::TypeAlias
+        );
+        assert_eq!(
+            classify_type(&RealizedTy::EnumVariant(
+                QualifiedTypeName::from_dotted_path("user.Color"),
+                Name::new("Red"),
+            )),
+            TypeKind::EnumVariant
+        );
+        assert_eq!(
+            classify_type_with(
+                &RealizedTy::Class(
+                    QualifiedTypeName::from_dotted_path("user.Box"),
+                    Box::new([]),
+                ),
+                |_| 1,
+                |_| (0, 0),
+            ),
+            TypeKind::GenericClass
+        );
+        assert_eq!(
+            classify_type_with(
+                &RealizedTy::Interface(
+                    QualifiedTypeName::from_dotted_path("user.HasShape"),
+                    Box::new([]),
+                    Box::new([]),
+                ),
+                |_| 0,
+                |_| (0, 1),
+            ),
+            TypeKind::GenericInterface
         );
     }
 
@@ -264,12 +302,6 @@ mod tests {
             ("baml.future.Future", "baml.future.Future"),
         ] {
             assert_eq!(
-                builtin_companion_of(&TypeName::from_dotted_path(path))
-                    .map(|companion| companion.builtin),
-                Some(builtin),
-                "{path} should be a companion carrier"
-            );
-            assert_eq!(
                 builtin_companion_of_decl(test_roots::lang(), &decl(path))
                     .map(|companion| companion.builtin),
                 Some(builtin),
@@ -277,25 +309,14 @@ mod tests {
             );
         }
         for path in [
-            // A user package may name a class whatever it likes.
             "user.Int",
             "user.Map",
-            // Namespaced `baml` classes are out of scope, including the
-            // field-carrying reflect classes the stdlib itself constructs.
             "reflect.class.Field",
             "reflect.Class",
             "baml.iter.Done",
-            // A root-namespace `baml` class that really does hold fields.
             "baml.TaggedString",
-            // The media classes are ordinary classes that `image` and the
-            // rest name.
             "baml.media.Image",
         ] {
-            assert_eq!(
-                builtin_companion_of(&TypeName::from_dotted_path(path)),
-                None,
-                "{path} should not be a companion carrier"
-            );
             assert_eq!(
                 builtin_companion_of_decl(test_roots::lang(), &decl(path)),
                 None,

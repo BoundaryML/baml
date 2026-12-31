@@ -16,9 +16,10 @@
 /// identifier the host does not know, throws `baml.errors.InvalidArgument` if
 /// the local reading is outside the ±9999 year range, and panics with
 /// `baml.panics.HostUnavailable` if the host has no timezone database at all.
+@sap.Description(
+    text = "An RFC 3339 timestamp with its UTC offset, optionally followed by an IANA timezone in brackets, for example 2026-03-18T13:04:27-07:00[America/Los_Angeles]",
+)
 class ZonedDateTime {
-    /// (internal) Nanoseconds since the Unix epoch — an inlined `Instant`, and
-    /// the absolute time this value denotes.
     _nanoseconds: bigint,
     /// (internal) The fixed offset in nanoseconds, if the timezone is a fixed
     /// offset. Invariant: exactly one of `_offset_ns` / `_iana` is non-null.
@@ -263,7 +264,6 @@ class ZonedDateTime {
             null => TimeZoneOffset {
                 _nanoseconds: self._offset_ns ?? 0,
             },
-            // `?? ""` is unreachable: the null arm above already matched.
             let iana => iana ?? "",
         }
     }
@@ -288,8 +288,6 @@ class ZonedDateTime {
             null => TimeZoneOffset {
                 _nanoseconds: self._offset_ns ?? 0,
             },
-            // The `?? ""` / `?? 0` fallbacks are unreachable: the null arms
-            // already matched.
             let iana => match (_tz_offset_at(iana ?? "", self._nanoseconds)) {
                 null => throw UnknownTimezoneError {
                     timezone: iana ?? "",
@@ -435,10 +433,6 @@ class ZonedDateTime {
             }
         }
     }
-
-    @@sap.Description(
-        "An RFC 3339 timestamp with its UTC offset, optionally followed by an IANA timezone in brackets, for example 2026-03-18T13:04:27-07:00[America/Los_Angeles]",
-    )
 }
 
 /// (internal) Formats an absolute time as RFC 3339 at the given offset,

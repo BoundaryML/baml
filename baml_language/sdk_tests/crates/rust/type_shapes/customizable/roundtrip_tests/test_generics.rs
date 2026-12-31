@@ -12,19 +12,18 @@
 // `std::boxed::Box`, so the recursion boxes below are spelled in full.
 use baml_sdk::generics::{
     Box, DifferingInstantiation, GenericBinaryTree, GenericLinkedList, NestedGenerics, Wrapper,
-    round_trip_box_int_sync, round_trip_differing_instantiation_sync,
-    round_trip_generic_binary_tree_int_sync, round_trip_generic_linked_list_int_sync,
-    round_trip_nested_generics_sync, round_trip_wrapper_int_sync,
+    round_trip_box_int, round_trip_differing_instantiation, round_trip_generic_binary_tree_int,
+    round_trip_generic_linked_list_int, round_trip_nested_generics, round_trip_wrapper_int,
 };
 
-#[test]
-fn test_generics_round_trip_wrapper_int() {
+#[tokio::test]
+async fn test_generics_round_trip_wrapper_int() {
     let w = Wrapper::<i64> { value: 5 };
-    assert_eq!(round_trip_wrapper_int_sync(w.clone()).unwrap(), w);
+    assert_eq!(round_trip_wrapper_int(w.clone()).await.unwrap(), w);
 }
 
-#[test]
-fn test_generics_round_trip_generic_linked_list_int() {
+#[tokio::test]
+async fn test_generics_round_trip_generic_linked_list_int() {
     let ll = GenericLinkedList::<i64> {
         value: 1,
         next: Some(std::boxed::Box::new(GenericLinkedList::<i64> {
@@ -33,35 +32,37 @@ fn test_generics_round_trip_generic_linked_list_int() {
         })),
     };
     assert_eq!(
-        round_trip_generic_linked_list_int_sync(ll.clone()).unwrap(),
+        round_trip_generic_linked_list_int(ll.clone())
+            .await
+            .unwrap(),
         ll
     );
 }
 
-#[test]
-fn test_generics_round_trip_generic_binary_tree_int() {
+#[tokio::test]
+async fn test_generics_round_trip_generic_binary_tree_int() {
     let t = GenericBinaryTree::<i64> {
         value: 1,
         left: None,
         right: None,
     };
     assert_eq!(
-        round_trip_generic_binary_tree_int_sync(t.clone()).unwrap(),
+        round_trip_generic_binary_tree_int(t.clone()).await.unwrap(),
         t
     );
 }
 
-#[test]
-fn test_generics_round_trip_box_int() {
+#[tokio::test]
+async fn test_generics_round_trip_box_int() {
     let b = Box::<i64> {
         value: 3,
         wrapped: Wrapper::<i64> { value: 4 },
     };
-    assert_eq!(round_trip_box_int_sync(b.clone()).unwrap(), b);
+    assert_eq!(round_trip_box_int(b.clone()).await.unwrap(), b);
 }
 
-#[test]
-fn test_generics_round_trip_nested_generics() {
+#[tokio::test]
+async fn test_generics_round_trip_nested_generics() {
     let n = NestedGenerics {
         ww: Wrapper::<Wrapper<i64>> {
             value: Wrapper::<i64> { value: 1 },
@@ -76,11 +77,11 @@ fn test_generics_round_trip_nested_generics() {
             },
         },
     };
-    assert_eq!(round_trip_nested_generics_sync(n.clone()).unwrap(), n);
+    assert_eq!(round_trip_nested_generics(n.clone()).await.unwrap(), n);
 }
 
-#[test]
-fn test_generics_round_trip_differing_instantiation() {
+#[tokio::test]
+async fn test_generics_round_trip_differing_instantiation() {
     let d = DifferingInstantiation {
         list: GenericLinkedList::<Wrapper<i64>> {
             value: Wrapper::<i64> { value: 1 },
@@ -88,7 +89,7 @@ fn test_generics_round_trip_differing_instantiation() {
         },
     };
     assert_eq!(
-        round_trip_differing_instantiation_sync(d.clone()).unwrap(),
+        round_trip_differing_instantiation(d.clone()).await.unwrap(),
         d
     );
 }

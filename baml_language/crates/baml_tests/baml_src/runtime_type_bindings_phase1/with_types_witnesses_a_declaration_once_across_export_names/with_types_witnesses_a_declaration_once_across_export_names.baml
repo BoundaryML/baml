@@ -4,7 +4,7 @@
 /// satisfy the interface in a consumer. Serving the witness per export name
 /// would export one impl identity twice, which the mount boundary refuses.
 function main() -> bool {
-    let base = reflect.Package.compile({ "base.baml": `interface Labelled { label string }` });
+    let base = reflect.Package.compile({ "base.baml": `interface Labelled { label: string }` });
     let labelled = base.get_interface("root.Labelled");
     let type MountedLabelled = labelled;
     let witness = reflect.Interface.implementation<MountedLabelled>().field("label", class_field = "display_name");

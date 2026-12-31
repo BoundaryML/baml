@@ -3,13 +3,15 @@
 2:7-9        "Ok"               source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 2:10-11      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 3:3-8        "value"            source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-3:9-15       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+3:8-9        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+3:10-16      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 4:1-2        "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 5:1-6        "class"            source.baml meta.class.baml keyword.declaration.class.baml
 5:7-10       "Err"              source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 5:11-12      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 6:3-10       "message"          source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-6:11-17      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+6:10-11      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+6:12-18      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 7:1-2        "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 8:1-6        "class"            source.baml meta.class.baml keyword.declaration.class.baml
 8:7-12       "Empty"            source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml

@@ -9,6 +9,9 @@
 /// `+ Duration` does not, and is what walks a value out of range. Past the
 /// boundary every component accessor below throws
 /// `baml.errors.InvalidArgument`, and `to_string` panics.
+@sap.Description(
+    text = "An ISO 8601 date and time with no timezone, for example 1979-05-27T07:32:00",
+)
 class PlainDateTime {
     /// (internal) The wall-clock reading encoded as nanoseconds since
     /// 1970-01-01T00:00:00, interpreting the reading as if it were UTC.
@@ -117,14 +120,6 @@ class PlainDateTime {
         }
     }
 
-    /// (internal) ISO 8601 formatter, shared by `to_string` and `to_json` so
-    /// the two agree byte for byte.
-    ///
-    /// # Throws
-    ///
-    /// - `baml.errors.InvalidArgument` if the year is outside ±9999.
-    ///   `baml.ToString.to_string` turns that into a panic, while `to_json`
-    ///   surfaces it as a `baml.json.SerializationError`.
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
         let (let days, let time_ns) =
             _split_civil_nanos(self._nanoseconds, "PlainDateTime.to_string");
@@ -198,7 +193,6 @@ class PlainDateTime {
                                 null => throw UnknownTimezoneError { timezone: timezone },
                                 let later => {
                                     if (earlier == later) {
-                                        // `?? 0n` is unreachable: the null arm already matched.
                                         ZonedDateTime {
                                             _nanoseconds: earlier ?? 0n,
                                             _offset_ns: null,
@@ -217,7 +211,6 @@ class PlainDateTime {
                 } else {
                     match (_tz_to_instant(timezone, self._nanoseconds, disambiguation)) {
                         null => throw UnknownTimezoneError { timezone: timezone },
-                        // `?? 0n` is unreachable: the null arm already matched.
                         let resolved => {
                             ZonedDateTime {
                                 _nanoseconds: resolved ?? 0n,
@@ -415,10 +408,6 @@ class PlainDateTime {
             }
         }
     }
-
-    @@sap.Description(
-        "An ISO 8601 date and time with no timezone, for example 1979-05-27T07:32:00",
-    )
 }
 
 implement root.ops.Add<Duration> for PlainDateTime {
@@ -465,8 +454,6 @@ implement root.ops.Subtract<PlainDateTime> for PlainDateTime {
     }
 }
 
-/// (internal) Euclidean split of civil nanoseconds into `(days, time_ns)`,
-/// rejecting readings outside `[-9999-01-01, 9999-12-31]`.
 function _split_civil_nanos(civil_ns: bigint, what: string) -> (int, int)
     throws root.errors.InvalidArgument
 {

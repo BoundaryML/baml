@@ -7,12 +7,12 @@
 // the HIR/TIR sees these signatures.
 
 class Primitives {
-  int_field int
-  float_field float
-  string_field string
-  bool_field bool
-  null_field null
-  uint8array_field uint8array
+  int_field: int
+  float_field: float
+  string_field: string
+  bool_field: bool
+  null_field: null
+  uint8array_field: uint8array
 }
 
 function return_int() -> int {

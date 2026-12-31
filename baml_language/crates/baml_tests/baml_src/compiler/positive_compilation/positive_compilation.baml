@@ -70,7 +70,7 @@ test "panic_containing_union_after_wildcard_is_not_unreachable" {
         {
             "test.baml": `
                 class AppError {
-                  code int
+                  code: int
                 }
 
                 function fail() -> int {

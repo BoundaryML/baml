@@ -1,17 +1,27 @@
 // Live provider matrix; excluded by the default offline profile.
 // See README.md for the Infisical command.
 
-function HelloWorld() -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function HelloWorld_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "HelloWorld",
+        target_function: HelloWorld,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Reply with exactly: hello world
         Do not add quotes, punctuation, formatting, or any other text.
-    `
+    `,
+    }
+}
+
+function HelloWorld(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    HelloWorld_spec().call(client = client, on_event = on_event)
 }
 
 function check_hello_world(client: ai.Client) -> void {
-    assert.equal(ai.Agent.new(client = client).run(HelloWorld@spec()).value, "hello world");
+    assert.equal(ai.Agent.new(client = client).run(HelloWorld_spec()).value, "hello world");
     let streaming: ai.stream.StreamingClient = match (client) {
         let s: ai.stream.StreamingClient => s,
         _ => {
@@ -19,7 +29,7 @@ function check_hello_world(client: ai.Client) -> void {
         },
     };
     assert.equal(
-        ai.stream.from_spec<string>(HelloWorld@spec(), client = streaming).final(),
+        ai.stream.from_spec<string>(HelloWorld_spec(), client = streaming).final(),
         "hello world",
     );
 }
@@ -41,15 +51,25 @@ function check_BedrockHaiku45() -> void {
 // that changes. The delimiter carries no args, so the client that sends the
 // request supplies its own default marker. The nonce makes the prefix new to the provider on each run, so
 // the first call has to write the cache.
-function CachedReference(nonce: string, reference: string, question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function CachedReference_spec(nonce: string, reference: string, question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CachedReference",
+        target_function: CachedReference,
+        args: { "nonce": nonce, "reference": reference, "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Reference document ${nonce}.
         ${reference}
         ${cache()}
         ${question}
-    `
+    `,
+    }
+}
+
+function CachedReference(nonce: string, reference: string, question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CachedReference_spec(nonce = nonce, reference = reference, question = question).call(client = client, on_event = on_event)
 }
 
 // About 12,000 tokens of filler for a cached prefix: three times Claude Haiku
@@ -71,12 +91,12 @@ function cache_round_trip(name: string, client: ai.Client) -> ai.events.Usage[] 
     let reference = cache_reference();
     let agent = ai.Agent.new(client = client);
 
-    let first = agent.run(CachedReference@spec(nonce, reference, "Reply with exactly: one"));
+    let first = agent.run(CachedReference_spec(nonce, reference, "Reply with exactly: one"));
     let first_usage = only_usage(first.usage);
     log.info(`${name} first call: ${baml.json.stringify(first_usage)}`);
     assert.equal(first.value, "one");
 
-    let second = agent.run(CachedReference@spec(nonce, reference, "Reply with exactly: two"));
+    let second = agent.run(CachedReference_spec(nonce, reference, "Reply with exactly: two"));
     let second_usage = only_usage(second.usage);
     log.info(`${name} second call: ${baml.json.stringify(second_usage)}`);
     assert.equal(second.value, "two");
@@ -245,8 +265,10 @@ function check_VertexLlama4ScoutRouter() -> void {
 // recursive class, an aliased enum, the int range, the bigint pattern, a
 // literal union and an optional field; the list output is sent wrapped.
 enum LiveMood {
-    Happy @sap.Alias("happy")
-    Sad @sap.Alias("sad")
+    @sap.Alias(name = "happy")
+    Happy
+    @sap.Alias(name = "sad")
+    Sad
 }
 
 class LiveCity {
@@ -255,7 +277,8 @@ class LiveCity {
 }
 
 class LiveReport {
-    title: string @sap.Alias("headline"),
+    @sap.Alias(name = "headline")
+    title: string,
     mood: LiveMood,
     count: int,
     big: bigint,
@@ -265,27 +288,47 @@ class LiveReport {
     route: LiveCity,
 }
 
-function LiveStructuredReport() -> LiveReport {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function LiveStructuredReport_spec() -> ai.FunctionSpec<LiveReport> {
+    ai.FunctionSpec<LiveReport> {
+        spec_name: "LiveStructuredReport",
+        target_function: LiveStructuredReport,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Fill in a report: headline "Trip", mood happy, count 3, big 12345678901234567890,
         unit km, no note, and a route from Oslo to Bergen (two cities, Bergen last).
         ${ctx.output_format()}
-    `
+    `,
+    }
 }
 
-function LiveStructuredCities() -> string[] {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function LiveStructuredReport(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LiveReport {
+    LiveStructuredReport_spec().call(client = client, on_event = on_event)
+}
+
+function LiveStructuredCities_spec() -> ai.FunctionSpec<string[]> {
+    ai.FunctionSpec<string[]> {
+        spec_name: "LiveStructuredCities",
+        target_function: LiveStructuredCities,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         List exactly these cities, in this order: Oslo, Bergen.
         ${ctx.output_format()}
-    `
+    `,
+    }
+}
+
+function LiveStructuredCities(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string[] {
+    LiveStructuredCities_spec().call(client = client, on_event = on_event)
 }
 
 function check_structured(client: ai.Client) -> void {
-    let report = ai.Agent.new(client = client).run(LiveStructuredReport@spec()).value;
+    let report = ai.Agent.new(client = client).run(LiveStructuredReport_spec()).value;
     assert.equal(report.title, "Trip");
     assert.equal(report.mood, LiveMood.Happy);
     assert.equal(report.count, 3);
@@ -294,7 +337,7 @@ function check_structured(client: ai.Client) -> void {
     assert.equal(report.note, null);
     assert.equal(report.route.name, "Oslo");
     assert.equal(report.route.next?.name, "Bergen");
-    assert.equal(ai.Agent.new(client = client).run(LiveStructuredCities@spec()).value, ["Oslo", "Bergen"]);
+    assert.equal(ai.Agent.new(client = client).run(LiveStructuredCities_spec()).value, ["Oslo", "Bergen"]);
 }
 
 function check_OpenAIChatStructured() -> void {

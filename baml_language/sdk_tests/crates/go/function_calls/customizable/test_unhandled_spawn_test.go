@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"baml.local/sdk/baml_sdk"
-	"github.com/boundaryml/baml-go"
+	"baml.local/sdk/baml_sdk/baml"
 )
 
 // SDK_PARITY_LINT(skip): requires subprocess-level SDK harness support
@@ -25,10 +25,13 @@ func testUnhandledSpawnErrorUsesHostDefault(t *testing.T) {
 		if err != nil || got != 1 {
 			t.Fatalf("SpawnUnhandledError() = %d, %v", got, err)
 		}
-		if err := baml_go.Shutdown(); err != nil {
-			t.Fatal(err)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if err := baml.SysCollectGarbage(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-		time.Sleep(time.Second)
 		t.Fatal("unhandled spawn error did not panic")
 	}
 

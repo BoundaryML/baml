@@ -18,9 +18,9 @@
 /// A document with a title and an optional body.
 class Doc {
   /// Title shown in lists and search results.
-  title string
+  title: string
   /// Free-form body text.
-  body string?
+  body: string?
 }
 
 /// A multi-line summary.
@@ -28,11 +28,11 @@ class Doc {
 /// rendered block-form docstring.
 class Note {
   /// Stable identifier — surfaces in URLs.
-  id string
+  id: string
   // `text` carries no `///`. With the "any-doc" rule above, it still
   // appears under Attributes: as a bare `text` because `id` is
   // documented.
-  text string
+  text: string
 }
 
 /// Sentiment labels surfaced by the model.

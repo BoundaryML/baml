@@ -6,5 +6,5 @@
 // to resolve.
 
 class RecListConsumer {
-  field root.aliases.RecList
+  field: root.aliases.RecList
 }

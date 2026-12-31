@@ -1,20 +1,3 @@
-//! Routing: turns a `baml_sdkgen_types::Name` into the leaf `__init__.py`
-//! path (under `baml_sdk/`) where that symbol's Python representation
-//! lives. Single source of truth for per-symbol placement; G1 uses this
-//! to enumerate leaves and interior directories, and later phases reuse
-//! it when resolving cross-leaf type references.
-//!
-//! Rule source: 09b-codegen-rules §1 + 11c-phaseg1 §3 (as corrected by
-//! 12a-namespace-rules §1, §5).
-//!
-//! The `pkg` field in the codegen-facing `Name` is the literal package
-//! name from HIR — `"user"` for project files, `"baml"` for stdlib,
-//! `"<vendor>"` for declared external packages. The string `"root"` is
-//! a `.baml` source-syntax keyword (substituted to the current package
-//! during HIR resolution) and never appears as `Name::pkg`.
-//!
-//! Core language packages route under their own names; other dependencies route under `vendor/<pkg>/`, as defined by `baml_sdkgen_types::namespace_segments`.
-
 #[cfg(test)]
 use std::path::PathBuf;
 
@@ -24,15 +7,12 @@ use baml_sdkgen_types::Name;
 use crate::names::PYTHON_KEYWORDS;
 use crate::names::is_python_keyword;
 
-/// Leaf path under `baml_sdk/`. Empty segments means the root leaf
-/// (i.e. `baml_sdk/__init__.py`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct LeafPath {
     pub(crate) segments: Vec<String>,
 }
 
 impl LeafPath {
-    /// Build the leaf's `__init__.py` path, relative to `baml_sdk/`.
     #[cfg(test)]
     pub(crate) fn init_py(&self) -> PathBuf {
         let mut p = PathBuf::new();
@@ -43,7 +23,6 @@ impl LeafPath {
         p
     }
 
-    /// Whether this is the root leaf (`baml_sdk/__init__.py`).
     #[cfg(test)]
     pub(crate) fn is_root(&self) -> bool {
         self.segments.is_empty()
@@ -76,7 +55,6 @@ pub(crate) fn sanitize_python_module_segment(seg: &str) -> String {
     projected
 }
 
-/// Route a `Name` to the leaf that holds its Python representation.
 pub(crate) fn route(name: &Name) -> LeafPath {
     LeafPath {
         segments: raw_route_segments(name)
@@ -155,10 +133,6 @@ mod tests {
 
     #[test]
     fn assert_package_segment_is_sanitized() {
-        // BAML stdlib `assert` package collides with Python's `assert`
-        // keyword (`from . import assert` is a SyntaxError). The routed
-        // leaf renames the segment to `assert_`; the BAML FQN is
-        // unaffected because it's built from `Name`, not `LeafPath`.
         let n = name("assert", &[], "is_true");
         let lp = route(&n);
         assert_eq!(
@@ -169,8 +143,6 @@ mod tests {
 
     #[test]
     fn assert_namespace_segment_is_sanitized() {
-        // Defense: a namespace path segment named `assert` (today
-        // unreachable in user BAML, but cheap to cover) is also renamed.
         let n = name("user", &["assert"], "Foo");
         let lp = route(&n);
         assert_eq!(lp.segments, vec!["assert_".to_string()]);
@@ -201,9 +173,6 @@ mod tests {
 
     #[test]
     fn type_namespace_segment_is_sanitized() {
-        // A user submodule literally named `type` shadows the builtin in
-        // sibling annotations (pyright reportInvalidTypeForm). The module
-        // segment is mangled while the runtime BAML FQN is unaffected.
         let n = name("user", &["type"], "of_value");
         let lp = route(&n);
         assert_eq!(lp.segments, vec!["type_".to_string()]);

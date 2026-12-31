@@ -11,7 +11,7 @@ interface Src<T> {
 }
 
 class Box<T> {
-    v T
+    v: T
     implements HasOut {
         type Out = T
     }
@@ -23,26 +23,26 @@ interface HasItem {
 }
 
 class IntItem {
-    value int
+    value: int
     implements HasItem {
         type Item = int
     }
 }
 
 class StringItem {
-    value string
+    value: string
     implements HasItem {
         type Item = string
     }
 }
 
 class IntSrc {
-    value int
+    value: int
     implements Src<int> {}
 }
 
 class StringSrc {
-    value string
+    value: string
     implements Src<string> {}
 }
 

@@ -59,6 +59,7 @@ impl Command for CheckArgs {
 
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
         self.rust_options.require("`--rust`", self.rust)?;
+        crate::macros::configure(self.rust_options, false);
         let reporter = Reporter::new();
         let packages = Scope::open(cx.project_dir.as_deref())?
             .many(&self.packages)?
@@ -105,7 +106,6 @@ impl Command for CheckArgs {
             }
         }
 
-        // Every diagnostic is rendered above; the worlds' checks are the verdict.
         let worlds: Vec<_> = roots
             .iter()
             .map(|&root| CheckedWorld::check(&diagnostics, root))
@@ -115,7 +115,6 @@ impl Command for CheckArgs {
         };
 
         let home = rust::home_of(&db, roots[0]);
-        // Nothing in the project's own Rust needs the Rust of packages outside it.
         let packages = rust::sync_all(&db, &roots, &home)?;
         for package in &packages {
             for (written, path) in &package.written {
@@ -135,9 +134,6 @@ impl Command for CheckArgs {
 
         if self.native {
             reporter.spin("Checking", format!("{what} (native)"));
-            // Each package on its own thread, with its own handle to the
-            // database. The first failure in the order of the packages counts,
-            // as if they were checked one after the other.
             let jobs: Vec<_> = worlds
                 .iter()
                 .map(|world| (db.clone(), world.detach()))
@@ -168,8 +164,6 @@ impl Command for CheckArgs {
     }
 }
 
-/// Runs `check` on every job at the same time. The error of the first job that
-/// fails, in the order of `jobs`, whichever finished first.
 fn first_error_in_order<T: Send, E: Send>(
     jobs: Vec<T>,
     check: impl Fn(T) -> Result<(), E> + Sync + Send,
@@ -178,9 +172,6 @@ fn first_error_in_order<T: Send, E: Send>(
     results.into_iter().collect()
 }
 
-/// The world `package` heads, admitted by its check
-/// ([`CheckedWorld::check`]); a refused world has its errors rendered and the
-/// command bails with `context`.
 pub(crate) fn checked_world<'db>(
     diagnostics: &ProjectDiagnostics<'db>,
     package: SourceRoot,
@@ -190,7 +181,6 @@ pub(crate) fn checked_world<'db>(
         .map_err(|refused| refused_world_error(diagnostics.db(), &refused, context))
 }
 
-/// Renders a refused world's errors and returns the command's error.
 pub(crate) fn refused_world_error(
     db: &ProjectDatabase,
     refused: &WorldHasErrors,
@@ -207,8 +197,6 @@ pub(crate) fn refused_world_error(
     anyhow::anyhow!("{context}")
 }
 
-/// `diagnostics`, where the first unknown name and the first unknown type of each
-/// package that is there but not in `[dependencies]` say what to do.
 fn with_undeclared_packages(
     diagnostics: &[Diagnostic],
     sources: &HashMap<FileId, String>,
@@ -227,7 +215,6 @@ fn with_undeclared_packages(
         let written = sources
             .get(&span.file_id)?
             .get(span.range.start().into()..)?;
-        // Only the start of a path can be a package.
         let (name, _) = written.split_once('.')?;
         if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return None;
@@ -265,7 +252,7 @@ pub(crate) fn render_project_diagnostics(
     let mut source_files = HashMap::new();
     for source_file in baml_db::baml_compiler2_hir::compiler2_all_files(db) {
         let file_id = source_file.file_id(db);
-        sources.insert(file_id, source_file.text(db).to_string());
+        sources.insert(file_id, source_file.written_text(db).to_string());
         file_paths.insert(file_id, db.file_location(source_file).to_path_buf());
         source_files.insert(file_id, source_file);
     }
@@ -276,9 +263,6 @@ pub(crate) fn render_project_diagnostics(
             .filter_map(Diagnostic::primary_span)
             .filter_map(|span| file_paths.get(&span.file_id).map(PathBuf::as_path)),
     );
-    // Colorized human output classifies the offending sources through the
-    // same compiler classifier the editor uses; every other preset renders
-    // plain, so the highlighting work is skipped entirely.
     let mut highlights = baml_db::baml_compiler_diagnostics::SourceHighlights::new();
     if config.color && config.format == render::DiagnosticFormat::Human {
         let file_ids = diagnostics
@@ -318,7 +302,6 @@ pub(crate) fn render_project_diagnostics(
 mod tests {
     #[test]
     fn the_first_error_is_that_of_the_first_package() {
-        // Later jobs fail sooner.
         let jobs: Vec<u64> = (0..8).collect();
         let checked = super::first_error_in_order(jobs, |job| {
             std::thread::sleep(std::time::Duration::from_millis(80 - job * 10));

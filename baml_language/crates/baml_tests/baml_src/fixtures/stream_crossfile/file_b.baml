@@ -4,8 +4,8 @@
 //           (stream_ prefix on class reference, not on enum).
 
 class Resume {
-  name string
-  education Education[]
-  highest_degree Degree
-  aliases EducationList
+  name: string
+  education: Education[]
+  highest_degree: Degree
+  aliases: EducationList
 }

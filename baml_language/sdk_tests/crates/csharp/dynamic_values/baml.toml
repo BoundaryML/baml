@@ -1,7 +1,0 @@
-[package]
-name = "csharp_dynamic_values"
-
-[bridge.csharp]
-language = "csharp"
-destination = "."
-naming_convention = "language"

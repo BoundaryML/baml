@@ -8,7 +8,7 @@
 function mti_inner() -> reflect.Package throws unknown {
     reflect.Package.compile({
         "i.baml": `
-            class Err { message string }
+            class Err { message: string }
             function fail() -> int { throw Err { message: "real" } }
         `,
     })
@@ -23,7 +23,7 @@ function mti_lib() -> reflect.Package throws unknown {
 
 // The same edge name, a different package behind it.
 function mti_lib2() -> reflect.Package throws unknown {
-    let other = reflect.Package.compile({ "x.baml": `class Err { code int }` });
+    let other = reflect.Package.compile({ "x.baml": `class Err { code: int }` });
     reflect.Package.compile(
         { "l2.baml": `function nothing() -> other_ref.Err? { null }` },
         packages = { "inner": other, "other_ref": other },

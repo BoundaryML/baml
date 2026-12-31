@@ -4,19 +4,12 @@ use std::{
     collections::{HashMap, HashSet},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use anyhow::{Context, Result, anyhow};
+use baml_bcu::mir::FunctionOrigin;
 use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot};
-use baml_exec::log_output::{LogFilter, LogOutput};
-use bex_engine::{
-    BexEngine, FunctionCallContext, FunctionCallContextBuilder, UserFunctionCatalog,
-    UserFunctionInfo, logger::TraceLogger,
-};
-// `surface_clap_error` is defined later in this file.
 use clap::Args;
-use sys_native::CallId;
 
 use crate::{
     output::{CommandContext, RawCommand, Report, Style},
@@ -28,85 +21,144 @@ use crate::{
     reporter::Reporter,
 };
 
-// ============================================================================
-// Script expansion types
-// ============================================================================
+pub(crate) const LOG_ENV: &str = "BAML_LOG";
 
-/// Parsed script body from `[scripts]` in `baml.toml`.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogFilter {
+    Off,
+    Error,
+    Warn,
+    #[default]
+    Info,
+    Debug,
+    Trace,
+}
+
+impl LogFilter {
+    pub(crate) const fn as_env_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    Json,
+}
+
+impl From<OutputFormat> for crate::output::OutputFormat {
+    fn from(format: OutputFormat) -> Self {
+        match format {
+            OutputFormat::Text => Self::Text,
+            OutputFormat::Json => Self::Json,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ListedFunction {
+    qualified_name: String,
+    display_name: String,
+    origin: FunctionOrigin,
+    param_names: Vec<String>,
+    param_has_default: Vec<bool>,
+    display_type_params: Vec<String>,
+    display_param_types: Vec<String>,
+    display_return_type: String,
+}
+
+fn listed_functions(linked: &baml_mir_linker::LinkedMirProgram) -> Vec<ListedFunction> {
+    let root = linked.package(linked.root_package);
+    let mut packages = Vec::with_capacity(1 + root.edges.len());
+    packages.push((root.display_name.as_str(), linked.root_package, true));
+    for edge in &root.edges {
+        if edge.target == linked.root_package {
+            continue;
+        }
+        if !matches!(
+            linked.package(edge.target).kind,
+            baml_mir_linker::PackageKind::Ordinary
+        ) {
+            continue;
+        }
+        packages.push((edge.name.as_str(), edge.target, false));
+    }
+
+    let mut out = Vec::new();
+    for (spelling, pkg_idx, is_root_pkg) in packages {
+        let pkg = linked.package(pkg_idx);
+        for raw in pkg.func_range.clone() {
+            let func_id = baml_bcu::FuncId::new(raw);
+            let (_, lf) = linked.func(func_id);
+            if !lf.body.origin.is_user_callable()
+                || !matches!(lf.body.kind, baml_bcu::mir::MirFunctionKind::Bytecode(_))
+            {
+                continue;
+            }
+            let local_path = match &lf.key {
+                baml_bcu::FuncKey::Free(wire) => {
+                    if wire.namespace().is_empty() {
+                        wire.name().to_string()
+                    } else {
+                        let ns: Vec<&str> =
+                            wire.namespace().iter().map(baml_db::Name::as_str).collect();
+                        format!("{}.{}", ns.join("."), wire.name())
+                    }
+                }
+                baml_bcu::FuncKey::Method { class, name } => {
+                    let (_, td) = linked.type_def(*class);
+                    if td.namespace.is_empty() {
+                        format!("{}.{}", td.name, name)
+                    } else {
+                        let ns: Vec<&str> =
+                            td.namespace.iter().map(baml_db::Name::as_str).collect();
+                        format!("{}.{}.{}", ns.join("."), td.name, name)
+                    }
+                }
+                _ => continue,
+            };
+            let qualified_name = format!("{spelling}.{local_path}");
+            let display_name = if is_root_pkg {
+                local_path
+            } else {
+                qualified_name.clone()
+            };
+            let sig = lf.body.signature.as_ref();
+            out.push(ListedFunction {
+                qualified_name,
+                display_name,
+                origin: lf.body.origin,
+                param_names: sig.map(|s| s.param_names.clone()).unwrap_or_default(),
+                param_has_default: sig.map(|s| s.param_has_default.clone()).unwrap_or_default(),
+                display_type_params: sig
+                    .map(|s| s.display_type_params.clone())
+                    .unwrap_or_default(),
+                display_param_types: sig
+                    .map(|s| s.display_param_types.clone())
+                    .unwrap_or_default(),
+                display_return_type: sig
+                    .map(|s| s.display_return_type.clone())
+                    .unwrap_or_else(|| "void".to_string()),
+            });
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 struct ScriptExpansion {
-    /// --function value, if present in the script body.
     function: Option<String>,
-    /// Arguments after `--` in the script body.
     extra_args: Vec<String>,
 }
 
-/// Signals cancel the root call; the first one first prints where every task
-/// is, so a run interrupted because it hung says why.
-fn install_interrupts(
-    rt: &tokio::runtime::Runtime,
-    engine: &Arc<BexEngine>,
-) -> Result<baml_exec::Interrupts> {
-    let _guard = rt.enter();
-    let engine = Arc::clone(engine);
-    let report: baml_exec::InterruptReport = Box::new(move || {
-        let engine = Arc::clone(&engine);
-        Box::pin(async move { print_task_report(&engine).await })
-    });
-    baml_exec::Interrupts::install_with_report(Some(report))
-        .context("failed to install signal handlers")
-}
-
-/// Print every unfinished task's stack, what it waits for, and any deadlock.
-async fn print_task_report(engine: &Arc<BexEngine>) {
-    match engine.task_report().await {
-        Some(report) if report.is_empty() => {}
-        Some(report) => eprint!("\ninterrupted: {report}"),
-        None => eprintln!("\ninterrupted: could not pause every task to report where it is"),
-    }
-}
-
-/// A failed run ended the process with a panic when one escaped a root call.
-fn failure_status(engine: &BexEngine) -> bex_engine::ProcessStatus {
-    if engine.root_panicked() {
-        bex_engine::ProcessStatus::Panicked
-    } else {
-        bex_engine::ProcessStatus::Error
-    }
-}
-
-fn report_unhandled_spawn_errors(engine: &BexEngine, reporter: &Reporter) -> bool {
-    let mut failed = false;
-    for report in engine.take_unhandled_spawn_errors() {
-        if report.cancelled {
-            let error = report.into_engine_error();
-            reporter.warning(format_args!("cancelled spawned task failed: {error}"));
-        } else {
-            let error = report.into_engine_error();
-            crate::reporter::print_error(format_args!("unhandled spawned task failed: {error}"));
-            failed = true;
-        }
-    }
-    failed
-}
-
-/// Parse a script body (as pre-split tokens) into its components.
-///
-/// Tokens are `baml run` arguments without the `baml run` prefix.
-/// They come from the `[scripts]` section of `baml.toml`, which supports two
-/// forms (following the same convention as Cargo's `[alias]`):
-///
-/// **String form** — tokenized via `split_whitespace` (no shell-style quoting):
-/// ```toml
-/// [scripts]
-/// Backfill = "--function scripts.Backfill -- --verbose=true"
-/// ```
-///
-/// **Array form** — each element is one argument, so values with spaces work:
-/// ```toml
-/// [scripts]
-/// Backfill = ["--function", "scripts.Backfill", "--", "--name", "Ada Lovelace"]
-/// ```
 fn parse_script_body(tokens: &[String]) -> Result<ScriptExpansion> {
     let mut function = None;
     let mut extra_args = Vec::new();
@@ -115,10 +167,6 @@ fn parse_script_body(tokens: &[String]) -> Result<ScriptExpansion> {
 
     while i < tokens.len() {
         let token = tokens[i].as_str();
-        // BEP-027 §"Scripts in `baml.toml`": only the *first* `--` is the
-        // separator; subsequent literal `--` tokens pass through as
-        // ordinary post-`--` content so a script can legitimately pass a
-        // `--` token to the target if it wants.
         if token == "--" && !after_separator {
             after_separator = true;
             i += 1;
@@ -166,11 +214,6 @@ fn parse_script_body(tokens: &[String]) -> Result<ScriptExpansion> {
     })
 }
 
-// ============================================================================
-// CLI Args
-// ============================================================================
-
-/// The function `run` and `pack` use when no target is named.
 pub(crate) const ENTRY_POINT: &str = "main";
 
 /// Run a BAML function, script, or expression.
@@ -241,27 +284,6 @@ pub struct RunArgs {
     )]
     pub expression: Option<String>,
 
-    /// Set process launch context from JSON; overrides BAML_CONTEXT.
-    ///
-    /// Accepts `distinct_id` (string or null) and `metadata` (a map whose values
-    /// are strings, integers, floats, or booleans).
-    ///
-    /// Use `--context @file` to read JSON from a file or `--context -` for
-    /// standard input.
-    #[arg(
-        long,
-        env = baml_exec::CONTEXT_ENV,
-        hide_env = true,
-        value_name = "SOURCE",
-        help_heading = "Target options"
-    )]
-    pub context: Option<String>,
-
-    /// Watch the project's files and hot swap each save into the running
-    /// program.
-    #[arg(long, help_heading = "Target options", conflicts_with = "expression")]
-    pub hot: bool,
-
     /// Load one standalone source file instead of discovering a project.
     ///
     /// Mutually exclusive with `--project-dir`.
@@ -281,7 +303,7 @@ pub struct RunArgs {
     /// to stderr when stdout is structured.
     #[arg(
         long = "log",
-        env = baml_exec::log_output::LOG_ENV,
+        env = LOG_ENV,
         value_enum,
         default_value_t = LogFilter::Info,
         ignore_case = true,
@@ -294,16 +316,9 @@ pub struct RunArgs {
     )]
     pub log: LogFilter,
 
-    #[command(flatten)]
-    pub shutdown: crate::shutdown::ShutdownArgs,
-
     /// Include compiler-synthesized functions in `--list` output.
     #[arg(long, help_heading = "Run output options")]
     pub include_generated: bool,
-
-    /// Compile and run natively via Cranelift (AOT) instead of the VM.
-    #[arg(long, help_heading = "Build options")]
-    pub native: bool,
 
     /// Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js).
     #[arg(long, help_heading = "Build options")]
@@ -334,100 +349,22 @@ pub struct RunArgs {
     pub target_args: Vec<String>,
 }
 
-pub use baml_exec::OutputFormat;
-
-// ============================================================================
-// Main entry point
-// ============================================================================
-
-/// Compiled sources and recording metadata, without executing package init.
-struct Prepared {
-    db: ProjectDatabase,
-    package: SourceRoot,
-    program: bex_vm_types::Program,
-    recording_root: PathBuf,
-    recording_sources: Vec<(String, String)>,
-    launch_context: btel_types::context::Context,
-    /// Whether any source would change under `baml fmt`.
-    needs_format_hint: bool,
-}
-
-struct ResolvedInvocation {
-    function_name: String,
-    argv: Vec<String>,
-    args: baml_exec::ParsedTargetArgs,
-}
-
-impl Prepared {
-    fn into_engine(self, argv: Vec<String>) -> Result<BexEngine> {
-        let mut program = self.program;
-        let build = crate::build_record::provider(
-            &self.db,
-            self.package,
-            &mut program,
-            btel_types::BuildOrigin::Run,
-        );
-        crate::runtime_telemetry::create_engine_with_context(
-            program,
-            argv,
-            &self.recording_root,
-            self.recording_sources,
-            build,
-            self.launch_context,
-        )
-        .context("failed to create engine")
-    }
-}
-
-/// A standalone source loaded into its own workspace database.
 pub(crate) struct StandaloneSource {
     pub(crate) db: ProjectDatabase,
     pub(crate) package: SourceRoot,
     file: PathBuf,
-    /// The text compiled, which `--hot` compares later saves with.
     content: String,
     root: PathBuf,
     pub(crate) needs_format_hint: bool,
 }
 
 impl RunArgs {
-    /// Where the logs of a run that renders its value as `format` go. They
-    /// share the program's stdout as text. A structured stdout carries the
-    /// program's own output and the returned value only, so there the logs
-    /// are status.
-    fn log_output(&self, format: OutputFormat) -> LogOutput {
-        match format {
-            OutputFormat::Text => LogOutput::passthrough(self.log, "run"),
-            OutputFormat::Json => LogOutput::status(self.log, "run"),
-        }
-    }
-
-    fn call_context(
-        log_output: LogOutput,
-        interrupts: &baml_exec::Interrupts,
-    ) -> (FunctionCallContext, Option<TraceLogger>) {
-        let builder =
-            FunctionCallContextBuilder::new(CallId::next()).with_cancel_token(interrupts.token());
-        log_output.call_context(builder)
-    }
-
-    /// Emit the "your code is unformatted" advisory. This is the one
-    /// user-facing warning `baml run` keeps on successful execution.
     fn emit_format_hint_if_needed(reporter: &Reporter, needs_format_hint: bool) {
         if needs_format_hint {
             reporter.warning(FORMAT_HINT);
         }
     }
 
-    fn launch_context(&self) -> Result<btel_types::context::Context> {
-        self.context
-            .as_deref()
-            .map(|source| baml_exec::load_launch_context(source).context("invalid --context"))
-            .transpose()
-            .map(Option::unwrap_or_default)
-    }
-
-    /// Point `--project-dir` at the package `-p`, or the folder, stands for.
     fn choose_package(&mut self) -> Result<()> {
         let name = self.package.package.as_deref();
         if self.file.is_some() {
@@ -436,26 +373,13 @@ impl RunArgs {
             }
             return Ok(());
         }
-        // An expression that needs no package runs anywhere.
         if name.is_some() || self.expression.is_none() {
             self.project_dir = one_project_dir(self.project_dir.as_deref(), name, "baml run")?;
         }
         Ok(())
     }
-
-    fn validate_stdin_consumer(&self, input_source: Option<&str>, input_flag: &str) -> Result<()> {
-        baml_exec::ensure_single_stdin_consumer(
-            self.context.as_deref(),
-            "--context",
-            input_source,
-            input_flag,
-        )
-        .map_err(|error| crate::UsageError::new(error.to_string()).into())
-    }
 }
 
-/// `run` owns stdout: the program's own output passes through untouched, and
-/// the returned value follows it in the selected format.
 impl RawCommand for RunArgs {
     fn run(&self, cx: &CommandContext) -> Result<crate::ExitCode> {
         let mut args = self.clone();
@@ -473,13 +397,6 @@ impl RawCommand for RunArgs {
 
 impl RunArgs {
     fn run_with_reporter(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
-        if self.hot {
-            // Before anything compiles: no caller may look through a function
-            // a save can replace.
-            baml_env::set_hotswap_enabled();
-        }
-        // Dispatch modes are mutually exclusive. Positional target /
-        // `-f` (one or many) / `-e` all replace each other.
         let dispatch_modes: &[(&str, bool)] = &[
             ("`<target>`", self.target.is_some()),
             ("`-f`", !self.functions.is_empty()),
@@ -496,24 +413,10 @@ impl RunArgs {
             );
         }
 
-        // `--file` is the standalone-source alternative to `--project-dir`. Both
-        // pointing at sources would be ambiguous (which one wins?), so
-        // reject an explicit combination up front.
         validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
 
-        if self.native && self.wasm {
-            crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
-        }
-        if self.native && self.recipe.is_some() {
-            crate::usage_bail!("`--native` and `--recipe` are mutually exclusive.");
-        }
-        if (self.native || self.wasm || self.recipe.is_some()) && self.hot {
-            crate::usage_bail!(
-                "`--native`/`--wasm`/`--recipe` and `--hot` are mutually exclusive."
-            );
-        }
-        self.native_flags
-            .validate(self.native || self.wasm || self.recipe.is_some())?;
+        self.native_flags.validate(true)?;
+        crate::macros::configure(self.native_flags.rust, false);
         if self.recipe.is_some() && self.expression.is_some() {
             crate::usage_bail!("`--recipe` cannot be combined with `-e`/`--expression`.");
         }
@@ -527,38 +430,25 @@ impl RunArgs {
         }
 
         if let Some(expr_source) = &self.expression {
-            self.validate_stdin_consumer(Some(expr_source), "--expression")?;
-            // `-e -` reads stdin / `-e @file` reads file. Load once so
-            // the engine compile and `argv[1]` see the same text.
             let expr_body = load_expression_source(expr_source)?;
-            return if self.native || self.wasm {
-                self.run_native_expression(&expr_body, reporter)
-            } else {
-                self.run_expression(&expr_body, reporter)
-            };
+            return self.run_native_expression(&expr_body, reporter);
         }
 
-        // `--list` does not execute anything; always use the shared listing
-        // path even when `--native` is passed.
         if self.list {
-            let Prepared {
-                db,
-                package,
-                program,
-                ..
-            } = self.load_and_compile()?;
-            let catalog = UserFunctionCatalog::from_program(&program)?;
-            // `--file` mode is hermetic — skip the project `[scripts]`
-            // lookup the same way `run_single_target` does.
+            let (db, package, linked, _) = crate::pack_command::load_linked_mir_unoptimized(
+                self.file.as_deref(),
+                self.project_dir.as_deref(),
+                "cannot run: compilation errors found",
+            )?;
+            let mut functions = listed_functions(&linked);
+            functions.sort_by(|a, b| a.display_name.cmp(&b.display_name));
             let scripts = if self.file.is_some() {
                 HashMap::new()
             } else {
                 let (_toml_path, toml_content) = Self::project_toml(&db, package);
                 Self::parse_scripts(&toml_content)
             };
-            let namespaces = collect_namespaces(&catalog);
-            let mut functions = catalog.user_functions();
-            functions.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+            let namespaces = collect_namespaces(&functions);
             crate::output::write(
                 self.output_format.into(),
                 &TargetList {
@@ -571,9 +461,6 @@ impl RunArgs {
             return Ok(crate::ExitCode::Success);
         }
 
-        // Helpful redirect when the user typed a path as the positional
-        // (e.g. `baml run baml_src/main.baml`). Positional `<TARGET>` is
-        // always a function name; for a `.baml` source use `--file`.
         if let Some(target) = &self.target
             && looks_like_path(target)
         {
@@ -589,32 +476,14 @@ impl RunArgs {
             return self.run_recipe(recipe, reporter);
         }
 
-        if self.native || self.wasm {
-            return self.run_native(reporter);
-        }
-
-        if self.target.is_none() && self.functions.is_empty() {
-            return self.run_default_target(reporter);
-        }
-
-        if let Some(target) = &self.target {
-            return self.run_single_target(target, reporter);
-        }
-        self.run_subcommand_targets(reporter)
+        self.run_native(reporter)
     }
-
-    // ========================================================================
-    // Recipe execution (`baml run --recipe cloudflare-workers`)
-    // ========================================================================
 
     fn run_recipe(
         &self,
         recipe: crate::recipe::Recipe,
         reporter: &Reporter,
     ) -> Result<crate::ExitCode> {
-        if self.context.is_some() {
-            crate::usage_bail!("`--context` is not supported with `--recipe` yet.");
-        }
         let is_default = self.target.is_none() && self.functions.is_empty();
         let print_help = || {
             Self::print_run_help_to_stderr();
@@ -716,7 +585,7 @@ impl RunArgs {
                     display_name: resolved.display_name.clone(),
                 };
                 let (output_override, forwarded_args) =
-                    prepare_wasm_cli_args(&linked, &pack_mode, &effective_args)?;
+                    prepare_cli_args(&linked, &pack_mode, &effective_args, false)?;
                 let effective_format = output_override.unwrap_or(self.output_format);
                 let run_opts = crate::wasm_build::TempWasmRunOptions {
                     guest_argv: Some(self.build_argv(&resolved.display_name)),
@@ -763,14 +632,7 @@ impl RunArgs {
         }
     }
 
-    // ========================================================================
-    // Native AOT execution (`baml run --native`)
-    // ========================================================================
-
     fn run_native(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
-        if self.context.is_some() {
-            crate::usage_bail!("`--context` is not supported with `--native` yet.");
-        }
         let is_default = self.target.is_none() && self.functions.is_empty();
         let print_help = || {
             Self::print_run_help_to_stderr();
@@ -897,9 +759,6 @@ impl RunArgs {
         expr_body: &str,
         reporter: &Reporter,
     ) -> Result<crate::ExitCode> {
-        if self.context.is_some() {
-            crate::usage_bail!("`--context` is not supported with `--native` yet.");
-        }
         let ExpressionDb { db, package, .. } =
             expression_db(self.file.as_deref(), self.project_dir.as_deref(), expr_body)?;
         let mut linked = {
@@ -956,7 +815,7 @@ impl RunArgs {
     ) -> Result<crate::ExitCode> {
         let status = if self.wasm {
             let (output_override, forwarded_args) =
-                prepare_wasm_cli_args(linked, pack_mode, child_args)?;
+                prepare_cli_args(linked, pack_mode, child_args, false)?;
             let effective_format = output_override.unwrap_or(self.output_format);
             let run_opts = crate::wasm_build::TempWasmRunOptions {
                 guest_argv: Some(self.build_argv(entry_token)),
@@ -979,6 +838,10 @@ impl RunArgs {
             drop(runner);
             st
         } else {
+            let (output_override, forwarded_args) =
+                prepare_cli_args(linked, pack_mode, child_args, true)?;
+            let effective_format = output_override.unwrap_or(self.output_format);
+            let quiet = Reporter::quiet();
             let exe = crate::pack_command::compile_temp_native_exe(
                 "baml-run-native-",
                 "baml_run_native",
@@ -989,18 +852,24 @@ impl RunArgs {
                 pack_mode,
                 &self.native_flags,
                 crate::project_session::CLI_OPT_LEVEL,
-                reporter,
+                &quiet,
             )?;
-            let st = std::process::Command::new(&exe.path)
-                .args(child_args)
+            let mut cmd = std::process::Command::new(&exe.path);
+            cmd.args(&forwarded_args)
+                .env(LOG_ENV, self.log.as_env_str())
                 .stdin(std::process::Stdio::inherit())
                 .stdout(std::process::Stdio::inherit())
-                .stderr(std::process::Stdio::inherit())
-                .status()
-                .with_context(|| {
-                    format!("failed to execute native binary {}", exe.path.display())
-                })?;
-            // Drop temporary directory before returning or exiting.
+                .stderr(std::process::Stdio::inherit());
+            if matches!(effective_format, OutputFormat::Json) {
+                cmd.env("BAML_CLI_OUTPUT_FORMAT", "json")
+                    .env("BAML_LOG_STREAM", "stderr");
+            } else {
+                cmd.env_remove("BAML_CLI_OUTPUT_FORMAT")
+                    .env("BAML_LOG_STREAM", "stdout");
+            }
+            let st = cmd.status().with_context(|| {
+                format!("failed to execute native binary {}", exe.path.display())
+            })?;
             drop(exe);
             st
         };
@@ -1015,381 +884,6 @@ impl RunArgs {
         }
     }
 
-    /// Positional `<TARGET>` path: one function, no subcommand layer.
-    /// `[scripts]` aliases are resolved here too (positional only).
-    /// With no target, `main` is the entry point. A project that has no
-    /// `main`, or a directory that is not a project, gets the help instead.
-    fn run_default_target(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
-        let print_help = || {
-            Self::print_run_help_to_stderr();
-            Ok(crate::ExitCode::Failure)
-        };
-        if self.file.is_some() {
-            return self.run_single_target(ENTRY_POINT, reporter);
-        }
-        if !is_in_project(self.project_dir.as_deref())? {
-            return print_help();
-        }
-        let prepared = self.load_and_compile()?;
-        let catalog = UserFunctionCatalog::from_program(&prepared.program)?;
-        let (_toml_path, toml_content) = Self::project_toml(&prepared.db, prepared.package);
-        if catalog.find_user_function(ENTRY_POINT).is_none()
-            && !Self::parse_scripts(&toml_content).contains_key(ENTRY_POINT)
-        {
-            return print_help();
-        }
-        self.run_prepared_target(ENTRY_POINT, prepared, reporter)
-    }
-
-    fn run_single_target(&self, target: &str, reporter: &Reporter) -> Result<crate::ExitCode> {
-        let prepared = self.load_and_compile()?;
-        self.run_prepared_target(target, prepared, reporter)
-    }
-
-    fn run_prepared_target(
-        &self,
-        target: &str,
-        prepared: Prepared,
-        reporter: &Reporter,
-    ) -> Result<crate::ExitCode> {
-        let mut argv = self.build_argv(target);
-        let catalog = UserFunctionCatalog::from_program(&prepared.program)?;
-        Self::emit_format_hint_if_needed(reporter, prepared.needs_format_hint);
-        let project_root = Self::project_root(&prepared.db, prepared.package);
-
-        // `[scripts]` are a project-mode concept. In `--file` (standalone)
-        // mode the project's `baml.toml` shouldn't be consulted — the
-        // file is hermetic by intent — so an empty `scripts` map skips
-        // both expansion and validation.
-        let (toml_path, toml_content, scripts) = if self.file.is_some() {
-            (
-                project_root.join("baml.toml"),
-                String::new(),
-                HashMap::new(),
-            )
-        } else {
-            let (toml_path, content) = Self::project_toml(&prepared.db, prepared.package);
-            let parsed = Self::parse_scripts(&content);
-            (toml_path, content, parsed)
-        };
-        self.validate_scripts(&catalog, &scripts, &toml_path, &toml_content)?;
-
-        // Resolve to (function_name, effective_args, was_script).
-        let (function_name, effective_target_args, was_script) =
-            if let Some(script_tokens) = scripts.get(target) {
-                let expansion = parse_script_body(script_tokens)?;
-                // Validation accepts a script without `--function` when the
-                // project has the entry point; run it the same way.
-                let func = expansion
-                    .function
-                    .or_else(|| {
-                        catalog
-                            .find_user_function(ENTRY_POINT)
-                            .map(|_| ENTRY_POINT.to_owned())
-                    })
-                    .ok_or_else(|| {
-                        anyhow!(
-                            "script `{target}` has no `--function` and the project has no \
-                             `{ENTRY_POINT}`. Add `--function <name>` to the script body."
-                        )
-                    })?;
-                if catalog.find_user_function(&func).is_none() {
-                    return Err(Self::function_not_found_error(&catalog, &func));
-                }
-                let mut merged_args = expansion.extra_args;
-                merged_args.extend(self.target_args.iter().cloned());
-                (func, merged_args, true)
-            } else if catalog.find_user_function(target).is_some() {
-                (target.to_string(), self.target_args.clone(), false)
-            } else {
-                return Err(Self::target_not_found_error_in(
-                    &scripts,
-                    &catalog,
-                    target,
-                    &project_root,
-                ));
-            };
-
-        // Patch `argv[1]` to the engine-canonical display name (strips
-        // `user.` prefix) so scripts and the direct path agree.
-        if let Some(info) = catalog.find_user_function(&function_name) {
-            let display = info.display_name.clone();
-            if argv.len() >= 2 && (was_script || display != *target) {
-                argv[1] = display;
-            }
-        }
-
-        let func_info = catalog
-            .find_user_function(&function_name)
-            .ok_or_else(|| anyhow!("function `{function_name}` not found"))?;
-        baml_exec::validate_help_param_names(
-            &function_name,
-            func_info.param_names.iter().map(String::as_str),
-        )?;
-
-        let target_is_typed = !func_info.param_names.is_empty();
-        let parsed = if target_is_typed {
-            let display = function_name
-                .strip_prefix("user.")
-                .unwrap_or(&function_name);
-            let bin_name = format!("baml run {display} --");
-            match baml_exec::parse_target_argv(
-                &bin_name,
-                &function_name,
-                &func_info,
-                &effective_target_args,
-            ) {
-                Ok(p) => p,
-                Err(err) => return surface_clap_error(err),
-            }
-        } else {
-            baml_exec::ParsedTargetArgs::default()
-        };
-
-        self.execute_invocation(
-            prepared,
-            ResolvedInvocation {
-                function_name,
-                argv,
-                args: parsed,
-            },
-            reporter,
-        )
-    }
-
-    /// `-f` mode: build a multi-subcommand parser, dispatch the chosen one.
-    fn run_subcommand_targets(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
-        let mut argv = self.build_argv("");
-        let prepared = self.load_and_compile()?;
-        let catalog = UserFunctionCatalog::from_program(&prepared.program)?;
-        Self::emit_format_hint_if_needed(reporter, prepared.needs_format_hint);
-
-        let (entries, lookups) = self.resolve_subcommand_targets(&catalog)?;
-
-        // Build the parse bin_name as the reinvocation prefix so the
-        // help text is copy-pasteable.
-        let bin_name = format!(
-            "baml run {} --",
-            self.functions
-                .iter()
-                .map(|f| format!("-f {f}"))
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
-        let (chosen, parsed) = match baml_exec::parse_multi_target_argv(
-            &bin_name,
-            &entries,
-            &lookups,
-            &self.target_args,
-        ) {
-            Ok(v) => v,
-            Err(err) => return surface_clap_error(err),
-        };
-
-        // Patch argv[1] to the chosen subcommand name.
-        let chosen_entry = entries
-            .iter()
-            .find(|e| e.qualified_name == chosen)
-            .expect("parse returned an unregistered subcommand");
-        if argv.len() >= 2 {
-            argv[1] = chosen_entry.subcommand_name.clone();
-        }
-
-        self.execute_invocation(
-            prepared,
-            ResolvedInvocation {
-                function_name: chosen,
-                argv,
-                args: parsed,
-            },
-            reporter,
-        )
-    }
-
-    /// Walk `self.functions`, resolve each to an engine-canonical
-    /// `(TargetEntry, UserFunctionInfo)` pair, and reject duplicate
-    /// subcommand names. Mirrors `pack_command::resolve_targets`'
-    /// `-f` path so `baml run -f` and `baml pack -f` see the same
-    /// resolution shape; kept as a method here rather than hoisted to
-    /// `baml_exec` because the error messages reference `baml run`'s
-    /// help text.
-    fn resolve_subcommand_targets(
-        &self,
-        catalog: &UserFunctionCatalog,
-    ) -> Result<(
-        Vec<baml_exec::TargetEntry>,
-        HashMap<String, UserFunctionInfo>,
-    )> {
-        let mut entries: Vec<baml_exec::TargetEntry> = Vec::with_capacity(self.functions.len());
-        let mut lookups: HashMap<String, UserFunctionInfo> = HashMap::new();
-        for func in &self.functions {
-            let Some(info) = catalog.find_user_function(func) else {
-                return Err(Self::function_not_found_error(catalog, func));
-            };
-            baml_exec::validate_help_param_names(
-                &info.qualified_name,
-                info.param_names.iter().map(String::as_str),
-            )?;
-            let display = info
-                .qualified_name
-                .strip_prefix("user.")
-                .unwrap_or(&info.qualified_name)
-                .to_string();
-            let subcommand = display.rsplit('.').next().unwrap_or(&display).to_string();
-            if let Some(prev) = entries.iter().find(|e| e.subcommand_name == subcommand) {
-                anyhow::bail!(
-                    "two `-f` targets share subcommand name `{subcommand}` \
-                     (`{}` and `{}`). Subcommand names come from the last `.`-segment \
-                     of the function name; rename one of them.",
-                    prev.display_name,
-                    display,
-                );
-            }
-            entries.push(baml_exec::TargetEntry {
-                qualified_name: info.qualified_name.clone(),
-                display_name: display.clone(),
-                subcommand_name: subcommand,
-            });
-            lookups.insert(info.qualified_name.clone(), info);
-        }
-        Ok((entries, lookups))
-    }
-
-    fn execute_invocation(
-        &self,
-        mut prepared: Prepared,
-        invocation: ResolvedInvocation,
-        reporter: &Reporter,
-    ) -> Result<crate::ExitCode> {
-        self.validate_stdin_consumer(invocation.args.json_source.as_deref(), "--json-args")?;
-        let json_args = invocation
-            .args
-            .json_source
-            .as_deref()
-            .map(baml_exec::load_json_source)
-            .transpose()?;
-        prepared.launch_context = self.launch_context()?;
-        let hot_watch = if self.hot {
-            Some(crate::hot_reload::HotWatch {
-                files: match &self.file {
-                    Some(file) => crate::hot_reload::HotFiles::File(resolve_standalone_file(file)?),
-                    None => crate::hot_reload::HotFiles::Project(prepared.recording_root.clone()),
-                },
-                built: prepared.recording_sources.iter().cloned().collect(),
-            })
-        } else {
-            None
-        };
-        let engine = prepared.into_engine(invocation.argv)?;
-        self.dispatch_and_finish(
-            engine,
-            hot_watch,
-            &invocation.function_name,
-            invocation.args,
-            json_args,
-            reporter,
-        )
-    }
-
-    /// Shared tail: spawn the runtime and run dispatch. The program runs
-    /// silently — its own stdout is the output that matters.
-    fn dispatch_and_finish(
-        &self,
-        engine: BexEngine,
-        hot_watch: Option<crate::hot_reload::HotWatch>,
-        function_name: &str,
-        args: baml_exec::ParsedTargetArgs,
-        json_args: Option<serde_json::Value>,
-        reporter: &Reporter,
-    ) -> Result<crate::ExitCode> {
-        // Preserve the old cleanup call shape before program output.
-
-        let rt = tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-        let engine = Arc::new(engine);
-        let output_format = args.output_format.unwrap_or(self.output_format);
-        let interrupts = install_interrupts(&rt, &engine)?;
-        let log_output = self.log_output(output_format);
-        let (call_context, logs) = Self::call_context(log_output, &interrupts);
-        let hot_watcher =
-            hot_watch.map(|watch| crate::hot_reload::spawn(&rt, Arc::clone(&engine), watch));
-        let dispatch_result = log_output.block_on(
-            &rt,
-            baml_exec::dispatch_target_with_context(
-                Arc::clone(&engine),
-                function_name,
-                args.cli_values,
-                json_args,
-                output_format,
-                call_context,
-                || log_output.print(logs.as_ref()),
-            ),
-            logs.as_ref(),
-        );
-        if let Some(watcher) = hot_watcher {
-            watcher.abort();
-        }
-        interrupts.root_finished();
-        let status = match &dispatch_result {
-            Ok(baml_exec::DispatchResult::Ok | baml_exec::DispatchResult::Exit(0)) => {
-                bex_engine::ProcessStatus::Success
-            }
-            _ => failure_status(&engine),
-        };
-        let unhandled_spawn_failed =
-            self.shutdown_and_report(&rt, &engine, log_output, logs.as_ref(), reporter, status)?;
-
-        match dispatch_result {
-            Ok(baml_exec::DispatchResult::Ok) if !unhandled_spawn_failed => {
-                Ok(crate::ExitCode::Success)
-            }
-            Ok(baml_exec::DispatchResult::Ok) => Ok(crate::ExitCode::Failure),
-            Ok(baml_exec::DispatchResult::TargetError) => Ok(crate::ExitCode::Failure),
-            Ok(baml_exec::DispatchResult::Exit(code)) => {
-                std::process::exit(baml_exec::clamp_exit_code(code));
-            }
-            Ok(baml_exec::DispatchResult::Interrupted) => match interrupts.received() {
-                Some(interrupt) => interrupt.terminate(),
-                None => Ok(crate::ExitCode::Failure),
-            },
-            Err(e) => {
-                crate::reporter::print_error(format_args!("{e:#}"));
-                Ok(crate::ExitCode::Failure)
-            }
-        }
-    }
-
-    fn shutdown_and_report(
-        &self,
-        rt: &tokio::runtime::Runtime,
-        engine: &Arc<BexEngine>,
-        log_output: LogOutput,
-        logs: Option<&TraceLogger>,
-        reporter: &Reporter,
-        status: bex_engine::ProcessStatus,
-    ) -> Result<bool> {
-        log_output.block_on(
-            rt,
-            crate::shutdown::shutdown_engine_future(
-                engine,
-                reporter,
-                status,
-                self.shutdown.shutdown_timeout,
-            ),
-            logs,
-        );
-        if let Some(error) = engine.initial_cloud_authorization_error() {
-            return Err(error.into());
-        }
-        Ok(report_unhandled_spawn_errors(engine, reporter))
-    }
-
-    /// Build the argv vector exposed to BAML via `baml.sys.argv()`.
-    ///
-    /// Per BEP-027 §"`baml.argv`":
-    ///   [0] = path to the `baml` executable
-    ///   [1] = entry path (`target`, `expr_body`, or `""` placeholder patched
-    ///         after subcommand parsing)
-    ///   [2+] = user tokens after `--`, verbatim
     fn build_argv(&self, entry: &str) -> Vec<String> {
         let executable = std::env::current_exe()
             .ok()
@@ -1399,197 +893,6 @@ impl RunArgs {
         argv.extend(self.target_args.iter().cloned());
         argv
     }
-
-    /// Load the project (or standalone `--file`), check diagnostics,
-    /// and compile to bytecode without executing user code.
-    fn load_and_compile(&self) -> Result<Prepared> {
-        let (db, package, recording_root, recording_sources, needs_format_hint, err_ctx) =
-            if let Some(file_path) = self.file.as_deref() {
-                let StandaloneSource {
-                    db,
-                    package,
-                    root,
-                    needs_format_hint,
-                    file,
-                    content,
-                } = load_standalone_source(file_path)?;
-                let recording_sources = if baml_env::hotswap_enabled() {
-                    vec![(crate::hot_reload::file_key(&file), content)]
-                } else {
-                    Vec::new()
-                };
-                (
-                    db,
-                    package,
-                    root,
-                    recording_sources,
-                    needs_format_hint,
-                    format!("cannot run: compilation errors in {}", file_path.display()),
-                )
-            } else {
-                let session = crate::project_session::ProjectSession::open(
-                    self.project_dir.as_deref(),
-                    None,
-                    "baml run",
-                )?;
-                if session.is_empty() {
-                    anyhow::bail!("no `.baml` files found in {}", session.root().display());
-                }
-                let needs_format_hint = session.needs_format_hint();
-                let recording_root = session.root().to_path_buf();
-                let recording_sources = crate::runtime_telemetry::session_sources(&session);
-                (
-                    session.db,
-                    session.package,
-                    recording_root,
-                    recording_sources,
-                    needs_format_hint,
-                    "cannot run: compilation errors found".to_string(),
-                )
-            };
-
-        // `baml run` keeps the compile phase silent; only errors stop the run.
-        let program = {
-            let diagnostics = ProjectDiagnostics::collect(&db);
-            let world = crate::check_command::checked_world(&diagnostics, package, &err_ctx)?;
-            world
-                .compile(crate::project_session::CLI_OPT_LEVEL)
-                .map_err(|e| anyhow!("compilation failed: {e}"))?
-        };
-        Ok(Prepared {
-            db,
-            package,
-            program,
-            recording_root,
-            launch_context: Default::default(),
-            recording_sources,
-            needs_format_hint,
-        })
-    }
-
-    // ========================================================================
-    // Expression mode (-e)
-    // ========================================================================
-
-    /// Evaluate a BAML expression.
-    ///
-    /// Wraps the expression in a synthetic function (see
-    /// [`expression_source`]) and compiles/runs it. An explicit `--file` is
-    /// compiled with the expression as its standalone context. Otherwise, expressions are first
-    /// compiled with only the standard library in scope, so unrelated project
-    /// errors cannot block an independent probe. If that fails and a project is
-    /// available, retry with project context so expressions can reference its
-    /// declarations.
-    ///
-    /// `expr_body` is the resolved expression text — already de-referenced
-    /// from inline / `@file` / stdin by the caller. We avoid re-reading
-    /// because `-e -` reads stdin once.
-    fn run_expression(&self, expr_body: &str, reporter: &Reporter) -> Result<crate::ExitCode> {
-        let ExpressionDb {
-            db,
-            package,
-            discovered_root,
-        } = expression_db(self.file.as_deref(), self.project_dir.as_deref(), expr_body)?;
-
-        // BEP-027 §"`baml.argv`": `argv[1]` for `-e` is "the expression
-        // source" — the loaded body text, not the `@path` reference. This
-        // matches the inline case: `-e '2 + 2'` and `-e @file` (with
-        // `file` containing `2 + 2`) produce the same argv.
-        // Never use the synthetic temporary compilation root as the recording root.
-        let recording_root = discovered_root.map_or_else(std::env::current_dir, Ok)?;
-        let program = {
-            let diagnostics = ProjectDiagnostics::collect(&db);
-            let world = crate::check_command::checked_world(
-                &diagnostics,
-                package,
-                "cannot evaluate expression: compilation errors",
-            )?;
-            world
-                .compile(crate::project_session::CLI_OPT_LEVEL)
-                .map_err(|e| anyhow!("compilation failed: {e}"))?
-        };
-        let prepared = Prepared {
-            db,
-            package,
-            program,
-            recording_root,
-            launch_context: self.launch_context()?,
-            recording_sources: Vec::new(),
-            needs_format_hint: false,
-        };
-        let engine = prepared.into_engine(self.build_argv(expr_body))?;
-
-        let rt = tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-        let engine = Arc::new(engine);
-        let output_format = self.output_format;
-        let interrupts = install_interrupts(&rt, &engine)?;
-        let log_output = self.log_output(output_format);
-        let (call_context, logs) = Self::call_context(log_output, &interrupts);
-        let host_cancel = call_context.cancel.clone();
-        let helper_context = baml_exec::HelperCallContext::from_call_context(&call_context);
-        let call_result = log_output.block_on(
-            &rt,
-            engine.call_function(EXPRESSION_ENTRY, vec![], call_context, true),
-            logs.as_ref(),
-        );
-        interrupts.root_finished();
-        let output_succeeded: std::result::Result<bool, bex_engine::EngineError> = log_output
-            .block_on(
-                &rt,
-                async {
-                    let value = call_result?;
-                    // An expression always prints its value: the synthetic
-                    // main is declared `-> unknown`, so there is no unit
-                    // return type to elide the way a named target's is.
-                    if let Err(e) = baml_exec::write_output_with_context(
-                        &engine,
-                        value,
-                        output_format,
-                        &helper_context,
-                        || log_output.print(logs.as_ref()),
-                    )
-                    .await
-                    {
-                        crate::reporter::print_error(format_args!(
-                            "failed to serialize output: {e}"
-                        ));
-                        return Ok(false);
-                    }
-                    Ok(true)
-                },
-                logs.as_ref(),
-            );
-        let status = match &output_succeeded {
-            Ok(true) | Err(bex_engine::EngineError::Exit { code: 0 }) => {
-                bex_engine::ProcessStatus::Success
-            }
-            _ => failure_status(&engine),
-        };
-        let unhandled_spawn_failed =
-            self.shutdown_and_report(&rt, &engine, log_output, logs.as_ref(), reporter, status)?;
-
-        match output_succeeded {
-            Ok(true) if !unhandled_spawn_failed => Ok(crate::ExitCode::Success),
-            Ok(_) => Ok(crate::ExitCode::Failure),
-            Err(bex_engine::EngineError::Exit { code }) => {
-                std::process::exit(baml_exec::clamp_exit_code(code));
-            }
-            Err(e) if host_cancel.is_cancelled() && bex_engine::is_cancelled_engine_error(&e) => {
-                match interrupts.received() {
-                    Some(interrupt) => interrupt.terminate(),
-                    None => Ok(crate::ExitCode::Failure),
-                }
-            }
-            Err(e) => {
-                crate::reporter::print_error(format_args!("{e:#}"));
-                Ok(crate::ExitCode::Failure)
-            }
-        }
-    }
-
-    // ========================================================================
-    // `[scripts]` parsing
-    // ========================================================================
 
     /// Parse `[scripts]` from raw `baml.toml` content.
     ///
@@ -1615,31 +918,6 @@ impl RunArgs {
             .collect()
     }
 
-    /// Find the 1-based line number of a `[scripts]` key in `baml.toml`.
-    fn find_script_line(content: &str, key: &str) -> Option<usize> {
-        for (i, line) in content.lines().enumerate() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with(key) && trimmed[key.len()..].trim_start().starts_with('=') {
-                return Some(i + 1);
-            }
-            if trimmed.starts_with(&format!("\"{key}\""))
-                && trimmed[key.len() + 2..].trim_start().starts_with('=')
-            {
-                return Some(i + 1);
-            }
-        }
-        None
-    }
-
-    /// Format a script error with file:line reference when available.
-    fn script_error(toml_path: &Path, content: &str, name: &str, msg: &str) -> String {
-        match Self::find_script_line(content, name) {
-            Some(line) => format!("{}:{line}: [scripts] `{name}`: {msg}", toml_path.display()),
-            None => format!("{}: [scripts] `{name}`: {msg}", toml_path.display()),
-        }
-    }
-
-    /// The project root: the directory the package's root was added at.
     fn project_root(db: &ProjectDatabase, package: SourceRoot) -> PathBuf {
         db.root_directory(package).to_path_buf()
     }
@@ -1650,228 +928,10 @@ impl RunArgs {
         (toml_path, content)
     }
 
-    /// Validate `[scripts]` entries at load time per BEP-027.
-    fn validate_scripts(
-        &self,
-        catalog: &UserFunctionCatalog,
-        scripts: &HashMap<String, Vec<String>>,
-        toml_path: &Path,
-        toml_content: &str,
-    ) -> Result<()> {
-        if scripts.is_empty() {
-            return Ok(());
-        }
-
-        let mut errors: Vec<String> = Vec::new();
-
-        for (name, tokens) in scripts {
-            if RESERVED_VERBS.contains(&name.as_str()) {
-                errors.push(Self::script_error(
-                    toml_path,
-                    toml_content,
-                    name,
-                    "name is a reserved verb and cannot be used as a script name",
-                ));
-                continue;
-            }
-
-            match parse_script_body(tokens) {
-                Ok(expansion) => {
-                    let target_func = if let Some(func) = &expansion.function {
-                        if catalog.find_user_function(func).is_none() {
-                            errors.push(Self::script_error(
-                                toml_path,
-                                toml_content,
-                                name,
-                                &format!("--function target `{func}` not found"),
-                            ));
-                            None
-                        } else {
-                            Some(func.as_str())
-                        }
-                    } else if catalog.find_user_function(ENTRY_POINT).is_some() {
-                        Some(ENTRY_POINT)
-                    } else {
-                        None
-                    };
-
-                    if let Some(func_name) = target_func
-                        && let Some(info) = catalog.find_user_function(func_name)
-                    {
-                        let param_names = info.param_names;
-                        let flag_keys = extract_flag_keys(&expansion.extra_args);
-                        for flag in flag_keys
-                            .iter()
-                            .filter(|k| k.as_str() != "json-args" && !param_names.contains(k))
-                        {
-                            errors.push(Self::script_error(
-                                toml_path,
-                                toml_content,
-                                name,
-                                &format!(
-                                    "unknown parameter `--{flag}` for function `{func_name}` \
-                                     (available: {})",
-                                    param_names.join(", ")
-                                ),
-                            ));
-                        }
-                    }
-                }
-                Err(e) => {
-                    errors.push(Self::script_error(
-                        toml_path,
-                        toml_content,
-                        name,
-                        &e.to_string(),
-                    ));
-                }
-            }
-        }
-
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            let joined = errors.join("\n  ");
-            anyhow::bail!("invalid `[scripts]` in `baml.toml`:\n  {joined}");
-        }
-    }
-
-    fn target_not_found_error(
-        scripts: &HashMap<String, Vec<String>>,
-        catalog: &UserFunctionCatalog,
-        name: &str,
-    ) -> anyhow::Error {
-        Self::target_not_found_error_in(scripts, catalog, name, Path::new("."))
-    }
-
-    /// Error for an unknown `--function` argument. Suggestion candidates
-    /// are **functions only** — scripts and namespaces aren't reachable
-    /// via `--function`, so suggesting them is misleading. Spec §"Target
-    /// resolution"'s did-you-mean rule mixes three sets, but that's for
-    /// *positional* targets (script / namespace / file). The `--function`
-    /// dispatch path has its own one-set candidate space.
-    fn function_not_found_error(catalog: &UserFunctionCatalog, name: &str) -> anyhow::Error {
-        let mut candidates: Vec<String> = catalog
-            .user_functions()
-            .into_iter()
-            .map(|f| f.display_name)
-            .collect();
-        candidates.sort();
-        candidates.dedup();
-
-        let suggestions: Vec<&str> = candidates
-            .iter()
-            .filter(|c| {
-                c.contains(name) || name.contains(c.as_str()) || strsim::jaro_winkler(c, name) > 0.7
-            })
-            .take(5)
-            .map(String::as_str)
-            .collect();
-
-        if suggestions.is_empty() {
-            anyhow!(
-                "function `{name}` not found.\n\
-                 use `baml run --list` to see available targets."
-            )
-        } else {
-            anyhow!(
-                "function `{name}` not found. Did you mean one of:\n{}",
-                suggestions
-                    .iter()
-                    .map(|s| format!("  - {s}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            )
-        }
-    }
-
-    fn target_not_found_error_in(
-        scripts: &HashMap<String, Vec<String>>,
-        catalog: &UserFunctionCatalog,
-        name: &str,
-        cwd: &Path,
-    ) -> anyhow::Error {
-        let namespaces = collect_namespaces(catalog);
-        struct Candidate {
-            name: String,
-            label: String,
-        }
-
-        let mut candidates: Vec<Candidate> = Vec::new();
-        for script_name in scripts.keys() {
-            candidates.push(Candidate {
-                name: script_name.clone(),
-                label: format!("{script_name} (script)"),
-            });
-        }
-        for ns in namespaces {
-            candidates.push(Candidate {
-                name: ns.clone(),
-                label: format!("{ns} (namespace)"),
-            });
-        }
-        for f in &catalog.user_functions() {
-            candidates.push(Candidate {
-                name: f.display_name.clone(),
-                label: f.display_name.clone(),
-            });
-        }
-        // BEP-027 §"Target resolution": did-you-mean also matches against
-        // `.baml` files resolvable from the current directory.
-        for entry in std::fs::read_dir(cwd).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("baml")
-                && let Some(file_name) = path.file_name().and_then(|n| n.to_str())
-            {
-                candidates.push(Candidate {
-                    name: file_name.to_string(),
-                    label: format!("{file_name} (file)"),
-                });
-            }
-        }
-        candidates.sort_by(|a, b| a.name.cmp(&b.name));
-
-        let suggestions: Vec<&str> = candidates
-            .iter()
-            .filter(|c| {
-                c.name.contains(name)
-                    || name.contains(&c.name)
-                    || strsim::jaro_winkler(&c.name, name) > 0.7
-            })
-            .take(5)
-            .map(|c| c.label.as_str())
-            .collect();
-
-        if suggestions.is_empty() {
-            anyhow!(
-                "no runnable target `{name}` found.\n\
-                 use `baml run --list` to see available targets."
-            )
-        } else {
-            anyhow!(
-                "no runnable target `{name}` found. Did you mean one of:\n{}",
-                suggestions
-                    .iter()
-                    .map(|s| format!("  - {s}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            )
-        }
-    }
-
-    // ========================================================================
-    // --list
-    // ========================================================================
-
-    /// Just/npm-style flat list of runnable targets, grouped by kind
-    /// (scripts → namespaces → functions) under bold-purple section
-    /// headers. Auto-derived `to_json` / `from_json`, companion
-    /// constructors, and other compiler-synthesized helpers are hidden
-    /// by default — `--include-generated` shows them.
     fn write_list(
         out: &mut dyn Write,
         style: &Style,
-        functions: &[UserFunctionInfo],
+        functions: &[ListedFunction],
         scripts: &HashMap<String, Vec<String>>,
         namespaces: &HashSet<String>,
         include_generated: bool,
@@ -1879,15 +939,10 @@ impl RunArgs {
         if functions.is_empty() && scripts.is_empty() && namespaces.is_empty() {
             return writeln!(out, "no runnable targets found");
         }
-        use bex_vm_types::FunctionOrigin;
 
         let header = |out: &mut dyn Write, s: &str| writeln!(out, "{}", style.accent(s));
 
-        // Visible by default: user-authored entries only. Pass
-        // `--include-generated` to expose compiler-synthesized helpers
-        // (autoderive `to_json` / `from_json` per class, companion
-        // `$new` constructors per client, internal `$init` etc).
-        let visible: Vec<&UserFunctionInfo> = if include_generated {
+        let visible: Vec<&ListedFunction> = if include_generated {
             functions.iter().collect()
         } else {
             functions
@@ -1896,10 +951,6 @@ impl RunArgs {
                 .collect()
         };
 
-        // BEP-027 §"Auto-CLI conventions" / `--list`: a namespace
-        // shows up here only when it has a `main`, since `baml run
-        // <ns>` runs `<ns>.main`. Plain namespaces with no `main`
-        // aren't directly runnable so we leave them out.
         let mut namespace_mains: Vec<&str> = visible
             .iter()
             .filter_map(|f| {
@@ -1951,14 +1002,9 @@ impl RunArgs {
                 } else {
                     format!("<{}>", func.display_type_params.join(", "))
                 };
-                let suffix = if func.is_llm {
-                    format!("  {}", style.dim("[llm]"))
-                } else {
-                    String::new()
-                };
                 writeln!(
                     out,
-                    "  {}{}({}) -> {}{suffix}",
+                    "  {}{}({}) -> {}",
                     func.display_name,
                     generic_suffix,
                     params.join(", "),
@@ -1968,8 +1014,6 @@ impl RunArgs {
             writeln!(out)?;
         }
 
-        // When the default filter hid everything, surface that fact
-        // rather than leaving the user staring at an empty section.
         if !include_generated && visible.is_empty() && !functions.is_empty() {
             writeln!(
                 out,
@@ -1983,21 +1027,12 @@ impl RunArgs {
         Ok(())
     }
 
-    /// The JSON shape of `--list`, split out so the
-    /// JSON shape (including the empty-targets case, per BEP-027 §`--list`)
-    /// can be unit-tested without capturing stdout. Always returns the
-    /// same three keys (`scripts`, `namespaces`, `functions`); when
-    /// every input is empty the arrays are empty — scripted callers must
-    /// still get a parseable document, never the human-readable "No
-    /// runnable targets found." text.
     fn build_list_json_value(
-        functions: &[UserFunctionInfo],
+        functions: &[ListedFunction],
         scripts: &HashMap<String, Vec<String>>,
         namespaces: &HashSet<String>,
         include_generated: bool,
     ) -> serde_json::Value {
-        use bex_vm_types::FunctionOrigin;
-
         let function_items: Vec<serde_json::Value> = functions
             .iter()
             .filter(|function| {
@@ -2035,9 +1070,6 @@ impl RunArgs {
                 .collect()
         };
 
-        // BEP-027 §"Auto-CLI conventions" / `--list` enumerates
-        // "namespace mains" — namespaces that have a `main` function and
-        // are therefore valid `baml run <name>` positional targets.
         let namespace_mains_items: Vec<serde_json::Value> = {
             let mut namespace_mains: Vec<String> = functions
                 .iter()
@@ -2067,8 +1099,6 @@ impl RunArgs {
         })
     }
 
-    /// Guidance for a `baml run` that found nothing to run. The command
-    /// failed, so stdout stays empty.
     fn print_run_help_to_stderr() {
         let mut command = crate::commands::RuntimeCli::command();
         command.build();
@@ -2080,10 +1110,6 @@ impl RunArgs {
     }
 }
 
-// ============================================================================
-// Reserved verbs & namespace helpers
-// ============================================================================
-
 pub(crate) const FORMAT_HINT: &str = "code is unformatted; run `baml fmt`";
 
 pub(crate) fn source_needs_format_hint(source: &str) -> bool {
@@ -2094,20 +1120,8 @@ pub(crate) fn source_needs_format_hint(source: &str) -> bool {
     }
 }
 
-/// BEP-027 Appendix A: names that cannot be used as `[scripts]` keys.
-const RESERVED_VERBS: &[&str] = &[
-    "run", "pack", "test", "repl", "init", "help", "version", "fmt", "lint", "check", "build",
-    "generate", "dev", "start", "serve", "add", "remove", "install", "update", "publish",
-    "upgrade", "deps", "clean", "config", "info", "search", "new", "doc", "docs",
-];
-
-/// Extract the set of namespace prefixes from the engine's function list.
-///
-/// A function named `foo.Bar` contributes namespace `foo`; `main` (no dot)
-/// contributes nothing.
-fn collect_namespaces(catalog: &UserFunctionCatalog) -> HashSet<String> {
-    catalog
-        .user_functions()
+fn collect_namespaces(functions: &[ListedFunction]) -> HashSet<String> {
+    functions
         .iter()
         .filter_map(|f| {
             f.display_name
@@ -2117,55 +1131,10 @@ fn collect_namespaces(catalog: &UserFunctionCatalog) -> HashSet<String> {
         .collect()
 }
 
-// ============================================================================
-// Script flag extraction (only path that still lives in run_command after
-// the rest of the auto-CLI / JSON coercion logic moved into `baml_exec`).
-// ============================================================================
-
-/// Extract flag names (`--key value` or `--key=value`) from a token list,
-/// skipping bare (non-flag) tokens. Used by `validate_scripts` to check
-/// that script-body flag keys reference real parameter names.
-fn extract_flag_keys(tokens: &[String]) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        let token = &tokens[i];
-        if let Some(raw) = token.strip_prefix("--") {
-            let key = raw.split('=').next().unwrap_or(raw);
-            if !key.is_empty() {
-                keys.push(key.to_string());
-            }
-            if !raw.contains('=') {
-                i += 1; // skip the value token
-            }
-        }
-        i += 1;
-    }
-    keys
-}
-
-/// Heuristic: does the positional `<TARGET>` look like a filesystem
-/// path rather than a function name? See pack_command's twin helper —
-/// kept duplicated rather than hoisted so each command owns its own
-/// "redirect to --file" hint message.
 fn looks_like_path(target: &str) -> bool {
     target.contains('/') || target.contains('\\') || target.ends_with(".baml")
 }
 
-/// Render a clap error and return the matching CLI exit code.
-/// Help / version requests render to stdout and exit success; all other
-/// kinds go to stderr with a non-zero exit.
-fn surface_clap_error(err: clap::Error) -> Result<crate::ExitCode> {
-    use baml_exec::clap_reexport::ErrorKind;
-    let kind = err.kind();
-    let _ = err.print();
-    Ok(match kind {
-        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => crate::ExitCode::Success,
-        _ => crate::ExitCode::Usage,
-    })
-}
-
-/// Load one standalone source into a fresh workspace database.
 pub(crate) fn load_standalone_source(file_path: &Path) -> Result<StandaloneSource> {
     let canonical = resolve_standalone_file(file_path)?;
 
@@ -2173,11 +1142,11 @@ pub(crate) fn load_standalone_source(file_path: &Path) -> Result<StandaloneSourc
         .with_context(|| format!("failed to read {}", canonical.display()))?;
     let needs_format_hint = source_needs_format_hint(&content);
 
-    // Project root is the file's parent so relative imports resolve.
     let parent = canonical.parent().unwrap_or_else(|| Path::new("."));
 
     let (mut db, package) = workspace_db(parent);
     db.add_or_update_file_in(package, &canonical, &content)?;
+    crate::macros::expand(&mut db);
     Ok(StandaloneSource {
         db,
         package,
@@ -2188,21 +1157,12 @@ pub(crate) fn load_standalone_source(file_path: &Path) -> Result<StandaloneSourc
     })
 }
 
-/// The database a `-e` expression compiles in, and the project root found
-/// for it, if any.
 pub(crate) struct ExpressionDb {
     pub(crate) db: ProjectDatabase,
     pub(crate) package: SourceRoot,
     pub(crate) discovered_root: Option<PathBuf>,
 }
 
-/// Loads `expr_body` as [`expression_source`] wraps it. An explicit `file` is
-/// compiled with the expression as its standalone context. Otherwise the
-/// expression is first compiled with only the standard library in scope, so
-/// unrelated project errors cannot block an independent probe; if that fails
-/// and a project is found, it is compiled in that project so it can refer to
-/// the project's declarations. A database whose expression does not compile is
-/// returned as it is, for the caller's check to report.
 pub(crate) fn expression_db(
     file: Option<&Path>,
     project_dir: Option<&Path>,
@@ -2244,8 +1204,6 @@ pub(crate) fn expression_db(
         &expression_path,
         expr_body,
     )?;
-    // The isolated compile's verdict decides whether the expression needs
-    // the surrounding project.
     let isolated = CheckedWorld::check(
         &ProjectDiagnostics::collect(&expression_db),
         expression_workspace,
@@ -2258,9 +1216,6 @@ pub(crate) fn expression_db(
             discovered_root,
         });
     }
-    // The expression may refer to project declarations. Preserve that
-    // existing behavior by retrying with the surrounding project only when
-    // the isolated compile proves it necessary.
     let mut project = ProjectSession::open_lenient(project_dir, None, "baml run")?;
     let files: Vec<PathBuf> = project
         .resolved
@@ -2280,7 +1235,6 @@ pub(crate) fn expression_db(
     })
 }
 
-/// Load expression source from -e argument: inline string, @file, or - for stdin.
 pub(crate) fn load_expression_source(source: &str) -> Result<String> {
     if source == "-" {
         std::io::read_to_string(std::io::stdin()).context("failed to read expression from stdin")
@@ -2292,8 +1246,6 @@ pub(crate) fn load_expression_source(source: &str) -> Result<String> {
     }
 }
 
-/// Choose a synthetic expression path that cannot replace a loaded source.
-/// The function a `-e` expression is compiled into.
 const EXPRESSION_ENTRY: &str = "baml_run_expr_main__";
 
 /// Writes the synthetic source for a `-e` expression to `path` and returns
@@ -2352,13 +1304,8 @@ fn synthetic_expression_path(root: &Path, occupied: &[PathBuf]) -> PathBuf {
     }
 }
 
-// ============================================================================
-// Tests
-// ============================================================================
-
-/// `baml run --list`: scripts, runnable namespaces and functions.
 struct TargetList {
-    functions: Vec<UserFunctionInfo>,
+    functions: Vec<ListedFunction>,
     scripts: HashMap<String, Vec<String>>,
     namespaces: HashSet<String>,
     include_generated: bool,
@@ -2463,15 +1410,11 @@ fn extract_wasm_output_format(
     Ok((output_override, forwarded))
 }
 
-/// Prepares CLI arguments for `baml run --wasm`:
-/// - For parameterless targets, bypasses typed CLI argument parsing (leaving raw
-///   tokens in `guest_argv` for `baml.sys.argv()`).
-/// - For typed targets, extracts target-level `--output-format` overrides and
-///   forwards the remaining parameter flags to the guest.
-fn prepare_wasm_cli_args(
+fn prepare_cli_args(
     linked: &baml_mir_linker::LinkedMirProgram,
     pack_mode: &baml_cranelift::PackMode,
     child_args: &[String],
+    keep_parameterless_args: bool,
 ) -> Result<(Option<OutputFormat>, Vec<String>)> {
     let (target_func, sub_prefix, target_args) = match pack_mode {
         baml_cranelift::PackMode::Single { func, .. } => (Some(*func), None, child_args),
@@ -2494,7 +1437,10 @@ fn prepare_wasm_cli_args(
             .as_ref()
             .map_or(lf.body.arity == 0, |s| s.param_names.is_empty());
         if is_parameterless {
-            // Parameterless targets read raw tokens via `baml.sys.argv()` (`guest_argv`);
+            if keep_parameterless_args {
+                return Ok((None, child_args.to_vec()));
+            }
+            // Parameterless Wasm targets read raw tokens via `baml.sys.argv()` (`guest_argv`);
             // forward only the subcommand name (if any) so typed CLI parsing sees 0 args.
             let forwarded = sub_prefix.into_iter().collect();
             return Ok((None, forwarded));
@@ -2527,26 +1473,10 @@ fn prepare_wasm_cli_args(
 
 #[cfg(test)]
 mod tests {
-    use bex_engine::RuntimeTy;
-    use sys_native::SysOpsExt;
-
     use super::*;
 
     fn s(val: &str) -> String {
         val.to_string()
-    }
-
-    fn ty_string() -> RuntimeTy {
-        RuntimeTy::String
-    }
-    fn ty_int() -> RuntimeTy {
-        RuntimeTy::Int
-    }
-    fn ty_float() -> RuntimeTy {
-        RuntimeTy::Float
-    }
-    fn ty_bool() -> RuntimeTy {
-        RuntimeTy::Bool
     }
 
     #[test]
@@ -2569,14 +1499,9 @@ mod tests {
 
     #[test]
     fn format_hint_text_matches_ticket() {
-        // Pinned because the wording is user-facing copy: any change
-        // here is a deliberate UX call, not a casual refactor.
         assert_eq!(FORMAT_HINT, "code is unformatted; run `baml fmt`");
     }
 
-    // Tests that touch the filesystem build paths under $TMPDIR. Appending
-    // pid + a monotonic counter prevents collisions between parallel `cargo
-    // test` runs and stale files left behind by a crashed prior run.
     fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -2584,7 +1509,6 @@ mod tests {
         std::env::temp_dir().join(format!("{prefix}_{}_{n}", std::process::id()))
     }
 
-    /// Helper: split a string the same way load_scripts does for string-form entries.
     fn tokens(s: &str) -> Vec<String> {
         s.split_whitespace().map(|t| t.to_string()).collect()
     }
@@ -2615,7 +1539,6 @@ mod tests {
 
     #[test]
     fn test_parse_script_array_form_with_spaces() {
-        // Array form: each element is one token, so values with spaces are preserved.
         let arr = vec![
             "--function".to_string(),
             "scripts.Greet".to_string(),
@@ -2628,8 +1551,6 @@ mod tests {
         assert_eq!(expansion.extra_args, vec!["--name", "Ada Lovelace"]);
     }
 
-    /// BEP-027 §"Scripts in `baml.toml`": the toml loader type-checks
-    /// script bodies. Unknown run-verb flags before `--` are rejected.
     #[test]
     fn test_parse_script_rejects_unknown_pre_separator_flag() {
         let err = parse_script_body(&tokens("--json-args @x.json")).unwrap_err();
@@ -2638,24 +1559,18 @@ mod tests {
         assert!(msg.contains("Only `--function"), "got: {msg}");
     }
 
-    /// Bare tokens before `--` are also rejected (script body grammar is
-    /// `[--function <name>] [-- <target-args>]`).
     #[test]
     fn test_parse_script_rejects_bare_pre_separator_token() {
         let err = parse_script_body(&tokens("random_word")).unwrap_err();
         assert!(format!("{err}").contains("unexpected token"));
     }
 
-    /// Only the *first* `--` is the separator; subsequent literal `--`
-    /// tokens in post-separator content pass through unchanged.
     #[test]
     fn test_parse_script_multiple_dash_dash_first_wins() {
         let expansion = parse_script_body(&tokens("--function F -- --x 1 -- --y 2")).unwrap();
         assert_eq!(expansion.function.as_deref(), Some("F"));
         assert_eq!(expansion.extra_args, vec!["--x", "1", "--", "--y", "2"]);
     }
-
-    // ── load_expression_source ─────────────────────────────────────
 
     #[test]
     fn test_load_expression_inline() {
@@ -2681,15 +1596,6 @@ mod tests {
     fn test_load_expression_file_missing_is_error() {
         let result = load_expression_source("@/definitely/does/not/exist/expr.baml");
         assert!(result.is_err(), "missing @file must error");
-    }
-
-    // ── Regression tests for recently-fixed BEP-027 behaviors ──────────
-
-    /// BEP-027 Appendix A lists `pack` as a reserved verb. A script
-    /// trying to use that name should be rejected at load time.
-    #[test]
-    fn test_reserved_verbs_includes_pack() {
-        assert!(RESERVED_VERBS.contains(&"pack"));
     }
 
     #[test]
@@ -2736,122 +1642,17 @@ mod tests {
         assert!(!help.contains("not compatible with `--file`"), "{help}");
     }
 
-    // ── Default-valued `RunArgs` fixture for behavior tests ───────────
-
-    /// Signature fixture for namespace tests; `compile_multi_file`
-    /// supports folder-based namespaces (`<name>/foo.baml`) which the
-    /// single-source `compile_source` helper can't express.
-    fn engine_from_files(files: &[(&str, &str)]) -> UserFunctionCatalog {
-        let snapshot = baml_tests::stdlib_prefix::compile_multi_file(files);
-        UserFunctionCatalog::from_program(&snapshot).unwrap()
-    }
-
-    #[test]
-    fn signature_catalog_matches_loaded_engine() {
-        let program = baml_tests::stdlib_prefix::compile_multi_file(&[
-            ("main.baml", "function Identity<T>(value: T) -> T { value }"),
-            (
-                "nominal/main.baml",
-                include_str!("../tests/fixtures/catalog_types/baml_src/main.baml"),
-            ),
-            (
-                "one/main.baml",
-                "function Echo(value: string = \"default\") -> string { value }",
-            ),
-            (
-                "two/main.baml",
-                "function Echo(value: int?) -> int? { value }",
-            ),
-        ]);
-        let catalog = UserFunctionCatalog::from_program(&program).unwrap();
-        let engine =
-            BexEngine::new(program, Arc::new(sys_native::SysOps::native()), Vec::new()).unwrap();
-        let mut planned = catalog.user_functions();
-        let mut loaded = engine.user_functions();
-        planned.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
-        loaded.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
-        assert_eq!(format!("{planned:?}"), format!("{loaded:?}"));
-        for name in [
-            "Identity",
-            "user.Identity",
-            "one.Echo",
-            "two.Echo",
-            "nominal.EnumArg",
-            "nominal.ClassArg",
-            "nominal.Nested",
-            "nominal.UnionArg",
-            "nominal.RecursiveArg",
-            "nominal.InterfaceArg",
-            "nominal.GenericBox",
-            "Echo",
-            "missing",
-        ] {
-            assert_eq!(
-                format!("{:?}", catalog.find_user_function(name)),
-                format!("{:?}", engine.find_user_function(name)),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn launch_context_precedes_package_init() {
-        let root = tempfile::tempdir().unwrap();
-        let file = root.path().join("main.baml");
-        // A global whose initializer reads the launch context: `$init` must
-        // run with the context already installed. Appended here rather than
-        // in the shared fixture, whose other runs pass no context.
-        std::fs::write(
-            &file,
-            format!(
-                "{}\nconst LAUNCH_ID = Initialize();\n",
-                include_str!("../tests/fixtures/launch_context/baml_src/main.baml")
-            ),
-        )
-        .unwrap();
-        let mut args = run_args();
-        args.file = Some(file);
-        args.context =
-            Some(r#"{"distinct_id":"pipe-user","metadata":{"phase":"launch"}}"#.to_string());
-        let reporter = Reporter::new();
-        let prepared = args.load_and_compile().unwrap();
-        assert!(
-            prepared.program.packages[prepared.program.root as usize]
-                .init
-                .is_some(),
-            "the global gives the root package an `$init`"
-        );
-        let result = args
-            .execute_invocation(
-                prepared,
-                ResolvedInvocation {
-                    function_name: "Args".to_string(),
-                    argv: vec!["baml".to_string(), "Args".to_string()],
-                    args: baml_exec::ParsedTargetArgs::default(),
-                },
-                &reporter,
-            )
-            .unwrap();
-        assert!(matches!(result, crate::ExitCode::Success));
-    }
-
-    /// Build a `RunArgs` with default everything; tests flip individual
-    /// fields. Keeps test bodies focused on the field under test.
     fn run_args() -> RunArgs {
         RunArgs {
-            hot: false,
             compiler: crate::commands::CompilerArgs::default(),
             target: None,
             functions: Vec::new(),
             expression: None,
-            context: None,
             file: None,
             list: false,
             output_format: OutputFormat::Text,
             log: LogFilter::Off,
-            shutdown: crate::shutdown::ShutdownArgs::default(),
             include_generated: false,
-            native: false,
             wasm: false,
             recipe: None,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
@@ -2861,9 +1662,6 @@ mod tests {
         }
     }
 
-    // ── Dispatch-mode mutex ───────────────────────────────────────────
-
-    /// `-f` and a positional target are mutually exclusive dispatch modes.
     #[test]
     fn test_run_rejects_target_plus_function() {
         let mut args = run_args();
@@ -2878,7 +1676,6 @@ mod tests {
         );
     }
 
-    /// `-e` and a positional target are mutually exclusive.
     #[test]
     fn test_run_rejects_target_plus_expression() {
         let mut args = run_args();
@@ -2893,7 +1690,6 @@ mod tests {
         );
     }
 
-    /// `-e` and `-f` are mutually exclusive.
     #[test]
     fn test_run_rejects_function_plus_expression() {
         let mut args = run_args();
@@ -2905,7 +1701,6 @@ mod tests {
         assert!(msg.contains("`-f`") && msg.contains("`-e`"), "got: {msg}");
     }
 
-    /// All three dispatch modes together → mutex error names all three.
     #[test]
     fn test_run_rejects_three_dispatch_modes() {
         let mut args = run_args();
@@ -2919,8 +1714,6 @@ mod tests {
         assert!(msg.contains("`-e`"));
     }
 
-    /// `-e` + `--list` is rejected — `--list` enumerates project
-    /// targets; expression mode has none.
     #[test]
     fn test_run_rejects_expression_plus_list() {
         let mut args = run_args();
@@ -2932,7 +1725,6 @@ mod tests {
         assert!(msg.contains("--list"), "got: {msg}");
     }
 
-    /// `--file` and `--project-dir` are mutually exclusive (both name a source).
     #[test]
     fn test_run_rejects_file_plus_explicit_from() {
         let mut args = run_args();
@@ -2945,7 +1737,6 @@ mod tests {
         assert!(msg.contains("--file"), "got: {msg}");
     }
 
-    /// `--file` with omitted `--project-dir` is fine.
     #[test]
     fn test_run_allows_file_with_omitted_from() {
         let mut args = run_args();
@@ -2954,11 +1745,6 @@ mod tests {
         validate_file_project_flags(args.file.as_deref(), args.project_dir.as_deref()).unwrap();
     }
 
-    // ── Clap derive parse tests ──────────────────────────────────────
-
-    /// `-f` is repeatable through the clap derive. Regression test for
-    /// the derive macro silently collapsing repeated short flags into
-    /// `Option<String>` instead of `Vec<String>`.
     #[test]
     fn test_run_dash_f_is_repeatable() {
         use clap::{CommandFactory, FromArgMatches, Parser};
@@ -2977,7 +1763,6 @@ mod tests {
         assert!(parsed.args.target.is_none());
     }
 
-    /// `--file` binds to the PathBuf field.
     #[test]
     fn test_run_file_flag_parses() {
         use clap::Parser;
@@ -2991,8 +1776,6 @@ mod tests {
         assert_eq!(parsed.args.file.as_deref(), Some(Path::new("x.baml")));
     }
 
-    /// Tokens after `--` land in `target_args` verbatim, not consumed by
-    /// any earlier flag.
     #[test]
     fn test_run_post_dash_dash_tokens_are_verbatim() {
         use clap::Parser;
@@ -3020,9 +1803,6 @@ mod tests {
         );
     }
 
-    /// The verb-level `--json-args` flag was removed. A user that types
-    /// it pre-`--` should hit clap's unknown-flag path, not silently
-    /// land it somewhere.
     #[test]
     fn test_run_rejects_verb_level_json_args() {
         use clap::{CommandFactory, Parser};
@@ -3043,19 +1823,11 @@ mod tests {
         );
     }
 
-    // ── `--list` empty-targets JSON shape (BEP-027 §`--list`) ──────────
-
-    /// Scripted consumers expect `--output-format json --list` to always
-    /// emit a parseable document. The pre-fix code short-circuited to
-    /// `println!("No runnable targets found.")` in the empty case
-    /// regardless of `--output-format`, breaking JSON readers. The
-    /// empty-targets path now still builds a JSON value with empty
-    /// arrays for `scripts`, `namespaces`, and `functions`.
     #[test]
     fn list_empty_json_shape_has_all_keys_with_empty_arrays() {
         let scripts: HashMap<String, Vec<String>> = HashMap::new();
         let namespaces: HashSet<String> = HashSet::new();
-        let functions: Vec<UserFunctionInfo> = vec![];
+        let functions: Vec<ListedFunction> = vec![];
 
         let value = RunArgs::build_list_json_value(&functions, &scripts, &namespaces, false);
 
@@ -3070,29 +1842,21 @@ mod tests {
         assert!(obj["namespaces"].as_array().unwrap().is_empty());
         assert!(obj["functions"].as_array().unwrap().is_empty());
 
-        // Round-trips through serde_json — the same property scripted
-        // consumers rely on.
         let s = serde_json::to_string(&value).unwrap();
         let _: serde_json::Value = serde_json::from_str(&s).expect("must parse");
     }
 
     #[test]
     fn list_json_filters_generated_functions_unless_requested() {
-        use bex_vm_types::FunctionOrigin;
-
-        let function = |name: &str, origin| UserFunctionInfo {
+        let function = |name: &str, origin| ListedFunction {
             qualified_name: format!("user.{name}"),
             display_name: name.to_string(),
             origin,
             param_names: Vec::new(),
-            param_types: Vec::new(),
             param_has_default: Vec::new(),
-            return_type: ty_string(),
             display_type_params: Vec::new(),
             display_param_types: Vec::new(),
             display_return_type: "string".to_string(),
-            source_file: String::new(),
-            is_llm: false,
         };
         let functions = vec![
             function("main", FunctionOrigin::UserDefined),
@@ -3108,11 +1872,6 @@ mod tests {
         assert_eq!(complete["functions"].as_array().unwrap().len(), 2);
     }
 
-    // ── `parse_scripts` warning behavior ───────────────────────────────
-
-    /// A malformed `baml.toml` should leave the scripts map empty (so
-    /// `baml run` can still execute a target) but warn so the user knows
-    /// their `[scripts]` table isn't being read.
     #[test]
     fn test_parse_scripts_malformed_toml_returns_empty() {
         let result = RunArgs::parse_scripts("[scripts\nbroken");
@@ -3122,104 +1881,9 @@ mod tests {
         );
     }
 
-    /// An empty `baml.toml` (no file) is the normal case — no warning,
-    /// empty scripts.
     #[test]
     fn test_parse_scripts_empty_input_no_warn_empty_result() {
         assert!(RunArgs::parse_scripts("").is_empty());
-    }
-
-    // ── Namespaced `-f` targets (folder-based `<name>/`) ──────────
-
-    /// `baml run -f llm.Summarize` resolves to the namespaced function
-    /// and surfaces `Summarize` (the leaf segment) as the subcommand
-    /// name the user types after `--`.
-    #[test]
-    fn test_run_subcommand_resolves_namespaced_target() {
-        let engine = engine_from_files(&[(
-            "llm/summarize.baml",
-            "function Summarize(text: string) -> string { text }",
-        )]);
-        let mut args = run_args();
-        args.functions = vec!["llm.Summarize".into()];
-        let (entries, lookups) = args.resolve_subcommand_targets(&engine).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].qualified_name, "user.llm.Summarize");
-        assert_eq!(entries[0].display_name, "llm.Summarize");
-        assert_eq!(entries[0].subcommand_name, "Summarize");
-        assert!(lookups.contains_key("user.llm.Summarize"));
-    }
-
-    /// `-f` across namespaces builds one entry per function, each
-    /// keyed on its leaf segment.
-    #[test]
-    fn test_run_subcommand_multi_namespaced() {
-        let engine = engine_from_files(&[
-            (
-                "llm/summarize.baml",
-                "function Summarize(text: string) -> string { text }",
-            ),
-            (
-                "util/greet.baml",
-                "function Greet(name: string) -> string { name }",
-            ),
-        ]);
-        let mut args = run_args();
-        args.functions = vec!["llm.Summarize".into(), "util.Greet".into()];
-        let (entries, _) = args.resolve_subcommand_targets(&engine).unwrap();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].display_name, "llm.Summarize");
-        assert_eq!(entries[0].subcommand_name, "Summarize");
-        assert_eq!(entries[1].display_name, "util.Greet");
-        assert_eq!(entries[1].subcommand_name, "Greet");
-    }
-
-    /// Two namespaces exporting the same leaf → subcommand-name
-    /// collision is rejected with both fully-qualified names cited.
-    /// Same regression check as the pack-side equivalent.
-    #[test]
-    fn test_run_subcommand_namespaced_name_collision_errors() {
-        let engine = engine_from_files(&[
-            ("llm/foo.baml", "function Foo() -> int { 1 }"),
-            ("util/foo.baml", "function Foo() -> int { 2 }"),
-        ]);
-        let mut args = run_args();
-        args.functions = vec!["llm.Foo".into(), "util.Foo".into()];
-        let err = args.resolve_subcommand_targets(&engine).unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("share subcommand name `Foo`"), "got: {msg}");
-        assert!(msg.contains("llm.Foo"), "got: {msg}");
-        assert!(msg.contains("util.Foo"), "got: {msg}");
-    }
-
-    /// Bare-name lookup also resolves namespaced targets via the
-    /// shared resolver's suffix scan — `Summarize` finds
-    /// `llm.Summarize` when it's the unique match.
-    #[test]
-    fn test_run_subcommand_namespaced_resolves_via_bare_name() {
-        let engine = engine_from_files(&[(
-            "llm/summarize.baml",
-            "function Summarize(text: string) -> string { text }",
-        )]);
-        let mut args = run_args();
-        args.functions = vec!["Summarize".into()];
-        let (entries, _) = args.resolve_subcommand_targets(&engine).unwrap();
-        assert_eq!(entries[0].qualified_name, "user.llm.Summarize");
-        assert_eq!(entries[0].subcommand_name, "Summarize");
-    }
-
-    /// Unknown `-f` target → "function not found" error with the same
-    /// suggestion-engine output we use for the single-target path.
-    #[test]
-    fn test_run_subcommand_unknown_function_errors() {
-        let engine = engine_from_files(&[(
-            "llm/summarize.baml",
-            "function Summarize(text: string) -> string { text }",
-        )]);
-        let mut args = run_args();
-        args.functions = vec!["DoesNotExist".into()];
-        let err = args.resolve_subcommand_targets(&engine).unwrap_err();
-        assert!(format!("{err}").contains("not found"));
     }
 
     #[test]

@@ -13,7 +13,6 @@ doctest = false
 [dependencies]
 baml_db = { workspace = true }
 baml_version = { workspace = true }
-bex_vm_types = { workspace = true }
 
 [build-dependencies]
 baml_db = { workspace = true }

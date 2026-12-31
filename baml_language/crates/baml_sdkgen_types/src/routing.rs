@@ -2,10 +2,36 @@ use baml_base::{LangPackage, VENDOR_SEGMENT};
 
 use crate::Name;
 
-/// Package and namespace segments before target-language identifier escaping.
-/// Core language packages live at the SDK root; other dependencies live under vendor.
-/// The segments name one package each: a local namespace directly in the
-/// package cannot be called like one of [`baml_base::dependency_root_segments`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeImport {
+    Package(String),
+    RelativeFromRoot(String),
+}
+
+impl RuntimeImport {
+    pub fn ts_specifier(&self, depth: usize) -> String {
+        match self {
+            Self::Package(pkg) => pkg.clone(),
+            Self::RelativeFromRoot(module) => {
+                if depth == 0 {
+                    format!("./{module}.js")
+                } else {
+                    format!("{}{module}.js", "../".repeat(depth))
+                }
+            }
+        }
+    }
+
+    pub fn py_specifier(&self, depth: usize) -> String {
+        match self {
+            Self::Package(pkg) => pkg.clone(),
+            Self::RelativeFromRoot(module) => {
+                format!("{}{module}", ".".repeat(depth + 1))
+            }
+        }
+    }
+}
+
 pub fn namespace_segments(name: &Name) -> Vec<String> {
     let mut segments = Vec::new();
     if !name.is_local() {

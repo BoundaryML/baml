@@ -2,31 +2,37 @@
 1:7-10       "Dog"              source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 1:11-12      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 2:3-7        "type"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-2:8-9        "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.begin.baml
-2:9-12       "dog"              source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml
-2:12-13      "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.end.baml
+2:7-8        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+2:9-10       "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.begin.baml
+2:10-13      "dog"              source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml
+2:13-14      "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.end.baml
 3:3-7        "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-3:8-14       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+3:7-8        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+3:9-15       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 4:1-2        "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 6:1-6        "class"            source.baml meta.class.baml keyword.declaration.class.baml
 6:7-10       "Cat"              source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 6:11-12      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 7:3-7        "type"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-7:8-9        "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.begin.baml
-7:9-12       "cat"              source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml
-7:12-13      "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.end.baml
+7:7-8        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+7:9-10       "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.begin.baml
+7:10-13      "cat"              source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml
+7:13-14      "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.end.baml
 8:3-7        "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-8:8-14       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+8:7-8        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+8:9-15       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 9:1-2        "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 11:1-6       "class"            source.baml meta.class.baml keyword.declaration.class.baml
 11:7-13      "Lizard"           source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 11:14-15     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 12:3-7       "type"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-12:8-9       "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.begin.baml
-12:9-15      "lizard"           source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml
-12:15-16     "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.end.baml
+12:7-8       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+12:9-10      "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.begin.baml
+12:10-16     "lizard"           source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml
+12:16-17     "\""               source.baml meta.class.baml meta.class.body.baml meta.field.baml string.quoted.double.baml punctuation.definition.string.end.baml
 13:3-7       "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-13:8-14      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+13:7-8       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+13:9-15      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 14:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 16:1-5       "type"             source.baml meta.type-alias.baml keyword.declaration.type-alias.baml
 16:6-9       "Pet"              source.baml meta.type-alias.baml entity.name.type.alias.baml

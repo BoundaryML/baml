@@ -27,7 +27,7 @@ inputs:
     required: false
     default: "true"
   incremental:
-    description: Run only tests affected by the change. Enable when the pull request base (or branch tip before the push) passed with the same project, test profile, and compiler version. By default, run every test.
+    description: "Older BAML toolchains only (those supporting `baml test --since`): run only tests affected by the change. Toolchains without `--since` always run every test."
     required: false
     default: "false"
   test-profile:

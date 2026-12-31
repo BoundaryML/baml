@@ -48,15 +48,10 @@ use crate::{
     parse::{Family, Member, Satellite},
 };
 
-/// Everything the type transform needs at each position.
 struct Cx<'a> {
     family: &'a Family,
     member: &'a Member,
-    /// The handle type named by `child: interned(..)`.
     handle: &'a syn::Type,
-    /// The family's head parameter and this member's default for it, when the
-    /// family is generic. The generated types are monomorphic: every
-    /// occurrence of the parameter is replaced by the default.
     head: Option<(Ident, syn::Type)>,
 }
 
@@ -76,9 +71,6 @@ pub(crate) fn gen_interned_member(
         head,
     };
     let mut out = gen_enum(&cx);
-    // Twin satellites, pruned to those reachable through the member's own
-    // variants (mirroring the conversion validators' pruning): a satellite
-    // reached only through an excluded variant would be a dead type.
     let reachable = reachable_satellites(family, member);
     for sat in &family.satellites {
         if reachable.contains(&sat.name.to_string()) {
@@ -88,11 +80,6 @@ pub(crate) fn gen_interned_member(
     out
 }
 
-/// The family's single head parameter and the default `member` fixes it at
-/// (its own `head:` if declared, else the family's). A parameterless family
-/// has no head to fix (`Ok(None)`); more than one parameter or a missing
-/// default is a spanned expansion error, since the transform could neither
-/// pick "the" head nor a type to fix it at.
 fn head_and_default(
     family: &Family,
     member: &Member,
@@ -151,8 +138,6 @@ fn gen_enum(cx: &Cx) -> TokenStream {
     }
 }
 
-/// A variant's fields with every type run through the interned transform.
-/// Field-level attributes (docs) ride along unchanged.
 fn interned_fields(cx: &Cx, fields: &Fields) -> TokenStream {
     match fields {
         Fields::Unit => quote!(),
@@ -176,13 +161,10 @@ fn interned_fields(cx: &Cx, fields: &Fields) -> TokenStream {
     }
 }
 
-/// The interned image of a master field type. See the module docs for the
-/// shape rules; anything head-free and family-free passes through unchanged.
 fn interned_ty(cx: &Cx, ty: &syn::Type) -> TokenStream {
     if !mentions_family_or_head(cx, ty) {
         return quote!(#ty);
     }
-    // The head parameter, fixed at its declared default.
     if let Some((param, default)) = &cx.head
         && path_head(ty).is_some_and(|id| id == param)
     {
@@ -228,15 +210,12 @@ fn interned_ty(cx: &Cx, ty: &syn::Type) -> TokenStream {
         return quote!(::core::option::Option<#elem>);
     }
     if let syn::Type::Tuple(t) = ty {
-        // Trailing comma so a one-element tuple stays a tuple type.
         let elems = t.elems.iter().map(|et| interned_ty(cx, et));
         return quote!(( #(#elems,)* ));
     }
     unsupported(ty)
 }
 
-/// Whether `ty` mentions the master ident, a satellite name, or the head
-/// parameter — the positions the transform must rewrite.
 fn mentions_family_or_head(cx: &Cx, ty: &syn::Type) -> bool {
     if contains_recursion(cx.family, ty) {
         return true;
@@ -291,9 +270,6 @@ fn interned_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
         .iter()
         .filter(|a| !is_doc(a) && !a.path().is_ident("borsh"))
         .filter_map(|a| {
-            // Rebuild the derive list without the borsh derives. A derive list
-            // that fails to parse as paths is left in place for rustc to
-            // report at its own site.
             let Ok(paths) = a.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
             else {
                 return Some((*a).clone());

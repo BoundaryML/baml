@@ -8,9 +8,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use btel_core::recording::field;
 use btel_processor::AggregateDelta;
-use btel_records::SpanRecord;
+use btel_records::{FunctionCompletionRef, SpanRecord};
 use btel_snapshot::Snapshot;
-use btel_types::{CallPathNodeId, TelemetryId};
+use btel_types::{CallPathNodeId, InvocationOutcome, TelemetryId};
 
 mod clock;
 mod encoding;
@@ -29,7 +29,6 @@ pub use recording::{
     RecordingPublisher, SealedFile,
 };
 
-/// Cold sections retained until sealing; spans are already encoded.
 #[derive(Default)]
 struct PendingMessages {
     definitions: proto::Definitions,
@@ -53,18 +52,13 @@ struct ConversionBuffer {
     // Referenced epochs not yet observed settled, released once final. Bounded
     // by live runs plus runs settled since the last sealed file.
     unsettled_clocks: BTreeMap<u64, Arc<btel_clock::ClockEpoch>>,
-    // Cached repeated-message bytes. Span bytes are already materialized.
     pending_encoded_bytes: usize,
-    // Unwinds in progress, at most one per telemetry thread. Empty unless an
-    // exception is being unwound, so ordinary completions pay one length check.
     unwinds: errors::ActiveUnwinds,
     // Model usage awaiting its node's completion, which the VM writes right
     // after it; kept across files like `unwinds`. Empty without model calls.
     usage: BTreeMap<u64, Vec<proto::ModelUsage>>,
-    /// The error each thread ended with, until the thread's completion, which carries it.
     thread_errors: BTreeMap<u64, proto::CasId>,
 }
-// Count each newly constructed metadata message once; never rescan the file.
 fn push_message<M: prost::Message>(output: &mut Vec<M>, bytes: &mut usize, tag: u32, value: M) {
     *bytes = bytes.saturating_add(prost::encoding::message::encoded_len(tag, &value));
     output.push(value);
@@ -174,8 +168,6 @@ impl ConversionBuffer {
     }
 
     fn aggregate(&mut self, delta: AggregateDelta) {
-        // One recording window before serialization and delivery to its sink.
-        // Span callbacks do not enter this map: the processor already counted them.
         self.pending_encoded_bytes = self
             .pending_encoded_bytes
             .saturating_add(self.aggregates.observe(delta, &mut self.pending.aggregates));
@@ -208,6 +200,14 @@ impl ConversionBuffer {
         use proto::span_event::Event;
         if !self.unwinds.is_empty() {
             self.link_unwound(thread, record);
+        }
+        macro_rules! completed {
+            ($outcome:ident, $($form:literal),*) => {
+                self.function_completion(
+                    thread,
+                    record.completion_as(InvocationOutcome::$outcome, $($form),*),
+                )
+            };
         }
         match record {
             SpanRecord::FunctionDefined(metadata) => {
@@ -341,7 +341,6 @@ impl ConversionBuffer {
                         error_cas_id: None,
                     }),
                 );
-                // A raise that never ended cannot claim anything after its thread.
                 self.unwinds.clear_thread(thread);
             }
             SpanRecord::ThreadSpanRunning { at } => self.event(
@@ -467,9 +466,6 @@ impl ConversionBuffer {
                         } as i32,
                     },
                 );
-                // No heap access here. Metadata comes from the owned table supplied
-                // at startup, once per recording; functions outside it (runtime
-                // definitions, GC-collected ones) keep the explicit placeholder.
                 for function in [Some(*callee), *visible_caller].into_iter().flatten() {
                     self.define_function(function);
                 }
@@ -491,7 +487,6 @@ impl ConversionBuffer {
             }
             SpanRecord::ManualSpanCompletion(done) => {
                 self.spans.require(btel_core::recording::minor::OWNED_SPAN);
-                // A span closed without an outcome is closed, not completed.
                 let completion_flags = match done.outcome {
                     Some(outcome) => {
                         flags::completed(flags::outcome(outcome), done.requires_announcement)
@@ -514,658 +509,113 @@ impl ConversionBuffer {
                     }),
                 );
             }
-            SpanRecord::FunctionSpanCompletionOk {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(proto::InvocationOutcome::Ok, false),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionOk { .. } => completed!(Ok, false, false, false),
+            SpanRecord::FunctionSpanCompletionOkNeedsAnnouncement { .. } => {
+                completed!(Ok, false, true, false);
             }
-            SpanRecord::FunctionSpanCompletionOkNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(proto::InvocationOutcome::Ok, true),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionOkReentry { .. } => {
+                completed!(Ok, true, false, false);
             }
-            SpanRecord::FunctionSpanCompletionOkReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(proto::InvocationOutcome::Ok, false),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionOkReentryNeedsAnnouncement { .. } => {
+                completed!(Ok, true, true, false);
             }
-            SpanRecord::FunctionSpanCompletionOkReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(proto::InvocationOutcome::Ok, true),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionErrored { .. } => {
+                completed!(Errored, false, false, false);
             }
-            SpanRecord::FunctionSpanCompletionErrored {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Errored,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionErroredNeedsAnnouncement { .. } => {
+                completed!(Errored, false, true, false);
             }
-            SpanRecord::FunctionSpanCompletionErroredNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(proto::InvocationOutcome::Errored, true),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionErroredReentry { .. } => {
+                completed!(Errored, true, false, false);
             }
-            SpanRecord::FunctionSpanCompletionErroredReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Errored,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionErroredReentryNeedsAnnouncement { .. } => {
+                completed!(Errored, true, true, false);
             }
-            SpanRecord::FunctionSpanCompletionErroredReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(proto::InvocationOutcome::Errored, true),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionCancelled { .. } => {
+                completed!(Cancelled, false, false, false);
             }
-            SpanRecord::FunctionSpanCompletionCancelled {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Cancelled,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionCancelledNeedsAnnouncement { .. } => {
+                completed!(Cancelled, false, true, false);
             }
-
-            SpanRecord::FunctionSpanCompletionPanicked {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Errored,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: true,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionCancelledReentry { .. } => {
+                completed!(Cancelled, true, false, false);
             }
-            SpanRecord::FunctionSpanCompletionCancelledNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Cancelled,
-                            true,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionCancelledReentryNeedsAnnouncement { .. } => {
+                completed!(Cancelled, true, true, false);
             }
-            SpanRecord::FunctionSpanCompletionPanickedNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(proto::InvocationOutcome::Errored, true),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: true,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionPanicked { .. } => {
+                completed!(Panicked, false, false, false);
             }
-            SpanRecord::FunctionSpanCompletionCancelledReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Cancelled,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionPanickedNeedsAnnouncement { .. } => {
+                completed!(Panicked, false, true, false);
             }
-
-            SpanRecord::FunctionSpanCompletionPanickedReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Errored,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: true,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionPanickedReentry { .. } => {
+                completed!(Panicked, true, false, false);
             }
-            SpanRecord::FunctionSpanCompletionCancelledReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Cancelled,
-                            true,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::FunctionSpanCompletionPanickedReentryNeedsAnnouncement { .. } => {
+                completed!(Panicked, true, true, false);
             }
-            SpanRecord::FunctionSpanCompletionPanickedReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::FunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(proto::InvocationOutcome::Errored, true),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: true,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::LateFunctionSpanCompletionOk { .. } => completed!(Ok, false, false, true),
+            SpanRecord::LateFunctionSpanCompletionOkReentry { .. } => {
+                completed!(Ok, true, false, true);
             }
-            SpanRecord::LateFunctionSpanCompletionOk {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::LateFunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(proto::InvocationOutcome::Ok, false),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::LateFunctionSpanCompletionErrored { .. } => {
+                completed!(Errored, false, false, true);
             }
-            SpanRecord::LateFunctionSpanCompletionOkReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::LateFunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(proto::InvocationOutcome::Ok, false),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::LateFunctionSpanCompletionErroredReentry { .. } => {
+                completed!(Errored, true, false, true);
             }
-            SpanRecord::LateFunctionSpanCompletionErrored {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::LateFunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Errored,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::LateFunctionSpanCompletionCancelled { .. } => {
+                completed!(Cancelled, false, false, true);
             }
-            SpanRecord::LateFunctionSpanCompletionErroredReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::LateFunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Errored,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::LateFunctionSpanCompletionCancelledReentry { .. } => {
+                completed!(Cancelled, true, false, true);
             }
-            SpanRecord::LateFunctionSpanCompletionCancelled {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::LateFunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Cancelled,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::LateFunctionSpanCompletionPanicked { .. } => {
+                completed!(Panicked, false, false, true);
             }
-
-            SpanRecord::LateFunctionSpanCompletionPanicked {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::LateFunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, false).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Errored,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: true,
-                        usage: Vec::new(),
-                    }),
-                );
-            }
-            SpanRecord::LateFunctionSpanCompletionCancelledReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::LateFunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Cancelled,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: false,
-                        usage: Vec::new(),
-                    }),
-                );
-            }
-            SpanRecord::LateFunctionSpanCompletionPanickedReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value,
-            } => {
-                self.event(
-                    thread,
-                    Event::LateFunctionCompletion(proto::FunctionCompletion {
-                        id: id.get(),
-                        parent_id: parent_id.get(),
-                        node: CallPathNodeId::new(*call_path, true).get(),
-                        entered_at_ticks: entered_at.get(),
-                        exited_at_ticks: exited_at.get(),
-                        self_await_ticks: await_time.get().get(),
-                        completion_flags: flags::completed(
-                            proto::InvocationOutcome::Errored,
-                            false,
-                        ),
-                        value_cas_id: captured_value.as_ref().map(cas_id),
-                        panicked: true,
-                        usage: Vec::new(),
-                    }),
-                );
+            SpanRecord::LateFunctionSpanCompletionPanickedReentry { .. } => {
+                completed!(Panicked, true, false, true);
             }
         }
+    }
+
+    #[inline(always)]
+    fn function_completion(
+        &mut self,
+        thread: TelemetryId,
+        done: Option<FunctionCompletionRef<'_, Snapshot>>,
+    ) {
+        use proto::span_event::Event;
+        let done = done.expect("caller matched a function completion");
+        let completion = proto::FunctionCompletion {
+            id: done.id.get(),
+            parent_id: done.parent_id.get(),
+            node: CallPathNodeId::new(done.call_path, done.reentry).get(),
+            entered_at_ticks: done.entered_at.get(),
+            exited_at_ticks: done.exited_at.get(),
+            self_await_ticks: done.await_time.get().get(),
+            completion_flags: flags::completed(
+                flags::outcome(done.outcome),
+                done.requires_announcement,
+            ),
+            value_cas_id: done.captured_value.map(cas_id),
+            panicked: done.outcome == InvocationOutcome::Panicked,
+            usage: Vec::new(),
+        };
+        self.event(
+            thread,
+            if done.late {
+                Event::LateFunctionCompletion(completion)
+            } else {
+                Event::FunctionCompletion(completion)
+            },
+        );
     }
 
     fn take(&mut self) -> PendingMessages {
         self.aggregates.drain_into(&mut self.pending.aggregates);
         self.sysops.drain_into(&mut self.pending.aggregates);
-        // Reuse warm map capacity, trimming oversized allocations after bursts.
         self.aggregates.trim();
         self.pending_encoded_bytes = 0;
         std::mem::take(&mut self.pending)

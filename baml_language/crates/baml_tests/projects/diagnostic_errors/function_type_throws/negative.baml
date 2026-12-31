@@ -1,7 +1,7 @@
 type HiddenHandler = (value: int) -> int throws never
 
 class Holder {
-  cb (value: int) -> int throws never
+  cb: (value: int) -> int throws never
 }
 
 function accept_hidden(cb: HiddenHandler) -> int {

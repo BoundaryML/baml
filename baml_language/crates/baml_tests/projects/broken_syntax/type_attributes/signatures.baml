@@ -1,9 +1,9 @@
 // Only fields, enum variants, and config items take trailing attributes. Type
 // alias bodies, parameters, and return types are types, which take none.
 
-class EFoo { x int }
-class EA { x int }
-class EB { x int }
+class EFoo { x: int }
+class EA { x: int }
+class EB { x: int }
 
 type AliasWithAttribute = EFoo @alias("alias")
 

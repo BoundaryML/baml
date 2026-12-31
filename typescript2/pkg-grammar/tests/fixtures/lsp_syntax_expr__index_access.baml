@@ -1,6 +1,6 @@
 class Foo {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 let foo = Foo {

@@ -41,7 +41,6 @@ use crate::{
     static_materialize::{MaterializedProgram, parse_decimal_bigint_lean},
 };
 
-/// Why grafting a [`Scion`] failed.
 #[derive(Debug, thiserror::Error)]
 pub enum GraftError {
     #[error("no host program is registered on the runtime")]
@@ -100,20 +99,13 @@ pub enum GraftError {
     WasmInstantiate(String),
 }
 
-/// Host callback supplied on WebAssembly targets to reserve table/site ranges
-/// and instantiate `ScionCode::Wasm` against the grafted arena's bases.
 pub trait WasmScionHost {
-    /// Reserves `table_len` consecutive slots in `__indirect_function_table`
-    /// and registers `site_table` at a fresh `site_base`.
-    /// Returns `(table_base, site_base, guard_resource)`.
     fn reserve_code(
         &mut self,
         table_len: u32,
         site_table: &[u8],
     ) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String>;
 
-    /// Instantiates `wasm_bytes` with the four immutable base globals
-    /// `(__baml_ro_base, __baml_data_base, __baml_table_base, __baml_site_base)`.
     fn instantiate(
         &mut self,
         wasm_bytes: &[u8],
@@ -124,29 +116,16 @@ pub trait WasmScionHost {
     ) -> Result<(), String>;
 }
 
-/// Result of grafting a [`Scion`] into the live runtime.
 #[derive(Debug)]
 pub struct GraftedScion {
-    /// Runtime package id assigned to the grafted scion's root package.
     pub package_id: u32,
-    /// Backing [`PackageArena`] registered on the heap.
     pub arena: ThinPtr<PackageArena>,
-    /// Packages defined by the scion, in `LaidOutImage::packages` order.
     pub packages: Vec<ThinPtr<PackageObject>>,
-    /// First `TypeTag` assigned to the scion (`OwnTag { offset }` -> `tag_base + offset`).
     pub tag_base: u64,
-    /// First `Runtime::globals` slot assigned to the scion (`OwnGlobal { offset }` -> `global_base + offset`).
     pub global_base: u32,
-    /// Resolved `$init` entry point (native code address or WASM table index), if any.
     pub init_entry: Option<u64>,
 }
 
-/// A [`Scion`] whose [`PackageArena`] has been populated, fixed up, and
-/// page-protected, ready for backend code attachment (native `StackMaps` or
-/// async/sync WASM instantiation) and registration via [`commit_prepared_scion`].
-///
-/// Dropping a [`PreparedScion`] without committing it releases the backing
-/// [`PackageArena`] and any reserved WASM table/site guard cleanly.
 pub struct PreparedScion {
     package_id: u32,
     arena: Option<ThinPtr<PackageArena>>,
@@ -233,8 +212,6 @@ impl Drop for UncommittedScionGuard<'_> {
     }
 }
 
-/// Validates that `ro_base` and `data_base` fit in 32-bit wasm32 linear memory
-/// and forwards all four bases to `loader.instantiate`.
 pub fn forward_wasm_instantiate(
     loader: &mut dyn WasmScionHost,
     wasm_bytes: &[u8],
@@ -250,8 +227,6 @@ pub fn forward_wasm_instantiate(
         .map_err(GraftError::WasmInstantiate)
 }
 
-/// Callback invoked by [`prepare_scion`] for `ScionCode::Wasm` to reserve
-/// `(table_base, site_base, resource_guard)`.
 pub type WasmReserveFn<'a> =
     &'a mut dyn FnMut(u32, &[u8]) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String>;
 
@@ -284,7 +259,6 @@ pub unsafe fn prepare_scion(
         count => return Err(GraftError::MultiplePackages(count)),
     }
 
-    // Validate backend code payload compatibility before mutating runtime state.
     match &scion.code {
         ScionCode::Native { arch, .. } => {
             #[cfg(target_arch = "aarch64")]
@@ -325,12 +299,8 @@ pub unsafe fn prepare_scion(
     }
     let host: &MaterializedProgram = unsafe { &*host_ptr.cast::<MaterializedProgram>() };
 
-    // 1. Resolve all ImageDependency chains by live pointer identity.
     let resolved_deps = resolve_dependencies(host, &scion.image.dependencies, direct_mounts)?;
 
-    // 2. Reserve WASM slots first (fallible), then monotonic type tags, type
-    //    template indices, and global slot indices (without growing
-    //    `Runtime::globals` until `commit_prepared_scion`).
     let contents = &scion.image.contents;
     let extents = contents.extents().ok_or(GraftError::InvalidExtents)?;
     let type_count = u32::try_from(contents.types.len()).map_err(|_| GraftError::InvalidExtents)?;
@@ -378,7 +348,6 @@ pub unsafe fn prepare_scion(
         active: true,
     };
 
-    // 3. Size & map the PackageArena (one drop node per String/Template/Realized fixup).
     let drop_nodes = contents
         .fixups
         .iter()
@@ -399,7 +368,6 @@ pub unsafe fn prepare_scion(
     let arena_ptr = builder.arena_ptr();
     let arena_addr = arena_ptr.addr().as_ptr().addr() as u64;
 
-    // 4. Copy initial section bytes into the arena (remaining `zeroed` tail is already zeroed).
     if !contents.read_only.is_empty() {
         unsafe {
             sections
@@ -488,11 +456,28 @@ pub unsafe fn prepare_scion(
             FixupValue::OwnPackageId => {
                 unsafe { slot.as_ptr().cast::<u32>().write_unaligned(package_id) };
             }
+            FixupValue::DependencyPackageId(dep_idx) => {
+                let dep_obj = *resolved_deps.get(dep_idx as usize).ok_or(
+                    GraftError::InvalidDependencyIndex {
+                        index: dep_idx,
+                        len: resolved_deps.len(),
+                    },
+                )?;
+                if unsafe { dep_obj.as_ref().header().layout } != ObjectLayout::Package {
+                    return Err(GraftError::DependencyNotAPackage { index: dep_idx });
+                }
+                let dep_pkg_id = host
+                    .runtime_id_of_package(unsafe { dep_obj.cast::<PackageObject>() })
+                    .ok_or(GraftError::InvalidDependencyIndex {
+                        index: dep_idx,
+                        len: resolved_deps.len(),
+                    })?;
+                unsafe { slot.as_ptr().cast::<u32>().write_unaligned(dep_pkg_id) };
+            }
             FixupValue::String(_) | FixupValue::Template(_) | FixupValue::Realized(_) => {}
         }
     }
 
-    // 6. Materialize TypeDesc tables into TyTemplate<TypeHead> and RealizedTy<TypeHead>.
     let mut templates: Vec<TyTemplate<TypeHead>> = Vec::with_capacity(contents.types.len());
     let mut realized: Vec<RealizedTy<TypeHead>> = Vec::with_capacity(contents.types.len());
     for desc in &contents.types {
@@ -512,9 +497,6 @@ pub unsafe fn prepare_scion(
         )?);
     }
 
-    // 7. Pass B: Apply deferred `ImplMethod`/`ImplMethodEntry` fixups (now that
-    //    `templates` are materialized), and write owned String, Template, and
-    //    Realized fixups with their ArenaDrop nodes.
     for fixup in &contents.fixups {
         let size = fixup.value.size();
         let slot = section_slot(&sections, &bases, fixup.at, size)?;
@@ -570,11 +552,11 @@ pub unsafe fn prepare_scion(
             | FixupValue::OwnGlobal { .. }
             | FixupValue::ForeignGlobal(_)
             | FixupValue::OwnTypeIndex(_)
-            | FixupValue::OwnPackageId => {}
+            | FixupValue::OwnPackageId
+            | FixupValue::DependencyPackageId(_) => {}
         }
     }
 
-    // 7b. Materialize interface associated-type names and `requires` edges.
     let mut interface_assoc_names: HashMap<usize, Box<[Name]>> = HashMap::new();
     let mut interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>> =
         HashMap::new();
@@ -608,7 +590,6 @@ pub unsafe fn prepare_scion(
         }
     }
 
-    // 8. Resolve grafted PackageObject pointers before finishing page protection.
     let mut packages = Vec::with_capacity(contents.packages.len());
     for &pkg_addr in &contents.packages {
         if pkg_addr.section != ImageSection::Data
@@ -629,8 +610,6 @@ pub unsafe fn prepare_scion(
         None => None,
     };
 
-    // Build validated native GC stack maps during preparation so commit installs
-    // the exact maps for this prepared image regardless of any caller descriptor.
     let native_stack_maps = if let ScionCode::Native { stack_maps, .. } = &scion.code
         && !stack_maps.is_empty()
     {
@@ -654,7 +633,6 @@ pub unsafe fn prepare_scion(
         None
     };
 
-    // 9. Protect pages (read_only -> RO, text -> RX + icache flush on native, data -> RW).
     let arena = builder
         .try_finish()
         .map_err(|e| GraftError::ArenaProtection(e.to_string()))?;
@@ -787,8 +765,6 @@ pub unsafe fn commit_prepared_scion(
             own_tags: prepared.own_tags,
             type_base: prepared.type_base,
             type_end: prepared.type_end,
-            global_base: prepared.global_base,
-            own_globals: prepared.own_globals,
             type_templates: templates,
             interface_assoc_names,
             interface_requires,
@@ -1172,6 +1148,34 @@ fn resolve_host_symbol(
                         .and_then(|m| m.default_fn)
                         .ok_or_else(missing)?;
                     if kind == DependencyItemKind::InterfaceDefault {
+                        Ok(ResolvedItem::Address(func.addr().as_ptr().addr() as u64))
+                    } else {
+                        let entry = unsafe { func.as_ref() }.entry.as_ptr().as_ptr().addr() as u64;
+                        Ok(ResolvedItem::Address(entry))
+                    }
+                }
+                DependencyItemKind::DefaultImplMethod
+                | DependencyItemKind::DefaultImplMethodEntry => {
+                    let mname = member_name.ok_or_else(missing)?;
+                    let iface = unsafe { pkg.interfaces.as_slice_unchecked() }
+                        .iter()
+                        .find(|MapEntry { key, .. }| matches_local(key, ns, item_name))
+                        .map(|MapEntry { value, .. }| *value)
+                        .ok_or_else(missing)?;
+                    let iface_ref = unsafe { iface.as_ref() };
+                    let idx = iface_ref
+                        .methods()
+                        .iter()
+                        .position(|m| &*m.name == mname)
+                        .ok_or_else(missing)?;
+                    let default_methods =
+                        unsafe { iface_ref.default_impl_methods().as_slice_unchecked() };
+                    let func = default_methods
+                        .get(idx)
+                        .copied()
+                        .flatten()
+                        .ok_or_else(missing)?;
+                    if kind == DependencyItemKind::DefaultImplMethod {
                         Ok(ResolvedItem::Address(func.addr().as_ptr().addr() as u64))
                     } else {
                         let entry = unsafe { func.as_ref() }.entry.as_ptr().as_ptr().addr() as u64;

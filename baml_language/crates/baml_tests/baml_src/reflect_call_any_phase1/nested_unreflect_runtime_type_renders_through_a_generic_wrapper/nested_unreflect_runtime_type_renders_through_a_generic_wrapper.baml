@@ -8,9 +8,27 @@ class Wrapper<T> {
     value: T,
 }
 
-function Extract<T>(input: string) -> T {
-    client: TestClient
-    prompt: `Extract ${input}.\n${ctx.output_format()}`
+function Extract_spec<T>(input: string) -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "Extract",
+        target_function: Extract<T>,
+        args: { "input": input },
+        default_client: ai.clients.resolve(TestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Extract ${input}.\n${ctx.output_format()}`,
+    }
+}
+
+function Extract<T>(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    Extract_spec<T>(input = input).call(client = client, on_event = on_event)
+}
+
+function Extract_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function Extract_render_prompt<T>(input: string) -> ai.Prompt {
+    Extract_spec<T>(input = input).prompt()
 }
 
 function main() -> string {
@@ -19,7 +37,7 @@ function main() -> string {
         { "speaker": string.type(), "words": reflect.Type.of<string[]>() },
     );
     let type Transcript = runtime_class;
-    Extract@render_prompt<Wrapper<Transcript>>("sample").text()
+    Extract_render_prompt<Wrapper<Transcript>>("sample").text()
 }
 
 test "nested_unreflect_runtime_type_renders_through_a_generic_wrapper" {

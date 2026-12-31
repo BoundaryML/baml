@@ -2,13 +2,23 @@
 // exit after it has produced its result and closed stdout. The timeout surfaces
 // as a `baml.errors.Timeout` that carries the configured duration.
 
-function CcTimeoutProbeSpec() -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `Return one string. ${ctx.output_format()}`
+function CcTimeoutProbeSpec_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CcTimeoutProbeSpec",
+        target_function: CcTimeoutProbeSpec,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Return one string. ${ctx.output_format()}`,
+    }
+}
+
+function CcTimeoutProbeSpec(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CcTimeoutProbeSpec_spec().call(client = client, on_event = on_event)
 }
 
 function cc_timeout_probe_input() -> ai.ModelTurnInput {
-    let spec = CcTimeoutProbeSpec@spec();
+    let spec = CcTimeoutProbeSpec_spec();
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),

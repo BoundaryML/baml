@@ -14,7 +14,6 @@ pub struct PackageObject {
     pub claimed_version: SharedStr,
     #[bake(as = crate::OwnArena)]
     arena: ThinPtr<PackageArena>,
-    /// Lifetime of `arena`
     pub dependencies: ArenaList<Edge>,
     pub classes: ArenaMap<LocalName, ThinPtr<ClassObject>>,
     pub enums: ArenaMap<LocalName, ThinPtr<EnumObject>>,
@@ -30,7 +29,6 @@ pub struct PackageObject {
     /// loaded at run time, `None` on packages compiled ahead of time (whose
     /// surface is in the host image).
     pub surface: ArenaOption<PackageSurface>,
-    /// TODO: telemetry metadata BEP-085 look at `bex_vm_types`
     pub metadata: ArenaOption<()>,
 }
 
@@ -73,7 +71,6 @@ impl PackageObject {
         }
     }
 
-    /// Where the declarations of the package and their lists are.
     pub const fn arena(&self) -> ThinPtr<PackageArena> {
         self.arena
     }
@@ -108,7 +105,6 @@ impl PackageSurface {
         }
     }
 
-    /// The surface bytes.
     pub const fn bytes(&self) -> &[u8] {
         // SAFETY: `from_raw_parts` guarantees the bytes.
         #[expect(unsafe_code)]
@@ -125,8 +121,6 @@ pub struct LocalName {
     pub namespace: SharedStr,
 }
 
-/// What a package is, as opposed to how another package reaches it
-/// ([`EdgeKind`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::Bake)]
 #[repr(C, u8)]
 pub enum PackageKind {
@@ -154,8 +148,8 @@ pub enum LangPackage {
     /// Reflection: `reflect.Type`, `reflect.AnyFunction`, `reflect.AnyClass`
     /// and the sealed `reflect.<Kind>` views.
     Reflect,
-    /// LLM functions and clients; the `client:` desugar and prompt lowering
-    /// name its declarations.
+    /// LLM specs, clients and agents; prompt template lowering names its
+    /// declarations.
     Ai,
     /// The `log` package, whose `info`/`debug`/`warn`/`error` are the
     /// compiler intrinsics MIR lowers to log statements.
@@ -165,31 +159,23 @@ pub enum LangPackage {
     /// The test harness: a `test` block lowers to a registrar over its
     /// `TestCollector`.
     Testing,
-    /// Assertions for test bodies.
     Assert,
     /// A provider package: the client classes a `"provider/model"` shorthand
     /// constructs.
     Openai,
-    /// See [`Self::Openai`].
     Anthropic,
-    /// See [`Self::Openai`].
     Typesafeai,
-    /// See [`Self::Openai`].
     Google,
-    /// See [`Self::Openai`].
     Aws,
-    /// See [`Self::Openai`].
     Vercel,
-    /// See [`Self::Openai`].
     ClaudeCode,
-    /// See [`Self::Openai`].
     Codex,
     /// Schema-aligned parsing (`sap.parse`, `sap.coerce`, `sap.FromLlmOutput`).
     Sap,
+    Ast,
 }
 
 impl LangPackage {
-    /// Returns the canonical manifest / source package name for this built-in package.
     pub const fn manifest_name(self) -> &'static str {
         match self {
             Self::Baml => "baml",
@@ -208,6 +194,7 @@ impl LangPackage {
             Self::ClaudeCode => "claude_code",
             Self::Codex => "codex",
             Self::Sap => "sap",
+            Self::Ast => "ast",
         }
     }
 }
@@ -218,9 +205,7 @@ impl LangPackage {
 #[derive(Clone, crate::Bake)]
 #[repr(C)]
 pub struct Edge {
-    /// Edge name under which this package reaches `target` (e.g. `"dep"`, `"baml"`).
     pub name: SharedStr,
-    /// Usually a [`PackageObject`] but could also be an anonymous declaration
     pub target: ThinPtr<Object>,
     pub kind: EdgeKind,
 }

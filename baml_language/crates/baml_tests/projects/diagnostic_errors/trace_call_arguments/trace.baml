@@ -18,8 +18,8 @@ function PositionalAfterTrace() -> int {
   Target($trace = trace.hidden(), 1)
 }
 
-function UnknownReservedArgument() -> int {
-  Target(1, $other = trace.hidden())
+function UnknownArgument() -> int {
+  Target(1, other = trace.hidden())
 }
 
 function NativeTrace() -> trace.SpanId? {

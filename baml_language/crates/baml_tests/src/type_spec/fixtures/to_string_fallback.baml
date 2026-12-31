@@ -5,7 +5,7 @@
 // honoring overrides via the runtime shim. Same lang-item discipline
 // as the `to_json` desugar; a real ToString impl still resolves first.
 class TsfPlain {
-    v int
+    v: int
 }
 
 function big_str() -> string throws never {

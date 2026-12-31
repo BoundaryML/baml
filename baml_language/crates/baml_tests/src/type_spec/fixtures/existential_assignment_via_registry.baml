@@ -11,7 +11,7 @@ interface Greet {
 }
 
 class Guy {
-    name string
+    name: string
     implements Greet {
         function hello(self) -> string throws never {
             "hi"

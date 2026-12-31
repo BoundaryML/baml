@@ -10,15 +10,16 @@
 
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-/// A monotonic clock returning nanoseconds from an arbitrary origin.
 pub type MonotonicClockFn = fn() -> u64;
 
 static CLOCK: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
 
-/// Registers the clock the collector uses for pause times and telemetry ticks.
-/// Replaces any clock registered before.
 pub fn set_monotonic_clock(clock: MonotonicClockFn) {
     CLOCK.store(clock as *mut (), Ordering::Release);
+}
+
+pub fn reset_monotonic_clock() {
+    CLOCK.store(std::ptr::null_mut(), Ordering::Release);
 }
 
 /// A snapshot of the active [`MonotonicClockFn`] whose readings are isolated
@@ -28,16 +29,12 @@ pub fn set_monotonic_clock(clock: MonotonicClockFn) {
 pub(crate) struct CapturedClock(MonotonicClockFn);
 
 impl CapturedClock {
-    /// Reads the captured clock, returning `None` if the registered callback
-    /// panics.
     #[inline]
     pub(crate) fn now(self) -> Option<u64> {
         std::panic::catch_unwind(self.0).ok()
     }
 }
 
-/// Captures the currently active monotonic clock (the registered clock, or the
-/// target's default clock if none is registered).
 #[inline]
 pub(crate) fn capture_clock() -> CapturedClock {
     let raw = CLOCK.load(Ordering::Acquire);
@@ -51,8 +48,6 @@ pub(crate) fn capture_clock() -> CapturedClock {
     CapturedClock(clock)
 }
 
-/// Nanoseconds from the registered clock, or from the target's default clock
-/// if none is registered.
 #[inline]
 pub fn monotonic_ns() -> u64 {
     let raw = CLOCK.load(Ordering::Acquire);
@@ -65,8 +60,6 @@ pub fn monotonic_ns() -> u64 {
     clock()
 }
 
-/// Whether the environment variable `name` is `1` or `true` (any case).
-/// Always `false` on wasm, which has no process environment.
 pub(crate) fn env_flag(name: &str) -> bool {
     platform::env_flag(name)
 }

@@ -5,15 +5,15 @@
 // has the type from before it. Only a bare local that no closure captures is
 // narrowed; a captured local and a field path keep their type.
 class A {
-    a int
+    a: int
 }
 
 class B {
-    b string
+    b: string
 }
 
 class Holder {
-    v A | B
+    v: A | B
 }
 
 function same(v: A | B | null) -> bool throws never {

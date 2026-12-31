@@ -32,7 +32,7 @@ function jm_optional() -> baml.json.json? throws never {
 }
 
 class JalOptionalJsonField {
-    data baml.json.json?
+    data: baml.json.json?
 }
 
 function jm_optional_field() -> baml.json.json? throws never {

@@ -3,20 +3,8 @@
 //! Verifies that type narrowing works correctly for null checks, truthiness,
 //! negated conditions, and early-return (diverging then-branch) patterns.
 
-use super::support::{make_db, render_tir};
+use super::support::{make_db, render_labeled_cases, render_tir};
 use crate::engine::TestDbExt;
-
-fn render_labeled_cases(cases: &[(&str, &str)]) -> String {
-    cases
-        .iter()
-        .map(|(label, source)| {
-            let mut db = make_db();
-            let file = db.file("test.baml", source);
-            format!("=== {label} ===\n{}", render_tir(&db, file).trim_end())
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
 
 // ── Null check narrowing: x != null ──────────────────────────────────────────
 
@@ -71,8 +59,6 @@ fn null_condition_narrowing_matrix() {
         ),
     ]));
 }
-
-// ── Early-return narrowing ────────────────────────────────────────────────────
 
 #[test]
 fn early_return_narrowing_matrix() {
@@ -145,8 +131,6 @@ fn narrowed_value_consumer_matrix() {
     ]));
 }
 
-// ── Assignment in narrowed branch ──────────────────────────────────────────────
-
 #[test]
 fn narrowed_assignment_matrix() {
     insta::assert_snapshot!(render_labeled_cases(&[
@@ -195,7 +179,7 @@ fn assignment_before_shadow_survives_scope_restore() {
         "outer assignment before inner shadow should remain visible after block:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "assignment before shadow should satisfy the int return type:\n{output}"
     );
 }
@@ -221,7 +205,7 @@ fn inner_declared_type_does_not_leak_after_shadow() {
         "outer declared type should be restored after inner typed shadow:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "inner declared type metadata should not constrain outer assignment:\n{output}"
     );
 }
@@ -245,7 +229,7 @@ fn assignment_uses_declared_type_after_narrowing() {
         "assignment should be checked against the declared optional type after narrowing:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "narrowed current type should not become the assignment contract:\n{output}"
     );
 }
@@ -265,10 +249,6 @@ fn early_return_narrowing_inside_nested_block_does_not_leak() {
 }"#,
     );
     let output = render_tir(&db, file);
-    // hir_ty's flow narrowing is PATH-SENSITIVE across sequential blocks
-    // (rustc-style): the nested block unconditionally returns when `x`
-    // is null, so afterwards `x` provably isn't - a strictly stronger,
-    // sound refinement TIR scoped away.
     assert!(
         output.contains("return x : int"),
         "the early return proves `x` non-null for the rest of the body:\n{output}"
@@ -293,9 +273,6 @@ function f(x: Foo | int) -> int {
 "#,
     );
     let output = render_tir(&db, file);
-    // hir_ty types the failed member access with the ERROR sentinel
-    // (replace-with-error, not TIR's `unknown`) and reports the member
-    // error; the capture still blocks narrowing.
     assert!(
         output.contains("x.field : !error")
             && output.contains("type `int | Foo` has no member `field`"),
@@ -320,7 +297,8 @@ function f(x: int?) -> int {
     );
     let output = render_tir(&db, file);
     assert!(
-        output.contains("return x : int | null") && output.contains("expected int, got int | null"),
+        output.contains("return x : int | null")
+            && output.contains("expected `int`, found `int | null`"),
         "captured local must not narrow across a condition:\n{output}"
     );
 }
@@ -367,7 +345,6 @@ function f(box: Box) -> int {
 "#,
     );
     let output = render_tir(&db, file);
-    // Error-sentinel typing as above; the field scrutinee stays unnarrowed.
     assert!(
         output.contains("box.value.field : !error")
             && output.contains("type `int | Foo` has no member `field`"),

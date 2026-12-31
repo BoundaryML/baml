@@ -1,6 +1,3 @@
-//! Native BEP-092 implementation for `baml.time` (`Instant`, `ZonedDateTime`,
-//! system timezone, and IANA timezone resolution).
-
 #![allow(
     non_snake_case,
     non_camel_case_types,
@@ -47,8 +44,6 @@ fn io_err(
     .into()
 }
 
-/// Converts nanoseconds since the Unix epoch into a `jiff::Timestamp`,
-/// saturating at `jiff::Timestamp::MIN..=jiff::Timestamp::MAX`.
 fn saturating_timestamp(ns: &NumBigInt) -> jiff::Timestamp {
     match i128::try_from(ns) {
         Ok(n) => jiff::Timestamp::from_nanosecond(n).unwrap_or(if n < 0 {

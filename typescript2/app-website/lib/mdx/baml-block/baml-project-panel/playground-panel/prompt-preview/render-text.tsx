@@ -1,7 +1,7 @@
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { atom, useAtomValue } from 'jotai';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { renderModeAtom } from '../preview-toolbar';
 
 export const isDebugModeAtom = atom((get) => get(renderModeAtom) === 'tokens');
@@ -62,13 +62,15 @@ export const RenderText: React.FC<{
       >
         <pre
           className={`whitespace-pre-wrap text-xs  ${isFullTextVisible ? 'max-h-96' : 'max-h-48'}`}
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: renders locally highlighted prompt text
           dangerouslySetInnerHTML={{ __html: highlightedText }}
         />
 
         {isLongText && (
           <button
-            onClick={() => setIsFullTextVisible(!isFullTextVisible)}
             className="absolute bottom-0 right-0 flex items-center gap-1 rounded-bl-md rounded-tr-md bg-muted/50 p-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            onClick={() => setIsFullTextVisible(!isFullTextVisible)}
+            type="button"
           >
             {isFullTextVisible ? (
               <>

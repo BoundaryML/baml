@@ -1,9 +1,7 @@
-//! Focused tests for `baml_compiler2_hir_ty` declaration lowering (S4).
-
 #[cfg(test)]
 mod tests {
     use baml_compiler2_hir_ty::lower::{
-        FunctionSignature, class_field_types, function_signature, type_alias_value,
+        FunctionSignature, function_signature, resolve_class_fields, type_alias_value,
     };
     use baml_db::ProjectDatabase;
 
@@ -40,7 +38,7 @@ mod tests {
         let file = db.file(
             "test.baml",
             r#"
-class Box<T> { v T }
+class Box<T> { v: T }
 enum Status { Active, Done }
 type Alias = int | string
 
@@ -69,7 +67,6 @@ function f(
                 "user.Status.Active",
                 "int | null",
                 "map<string, bool>",
-                // Arity recovery: bare generic head pads with the sentinel.
                 "user.Box<!error>",
             ]
         );
@@ -120,7 +117,7 @@ function f(
             "test.baml",
             r#"
 class Holder<T> {
-    v T
+    v: T
     function m<U>(self, x: T, y: U) -> T throws never {
         x
     }
@@ -172,7 +169,6 @@ function f(
             ["user.util.Helper", "baml.future.Future<int, never>"]
         );
 
-        // Inside the namespace, the bare name resolves namespace-relative.
         let util_file = db.file(
             "util/use.baml",
             "function g(h: Helper) -> int throws never { 1 }",
@@ -188,8 +184,8 @@ function f(
             "test.baml",
             r#"
 class Pair<L, R> {
-    left L
-    right R[]
+    left: L
+    right: R[]
 }
 type Loop = Loop[]
 "#,
@@ -204,7 +200,7 @@ type Loop = Loop[]
                     == "Pair"
             })
             .expect("Pair exists");
-        let fields: Vec<(String, String)> = class_field_types(&db, class)
+        let fields: Vec<(String, String)> = resolve_class_fields(&db, class)
             .iter()
             .map(|(name, ty)| (name.to_string(), render(&db, ty)))
             .collect();

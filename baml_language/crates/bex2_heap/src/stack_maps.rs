@@ -1,6 +1,3 @@
-//! Pure GC stack-walking descriptors ([`AnchorSegment`]) and binary-searched
-//! [`StackMaps`] table decoded from Cranelift-emitted `.rodata`.
-
 use std::mem::{align_of, offset_of, size_of};
 
 use bex2_heap_types::{AbiMutPtr, AbiUsize};
@@ -50,10 +47,8 @@ const _: () = assert!(ANCHOR_SEGMENT_FP_OFFSET == 32);
 const _: () = assert!(ANCHOR_SEGMENT_SIZE == 40);
 const _: () = assert!(align_of::<AnchorSegment>() == 8);
 
-/// Single encoded call-site entry `(ret_offset, slot_words)` for [`StackMaps::encode`].
 pub type StackMapSite<'a> = (usize, &'a [u32]);
 
-/// Single encoded function entry `(func_addr, sites)` for [`StackMaps::encode`].
 pub type StackMapFunc<'a> = (usize, &'a [StackMapSite<'a>]);
 
 /// Decoded stack-map table sorted by return address for binary-search lookup.
@@ -65,12 +60,10 @@ pub type StackMapFunc<'a> = (usize, &'a [StackMapSite<'a>]);
 pub struct StackMaps {
     /// `(return_address, first_offset_idx, slot_count)`, sorted by `return_address`.
     sites: Vec<(usize, u32, u32)>,
-    /// Flat array of encoded stack-frame slot offsets.
     offsets: Vec<u32>,
 }
 
 impl StackMaps {
-    /// Creates an empty stack-map table.
     pub fn empty() -> Self {
         Self::default()
     }
@@ -117,7 +110,6 @@ impl StackMaps {
         Self { sites, offsets }
     }
 
-    /// Encodes stack-map entries into the flat word table format (for tests & tooling).
     pub fn encode(funcs: &[StackMapFunc<'_>]) -> Vec<usize> {
         let mut out = Vec::new();
         out.push(funcs.len());
@@ -135,7 +127,6 @@ impl StackMaps {
         out
     }
 
-    /// Looks up the root-slot list for a call-site `return_address`.
     #[inline]
     pub fn slots(&self, return_address: usize) -> Option<&[u32]> {
         match self
@@ -152,7 +143,6 @@ impl StackMaps {
         }
     }
 
-    /// Builds a [`StackMaps`] table from decoded `(return_address, slots)` pairs.
     pub fn from_sites<'a>(sites: impl IntoIterator<Item = (usize, &'a [u32])>) -> Self {
         let mut table = Self::empty();
         for (ret_addr, slots) in sites {
@@ -166,8 +156,6 @@ impl StackMaps {
         table
     }
 
-    /// Merges all call sites from `other` into `self`, keeping `self.sites`
-    /// sorted by return address.
     pub fn merge(&mut self, other: &Self) {
         if other.sites.is_empty() {
             return;
@@ -182,7 +170,6 @@ impl StackMaps {
         self.sites.sort_unstable_by_key(|site| site.0);
     }
 
-    /// Returns the number of decoded call sites.
     pub fn site_count(&self) -> usize {
         self.sites.len()
     }

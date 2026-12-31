@@ -7,7 +7,7 @@ function base_package() -> reflect.Package throws unknown {
     reflect.Package.compile(
         {
             "base.baml": `
-                class Item { value int }
+                class Item { value: int }
 
                 function make(value: int) -> Item { Item { value: value } }
 
@@ -160,7 +160,7 @@ test "with_types declares an alias for a type that is not a bare declaration" {
 }
 
 class HostRecord {
-    name string
+    name: string
 }
 
 test "with_types re-exports a class of the host program" {

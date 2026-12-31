@@ -7,12 +7,12 @@
 
 /// Raised when a document fails to parse.
 class ParseError {
-  message string
+  message: string
 }
 
 /// Raised when an operation times out.
 class TimeoutError {
-  ms int
+  ms: int
 }
 
 /// Load a document from a path.
@@ -37,7 +37,7 @@ function PureLen(s: string) -> int {
 
 /// Loads documents, with failure modes on its methods.
 class DocLoader {
-  root string
+  root: string
 
   /// Load the document at `path`.
   function load(self, path: string) -> string throws ParseError {

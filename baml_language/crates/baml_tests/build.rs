@@ -1,5 +1,3 @@
-//! Build script that generates tests from the projects/ directory.
-//! Each folder becomes a test module with comprehensive compiler phase tests.
 #![allow(clippy::disallowed_methods)]
 
 use std::{
@@ -11,11 +9,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use walkdir::WalkDir;
 
-/// Creates an `include_str!(r"path")` expression.
-/// Since paths may contain backslashes on Windows, we need to be careful.
-/// Using a regular string literal with the path works fine.
 fn make_include_str(path: &str) -> TokenStream {
-    // Create a string literal - quote! will handle the escaping
     let lit = syn::LitStr::new(path, proc_macro2::Span::call_site());
     quote! {
         include_str!(#lit)
@@ -23,264 +17,16 @@ fn make_include_str(path: &str) -> TokenStream {
 }
 
 fn main() {
-    // Watch the projects directory for changes
     println!("cargo:rerun-if-changed=projects");
 
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
 
-    // Generate tests
     generate_tests(&manifest_dir);
-
-    // Generate divan benches from the tools/speedtest workloads.
-    generate_speedtest_benches(&manifest_dir);
-}
-
-// ============================================================================
-// Speedtest workload benches
-// ============================================================================
-//
-// The `tools/speedtest` harness drives a corpus of cross-language micro-
-// benchmarks (BAML vs Python vs JS): one directory per workload with a
-// `bench.toml` and `main.baml` / `main.py` / `main.js`. Rather than
-// hand-maintaining a parallel set of `#[divan::bench]` functions in
-// runtime_benchmark.rs, we lift every workload's *BAML* source straight out of
-// that corpus and emit one bench per workload.
-//
-// Loading is delegated to `tools/speedtest/export_baml.py`, which reuses the
-// exact same `speedtest.loader` logic the harness itself uses — so there is a
-// single source of truth for what a workload is. We shell out to `python3` once and read back JSON.
-//
-// The generated functions are named `vm_speedtest_<slug>` and are `include!`d
-// into runtime_benchmark.rs after `bench_vm_main` is in scope.
-//
-// This step degrades gracefully: if `python3` or the workloads are unavailable
-// (e.g. a minimal build environment), it emits an empty file and a warning
-// rather than failing the build of the whole crate.
-
-/// Fully-qualified name of the blocking sleep builtin. Workloads whose BAML
-/// calls this are excluded from the generated walltime benches.
-const SLEEP_FQN: &str = "baml.sys.sleep";
-
-struct Workload {
-    name: String,
-    baml: String,
-}
-
-fn generate_speedtest_benches(manifest_dir: &str) {
-    // crates/baml_tests -> repo root -> tools/speedtest
-    let speedtest_dir = Path::new(manifest_dir)
-        .join("..")
-        .join("..")
-        .join("tools")
-        .join("speedtest");
-    let workloads_dir = speedtest_dir.join("workloads");
-    let export_script = speedtest_dir.join("export_baml.py");
-
-    // Re-run whenever the corpus or the expansion logic changes.
-    println!("cargo:rerun-if-changed={}", workloads_dir.display());
-    println!("cargo:rerun-if-changed={}", export_script.display());
-    println!(
-        "cargo:rerun-if-changed={}",
-        speedtest_dir.join("src/speedtest/loader.py").display()
-    );
-
-    let out_dir = env::var("OUT_DIR").unwrap();
-    let dest_path = Path::new(&out_dir).join("speedtest_benches.rs");
-
-    let all_workloads = match load_speedtest_workloads(&export_script, &workloads_dir) {
-        Ok(w) => w,
-        Err(e) => {
-            println!("cargo:warning=speedtest benches disabled: {e}");
-            // Emit empty (but valid) files so the include!s in both bench
-            // targets compile.
-            fs::write(
-                &dest_path,
-                "// speedtest workloads unavailable at build time; no benches generated.\n",
-            )
-            .unwrap();
-            fs::write(
-                Path::new(&out_dir).join("speedtest_profiling_sources.rs"),
-                "// speedtest workloads unavailable at build time.\n\
-                 pub const PROF_SRC_COMPUTE_PURE_CALL_1M: &str = \"\";\n\
-                 pub const PROF_SRC_COMPUTE_ARRAY_BUILD_SUM_100K: &str = \"\";\n\
-                 pub const PROF_SRC_COMPUTE_FIB32_RECURSIVE: &str = \"\";\n\
-                 pub const PROF_SRC_CONCURRENCY_SPAWN_AWAIT_X10K: &str = \"\";\n\
-                 pub const PROF_SRC_STRING_CONCAT_LOOP_10K: &str = \"\";\n",
-            )
-            .unwrap();
-            return;
-        }
-    };
-
-    // Exclude workloads that call the blocking sleep builtin: as a walltime
-    // benchmark their sample time is dominated by sleeping rather than VM work,
-    // which only adds noise and CI time. Matched by fully-qualified name so a
-    // workload that merely mentions "sleep" elsewhere is unaffected.
-    let (workloads, skipped): (Vec<&Workload>, Vec<&Workload>) = all_workloads
-        .iter()
-        .partition(|w| !w.baml.contains(SLEEP_FQN));
-    if !skipped.is_empty() {
-        let names: Vec<&str> = skipped.iter().map(|w| w.name.as_str()).collect();
-        println!(
-            "cargo:warning=speedtest: skipping {} sleep-based workload(s) (calls `{SLEEP_FQN}`): {}",
-            skipped.len(),
-            names.join(", ")
-        );
-    }
-
-    let mut used = std::collections::BTreeSet::new();
-    let benches: TokenStream = workloads
-        .iter()
-        .map(|w| {
-            // `name` already carries the `category::` prefix (e.g.
-            // "classes::method call 100k"), so slugify it directly.
-            let mut slug = slugify(&w.name);
-            // Guard against the (unlikely) collision after slugification.
-            while !used.insert(slug.clone()) {
-                slug.push('_');
-            }
-            let fn_ident = format_ident!("vm_speedtest_{slug}");
-            let source = &w.baml;
-            let display = &w.name;
-            quote! {
-                #[doc = #display]
-                #[divan::bench]
-                fn #fn_ident(bencher: divan::Bencher) {
-                    bench_vm_main(bencher, #source);
-                }
-            }
-        })
-        .collect();
-
-    let header = "\
-// Auto-generated speedtest workload benches by build.rs.
-// Source of truth: tools/speedtest/workloads/*/*/main.baml (via export_baml.py).
-// Do not edit this file directly.
-";
-
-    write_formatted_code(&dest_path, benches, header);
-
-    // Also emit the small fixed subset consumed by the `call_overhead`
-    // bench target: same single source of truth, but only the workloads chosen
-    // to characterize tracing cost (per-call ring pairs, allocation-heavy
-    // loops, the known ring-overflow reproducer, and a string baseline).
-    let subset = [
-        "compute::pure call 1m",
-        "compute::array build sum 100k",
-        "compute::fib32 recursive",
-        "concurrency::spawn await x10k",
-        "string::concat loop 10k",
-    ];
-    let prof_consts: TokenStream = subset
-        .iter()
-        .map(|name| {
-            let slug = slugify(name);
-            let ident = format_ident!("PROF_SRC_{}", slug.to_uppercase());
-            let source = all_workloads
-                .iter()
-                .find(|w| w.name == *name)
-                .map(|w| w.baml.as_str())
-                .unwrap_or("");
-            quote! {
-                pub const #ident: &str = #source;
-            }
-        })
-        .collect();
-    let prof_path = Path::new(&out_dir).join("speedtest_profiling_sources.rs");
-    write_formatted_code(
-        &prof_path,
-        prof_consts,
-        "// Auto-generated profiling-overhead workload sources by build.rs.\n\
-         // Source of truth: tools/speedtest/workloads/*/*/main.baml (via export_baml.py).\n\
-         // An empty const means the corpus was unavailable at build time; the\n\
-         // corresponding bench skips itself.\n",
-    );
-}
-
-/// Run `export_baml.py` and parse its JSON output into the workload list.
-fn load_speedtest_workloads(
-    export_script: &Path,
-    workloads_dir: &Path,
-) -> Result<Vec<Workload>, String> {
-    if !export_script.is_file() {
-        return Err(format!(
-            "export script not found at {}",
-            export_script.display()
-        ));
-    }
-    if !workloads_dir.is_dir() {
-        return Err(format!(
-            "workloads dir not found at {}",
-            workloads_dir.display()
-        ));
-    }
-
-    let python = env::var("PYTHON3").unwrap_or_else(|_| "python3".to_string());
-    let output = std::process::Command::new(&python)
-        .arg(export_script)
-        .arg(workloads_dir)
-        .output()
-        .map_err(|e| format!("failed to run `{python}`: {e}"))?;
-
-    if !output.status.success() {
-        return Err(format!(
-            "`{python} export_baml.py` exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-
-    // The exporter (via speedtest.loader) refuses a malformed workload and says
-    // why on stderr. Surface anything it prints so a broken workload can't
-    // silently disappear from the generated suite behind a still-green build.
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    for line in stderr.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        println!("cargo:warning=speedtest export: {line}");
-    }
-
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("failed to parse export_baml.py JSON: {e}"))?;
-    let arr = value
-        .as_array()
-        .ok_or_else(|| "export_baml.py did not emit a JSON array".to_string())?;
-
-    let mut workloads = Vec::with_capacity(arr.len());
-    for item in arr {
-        let field = |key: &str| {
-            item.get(key)
-                .and_then(|v| v.as_str())
-                .map(str::to_owned)
-                .ok_or_else(|| format!("workload missing string field `{key}`"))
-        };
-        workloads.push(Workload {
-            name: field("name")?,
-            baml: field("baml")?,
-        });
-    }
-    Ok(workloads)
-}
-
-/// Turn an arbitrary workload name into a valid, lowercase Rust identifier
-/// fragment (e.g. "string::split long literal 1k" -> "string_split_long_literal_1k").
-fn slugify(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut prev_underscore = false;
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.extend(ch.to_lowercase());
-            prev_underscore = false;
-        } else if !prev_underscore {
-            out.push('_');
-            prev_underscore = true;
-        }
-    }
-    out.trim_matches('_').to_string()
 }
 
 fn generate_tests(manifest_dir: &str) {
     let projects_dir = Path::new(&manifest_dir).join("projects");
 
-    // Discover all projects
     let projects = discover_projects(&projects_dir);
     validate_diagnostic_error_hir_policy(&projects);
 
@@ -289,7 +35,6 @@ fn generate_tests(manifest_dir: &str) {
     // diffs in insta snapshot metadata).
     let dest_path = Path::new(&manifest_dir).join("src/generated_tests.rs");
 
-    // Group projects by tier
     let mut tier_groups: std::collections::BTreeMap<&'static str, Vec<TokenStream>> =
         std::collections::BTreeMap::new();
 
@@ -301,7 +46,6 @@ fn generate_tests(manifest_dir: &str) {
             .push(module);
     }
 
-    // Emit nested modules: mod broken_syntax { mod project1 { ... } mod project2 { ... } }
     let test_modules: TokenStream = tier_groups
         .into_iter()
         .map(|(tier_name, modules)| {
@@ -372,7 +116,7 @@ struct DiagnosticErrorHirSnapshot {
 /// error recovery. Diagnostics already exercise HIR construction for every
 /// project, so keep textual HIR snapshots only where each entry adds a
 /// distinct recovery contract.
-const DIAGNOSTIC_ERROR_HIR_SNAPSHOTS: [DiagnosticErrorHirSnapshot; 7] = [
+const DIAGNOSTIC_ERROR_HIR_SNAPSHOTS: [DiagnosticErrorHirSnapshot; 6] = [
     DiagnosticErrorHirSnapshot {
         project: "attribute_validation",
         rationale: "HIR recovery representative: malformed attributes remain attached to the recovered declaration.",
@@ -392,10 +136,6 @@ const DIAGNOSTIC_ERROR_HIR_SNAPSHOTS: [DiagnosticErrorHirSnapshot; 7] = [
     DiagnosticErrorHirSnapshot {
         project: "scoped_type_binding_forms",
         rationale: "HIR recovery representative: scoped type bindings preserve their lexical owner and operand forms.",
-    },
-    DiagnosticErrorHirSnapshot {
-        project: "llm_reserved_params",
-        rationale: "HIR recovery representative: invalid reserved LLM parameters still lower into a stable prompt body.",
     },
     DiagnosticErrorHirSnapshot {
         project: "test_with_runner_ambiguity",
@@ -482,7 +222,6 @@ fn discover_projects(projects_dir: &Path) -> Vec<TestProject> {
         }
     }
 
-    // Sort by tier first, then by name within each tier
     projects.sort_by(|a, b| a.tier.cmp(&b.tier).then(a.name.cmp(&b.name)));
     projects
 }
@@ -497,7 +236,6 @@ fn discover_baml_files(dir: &Path) -> Vec<BamlFile> {
         if path.extension().and_then(|s| s.to_str()) == Some("baml") {
             let relative_path = path.strip_prefix(dir).unwrap().to_path_buf();
 
-            // Create safe test name from path
             let name = relative_path
                 .to_str()
                 .unwrap()
@@ -525,18 +263,11 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
         project.name
     );
 
-    // All tiers get diagnostics (with tier-specific invariant assertions)
     let diagnostics_test = generate_diagnostics_test(project, project.tier);
 
-    // Tier-specific phases
     let (hir_test, formatter_tests) = match project.tier {
-        Tier::BrokenSyntax => {
-            // Tier 1: diagnostics only - no higher phases
-            (quote! {}, quote! {})
-        }
+        Tier::BrokenSyntax => (quote! {}, quote! {}),
         Tier::DiagnosticErrors => {
-            // Tier 2: diagnostics and formatter for every project, plus HIR
-            // snapshots for the focused invalid-program recovery policy.
             let hir = diagnostic_error_hir_snapshot_rationale(&project.name)
                 .map_or_else(TokenStream::new, |rationale| {
                     generate_hir_test(project, rationale)
@@ -546,15 +277,12 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
         }
     };
 
-    // The typed syntax tree: for every broken-syntax project (the shape of
-    // recovery is the contract) and every parser_ project.
     let cst_test = if project.tier == Tier::BrokenSyntax || project.name.starts_with("parser_") {
         generate_cst_test(project)
     } else {
         quote! {}
     };
 
-    // parser_-prefixed tests: only for parser_ projects regardless of tier
     let parser_specific_tests = if project.name.starts_with("parser_") {
         generate_tree_lossless_test(project)
     } else {
@@ -562,7 +290,6 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
     };
 
     quote! {
-        // A test is named after its file, whose folder may start with `_`.
         #[allow(non_snake_case)]
         mod #module_name {
             use baml_db::*;
@@ -581,8 +308,6 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
     }
 }
 
-/// The typed tree and the parse errors of every file in the project, as the
-/// indented tree dump: what the parser makes of the text, recovery included.
 fn generate_cst_test(project: &TestProject) -> TokenStream {
     let file_dumps: TokenStream = project
         .files
@@ -655,9 +380,9 @@ fn generate_hir_test(project: &TestProject, rationale: &str) -> TokenStream {
             // The stdlib is identical across every one of these projects, so its
             // interface is served from the build-time slice instead of being
             // re-derived per project. The stdlib *sources* stay in the database,
-            // so spans and body-walking checks (E0153, E0163) are unaffected.
+            // so spans and body-walking checks (E0153) are unaffected.
             db.set_seeded_stdlib_interface(
-                crate::stdlib_prefix::prefix(crate::stdlib_prefix::OptLevel::One)
+                crate::stdlib_prefix::prefix()
                     .interfaces
                     .clone(),
             );
@@ -707,7 +432,6 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
 
     let tier_assertion = match tier {
         Tier::BrokenSyntax => quote! {
-            // Tier 1 invariant: at least one file must have parse errors
             let has_parse_errors = diagnostics.iter().any(|d| {
                 d.phase == DiagnosticPhase::Parse
                     && d.severity == baml_compiler_diagnostics::Severity::Error
@@ -735,7 +459,6 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
             );
         },
         Tier::DiagnosticErrors => quote! {
-            // Tier 2 invariant: must have error diagnostics but no parse errors
             let parse_error_count = diagnostics.iter().filter(|d| {
                 d.phase == DiagnosticPhase::Parse
                     && d.severity == baml_compiler_diagnostics::Severity::Error
@@ -793,9 +516,9 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
             // The stdlib is identical across every one of these projects, so its
             // interface is served from the build-time slice instead of being
             // re-derived per project. The stdlib *sources* stay in the database,
-            // so spans and body-walking checks (E0153, E0163) are unaffected.
+            // so spans and body-walking checks (E0153) are unaffected.
             db.set_seeded_stdlib_interface(
-                crate::stdlib_prefix::prefix(crate::stdlib_prefix::OptLevel::One)
+                crate::stdlib_prefix::prefix()
                     .interfaces
                     .clone(),
             );
@@ -812,9 +535,6 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
 
             let (sources, file_paths) = crate::utils::sources_to_render(&db, &all_files);
 
-            // Diagnostic spans must tightly cover the offending construct, never
-            // the leading/trailing whitespace around it (see
-            // `assert_diagnostic_spans_exclude_trivia`).
             assert_diagnostic_spans_exclude_trivia(#project_name, &diagnostics, &sources);
 
             let config = RenderConfig::test();
@@ -845,7 +565,6 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
     }
 }
 
-// Parser-specific test generation functions
 fn generate_tree_lossless_test(project: &TestProject) -> TokenStream {
     let file_checks: TokenStream = project
         .files
@@ -872,7 +591,6 @@ fn generate_tree_lossless_test(project: &TestProject) -> TokenStream {
     quote! {
         #[test]
         fn test_09_tree_lossless() {
-            // The token array reconstructs the source exactly
             #file_checks
         }
     }
@@ -894,7 +612,6 @@ fn generate_formatter_test(baml_file: &BamlFile) -> TokenStream {
             // freshly-updated snapshot on CI only.
             let content = std::fs::read_to_string(#full_path)
                 .unwrap_or_else(|e| panic!("failed to read {}: {e}", #full_path));
-            // Normalize line endings for cross-platform compatibility
             let content = content.replace("\r\n", "\n");
             let options = baml_fmt::FormatOptions::default();
 
@@ -924,7 +641,6 @@ fn generate_formatter_test(baml_file: &BamlFile) -> TokenStream {
                 assert_snapshot!(#snapshot_name, first);
             });
 
-            // Format a second time – the output must be identical (idempotency).
             let second = match baml_fmt::format(&first, &options) {
                 Ok(formatted) => formatted,
                 Err(e) => {

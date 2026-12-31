@@ -1,6 +1,5 @@
 use crate::{ObjectHeader, ObjectTail, ThinAccess};
 
-/// A `bigint`.
 #[derive(ThinAccess)]
 #[repr(C, align(16))]
 pub struct BigIntObject {

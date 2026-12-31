@@ -2,7 +2,7 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === banned_expressions.baml ===
-SourceFile@50..2595
+SourceFile@50..2605
   items: FunctionDef@50..100
     kw: Function "function" @50..58
     name: Name@59..62
@@ -159,436 +159,446 @@ SourceFile@50..2595
         head: Name@1005..1006
           token: Word "y" @1005..1006
       r: RBrace "}" @1007..1008
-  items: ClassDef@1243..1340
+  items: ClassDef@1243..1344
     kw: Class "class" @1243..1248
     name: Name@1249..1256
       token: Word "Profile" @1249..1256
     l: LBrace "{" @1257..1258
-    members: Field@1261..1272
+    members: Field@1261..1273
       name: Name@1261..1265
         token: Word "name" @1261..1265
-      ty: PathType@1266..1272
-        head: Name@1266..1272
-          token: Word "string" @1266..1272
-    members: Field@1275..1290
-      name: Name@1275..1282
-        token: Word "address" @1275..1282
-      ty: OptionalType@1283..1290
-        inner: PathType@1283..1289
-          head: Name@1283..1289
-            token: Word "string" @1283..1289
-        q: Question "?" @1289..1290
-    members: Field@1293..1306
-      name: Name@1293..1299
-        token: Word "scores" @1293..1299
-      ty: OptionalType@1300..1306
-        inner: ArrayType@1300..1305
-          inner: PathType@1300..1303
-            head: Name@1300..1303
-              token: Word "int" @1300..1303
-          l: LBracket "[" @1303..1304
-          r: RBracket "]" @1304..1305
-        q: Question "?" @1305..1306
-    members: Field@1309..1338
-      name: Name@1309..1317
-        token: Word "settings" @1309..1317
-      ty: OptionalType@1318..1338
-        inner: PathType@1318..1337
-          head: Name@1318..1321
-            token: Map "map" @1318..1321
-          args: TypeArgs@1321..1337
-            l: Less "<" @1321..1322
-            args: PathType@1322..1328
-              head: Name@1322..1328
-                token: Word "string" @1322..1328
-            args: Comma "," @1328..1329
-            args: PathType@1330..1336
-              head: Name@1330..1336
-                token: Word "string" @1330..1336
-            r: Greater ">" @1336..1337
-        q: Question "?" @1337..1338
-    r: RBrace "}" @1339..1340
-  items: ClassDef@1342..1384
-    kw: Class "class" @1342..1347
-    name: Name@1348..1352
-      token: Word "User" @1348..1352
-    l: LBrace "{" @1353..1354
-    members: Field@1357..1363
-      name: Name@1357..1359
-        token: Word "id" @1357..1359
-      ty: PathType@1360..1363
-        head: Name@1360..1363
-          token: Word "int" @1360..1363
-    members: Field@1366..1382
-      name: Name@1366..1373
-        token: Word "profile" @1366..1373
-      ty: OptionalType@1374..1382
-        inner: PathType@1374..1381
-          head: Name@1374..1381
-            token: Word "Profile" @1374..1381
-        q: Question "?" @1381..1382
-    r: RBrace "}" @1383..1384
-  items: ClassDef@1386..1472
-    kw: Class "class" @1386..1391
-    name: Name@1392..1396
-      token: Word "Node" @1392..1396
-    l: LBrace "{" @1397..1398
-    members: Field@1401..1410
-      name: Name@1401..1406
-        token: Word "value" @1401..1406
-      ty: PathType@1407..1410
-        head: Name@1407..1410
-          token: Word "int" @1407..1410
-    members: Field@1413..1423
-      name: Name@1413..1417
-        token: Word "next" @1413..1417
-      ty: OptionalType@1418..1423
-        inner: PathType@1418..1422
-          head: Name@1418..1422
-            token: Word "Node" @1418..1422
-        q: Question "?" @1422..1423
-    members: Field@1426..1442
-      name: Name@1426..1434
-        token: Word "children" @1426..1434
-      ty: OptionalType@1435..1442
-        inner: ArrayType@1435..1441
-          inner: PathType@1435..1439
-            head: Name@1435..1439
-              token: Word "Node" @1435..1439
-          l: LBracket "[" @1439..1440
-          r: RBracket "]" @1440..1441
-        q: Question "?" @1441..1442
-    members: Field@1445..1470
-      name: Name@1445..1451
-        token: Word "labels" @1445..1451
-      ty: OptionalType@1452..1470
-        inner: PathType@1452..1469
-          head: Name@1452..1455
-            token: Map "map" @1452..1455
-          args: TypeArgs@1455..1469
-            l: Less "<" @1455..1456
-            args: PathType@1456..1462
-              head: Name@1456..1462
-                token: Word "string" @1456..1462
-            args: Comma "," @1462..1463
-            args: PathType@1464..1468
-              head: Name@1464..1468
-                token: Word "Node" @1464..1468
-            r: Greater ">" @1468..1469
-        q: Question "?" @1469..1470
-    r: RBrace "}" @1471..1472
-  items: FunctionDef@1615..1732
-    kw: Function "function" @1615..1623
-    name: Name@1624..1644
-      token: Word "ParenSafeAssignField" @1624..1644
-    params: ParamList@1644..1657
-      l: LParen "(" @1644..1645
-      params: Param@1645..1656
-        name: Name@1645..1649
-          token: Word "user" @1645..1649
-        ascription: TypeAscription@1649..1656
-          colon: Colon ":" @1649..1650
-          ty: OptionalType@1651..1656
-            inner: PathType@1651..1655
-              head: Name@1651..1655
-                token: Word "User" @1651..1655
-            q: Question "?" @1655..1656
-      r: RParen ")" @1656..1657
-    ret: ReturnType@1658..1668
-      arrow: Arrow "->" @1658..1660
-      ty: OptionalType@1661..1668
-        inner: PathType@1661..1667
-          head: Name@1661..1667
-            token: Word "string" @1661..1667
-        q: Question "?" @1667..1668
-    body: Block@1669..1732
-      l: LBrace "{" @1669..1670
-      stmts: LetStmt@1673..1721
-        introducer: Let "let" @1673..1676
-        pattern: BindingPattern@1677..1683
-          name: Name@1677..1683
-            token: Word "result" @1677..1683
-        eq: Equals "=" @1684..1685
-        init: ParenExpr@1686..1720
-          l: LParen "(" @1686..1687
-          inner: OptionalFieldAccessExpr@1687..1706
-            base: OptionalFieldAccessExpr@1687..1700
-              base: PathExpr@1687..1691
-                head: Name@1687..1691
-                  token: Word "user" @1687..1691
-              qdot: QuestionDot "?." @1691..1693
-              name: Name@1693..1700
-                token: Word "profile" @1693..1700
-            qdot: QuestionDot "?." @1700..1702
-            name: Name@1702..1706
-              token: Word "name" @1702..1706
-          r: RParen ")" @1719..1720
-        semi: Semicolon ";" @1720..1721
-      tail: PathExpr@1724..1730
-        head: Name@1724..1730
-          token: Word "result" @1724..1730
-      r: RBrace "}" @1731..1732
-  items: FunctionDef@1798..1897
-    kw: Function "function" @1798..1806
-    name: Name@1807..1827
-      token: Word "ParenSafeAssignIndex" @1807..1827
-    params: ParamList@1827..1842
-      l: LParen "(" @1827..1828
-      params: Param@1828..1841
-        name: Name@1828..1833
-          token: Word "items" @1828..1833
-        ascription: TypeAscription@1833..1841
-          colon: Colon ":" @1833..1834
-          ty: OptionalType@1835..1841
-            inner: ArrayType@1835..1840
-              inner: PathType@1835..1838
-                head: Name@1835..1838
-                  token: Word "int" @1835..1838
-              l: LBracket "[" @1838..1839
-              r: RBracket "]" @1839..1840
-            q: Question "?" @1840..1841
-      r: RParen ")" @1841..1842
-    ret: ReturnType@1843..1850
-      arrow: Arrow "->" @1843..1845
-      ty: OptionalType@1846..1850
-        inner: PathType@1846..1849
-          head: Name@1846..1849
-            token: Word "int" @1846..1849
-        q: Question "?" @1849..1850
-    body: Block@1851..1897
-      l: LBrace "{" @1851..1852
-      stmts: LetStmt@1855..1886
-        introducer: Let "let" @1855..1858
-        pattern: BindingPattern@1859..1865
-          name: Name@1859..1865
-            token: Word "result" @1859..1865
-        eq: Equals "=" @1866..1867
-        init: ParenExpr@1868..1885
-          l: LParen "(" @1868..1869
-          inner: OptionalIndexExpr@1869..1879
-            base: PathExpr@1869..1874
-              head: Name@1869..1874
-                token: Word "items" @1869..1874
-            qdot: QuestionDot "?." @1874..1876
-            l: LBracket "[" @1876..1877
-            index: LiteralExpr@1877..1878
-              token: Integer "0" @1877..1878
-            r: RBracket "]" @1878..1879
-          r: RParen ")" @1884..1885
-        semi: Semicolon ";" @1885..1886
-      tail: PathExpr@1889..1895
-        head: Name@1889..1895
-          token: Word "result" @1889..1895
-      r: RBrace "}" @1896..1897
-  items: FunctionDef@1961..2059
-    kw: Function "function" @1961..1969
-    name: Name@1970..1993
-      token: Word "ParenSafeCompoundAssign" @1970..1993
-    params: ParamList@1993..2006
-      l: LParen "(" @1993..1994
-      params: Param@1994..2005
-        name: Name@1994..1998
-          token: Word "user" @1994..1998
-        ascription: TypeAscription@1998..2005
-          colon: Colon ":" @1998..1999
-          ty: OptionalType@2000..2005
-            inner: PathType@2000..2004
-              head: Name@2000..2004
-                token: Word "User" @2000..2004
-            q: Question "?" @2004..2005
-      r: RParen ")" @2005..2006
-    ret: ReturnType@2007..2014
-      arrow: Arrow "->" @2007..2009
-      ty: OptionalType@2010..2014
-        inner: PathType@2010..2013
-          head: Name@2010..2013
-            token: Word "int" @2010..2013
-        q: Question "?" @2013..2014
-    body: Block@2015..2059
-      l: LBrace "{" @2015..2016
-      stmts: LetStmt@2019..2048
-        introducer: Let "let" @2019..2022
-        pattern: BindingPattern@2023..2029
-          name: Name@2023..2029
-            token: Word "result" @2023..2029
-        eq: Equals "=" @2030..2031
-        init: ParenExpr@2032..2047
-          l: LParen "(" @2032..2033
-          inner: OptionalFieldAccessExpr@2033..2041
-            base: PathExpr@2033..2037
-              head: Name@2033..2037
-                token: Word "user" @2033..2037
-            qdot: QuestionDot "?." @2037..2039
-            name: Name@2039..2041
-              token: Word "id" @2039..2041
-          r: RParen ")" @2046..2047
-        semi: Semicolon ";" @2047..2048
-      tail: PathExpr@2051..2057
-        head: Name@2051..2057
-          token: Word "result" @2051..2057
-      r: RBrace "}" @2058..2059
-  items: FunctionDef@2130..2224
-    kw: Function "function" @2130..2138
-    name: Name@2139..2160
-      token: Word "ParenSafeAssignReturn" @2139..2160
-    params: ParamList@2160..2173
-      l: LParen "(" @2160..2161
-      params: Param@2161..2172
-        name: Name@2161..2165
-          token: Word "user" @2161..2165
-        ascription: TypeAscription@2165..2172
-          colon: Colon ":" @2165..2166
-          ty: OptionalType@2167..2172
-            inner: PathType@2167..2171
-              head: Name@2167..2171
-                token: Word "User" @2167..2171
-            q: Question "?" @2171..2172
-      r: RParen ")" @2172..2173
-    ret: ReturnType@2174..2184
-      arrow: Arrow "->" @2174..2176
-      ty: OptionalType@2177..2184
-        inner: PathType@2177..2183
-          head: Name@2177..2183
-            token: Word "string" @2177..2183
-        q: Question "?" @2183..2184
-    body: Block@2185..2224
-      l: LBrace "{" @2185..2186
-      tail: ParenExpr@2189..2222
-        l: LParen "(" @2189..2190
-        inner: OptionalFieldAccessExpr@2190..2209
-          base: OptionalFieldAccessExpr@2190..2203
-            base: PathExpr@2190..2194
-              head: Name@2190..2194
-                token: Word "user" @2190..2194
-            qdot: QuestionDot "?." @2194..2196
-            name: Name@2196..2203
-              token: Word "profile" @2196..2203
-          qdot: QuestionDot "?." @2203..2205
-          name: Name@2205..2209
-            token: Word "name" @2205..2209
-        r: RParen ")" @2221..2222
-      r: RBrace "}" @2223..2224
-  items: FunctionDef@2293..2409
-    kw: Function "function" @2293..2301
-    name: Name@2302..2326
-      token: Word "ParenSafeAssignDeepChain" @2302..2326
-    params: ParamList@2326..2339
-      l: LParen "(" @2326..2327
-      params: Param@2327..2338
-        name: Name@2327..2331
-          token: Word "node" @2327..2331
-        ascription: TypeAscription@2331..2338
-          colon: Colon ":" @2331..2332
-          ty: OptionalType@2333..2338
-            inner: PathType@2333..2337
-              head: Name@2333..2337
-                token: Word "Node" @2333..2337
-            q: Question "?" @2337..2338
-      r: RParen ")" @2338..2339
-    ret: ReturnType@2340..2347
-      arrow: Arrow "->" @2340..2342
-      ty: OptionalType@2343..2347
-        inner: PathType@2343..2346
-          head: Name@2343..2346
-            token: Word "int" @2343..2346
-        q: Question "?" @2346..2347
-    body: Block@2348..2409
-      l: LBrace "{" @2348..2349
-      stmts: LetStmt@2352..2398
-        introducer: Let "let" @2352..2355
-        pattern: BindingPattern@2356..2362
-          name: Name@2356..2362
-            token: Word "result" @2356..2362
-        eq: Equals "=" @2363..2364
-        init: ParenExpr@2365..2397
-          l: LParen "(" @2365..2366
-          inner: FieldAccessExpr@2366..2391
-            base: OptionalIndexExpr@2366..2385
-              base: OptionalFieldAccessExpr@2366..2380
-                base: PathExpr@2366..2370
-                  head: Name@2366..2370
-                    token: Word "node" @2366..2370
-                qdot: QuestionDot "?." @2370..2372
-                name: Name@2372..2380
-                  token: Word "children" @2372..2380
-              qdot: QuestionDot "?." @2380..2382
-              l: LBracket "[" @2382..2383
-              index: LiteralExpr@2383..2384
-                token: Integer "0" @2383..2384
-              r: RBracket "]" @2384..2385
-            dot: Dot "." @2385..2386
-            name: Name@2386..2391
-              token: Word "value" @2386..2391
-          r: RParen ")" @2396..2397
-        semi: Semicolon ";" @2397..2398
-      tail: PathExpr@2401..2407
-        head: Name@2401..2407
-          token: Word "result" @2401..2407
-      r: RBrace "}" @2408..2409
-  items: FunctionDef@2477..2595
-    kw: Function "function" @2477..2485
-    name: Name@2486..2509
-      token: Word "ParenSafeAssignMapIndex" @2486..2509
-    params: ParamList@2509..2522
-      l: LParen "(" @2509..2510
-      params: Param@2510..2521
-        name: Name@2510..2514
-          token: Word "node" @2510..2514
-        ascription: TypeAscription@2514..2521
-          colon: Colon ":" @2514..2515
-          ty: OptionalType@2516..2521
-            inner: PathType@2516..2520
-              head: Name@2516..2520
-                token: Word "Node" @2516..2520
-            q: Question "?" @2520..2521
-      r: RParen ")" @2521..2522
-    ret: ReturnType@2523..2530
-      arrow: Arrow "->" @2523..2525
-      ty: OptionalType@2526..2530
-        inner: PathType@2526..2529
-          head: Name@2526..2529
-            token: Word "int" @2526..2529
-        q: Question "?" @2529..2530
-    body: Block@2531..2595
-      l: LBrace "{" @2531..2532
-      stmts: LetStmt@2535..2584
-        introducer: Let "let" @2535..2538
-        pattern: BindingPattern@2539..2545
-          name: Name@2539..2545
-            token: Word "result" @2539..2545
-        eq: Equals "=" @2546..2547
-        init: ParenExpr@2548..2583
-          l: LParen "(" @2548..2549
-          inner: FieldAccessExpr@2549..2577
-            base: OptionalIndexExpr@2549..2571
-              base: OptionalFieldAccessExpr@2549..2561
-                base: PathExpr@2549..2553
-                  head: Name@2549..2553
-                    token: Word "node" @2549..2553
-                qdot: QuestionDot "?." @2553..2555
-                name: Name@2555..2561
-                  token: Word "labels" @2555..2561
-              qdot: QuestionDot "?." @2561..2563
-              l: LBracket "[" @2563..2564
-              index: StringLit@2564..2570
-                token: String "\"main\"" @2564..2570
-              r: RBracket "]" @2570..2571
-            dot: Dot "." @2571..2572
-            name: Name@2572..2577
-              token: Word "value" @2572..2577
-          r: RParen ")" @2582..2583
-        semi: Semicolon ";" @2583..2584
-      tail: PathExpr@2587..2593
-        head: Name@2587..2593
-          token: Word "result" @2587..2593
-      r: RBrace "}" @2594..2595
+      colon: Colon ":" @1265..1266
+      ty: PathType@1267..1273
+        head: Name@1267..1273
+          token: Word "string" @1267..1273
+    members: Field@1276..1292
+      name: Name@1276..1283
+        token: Word "address" @1276..1283
+      colon: Colon ":" @1283..1284
+      ty: OptionalType@1285..1292
+        inner: PathType@1285..1291
+          head: Name@1285..1291
+            token: Word "string" @1285..1291
+        q: Question "?" @1291..1292
+    members: Field@1295..1309
+      name: Name@1295..1301
+        token: Word "scores" @1295..1301
+      colon: Colon ":" @1301..1302
+      ty: OptionalType@1303..1309
+        inner: ArrayType@1303..1308
+          inner: PathType@1303..1306
+            head: Name@1303..1306
+              token: Word "int" @1303..1306
+          l: LBracket "[" @1306..1307
+          r: RBracket "]" @1307..1308
+        q: Question "?" @1308..1309
+    members: Field@1312..1342
+      name: Name@1312..1320
+        token: Word "settings" @1312..1320
+      colon: Colon ":" @1320..1321
+      ty: OptionalType@1322..1342
+        inner: PathType@1322..1341
+          head: Name@1322..1325
+            token: Map "map" @1322..1325
+          args: TypeArgs@1325..1341
+            l: Less "<" @1325..1326
+            args: PathType@1326..1332
+              head: Name@1326..1332
+                token: Word "string" @1326..1332
+            args: Comma "," @1332..1333
+            args: PathType@1334..1340
+              head: Name@1334..1340
+                token: Word "string" @1334..1340
+            r: Greater ">" @1340..1341
+        q: Question "?" @1341..1342
+    r: RBrace "}" @1343..1344
+  items: ClassDef@1346..1390
+    kw: Class "class" @1346..1351
+    name: Name@1352..1356
+      token: Word "User" @1352..1356
+    l: LBrace "{" @1357..1358
+    members: Field@1361..1368
+      name: Name@1361..1363
+        token: Word "id" @1361..1363
+      colon: Colon ":" @1363..1364
+      ty: PathType@1365..1368
+        head: Name@1365..1368
+          token: Word "int" @1365..1368
+    members: Field@1371..1388
+      name: Name@1371..1378
+        token: Word "profile" @1371..1378
+      colon: Colon ":" @1378..1379
+      ty: OptionalType@1380..1388
+        inner: PathType@1380..1387
+          head: Name@1380..1387
+            token: Word "Profile" @1380..1387
+        q: Question "?" @1387..1388
+    r: RBrace "}" @1389..1390
+  items: ClassDef@1392..1482
+    kw: Class "class" @1392..1397
+    name: Name@1398..1402
+      token: Word "Node" @1398..1402
+    l: LBrace "{" @1403..1404
+    members: Field@1407..1417
+      name: Name@1407..1412
+        token: Word "value" @1407..1412
+      colon: Colon ":" @1412..1413
+      ty: PathType@1414..1417
+        head: Name@1414..1417
+          token: Word "int" @1414..1417
+    members: Field@1420..1431
+      name: Name@1420..1424
+        token: Word "next" @1420..1424
+      colon: Colon ":" @1424..1425
+      ty: OptionalType@1426..1431
+        inner: PathType@1426..1430
+          head: Name@1426..1430
+            token: Word "Node" @1426..1430
+        q: Question "?" @1430..1431
+    members: Field@1434..1451
+      name: Name@1434..1442
+        token: Word "children" @1434..1442
+      colon: Colon ":" @1442..1443
+      ty: OptionalType@1444..1451
+        inner: ArrayType@1444..1450
+          inner: PathType@1444..1448
+            head: Name@1444..1448
+              token: Word "Node" @1444..1448
+          l: LBracket "[" @1448..1449
+          r: RBracket "]" @1449..1450
+        q: Question "?" @1450..1451
+    members: Field@1454..1480
+      name: Name@1454..1460
+        token: Word "labels" @1454..1460
+      colon: Colon ":" @1460..1461
+      ty: OptionalType@1462..1480
+        inner: PathType@1462..1479
+          head: Name@1462..1465
+            token: Map "map" @1462..1465
+          args: TypeArgs@1465..1479
+            l: Less "<" @1465..1466
+            args: PathType@1466..1472
+              head: Name@1466..1472
+                token: Word "string" @1466..1472
+            args: Comma "," @1472..1473
+            args: PathType@1474..1478
+              head: Name@1474..1478
+                token: Word "Node" @1474..1478
+            r: Greater ">" @1478..1479
+        q: Question "?" @1479..1480
+    r: RBrace "}" @1481..1482
+  items: FunctionDef@1625..1742
+    kw: Function "function" @1625..1633
+    name: Name@1634..1654
+      token: Word "ParenSafeAssignField" @1634..1654
+    params: ParamList@1654..1667
+      l: LParen "(" @1654..1655
+      params: Param@1655..1666
+        name: Name@1655..1659
+          token: Word "user" @1655..1659
+        ascription: TypeAscription@1659..1666
+          colon: Colon ":" @1659..1660
+          ty: OptionalType@1661..1666
+            inner: PathType@1661..1665
+              head: Name@1661..1665
+                token: Word "User" @1661..1665
+            q: Question "?" @1665..1666
+      r: RParen ")" @1666..1667
+    ret: ReturnType@1668..1678
+      arrow: Arrow "->" @1668..1670
+      ty: OptionalType@1671..1678
+        inner: PathType@1671..1677
+          head: Name@1671..1677
+            token: Word "string" @1671..1677
+        q: Question "?" @1677..1678
+    body: Block@1679..1742
+      l: LBrace "{" @1679..1680
+      stmts: LetStmt@1683..1731
+        introducer: Let "let" @1683..1686
+        pattern: BindingPattern@1687..1693
+          name: Name@1687..1693
+            token: Word "result" @1687..1693
+        eq: Equals "=" @1694..1695
+        init: ParenExpr@1696..1730
+          l: LParen "(" @1696..1697
+          inner: OptionalFieldAccessExpr@1697..1716
+            base: OptionalFieldAccessExpr@1697..1710
+              base: PathExpr@1697..1701
+                head: Name@1697..1701
+                  token: Word "user" @1697..1701
+              qdot: QuestionDot "?." @1701..1703
+              name: Name@1703..1710
+                token: Word "profile" @1703..1710
+            qdot: QuestionDot "?." @1710..1712
+            name: Name@1712..1716
+              token: Word "name" @1712..1716
+          r: RParen ")" @1729..1730
+        semi: Semicolon ";" @1730..1731
+      tail: PathExpr@1734..1740
+        head: Name@1734..1740
+          token: Word "result" @1734..1740
+      r: RBrace "}" @1741..1742
+  items: FunctionDef@1808..1907
+    kw: Function "function" @1808..1816
+    name: Name@1817..1837
+      token: Word "ParenSafeAssignIndex" @1817..1837
+    params: ParamList@1837..1852
+      l: LParen "(" @1837..1838
+      params: Param@1838..1851
+        name: Name@1838..1843
+          token: Word "items" @1838..1843
+        ascription: TypeAscription@1843..1851
+          colon: Colon ":" @1843..1844
+          ty: OptionalType@1845..1851
+            inner: ArrayType@1845..1850
+              inner: PathType@1845..1848
+                head: Name@1845..1848
+                  token: Word "int" @1845..1848
+              l: LBracket "[" @1848..1849
+              r: RBracket "]" @1849..1850
+            q: Question "?" @1850..1851
+      r: RParen ")" @1851..1852
+    ret: ReturnType@1853..1860
+      arrow: Arrow "->" @1853..1855
+      ty: OptionalType@1856..1860
+        inner: PathType@1856..1859
+          head: Name@1856..1859
+            token: Word "int" @1856..1859
+        q: Question "?" @1859..1860
+    body: Block@1861..1907
+      l: LBrace "{" @1861..1862
+      stmts: LetStmt@1865..1896
+        introducer: Let "let" @1865..1868
+        pattern: BindingPattern@1869..1875
+          name: Name@1869..1875
+            token: Word "result" @1869..1875
+        eq: Equals "=" @1876..1877
+        init: ParenExpr@1878..1895
+          l: LParen "(" @1878..1879
+          inner: OptionalIndexExpr@1879..1889
+            base: PathExpr@1879..1884
+              head: Name@1879..1884
+                token: Word "items" @1879..1884
+            qdot: QuestionDot "?." @1884..1886
+            l: LBracket "[" @1886..1887
+            index: LiteralExpr@1887..1888
+              token: Integer "0" @1887..1888
+            r: RBracket "]" @1888..1889
+          r: RParen ")" @1894..1895
+        semi: Semicolon ";" @1895..1896
+      tail: PathExpr@1899..1905
+        head: Name@1899..1905
+          token: Word "result" @1899..1905
+      r: RBrace "}" @1906..1907
+  items: FunctionDef@1971..2069
+    kw: Function "function" @1971..1979
+    name: Name@1980..2003
+      token: Word "ParenSafeCompoundAssign" @1980..2003
+    params: ParamList@2003..2016
+      l: LParen "(" @2003..2004
+      params: Param@2004..2015
+        name: Name@2004..2008
+          token: Word "user" @2004..2008
+        ascription: TypeAscription@2008..2015
+          colon: Colon ":" @2008..2009
+          ty: OptionalType@2010..2015
+            inner: PathType@2010..2014
+              head: Name@2010..2014
+                token: Word "User" @2010..2014
+            q: Question "?" @2014..2015
+      r: RParen ")" @2015..2016
+    ret: ReturnType@2017..2024
+      arrow: Arrow "->" @2017..2019
+      ty: OptionalType@2020..2024
+        inner: PathType@2020..2023
+          head: Name@2020..2023
+            token: Word "int" @2020..2023
+        q: Question "?" @2023..2024
+    body: Block@2025..2069
+      l: LBrace "{" @2025..2026
+      stmts: LetStmt@2029..2058
+        introducer: Let "let" @2029..2032
+        pattern: BindingPattern@2033..2039
+          name: Name@2033..2039
+            token: Word "result" @2033..2039
+        eq: Equals "=" @2040..2041
+        init: ParenExpr@2042..2057
+          l: LParen "(" @2042..2043
+          inner: OptionalFieldAccessExpr@2043..2051
+            base: PathExpr@2043..2047
+              head: Name@2043..2047
+                token: Word "user" @2043..2047
+            qdot: QuestionDot "?." @2047..2049
+            name: Name@2049..2051
+              token: Word "id" @2049..2051
+          r: RParen ")" @2056..2057
+        semi: Semicolon ";" @2057..2058
+      tail: PathExpr@2061..2067
+        head: Name@2061..2067
+          token: Word "result" @2061..2067
+      r: RBrace "}" @2068..2069
+  items: FunctionDef@2140..2234
+    kw: Function "function" @2140..2148
+    name: Name@2149..2170
+      token: Word "ParenSafeAssignReturn" @2149..2170
+    params: ParamList@2170..2183
+      l: LParen "(" @2170..2171
+      params: Param@2171..2182
+        name: Name@2171..2175
+          token: Word "user" @2171..2175
+        ascription: TypeAscription@2175..2182
+          colon: Colon ":" @2175..2176
+          ty: OptionalType@2177..2182
+            inner: PathType@2177..2181
+              head: Name@2177..2181
+                token: Word "User" @2177..2181
+            q: Question "?" @2181..2182
+      r: RParen ")" @2182..2183
+    ret: ReturnType@2184..2194
+      arrow: Arrow "->" @2184..2186
+      ty: OptionalType@2187..2194
+        inner: PathType@2187..2193
+          head: Name@2187..2193
+            token: Word "string" @2187..2193
+        q: Question "?" @2193..2194
+    body: Block@2195..2234
+      l: LBrace "{" @2195..2196
+      tail: ParenExpr@2199..2232
+        l: LParen "(" @2199..2200
+        inner: OptionalFieldAccessExpr@2200..2219
+          base: OptionalFieldAccessExpr@2200..2213
+            base: PathExpr@2200..2204
+              head: Name@2200..2204
+                token: Word "user" @2200..2204
+            qdot: QuestionDot "?." @2204..2206
+            name: Name@2206..2213
+              token: Word "profile" @2206..2213
+          qdot: QuestionDot "?." @2213..2215
+          name: Name@2215..2219
+            token: Word "name" @2215..2219
+        r: RParen ")" @2231..2232
+      r: RBrace "}" @2233..2234
+  items: FunctionDef@2303..2419
+    kw: Function "function" @2303..2311
+    name: Name@2312..2336
+      token: Word "ParenSafeAssignDeepChain" @2312..2336
+    params: ParamList@2336..2349
+      l: LParen "(" @2336..2337
+      params: Param@2337..2348
+        name: Name@2337..2341
+          token: Word "node" @2337..2341
+        ascription: TypeAscription@2341..2348
+          colon: Colon ":" @2341..2342
+          ty: OptionalType@2343..2348
+            inner: PathType@2343..2347
+              head: Name@2343..2347
+                token: Word "Node" @2343..2347
+            q: Question "?" @2347..2348
+      r: RParen ")" @2348..2349
+    ret: ReturnType@2350..2357
+      arrow: Arrow "->" @2350..2352
+      ty: OptionalType@2353..2357
+        inner: PathType@2353..2356
+          head: Name@2353..2356
+            token: Word "int" @2353..2356
+        q: Question "?" @2356..2357
+    body: Block@2358..2419
+      l: LBrace "{" @2358..2359
+      stmts: LetStmt@2362..2408
+        introducer: Let "let" @2362..2365
+        pattern: BindingPattern@2366..2372
+          name: Name@2366..2372
+            token: Word "result" @2366..2372
+        eq: Equals "=" @2373..2374
+        init: ParenExpr@2375..2407
+          l: LParen "(" @2375..2376
+          inner: FieldAccessExpr@2376..2401
+            base: OptionalIndexExpr@2376..2395
+              base: OptionalFieldAccessExpr@2376..2390
+                base: PathExpr@2376..2380
+                  head: Name@2376..2380
+                    token: Word "node" @2376..2380
+                qdot: QuestionDot "?." @2380..2382
+                name: Name@2382..2390
+                  token: Word "children" @2382..2390
+              qdot: QuestionDot "?." @2390..2392
+              l: LBracket "[" @2392..2393
+              index: LiteralExpr@2393..2394
+                token: Integer "0" @2393..2394
+              r: RBracket "]" @2394..2395
+            dot: Dot "." @2395..2396
+            name: Name@2396..2401
+              token: Word "value" @2396..2401
+          r: RParen ")" @2406..2407
+        semi: Semicolon ";" @2407..2408
+      tail: PathExpr@2411..2417
+        head: Name@2411..2417
+          token: Word "result" @2411..2417
+      r: RBrace "}" @2418..2419
+  items: FunctionDef@2487..2605
+    kw: Function "function" @2487..2495
+    name: Name@2496..2519
+      token: Word "ParenSafeAssignMapIndex" @2496..2519
+    params: ParamList@2519..2532
+      l: LParen "(" @2519..2520
+      params: Param@2520..2531
+        name: Name@2520..2524
+          token: Word "node" @2520..2524
+        ascription: TypeAscription@2524..2531
+          colon: Colon ":" @2524..2525
+          ty: OptionalType@2526..2531
+            inner: PathType@2526..2530
+              head: Name@2526..2530
+                token: Word "Node" @2526..2530
+            q: Question "?" @2530..2531
+      r: RParen ")" @2531..2532
+    ret: ReturnType@2533..2540
+      arrow: Arrow "->" @2533..2535
+      ty: OptionalType@2536..2540
+        inner: PathType@2536..2539
+          head: Name@2536..2539
+            token: Word "int" @2536..2539
+        q: Question "?" @2539..2540
+    body: Block@2541..2605
+      l: LBrace "{" @2541..2542
+      stmts: LetStmt@2545..2594
+        introducer: Let "let" @2545..2548
+        pattern: BindingPattern@2549..2555
+          name: Name@2549..2555
+            token: Word "result" @2549..2555
+        eq: Equals "=" @2556..2557
+        init: ParenExpr@2558..2593
+          l: LParen "(" @2558..2559
+          inner: FieldAccessExpr@2559..2587
+            base: OptionalIndexExpr@2559..2581
+              base: OptionalFieldAccessExpr@2559..2571
+                base: PathExpr@2559..2563
+                  head: Name@2559..2563
+                    token: Word "node" @2559..2563
+                qdot: QuestionDot "?." @2563..2565
+                name: Name@2565..2571
+                  token: Word "labels" @2565..2571
+              qdot: QuestionDot "?." @2571..2573
+              l: LBracket "[" @2573..2574
+              index: StringLit@2574..2580
+                token: String "\"main\"" @2574..2580
+              r: RBracket "]" @2580..2581
+            dot: Dot "." @2581..2582
+            name: Name@2582..2587
+              token: Word "value" @2582..2587
+          r: RParen ")" @2592..2593
+        semi: Semicolon ";" @2593..2594
+      tail: PathExpr@2597..2603
+        head: Name@2597..2603
+          token: Word "result" @2597..2603
+      r: RBrace "}" @2604..2605
 error @84..87: expected expression, found let
 error @744..749: assignment is not allowed in expression position; assignment is a statement
 error @865..871: assignment is not allowed in expression position; assignment is a statement
 error @995..1000: assignment is not allowed in expression position; assignment is a statement
-error @1687..1719: assignment is not allowed in expression position; assignment is a statement
-error @1869..1884: assignment is not allowed in expression position; assignment is a statement
-error @2033..2046: assignment is not allowed in expression position; assignment is a statement
-error @2190..2221: assignment is not allowed in expression position; assignment is a statement
-error @2366..2396: assignment is not allowed in expression position; assignment is a statement
-error @2549..2582: assignment is not allowed in expression position; assignment is a statement
+error @1697..1729: assignment is not allowed in expression position; assignment is a statement
+error @1879..1894: assignment is not allowed in expression position; assignment is a statement
+error @2043..2056: assignment is not allowed in expression position; assignment is a statement
+error @2200..2231: assignment is not allowed in expression position; assignment is a statement
+error @2376..2406: assignment is not allowed in expression position; assignment is a statement
+error @2559..2592: assignment is not allowed in expression position; assignment is a statement

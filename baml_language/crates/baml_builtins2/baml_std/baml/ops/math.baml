@@ -152,7 +152,6 @@ interface Negate requires root.Concrete {
     function neg(self) -> Self.Output throws never;
 }
 
-// ==== int ====
 implement Add<int> for int {
     type Output = int;
     function add(self, rhs: int) -> int throws never {
@@ -195,7 +194,6 @@ implement Negate for int {
     }
 }
 
-// ==== float ====
 implement Add<float> for float {
     type Output = float;
     function add(self, rhs: float) -> float throws never {
@@ -308,7 +306,6 @@ implement Remainder<float> for int {
     }
 }
 
-// ==== bigint ====
 implement Add<bigint> for bigint {
     type Output = bigint;
     function add(self, rhs: bigint) -> bigint throws never {
@@ -421,8 +418,6 @@ implement Remainder<bigint> for int {
     }
 }
 
-// ==== operator dispatch drivers ====
-
 /// (internal) Open-world runtime double dispatch for binary operators
 /// (`+ - * / % & | ^ << >>`) when the right-hand operand's concrete type
 /// is not statically known as a closed union (e.g. dynamic codegen or
@@ -431,7 +426,6 @@ implement Remainder<bigint> for int {
 /// `op_tag` identifies the operator:
 /// 0=Add, 1=Subtract, 2=Multiply, 3=Divide, 4=Remainder,
 /// 5=BitAnd, 6=BitOr, 7=BitXor, 8=ShiftLeft, 9=ShiftRight.
-//baml:dispatches add sub mul div rem bit_and bit_or bit_xor shl shr
 //baml:trust_me_bro
 function __dispatch_binary(op_tag: int, a: unknown, b: unknown) -> unknown throws never {
     `

@@ -2,7 +2,7 @@
 type ByPair = map<(int, int), string>
 
 class Grid {
-    cells map<(int, int), string>
+    cells: map<(int, int), string>
 }
 
 function lookup(m: map<(string,), int>) -> int {

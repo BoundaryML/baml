@@ -1,4 +1,3 @@
-//! Build-time API-key embedding shared by pack and generate.
 use std::ffi::OsString;
 
 use anyhow::{Context, Result};

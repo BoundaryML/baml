@@ -1,13 +1,3 @@
-// Act 2: from tool calls to code. The old codemode deck's diagrams (RoundTrips, TokenBars, Codemode,
-// ContextBloat, the programmatic tool calling hops), redrawn in the guide's style, then one context
-// window panel reused across slides 15 to 15e.
-//
-// Token counts are estimates (about 4 characters a token) for the old deck's p0-bugs run and the
-// guide's chapter 8 run. They're worked out once here so every slide agrees:
-//   tool calling      6 model calls, 9,490 in the window at the end, 43,130 sent in all
-//   code mode         2 calls, 1,840 in the window, 3,320 sent (API docs not counted yet)
-//   + docs in prompt  2 calls, 279,140 in the window, 557,920 sent
-//   + search/describe 3 calls, 7,360 sent (a 900-token lookup instead of 278,800 of docs)
 (() => {
   const fmt = (n) => n.toLocaleString("en-US");
 
@@ -67,13 +57,12 @@
       <h2 data-at="1" style="margin-top:24px">Who uses <code style="font-size:.86em">eval()</code>?</h2>`,
   });
 
-  // ---- RoundTrips: every tool result goes back through the model ----
   const rtTools = [
     ["github", "search_issues", 300],
     ["linear", "create_issue", 500],
     ["slack", "post", 700],
   ];
-  const rtY = (top) => top + 56; // node centre
+  const rtY = (top) => top + 56;
   Deck.add({
     id: "a2-round-trips",
     section: "talk",
@@ -118,14 +107,11 @@
       </div>`,
   });
 
-  // ---- The context window: one panel, reused across 15 to 15e ----
   const ROLE = { sys: "system", user: "user", call: "tool call", res: "result", look: "lookup", lres: "result", reply: "reply" };
-  // a message row: role, text (a string, or an array of lines), tokens, extra attributes
   const M = (role, text, n, attrs = "") => {
     const x = Array.isArray(text) ? `<span class="x ml">${text.map((l) => `<span>${l}</span>`).join("")}</span>` : `<span class="x">${text}</span>`;
     return `<div class="m ${role}" ${attrs}><span class="r">${ROLE[role]}</span>${x}<span class="n">${n === "" ? "" : fmt(n)}</span></div>`;
   };
-  // counter states, one per step: [tokens in the window, model calls, tokens sent]
   const counter = (states) => (el, k) => {
     const [n, calls, sent] = states[Math.min(k, states.length - 1)];
     el.querySelector(".cw-n").textContent = fmt(n);
@@ -184,7 +170,6 @@
 
   const userP0 = M("user", "File a Linear ticket for each p0 bug, then tell #eng.", 20);
 
-  // ---- Problem 1, stated on its own ----
   Deck.add({
     id: "a2-problem-1",
     section: "talk",
@@ -195,8 +180,6 @@
     html: `<div class="kicker">Problem 1</div><h2>Every action the model takes bloats its context</h2>`,
   });
 
-  // ---- TokenBars: every in-between step goes through the model, and the context grows ----
-  // segments: [role, tokens, label]
   const SYS = ["sys", 1500, "system prompt"], USER = ["user", 20];
   const turns = [
     [SYS, USER],
@@ -257,7 +240,6 @@
       <div class="sum" data-at="4"><span class="lbl">processed over 6 model calls</span><b>43,130</b><span class="lbl">tokens</span></div>`,
   });
 
-  // ---- Rung 2: code mode ----
   Deck.add({
     id: "rung-2",
     section: "talk",
@@ -271,7 +253,6 @@
       ${Deck.ladder({ cur: 2, done: [1], style: "left:140px;top:300px;width:1100px" })}`,
   });
 
-  // ---- Codemode: the model writes one script, the sandbox does the round trips ----
   const sbTools = [["github", 1180], ["linear", 1390], ["slack", 1600]];
   Deck.add({
     id: "a2-script",
@@ -325,7 +306,6 @@
       <h2 data-at="1" style="margin-top:18px">Results skip the context.</h2>`,
   });
 
-  // 15b: code mode, the same task
   const scriptLines = ['run_code(program)', '  let bugs = github.search_issues(...)', '  bugs.map((b) -> { linear.create_issue(...) })', '  slack.post("#eng", ...)'];
   const resultP0 = "{ tickets: [ENG-1001, ENG-1002, ENG-1003], posted: true }";
   const replyP0 = "Filed ENG-1001, ENG-1002 and ENG-1003 and posted to #eng.";
@@ -358,7 +338,6 @@
       ${legend}`,
   });
 
-  // ---- Problem 2, stated on its own ----
   Deck.add({
     id: "a2-problem-2",
     section: "talk",
@@ -369,8 +348,6 @@
     html: `<div class="kicker">Problem 2</div><h2>To write the code, it needs every API's docs</h2>`,
   });
 
-  // ---- 15c to 15d: the prompt as a stack of labelled blocks, then the real thing ----
-  // block heights are proportional to tokens (min 44px so a label fits); estimates from the old deck
   const STK = [
     ["sys", "system instructions", 1500, 70, null],
     ["api", "GitHub API · 715 functions", 121000, 262, 1],
@@ -408,7 +385,6 @@
       .stk .row.off .tag{opacity:0}
     </style>`;
   const kTok = (n) => (n >= 10000 ? "~" + Math.round(n / 1000) + "k" : fmt(n));
-  // onFor(i): null leaves row i out, "x" starts it hidden, "" shows it
   const stack = (onFor) => `
     <div class="win"><span class="lbl">context window</span>
       ${STK.map(([cls, label, n, h], i) => {
@@ -418,7 +394,6 @@
       }).join("")}
     </div>`;
   const tokCounter = (vals) => (el, k) => { el.querySelector(".tok b").textContent = fmt(vals[Math.min(k, vals.length - 1)]); };
-  // rows that start hidden carry "off"; onStep toggles it per row index
   const offOn = (el, k, shownAt) => el.querySelectorAll(".row").forEach((r, i) => {
     const at = shownAt[i];
     if (at !== undefined) r.classList.toggle("off", !at(k));
@@ -445,8 +420,6 @@
       ${stack((i) => (i >= 5 && i <= 6 ? null : i >= 1 && i <= 4 ? "x" : ""))}`,
   });
 
-  // 15c': the real prompt, the agent's own NextStep (baml_src/agent/agent_prompt.baml) with ${api} filled in.
-  // The format is exactly what api_text() renders; GitHub, Stripe and Slack are the story's example APIs.
   const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const kw = (t) => esc(t).replace(/\b(function|client|prompt)\b/g, '<span class="k">$1</span>');
   const PL = [
@@ -512,7 +485,6 @@
       ${ptags.map(([a, b, c, label, at]) => `<div class="ptag ${c}" data-at="${at}" style="top:${236 + PT + a * LH}px;height:${(b - a + 1) * LH}px"><i></i>${label}</div>`).join("")}`,
   });
 
-  // 15d: search and describe, the same stack
   Deck.add({
     id: "a2-cw-search",
     section: "talk",
@@ -533,7 +505,6 @@
       ${stack((i) => (i >= 5 && i <= 6 ? "x" : ""))}`,
   });
 
-  // 15e: the guide's chapter 8 run (page/workshop.src.html, #search-run)
   Deck.add({
     id: "a2-cw-lookup",
     section: "talk",
@@ -569,7 +540,6 @@
       ${legend}`,
   });
 
-  // 15f: three totals, same p0 task
   const totals = [
     ["Tool calling", 43130, "6 calls · every step in context", ""],
     ["Code mode, docs in the prompt", 557920, "2 calls · 278,800 of docs each", "bad"],
@@ -613,7 +583,6 @@
       </div>`,
   });
 
-  // ---- In the wild: after the full code-mode + search/describe arc ----
   const ewCss = `
     <style>
       .ew .kicker{position:absolute;left:140px;top:84px}
@@ -654,8 +623,6 @@
       <span class="src" style="left:140px;top:776px">Armin Ronacher</span>`,
   });
 
-  // ---- Anthropic's programmatic tool calling, hop by hop ----
-  // [step, path, label, label x, label y, anchor]
   const hops = [
     [0, "M524 424 L894 410", "① tools + allowed_callers", 690, 398, "middle"],
     [1, "M1100 478 L1100 692", "② Python", 1118, 592, "start"],

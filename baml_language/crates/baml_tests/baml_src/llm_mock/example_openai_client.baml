@@ -8,20 +8,29 @@
 // at it. Construct the client inside the test function instead and hand it to
 // the runner explicitly:
 //
-//   ai.Agent.new(client = cl).run(Fn@spec(args))        // non-streaming
-//   ai.stream.from_spec<Out>(Fn@spec(args), client = cl)  // streaming
+//   ai.Agent.new(client = cl).run(Fn_spec(args))        // non-streaming
+//   ai.stream.from_spec<Out>(Fn_spec(args), client = cl)  // streaming
 //
-// which is exactly what a direct `Fn(args)` call desugars to
-// (crates/baml_compiler2_ast/src/lower_expr_body.rs:729, :819). `from_spec`
+// `from_spec`
 // cannot infer its two type parameters from an argument, so they are written
 // out.
 
-function MockEcho(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function MockEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "MockEcho",
+        target_function: MockEcho,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
+}
+
+function MockEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    MockEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // Non-streaming: the canned Responses body comes back as the run value, and the
@@ -36,7 +45,7 @@ function example_openai_non_streaming() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(MockEcho@spec("Say pong."));
+            let result = ai.Agent.new(client = cl).run(MockEcho_spec("Say pong."));
             let sent = mock.last_request();
             [
                 result.value,
@@ -73,7 +82,7 @@ function example_openai_streaming() -> string {
                 base_url = mock.base_url(),
             );
             let stream = ai.stream.from_spec<string>(
-                MockEcho@spec("Say pong."),
+                MockEcho_spec("Say pong."),
                 client = cl,
             );
             stream.final()

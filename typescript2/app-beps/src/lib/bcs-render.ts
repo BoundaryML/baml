@@ -16,29 +16,22 @@ import { SHIKI_THEMES } from "./shiki-themes";
 
 export type BcsPageFormat = "markdown" | "html";
 
-/** Mermaid, loaded inside the frame only when a page has a ```mermaid block; diagrams sit on a light card in both themes. */
 const MERMAID_SCRIPT = "https://cdn.jsdelivr.net/npm/mermaid@11.16.0/dist/mermaid.min.js";
 
 type RenderOptions = {
   format: BcsPageFormat;
   content: string;
   title: string;
-  /** Where a link to another page of the proposal goes, by its slug ("" for the main page). */
   pageHref: (slug: string) => string;
 };
 
 export type RenderedPage = {
-  /** The document for the frame's srcdoc or the raw route. */
   document: string;
-  /** The ids of the blocks comments can be attached to, in reading order: none for HTML pages. */
   blocks: string[];
-  /** Each block's Markdown source, by id, where the parser knows it: what a comment's agent edits. */
   sources: Record<string, string>;
-  /** The page's h1 to h3 headings, for a table of contents: none for HTML pages. */
   headings: { id: string; text: string; depth: number }[];
 };
 
-/** Renders a page for the sandboxed frame. */
 export async function renderBcsPage(options: RenderOptions): Promise<RenderedPage> {
   if (options.format === "html") {
     // A page written without a doctype (an artifact, say) was designed in standards mode; on its
@@ -57,7 +50,6 @@ export async function renderBcsPage(options: RenderOptions): Promise<RenderedPag
   }
   const blocks: string[] = [];
   const sources: Record<string, string> = {};
-  // A page that brings its own stylesheet is laid out by it alone: the defaults would fight it.
   const state = {
     mermaid: false,
     ownStyles: false,
@@ -114,11 +106,6 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/**
- * A link to another page of the proposal, as the `bep` folder lays them out: `pages/<slug>.md`
- * (or `.markdown` or `.html`, possibly nested), `./<slug>.md`, and `index.md` or `README.md` for the main page.
- * Returns the slug and any #fragment, or null for any other link.
- */
 export function pageLink(href: string): { slug: string; hash: string } | null {
   const match = href.match(/^(?:\.\/|\.\.\/)*(?:pages\/)?(?:[a-z0-9-]+\/)*([A-Za-z0-9-]+)\.(?:md|markdown|html?)(#.*)?$/);
   if (!match) return null;
@@ -141,16 +128,11 @@ function headingId(value: string): string {
     .replace(/\s+/g, "-");
 }
 
-/**
- * Marks links between pages for the site to open, gives headings ids for #fragment links, notes a
- * page's own stylesheet, and turns ```mermaid blocks into diagrams.
- */
 function adjust(
   tree: Root,
   pageHref: (slug: string) => string,
   state: { mermaid: boolean; ownStyles: boolean; headings: RenderedPage["headings"] }
 ) {
-  // Every id on the page, given or made, so a made one never repeats another.
   const used = new Set<string>();
   const collect = (node: Root | Element) => {
     for (const child of node.children) {
@@ -163,13 +145,11 @@ function adjust(
   const walk = (node: Root | Element) => {
     node.children.forEach((child, index) => {
       if (child.type !== "element") return;
-      // A real stylesheet, not one shown in a code example (that is text inside <code>).
       if (child.tagName === "style") state.ownStyles = true;
       if (child.tagName === "a" && typeof child.properties.href === "string") {
         const href = child.properties.href;
         const link = pageLink(href);
         if (link) {
-          // The site opens it (see BRIDGE_SCRIPT); a modifier-click opens it in a new tab.
           child.properties.href = pageHref(link.slug) + link.hash;
           child.properties.dataBcsPage = "";
         }
@@ -201,7 +181,6 @@ function adjust(
           tagName: "pre",
           properties: { className: ["mermaid"] },
           children: [{ type: "text", value: text(code) }],
-          // Where the fence is in the Markdown, so a comment on the diagram finds its source.
           position: child.position,
         };
         node.children[index] = diagram;
@@ -213,12 +192,6 @@ function adjust(
   walk(tree);
 }
 
-/**
- * Colors each fenced code block whose language Shiki knows, with the themes BEP pages use, in both
- * light and dark: the colors are CSS variables, and HIGHLIGHT_CSS picks the pair for the system's
- * scheme. Only the code's children change, so its text, id and source position stay. Returns
- * whether any block was colored.
- */
 async function highlight(tree: Root): Promise<boolean> {
   const blocks: { pre: Element; code: Element; lang: string }[] = [];
   const walk = (node: Root | Element) => {
@@ -239,7 +212,6 @@ async function highlight(tree: Root): Promise<boolean> {
   };
   walk(tree);
   for (const block of blocks) {
-    // A block Shiki cannot color stays as written rather than failing the page.
     const colored = await codeToHast(text(block.code).replace(/\n$/, ""), {
       lang: block.lang,
       themes: SHIKI_THEMES,
@@ -249,7 +221,6 @@ async function highlight(tree: Root): Promise<boolean> {
     const pre = colored.children.find((each): each is Element => each.type === "element" && each.tagName === "pre");
     const code = pre?.children.find((each): each is Element => each.type === "element" && each.tagName === "code");
     if (!pre || !code) continue;
-    // Added to the block's own classes and style (a page may give a <pre> its own), not replacing them.
     const classes = Array.isArray(block.pre.properties.className) ? block.pre.properties.className : [];
     block.pre.properties.className = [...classes.map(String), "shiki"];
     const own = typeof block.pre.properties.style === "string" ? block.pre.properties.style.trim() : "";
@@ -275,13 +246,11 @@ pre.shiki span { color: var(--shiki-light); }
 }
 `;
 
-/** Elements a comment can be attached to; one inside another belongs to the outer one. */
 const BLOCK_TAGS = new Set([
   "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "pre", "blockquote", "table", "figure", "svg",
   "img", "dl", "details",
 ]);
 
-/** A short, stable hash (FNV-1a, base 36). */
 function hash(value: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < value.length; i++) {
@@ -312,7 +281,6 @@ function markBlocks(tree: Root): { id: string; start?: number; end?: number }[] 
     for (const child of node.children) {
       if (child.type !== "element" || child.tagName === "style" || child.tagName === "script") continue;
       if (BLOCK_TAGS.has(child.tagName)) {
-        // The whole text, so an edit anywhere in the block makes it a different block.
         const words = text(child).replace(/\s+/g, " ").trim();
         found.push({
           node: child,
@@ -574,7 +542,6 @@ const BRIDGE_SCRIPT = `
 })();
 `;
 
-/** How a Markdown page looks when it brings no <style> of its own: close to a BEP. */
 const DEFAULT_CSS = `
 :root { color-scheme: light dark; --fg: #1f2328; --muted: #59636e; --border: #d1d9e0; --bg: #ffffff; --code: #f6f8fa; --link: #0969da; }
 @media (prefers-color-scheme: dark) {

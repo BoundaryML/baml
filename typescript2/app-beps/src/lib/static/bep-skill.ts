@@ -1,6 +1,3 @@
-/**
- * BEP Skill for Claude Code - embedded as a string constant.
- */
 export const BEP_SKILL = `---
 name: bep
 description: Work with BAML Enhancement Proposals — create, edit, review, or push BEPs.
@@ -25,6 +22,16 @@ You are working in a BEP (BAML Enhancement Proposal) repository. Use the \`./bep
 \`\`\`
 
 \`<ref>\` is a BEP number (e.g. \`41\`) or slug (e.g. \`my-feature\` for \`BEP-?-my-feature\`).
+
+## Auth
+
+\`./bep push\` and \`./bep reply\` need \`BEP_API_TOKEN\` (\`./bep new\` writes locally and needs no token), and \`./bep bcs\` server commands (\`pull\`, \`new\`, \`push\`, \`comments\`, \`reply\`) need \`BCS_TOKEN\`. Some users store them in Infisical (project \`bdd280e2-259c-4750-9b16-a8597a67214c\`, env \`dev-humans\`, with local overrides for personal API tokens):
+
+\`\`\`bash
+infisical run --projectId=bdd280e2-259c-4750-9b16-a8597a67214c --env=dev-humans -- ./bep <command>
+\`\`\`
+
+For other users, check their environment/machine (or have them generate tokens at \`/profile\` and \`/bcs/token\`).
 
 ## What to do
 

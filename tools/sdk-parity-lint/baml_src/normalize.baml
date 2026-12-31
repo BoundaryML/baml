@@ -1,10 +1,5 @@
 function array_contains(values: string[], expected: string) -> bool {
-    values
-        .some(
-            (value) -> {
-                value == expected
-            },
-        )
+    values.some((value) -> { value == expected })
 }
 
 /// Whether `value` matches `^[a-z][a-z0-9_]*$`.
@@ -117,7 +112,9 @@ function decode_typescript_id(raw_name: string, source_file: string, source_line
             } else if (escape == "v") {
                 code_points.push(11);
             } else if (escape == "0") {
-                if (index < raw_name.length() - 1 && raw_name.slice(index, index + 1).is_numeric()) {
+                if (
+                    index < raw_name.length() - 1 && raw_name.slice(index, index + 1).is_numeric()
+                ) {
                     throw baml.errors.ParseError {
                         message: `legacy octal escape in TypeScript test title at ${location}`,
                     };
@@ -322,9 +319,17 @@ function discovered_test_from_match(config: SourceConfig, ast_match: AstMatch) -
     let raw_value = if let field: string = config.raw_name_field {
         ast_single(ast_match, field)
     } else {
-        AstMetaValue { text: ast_match.text, range: ast_match.range }
+        AstMetaValue {
+            text: ast_match.text,
+            range: ast_match.range,
+        }
     };
-    let name = normalize_raw_name(config, raw_value.text, ast_match.file, raw_value.range.start.line + 1);
+    let name = normalize_raw_name(
+        config,
+        raw_value.text,
+        ast_match.file,
+        raw_value.range.start.line + 1,
+    );
     let category = category_for(config, ast_match.file);
     let runtime_condition = if (ast_match.ruleId == "typescript-runtime-test") {
         ast_single(ast_match, "COND").text
@@ -358,11 +363,8 @@ function discover_tests(scans: SourceScan[]) -> DiscoveredTest[] {
             }
         }
     }
-    tests
-        .sort_by_key(
-            (test_case) -> {
-                `${test_case.source_file}:${test_case.source_line}:${test_case.sdk_test_id}`
-            },
-        );
+    tests.sort_by_key((test_case) -> {
+        `${test_case.source_file}:${test_case.source_line}:${test_case.sdk_test_id}`
+    });
     tests
 }

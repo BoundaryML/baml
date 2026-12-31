@@ -1,5 +1,5 @@
 //! macOS / BSD `kqueue` backend (`EVFILT_READ` + `EVFILT_WRITE` registered once with
-//! `EV_ADD | EV_CLEAR`, lock-free coalesced `EVFILT_USER` + `NOTE_TRIGGER` `wake()`,
+//! `EV_ADD | EV_CLEAR`, one private `EVFILT_USER` queue per [`SysWaker`],
 //! and `EVFILT_PROC` + `NOTE_EXIT` for `std_process` child exit).
 
 use std::{
@@ -10,52 +10,108 @@ use std::{
 };
 
 use super::{Interest, ProcRegOutcome, SysEvent};
-use crate::poll_desc::WAKE_TOKEN;
 
 const WAKE_IDENT: usize = 1;
 
 pub(crate) struct SysPoller {
     kq: RawFd,
-    wake_pending: AtomicBool,
+}
+
+/// One blocking poller's private wake source: a `kqueue` that watches its own
+/// `EVFILT_USER` event and the shared [`SysPoller`] queue. The user event is not in the
+/// shared queue, so no other thread can consume its wakes.
+pub(crate) struct SysWaker {
+    kq: RawFd,
+    pending: AtomicBool,
+}
+
+/// Creates a `kqueue` that child processes do not inherit.
+fn new_kqueue() -> io::Result<RawFd> {
+    // SAFETY: `kqueue()` takes no arguments and returns a new FD or -1.
+    let kq = unsafe { libc::kqueue() };
+    if kq < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: Valid `kq` descriptor.
+    let flags = unsafe { libc::fcntl(kq, libc::F_GETFD) };
+    if flags >= 0 {
+        // SAFETY: Valid `kq` descriptor.
+        let _ = unsafe { libc::fcntl(kq, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+    }
+    Ok(kq)
+}
+
+/// Converts a nanosecond timeout to a `timespec` (`None` = indefinite).
+fn timeout_spec(timeout_ns: u64) -> Option<libc::timespec> {
+    (timeout_ns != u64::MAX).then(|| libc::timespec {
+        tv_sec: (timeout_ns / 1_000_000_000) as libc::time_t,
+        #[allow(clippy::cast_possible_truncation)]
+        tv_nsec: (timeout_ns % 1_000_000_000) as libc::c_long,
+    })
+}
+
+impl SysWaker {
+    pub(crate) fn new(poller: &SysPoller) -> io::Result<Self> {
+        let kq = new_kqueue()?;
+        let waker = Self {
+            kq,
+            pending: AtomicBool::new(false),
+        };
+        let changes = [
+            libc::kevent {
+                ident: WAKE_IDENT,
+                filter: libc::EVFILT_USER,
+                flags: libc::EV_ADD | libc::EV_CLEAR,
+                fflags: 0,
+                data: 0,
+                udata: ptr::null_mut(),
+            },
+            // Level-triggered: readable for as long as the shared queue holds events.
+            libc::kevent {
+                ident: poller.kq as usize,
+                filter: libc::EVFILT_READ,
+                flags: libc::EV_ADD,
+                fflags: 0,
+                data: 0,
+                udata: ptr::null_mut(),
+            },
+        ];
+        // SAFETY: Valid `kq` and two initialized `kevent`s.
+        let rc = unsafe { libc::kevent(kq, changes.as_ptr(), 2, ptr::null_mut(), 0, ptr::null()) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(waker)
+    }
+
+    #[inline]
+    pub(crate) fn wake(&self) {
+        if self.pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let ev = libc::kevent {
+            ident: WAKE_IDENT,
+            filter: libc::EVFILT_USER,
+            flags: 0,
+            fflags: libc::NOTE_TRIGGER,
+            data: 0,
+            udata: ptr::null_mut(),
+        };
+        // SAFETY: Valid `kq` and `EVFILT_USER` trigger event.
+        let _ = unsafe { libc::kevent(self.kq, &raw const ev, 1, ptr::null_mut(), 0, ptr::null()) };
+    }
+}
+
+impl Drop for SysWaker {
+    fn drop(&mut self) {
+        // SAFETY: Owned `kq` FD closed once on drop.
+        unsafe { libc::close(self.kq) };
+    }
 }
 
 impl SysPoller {
     pub(crate) fn new() -> io::Result<Self> {
-        // SAFETY: `kqueue()` takes no arguments and returns a new FD or -1.
-        let kq = unsafe { libc::kqueue() };
-        if kq < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // Set FD_CLOEXEC so child processes do not inherit the poller FD.
-        // SAFETY: Valid `kq` descriptor.
-        let flags = unsafe { libc::fcntl(kq, libc::F_GETFD) };
-        if flags >= 0 {
-            // SAFETY: Valid `kq` descriptor.
-            let _ = unsafe { libc::fcntl(kq, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
-        }
-
-        // Register persistent edge-triggered `EVFILT_USER` wake source once.
-        let ev = libc::kevent {
-            ident: WAKE_IDENT,
-            filter: libc::EVFILT_USER,
-            flags: libc::EV_ADD | libc::EV_CLEAR,
-            fflags: 0,
-            data: 0,
-            udata: ptr::without_provenance_mut(WAKE_TOKEN as usize),
-        };
-        // SAFETY: Valid `kq` and initialized single `kevent`.
-        let rc = unsafe { libc::kevent(kq, &raw const ev, 1, ptr::null_mut(), 0, ptr::null()) };
-        if rc < 0 {
-            let err = io::Error::last_os_error();
-            // SAFETY: Closing owned `kq` on init error.
-            unsafe { libc::close(kq) };
-            return Err(err);
-        }
-
-        Ok(Self {
-            kq,
-            wake_pending: AtomicBool::new(false),
-        })
+        Ok(Self { kq: new_kqueue()? })
     }
 
     pub(crate) fn register_fd(&self, fd: RawFd, token: u64, interest: Interest) -> io::Result<()> {
@@ -210,22 +266,56 @@ impl SysPoller {
         let _ = unsafe { libc::kevent(self.kq, &raw const ev, 1, ptr::null_mut(), 0, ptr::null()) };
     }
 
-    #[inline]
-    pub(crate) fn wake(&self) {
-        // Lock-free coalescing: emit `NOTE_TRIGGER` only on `false -> true`.
-        if self.wake_pending.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let ev = libc::kevent {
-            ident: WAKE_IDENT,
-            filter: libc::EVFILT_USER,
+    /// Blocks until an FD event, `waker.wake()` or the timeout, then collects FD events.
+    ///
+    /// A wake sent before this call is kept in `waker` and makes it return immediately.
+    pub(crate) fn poll_blocking(
+        &self,
+        waker: &SysWaker,
+        timeout_ns: u64,
+        out: &mut [SysEvent],
+    ) -> io::Result<usize> {
+        let mut raw = [libc::kevent {
+            ident: 0,
+            filter: 0,
             flags: 0,
-            fflags: libc::NOTE_TRIGGER,
+            fflags: 0,
             data: 0,
-            udata: ptr::without_provenance_mut(WAKE_TOKEN as usize),
+            udata: ptr::null_mut(),
+        }; 2];
+        let ts = timeout_spec(timeout_ns);
+        // SAFETY: Valid `waker.kq`, `raw`, and optional `timespec`.
+        let rc = unsafe {
+            libc::kevent(
+                waker.kq,
+                ptr::null(),
+                0,
+                raw.as_mut_ptr(),
+                2,
+                ts.as_ref().map_or(ptr::null(), ptr::from_ref),
+            )
         };
-        // SAFETY: Valid `kq` and `EVFILT_USER` trigger event.
-        let _ = unsafe { libc::kevent(self.kq, &raw const ev, 1, ptr::null_mut(), 0, ptr::null()) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                return Ok(0);
+            }
+            return Err(err);
+        }
+        let mut shared_ready = false;
+        for ev in raw.iter().take(rc as usize) {
+            if ev.filter == libc::EVFILT_USER {
+                // `EV_CLEAR` already reset the event, so this cannot silence a later wake.
+                waker.pending.store(false, Ordering::SeqCst);
+            } else {
+                shared_ready = true;
+            }
+        }
+        if shared_ready {
+            self.poll(0, out)
+        } else {
+            Ok(0)
+        }
     }
 
     pub(crate) fn poll(&self, timeout_ns: u64, out: &mut [SysEvent]) -> io::Result<usize> {
@@ -240,20 +330,7 @@ impl SysPoller {
             udata: ptr::null_mut(),
         }; MAX_BATCH];
 
-        let ts_storage;
-        let ts_ptr = if timeout_ns == u64::MAX {
-            ptr::null()
-        } else {
-            let secs = (timeout_ns / 1_000_000_000).min(i64::MAX as u64);
-            let nsecs = timeout_ns % 1_000_000_000;
-            ts_storage = libc::timespec {
-                tv_sec: secs as libc::time_t,
-                #[allow(clippy::cast_possible_truncation)]
-                tv_nsec: nsecs as libc::c_long,
-            };
-            &raw const ts_storage
-        };
-
+        let ts = timeout_spec(timeout_ns);
         // SAFETY: Valid `kq`, `raw[..cap]`, and optional `timespec`.
         let rc = unsafe {
             libc::kevent(
@@ -262,13 +339,12 @@ impl SysPoller {
                 0,
                 raw.as_mut_ptr(),
                 cap as libc::c_int,
-                ts_ptr,
+                ts.as_ref().map_or(ptr::null(), ptr::from_ref),
             )
         };
         if rc < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
-                // On `EINTR`, return 0 cleanly so the scheduler re-evaluates timers/shutdown.
                 return Ok(0);
             }
             return Err(err);
@@ -278,12 +354,6 @@ impl SysPoller {
         let mut written = 0usize;
         for ev in raw.iter().take(n) {
             let token = ev.udata.addr() as u64;
-            if ev.filter == libc::EVFILT_USER && token == WAKE_TOKEN {
-                // SeqCst pairs with `wake()`'s `swap(true, AcqRel)` and scheduler's
-                // post-poll queue recheck.
-                self.wake_pending.store(false, Ordering::SeqCst);
-                continue;
-            }
             let is_err = (ev.flags & libc::EV_ERROR) != 0;
             let is_eof = (ev.flags & libc::EV_EOF) != 0;
             let (readable, writable, read_eof, write_eof) = match ev.filter {

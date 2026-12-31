@@ -199,7 +199,7 @@ class C {
 }
 
 test "enum_field_serializes_as_variant_name" {
-    // Primary ticket case: `class C { e E }` round-trips through the
+    // Primary ticket case: `class C { e: E }` round-trips through the
     // structural `baml.json.from` path.
     assert.equal(baml.json.stringify(baml.json.from(C { e: E.A })), "{\"e\":\"A\"}")
 }
@@ -242,7 +242,7 @@ test "direct_to_json_method_is_banned" {
         {
             "direct_to_json_method_is_banned.baml": `
                 class Point {
-                    x int
+                    x: int
                     function to_json(self) -> baml.json.json throws never { 1 }
                 }
             `,

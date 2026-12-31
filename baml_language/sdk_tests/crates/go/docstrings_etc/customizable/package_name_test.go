@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"baml.local/sdk/docs_sdk"
-	"baml.local/sdk/docs_sdk/reflect"
 )
 
 // The harness also generates this fixture with `package_name = "docs_sdk"`
@@ -19,7 +18,6 @@ func Test_go_package_name_names_the_root_package(t *testing.T) {
 	_ = docs_sdk.DocsDoc{}
 	_ = docs_sdk.DocsPriorityHIGH
 	_ = docs_sdk.BamlOptions{}
-	_ = reflect.WithAlias
 
 	contents, err := os.ReadFile("docs_sdk/invocation.go")
 	if err != nil {

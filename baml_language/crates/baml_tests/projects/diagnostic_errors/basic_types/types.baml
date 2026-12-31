@@ -1,7 +1,7 @@
 class User {
-    id int
-    name string
-    email string
+    id: int
+    name: string
+    email: string
 }
 
 enum Status {

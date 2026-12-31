@@ -25,7 +25,7 @@
 // Exercised by `customizable/test_generic.py` and
 // `customizable/test_generic.test.ts`.
 class WrapperMethods<T> {
-  value T
+  value: T
 
   // Plain TypeVar return. With the host-side lifting we have today,
   // this round-trips fine — `test_generic_wrapper_get_value` passes.
@@ -49,7 +49,7 @@ class WrapperMethods<T> {
 // path is not exercised; the test only proves that a `T`-shaped value
 // decodes when the declared return is `T | WrapperMarker`.
 class WrapperMarker {
-  reason string
+  reason: string
 }
 
 // Host-side construction of a `WrapperMethods<string>` so Python can

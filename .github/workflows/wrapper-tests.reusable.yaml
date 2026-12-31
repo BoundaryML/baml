@@ -42,7 +42,7 @@ jobs:
       TARGET: x86_64-unknown-linux-gnu
     timeout-minutes: 10
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
@@ -51,26 +51,22 @@ jobs:
           workspace: baml_language
           targets: ${{ env.TARGET }}
           enable-cache: false
-          enable-cross: false
-      - name: Install CI cache tools
+      - name: Install CI tools
         uses: ./.github/actions/setup-mise
         with:
-          install_args: "sccache direnv"
+          install_args: "sccache direnv python"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: "baml_language -> target"
           cache-all-crates: true
           cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: linux-cargo
       - name: Load CI compiler cache configuration
         run: |
           set -euo pipefail
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
       - name: Check installer bootstrap compatibility
         run: python -m unittest discover -s scripts/tests -p 'test_installer_bootstrap.py' -v
       - uses: actions/download-artifact@v8

@@ -1,5 +1,3 @@
-//! Native BEP-092 implementation for `baml.io`.
-
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 // Links the definitions of the `baml_native_rt_*` hooks into the test binary.
@@ -47,7 +45,6 @@ impl crate::bindings::io::Rust for Natives {
     }
 }
 
-/// Standard I/O on the operating system.
 #[cfg(not(target_family = "wasm"))]
 mod os {
     use std::{
@@ -254,8 +251,6 @@ mod os {
     }
 }
 
-/// On wasm, stdout/stderr go to the host's `write` import and `input` raises
-/// `HostUnavailable`.
 #[cfg(any(target_family = "wasm", test))]
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod web {

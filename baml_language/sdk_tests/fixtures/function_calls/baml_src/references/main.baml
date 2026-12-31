@@ -37,8 +37,8 @@ function hasher_under(key: string, hasher: baml.hash.DefaultHasher) -> map<strin
 }
 
 class HasherHolder {
-    label string
-    hasher baml.hash.DefaultHasher
+    label: string
+    hasher: baml.hash.DefaultHasher
 }
 
 function hold_hasher(label: string, hasher: baml.hash.DefaultHasher) -> HasherHolder {
@@ -46,7 +46,7 @@ function hold_hasher(label: string, hasher: baml.hash.DefaultHasher) -> HasherHo
 }
 
 class HasherMarker {
-    tag string
+    tag: string
 }
 
 function hasher_or_marker(want_hasher: bool) -> baml.hash.DefaultHasher | HasherMarker {

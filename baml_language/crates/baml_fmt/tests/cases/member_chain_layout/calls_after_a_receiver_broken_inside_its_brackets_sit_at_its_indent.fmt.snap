@@ -7,7 +7,7 @@ function judge(
     claims: string[],
     reasoning: string,
 ) -> Judged {
-    grade@spec(
+    grade_spec(
         programs,
         compiles,
         claims,

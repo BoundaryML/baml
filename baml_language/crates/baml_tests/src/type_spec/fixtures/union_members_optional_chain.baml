@@ -5,16 +5,16 @@
 // from its base and the enclosing OptionalChain boundary unions null
 // back into the result - intermediate links see the non-null type.
 interface UcValue {
-    value string
+    value: string
 }
 
 class UcOk {
-    value string
+    value: string
     implements UcValue {}
 }
 
 class UcWarn {
-    value string
+    value: string
     implements UcValue {}
 }
 

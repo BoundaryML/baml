@@ -1,16 +1,8 @@
-//! The BAML formatter: a parsed file in, its canonical text out.
-//!
-//! The file's comments are attached to the nodes they belong to
-//! ([`comments`]), each node's rule builds a document ([`format`](mod@format)) on the
-//! document IR ([`ir`]), and the printer lays it out within the line width.
-//! The [`oracle`] states what every output must satisfy against its input.
-
 pub mod comments;
 pub mod format;
 pub mod ir;
 mod newline_style;
 pub mod oracle;
-pub mod package_source;
 
 use baml_db::{ProjectDatabase, SourceRootSpec};
 use baml_parser::ParseError;
@@ -63,15 +55,10 @@ pub(crate) fn single_file_db(name: &str, source: &str) -> (ProjectDatabase, baml
 /// file's text as it is on disk or in the editor: see [`Formatted::apply_to`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Formatted {
-    /// The formatted file, with `\n` line breaks and no `\r`; `None` if the
-    /// file opts out with a `baml-format: ignore` comment.
     output: Option<String>,
 }
 
 impl Formatted {
-    /// The file's new text, given `raw`, its text as it is on disk or in the
-    /// editor: `raw` itself for a `baml-format: ignore` file, otherwise the
-    /// formatted file with `raw`'s line ending.
     pub fn apply_to(self, raw: &str) -> String {
         match self.output {
             None => raw.to_owned(),
@@ -80,7 +67,6 @@ impl Formatted {
     }
 }
 
-/// Formats `file` as the database holds it.
 #[salsa::tracked(returns(clone))]
 pub fn format_salsa(
     db: &dyn salsa::Database,
@@ -110,15 +96,12 @@ pub fn format_salsa(
     let bump = Bump::new();
     let formatter = Formatter::new(Docs::new(&bump), &complete, &index, &comments, options);
     let output = formatter.file().print(options);
-    // Correct or an error, never a changed program: the output is checked
-    // against the input in every build before it is handed out.
     oracle::check(&tree, &output).map_err(FormatterError::Violation)?;
     Ok(Formatted {
         output: Some(output),
     })
 }
 
-/// Whether a plain comment anywhere in the file carries `baml-format: ignore`.
 fn has_ignore_directive(tree: &FileTree) -> bool {
     let tokens = tree.tokens();
     tokens.iter().any(|idx| {
@@ -158,20 +141,14 @@ impl Default for FormatOptions {
     }
 }
 
-/// Canonical indentation used by the CLI, LSP, and default library formatter.
 pub const CANONICAL_INDENT_WIDTH: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FormatterError {
     #[error("{0:?}")]
     ParseErrors(Vec<ParseError>),
-    /// The parser reported no error yet left the tree incomplete: a parser
-    /// bug, reported rather than formatted around.
     #[error("the parse reported no errors but {} is incomplete", .0.node.kind().name())]
     Incomplete(Incomplete),
-    /// The output failed the [`oracle`]: it would not parse, or would parse
-    /// to a different tree, or has a comment missing, duplicated or moved —
-    /// a formatter bug, reported rather than written out.
     #[error("the formatter broke its oracle: {0}")]
     Violation(oracle::Violation),
 }
@@ -198,23 +175,16 @@ mod format_options_tests {
         assert_eq!(formatted, "function f() -> int {\n    result\n}\n");
     }
 
-    /// A chain of operators nests one level per operator in the tree; the
-    /// rule walks that spine with a loop, so a generated chain of any
-    /// length formats, and in time proportional to it.
     #[test]
     fn a_long_operator_chain_formats() {
         let terms = vec!["a"; 20_000].join(" + ");
         let source = format!("function f() -> int {{\n    {terms}\n}}\n");
         let options = FormatOptions::default();
         let formatted = format(&source, &options).expect("the chain formats");
-        // One operand per line (the first line is `a`, which ends in no
-        // closing bracket, so rustfmt's orphan rule joins nothing to it),
-        // between the function's braces.
         assert_eq!(formatted.lines().count(), 20_000 + 2);
         assert_eq!(format(&formatted, &options).unwrap(), formatted);
     }
 
-    /// The layout a file already has is kept: items one blank line apart.
     #[test]
     fn items_are_one_blank_line_apart() {
         let source = "class A {}\n\n\nclass B {}\nclass C {}\n";
@@ -235,8 +205,6 @@ mod ignore_directive_tests {
         assert_eq!(formatted, source);
     }
 
-    /// A `///` line is a doc comment on the declaration after it, never the
-    /// ignore directive.
     #[test]
     fn doc_comment_is_not_an_ignore_directive() {
         let source = "/// baml-format: ignore\nfunction f() -> int { 1 }\n\n\nclass A {}\n";
@@ -262,8 +230,6 @@ mod ignore_directive_tests {
 mod rejection_tests {
     use super::*;
 
-    /// A lambda body must be a block; an expression body is a parse error,
-    /// and the formatter refuses rather than guessing a layout for it.
     #[test]
     fn expression_bodied_lambda_is_rejected() {
         let options = FormatOptions::default();
@@ -278,52 +244,78 @@ mod rejection_tests {
         }
     }
 
-    /// A `//#` line directly above a function is its title and stays there.
     #[test]
-    fn function_titles_are_kept() {
-        let source = "//# generated text\nfunction generate() -> string {\n    client: \"openai/gpt-4o\"\n    prompt: `hello`\n}\n";
-        let formatted =
-            format(source, &FormatOptions::default()).expect("a titled function formats");
+    fn hash_comment_above_function_is_kept() {
+        let source = "//# generated text\nfunction generate() -> string {\n    `hello`\n}\n";
+        let formatted = format(source, &FormatOptions::default())
+            .expect("a function with a leading `//#` comment formats");
         assert_eq!(formatted, source);
     }
 
-    /// `//#` header comments are statement-level syntax, or a function's
-    /// title; anywhere else they are a parse error the formatter surfaces
-    /// instead of moving them.
     #[test]
-    fn header_comments_in_declarations_are_rejected() {
+    fn hash_line_comments_in_declarations_format() {
         for source in [
-            "interface Animal {\n    //# methods\n    function name(self) -> string\n}\n",
+            "interface Animal {\n    //# methods\n    function name(self) -> string;\n}\n",
             "//# generated text\nclass Generated {\n    text: string,\n}\n",
         ] {
-            let error = format(source, &FormatOptions::default())
-                .expect_err("formatter should reject headers outside blocks");
-            // A header outside a block is a parse error, so the formatter
-            // refuses the file as it refuses any other.
-            assert!(
-                matches!(&error, FormatterError::ParseErrors(errors)
-                    if errors.iter().any(|error| error.to_string().contains("`//#` header"))),
-                "{error:?}"
-            );
+            let formatted = format(source, &FormatOptions::default())
+                .expect("formatter should accept `//#` as a regular line comment");
+            assert_eq!(formatted, source);
         }
     }
 
-    /// The removed `type T = …` / `unreflect` spellings are parse errors
-    /// (E0098), and the formatter leaves a file with parse errors alone.
     #[test]
-    fn removed_type_binding_syntax_does_not_format() {
-        for source in [
-            "function f(t: reflect.Type) -> int {\n    type T = unreflect(t)\n    1\n}\n",
-            "function f() -> int {\n    type T = int[]\n    1\n}\n",
-            "function f(t: reflect.Type) -> int {\n    g<unreflect(t)>()\n}\n",
-        ] {
-            assert!(
-                matches!(
-                    format(source, &FormatOptions::default()),
-                    Err(FormatterError::ParseErrors(_))
-                ),
-                "expected a parse error for:\n{source}"
-            );
-        }
+    fn typed_wildcard_patterns_format_and_round_trip() {
+        let source = "\
+class Box {
+    value: int | string,
+}
+
+function classify(v: int | string, xs: (int | string)[], b: Box) -> int {
+    let _ : int = 1;
+    let a = match (v) {
+        let _ : int => 1,
+        let _ : string => 2,
+    };
+    let c = match (xs) {
+        [let _ : int, ..] => 3,
+        let _ => 4,
+    };
+    let d = match (b) {
+        Box { value: let _ : string } => 5,
+        _ => 6,
+    };
+    a + c + d
+}
+";
+        let expected = "\
+class Box {
+    value: int | string,
+}
+
+function classify(v: int | string, xs: (int | string)[], b: Box) -> int {
+    let _: int = 1;
+    let a = match (v) {
+        let _: int => 1,
+        let _: string => 2,
+    };
+    let c = match (xs) {
+        [let _: int, ..] => 3,
+        let _ => 4,
+    };
+    let d = match (b) {
+        Box {
+            value: let _: string,
+        } => 5,
+        _ => 6,
+    };
+    a + c + d
+}
+";
+        let options = FormatOptions::default();
+        let once = format(source, &options).expect("typed wildcard patterns must format");
+        assert_eq!(once, expected);
+        let twice = format(&once, &options).expect("formatted output must round-trip");
+        assert_eq!(twice, once);
     }
 }

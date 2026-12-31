@@ -1,4 +1,3 @@
-/// Structured diagnostic returned when `reflect.Package.compile` fails.
 class DemoDiagnostic {
     code: string,
     severity: string,
@@ -11,13 +10,11 @@ class DemoDiagnostic {
     span_end: int?,
 }
 
-/// Information about a single user-declared function in the compiled package.
 class FunctionSummary {
     name: string,
     signature: string,
 }
 
-/// Result of compiling and executing user BAML code via `reflect.Package.compile`.
 class EvalResult {
     ok: bool,
     stage: string,
@@ -28,14 +25,12 @@ class EvalResult {
     error_message: string?,
 }
 
-/// Example host class mounted into dynamic packages under the `host` alias.
 class HostInfo {
     runtime: string,
     compiler: string,
     note: string,
 }
 
-/// Host helper function callable from dynamically compiled user code as `host.info()`.
 function info() -> HostInfo throws never {
     HostInfo {
         runtime: "bex2_wasm (WebAssembly)",
@@ -44,17 +39,13 @@ function info() -> HostInfo throws never {
     }
 }
 
-/// Host helper function callable from dynamically compiled user code as `host.double(n)`.
 function double(n: int) -> int throws never {
     n * 2
 }
 
-/// Compiles `source` dynamically with `reflect.Package.compile`, lists exported
-/// functions, and invokes `entry` (default `"main"`) using `reflect.call_any`.
 function eval_baml(source: string, entry: string = "main", args_json: string = "{}") -> EvalResult
     throws never
 {
-    // 1. Dynamically compile the user's source inside the browser via the sidecar compiler.
     let pkg = reflect.Package.compile({ "user.baml": source }, packages = {
         "host": reflect.Package.current(),
     }) catch (e) {
@@ -109,7 +100,6 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
         },
     };
 
-    // 2. Collect reflected function summaries.
     let fn_map = pkg.functions();
     let functions: FunctionSummary[] = [];
     for (let i = 0; i < fn_map.length(); i += 1) {
@@ -124,7 +114,6 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
         }
     }
 
-    // 3. Resolve the entry function (try `root.<entry>`, then `<entry>` directly).
     let target_name = if (entry.includes(".")) {
         entry
     } else {
@@ -158,8 +147,6 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
     let sig = reflect.signature(fn_val);
     let return_type = sig.returns.to_string();
 
-    // 4. Parse JSON arguments object (if provided) and decode each parameter
-    //    against its reflected target type so typed arrays, maps, and classes work.
     let parsed_args = baml.json.parse(args_json) catch (e) {
         let pe: baml.json.ParseError => {
             return EvalResult {
@@ -218,7 +205,6 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
         },
     }
 
-    // 5. Invoke the dynamically compiled function inside Wasm!
     let result = reflect.call_any(fn_val, call_args) catch (e) {
         let err => {
             return EvalResult {
@@ -233,7 +219,6 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
         },
     };
 
-    // 6. Format the return value as pretty JSON (falling back to structural render).
     let rendered = baml.json.stringify(result, indent = 2) catch (_) {
         _ => baml.json.stringify(reflect._render_cause(result)) catch (_) {
             _ => "\"<unprintable>\"",

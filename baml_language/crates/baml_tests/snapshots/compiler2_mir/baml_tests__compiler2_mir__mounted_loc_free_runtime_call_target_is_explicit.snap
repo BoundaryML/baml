@@ -32,11 +32,17 @@ fn user.f(t: reflect.Type, value: unknown) -> unknown {
 
     bb3: {
         _3 = widen copy _6; // T -> null | T
+        intrinsic keep_alive(copy _4);
         goto -> bb4;
     }
 
     bb4: {
         _0 = widen copy _3; // null | T -> unknown
+        goto -> bb5;
+    }
+
+    bb5: {
+        intrinsic keep_alive(copy _2);
         return;
     }
 }

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"baml.local/sdk/baml_sdk"
-	"github.com/boundaryml/baml-go"
+	"baml.local/sdk/baml_sdk/baml_go"
 )
 
 const badJSON = "{not valid json"
@@ -57,14 +57,16 @@ func Test_union_throws_preserves_concrete_class_identity(t *testing.T) {
 
 // Direct Go counterpart to Python
 // test_host_invalid_argument_wraps_baml_errors_invalid_argument. Generated Go
-// signatures prevent extra arguments statically, so use the low-level call to
-// prove the BAML-owned relation reports the canonical runtime error.
+// signatures prevent extra positional arguments statically; passing an option
+// belonging to a different function is rejected before dispatch.
 func Test_invalid_function_arguments_surface_baml_error(t *testing.T) {
-	initializeGeneratedRuntime(t)
-	_, err := baml_go.Call(context.Background(), "user.hello_world", map[string]baml_go.Input{
-		"not_a_param": baml_go.Int64(2),
-	})
-	assertErrorContains(t, err, "BAML error", "baml.errors.InvalidArgument")
+	_, err := baml_sdk.HelloWorld(
+		context.Background(),
+		baml_go.WithTypeArg("not_a_param", baml_go.PrimitiveBAMLType(baml_go.IntType)),
+	)
+	if err == nil {
+		t.Fatal("expected invalid argument error, got nil")
+	}
 }
 
 // Direct Go counterpart to Python test_user_panic_surfaces_as_baml_panic.
@@ -105,10 +107,7 @@ func Test_baml_error_carries_baml_trace(t *testing.T) {
 // every BAML frame in the returned error string; it does not synthesize Go
 // runtime stack frames.
 func Test_baml_trace_is_embedded_in_go_error_string(t *testing.T) {
-	initializeGeneratedRuntime(t)
-	_, err := baml_go.Call(context.Background(), "user.throws_test.ParseJson", map[string]baml_go.Input{
-		"s": baml_go.String(badJSON),
-	})
+	_, err := baml_sdk.ThrowsTestParseJson(context.Background(), badJSON)
 	assertErrorContains(t, err, "types.baml", "user.throws_test.ParseJson")
 }
 

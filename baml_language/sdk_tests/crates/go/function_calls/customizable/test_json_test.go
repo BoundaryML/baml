@@ -1,9 +1,9 @@
 package sdk_test
 
 import (
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 	"context"
 	"errors"
-	baml_go "github.com/boundaryml/baml-go"
 	"math"
 	"math/big"
 	"reflect"
@@ -41,7 +41,7 @@ func canonicalJSONFixture(t *testing.T) map[string]any {
 type nestedJSONMarshaler struct{}
 
 func (nestedJSONMarshaler) BAMLInput() baml_go.Input {
-	return baml_go.String("must not bypass the JSON codec")
+	return baml_go.Input{}
 }
 
 func Test_canonical_json_round_trips_at_top_level_and_through_alias(t *testing.T) {
@@ -152,21 +152,21 @@ func Test_canonical_json_class_union_uses_declared_field_codecs(t *testing.T) {
 		Mapping: map[string]any{},
 	}
 
-	typed := baml_sdk.NewImageOrGoJsonTestsJsonBoxFromGoJsonTestsJsonBox(box)
+	typed := baml_sdk.NewImageOrJsonBoxFromJsonBox(box)
 	typedResult, err := baml_sdk.GoJsonTestsRoundTripJsonBoxOrImage(ctx, typed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	typedBox, ok := typedResult.AsGoJsonTestsJsonBox()
+	typedBox, ok := typedResult.AsJsonBox()
 	if !ok || typedBox.Payload != nil {
 		t.Fatalf("typed class union payload = %#v, %v; want JSON null", typedBox.Payload, ok)
 	}
 
-	dynamicResult, err := baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, box)
+	dynamicResult, err := baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, baml_sdk.NewAudioOrImageOrJsonBoxOrVideoFromJsonBox(box))
 	if err != nil {
 		t.Fatal(err)
 	}
-	dynamicBox, ok := dynamicResult.(baml_sdk.GoJsonTestsJsonBox)
+	dynamicBox, ok := dynamicResult.AsJsonBox()
 	if !ok || dynamicBox.Payload != nil {
 		t.Fatalf("dynamic class union payload = %#v (%T); want JSON null", dynamicResult, dynamicResult)
 	}
@@ -176,12 +176,12 @@ func Test_canonical_json_class_union_uses_declared_field_codecs(t *testing.T) {
 		"typed": func() error {
 			_, err := baml_sdk.GoJsonTestsRoundTripJsonBoxOrImage(
 				ctx,
-				baml_sdk.NewImageOrGoJsonTestsJsonBoxFromGoJsonTestsJsonBox(box),
+				baml_sdk.NewImageOrJsonBoxFromJsonBox(box),
 			)
 			return err
 		},
 		"dynamic": func() error {
-			_, err := baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, box)
+			_, err := baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, baml_sdk.NewAudioOrImageOrJsonBoxOrVideoFromJsonBox(box))
 			return err
 		},
 	} {
@@ -279,13 +279,13 @@ func Test_canonical_json_rejects_extensions_before_dispatch(t *testing.T) {
 	}
 
 	box := baml_sdk.GoJsonTestsJsonBox{Payload: math.NaN(), List: []any{}, Mapping: map[string]any{}}
-	union := baml_sdk.NewImageOrGoJsonTestsJsonBoxFromGoJsonTestsJsonBox(box)
+	union := baml_sdk.NewImageOrJsonBoxFromJsonBox(box)
 	_, err := baml_sdk.GoJsonTestsRoundTripJsonBoxOrImage(ctx, union)
 	if err == nil || !strings.Contains(err.Error(), "non-finite") {
 		t.Fatalf("union -> class -> JSON error = %v", err)
 	}
 
-	_, err = baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, box)
+	_, err = baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, baml_sdk.NewAudioOrImageOrJsonBoxOrVideoFromJsonBox(box))
 	if err == nil || !strings.Contains(err.Error(), "non-finite") {
 		t.Fatalf("dynamic union -> class -> JSON error = %v", err)
 	}
@@ -302,19 +302,17 @@ func nestedJSON(depth int) any {
 
 func Test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument(t *testing.T) {
 	ctx := context.Background()
-	// Within the bound, the value crosses both ways: a typed list of n levels
-	// nests 2n+2 messages below the argument's two, so 48 levels is the
-	// deepest that crosses.
-	for _, depth := range []int{30, 48} {
+	// Within the native MaxDepth bound (256), the value crosses both ways.
+	for _, depth := range []int{30, 100} {
 		got, err := baml_sdk.GoJsonTestsRoundTripJson(ctx, nestedJSON(depth))
 		if err != nil || !reflect.DeepEqual(got, nestedJSON(depth)) {
 			t.Fatalf("%d-deep JSON round trip = %v; want the value unchanged", depth, err)
 		}
 	}
 
-	// One level past it and far past it: refused before dispatch as the
-	// argument's own error, never a crash and never the engine's refusal.
-	for _, depth := range []int{49, 60, 1000} {
+	// Past MaxDepth: refused before dispatch as the argument's own error,
+	// never a crash and never the engine's refusal.
+	for _, depth := range []int{256, 300, 1000} {
 		_, err := baml_sdk.GoJsonTestsRoundTripJson(ctx, nestedJSON(depth))
 		var failure *baml_go.BamlError
 		if err == nil || errors.As(err, &failure) || !strings.Contains(err.Error(), `argument "value"`) {
@@ -325,9 +323,8 @@ func Test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument(t *
 
 func Test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result(t *testing.T) {
 	ctx := context.Background()
-	// A typed list of n levels nests 2n+2 messages below the completion's
-	// one, so 48 levels is the deepest result that crosses.
-	for _, depth := range []int{30, 48} {
+	// Within the native MaxDepth bound (256), the callback result crosses cleanly.
+	for _, depth := range []int{30, 100} {
 		got, err := baml_sdk.GoJsonTestsCallJsonCallback(ctx, func(context.Context, any) any {
 			return nestedJSON(depth)
 		}, int64(1))
@@ -336,10 +333,10 @@ func Test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_resu
 		}
 	}
 
-	// Past it, the bridge cannot carry the result: the call ends in the
+	// Past MaxDepth, the bridge cannot carry the result: the call ends in the
 	// engine's panic for a bridge failure, never a contract violation and
 	// never a catchable error.
-	for _, depth := range []int{49, 60, 200} {
+	for _, depth := range []int{256, 300, 1000} {
 		_, err := baml_sdk.GoJsonTestsCallJsonCallback(ctx, func(context.Context, any) any {
 			return nestedJSON(depth)
 		}, int64(1))

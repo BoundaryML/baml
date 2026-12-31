@@ -7,7 +7,7 @@
 // when passed to calls or compared in test blocks).
 
 class Box<T> {
-    value T
+    value: T
 
     function describe(self) -> string {
         reflect.Type.of<T>().to_string()
@@ -20,7 +20,7 @@ class Box2<T> {
     }
 }
 
-class Foo<T> { value T }
+class Foo<T> { value: T }
 
 // ─── Issue #2: method can read class-level type arg ───────────────────────────
 
@@ -163,7 +163,7 @@ interface DescribesWith {
 }
 
 class Tagged<T> {
-    value T
+    value: T
 
     implements DescribesWith {
         function describe_with(self, extra: reflect.Type) -> string {

@@ -23,8 +23,6 @@ export default function Home() {
   const router = useRouter();
 
   const handleLogout = async () => {
-    // Signing out of the app ends the team-only BCS session too; until the server has cleared
-    // it, the member is not signed out.
     const ended = await fetch("/api/bcs/logout", { method: "POST" }).then(
       (response) => response.ok,
       () => false

@@ -1,6 +1,4 @@
 #![warn(clippy::disallowed_methods)]
-// This crate provides the BAML CLI: project build/check/test commands and
-// standalone execution via `baml run`.
 #![allow(
     dead_code,
     unreachable_pub,
@@ -11,7 +9,7 @@
 )]
 
 pub(crate) mod auth;
-pub(crate) mod build_record;
+pub(crate) mod boundary_manifest;
 pub(crate) mod check_command;
 pub(crate) mod cloud;
 mod cloud_config;
@@ -24,10 +22,10 @@ mod embed_telemetry;
 pub(crate) mod format;
 pub(crate) mod generate;
 pub(crate) mod help_command;
-pub(crate) mod hot_reload;
 pub(crate) mod ide_command;
 pub(crate) mod init_command;
 pub(crate) mod lsp;
+pub(crate) mod macros;
 pub(crate) mod mir_command;
 pub(crate) mod native_build;
 pub mod native_link;
@@ -35,23 +33,20 @@ pub(crate) mod optional_duration;
 pub(crate) mod output;
 pub(crate) mod pack_command;
 pub(crate) mod paint;
-pub(crate) mod playground_command;
 pub(crate) mod project_load;
 pub(crate) mod project_session;
 pub(crate) mod recipe;
 pub(crate) mod recordings;
 pub mod reporter;
 pub(crate) mod run_command;
-pub(crate) mod runtime_telemetry;
 pub(crate) mod rust;
-pub(crate) mod shutdown;
-pub(crate) mod since;
+pub mod sdk_pool;
 pub(crate) mod skill_check;
 pub(crate) mod skill_command;
 pub(crate) mod telemetry;
 pub(crate) mod telemetry_command;
-pub(crate) mod test_cache;
 pub(crate) mod test_command;
+pub(crate) mod unit_command;
 pub(crate) mod util;
 pub(crate) mod wasm_build;
 
@@ -63,15 +58,11 @@ use anyhow::Result;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitCode {
     Success,
-    /// The command ran and failed: compile errors, failing tests, an
-    /// unformatted file, a failed query, a network error.
     Failure,
-    /// The invocation was wrong: bad flags or arguments.
     Usage,
 }
 
 impl ExitCode {
-    /// The status an error that escaped a command exits with.
     pub fn for_error(error: &anyhow::Error) -> Self {
         if error.is::<UsageError>() {
             Self::Usage
@@ -129,10 +120,6 @@ impl From<ExitCode> for u32 {
     }
 }
 
-/// Run the CLI with the given arguments.
-///
-/// Dispatches to one of: `run`, `check`, `generate`, `test`, `pack`,
-/// `fmt`, ... `baml run` is the top-level entry for standalone execution.
 pub fn run_cli(argv: Vec<String>) -> Result<ExitCode> {
     let cli = commands::RuntimeCli::parse_from_smart(argv);
     cli.run()
@@ -142,8 +129,6 @@ pub fn run_cli(argv: Vec<String>) -> Result<ExitCode> {
 mod exit_code_tests {
     use super::*;
 
-    /// `baml run` target failures and the packed runtime (`baml_pack_host`,
-    /// which returns `std::process::ExitCode::FAILURE`) agree on `1`.
     #[test]
     fn failure_maps_to_one() {
         assert_eq!(i32::from(ExitCode::Failure), 1);

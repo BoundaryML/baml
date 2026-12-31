@@ -1,4 +1,4 @@
-//! Same-process query benchmark, run by `tools/btel_query_bench.py`.
+//! Same-process query benchmark over any project that has BTEL recordings.
 //!
 //! `PROJECT ITERATIONS SQL...`: opens one `Index` for `PROJECT` and keeps it,
 //! as the playground does. Reports the first refresh, then for each SQL
@@ -17,7 +17,6 @@ fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1e3
 }
 
-/// Peak resident set size in bytes, from `/proc/self/status`.
 fn peak_rss_bytes() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;

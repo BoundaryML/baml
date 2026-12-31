@@ -19,7 +19,6 @@ struct ConvertedBatch {
     clock_states: proto::ClockStateBatch,
 }
 
-// Inspect conversion independently of recording admission and delivery.
 struct ProtobufPublisher<F> {
     buffer: ConversionBuffer,
     receive: F,
@@ -70,251 +69,60 @@ fn completion_variants_roundtrip_without_losing_wire_semantics() {
     let id = allocate_telemetry_id();
     let parent_id = allocate_telemetry_id();
     let call_path = CallPathId::new_non_root(u32::MAX).unwrap();
-    // Preserve backwards raw timestamps; only aggregation clamps their delta.
     let entered_at = ClockInstant::from_ticks(u64::MAX);
     let exited_at = ClockInstant::from_ticks(3);
     let await_time = AwaitDuration::ZERO.saturating_add(ClockDuration::from_ticks(17));
     let mut batches = Vec::new();
     let mut publisher = ProtobufPublisher::new(|batch| batches.push(batch));
     let mut expected = Vec::new();
+    macro_rules! record {
+        ($captured:ident; $($variant:ident: $outcome:ident, $reentry:literal, $dependency:literal, $late:literal;)*) => {$(
+            publisher.span(
+                parent_id,
+                &mut SpanRecord::$variant {
+                    id,
+                    parent_id,
+                    call_path,
+                    entered_at,
+                    exited_at,
+                    await_time,
+                    captured_value: $captured.then(snapshot),
+                },
+            );
+            expected.push((InvocationOutcome::$outcome, $reentry, $dependency, $late, $captured));
+        )*};
+    }
     for captured in [false, true] {
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionOk {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, false, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionOkNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, false, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionOkReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, true, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionOkReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, true, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionErrored {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, false, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionErroredNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, false, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionErroredReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, true, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionErroredReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, true, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionCancelled {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, false, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionCancelledNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, false, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionCancelledReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, true, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionCancelledReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, true, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionOk {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, false, false, true, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionOkReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, true, false, true, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionErrored {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, false, false, true, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionErroredReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, true, false, true, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionCancelled {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, false, false, true, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionCancelledReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, true, false, true, captured));
+        record! {
+            captured;
+            FunctionSpanCompletionOk: Ok, false, false, false;
+            FunctionSpanCompletionOkNeedsAnnouncement: Ok, false, true, false;
+            FunctionSpanCompletionOkReentry: Ok, true, false, false;
+            FunctionSpanCompletionOkReentryNeedsAnnouncement: Ok, true, true, false;
+            FunctionSpanCompletionErrored: Errored, false, false, false;
+            FunctionSpanCompletionErroredNeedsAnnouncement: Errored, false, true, false;
+            FunctionSpanCompletionErroredReentry: Errored, true, false, false;
+            FunctionSpanCompletionErroredReentryNeedsAnnouncement: Errored, true, true, false;
+            FunctionSpanCompletionCancelled: Cancelled, false, false, false;
+            FunctionSpanCompletionCancelledNeedsAnnouncement: Cancelled, false, true, false;
+            FunctionSpanCompletionCancelledReentry: Cancelled, true, false, false;
+            FunctionSpanCompletionCancelledReentryNeedsAnnouncement: Cancelled, true, true, false;
+            FunctionSpanCompletionPanicked: Panicked, false, false, false;
+            FunctionSpanCompletionPanickedNeedsAnnouncement: Panicked, false, true, false;
+            FunctionSpanCompletionPanickedReentry: Panicked, true, false, false;
+            FunctionSpanCompletionPanickedReentryNeedsAnnouncement: Panicked, true, true, false;
+            LateFunctionSpanCompletionOk: Ok, false, false, true;
+            LateFunctionSpanCompletionOkReentry: Ok, true, false, true;
+            LateFunctionSpanCompletionErrored: Errored, false, false, true;
+            LateFunctionSpanCompletionErroredReentry: Errored, true, false, true;
+            LateFunctionSpanCompletionCancelled: Cancelled, false, false, true;
+            LateFunctionSpanCompletionCancelledReentry: Cancelled, true, false, true;
+            LateFunctionSpanCompletionPanicked: Panicked, false, false, true;
+            LateFunctionSpanCompletionPanickedReentry: Panicked, true, false, true;
+        }
     }
     publisher.flush();
-    publisher.flush(); // No duplicate contribution from an empty flush.
+    publisher.flush();
     drop(publisher);
     assert_eq!(batches.len(), 1);
     let original = &batches[0].spans;
@@ -331,6 +139,7 @@ fn completion_variants_roundtrip_without_losing_wire_semantics() {
         };
         let flags = CompletionFlags::from_wire(completion.completion_flags, is_late).unwrap();
         assert_eq!(flags.outcome(), crate::flags::outcome(outcome));
+        assert_eq!(completion.panicked, outcome == InvocationOutcome::Panicked);
         assert_eq!(completion.value_cas_id.is_some(), captured);
         assert_eq!(flags.requires_announcement(), dependency);
         assert_eq!(is_late, late);
@@ -352,7 +161,11 @@ fn completion_variants_roundtrip_without_losing_wire_semantics() {
         );
         // Field 7 + a one-byte varint: explicit format assertion independent of
         // Rust enum layout and prost decoding's interpretation of the value.
-        let bytes = completion.encode_to_vec();
+        let bytes = proto::FunctionCompletion {
+            panicked: false,
+            ..completion.clone()
+        }
+        .encode_to_vec();
         assert_eq!(
             &bytes[bytes.len()
                 - completion
@@ -393,7 +206,6 @@ fn converted_output_outlives_recycled_chunks_and_preserves_selector_context() {
     let child = allocate_telemetry_id();
     let path = CallPathId::new_non_root(1).unwrap();
     let clock = ClockRuntime::new(ClockMode::Monotonic).start_run();
-    // The run's only thread finished before its completion is converted.
     clock.attach_thread();
     clock.finish_thread();
     let function = btel_types::FunctionIdAllocator::default()
@@ -409,7 +221,6 @@ fn converted_output_outlives_recycled_chunks_and_preserves_selector_context() {
         reentry: false,
     });
     producer.write_span(SpanRecord::ThreadSelected { thread_id: thread });
-    // A completion alone supplies thread and epoch definitions; no announcement.
     producer.write_span(SpanRecord::ThreadSpanCompletion {
         id: thread,
         parent_id: None,
@@ -451,7 +262,6 @@ fn converted_output_outlives_recycled_chunks_and_preserves_selector_context() {
         batches.borrow().is_empty(),
         "converted values still private until flush"
     );
-    // Reuse the very same allocation, initially without another selector.
     let announcement = |parent_id| SpanRecord::FunctionSpanAnnouncement {
         id: allocate_telemetry_id(),
         parent_id,
@@ -544,8 +354,6 @@ fn clock_snapshots_are_owned_immutable_and_final_only_once_settled() {
     let expected_status = if status_before.status == proto::TimingStatus::Valid as i32 {
         proto::TimingStatus::Restored as i32
     } else {
-        // A heavily descheduled origin probe may already be uncertain. Reset
-        // preserves that invalid status rather than rewriting its first cause.
         status_before.status
     };
     assert_eq!(clock::state(&epoch).status, expected_status);
@@ -598,7 +406,6 @@ fn second_level_merging_preserves_all_contributions_and_resets_windows() {
     }
     publisher.flush();
     publisher.flush();
-    // Same node in a new window must contribute only newly received data.
     let node = CallPathNodeId::new(CallPathId::new_non_root(1).unwrap(), true);
     publisher.aggregate(AggregateDelta {
         node,
@@ -657,8 +464,6 @@ fn overflow_spills_whole_delta_without_partial_updates_or_mid_callback_flush() {
     let batches = RefCell::new(Vec::new());
     let mut publisher = ProtobufPublisher::new(|batch| batches.borrow_mut().push(batch));
     let mut expected = std::collections::BTreeMap::<u64, [u128; 5]>::new();
-    // [count, duration, self await, errored, cancelled]. Valid outcome counters
-    // overflow only with their count; they must split with it, not saturate.
     for (raw, values) in [
         (1, [u64::MAX, 4, 6, u64::MAX - 1, 1]),
         (2, [2, u64::MAX, 6, 1, 1]),
@@ -730,7 +535,6 @@ fn outcomes_are_present_at_zero_and_absence_stays_distinguishable() {
     });
     let pending = buffer.pending_encoded_bytes;
     let batch = buffer.take().aggregates;
-    // The cached size includes the empty outcomes message exactly.
     assert_eq!(pending, batch.encoded_len());
     let [entry] = batch.entries.as_slice() else {
         panic!("one entry expected")
@@ -749,7 +553,6 @@ fn outcomes_are_present_at_zero_and_absence_stays_distinguishable() {
     assert!(bytes.ends_with(&[0x2a, 0x02, 0x18, 0x00]));
     let decoded = proto::AggregateDelta::decode(bytes.as_slice()).unwrap();
     assert_eq!(decoded.outcomes, entry.outcomes);
-    // An older producer's entry has no field 5: outcomes are unknown, not zero.
     let old = proto::AggregateDelta {
         outcomes: None,
         ..*entry
@@ -768,7 +571,6 @@ fn outcomes_are_present_at_zero_and_absence_stays_distinguishable() {
 fn outcome_merge_growth_and_spills_keep_exact_encoded_size() {
     use btel_types::CallPathNodeId;
     let node = CallPathNodeId::new(CallPathId::new_non_root(9).unwrap(), true);
-    // Grow errored and cancelled across varint widths, then spill on overflow.
     let deltas = [
         (1, 0, 0),
         (127, 127, 0),
@@ -783,7 +585,6 @@ fn outcome_merge_growth_and_spills_keep_exact_encoded_size() {
         cancelled,
         ..AggregateDelta::default()
     });
-    // After every prefix, the cached size equals the sealed batch exactly.
     let mut entries = Vec::new();
     for prefix in 1..=deltas.len() {
         let mut buffer = ConversionBuffer::default();

@@ -4,25 +4,23 @@
 // `union_variant_value` for a multi-member `throws`, and `decodeThrown` only
 // unwrapped a top-level `class_value` — so `className` came back `undefined`
 // for union throws while `.value` still decoded fine.
-import "./baml_sdk/index.js";
-import { raises_test } from "./baml_sdk/index.js";
-import { BamlError } from "@boundaryml/baml-bridge";
+import { BamlError, raises_test  } from "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 
-describe("function_calls — union throws className", () => {
-  it("errors_union_throws_preserves_class_name", () => {
+describe("function_calls — union throws className", async () => {
+  it("errors_union_throws_preserves_class_name", async () => {
     // `Reparse` declares `throws ParseError` (single); `LoadDoc` declares
     // `throws ParseError | TimeoutError` (union). Both throw `ParseError`, so
     // the surfaced `className` must agree.
     let single: BamlError | undefined;
     try {
-      raises_test.Reparse_sync("x");
+      await raises_test.Reparse("x");
     } catch (e) {
       single = e as BamlError;
     }
     let union: BamlError | undefined;
     try {
-      raises_test.LoadDoc_sync("x");
+      await raises_test.LoadDoc("x");
     } catch (e) {
       union = e as BamlError;
     }

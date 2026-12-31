@@ -2,45 +2,49 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === http/types.baml ===
-SourceFile@76..125
-  items: ClassDef@76..125
-    kw: Class "class" @76..81
-    name: Name@82..90
-      token: Word "Response" @82..90
-    l: LBrace "{" @91..92
-    members: Field@97..107
-      name: Name@97..103
-        token: Word "status" @97..103
-      ty: PathType@104..107
-        head: Name@104..107
-          token: Word "int" @104..107
-    members: Field@112..123
-      name: Name@112..116
-        token: Word "body" @112..116
-      ty: PathType@117..123
-        head: Name@117..123
-          token: Word "string" @117..123
-    r: RBrace "}" @124..125
-=== llm/types.baml ===
-SourceFile@76..125
-  items: ClassDef@76..125
+SourceFile@76..127
+  items: ClassDef@76..127
     kw: Class "class" @76..81
     name: Name@82..90
       token: Word "Response" @82..90
     l: LBrace "{" @91..92
     members: Field@97..108
+      name: Name@97..103
+        token: Word "status" @97..103
+      colon: Colon ":" @103..104
+      ty: PathType@105..108
+        head: Name@105..108
+          token: Word "int" @105..108
+    members: Field@113..125
+      name: Name@113..117
+        token: Word "body" @113..117
+      colon: Colon ":" @117..118
+      ty: PathType@119..125
+        head: Name@119..125
+          token: Word "string" @119..125
+    r: RBrace "}" @126..127
+=== llm/types.baml ===
+SourceFile@76..127
+  items: ClassDef@76..127
+    kw: Class "class" @76..81
+    name: Name@82..90
+      token: Word "Response" @82..90
+    l: LBrace "{" @91..92
+    members: Field@97..109
       name: Name@97..101
         token: Word "text" @97..101
-      ty: PathType@102..108
-        head: Name@102..108
-          token: Word "string" @102..108
-    members: Field@113..123
-      name: Name@113..119
-        token: Word "tokens" @113..119
-      ty: PathType@120..123
-        head: Name@120..123
-          token: Word "int" @120..123
-    r: RBrace "}" @124..125
+      colon: Colon ":" @101..102
+      ty: PathType@103..109
+        head: Name@103..109
+          token: Word "string" @103..109
+    members: Field@114..125
+      name: Name@114..120
+        token: Word "tokens" @114..120
+      colon: Colon ":" @120..121
+      ty: PathType@122..125
+        head: Name@122..125
+          token: Word "int" @122..125
+    r: RBrace "}" @126..127
 === main.baml ===
 SourceFile@179..728
   items: FunctionDef@179..276

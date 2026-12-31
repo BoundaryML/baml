@@ -1,6 +1,3 @@
-//! Native BEP-092 implementation for `baml.random` (`SystemRandom`,
-//! `Xoshiro256PlusPlus`, and `ChaCha20`).
-
 #![allow(
     non_snake_case,
     non_camel_case_types,
@@ -34,7 +31,6 @@ mod test_backing {
 
 pub struct Natives;
 
-/// Minimum seed length, in bytes, for the seedable PRNGs.
 const SEED_LEN: usize = 32;
 
 fn seed_array(seed: &[u8]) -> Result<[u8; SEED_LEN], String> {
@@ -87,8 +83,28 @@ pub mod random {
     use rand_xoshiro::Xoshiro256PlusPlus as InnerXoshiro;
 
     pub struct Xoshiro256PlusPlus(pub(crate) Mutex<InnerXoshiro>);
+    impl Clone for Xoshiro256PlusPlus {
+        fn clone(&self) -> Self {
+            Self(Mutex::new(
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ))
+        }
+    }
 
     pub struct ChaCha20(pub(crate) Mutex<ChaCha20Rng>);
+    impl Clone for ChaCha20 {
+        fn clone(&self) -> Self {
+            Self(Mutex::new(
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ))
+        }
+    }
 }
 
 impl crate::bindings::random::ChaCha20::Rust for crate::random::ChaCha20 {
@@ -104,7 +120,7 @@ impl crate::bindings::random::ChaCha20::Rust for crate::random::ChaCha20 {
             Err(msg) => return Err(user_panic(gc, msg)),
         };
         let rng = ChaCha20Rng::from_seed(arr);
-        Ok(crate::bindings::random::ChaCha20::instance(
+        Ok(crate::bindings::random::ChaCha20::instance_cloneable(
             gc,
             Self(Mutex::new(rng)),
         ))
@@ -239,10 +255,12 @@ impl crate::bindings::random::Xoshiro256PlusPlus::Rust for crate::random::Xoshir
             Err(msg) => return Err(user_panic(gc, msg)),
         };
         let rng = InnerXoshiro::from_seed(arr);
-        Ok(crate::bindings::random::Xoshiro256PlusPlus::instance(
-            gc,
-            Self(Mutex::new(rng)),
-        ))
+        Ok(
+            crate::bindings::random::Xoshiro256PlusPlus::instance_cloneable(
+                gc,
+                Self(Mutex::new(rng)),
+            ),
+        )
     }
 
     fn _random<'s>(
@@ -327,7 +345,6 @@ mod tests {
                 "Rng.random: byte count must be non-negative, got -1".to_string()
             ))
         );
-        // Oversized allocation raises `AllocFailure` (consistent with ChaCha20/Xoshiro).
         let _ = block_on_ready(Natives::_random(Owned {}, i64::MAX));
         assert_eq!(
             baml_native_rt::take_deferred_panic(),

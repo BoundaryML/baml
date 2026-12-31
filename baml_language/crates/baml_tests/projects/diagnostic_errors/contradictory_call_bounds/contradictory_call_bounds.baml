@@ -5,7 +5,7 @@
 // it, rather than erased.
 
 class Box<T> {
-    v T
+    v: T
 }
 
 function id<T>(x: T) -> T {

@@ -7,7 +7,7 @@
 // hir_ty-channel assertion), making this an agreement fixture on types
 // and a hir_ty-only pin on the error.
 class Kaboom {
-    m string
+    m: string
 }
 
 function f<E>(cb: () -> int throws E) -> int throws E {

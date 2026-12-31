@@ -1,4 +1,3 @@
-// Preflight only validates prerequisites; acquisition belongs to the requested operation.
 interface ManagementCommand {
     function preflight(self, invocation: WrapperInvocation) -> null throws WrapperFailure;
     function execute(self, invocation: WrapperInvocation) -> null throws WrapperFailure;
@@ -9,7 +8,6 @@ class UseCommand {
     global: bool,
 
     implements ManagementCommand {
-        // Selection validates its write destination before acquiring only the requested target.
         function preflight(self, invocation: WrapperInvocation) -> null {
             null
         }
@@ -100,7 +98,10 @@ class UninstallCommand {
 
         function execute(self, invocation: WrapperInvocation) -> null {
             let path = `${toolchains()}/${self.version}`;
-            ensure(baml.fs.exists(path), `toolchain ${self.version} is not installed`);
+            ensure(
+                baml.fs.exists(path),
+                `toolchain ${self.version} is not installed`,
+            );
             baml.fs.remove_dir_all(path);
             baml.io.eprintln(`uninstalled BAML toolchain ${self.version}`);
             null
@@ -108,7 +109,6 @@ class UninstallCommand {
     }
 }
 
-// The command a parsed `baml toolchain <name>` asks for.
 function management_command(name: string, matches: root.clap.ArgMatches) -> ManagementCommand {
     match (name) {
         "use" => {
@@ -130,9 +130,13 @@ function management_command(name: string, matches: root.clap.ArgMatches) -> Mana
                 format: WrapperCli.output_format(matches),
             }
         },
-        "list" => ListCommand { format: WrapperCli.output_format(matches) },
+        "list" => ListCommand {
+            format: WrapperCli.output_format(matches),
+        },
         "uninstall" => {
-            UninstallCommand { version: ManagedVersion.new(matches.get_one("version") ?? "") }
+            UninstallCommand {
+                version: ManagedVersion.new(matches.get_one("version") ?? ""),
+            }
         },
         _ => fail(`unknown toolchain command ${name}`),
     }

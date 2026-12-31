@@ -1,10 +1,7 @@
-// The failure taxonomy. Errors carry facts; callers make judgments.
-// Mirrors _planv2/pages/04_reference/03_errors.md.
-
 enum RetrySafety {
-    Safe, // failed before anything could commit
-    Unknown, // request sent, outcome never observed
-    Unsafe, // effects happened; never blind-replay
+    Safe,
+    Unknown,
+    Unsafe,
 }
 
 interface Failure {
@@ -146,8 +143,6 @@ function normalize_invoke(error: RaisedInClient) -> InvokeError throws never {
 class RateLimited {
     provider: string,
     retry_after_ms: int?,
-    // The HTTP status that classified here (429); null when constructed
-    // without a wire response.
     status_code: int?,
     raw_body: string?,
     implements Failure {
@@ -160,8 +155,6 @@ class RateLimited {
 class NetworkFailure {
     provider: string,
     detail: string,
-    // The HTTP status that classified here (408/5xx); null for pure
-    // transport failures that never produced a response.
     status_code: int?,
     raw_body: string?,
     implements Failure {
@@ -303,7 +296,7 @@ class ToolFailedError {
     id: string,
     name: string,
     message: string,
-    cause: Failure?, // the classified original, when the tool threw one
+    cause: Failure?,
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Unsafe

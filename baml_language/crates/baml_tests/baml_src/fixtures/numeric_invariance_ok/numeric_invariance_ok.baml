@@ -28,7 +28,7 @@ function BigintMapLiteral() -> map<string, bigint> {
 }
 
 // A class literal with bigint field literals satisfies the class type.
-class BigintCounter { count bigint }
+class BigintCounter { count: bigint }
 function BigintFieldOk() -> BigintCounter {
     BigintCounter { count: 1n }
 }

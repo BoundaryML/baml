@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { useUser } from "@/components/providers/user-provider";
@@ -46,11 +47,10 @@ export function IssueForm({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const comments = useQuery(api.comments.byBep, open ? { bepId } : "skip");
-  const createIssue = useMutation(api.issues.create);
-  const createFromComment = useMutation(api.issues.createFromComment);
-  const attachComment = useMutation(api.issues.attachComment);
+  const createIssue = useBepMutation(api.issues.create);
+  const createFromComment = useBepMutation(api.issues.createFromComment);
+  const attachComment = useBepMutation(api.issues.attachComment);
 
-  // Filter out the source comment and only show unresolved top-level comments
   const availableComments = comments?.filter(
     (c) => c._id !== sourceCommentId && !c.parentId && !c.resolved
   ) ?? [];
@@ -86,7 +86,6 @@ export function IssueForm({
         });
       }
 
-      // Attach selected comments
       for (const commentId of selectedCommentIds) {
         await attachComment({ id: issueId, commentId });
       }
@@ -152,7 +151,6 @@ export function IssueForm({
             </div>
           )}
 
-          {/* Attach Comments Section */}
           {availableComments.length > 0 && (
             <Collapsible open={showComments} onOpenChange={setShowComments}>
               <CollapsibleTrigger asChild>

@@ -7,85 +7,92 @@ use std::sync::{Arc, Mutex};
 
 use baml_sdk::baml::hash::DefaultHasher;
 use baml_sdk::references::{
-    DefaultHasherOrHasherMarker, HasherMarker, describe_hasher_or_marker_sync, hash_after_sync,
-    hasher_or_marker_sync, hasher_through_callback_sync, hasher_twice_sync, hasher_under_sync,
-    hold_hasher_sync, make_hasher_sync, maybe_hasher_sync, same_hasher_sync,
+    DefaultHasherOrHasherMarker, HasherMarker, describe_hasher_or_marker, hash_after,
+    hasher_or_marker, hasher_through_callback, hasher_twice, hasher_under, hold_hasher,
+    make_hasher, maybe_hasher, same_hasher,
 };
 
-#[test]
-fn test_references_a_returned_instance_passed_back_is_the_same_instance() {
-    let hasher = make_hasher_sync().unwrap();
-    hash_after_sync(&hasher, "a".to_string()).unwrap();
-    let fed_twice = hash_after_sync(&hasher, "b".to_string()).unwrap();
+#[tokio::test]
+async fn test_references_a_returned_instance_passed_back_is_the_same_instance() {
+    let hasher = make_hasher().await.unwrap();
+    hash_after(&hasher, "a".to_string()).await.unwrap();
+    let fed_twice = hash_after(&hasher, "b".to_string()).await.unwrap();
     assert_eq!(
         fed_twice,
-        hash_after_sync(make_hasher_sync().unwrap(), "ab".to_string()).unwrap()
+        hash_after(make_hasher().await.unwrap(), "ab".to_string())
+            .await
+            .unwrap()
     );
     // Negative control: a fresh hasher fed only "b" differs.
     assert_ne!(
         fed_twice,
-        hash_after_sync(make_hasher_sync().unwrap(), "b".to_string()).unwrap()
+        hash_after(make_hasher().await.unwrap(), "b".to_string())
+            .await
+            .unwrap()
     );
 }
 
-#[test]
-fn test_references_one_engine_instance_is_one_reference() {
-    let hasher = make_hasher_sync().unwrap();
-    assert_eq!(same_hasher_sync(&hasher).unwrap(), hasher);
-    assert_ne!(make_hasher_sync().unwrap(), hasher);
+#[tokio::test]
+async fn test_references_one_engine_instance_is_one_reference() {
+    let hasher = make_hasher().await.unwrap();
+    assert_eq!(same_hasher(&hasher).await.unwrap(), hasher);
+    assert_ne!(make_hasher().await.unwrap(), hasher);
 }
 
-#[test]
-fn test_references_containers_hold_the_instance() {
-    let hasher = make_hasher_sync().unwrap();
-    assert!(maybe_hasher_sync(true).unwrap().is_some());
-    assert!(maybe_hasher_sync(false).unwrap().is_none());
+#[tokio::test]
+async fn test_references_containers_hold_the_instance() {
+    let hasher = make_hasher().await.unwrap();
+    assert!(maybe_hasher(true).await.unwrap().is_some());
+    assert!(maybe_hasher(false).await.unwrap().is_none());
     assert_eq!(
-        hasher_twice_sync(&hasher).unwrap(),
+        hasher_twice(&hasher).await.unwrap(),
         vec![hasher.clone(), hasher.clone()]
     );
-    let under = hasher_under_sync("key".to_string(), &hasher).unwrap();
+    let under = hasher_under("key".to_string(), &hasher).await.unwrap();
     assert_eq!(under.len(), 1);
     assert_eq!(under.get("key"), Some(&hasher));
 }
 
-#[test]
-fn test_references_a_field_holds_the_instance() {
-    let hasher = make_hasher_sync().unwrap();
-    let holder = hold_hasher_sync("label".to_string(), &hasher).unwrap();
+#[tokio::test]
+async fn test_references_a_field_holds_the_instance() {
+    let hasher = make_hasher().await.unwrap();
+    let holder = hold_hasher("label".to_string(), &hasher).await.unwrap();
     assert_eq!(holder.label, "label");
     assert_eq!(holder.hasher, hasher);
 }
 
-#[test]
-fn test_references_a_union_selects_the_instance_arm() {
+#[tokio::test]
+async fn test_references_a_union_selects_the_instance_arm() {
     assert!(matches!(
-        hasher_or_marker_sync(true).unwrap(),
+        hasher_or_marker(true).await.unwrap(),
         DefaultHasherOrHasherMarker::DefaultHasher(_)
     ));
     let marker = HasherMarker {
         tag: "marker".to_string(),
     };
     assert_eq!(
-        hasher_or_marker_sync(false).unwrap(),
+        hasher_or_marker(false).await.unwrap(),
         DefaultHasherOrHasherMarker::HasherMarker(marker.clone())
     );
     assert_eq!(
-        describe_hasher_or_marker_sync(DefaultHasherOrHasherMarker::DefaultHasher(
-            make_hasher_sync().unwrap()
+        describe_hasher_or_marker(DefaultHasherOrHasherMarker::DefaultHasher(
+            make_hasher().await.unwrap()
         ))
+        .await
         .unwrap(),
         "hasher"
     );
     assert_eq!(
-        describe_hasher_or_marker_sync(DefaultHasherOrHasherMarker::HasherMarker(marker)).unwrap(),
+        describe_hasher_or_marker(DefaultHasherOrHasherMarker::HasherMarker(marker))
+            .await
+            .unwrap(),
         "marker"
     );
 }
 
-#[test]
-fn test_references_a_callback_receives_and_returns_the_instance() {
-    let hasher = make_hasher_sync().unwrap();
+#[tokio::test]
+async fn test_references_a_callback_receives_and_returns_the_instance() {
+    let hasher = make_hasher().await.unwrap();
     let received: Arc<Mutex<Vec<DefaultHasher>>> = Arc::default();
     let record = Arc::clone(&received);
     let callback = move |value: DefaultHasher| {
@@ -93,7 +100,7 @@ fn test_references_a_callback_receives_and_returns_the_instance() {
         value
     };
     assert_eq!(
-        hasher_through_callback_sync(&hasher, callback).unwrap(),
+        hasher_through_callback(&hasher, callback).await.unwrap(),
         hasher
     );
     assert_eq!(*received.lock().unwrap(), vec![hasher]);

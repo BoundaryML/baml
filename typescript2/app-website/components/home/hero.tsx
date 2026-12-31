@@ -6,12 +6,9 @@ import { DIAGRAM_STYLES } from './hero-languages-styled';
 import Tracker from './tracker';
 import { Button, LINKS } from './ui';
 
-// Glass is the pick, without its shadows and glow (v4.css removes them on this page). The style
-// button is hidden, not removed, in case we compare again: set SHOW_STYLES to bring it back.
 const DEFAULT_STYLE = DIAGRAM_STYLES.findIndex((s) => s.id === 'glass');
 const SHOW_STYLES = false;
 
-/** The homepage hero: the headline, the subtitle and buttons, and the toolchain diagram under them. */
 export default function Hero() {
   const [styleIndex, setStyleIndex] = useState(DEFAULT_STYLE);
   const style = DIAGRAM_STYLES[styleIndex];
@@ -39,7 +36,6 @@ export default function Hero() {
             Build, test, and ship, then use production traces, dashboards, and
             alerts to guide your next change.
           </p>
-          {/* Link directly to the adoption paths from the first screen. */}
           <div>
             <p className="mb-3 text-sm text-ink-2">
               <strong className="font-semibold text-head">
@@ -59,7 +55,6 @@ export default function Hero() {
           </div>
         </div>
 
-        {/* The style button floats on the diagram's top edge when it's shown. */}
         <div className="relative hero-diagram">
           {SHOW_STYLES && (
             <button

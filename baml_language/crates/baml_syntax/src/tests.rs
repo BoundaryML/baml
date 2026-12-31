@@ -1,6 +1,3 @@
-//! The tree exercised by hand, the way the parser will build it:
-//! `let x = f(a, b` — a call whose closing paren is missing.
-
 use text_size::TextSize;
 
 use crate::{
@@ -16,7 +13,6 @@ use crate::{
 
 const TEXT: &str = "let x = f(a, b";
 
-/// The twelve tokens of [`TEXT`]: `let` ␠ `x` ␠ `=` ␠ `f` `(` `a` `,` ␠ `b`.
 fn tokens() -> Tokens {
     let tokens = lex(TEXT);
     assert_eq!(tokens.len(), 12);
@@ -195,7 +191,6 @@ fn any_node_ids_round_trip_through_cast() {
 
 #[test]
 fn nodes_and_handles_stay_small() {
-    // A union is a tag plus an index; an id is an index.
     assert_eq!(size_of::<Id<CallExpr>>(), 4);
     assert_eq!(size_of::<AnyExpr>(), 8);
     assert!(
@@ -233,7 +228,6 @@ fn token_navigation() {
             right: TokenIdx(7)
         }
     );
-    // The end of the text belongs to the last token.
     assert_eq!(
         tokens.token_at_offset(TextSize::from(14)),
         TokenAtOffset::Single(TokenIdx(11))
@@ -245,11 +239,6 @@ fn token_navigation() {
     assert_eq!(tokens.prev_significant(TokenIdx(11)), Some(TokenIdx(9)));
     assert_eq!(tokens.next_significant(TokenIdx(9)), Some(TokenIdx(11)));
     assert_eq!(tokens.next_significant(TokenIdx(11)), None);
-    assert!(tokens.joined_to_prev(TokenIdx(7)), "`f(` are adjacent");
-    assert!(
-        !tokens.joined_to_prev(TokenIdx(11)),
-        "`, b` are separated by trivia"
-    );
     assert!(TokenKind::Type.is_contextual_keyword() && !TokenKind::Type.is_keyword());
     assert_eq!(TokenKind::Arrow.describe(), "->");
 }
@@ -258,13 +247,9 @@ fn token_navigation() {
 fn composite_operators_are_read_from_adjacent_tokens() {
     let at = |text: &str, i: u32| BinaryOp::at(&lex(text), TokenIdx(i));
     assert_eq!(at("a ?? b", 2), Some(BinaryOp::NullCoalesce));
-    // `? ?` — not adjacent, so not an operator.
     assert_eq!(at("? ?", 0), None);
-    // `>>` and a lone `>`.
     assert_eq!(at(">>", 0), Some(BinaryOp::Shr));
     assert_eq!(at("> >", 0), Some(BinaryOp::Gt));
-    // `>>=` is an assignment, which the parser asks for first; read as a
-    // binary operator it would be `>>`.
     let assign_at = |text: &str, i: u32| AssignOp::at(&lex(text), TokenIdx(i));
     assert_eq!(assign_at(">>=", 0), Some(AssignOp::ShrAssign));
     assert_eq!(at(">>=", 0), Some(BinaryOp::Shr));
@@ -290,7 +275,6 @@ fn token_macro_resolves_spellings_kinds_and_sets() {
 
     use crate::token::{Ident, ctx, kw, lit, punct, sets::LetIntroducer};
 
-    /// Compiles only if both arguments have the same type.
     fn same<T>(_: PhantomData<T>, _: PhantomData<T>) {}
 
     same(
@@ -327,7 +311,6 @@ fn operator_token_counts_follow_the_token_table() {
     assert_eq!(AssignOp::Assign.token_len(), 1);
     assert_eq!(BinaryOp::Ge.token_len(), 2);
     assert_eq!(BinaryOp::Le.token_len(), 1);
-    assert_eq!(BinaryOp::Instanceof.token_len(), 1);
 }
 
 #[test]

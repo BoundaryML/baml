@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { marked } from 'marked';
+import { marked, type Token } from 'marked';
+import type React from 'react';
 import { memo, useId, useMemo } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -16,7 +17,7 @@ export type MarkdownProps = {
 
 function parseMarkdownIntoBlocks(markdown: string): string[] {
   const tokens = marked.lexer(markdown);
-  return tokens.map((token: any) => token.raw);
+  return tokens.map((token: Token) => token.raw);
 }
 
 function extractLanguage(className?: string): string {
@@ -26,7 +27,13 @@ function extractLanguage(className?: string): string {
 }
 
 const INITIAL_COMPONENTS: Partial<Components> = {
-  code: function CodeComponent({ className, children, ...props }: any) {
+  code: function CodeComponent({
+    className,
+    children,
+    ...props
+  }: React.ComponentPropsWithoutRef<'code'> & {
+    node?: { position?: { start: { line: number }; end: { line: number } } };
+  }) {
     const isInline =
       !props.node?.position?.start.line ||
       props.node?.position?.start.line === props.node?.position?.end.line;
@@ -53,26 +60,33 @@ const INITIAL_COMPONENTS: Partial<Components> = {
       </CodeBlock>
     );
   },
-  pre: function PreComponent({ children }: any) {
+  pre: function PreComponent({
+    children,
+  }: React.ComponentPropsWithoutRef<'pre'>) {
     return <>{children}</>;
   },
+};
+
+type MarkdownBlockProps = {
+  content: string;
+  components?: Partial<Components>;
 };
 
 const MemoizedMarkdownBlock = memo(
   function MarkdownBlock({
     content,
     components = INITIAL_COMPONENTS,
-  }: {
-    content: string;
-    components?: Partial<Components>;
-  }) {
+  }: MarkdownBlockProps) {
     return (
       <ReactMarkdown components={components} remarkPlugins={[remarkGfm]}>
         {content}
       </ReactMarkdown>
     );
   },
-  function propsAreEqual(prevProps: any, nextProps: any) {
+  function propsAreEqual(
+    prevProps: MarkdownBlockProps,
+    nextProps: MarkdownBlockProps,
+  ) {
     return prevProps.content === nextProps.content;
   },
 );
@@ -95,6 +109,7 @@ function MarkdownComponent({
         <MemoizedMarkdownBlock
           components={components}
           content={block}
+          // biome-ignore lint/suspicious/noArrayIndexKey: markdown blocks may contain identical text
           key={`${blockId}-block-${index}`}
         />
       ))}

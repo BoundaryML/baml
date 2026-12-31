@@ -7,12 +7,14 @@
 sdk_test_harness_runner::go::test_suite! {
     fixture docstrings_etc;
     fixture function_calls;
-    fixture llm_functions;
     fixture type_shapes;
     fixture unsupported_only;
     // No `baml_src`: built from a hand-constructed SymbolPool to exercise
     // cross-package import collisions BAML source cannot express.
     synthetic package_edges;
+    // No `baml_src` either: shapes that broke the native back end (#5857
+    // review), staged by `sdk_test_codegen go` from a hand-built pool.
+    synthetic native_edges;
 }
 
 #[cfg(test)]
@@ -75,6 +77,9 @@ mod generated_formatting_tests {
         for entry in entries {
             let path = entry.expect("generated directory entry").path();
             if path.is_dir() {
+                if path.ends_with("baml_go") {
+                    continue;
+                }
                 collect_go_files(&path, files);
             } else if path.extension().is_some_and(|extension| extension == "go") {
                 files.push(path);

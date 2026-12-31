@@ -5,8 +5,8 @@
 // class's come from the alias's definition.
 
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 type PointAlias = Point

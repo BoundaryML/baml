@@ -2,7 +2,7 @@
 
 A [highlight.js](https://highlightjs.org) third-party language definition for [BAML](https://github.com/BoundaryML/baml), published as [`@boundaryml/baml-highlightjs`](https://www.npmjs.com/package/@boundaryml/baml-highlightjs).
 
-It highlights the full BAML surface: declaration blocks (`class`, `enum`, `interface`, `function`, `client<llm>`, `generator`, `retry_policy`, `template_string`, `test`, `testset`), expression bodies (`let` / `const` / `if` / `match` / `for` / `while` / `spawn` / `defer` / `watch`), attributes (`@alias(...)`, `@@dynamic`), `env.VAR` references, and all BAML string forms — including Jinja `{{ ... }}` / `{% ... %}` markup inside `#"..."#` prompt bodies and `${ ... }` interpolation inside backtick strings.
+It highlights the full BAML surface: declaration blocks (`class`, `enum`, `interface`, `function`, `test`, `testset`), expression bodies (`let` / `const` / `if` / `match` / `for` / `while` / `spawn` / `defer`), attributes (`@alias(...)`), `env.VAR` references, and all BAML string forms — including `${ ... }` interpolation inside backtick strings.
 
 ## Install
 
@@ -64,4 +64,4 @@ Apache-2.0
 
 ---
 
-This repository is a **read-only mirror**, generated from [`typescript2/pkg-grammar-hljs`](https://github.com/BoundaryML/baml/tree/canary/typescript2/pkg-grammar-hljs) in the BAML monorepo. Do not edit it by hand; changes land here automatically when the language definition changes upstream.
+This repository is a **read-only mirror**, generated from [`typescript2/pkg-grammar-hljs`](https://github.com/BoundaryML/baml/tree/main/typescript2/pkg-grammar-hljs) in the BAML monorepo. Do not edit it by hand; changes land here automatically when the language definition changes upstream.

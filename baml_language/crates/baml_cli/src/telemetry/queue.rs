@@ -43,9 +43,6 @@ use std::{
     time::Duration,
 };
 
-/// How often a long-running process (LSP, playground) seals and ships its
-/// live file so events don't wait for process exit. Bounded wire-latency
-/// for any event is roughly this interval.
 pub(super) const ROTATE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// A `live_*` file untouched for this long is treated as owned by a dead
@@ -54,12 +51,8 @@ pub(super) const ROTATE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// keeps appending to it (both update mtime) well within this window.
 const ORPHAN_AGE: Duration = Duration::from_secs(30 * 60);
 
-/// Queue files older than this are deleted without sending. If an event
-/// couldn't be shipped for a full day (offline machine, wedged child),
-/// dropping it is better than letting the directory grow forever.
 const STALE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The queue directory, alongside (not inside) the config file.
 pub(super) fn queue_dir() -> PathBuf {
     baml_release::baml_home().join("telemetry")
 }
@@ -105,9 +98,6 @@ pub(super) fn seal(live: &Path) -> Option<PathBuf> {
     Some(sealed)
 }
 
-/// Whether any sealed files are waiting in `dir`. Used at drop time to
-/// decide if a flush child is worth spawning even when this invocation
-/// recorded nothing (drains backlog left by earlier failed sends).
 pub(super) fn has_sealed_work_in(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
@@ -117,12 +107,6 @@ pub(super) fn has_sealed_work_in(dir: &Path) -> bool {
         .any(|e| e.file_name().to_string_lossy().starts_with("sealed_"))
 }
 
-/// Spawn the detached flush child (`baml __flush-telemetry`). Fully
-/// detached: null stdio, own process group (Unix) / no console window
-/// (Windows), never waited on. The parent exits immediately; the child
-/// does the HTTP work on its own time. Every error is swallowed — a
-/// telemetry child we couldn't spawn just means the backlog waits for
-/// the next invocation.
 pub(super) fn spawn_flush_child() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -160,12 +144,6 @@ pub(super) fn spawn_flush_child() {
     let _ = cmd.spawn();
 }
 
-/// The flush child's whole job: sweep the queue directory and send what's
-/// ready. `disabled` (user opted out between record and send) deletes the
-/// backlog instead of sending it — opt-out wins retroactively.
-///
-/// Runs in the detached child, after the parent CLI has already exited,
-/// so nothing here is latency-sensitive.
 pub(super) fn drain(dir: &Path, disabled: bool) {
     if disabled {
         // Opt-out wins retroactively and completely: remove *every* queue
@@ -199,7 +177,6 @@ pub(super) fn drain(dir: &Path, disabled: bool) {
         .collect();
 
     for path in sealed {
-        // Claim via atomic rename; exactly one concurrent child wins.
         let Some(claimed) = claim(&path) else {
             continue;
         };
@@ -210,14 +187,11 @@ pub(super) fn drain(dir: &Path, disabled: bool) {
         if send_file(&claimed) {
             let _ = fs::remove_file(&claimed);
         } else {
-            // Put it back for a retry on a later invocation.
             let _ = unclaim(&claimed);
         }
     }
 }
 
-/// Atomically claim a sealed file for this process:
-/// `sealed_X.jsonl` → `sending_<pid>_sealed_X.jsonl`.
 fn claim(sealed: &Path) -> Option<PathBuf> {
     let name = sealed.file_name()?.to_str()?;
     let claimed = sealed.with_file_name(format!("sending_{}_{name}", std::process::id()));
@@ -225,8 +199,6 @@ fn claim(sealed: &Path) -> Option<PathBuf> {
     Some(claimed)
 }
 
-/// Undo a claim after a failed send: strip the `sending_<pid>_` prefix,
-/// restoring the original `sealed_*` name.
 fn unclaim(claimed: &Path) -> Option<()> {
     let name = claimed.file_name()?.to_str()?;
     let rest = name.strip_prefix("sending_")?;
@@ -244,7 +216,6 @@ fn unclaim(claimed: &Path) -> Option<()> {
 /// than we'd tolerate the bookkeeping to prevent them.
 fn send_file(path: &Path) -> bool {
     let Ok(contents) = fs::read_to_string(path) else {
-        // Unreadable (corrupt write during a crash?) — claim it lost.
         return true;
     };
     for line in contents.lines() {
@@ -253,8 +224,6 @@ fn send_file(path: &Path) -> bool {
             continue;
         }
         let Ok(body) = serde_json::from_str::<serde_json::Value>(line) else {
-            // A torn/corrupt line (crash mid-append). Skip it; the rest
-            // of the file is still good.
             continue;
         };
         if !super::post::send_body(&body) {
@@ -264,9 +233,6 @@ fn send_file(path: &Path) -> bool {
     true
 }
 
-/// Seal `live_*` files that haven't been touched for [`ORPHAN_AGE`] —
-/// their owners are gone (healthy owners rotate or append well within
-/// the window). Freshly-active live files are left alone.
 fn seal_orphans_in(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -283,7 +249,6 @@ fn seal_orphans_in(dir: &Path) {
     }
 }
 
-/// Delete any queue file older than [`STALE_AGE`], sent or not.
 fn purge_stale_in(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -296,8 +261,6 @@ fn purge_stale_in(dir: &Path) {
     }
 }
 
-/// Delete every queue file in any state (`live_*`, `sealed_*`,
-/// `sending_*`). Used when the user has opted out — see [`drain`].
 fn purge_all_in(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -312,9 +275,6 @@ fn purge_all_in(dir: &Path) {
     }
 }
 
-/// Whether `path`'s mtime is older than `age`. Unreadable metadata or a
-/// clock anomaly reports `false` (i.e. "not old"), so we never delete a
-/// file we can't reason about.
 fn older_than(path: &Path, age: Duration) -> bool {
     fs::metadata(path)
         .and_then(|m| m.modified())
@@ -328,8 +288,6 @@ fn older_than(path: &Path, age: Duration) -> bool {
 mod tests {
     use super::*;
 
-    /// Appended lines land in the live file; sealing renames it to the
-    /// `sealed_*` twin with content intact.
     #[test]
     fn append_then_seal_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
@@ -353,8 +311,6 @@ mod tests {
         assert_eq!(contents.lines().count(), 2);
     }
 
-    /// Sealing a missing or empty live file is a no-op (`None`), and any
-    /// empty leftover is cleaned up rather than shipped.
     #[test]
     fn seal_skips_missing_and_empty() {
         let dir = tempfile::tempdir().unwrap();
@@ -366,8 +322,6 @@ mod tests {
         assert!(!live.exists(), "empty leftover should be removed");
     }
 
-    /// Claim/unclaim are inverse renames: exactly one claimer wins, and a
-    /// failed send restores the original sealed name for retry.
     #[test]
     fn claim_and_unclaim_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
@@ -379,7 +333,6 @@ mod tests {
         let claimed = claim(&sealed).expect("first claim wins");
         assert!(!sealed.exists());
         assert!(claimed.exists());
-        // A second claimer loses: the sealed file is gone.
         assert!(claim(&sealed).is_none());
 
         unclaim(&claimed).expect("unclaim restores the sealed name");
@@ -388,8 +341,6 @@ mod tests {
         assert!(restored.exists(), "restored to original sealed name");
     }
 
-    /// Two live paths minted by the same process differ (random suffix),
-    /// so even full PID reuse can't collide filenames.
     #[test]
     fn live_paths_are_unique_per_mint() {
         let dir = tempfile::tempdir().unwrap();
@@ -398,9 +349,6 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    /// When opted out, `drain` removes every queue file in every state —
-    /// `live_*` (not yet sealed), `sealed_*`, and `sending_*` — so no
-    /// pre-opt-out data can survive to be sent on a later re-enable.
     #[test]
     fn drain_disabled_purges_all_states() {
         let dir = tempfile::tempdir().unwrap();
@@ -415,8 +363,6 @@ mod tests {
         assert_eq!(remaining, 0, "disabled drain must purge the whole queue");
     }
 
-    /// Fresh files survive both sweeps: too young to be orphans, too
-    /// young to be stale.
     #[test]
     fn sweeps_leave_fresh_files_alone() {
         let dir = tempfile::tempdir().unwrap();

@@ -19,6 +19,3 @@ doctest = false
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-baml_artifact = { workspace = true }

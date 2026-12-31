@@ -42,9 +42,9 @@ function spawn_unhandled_error() -> int {
 class Person {
   // Projects to the same Go identifier as the surrounding class. Generated
   // decoding must never introduce this field as a local variable.
-  person string
-  name string
-  age int
+  person: string
+  name: string
+  age: int
 }
 
 function round_trip_person(person: Person) -> Person {
@@ -83,22 +83,22 @@ function optional_args_probe(arg0: int, opt1: int? = 5, opt2: int? = make_opt2()
 }
 
 class DefaultArgsMatrixResult {
-  string_value string
-  int_value int
-  bigint_value bigint
-  float_value float
-  bool_value bool
-  null_value null
-  bytes_value uint8array?
-  class_value Person
-  list_value string[]
-  map_value map<string, int>
-  list_optional string?[]
-  map_optional map<string, int?>
-  nullable_value string?
-  optional_class Person?
-  optional_list string[]?
-  optional_map map<string, int>?
+  string_value: string
+  int_value: int
+  bigint_value: bigint
+  float_value: float
+  bool_value: bool
+  null_value: null
+  bytes_value: uint8array?
+  class_value: Person
+  list_value: string[]
+  map_value: map<string, int>
+  list_optional: string?[]
+  map_optional: map<string, int?>
+  nullable_value: string?
+  optional_class: Person?
+  optional_list: string[]?
+  optional_map: map<string, int>?
 }
 
 // Every currently supported Go wire shape in a defaulted argument. The Go
@@ -162,7 +162,7 @@ function default_name_collisions(
 function defaulted_void(value: string = "default") -> void {}
 
 class OptBox {
-  base int
+  base: int
 
   function probe(self, arg0: int, opt1: int? = 5) -> int?[] {
     [self.base, arg0, opt1]

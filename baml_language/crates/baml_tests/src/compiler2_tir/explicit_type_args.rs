@@ -1,20 +1,14 @@
-//! Phase 1 snapshot tests: explicit type arguments at call sites.
-//!
-//! Each test is a labeled semantic matrix. Together they preserve the original
-//! sixteen scenarios while sharing compiler setup and snapshot review surface.
-
 use super::support::{make_db, render_hir, render_tir};
 use crate::engine::TestDbExt;
 
 #[test]
 fn type_binding_rendering_matrix() {
-    // type_binding_renders_its_operand_bounds_and_else_block
     let mut db = make_db();
     let file = db.file(
         "test.baml",
         r#"
-interface Named { name string }
-interface Tagged { tag string }
+interface Named { name: string }
+interface Tagged { tag: string }
 
 function caller(t: reflect.Type) -> bool {
     let type R = t;

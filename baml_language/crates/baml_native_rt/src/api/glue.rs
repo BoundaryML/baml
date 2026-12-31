@@ -1,5 +1,3 @@
-//! What the generated `extern "C"` functions call. Not for users.
-
 use std::{ffi::c_void, future::Future, marker::PhantomData};
 
 use super::{AsyncBaml, Baml, BamlStr, BamlType, CallError, Names, Part, Str};
@@ -71,7 +69,6 @@ pub unsafe fn catch_async_start(ctx: *mut BamlCtx, f: impl FnOnce() -> *mut c_vo
     unsafe { on_thread_stack(ctx, || crate::__glue::catch_async_start(ctx, f)) }
 }
 
-/// A BAML type with one value, such as `"low"`.
 #[derive(Clone, Copy)]
 pub enum Literal {
     Str(&'static str),
@@ -143,7 +140,6 @@ pub unsafe fn type_union(
     }
 }
 
-/// Ends the decoding of a union whose value is none of its members.
 pub fn no_variant(name: &str) -> ! {
     panic!("BAML gave Rust a value that `{name}` has no variant for")
 }
@@ -310,7 +306,6 @@ where
                 ctx,
                 op: cx.op_ptr as *mut c_void,
             };
-            // Only the number, because `RawVal` is not `Send`.
             let ty = roots.hold(crate::__glue::arg(argv, return_type));
             let future = build(AsyncBaml::new(cx.op_ptr), roots.holding());
             async move {
@@ -323,8 +318,6 @@ where
     }
 }
 
-/// What an async function returned, as a value for `T`, and the entry that
-/// holds the exact type.
 struct Return<R, T>(R, u32, Names<T>);
 
 unsafe impl<T, R: IntoBaml<T>> __AsyncToRawVal for Return<R, T> {
@@ -333,11 +326,9 @@ unsafe impl<T, R: IntoBaml<T>> __AsyncToRawVal for Return<R, T> {
     }
 }
 
-/// What a function raised.
 struct Raise<E>(CallError<E>);
 
 impl<E: Thrown> Raise<E> {
-    /// The value, and whether it is a panic.
     unsafe fn encode(self, roots: Roots) -> (RawVal, bool) {
         match self.0 {
             CallError::Error(error) => (unsafe { error.throw(roots) }, false),

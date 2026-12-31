@@ -3,11 +3,11 @@
 // Cross-namespace and root-leaf-shortcut refs live under routing/.
 
 class Inner {
-  value int
+  value: int
 }
 
 class Outer {
-  inner Inner
+  inner: Inner
 }
 
 function make_outer(value: int) -> Outer {

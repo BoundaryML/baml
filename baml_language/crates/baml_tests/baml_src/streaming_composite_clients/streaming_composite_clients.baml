@@ -2,9 +2,19 @@
 // clients fail at the same two boundaries as real providers: while opening a
 // stream and while pulling its next event.
 
-function CompositeStreamSpec() -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `Return a short value. ${ctx.output_format()}`
+function CompositeStreamSpec_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CompositeStreamSpec",
+        target_function: CompositeStreamSpec,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Return a short value. ${ctx.output_format()}`,
+    }
+}
+
+function CompositeStreamSpec(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CompositeStreamSpec_spec().call(client = client, on_event = on_event)
 }
 
 class StreamProbe {
@@ -239,7 +249,7 @@ function scripted_client(
 }
 
 function composite_input() -> ai.ModelTurnInput {
-    let spec = CompositeStreamSpec@spec();
+    let spec = CompositeStreamSpec_spec();
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
@@ -848,11 +858,11 @@ function render_partials(stream: ai.stream.Stream<string>) -> string {
 function typed_partials_follow_member_batches_case() -> string {
     let batches = [["he", "l", "lo"]];
     let raw = render_partials(
-        ai.stream.from_spec(CompositeStreamSpec@spec(), client = backlog_client("raw", batches)),
+        ai.stream.from_spec(CompositeStreamSpec_spec(), client = backlog_client("raw", batches)),
     );
     let wrapped = render_partials(
         ai.stream.from_spec(
-            CompositeStreamSpec@spec(),
+            CompositeStreamSpec_spec(),
             client = no_backoff_retry(backlog_client("wrapped", batches)),
         ),
     );

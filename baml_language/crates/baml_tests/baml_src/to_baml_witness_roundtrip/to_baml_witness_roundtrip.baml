@@ -24,13 +24,14 @@ test "witnessed_to_baml_round_trip_preserves_the_definition_tuple" {
             "contract.baml": `
                 interface Named {
                     type Value
-                    name Self.Value
+                    name: Self.Value
                 }
             `,
             "person.baml": checked_source,
         },
     );
-    let compiled = compiled_package.get_class("root.Person");
+    let compiled = compiled_package.get_class("root.Person").as_type().as_class()
+        ?? throw "expected Person class";
 
     assert.is_true(original.implements(reflect.Type.of<root.Named<Value = string>>()));
     assert.is_true(original.as_type() != compiled.as_type());
@@ -50,7 +51,7 @@ test "same_named_runtime_declarations_are_rejected" {
 }
 
 test "minted_and_compiled_same_named_declarations_are_rejected" {
-    let package = reflect.Package.compile({ "original.baml": `class Choice { compiled string }` });
+    let package = reflect.Package.compile({ "original.baml": `class Choice { compiled: string }` });
     let compiled_choice = package.get_class("root.Choice");
     let minted_choice = reflect.Class.new("Choice", { "minted": int.type() });
     let combined = reflect.Union.new([compiled_choice, minted_choice]);

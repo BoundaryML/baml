@@ -8,7 +8,7 @@ enum Status {
 }
 
 class User {
-  name string
+  name: string
 
   function greet(self) -> string {
     self.name

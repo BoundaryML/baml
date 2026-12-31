@@ -131,7 +131,6 @@ interface ShiftRight<Rhs extends root.Concrete> requires root.Concrete {
     function shr(self, rhs: Rhs) -> Self.Output throws never;
 }
 
-// ==== int ====
 implement BitAnd<int> for int {
     type Output = int;
     function bit_and(self, rhs: int) -> int throws never {
@@ -202,7 +201,6 @@ implement ShiftRight<bigint> for int {
     }
 }
 
-// ==== bigint ====
 implement BitAnd<int> for bigint {
     type Output = bigint;
     function bit_and(self, rhs: int) -> bigint throws never {
