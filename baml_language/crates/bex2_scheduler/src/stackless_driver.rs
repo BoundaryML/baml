@@ -45,7 +45,7 @@ use bex2_heap_types::Value;
 
 use super::{
     ActiveOsWorkerGuard, BexScheduler, EXTERNAL_PUMPS, ExternalPumpFn, HAS_EXTERNAL_PUMPS,
-    Ordering, WorkerSlot, WorkerSlotGuard,
+    Ordering, PollDispatchCtx, WorkerSlot, WorkerSlotGuard, io_poller_wake_callback,
 };
 pub(super) use crate::task_stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
@@ -152,9 +152,16 @@ impl LocalCacheExtra {
     }
 }
 
+/// Driver steps charged as one safepoint poll by
+/// [`BexScheduler::charge_tick_step`]. A step costs about as much as 100
+/// back-edges, and a poll stands for 10,000.
+const TICK_STEPS_PER_POLL: u32 = 100;
+
 pub(super) struct WorkerSlotExtra {
     pub(super) turn_polls: AtomicU32,
     pub(super) tick_polls: AtomicU32,
+    /// Steps charged during the current tick (see [`BexScheduler::charge_tick_step`]).
+    tick_steps: AtomicU32,
     pub(super) tick_budget_bounded: AtomicBool,
 }
 
@@ -164,6 +171,7 @@ impl WorkerSlotExtra {
         Self {
             turn_polls: AtomicU32::new(0),
             tick_polls: AtomicU32::new(0),
+            tick_steps: AtomicU32::new(0),
             tick_budget_bounded: AtomicBool::new(false),
         }
     }
@@ -175,6 +183,7 @@ impl<'a> TickPollGuard<'a> {
     #[inline]
     fn enter(extra: &'a WorkerSlotExtra, bounded: bool) -> Self {
         extra.tick_polls.store(0, Ordering::Relaxed);
+        extra.tick_steps.store(0, Ordering::Relaxed);
         extra.tick_budget_bounded.store(bounded, Ordering::Relaxed);
         Self(extra)
     }
@@ -228,15 +237,18 @@ impl TaskTurn {
     #[inline]
     pub(super) fn should_yield_continuation(
         &self,
-        _sched: &BexScheduler,
+        sched: &BexScheduler,
         worker: &mut OSWorker,
     ) -> bool {
+        sched.charge_tick_step();
         // Preserve preemption budget across immediate continuations (e.g. tight
         // `sleep(0ns)` loops): charge fuel and yield back to the driver once fuel
         // or the turn time slice is exhausted.
         let remaining = worker.fuel().saturating_sub(1);
         worker.set_fuel(remaining);
-        remaining <= 0 || monotonic_now_ns().saturating_sub(self.start_ns) >= time_slice_ns()
+        remaining <= 0
+            || sched.tick_polls_exhausted()
+            || monotonic_now_ns().saturating_sub(self.start_ns) >= time_slice_ns()
     }
 }
 
@@ -476,6 +488,56 @@ impl BexScheduler {
             .push_back(item);
     }
 
+    /// Same as [`Self::enqueue_run_item`]: the single run queue is a FIFO.
+    #[inline]
+    pub(super) fn enqueue_run_item_last(&self, _slot: usize, item: RunItem) {
+        self.push_global(item);
+    }
+
+    /// Queues every ready I/O completion, in the order the poller reports them.
+    fn queue_ready_io(&self) {
+        let Some((ops, state)) = Self::active_io_poller() else {
+            return;
+        };
+        let mut ctx = PollDispatchCtx {
+            sched: ptr::from_ref(self),
+            push_to_global: true,
+            first_item: None,
+        };
+        // SAFETY: `ops` and `state` are registered for the process lifetime, and only
+        // the driver thread polls. `ctx` outlives each call.
+        while unsafe { (ops.has_waiters)(state) } != 0
+            && unsafe {
+                (ops.poll_nonblocking)(
+                    state,
+                    io_poller_wake_callback,
+                    (&raw mut ctx).cast::<c_void>(),
+                )
+            } != 0
+        {}
+    }
+
+    /// Charges one task turn, immediate continuation or external pump pass to the
+    /// tick's poll budget, so that a bounded tick ends even if the host clock
+    /// stands still and no task reaches a safepoint poll.
+    fn charge_tick_step(&self) {
+        let extra = &self.workers[0].extra;
+        let steps = extra.tick_steps.fetch_add(1, Ordering::Relaxed) + 1;
+        if steps == TICK_STEPS_PER_POLL {
+            extra.tick_steps.store(0, Ordering::Relaxed);
+            extra.tick_polls.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether a bounded tick has used up `max_tick_polls`.
+    fn tick_polls_exhausted(&self) -> bool {
+        let extra = &self.workers[0].extra;
+        let cap = max_tick_polls();
+        cap > 0
+            && extra.tick_budget_bounded.load(Ordering::Relaxed)
+            && extra.tick_polls.load(Ordering::Relaxed) >= cap
+    }
+
     fn push_front_run_item(&self, item: RunItem) {
         self.backend
             .run_queue
@@ -518,11 +580,7 @@ impl BexScheduler {
             .turn_polls
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
-        let tick = ws
-            .extra
-            .tick_polls
-            .fetch_add(1, Ordering::Relaxed)
-            .saturating_add(1);
+        ws.extra.tick_polls.fetch_add(1, Ordering::Relaxed);
         if ws.preempt_requested.load(Ordering::Acquire) {
             return true;
         }
@@ -531,9 +589,7 @@ impl BexScheduler {
         if slice != u64::MAX && turn_cap > 0 && turn >= turn_cap {
             return true;
         }
-        let tick_cap = max_tick_polls();
-        if ws.extra.tick_budget_bounded.load(Ordering::Relaxed) && tick_cap > 0 && tick >= tick_cap
-        {
+        if self.tick_polls_exhausted() {
             return true;
         }
         // Only called while a task runs, so `run_start_ns` holds its start
@@ -587,10 +643,7 @@ impl BexScheduler {
                 None => false,
                 Some(0) => items_run > 0,
                 Some(b) => {
-                    let tick_cap = max_tick_polls();
-                    (tick_cap > 0
-                        && self.workers[0].extra.tick_polls.load(Ordering::Relaxed) >= tick_cap)
-                        || monotonic_now_ns().saturating_sub(start) >= b
+                    self.tick_polls_exhausted() || monotonic_now_ns().saturating_sub(start) >= b
                 }
             }
         };
@@ -603,17 +656,19 @@ impl BexScheduler {
             self.poll_expired_timers();
             // Drain all ready I/O completions so bursty completions don't wait
             // behind full task turns.
-            while let Some(item) = self.try_poll_io_nonblocking() {
-                self.push_global(item);
-            }
+            self.queue_ready_io();
             let Some(item) = self.pop_run_item() else {
                 let pump_status = pump_external_runtimes();
                 if pump_status != ExternalPumpStatus::Idle {
                     self.poll_expired_timers();
-                    while let Some(io_item) = self.try_poll_io_nonblocking() {
-                        self.push_global(io_item);
-                    }
-                    if self.has_queued_items() || pump_status == ExternalPumpStatus::MoreWork {
+                    self.queue_ready_io();
+                    let has_queued_items = self.has_queued_items();
+                    if has_queued_items || pump_status == ExternalPumpStatus::MoreWork {
+                        self.charge_tick_step();
+                        if !has_queued_items {
+                            // The pass did the work of an item.
+                            items_run = items_run.wrapping_add(1);
+                        }
                         if budget_exhausted(items_run) {
                             return DriverStatus::Yielded;
                         }
@@ -626,6 +681,7 @@ impl BexScheduler {
                 self.push_front_run_item(item);
                 return DriverStatus::Yielded;
             }
+            self.charge_tick_step();
             self.execute_run_item(0, worker, item);
             if stop() {
                 return DriverStatus::Yielded;
@@ -676,10 +732,7 @@ impl BexScheduler {
                 None => false,
                 Some(0) => items_run > 0,
                 Some(b) => {
-                    let tick_cap = max_tick_polls();
-                    (tick_cap > 0
-                        && self.workers[0].extra.tick_polls.load(Ordering::Relaxed) >= tick_cap)
-                        || monotonic_now_ns().saturating_sub(start) >= b
+                    self.tick_polls_exhausted() || monotonic_now_ns().saturating_sub(start) >= b
                 }
             }
         };
@@ -705,6 +758,7 @@ impl BexScheduler {
                     break;
                 }
                 worker.poll_safepoint();
+                self.charge_tick_step();
                 self.execute_run_item(0, worker, item);
                 items_run = items_run.wrapping_add(1);
             }

@@ -108,6 +108,8 @@ pub use sync::{
     TaskIdInner, TryRecvOutcome, TrySendOutcome, extract_atomic_key_ids, instance_identity_id,
     snapshot_array_len_and_storage,
 };
+#[cfg(baml_loom)]
+pub use sync_primitives::WakeFlag;
 pub use task::{
     ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK,
     CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_BATCH, LOCAL_TASK_CACHE_CAP, MAX_TASK_SLAB_CHUNKS,

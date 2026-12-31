@@ -104,6 +104,19 @@ test "nested_any_fires_on_an_inner_input" {
     assert.is_true(nested_any_fires_on_an_inner_input())
 }
 
+// The middle composite is unreachable from the program, but still links the two.
+function nested_any_fires_after_garbage_collection() -> bool {
+    let inner = baml.spawn.CancelToken.new();
+    let outer = baml.spawn.CancelToken.any([baml.spawn.CancelToken.any([inner])]);
+    baml.sys.collect_garbage();
+    let _ = inner.cancel();
+    outer.is_cancelled()
+}
+
+test "nested_any_fires_after_garbage_collection" {
+    assert.is_true(nested_any_fires_after_garbage_collection())
+}
+
 // A spawn linked to a composite is cancelled by any input...
 function spawn_with_any_cancelled_by_an_input() -> int {
     let a = baml.spawn.CancelToken.new();

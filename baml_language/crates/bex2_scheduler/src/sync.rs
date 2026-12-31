@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, VecDeque},
     ptr::{self, NonNull},
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence},
     },
 };
@@ -241,33 +241,37 @@ impl CancelNode {
     ) -> bool {
         // SAFETY: `node` is a valid non-moving `CancelNode`.
         let n = unsafe { &*node };
+        let is_live = || {
+            n.generation.load(LoomOrdering::Acquire) == node_gen
+                && (n.flags.load(LoomOrdering::Acquire) & CANCEL_FLAG_DEAD) == 0
+        };
+        {
+            let _g = n.lock.lock();
+            if !is_live() {
+                return false;
+            }
+            // SAFETY: Protected by `n.lock`.
+            let tokens = unsafe { &mut (*n.parent_link.get()).ext_tokens };
+            // A child can get the same token from its spawn plan and from each
+            // finishing ancestor. Whoever added it also registers the task.
+            if tokens.iter().any(|held| Arc::ptr_eq(held, tok)) {
+                return n.is_cancelled();
+            }
+            tokens.push(Arc::clone(tok));
+        }
         if tok.register_task(n.owner_task(), node_gen) {
             // SAFETY: `node` is valid.
             unsafe { Self::cancel_subtree(node, node_gen, to_wake) };
             return true;
         }
-        let mut should_unregister = false;
-        {
+        // If the task finished in between, it unregistered before we registered.
+        let finished = {
             let _g = n.lock.lock();
-            let flags = n.flags.load(LoomOrdering::Acquire);
-            if n.generation.load(LoomOrdering::Acquire) != node_gen
-                || (flags & CANCEL_FLAG_DEAD) != 0
-            {
-                should_unregister = true;
-            } else {
-                // SAFETY: Protected by `n.lock`.
-                unsafe { (*n.parent_link.get()).ext_tokens.push(Arc::clone(tok)) };
-            }
-        }
-        if should_unregister {
+            !is_live()
+        };
+        if finished {
             tok.unregister_task(n.owner_task(), node_gen);
             return false;
-        }
-        // Re-check in case `tok.fire` raced with storing into `ext_tokens`.
-        if tok.is_cancelled() {
-            // SAFETY: `node` is valid.
-            unsafe { Self::cancel_subtree(node, node_gen, to_wake) };
-            return true;
         }
         n.is_cancelled()
     }
@@ -857,6 +861,10 @@ impl CancelNode {
 
 struct CancelTokenState {
     children: Vec<Weak<CancelTokenInner>>,
+    /// Tokens that fire this one. They only refer back weakly, so without this
+    /// an `any` between two tokens would die with the program's last reference
+    /// to it and cut them apart. Emptied when this token fires.
+    parents: Vec<Arc<CancelTokenInner>>,
     tasks: Vec<(*mut BexTask, u32)>,
 }
 
@@ -873,12 +881,30 @@ unsafe impl Send for CancelTokenInner {}
 // SAFETY: Concurrent access is synchronized by `cancelled` atomic and `state` mutex.
 unsafe impl Sync for CancelTokenInner {}
 
+impl Drop for CancelTokenInner {
+    /// Frees a chain of parents one at a time instead of recursively, since
+    /// `token = CancelToken.any([token, ..])` in a loop makes one of any length.
+    fn drop(&mut self) {
+        fn take_parents(token: &mut CancelTokenInner) -> Vec<Arc<CancelTokenInner>> {
+            let state = token.state.get_mut();
+            std::mem::take(&mut state.unwrap_or_else(PoisonError::into_inner).parents)
+        }
+        let mut pending = take_parents(self);
+        while let Some(parent) = pending.pop() {
+            if let Some(mut last) = Arc::into_inner(parent) {
+                pending.append(&mut take_parents(&mut last));
+            }
+        }
+    }
+}
+
 impl CancelTokenInner {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             cancelled: AtomicBool::new(false),
             state: Mutex::new(CancelTokenState {
                 children: Vec::new(),
+                parents: Vec::new(),
                 tasks: Vec::new(),
             }),
         })
@@ -901,6 +927,7 @@ impl CancelTokenInner {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    /// `child` keeps `parent` alive until it fires, so links must not form a cycle.
     pub fn link_child(parent: &Arc<Self>, child: &Arc<Self>) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
         if Arc::ptr_eq(parent, child) {
@@ -920,6 +947,12 @@ impl CancelTokenInner {
             guard.children.retain(|w| w.strong_count() > 0);
         }
         guard.children.push(Arc::downgrade(child));
+        drop(guard);
+        let mut child_state = child.state.lock().unwrap();
+        // A token that has fired needs no parents.
+        if !child.is_cancelled() {
+            child_state.parents.push(Arc::clone(parent));
+        }
         to_wake
     }
 
@@ -954,9 +987,12 @@ impl CancelTokenInner {
 
     fn drain_and_cascade(&self, to_wake: &mut Vec<(*mut BexTask, u32)>) {
         let mut stack: Vec<Arc<Self>> = Vec::new();
+        // Dropped at the end, with no token locked.
+        let mut parents: Vec<Arc<Self>> = Vec::new();
         {
             let mut guard = self.state.lock().unwrap();
             to_wake.append(&mut guard.tasks);
+            parents.append(&mut guard.parents);
             for weak in guard.children.drain(..) {
                 if let Some(child) = weak.upgrade() {
                     stack.push(child);
@@ -973,6 +1009,7 @@ impl CancelTokenInner {
             }
             let mut guard = node.state.lock().unwrap();
             to_wake.append(&mut guard.tasks);
+            parents.append(&mut guard.parents);
             for weak in guard.children.drain(..) {
                 if let Some(child) = weak.upgrade() {
                     stack.push(child);
@@ -1321,6 +1358,8 @@ impl SemaphoreCoordinator {
             };
             let mut idx = 0;
             while idx < queue.len() {
+                #[cfg(test)]
+                semaphore_tests::DRAIN_VISITS.with(|visits| visits.set(visits.get() + 1));
                 let entry = Arc::clone(&queue[idx]);
                 match entry.as_ref() {
                     SemWaitEntry::Single(hold) => {
@@ -1368,7 +1407,13 @@ impl SemaphoreCoordinator {
                             if semaphores.len() > 1 {
                                 granted_multis.push(entry);
                             }
+                        } else if semaphores.iter().any(|(s, _)| {
+                            s.id == sem_id && !s.has_room(s.active.load(Ordering::Relaxed), 1)
+                        }) {
+                            // No further waiter on `sem_id` can fit.
+                            break;
                         } else {
+                            // Waits for another semaphore: skip without blocking free slots!
                             idx += 1;
                         }
                     }
@@ -2410,6 +2455,47 @@ impl TraceRustPayload for ChannelInner {
 pub struct TaskIdInner(pub u64);
 
 const _: () = assert!(ptr::null::<BexTask>().is_null());
+
+#[cfg(test)]
+mod semaphore_tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    thread_local! {
+        /// Queue entries looked at by `drain_eligible_for_sems` on this thread.
+        pub(super) static DRAIN_VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn releasing_a_slot_does_not_scan_the_whole_queue() {
+        const WAITERS: usize = 1_000;
+        let coordinator = SemaphoreCoordinator::new();
+        let sem = SemaphoreInner::new(1, 1);
+        let task = |i: usize| ptr::without_provenance_mut::<BexTask>(i * 256);
+        let mut held = coordinator
+            .try_admit_spawn(&[Arc::clone(&sem)], task(1), 1)
+            .ok()
+            .expect("the semaphore is free");
+        for i in 2..WAITERS + 2 {
+            held = coordinator
+                .try_admit_spawn(&[Arc::clone(&sem)], task(i), 1)
+                .err()
+                .expect("the semaphore is full")
+                .0;
+        }
+        DRAIN_VISITS.set(0);
+        for i in 2..WAITERS + 2 {
+            let woken = coordinator.release_spawn_semaphores(&held);
+            assert_eq!(woken, [(task(i), 1)], "waiters are admitted in order");
+        }
+        let visits = DRAIN_VISITS.get();
+        assert!(
+            visits <= 2 * WAITERS,
+            "{visits} queue entries visited to admit {WAITERS} waiters"
+        );
+    }
+}
 
 #[cfg(test)]
 mod channel_unit_tests {

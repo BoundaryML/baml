@@ -311,6 +311,12 @@ impl BexStackArena {
             if mapped == libc::MAP_FAILED || mapped.is_null() {
                 return Err(io::Error::last_os_error());
             }
+            // With huge pages, touching one stack would back 2 MiB of the arena.
+            // SAFETY: `mapped..mapped+byte_len` is the mapping created above.
+            #[cfg(target_os = "linux")]
+            unsafe {
+                let _ = libc::madvise(mapped, byte_len, libc::MADV_NOHUGEPAGE);
+            }
             Ok(Self {
                 base: mapped.cast::<u8>(),
                 byte_len,

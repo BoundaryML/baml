@@ -660,8 +660,7 @@ impl SchedulerWakeGate {
                 if (*task).generation(Ordering::Acquire) != expected_gen {
                     return;
                 }
-                // SeqCst pairs with `drive_async_op` SeqCst check after TASK_PARKING.
-                (*task).io_notified.store(true, Ordering::SeqCst);
+                (*task).io_notified.set();
             }
             sched.wake_task(task, expected_gen);
         }
@@ -1640,10 +1639,12 @@ impl BexScheduler {
             unsafe { NativeFutureTask::poll_on_scheduler_stack(nf_ptr) }
         });
         if let Some(item) = re_enqueue {
-            self.enqueue_run_item(slot, item);
+            // It woke itself: let everything queued here run first.
+            self.enqueue_run_item_last(slot, item);
         }
     }
 
+    #[cfg(not(stackless))]
     fn try_poll_io_nonblocking(&self) -> Option<RunItem> {
         let (ops, state) = Self::active_io_poller()?;
         // SAFETY: `has_waiters` is a lock-free atomic check.
@@ -1803,25 +1804,23 @@ impl BexScheduler {
         min_ns
     }
 
+    /// Fires the expired timers of every heap.
     pub fn poll_expired_timers(&self) {
-        if let Some(slot) = self.current_worker_slot() {
-            self.poll_worker_timers(slot);
-        } else {
-            let earliest = self.min_global_timer_deadline();
-            if earliest == u64::MAX {
-                return;
-            }
-            let now = monotonic_now_ns();
-            if now < earliest {
-                return;
-            }
-            for s in 0..self.max_workers {
-                self.poll_worker_timers_with_now(s, now);
-            }
-            self.poll_external_timers_with_now(now);
+        let earliest = self.min_global_timer_deadline();
+        if earliest == u64::MAX {
+            return;
         }
+        let now = monotonic_now_ns();
+        if now < earliest {
+            return;
+        }
+        for s in 0..self.max_workers {
+            self.poll_worker_timers_with_now(s, now);
+        }
+        self.poll_external_timers_with_now(now);
     }
 
+    #[cfg(not(stackless))]
     #[inline]
     fn poll_worker_timers(&self, slot: usize) {
         let next = self.workers[slot].next_deadline_ns.load(Ordering::Acquire);
@@ -2439,20 +2438,17 @@ impl BexScheduler {
                                         cancelled: false,
                                     },
                                 );
-                            } else if let Some(fut) = value_as_future(t.future) {
-                                // SAFETY: Valid `FutureObject`.
-                                unsafe {
-                                    self.settle_future_fast(
-                                        slot,
-                                        fut,
-                                        FUTURE_ERROR,
-                                        msg,
-                                        Value::NULL,
-                                    );
-                                }
-                                self.report_task_failure(worker, task, msg);
+                                self.finish_and_free_spawned_task(slot, task);
+                            } else {
+                                self.settle_and_free_spawned_task(
+                                    slot,
+                                    worker,
+                                    task,
+                                    FUTURE_ERROR,
+                                    msg,
+                                    Value::NULL,
+                                );
                             }
-                            self.finish_and_free_spawned_task(slot, task);
                             return;
                         }
                     }
@@ -2644,16 +2640,7 @@ impl BexScheduler {
                     RtPanic::UserPanic(&format!("spawn body is not callable ({other:?})")),
                     Value::NULL,
                 );
-                // SAFETY: `task` is non-moving.
-                let t = unsafe { &mut *task };
-                if let Some(fut) = value_as_future(t.future) {
-                    // SAFETY: Valid `FutureObject`.
-                    unsafe {
-                        self.settle_future_fast(slot, fut, FUTURE_ERROR, exc, ctx);
-                    }
-                    self.report_task_failure(worker, task, exc);
-                }
-                self.finish_and_free_spawned_task(slot, task);
+                self.settle_and_free_spawned_task(slot, worker, task, FUTURE_ERROR, exc, ctx);
                 false
             }
         }
@@ -2676,14 +2663,16 @@ impl BexScheduler {
             self.finish_and_free_spawned_task(slot, task);
             return;
         }
-        if let Some(fut) = value_as_future(t.future) {
-            // SAFETY: Valid `FutureObject`; null payload/context defers exception allocation
-            // to `deliver_settled_future` so each awaiting task gets a fresh `Cancelled`.
-            unsafe {
-                self.settle_future_fast(slot, fut, FUTURE_CANCELLED, Value::NULL, Value::NULL);
-            }
-        }
-        self.finish_and_free_spawned_task(slot, task);
+        // Null payload/context defers exception allocation to `deliver_settled_future`
+        // so each awaiting task gets a fresh `Cancelled`.
+        self.settle_and_free_spawned_task(
+            slot,
+            worker,
+            task,
+            FUTURE_CANCELLED,
+            Value::NULL,
+            Value::NULL,
+        );
     }
 
     fn finish_task_cancel_node(&self, slot: Option<usize>, task: *mut BexTask) {
@@ -2771,17 +2760,49 @@ impl BexScheduler {
     }
 
     fn finish_and_free_spawned_task(&self, slot: Option<usize>, task: *mut BexTask) {
-        let on_done = unsafe { (*task).on_done.take() };
-        let (sem_wakes, atomic_wakes) = self.release_task_resources(slot, task);
-        // SAFETY: `task` is `TASK_DEAD`, stack released, cancel node finished.
-        unsafe { self.free_task_fast(slot, task) };
+        self.release_resources_and_wake(slot, task);
+        self.free_spawned_task(slot, task);
+    }
 
-        for (w, g) in sem_wakes {
+    /// Completes a spawned task that settles a future. Its semaphores, locks and
+    /// stack are released first, so whoever sees the settled future also sees
+    /// them free. The slot is freed last: until then it roots the future and the
+    /// result.
+    fn settle_and_free_spawned_task(
+        &self,
+        slot: Option<usize>,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+        status: u64,
+        value: Value,
+        context: Value,
+    ) {
+        self.release_resources_and_wake(slot, task);
+        // SAFETY: `task` is non-moving and exclusively ours until freed below.
+        if let Some(fut) = value_as_future(unsafe { (*task).future }) {
+            // SAFETY: Valid `FutureObject`.
+            unsafe { self.settle_future_fast(slot, fut, status, value, context) };
+            if status == FUTURE_ERROR {
+                self.report_task_failure(worker, task, value);
+            }
+        }
+        self.free_spawned_task(slot, task);
+    }
+
+    fn release_resources_and_wake(&self, slot: Option<usize>, task: *mut BexTask) {
+        let (sem_wakes, atomic_wakes) = self.release_task_resources(slot, task);
+        for (w, g) in sem_wakes.into_iter().chain(atomic_wakes) {
             self.wake_task(w, g);
         }
-        for (w, g) in atomic_wakes {
-            self.wake_task(w, g);
-        }
+    }
+
+    fn free_spawned_task(&self, slot: Option<usize>, task: *mut BexTask) {
+        // SAFETY: `task` is `TASK_DEAD`, stack released, cancel node finished.
+        let on_done = unsafe {
+            let on_done = (*task).on_done.take();
+            self.free_task_fast(slot, task);
+            on_done
+        };
         if let Some(cb) = on_done {
             cb();
         }
@@ -3468,31 +3489,14 @@ impl BexScheduler {
             return;
         }
 
-        if let Some(fut) = value_as_future(t.future) {
-            if t.has_exception != 0 {
-                let exc = t.thrown_value;
-                let ctx = t.thrown_context;
-                let status = if self.is_cancelled_exception(exc) {
-                    FUTURE_CANCELLED
-                } else {
-                    FUTURE_ERROR
-                };
-                // SAFETY: Valid `FutureObject`.
-                unsafe {
-                    self.settle_future_fast(slot, fut, status, exc, ctx);
-                }
-                if status == FUTURE_ERROR {
-                    self.report_task_failure(worker, task, exc);
-                }
-            } else {
-                let res = t.boot_out;
-                // SAFETY: Valid `FutureObject`.
-                unsafe {
-                    self.settle_future_fast(slot, fut, FUTURE_READY, res, Value::NULL);
-                }
-            }
-        }
-        self.finish_and_free_spawned_task(slot, task);
+        let (status, value, context) = if t.has_exception == 0 {
+            (FUTURE_READY, t.boot_out, Value::NULL)
+        } else if self.is_cancelled_exception(t.thrown_value) {
+            (FUTURE_CANCELLED, t.thrown_value, t.thrown_context)
+        } else {
+            (FUTURE_ERROR, t.thrown_value, t.thrown_context)
+        };
+        self.settle_and_free_spawned_task(slot, worker, task, status, value, context);
     }
 
     fn handle_await_slow(
@@ -3855,6 +3859,10 @@ impl BexScheduler {
         shielded: bool,
     ) -> StepNext {
         let ws = slot.map(|s| &self.workers[s]);
+        // Another task may have run since this one suspended.
+        // SAFETY: Exclusive ownership of `task`.
+        #[cfg(stackless)]
+        worker.set_top_fp(unsafe { (*task).sp });
         *worker.ext.current_task = task.cast::<c_void>();
         if let Some(ws) = ws {
             ws.preempt_requested.store(false, Ordering::Relaxed);
@@ -3909,9 +3917,9 @@ impl BexScheduler {
                 return StepNext::ContinueSameTask;
             }
 
-            // Clear `io_notified` with SeqCst BEFORE polling so any waker firing
-            // during `poll` sets `io_notified = true` and is observed below.
-            t.io_notified.store(false, Ordering::SeqCst);
+            // Clear BEFORE polling: `poll` then sees what earlier wakers wrote, and
+            // a waker firing during `poll` is observed below.
+            t.io_notified.clear();
 
             let mut out_val = Value::NULL;
             // Temporarily transfer `t.handling_ctx` to `worker.ext.handling_ctx` so any
@@ -3952,7 +3960,7 @@ impl BexScheduler {
                         Self::set_task_cancelled_exception(worker, task);
                         return StepNext::ContinueSameTask;
                     }
-                    if t.io_notified.load(Ordering::SeqCst) {
+                    if t.io_notified.is_set() {
                         let should_yield = match slot {
                             Some(s) => self.should_yield(s),
                             None => {
@@ -3973,7 +3981,7 @@ impl BexScheduler {
                     t.set_state(TASK_PARKING, Ordering::SeqCst);
                     if self.is_root_abandoned(task)
                         || (!shielded && t.is_cancelled())
-                        || t.io_notified.load(Ordering::SeqCst)
+                        || t.io_notified.is_set()
                     {
                         t.set_state(TASK_RUNNABLE, Ordering::Release);
                         continue;
@@ -4539,6 +4547,7 @@ pub unsafe extern "C" fn baml_rt_spawn_native_future(
     handle.into_raw()
 }
 
+/// Spawns on `gate`'s scheduler. Only a null `gate` means the current `OSWorker`'s.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_spawn_native_future_on_gate(
     gate: *const c_void,
@@ -4546,6 +4555,11 @@ pub unsafe extern "C" fn baml_rt_spawn_native_future_on_gate(
     poll_fn: CAbiNativeFuturePollFn,
     drop_fn: CAbiNativeFutureDropFn,
 ) -> *mut c_void {
+    if !gate.is_null() {
+        // SAFETY: Caller passes a valid `Arc<SchedulerWakeGate>` raw pointer.
+        let wake_gate = unsafe { &*gate.cast::<SchedulerWakeGate>() };
+        return unsafe { wake_gate.spawn_native_future_cabi(data, poll_fn, drop_fn) };
+    }
     if let Some(sched_ptr) = current_scheduler() {
         // SAFETY: `CURRENT_WORKER_SLOT` guarantees `sched_ptr` is live on this thread.
         let sched = unsafe { &*sched_ptr };
@@ -4555,11 +4569,6 @@ pub unsafe extern "C" fn baml_rt_spawn_native_future_on_gate(
             drop_fn,
         });
         return handle.into_raw();
-    }
-    if !gate.is_null() {
-        // SAFETY: Caller passes a valid `Arc<SchedulerWakeGate>` raw pointer.
-        let wake_gate = unsafe { &*gate.cast::<SchedulerWakeGate>() };
-        return unsafe { wake_gate.spawn_native_future_cabi(data, poll_fn, drop_fn) };
     }
     // SAFETY: Drop unscheduled payload safely without unwinding across C ABI.
     let _ = catch_unwind_swallow(|| unsafe {
@@ -4597,6 +4606,8 @@ pub unsafe extern "C" fn baml_rt_drop_wake_gate(gate: *const c_void) {
     }
 }
 
+/// Arms the timer on `wake_gate`'s scheduler. Only with a null gate, on `worker`'s, or
+/// else the current `OSWorker`'s.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_arm_native_timer_cancellable(
     worker: *mut OSWorker,
@@ -4605,6 +4616,11 @@ pub unsafe extern "C" fn baml_rt_arm_native_timer_cancellable(
     cb: unsafe extern "C" fn(*mut c_void),
     ctx: *mut c_void,
 ) -> u64 {
+    if !wake_gate.is_null() {
+        // SAFETY: Caller passes a valid `Arc<SchedulerWakeGate>` raw pointer.
+        let gate = unsafe { &*wake_gate.cast::<SchedulerWakeGate>() };
+        return unsafe { gate.arm_native_timer_cancellable(deadline_ns, cb, ctx) }.0;
+    }
     if !worker.is_null()
         && let Some(sched) = BexScheduler::from_worker(unsafe { &*worker })
     {
@@ -4615,14 +4631,11 @@ pub unsafe extern "C" fn baml_rt_arm_native_timer_cancellable(
         let sched = unsafe { &*sched_ptr };
         return sched.arm_native_timer_cancellable(deadline_ns, cb, ctx).0;
     }
-    if !wake_gate.is_null() {
-        // SAFETY: Caller passes a valid `Arc<SchedulerWakeGate>` raw pointer.
-        let gate = unsafe { &*wake_gate.cast::<SchedulerWakeGate>() };
-        return unsafe { gate.arm_native_timer_cancellable(deadline_ns, cb, ctx) }.0;
-    }
     0
 }
 
+/// Cancels a timer armed by [`baml_rt_arm_native_timer_cancellable`], on the scheduler
+/// that it picks for the same arguments.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_cancel_native_timer(
     worker: *mut OSWorker,
@@ -4633,6 +4646,11 @@ pub unsafe extern "C" fn baml_rt_cancel_native_timer(
     if !h.is_valid() {
         return 0;
     }
+    if !wake_gate.is_null() {
+        // SAFETY: Caller passes a valid `Arc<SchedulerWakeGate>` raw pointer.
+        let gate = unsafe { &*wake_gate.cast::<SchedulerWakeGate>() };
+        return u8::from(gate.cancel_timer(h));
+    }
     if !worker.is_null()
         && let Some(sched) = BexScheduler::from_worker(unsafe { &*worker })
     {
@@ -4642,11 +4660,6 @@ pub unsafe extern "C" fn baml_rt_cancel_native_timer(
         // SAFETY: `CURRENT_WORKER_SLOT` guarantees `sched_ptr` is live on this thread.
         let sched = unsafe { &*sched_ptr };
         return u8::from(sched.cancel_timer(h));
-    }
-    if !wake_gate.is_null() {
-        // SAFETY: Caller passes a valid `Arc<SchedulerWakeGate>` raw pointer.
-        let gate = unsafe { &*wake_gate.cast::<SchedulerWakeGate>() };
-        return u8::from(gate.cancel_timer(h));
     }
     0
 }

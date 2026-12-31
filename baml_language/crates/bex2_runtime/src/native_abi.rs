@@ -1710,7 +1710,7 @@ pub unsafe extern "C" fn baml_native_rt_async_poll(
     let worker = unsafe { &mut *worker_header };
     let task = worker.ext.current_task.cast::<BexTask>();
     if !task.is_null() {
-        unsafe { (*task).io_notified.store(false, Ordering::SeqCst) };
+        unsafe { (*task).io_notified.clear() };
     }
 
     let (waker_data, poll_fn, fut_ptr) = {

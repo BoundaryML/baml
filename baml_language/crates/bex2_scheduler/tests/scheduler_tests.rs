@@ -2922,3 +2922,740 @@ fn spawn_closure_direct_host_closure_populates_future_ty_without_runtime_hook() 
     );
     sched.detach();
 }
+
+// ----------------------------------------------------------------------------
+// Dispatch fairness, timers and shutdown
+// ----------------------------------------------------------------------------
+
+/// Runs `root` on a fresh `workers`-worker scheduler and returns its int result.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn run_int_root(
+    workers: usize,
+    globals: usize,
+    root: unsafe extern "C" fn(*mut OSWorker, *const Value, usize, *mut Value) -> *mut OSWorker,
+) -> i64 {
+    let rt = Runtime::new(globals, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), workers);
+    let result = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    sched.detach();
+    result.as_int().unwrap()
+}
+
+/// Two tasks that wake each other through channels must let a third, already
+/// queued task run on a one-worker scheduler.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn handoff_pair_does_not_starve_a_queued_task() {
+    static CLS: AtomicUsize = AtomicUsize::new(0);
+    static VICTIM_RAN: AtomicBool = AtomicBool::new(false);
+    static HANDOFFS: AtomicUsize = AtomicUsize::new(0);
+    const MAX_HANDOFFS: usize = 100_000;
+
+    unsafe fn ping_pong(mut w: *mut OSWorker, tx: usize, rx: usize) -> *mut OSWorker {
+        while !VICTIM_RAN.load(Ordering::SeqCst) && HANDOFFS.load(Ordering::SeqCst) < MAX_HANDOFFS {
+            let ch = unsafe { (&*w).get_global(tx) };
+            (w, _) = unsafe { helper_channel_send(w, ch, Value::int(1), 0) };
+            let ch = unsafe { (&*w).get_global(rx) };
+            (w, _, _) = unsafe { helper_channel_recv(w, ch, 0) };
+            HANDOFFS.fetch_add(1, Ordering::SeqCst);
+        }
+        // Release the partner, which may still wait for one more message.
+        let ch = unsafe { (&*w).get_global(tx) };
+        unsafe { helper_channel_send(w, ch, Value::int(1), monotonic_now_ns() + 1) }.0
+    }
+    unsafe extern "C" fn ping(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        unsafe { ping_pong(w, 0, 1) }
+    }
+    unsafe extern "C" fn pong(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        unsafe { ping_pong(w, 1, 0) }
+    }
+    unsafe extern "C" fn victim(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        VICTIM_RAN.store(true, Ordering::SeqCst);
+        w
+    }
+    unsafe extern "C" fn root(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        for slot in 0..2 {
+            let ch = unsafe { helper_channel_new(w, CLS.load(Ordering::Acquire) as *const u8, 1) };
+            unsafe { (&mut *w).set_global(slot, ch) };
+        }
+        w = unsafe { helper_spawn_global(w, ping, 3) };
+        w = unsafe { helper_spawn_global(w, victim, 2) };
+        w = unsafe { helper_spawn_global(w, pong, 4) };
+        (w, _) = unsafe { helper_await_global(w, 2) };
+        unsafe { *out = Value::int(i64::try_from(HANDOFFS.load(Ordering::SeqCst)).unwrap()) };
+        w
+    }
+
+    let cls = TestClassBox::new("Channel", 0, ClassKind::RUST);
+    CLS.store(cls.as_raw() as usize, Ordering::Release);
+    let handoffs = run_int_root(1, 8, root);
+    assert!(
+        handoffs < 100,
+        "the queued task waited for {handoffs} handoffs"
+    );
+}
+
+/// A native future that wakes itself on every poll must let a native future
+/// queued on the same worker run.
+#[test]
+fn self_waking_native_future_does_not_starve_a_queued_one() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    const MAX_POLLS: usize = 100_000;
+
+    struct SelfWaker {
+        sched: std::sync::Weak<Scheduler>,
+        polls: usize,
+        victim_ran: Arc<AtomicBool>,
+        done: std::sync::mpsc::Sender<usize>,
+    }
+    impl Future for SelfWaker {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.polls == 0 {
+                let ran = Arc::clone(&self.victim_ran);
+                let sched = self.sched.upgrade().unwrap();
+                drop(sched.spawn_native_future(async move { ran.store(true, Ordering::SeqCst) }));
+            }
+            self.polls += 1;
+            if self.victim_ran.load(Ordering::SeqCst) || self.polls == MAX_POLLS {
+                self.done.send(self.polls).unwrap();
+                return Poll::Ready(());
+            }
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let (done, polls) = std::sync::mpsc::channel();
+    drop(sched.spawn_native_future(SelfWaker {
+        sched: Arc::downgrade(&sched),
+        polls: 0,
+        victim_ran: Arc::new(AtomicBool::new(false)),
+        done,
+    }));
+    let serving = Arc::clone(&sched);
+    let server = thread::spawn(move || {
+        let mut worker = OSWorker::new(rt);
+        serving.serve(&mut worker);
+    });
+    let polls = polls.recv_timeout(Duration::from_secs(10)).unwrap();
+    sched.request_shutdown();
+    server.join().unwrap();
+    assert!(polls < 100, "the queued future waited for {polls} polls");
+}
+
+/// The root task starts before the preemption monitor does. Its first run must
+/// still be preempted for the task it spawned.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn first_run_of_the_root_task_is_preempted() {
+    static CHILD_RAN: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn child(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        CHILD_RAN.store(true, Ordering::SeqCst);
+        w
+    }
+    unsafe extern "C" fn root(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        w = unsafe { helper_spawn_global(w, child, 0) };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !CHILD_RAN.load(Ordering::SeqCst) && Instant::now() < deadline {
+            // The check compiled code makes on every loop iteration.
+            if unsafe { (*w).stack_limit().load(Ordering::SeqCst) } == usize::MAX {
+                w = unsafe { task_yield(w) };
+            }
+            std::hint::spin_loop();
+        }
+        unsafe { *out = Value::int(i64::from(CHILD_RAN.load(Ordering::SeqCst))) };
+        w
+    }
+
+    assert_eq!(run_int_root(1, 1, root), 1, "the root was never preempted");
+}
+
+/// A worker that fires a timer armed on another worker runs the task it woke
+/// before any work it steals.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn task_woken_by_a_stolen_timer_runs_before_stolen_work() {
+    static BLOCKER_STARTED: AtomicBool = AtomicBool::new(false);
+    static RELEASE_BLOCKER: AtomicBool = AtomicBool::new(false);
+    static SLEEPER_WOKE: AtomicBool = AtomicBool::new(false);
+    static RAN_FIRST: AtomicUsize = AtomicUsize::new(0);
+
+    fn wait_for(flag: &AtomicBool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !flag.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "timed out");
+            thread::yield_now();
+        }
+    }
+    unsafe extern "C" fn blocker(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        BLOCKER_STARTED.store(true, Ordering::SeqCst);
+        wait_for(&RELEASE_BLOCKER);
+        w
+    }
+    unsafe extern "C" fn sleeper(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        w = unsafe { task_sleep_ns(w, 5_000_000, false) };
+        SLEEPER_WOKE.store(true, Ordering::SeqCst);
+        w
+    }
+    unsafe extern "C" fn stealable(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        if !SLEEPER_WOKE.load(Ordering::SeqCst) {
+            RAN_FIRST.fetch_add(1, Ordering::SeqCst);
+        }
+        w
+    }
+    unsafe extern "C" fn root(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        // Occupy the other worker, then let the sleeper arm its timer on this one.
+        w = unsafe { helper_spawn_global(w, blocker, 0) };
+        wait_for(&BLOCKER_STARTED);
+        w = unsafe { helper_spawn_global(w, sleeper, 1) };
+        w = unsafe { task_yield(w) };
+        w = unsafe { helper_spawn_global(w, stealable, 2) };
+        w = unsafe { helper_spawn_global(w, stealable, 3) };
+        // The timer expires while this worker is busy. The other one then finds
+        // both the timer and the queued tasks here.
+        thread::sleep(Duration::from_millis(20));
+        RELEASE_BLOCKER.store(true, Ordering::SeqCst);
+        wait_for(&SLEEPER_WOKE);
+        for slot in 0..4 {
+            (w, _) = unsafe { helper_await_global(w, slot) };
+        }
+        unsafe { *out = Value::int(i64::try_from(RAN_FIRST.load(Ordering::SeqCst)).unwrap()) };
+        w
+    }
+
+    assert_eq!(
+        run_int_root(2, 4, root),
+        0,
+        "stolen tasks ran before the task whose timer had expired"
+    );
+}
+
+/// The worker blocked in the I/O poller also watches the timers. When it leaves
+/// with a task to run, another worker must take over.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn timers_stay_watched_when_the_poller_takes_a_task() {
+    use std::ffi::c_void;
+
+    use bex2_scheduler::{IoPollerOps, IoWakeCallbackFn, register_io_poller_raw};
+
+    static TASK: AtomicUsize = AtomicUsize::new(0);
+    static GENERATION: AtomicU32 = AtomicU32::new(0);
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    static READY: AtomicBool = AtomicBool::new(false);
+    static KICKED: AtomicBool = AtomicBool::new(false);
+    static SLEPT_MS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn poll_nonblocking(
+        _state: *mut c_void,
+        _cb: IoWakeCallbackFn,
+        _ctx: *mut c_void,
+    ) -> usize {
+        0
+    }
+    /// Reports the one waiter ready 10 ms into a wait that has a timeout, that
+    /// is once the timer is armed.
+    unsafe extern "C" fn poll_blocking(
+        _state: *mut c_void,
+        _waker: *mut c_void,
+        timeout_ns: u64,
+        cb: IoWakeCallbackFn,
+        ctx: *mut c_void,
+    ) -> usize {
+        let start = Instant::now();
+        let timeout = Duration::from_nanos(timeout_ns.min(5_000_000_000));
+        while !KICKED.swap(false, Ordering::SeqCst) && start.elapsed() < timeout {
+            if timeout_ns != u64::MAX
+                && start.elapsed() > Duration::from_millis(10)
+                && WAITING.swap(false, Ordering::SeqCst)
+            {
+                READY.store(true, Ordering::SeqCst);
+                let task = TASK.load(Ordering::SeqCst) as *mut u8;
+                unsafe { cb(ctx, task, GENERATION.load(Ordering::SeqCst), ptr::null()) };
+                return 1;
+            }
+            thread::sleep(Duration::from_micros(200));
+        }
+        0
+    }
+    unsafe extern "C" fn waker_new(_state: *mut c_void) -> *mut c_void {
+        ptr::dangling_mut::<u8>().cast()
+    }
+    unsafe extern "C" fn waker_free(_waker: *mut c_void) {}
+    unsafe extern "C" fn wake(_waker: *mut c_void) {
+        KICKED.store(true, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn has_waiters(_state: *mut c_void) -> u8 {
+        u8::from(WAITING.load(Ordering::SeqCst))
+    }
+    static POLLER: IoPollerOps = IoPollerOps {
+        poll_nonblocking,
+        poll_blocking,
+        waker_new,
+        waker_free,
+        wake,
+        has_waiters,
+    };
+
+    unsafe extern "C" fn poll_op(worker: *mut OSWorker, _op: *mut c_void, _out: *mut Value) -> u64 {
+        if READY.load(Ordering::SeqCst) {
+            return NATIVE_ASYNC_DONE;
+        }
+        let task = unsafe { (&*worker).ext.current_task.cast::<BexTask>() };
+        TASK.store(task as usize, Ordering::SeqCst);
+        GENERATION.store(
+            unsafe { (*task).generation(Ordering::Acquire) },
+            Ordering::SeqCst,
+        );
+        WAITING.store(true, Ordering::SeqCst);
+        NATIVE_ASYNC_WAIT
+    }
+    unsafe extern "C" fn drop_op(_worker: *mut OSWorker, _op: *mut c_void) {}
+    static ASYNC_OPS: NativeAsyncOps = NativeAsyncOps {
+        poll: poll_op,
+        drop_op,
+    };
+
+    unsafe extern "C" fn io_then_busy(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        let op = ptr::dangling_mut::<u8>().cast();
+        (w, _) = unsafe { task_async_await(w, op, false) };
+        thread::sleep(Duration::from_millis(500));
+        w
+    }
+    unsafe extern "C" fn sleeper(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        let start = Instant::now();
+        w = unsafe { task_sleep_ns(w, 50_000_000, false) };
+        SLEPT_MS.store(
+            usize::try_from(start.elapsed().as_millis()).unwrap(),
+            Ordering::SeqCst,
+        );
+        w
+    }
+    unsafe extern "C" fn root(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        w = unsafe { helper_spawn_global(w, sleeper, 0) };
+        w = unsafe { helper_spawn_global(w, io_then_busy, 1) };
+        (w, _) = unsafe { helper_await_global(w, 0) };
+        (w, _) = unsafe { helper_await_global(w, 1) };
+        unsafe { *out = Value::int(i64::try_from(SLEPT_MS.load(Ordering::SeqCst)).unwrap()) };
+        w
+    }
+
+    unsafe { register_native_async_ops(&raw const ASYNC_OPS) };
+    assert!(unsafe { register_io_poller_raw(&raw const POLLER, ptr::null_mut()) });
+    let slept = run_int_root(4, 2, root);
+    assert!(READY.load(Ordering::SeqCst));
+    assert!(slept < 300, "a 50 ms sleep took {slept} ms");
+}
+
+/// Spawning on a scheduler that has shut down must not start threads that
+/// nothing will ever stop.
+#[test]
+fn spawn_after_shutdown_does_not_leak_the_scheduler() {
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(rt, 2);
+    drop(sched.spawn_native_future(async {}));
+    sched.shutdown_background_workers(&mut worker);
+    drop(sched.spawn_native_future(async {}));
+    let weak = Arc::downgrade(&sched);
+    drop(sched);
+    assert_eq!(weak.strong_count(), 0);
+}
+
+/// The preemption monitor alone does not keep a scheduler alive.
+#[test]
+fn preemption_monitor_does_not_keep_the_scheduler_alive() {
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = Scheduler::with_worker_count(rt, 1);
+    drop(sched.spawn_native_future(async {}));
+    let weak = Arc::downgrade(&sched);
+    drop(sched);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while weak.strong_count() != 0 {
+        assert!(std::time::Instant::now() < deadline, "leaked the scheduler");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A timer or future given a gate belongs to that gate's scheduler, even when
+/// the call comes from another scheduler's worker.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn a_gate_decides_the_scheduler_of_timers_and_futures() {
+    use std::{ffi::c_void, sync::atomic::AtomicU64};
+
+    use bex2_scheduler::{
+        TimerHandle, baml_rt_arm_native_timer_cancellable, baml_rt_cancel_native_timer,
+        baml_rt_drop_native_future_handle, baml_rt_spawn_native_future_on_gate, current_scheduler,
+    };
+
+    static GATE_A: AtomicUsize = AtomicUsize::new(0);
+    static GATE_B: AtomicUsize = AtomicUsize::new(0);
+    static TIMER_A: AtomicU64 = AtomicU64::new(0);
+    static TIMER_B: AtomicU64 = AtomicU64::new(0);
+    static POLLED_ON: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn no_callback(_ctx: *mut c_void) {}
+    unsafe extern "C" fn record_scheduler(_data: *mut c_void, _waker: *const c_void) -> u8 {
+        let sched = current_scheduler().map_or(1, |s| s as usize);
+        POLLED_ON.store(sched, Ordering::SeqCst);
+        0
+    }
+    unsafe fn arm(gate: &AtomicUsize) -> u64 {
+        unsafe {
+            baml_rt_arm_native_timer_cancellable(
+                ptr::null_mut(),
+                gate.load(Ordering::SeqCst) as *const c_void,
+                monotonic_now_ns() + 60_000_000_000,
+                no_callback,
+                ptr::null_mut(),
+            )
+        }
+    }
+    unsafe extern "C" fn root_on_a(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        TIMER_A.store(unsafe { arm(&GATE_A) }, Ordering::SeqCst);
+        unsafe { *out = Value::int(0) };
+        w
+    }
+    unsafe extern "C" fn root_on_b(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        TIMER_B.store(unsafe { arm(&GATE_B) }, Ordering::SeqCst);
+        let gate_a = GATE_A.load(Ordering::SeqCst) as *const c_void;
+        let cancelled = unsafe {
+            baml_rt_cancel_native_timer(ptr::null_mut(), gate_a, TIMER_A.load(Ordering::SeqCst))
+        };
+        let future = unsafe {
+            baml_rt_spawn_native_future_on_gate(
+                gate_a,
+                ptr::null_mut(),
+                record_scheduler,
+                no_callback,
+            )
+        };
+        unsafe { baml_rt_drop_native_future_handle(future) };
+        unsafe { *out = Value::int(i64::from(cancelled)) };
+        w
+    }
+
+    let start = || {
+        let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let worker = OSWorker::new(Arc::clone(&rt));
+        (worker, Scheduler::with_worker_count(rt, 1))
+    };
+    let (mut worker_a, a) = start();
+    let (mut worker_b, b) = start();
+    let (gate_a, gate_b) = (a.wake_gate(), b.wake_gate());
+    GATE_A.store(Arc::as_ptr(&gate_a) as usize, Ordering::SeqCst);
+    GATE_B.store(Arc::as_ptr(&gate_b) as usize, Ordering::SeqCst);
+
+    unsafe { a.run_rust_root_task(&mut worker_a, root_on_a, ptr::null(), 0) };
+    let cancelled = unsafe { b.run_rust_root_task(&mut worker_b, root_on_b, ptr::null(), 0) };
+    assert_eq!(cancelled.as_int(), Some(1));
+    assert!(!gate_a.cancel_timer(TimerHandle(TIMER_A.load(Ordering::SeqCst))));
+    assert!(gate_b.cancel_timer(TimerHandle(TIMER_B.load(Ordering::SeqCst))));
+
+    // The future waits in A's queue until A runs again.
+    assert_eq!(POLLED_ON.load(Ordering::SeqCst), 0);
+    let serving = Arc::clone(&a);
+    let server = thread::spawn(move || {
+        let mut worker = OSWorker::new(Arc::clone(&serving.runtime));
+        serving.serve(&mut worker);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while POLLED_ON.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the future never ran");
+        thread::yield_now();
+    }
+    a.request_shutdown();
+    server.join().unwrap();
+    assert_eq!(POLLED_ON.load(Ordering::SeqCst), Arc::as_ptr(&a) as usize);
+}
+
+// ----------------------------------------------------------------------------
+// Completion order, cancel tokens and stacks
+// ----------------------------------------------------------------------------
+
+/// A task gives back its semaphores before its future settles, so code that
+/// awaited it never finds them still taken.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+mod semaphores_release_before_the_future_settles {
+    use std::{ffi::c_void, sync::OnceLock};
+
+    use bex2_scheduler::SemaphoreInner;
+
+    use super::*;
+
+    static SEM: OnceLock<Arc<SemaphoreInner>> = OnceLock::new();
+    static FINISH: AtomicBool = AtomicBool::new(false);
+    static HELD_AT_SETTLE: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    /// Takes the semaphore as a `Plan.semaphores` spawn does.
+    unsafe fn hold_semaphore(w: *mut OSWorker) {
+        let sem = SEM.get().unwrap();
+        sem.active.fetch_add(1, Ordering::SeqCst);
+        let task = unsafe { (&*w).ext.current_task.cast::<BexTask>() };
+        unsafe { (*task).held_semaphores = vec![(Arc::clone(sem), 1)] };
+    }
+
+    /// Runs inside settlement, between the future's final state and the
+    /// return to the finishing task's scheduler step.
+    unsafe extern "C" fn on_settle(_ctx: *mut c_void) {
+        HELD_AT_SETTLE.store(SEM.get().unwrap().active_count(), Ordering::SeqCst);
+    }
+
+    #[test]
+    fn seen_from_a_settle_callback() {
+        unsafe extern "C" fn child(
+            mut w: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            _out: *mut Value,
+        ) -> *mut OSWorker {
+            unsafe { hold_semaphore(w) };
+            while !FINISH.load(Ordering::SeqCst) {
+                w = unsafe { task_yield(w) };
+            }
+            w
+        }
+        unsafe extern "C" fn root(
+            mut w: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            out: *mut Value,
+        ) -> *mut OSWorker {
+            w = unsafe { helper_spawn_global(w, child, 0) };
+            let sched = Scheduler::from_worker(unsafe { &*w }).unwrap();
+            let fut = value_as_raw_ptr(unsafe { (&*w).get_global(0) }).cast::<FutureObject>();
+            let pending =
+                unsafe { sched.register_future_callback(fut, on_settle, ptr::null_mut()) };
+            assert!(pending);
+            FINISH.store(true, Ordering::SeqCst);
+            (w, _) = unsafe { helper_await_global(w, 0) };
+            unsafe { *out = Value::int(0) };
+            w
+        }
+        SEM.set(SemaphoreInner::new(1, 1)).ok().unwrap();
+        run_int_root(2, 1, root);
+        assert_eq!(HELD_AT_SETTLE.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn seen_from_an_await_on_another_worker() {
+        unsafe extern "C" fn child(
+            w: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            _out: *mut Value,
+        ) -> *mut OSWorker {
+            unsafe { hold_semaphore(w) };
+            w
+        }
+        unsafe extern "C" fn root(
+            mut w: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            out: *mut Value,
+        ) -> *mut OSWorker {
+            let sem = SEM.get().unwrap();
+            let mut early = 0;
+            for _ in 0..200_000 {
+                w = unsafe { helper_spawn_global(w, child, 0) };
+                (w, _) = unsafe { helper_await_global(w, 0) };
+                if sem.active_count() != 0 {
+                    early += 1;
+                    while sem.active_count() != 0 {
+                        std::hint::spin_loop();
+                    }
+                }
+            }
+            unsafe { *out = Value::int(early) };
+            w
+        }
+        SEM.set(SemaphoreInner::new(1, 1)).ok().unwrap();
+        assert_eq!(run_int_root(2, 1, root), 0);
+    }
+}
+
+/// `any` of an `any` still fires after the program drops the token between them.
+#[test]
+fn nested_any_token_fires_after_the_middle_token_is_dropped() {
+    let source = CancelTokenInner::new();
+    let outer = {
+        let middle = CancelTokenInner::any(&[Arc::clone(&source)]);
+        CancelTokenInner::any(&[middle])
+    };
+    assert!(source.fire(&mut Vec::new()));
+    assert!(outer.is_cancelled());
+}
+
+/// `token = any([token, ..])` in a loop builds a chain that must not be dropped
+/// recursively.
+#[test]
+fn long_any_token_chain_drops_without_overflowing_the_stack() {
+    let source = CancelTokenInner::new();
+    let mut token = Arc::clone(&source);
+    for _ in 0..200_000 {
+        token = CancelTokenInner::any(&[token]);
+    }
+    drop(token);
+    assert!(source.fire(&mut Vec::new()));
+}
+
+/// Each task of a chain inherits the token of the one that spawned it, and is
+/// also given it directly. The token must not pile up along the chain.
+#[test]
+fn a_token_is_held_once_along_a_spawn_chain() {
+    use bex2_scheduler::CancelNode;
+
+    let node = |i: usize| {
+        let node = Box::new(CancelNode::new(ptr::without_provenance_mut::<BexTask>(
+            i * 16,
+        )));
+        node.activate(1);
+        Box::into_raw(node)
+    };
+    let token = CancelTokenInner::new();
+    let mut wakes = Vec::new();
+    let mut current = node(1);
+    unsafe { CancelNode::attach_ext_token(current, 1, &token, &mut wakes) };
+    for i in 2..50 {
+        let next = node(i);
+        // The steps of a spawn with a token, then of the parent finishing.
+        let outcome = unsafe {
+            CancelNode::link_child(current, 1, next, 1, 0, &mut wakes);
+            CancelNode::attach_ext_token(next, 1, &token, &mut wakes);
+            CancelNode::finish_node(current, || {})
+        };
+        assert_eq!(outcome.ext_tokens.len(), 1);
+        for held in &outcome.ext_tokens {
+            held.unregister_task(unsafe { (*current).owner_task() }, 1);
+        }
+        for (child, child_gen) in outcome.escaped_children {
+            for held in &outcome.ext_tokens {
+                unsafe { CancelNode::attach_ext_token(child, child_gen, held, &mut wakes) };
+            }
+        }
+        drop(unsafe { Box::from_raw(current) });
+        current = next;
+    }
+    assert!(wakes.is_empty());
+    // One registration, so firing reaches the last task once.
+    assert!(token.fire(&mut wakes));
+    assert_eq!(wakes, vec![(unsafe { (*current).owner_task() }, 1)]);
+    drop(unsafe { Box::from_raw(current) });
+}
+
+/// Huge pages would back each lightly used stack with 2 MiB of memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn stack_arenas_opt_out_of_huge_pages() {
+    if !std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists() {
+        return;
+    }
+    let pool = StackPool::with_guard_pages(128 * 1024, 1, false);
+    let stack = pool.acquire_task_stack();
+    let addr = stack.stack_lo() as usize;
+    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let mut in_arena = false;
+    for line in smaps.lines() {
+        if let Some((start, end)) = line
+            .split_once(' ')
+            .and_then(|(range, _)| range.split_once('-'))
+            && let (Ok(start), Ok(end)) = (
+                usize::from_str_radix(start, 16),
+                usize::from_str_radix(end, 16),
+            )
+        {
+            in_arena = (start..end).contains(&addr);
+        } else if in_arena && let Some(flags) = line.strip_prefix("VmFlags:") {
+            assert!(flags.split_whitespace().any(|f| f == "nh"), "{line}");
+            return;
+        }
+    }
+    panic!("no mapping holds the stack");
+}
