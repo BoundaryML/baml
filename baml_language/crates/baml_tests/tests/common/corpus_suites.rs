@@ -1000,6 +1000,15 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
+
+            e2e_baml_suite_json_general_map_boundaries:
+                root = "baml_src",
+                suite = "json_general_map_boundaries",
+                files = ["json_general_map_boundaries/json_general_map_boundaries.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
         }
     };
 }

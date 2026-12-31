@@ -586,6 +586,8 @@ pub(crate) fn literal_value(w: &mut OSWorker, lit: &Literal) -> Value {
     }
 }
 
+const KEY_MISMATCH: &str = "map key does not match its key type: ";
+
 /// The map key of type `ty` that the JSON object key `key` spells.
 fn decode_key(w: &mut OSWorker, key: &str, ty: &Ty, aliased: bool) -> Result<Value, String> {
     // A key of any type but `string` spells the scalar without quotes.
@@ -617,6 +619,7 @@ fn decode_key(w: &mut OSWorker, key: &str, ty: &Ty, aliased: bool) -> Result<Val
                     Err(e) => last = e,
                 }
             }
+            let last = last.trim_start_matches(KEY_MISMATCH);
             return Err(format!("key `{key}` did not match union key type ({last})"));
         }
         _ => quoted,
@@ -631,7 +634,7 @@ fn decode_key(w: &mut OSWorker, key: &str, ty: &Ty, aliased: bool) -> Result<Val
         return Err(format!("expected {kind} map key, got `{key}`"));
     }
     decode_scalar(w, scalar, ty, aliased, &|message| {
-        Some(Box::new(DecodeErr::new(message.to_string())))
+        Some(Box::new(DecodeErr::new(format!("{KEY_MISMATCH}{message}"))))
     })
     .map_err(|e| e.map_or_else(String::new, |e| e.message))
 }
