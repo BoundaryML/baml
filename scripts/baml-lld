@@ -57,6 +57,11 @@ SOURCES = {
         "https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz",
         "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8",
     ),
+    # Linux only: LTO links take over twice as long with musl's allocator.
+    "mimalloc": (
+        "https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.3.tar.gz",
+        "c588f4c202a6e009258125f163b4964a435aa2c9abc0f158de2a7c8d2682e684",
+    ),
 }
 # lld and LLVMSupport include headers from `libunwind` and `libc`; neither is built.
 LLVM_DIRS = ("cmake", "libc", "libunwind", "lld", "llvm", "third-party")
@@ -190,7 +195,7 @@ def platform_options(target: str, work: Path) -> dict:
                 "-static -fuse-ld=lld -stdlib=libc++ --rtlib=compiler-rt --unwindlib=libunwind "
                 "-Wl,--icf=safe -Wl,-z,stack-size=8388608"
             ),
-            "CMAKE_CXX_STANDARD_LIBRARIES": "-lc++abi",
+            "CMAKE_CXX_STANDARD_LIBRARIES": f"{work}/prefix/lib/libmimalloc.a -lc++abi",
             "LLVM_ENABLE_PIC": "OFF",
             "LLVM_DEFAULT_TARGET_TRIPLE": f"{arch}-unknown-linux-musl",
         }
@@ -205,6 +210,7 @@ def platform_options(target: str, work: Path) -> dict:
         "CMAKE_CXX_COMPILER": "cl",
         "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
         "CMAKE_POLICY_DEFAULT_CMP0091": "NEW",
+        "LLVM_ENABLE_RPMALLOC": "ON",
         "LLVM_DEFAULT_TARGET_TRIPLE": target,
     }
 
@@ -244,7 +250,8 @@ def build_here(target: str, work: Path, out: Path) -> None:
         shutil.rmtree(prefix)
     library = {"CMAKE_BUILD_TYPE": "Release", "CMAKE_INSTALL_PREFIX": str(prefix), "CMAKE_INSTALL_LIBDIR": "lib"}
     for name in SOURCES:
-        fetch_source(name, work)
+        if name != "mimalloc" or "linux" in target:
+            fetch_source(name, work)
     cmake("zlib", ".", {**library, "ZLIB_BUILD_SHARED": "OFF", "ZLIB_BUILD_TESTING": "OFF"}, "install")
     cmake(
         "zstd",
@@ -254,6 +261,20 @@ def build_here(target: str, work: Path, out: Path) -> None:
     )
     # The static zlib is named differently on Windows.
     (zlib,) = (p for p in (prefix / "lib").iterdir() if p.suffix in (".a", ".lib") and "zstd" not in p.name)
+    if "linux" in target:
+        cmake(
+            "mimalloc",
+            ".",
+            {
+                **library,
+                "MI_BUILD_OBJECT": "OFF",
+                "MI_BUILD_SHARED": "OFF",
+                "MI_BUILD_TESTS": "OFF",
+                "MI_INSTALL_TOPLEVEL": "ON",
+                "MI_LIBC_MUSL": "ON",
+            },
+            "install",
+        )
     build = cmake(
         "llvm",
         "llvm",
@@ -300,6 +321,7 @@ def write_licenses(target: str, work: Path, out: Path) -> None:
         ("Zstandard", (work / "zstd" / "LICENSE").read_text(encoding="utf-8")),
     ]
     if "linux" in target:
+        sections.append(("mimalloc", (work / "mimalloc" / "LICENSE").read_text(encoding="utf-8")))
         sections.append(("musl libc", MUSL_LICENSE.read_text(encoding="utf-8")))
     text = f"baml-lld is LLVM's lld {LLVM_VERSION}, built from {SOURCES['llvm'][0]}\nwithout source changes. It contains:\n"
     for title, body in sections:
