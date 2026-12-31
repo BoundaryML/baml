@@ -1049,12 +1049,7 @@ unsafe fn read_str_and_char_len<'a>(val: Value) -> Option<(&'a str, usize)> {
     match layout {
         ObjectLayout::SmallString => {
             let s = unsafe { small_string_as_str(&*ptr.cast::<SmallStringObject>()) };
-            let char_len = if s.is_ascii() {
-                s.len()
-            } else {
-                s.chars().count()
-            };
-            Some((s, char_len))
+            Some((s, s.chars().count()))
         }
         ObjectLayout::String => {
             let obj = unsafe { &*ptr.cast::<StringObject>() };
@@ -1073,30 +1068,8 @@ unsafe fn read_str_and_char_len<'a>(val: Value) -> Option<(&'a str, usize)> {
 
 /// Returns the UTF-8 character count of a BAML string.
 pub unsafe fn string_len(val: Value) -> i64 {
-    let Some(layout) = (unsafe { value_layout(val) }) else {
-        return 0;
-    };
-    let ptr = value_as_raw_ptr(val);
     #[allow(clippy::cast_possible_wrap)]
-    match layout {
-        ObjectLayout::SmallString => {
-            let s = unsafe { small_string_as_str(&*ptr.cast::<SmallStringObject>()) };
-            if s.is_ascii() {
-                s.len() as i64
-            } else {
-                s.chars().count() as i64
-            }
-        }
-        ObjectLayout::String => {
-            let s = unsafe { &*ptr.cast::<StringObject>() };
-            s.char_len as i64
-        }
-        ObjectLayout::StringSlice => {
-            let s = unsafe { &*ptr.cast::<StringSliceObject>() };
-            i64::from(s.char_len)
-        }
-        _ => 0,
-    }
+    unsafe { read_str_and_char_len(val) }.map_or(0, |(_, char_len)| char_len as i64)
 }
 
 /// Returns the UTF-8 byte length of a BAML string.
@@ -1132,80 +1105,51 @@ pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -
     let Some((s, char_count)) = (unsafe { read_str_and_char_len(val) }) else {
         return w.alloc_string_val("");
     };
-    #[allow(clippy::cast_possible_wrap)]
-    let clamp = |idx: i64| -> usize {
-        if idx < 0 {
-            let shifted = (char_count as i64).saturating_add(idx);
-            usize::try_from(shifted).map_or(0, |v| v.min(char_count))
-        } else {
-            usize::try_from(idx).map_or(char_count, |v| v.min(char_count))
-        }
-    };
-    let c_start = clamp(start);
-    let c_end = clamp(end).max(c_start);
-    let char_len = c_end - c_start;
-
+    let c_start = clamp_slice_index(start, char_count);
+    let c_end = clamp_slice_index(end, char_count).max(c_start);
     let (byte_start, byte_end) = if char_count == s.len() {
         // Pure ASCII: 1 char == 1 byte, O(1) with zero UTF-8 scans.
         (c_start, c_end)
-    } else if char_len == 0 {
-        (0, 0)
     } else {
-        let byte_start = s
-            .char_indices()
-            .nth(c_start)
-            .map_or(s.len(), |(idx, _)| idx);
-        let rel_end = s[byte_start..]
-            .char_indices()
-            .nth(char_len)
-            .map_or(s.len() - byte_start, |(idx, _)| idx);
-        (byte_start, byte_start + rel_end)
+        let byte_start = char_to_byte(s, c_start);
+        let byte_end = if c_end == char_count {
+            s.len()
+        } else {
+            byte_start + char_to_byte(&s[byte_start..], c_end - c_start)
+        };
+        (byte_start, byte_end)
     };
-    let byte_len = byte_end - byte_start;
-
-    if byte_len <= SmallStringObject::MAX_LEN {
-        let mut buf = [0u8; SmallStringObject::MAX_LEN];
-        buf[..byte_len].copy_from_slice(&s.as_bytes()[byte_start..byte_end]);
-        let sub = std::str::from_utf8(&buf[..byte_len]).unwrap_or("");
-        return w.alloc_string_val(sub);
-    }
-
-    match unsafe { value_layout(val) } {
-        Some(ObjectLayout::String) => {
-            let p = value_as_raw_ptr(val).cast::<StringObject>();
-            if let Some(shared) = unsafe { (*p).text.clone() }
-                && let (Ok(off_u32), Ok(len_u32), Ok(char_u32)) = (
-                    u32::try_from(byte_start),
-                    u32::try_from(byte_len),
-                    u32::try_from(char_len),
-                )
-            {
-                return w.alloc_string_slice_val(shared, off_u32, len_u32, char_u32);
+    let sub = &s[byte_start..byte_end];
+    if sub.len() > SmallStringObject::MAX_LEN {
+        let raw = value_as_raw_ptr(val);
+        let (text, base) = match unsafe { value_layout(val) } {
+            Some(ObjectLayout::String) => (unsafe { &(*raw.cast::<StringObject>()).text }, 0),
+            Some(ObjectLayout::StringSlice) => {
+                let slice = unsafe { &*raw.cast::<StringSliceObject>() };
+                (&slice.text, slice.offset as usize)
             }
-            let owned = s[byte_start..byte_end].to_owned();
-            w.alloc_string_val(&owned)
-        }
-        Some(ObjectLayout::StringSlice) => {
-            let p = value_as_raw_ptr(val).cast::<StringSliceObject>();
-            let base_off = unsafe { (*p).offset as usize };
-            let abs_start = base_off.saturating_add(byte_start);
-            if let Some(shared) = unsafe { (*p).text.clone() }
-                && let (Ok(off_u32), Ok(len_u32), Ok(char_u32)) = (
-                    u32::try_from(abs_start),
-                    u32::try_from(byte_len),
-                    u32::try_from(char_len),
-                )
-            {
-                return w.alloc_string_slice_val(shared, off_u32, len_u32, char_u32);
-            }
-            let owned = s[byte_start..byte_end].to_owned();
-            w.alloc_string_val(&owned)
-        }
-        _ => {
-            let owned = s[byte_start..byte_end].to_owned();
-            w.alloc_string_val(&owned)
+            _ => (&None, 0),
+        };
+        if let Some(text) = text
+            && let (Ok(offset), Ok(byte_len), Ok(char_len)) = (
+                u32::try_from(base + byte_start),
+                u32::try_from(sub.len()),
+                u32::try_from(c_end - c_start),
+            )
+        {
+            return w.alloc_string_slice_val(text.clone(), offset, byte_len, char_len);
         }
     }
+    w.alloc_string_val(sub)
+}
+
+/// The byte offset of character `n` of `s`, or its length if there are fewer.
+fn char_to_byte(s: &str, n: usize) -> usize {
+    let mut chars = s.chars();
+    if n > 0 {
+        chars.nth(n - 1);
+    }
+    s.len() - chars.as_str().len()
 }
 
 /// Splits a BAML string into an array of single-character `SmallStringObject`s in O(N).

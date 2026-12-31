@@ -5331,3 +5331,33 @@ fn local_arrays_release_the_storage_they_outgrow() {
         "a released array is empty, not broken"
     );
 }
+
+#[test]
+fn string_slice_finds_character_bounds_in_non_ascii_text() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
+    let text = "a\u{e9}\u{4e2d}\u{1f600}z".repeat(30);
+    let chars: Vec<char> = text.chars().collect();
+    let val = w.alloc_string_val(&text);
+    w.push_root(val);
+    for start in [0, 1, 31, 32, 33, 64, 97, 149, 150] {
+        for end in [0, 1, 32, 65, 149, 150, 9999] {
+            let cur = w.get_root(0);
+            let got = unsafe {
+                string_slice(
+                    &mut w,
+                    cur,
+                    i64::try_from(start).unwrap(),
+                    i64::try_from(end).unwrap(),
+                )
+            };
+            let end = end.min(chars.len()).max(start);
+            let want: String = chars[start..end].iter().collect();
+            assert_eq!(unsafe { read_str(got) }, Some(want.as_str()));
+            assert_eq!(
+                unsafe { string_len(got) },
+                i64::try_from(end - start).unwrap()
+            );
+        }
+    }
+    w.pop_roots_to(0);
+}
