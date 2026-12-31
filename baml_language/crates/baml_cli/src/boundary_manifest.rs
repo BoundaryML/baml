@@ -30,6 +30,7 @@ use baml_bcu::{
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
+use baml_native_plan::hook_scan::HookScan;
 use serde_json::{Value as Json, json};
 
 const EXPORT_PACKAGES_ENV: &str = "BAML_BOUNDARY_EXPORT_PACKAGES";
@@ -925,17 +926,46 @@ fn interface_targets(
     (!out.is_empty()).then_some(out)
 }
 
+/// Every method the runtime itself may call while it compares, hashes, renders,
+/// encodes or decodes a value: the implementations of the interfaces of
+/// `baml.ops` and `baml.hash`, and of `ToString`, `ToJson` and `FromJson`.
+/// The language's own packages are left out. Every program links them, so a
+/// single one of theirs that can wait would mark every `==` and map access.
+fn runtime_hooks(linked: &LinkedMirProgram) -> Vec<FuncId> {
+    let is_hook_interface = |iface: TypeDefId| {
+        let (package, def) = linked.type_def(iface);
+        let namespace: Vec<&str> = def.namespace.iter().map(baml_db::Name::as_str).collect();
+        linked.package(*package).display_name.as_str() == "baml"
+            && match namespace.as_slice() {
+                ["ops" | "hash"] => true,
+                [] => matches!(def.name.as_str(), "ToString" | "ToJson" | "FromJson"),
+                _ => false,
+            }
+    };
+    linked
+        .impl_rules
+        .iter()
+        .filter(|(pkg, rule)| {
+            linked.package(*pkg).kind == PackageKind::Ordinary && is_hook_interface(rule.interface)
+        })
+        .flat_map(|(_, rule)| rule.methods.iter().map(|(_, f)| *f))
+        .collect()
+}
+
 /// Which functions can wait (sleep, await, spawn, do I/O, call a function
 /// value or a Rust `async` function), transitively over direct calls.
-/// Conservative: a call through a function value counts as waiting. An
-/// interface call on a nominal interface is followed to every
-/// implementation of the method in the program (and the interface's
-/// default), so it waits only when one of them can; the two calls of a
-/// `for` over a list or a map (`Iterable.iter` on the container,
-/// `Iterator.next` on the iterator it returned) go straight to the
+/// Conservative: a call through a function value counts as waiting. A body
+/// that hands values to the runtime where it can call back into the program
+/// (`==`, map operations, `to_string`, JSON) counts as calling every
+/// implementation in [`runtime_hooks`]. An interface call on a nominal
+/// interface is followed to every implementation of the method in the program
+/// (and the interface's default), so it waits only when one of them can; the
+/// two calls of a `for` over a list or a map (`Iterable.iter` on the
+/// container, `Iterator.next` on the iterator it returned) go straight to the
 /// standard library's own iterators.
 pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]) -> Vec<bool> {
     let it = Iteration::new(linked);
+    let hooks = runtime_hooks(linked);
     let mut waits = vec![false; count];
     let mut callers: HashMap<u32, Vec<u32>> = HashMap::new();
     for (raw, wait) in waits.iter_mut().enumerate() {
@@ -955,6 +985,9 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
                         .is_some_and(|r| r.directives.has(baml_db::RustDirective::Async))
             }
             MirFunctionKind::Bytecode(body) => {
+                if HookScan::of(body).may_suspend() {
+                    hooks.iter().copied().for_each(&mut edge);
+                }
                 let local_of = |op: &Operand| match op {
                     Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => Some(l.0),
                     _ => None,
