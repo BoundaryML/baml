@@ -19,7 +19,7 @@
 //! `rust function` declarations, for which the compiler makes no call entry
 //! (trampoline).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 
 use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalTypeDecl, TypeDefId,
@@ -119,7 +119,6 @@ pub(crate) struct ExportPlan {
     /// Functions of other packages left out, by reason (counts).
     others_left_out: HashMap<&'static str, usize>,
     root_package: String,
-    coverage: Json,
 }
 
 /// An export that is a method of an `implements` block on a class: the
@@ -320,6 +319,13 @@ fn names_of(linked: &LinkedMirProgram, fid: FuncId) -> Option<(String, String, O
     }
 }
 
+/// Whether `f` is true of a template directly inside `t`.
+fn any_child(t: &TyTemplate, mut f: impl FnMut(&TyTemplate) -> bool) -> bool {
+    let mut any = false;
+    t.for_each_child(&mut |child| any = any || f(child));
+    any
+}
+
 /// Returns true if `tid` is a `rust class` or a class whose fields transitively
 /// hold a `rust class` (such as `baml.http.Response` holding `ResponseBody`, or
 /// `baml.csv.Reader` holding `baml.fs.File`).
@@ -343,20 +349,12 @@ fn class_holds_rust_handle(
         seen: &mut HashSet<TypeDefId>,
     ) -> bool {
         match t {
-            TyTemplate::Class(id, args) => {
-                class_holds_rust_handle(linked, *id, seen)
-                    || args
-                        .iter()
-                        .any(|a| template_holds_rust_handle(linked, a, seen))
-            }
-            TyTemplate::List(i) => template_holds_rust_handle(linked, i, seen),
-            TyTemplate::Map { key, value } => {
-                template_holds_rust_handle(linked, key, seen)
-                    || template_holds_rust_handle(linked, value, seen)
-            }
-            TyTemplate::Tuple(ts) | TyTemplate::Union(ts) => ts
-                .iter()
-                .any(|x| template_holds_rust_handle(linked, x, seen)),
+            TyTemplate::Class(id, _) if class_holds_rust_handle(linked, *id, seen) => true,
+            TyTemplate::Class(..)
+            | TyTemplate::List(_)
+            | TyTemplate::Map { .. }
+            | TyTemplate::Tuple(_)
+            | TyTemplate::Union(_) => any_child(t, |t| template_holds_rust_handle(linked, t, seen)),
             _ => false,
         }
     }
@@ -371,123 +369,90 @@ fn class_holds_rust_handle(
 /// a host that receives e.g. a `baml.net.TcpStream` or `baml.fs.File` from a
 /// user function can always call its methods without extra pack flags.
 fn reachable_handle_classes(linked: &LinkedMirProgram, root_funcs: &[FuncId]) -> HashSet<String> {
-    let root = linked.root_package;
-    let mut visited_classes: HashSet<TypeDefId> = HashSet::new();
-    let mut handle_classes: HashSet<TypeDefId> = HashSet::new();
-    let mut queue: VecDeque<TypeDefId> = VecDeque::new();
-
-    fn visit_template(
-        linked: &LinkedMirProgram,
-        t: &TyTemplate,
-        root: PackageIdx,
-        visited_classes: &mut HashSet<TypeDefId>,
-        handle_classes: &mut HashSet<TypeDefId>,
-        queue: &mut VecDeque<TypeDefId>,
-    ) {
-        match t {
-            TyTemplate::Class(id, args) => {
-                for a in args {
-                    visit_template(linked, a, root, visited_classes, handle_classes, queue);
-                }
-                if visited_classes.insert(*id) {
-                    let (pkg, td) = linked.type_def(*id);
-                    if *pkg != root
-                        && !matches!(
-                            linked.package(*pkg).kind,
-                            PackageKind::Language(baml_db::LangPackage::Ai)
-                        )
-                        && class_holds_rust_handle(linked, *id, &mut HashSet::new())
-                        && handle_classes.insert(*id)
-                    {
-                        queue.push_back(*id);
-                    }
-                    if let LocalTypeDecl::Class(c) = &td.decl {
-                        for f in &c.fields {
-                            visit_template(
-                                linked,
-                                &f.template,
-                                root,
-                                visited_classes,
-                                handle_classes,
-                                queue,
-                            );
-                        }
-                    }
-                }
-            }
-            TyTemplate::List(i) => {
-                visit_template(linked, i, root, visited_classes, handle_classes, queue);
-            }
-            TyTemplate::Map { key, value } => {
-                visit_template(linked, key, root, visited_classes, handle_classes, queue);
-                visit_template(linked, value, root, visited_classes, handle_classes, queue);
-            }
-            TyTemplate::Tuple(ts) | TyTemplate::Union(ts) => {
-                for x in ts {
-                    visit_template(linked, x, root, visited_classes, handle_classes, queue);
-                }
-            }
-            TyTemplate::Function {
-                params,
-                ret,
-                throws,
-            } => {
-                for p in params {
-                    visit_template(linked, &p.ty, root, visited_classes, handle_classes, queue);
-                }
-                visit_template(linked, ret, root, visited_classes, handle_classes, queue);
-                visit_template(linked, throws, root, visited_classes, handle_classes, queue);
-            }
-            TyTemplate::Future(v, e) => {
-                visit_template(linked, v, root, visited_classes, handle_classes, queue);
-                visit_template(linked, e, root, visited_classes, handle_classes, queue);
-            }
-            _ => {}
-        }
+    struct Reached<'l> {
+        linked: &'l LinkedMirProgram,
+        visited: HashSet<TypeDefId>,
+        handles: HashSet<TypeDefId>,
+        /// Handle classes whose methods are not visited yet.
+        queue: VecDeque<TypeDefId>,
     }
 
-    let visit_func = |fid: FuncId,
-                      visited_classes: &mut HashSet<TypeDefId>,
-                      handle_classes: &mut HashSet<TypeDefId>,
-                      queue: &mut VecDeque<TypeDefId>| {
-        if let Some(sig) = &linked.func(fid).1.body.signature {
-            for t in sig
-                .param_types
-                .iter()
-                .chain([&sig.return_type, &sig.throws_type])
+    impl Reached<'_> {
+        fn visit_func(&mut self, fid: FuncId) {
+            if let Some(sig) = &self.linked.func(fid).1.body.signature {
+                for t in sig
+                    .param_types
+                    .iter()
+                    .chain([&sig.return_type, &sig.throws_type])
+                {
+                    self.visit(t);
+                }
+            }
+        }
+
+        fn visit(&mut self, t: &TyTemplate) {
+            if matches!(
+                t,
+                TyTemplate::Interface(..) | TyTemplate::AssociatedTypeProjection { .. }
+            ) {
+                return;
+            }
+            t.for_each_child(&mut |child| self.visit(child));
+            let TyTemplate::Class(id, _) = t else {
+                return;
+            };
+            if !self.visited.insert(*id) {
+                return;
+            }
+            let (pkg, td) = self.linked.type_def(*id);
+            if *pkg != self.linked.root_package
+                && !matches!(
+                    self.linked.package(*pkg).kind,
+                    PackageKind::Language(baml_db::LangPackage::Ai)
+                )
+                && class_holds_rust_handle(self.linked, *id, &mut HashSet::new())
+                && self.handles.insert(*id)
             {
-                visit_template(linked, t, root, visited_classes, handle_classes, queue);
+                self.queue.push_back(*id);
+            }
+            if let LocalTypeDecl::Class(c) = &td.decl {
+                for f in &c.fields {
+                    self.visit(&f.template);
+                }
             }
         }
-    };
-
-    for &fid in root_funcs {
-        visit_func(fid, &mut visited_classes, &mut handle_classes, &mut queue);
     }
-    while let Some(cid) = queue.pop_front() {
-        let methods: Vec<FuncId> = match &linked.type_def(cid).1.decl {
-            LocalTypeDecl::Class(c) => c.methods.iter().map(|(_, f)| *f).collect(),
-            _ => Vec::new(),
-        };
-        for fid in methods {
-            visit_func(fid, &mut visited_classes, &mut handle_classes, &mut queue);
+
+    let mut reached = Reached {
+        linked,
+        visited: HashSet::new(),
+        handles: HashSet::new(),
+        queue: VecDeque::new(),
+    };
+    for &fid in root_funcs {
+        reached.visit_func(fid);
+    }
+    while let Some(cid) = reached.queue.pop_front() {
+        if let LocalTypeDecl::Class(c) = &linked.type_def(cid).1.decl {
+            for (_, fid) in &c.methods {
+                reached.visit_func(*fid);
+            }
         }
         for (_, rule) in &linked.impl_rules {
             if impl_class(rule) == Some(cid) {
                 for (_, fid) in &rule.methods {
-                    visit_func(*fid, &mut visited_classes, &mut handle_classes, &mut queue);
+                    reached.visit_func(*fid);
                 }
                 if let LocalTypeDecl::Interface(decl) = &linked.type_def(rule.interface).1.decl {
-                    for m in &decl.methods {
-                        if let Some(fid) = m.default {
-                            visit_func(fid, &mut visited_classes, &mut handle_classes, &mut queue);
-                        }
+                    for fid in decl.methods.iter().filter_map(|m| m.default) {
+                        reached.visit_func(fid);
                     }
                 }
             }
         }
     }
-    handle_classes
+    reached
+        .handles
         .into_iter()
         .map(|cid| type_path(linked, cid))
         .collect()
@@ -558,9 +523,8 @@ pub(crate) fn plan_exports_for_targets(
         not_exported: Vec::new(),
         others_left_out: HashMap::new(),
         root_package: linked.package(root).display_name.to_string(),
-        coverage: coverage(linked),
     };
-    let mut unimplemented = UnimplementedReach::new(linked);
+    let unimplemented = unimplemented_reach(linked);
     let mut ordered: Vec<Candidate> = Vec::new();
     // The rule of every method an `implements` block provides.
     let impl_of: HashMap<FuncId, usize> = linked
@@ -649,7 +613,7 @@ pub(crate) fn plan_exports_for_targets(
                 MirFunctionKind::Builtin { rust: Some(_), .. }
                     if !lf.body.lambdas.is_empty() && runs_natively(linked, fid) => {}
                 MirFunctionKind::Builtin { rust: Some(_), .. } if !runs_natively(linked, fid) => {
-                    // Fall through to `unimplemented.reach(fid)` below so the
+                    // Fall through to `unimplemented` below so the
                     // `not_exported` reason names the unimplemented builtin.
                 }
                 _ => {
@@ -660,18 +624,8 @@ pub(crate) fn plan_exports_for_targets(
             // A function that surely reaches (through static calls) a
             // `rust function` the native runtime does not implement would
             // panic when called: left out, naming the builtin.
-            if let Some(builtin) = unimplemented.reach(fid) {
-                if is_root {
-                    plan.not_exported.push((
-                        qualified.clone(),
-                        format!(
-                            "not available natively: reaches `{builtin}`, which the native \
-                             runtime does not implement"
-                        ),
-                    ));
-                } else {
-                    *plan.others_left_out.entry(WHY_UNIMPLEMENTED).or_default() += 1;
-                }
+            if let Some(&builtin) = unimplemented.get(&fid) {
+                plan.leave_out_unimplemented(linked, is_root, &qualified, builtin);
                 continue;
             }
             // The root package's methods after its free functions, the
@@ -734,18 +688,8 @@ pub(crate) fn plan_exports_for_targets(
             if !matches!(linked.func(fid).1.body.kind, MirFunctionKind::Bytecode(_)) {
                 continue;
             }
-            if let Some(builtin) = unimplemented.reach(fid) {
-                if is_root {
-                    plan.not_exported.push((
-                        name.clone(),
-                        format!(
-                            "not available natively: reaches `{builtin}`, which the native \
-                             runtime does not implement"
-                        ),
-                    ));
-                } else {
-                    *plan.others_left_out.entry(WHY_UNIMPLEMENTED).or_default() += 1;
-                }
+            if let Some(&builtin) = unimplemented.get(&fid) {
+                plan.leave_out_unimplemented(linked, is_root, &name, builtin);
                 continue;
             }
             let group = if is_root { 1 } else { 2 };
@@ -766,12 +710,34 @@ pub(crate) fn plan_exports_for_targets(
     }
     plan.types = type_roots(linked, &plan.funcs);
     if let Some(path) = baml_env::os_var(PLAN_OUT_ENV) {
-        let _ = std::fs::write(path, plan_json(&plan).to_string());
+        let _ = std::fs::write(path, plan_json(linked, &plan).to_string());
     }
     plan
 }
 
 impl ExportPlan {
+    fn leave_out_unimplemented(
+        &mut self,
+        linked: &LinkedMirProgram,
+        is_root: bool,
+        name: &str,
+        builtin: FuncId,
+    ) {
+        if !is_root {
+            *self.others_left_out.entry(WHY_UNIMPLEMENTED).or_default() += 1;
+            return;
+        }
+        let builtin =
+            names_of(linked, builtin).map_or_else(|| format!("#{}", builtin.raw()), |(_, q, _)| q);
+        self.not_exported.push((
+            name.to_string(),
+            format!(
+                "not available natively: reaches `{builtin}`, which the native \
+                 runtime does not implement"
+            ),
+        ));
+    }
+
     pub(crate) fn roots(&self) -> CompileRoots {
         CompileRoots {
             funcs: self.funcs.iter().map(|(fid, _)| *fid).collect(),
@@ -794,12 +760,12 @@ impl ExportPlan {
 }
 
 /// The plan as JSON, for `BAML_BOUNDARY_PLAN_OUT` (tests and reports).
-fn plan_json(plan: &ExportPlan) -> Json {
+fn plan_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Json {
     json!({
         "exported": plan.funcs.iter().map(|(_, q)| q).collect::<Vec<_>>(),
         "not_exported": plan.not_exported.iter().map(|(n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),
         "other_packages_left_out": plan.others_left_out,
-        "coverage": plan.coverage,
+        "coverage": coverage(linked),
     })
 }
 
@@ -872,33 +838,21 @@ fn reaches_host_types(
     host_value: Option<TypeDefId>,
     seen: &mut HashSet<TypeDefId>,
 ) -> bool {
-    let mut r = |t: &TyTemplate| reaches_host_types(linked, t, host_value, seen);
     match t {
-        TyTemplate::Function { .. } | TyTemplate::Unknown => true,
-        TyTemplate::Class(id, args) => {
-            if Some(*id) == host_value {
-                return true;
-            }
-            if args.iter().any(&mut r) {
-                return true;
-            }
-            if !seen.insert(*id) {
-                return false;
-            }
-            match &linked.type_def(*id).1.decl {
-                LocalTypeDecl::Class(c) => c
-                    .fields
-                    .iter()
-                    .any(|f| reaches_host_types(linked, &f.template, host_value, seen)),
-                _ => false,
-            }
+        TyTemplate::Function { .. }
+        | TyTemplate::Unknown
+        | TyTemplate::Interface(..)
+        | TyTemplate::Future(..) => true,
+        TyTemplate::Class(id, _) if Some(*id) == host_value => true,
+        TyTemplate::AssociatedTypeProjection { .. } => false,
+        _ => {
+            any_child(t, |t| reaches_host_types(linked, t, host_value, seen))
+                || matches!(t, TyTemplate::Class(id, _) if seen.insert(*id)
+                    && matches!(&linked.type_def(*id).1.decl, LocalTypeDecl::Class(c) if c
+                        .fields
+                        .iter()
+                        .any(|f| reaches_host_types(linked, &f.template, host_value, seen))))
         }
-        TyTemplate::Interface(..) => true,
-        TyTemplate::List(i) => r(i),
-        TyTemplate::Map { key, value } => r(key) || r(value),
-        TyTemplate::Tuple(ts) | TyTemplate::Union(ts) => ts.iter().any(r),
-        TyTemplate::Future(..) => true,
-        _ => false,
     }
 }
 
@@ -1287,35 +1241,8 @@ fn pin_projections(t: &TyTemplate, bounds: &[Vec<RuntimeInterfaceBound>]) -> TyT
             walk(t, bounds, depth + 1);
             return;
         }
-        let mut child = |t: &mut TyTemplate| walk(t, bounds, depth + 1);
-        match t {
-            TyTemplate::List(inner) => child(inner),
-            TyTemplate::Map { key, value, .. } => {
-                child(key);
-                child(value);
-            }
-            TyTemplate::Union(ts) | TyTemplate::Tuple(ts) | TyTemplate::Class(_, ts) => {
-                ts.iter_mut().for_each(child);
-            }
-            TyTemplate::Interface(_, args, assoc) => {
-                args.iter_mut().for_each(&mut child);
-                assoc.iter_mut().for_each(|(_, ty)| child(ty));
-            }
-            TyTemplate::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                params.iter_mut().for_each(|p| child(&mut p.ty));
-                child(ret);
-                child(throws);
-            }
-            TyTemplate::Future(v, e) => {
-                child(v);
-                child(e);
-            }
-            _ => {}
+        if !matches!(t, TyTemplate::AssociatedTypeProjection { .. }) {
+            t.for_each_child_mut(&mut |t| walk(t, bounds, depth + 1));
         }
     }
     let mut out = t.clone();
@@ -1499,105 +1426,27 @@ fn impl_params(mut j: Json) -> Json {
     j
 }
 
-/// A recursive alias's body (a realized type) as template JSON.
-fn realized_json(linked: &LinkedMirProgram, t: &RealizedTy) -> Json {
-    let all = |ts: &[RealizedTy]| {
-        ts.iter()
-            .map(|t| realized_json(linked, t))
-            .collect::<Vec<_>>()
-    };
-    let named = |k: &str, id: TypeDefId| {
-        let (pkg, td) = linked.type_def(id);
-        json!({
-            "k": k,
-            "p": linked.package(*pkg).display_name.as_str(),
-            "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
-            "n": td.name.as_str(),
-        })
-    };
-    match t {
-        RealizedTy::Null => json!({"k": "null"}),
-        RealizedTy::Bool => json!({"k": "bool"}),
-        RealizedTy::Int => json!({"k": "int"}),
-        RealizedTy::Float => json!({"k": "float"}),
-        RealizedTy::String => json!({"k": "string"}),
-        RealizedTy::Uint8Array => json!({"k": "bytes"}),
-        RealizedTy::Bigint => json!({"k": "bigint"}),
-        RealizedTy::Unknown => json!({"k": "unknown"}),
-        RealizedTy::Never => json!({"k": "never"}),
-        RealizedTy::Type => json!({"k": "type"}),
-        RealizedTy::Literal(lit, _) => match lit {
-            baml_db::Literal::Int(i) => json!({"k": "lit", "int": i}),
-            baml_db::Literal::Bigint(b) => json!({"k": "lit", "bigint": b.to_string()}),
-            baml_db::Literal::Float(f) => json!({"k": "lit", "float": f}),
-            baml_db::Literal::String(s) => json!({"k": "lit", "string": s}),
-            baml_db::Literal::Bool(b) => json!({"k": "lit", "bool": b}),
-        },
-        RealizedTy::Class(id, args) => {
-            let mut j = named("class", *id);
-            j["args"] = json!(all(args));
-            j
+/// A recursive alias's body as template JSON, with functions and futures erased.
+fn alias_json(linked: &LinkedMirProgram, body: &RealizedTy) -> Json {
+    fn erase(t: &mut TyTemplate) {
+        if matches!(t, TyTemplate::Function { .. } | TyTemplate::Future(..)) {
+            *t = TyTemplate::Resource;
         }
-        RealizedTy::Enum(id) => named("enum", *id),
-        RealizedTy::EnumVariant(id, v) => {
-            let mut j = named("variant", *id);
-            j["v"] = json!(v.as_str());
-            j
-        }
-        RealizedTy::Interface(id, _, _) => named("iface", *id),
-        RealizedTy::List(i) => json!({"k": "list", "of": realized_json(linked, i)}),
-        RealizedTy::Map { key, value } => json!({
-            "k": "map",
-            "key": realized_json(linked, key),
-            "value": realized_json(linked, value),
-        }),
-        RealizedTy::Tuple(ts) => json!({"k": "tuple", "items": all(ts)}),
-        RealizedTy::Union(ts) => json!({"k": "union", "members": all(ts)}),
-        RealizedTy::TypeAlias(id) => named("alias", *id),
-        _ => json!({"k": "erased"}),
+        t.for_each_child_mut(&mut erase);
     }
+    let mut body = TyTemplate::from(body);
+    erase(&mut body);
+    template_json(linked, &body)
 }
 
-/// Whether a signature or field type names a recursive alias.
-fn mentions_alias(t: &TyTemplate) -> bool {
+/// Whether a signature or field type names a recursive alias or a type
+/// parameter. The bindings of an interface and a projection do not count.
+fn mentions_alias_or_type_arg(t: &TyTemplate) -> bool {
     match t {
-        TyTemplate::TypeAlias(_) => true,
-        TyTemplate::Class(_, a) | TyTemplate::Interface(_, a, _) => a.iter().any(mentions_alias),
-        TyTemplate::List(i) => mentions_alias(i),
-        TyTemplate::Map { key, value } => mentions_alias(key) || mentions_alias(value),
-        TyTemplate::Tuple(ts) | TyTemplate::Union(ts) => ts.iter().any(mentions_alias),
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            params.iter().any(|p| mentions_alias(&p.ty))
-                || mentions_alias(ret)
-                || mentions_alias(throws)
-        }
-        TyTemplate::Future(v, e) => mentions_alias(v) || mentions_alias(e),
-        _ => false,
-    }
-}
-
-fn mentions_type_arg(t: &TyTemplate) -> bool {
-    match t {
-        TyTemplate::TypeArgRef(_) => true,
-        TyTemplate::Class(_, a) | TyTemplate::Interface(_, a, _) => a.iter().any(mentions_type_arg),
-        TyTemplate::List(i) => mentions_type_arg(i),
-        TyTemplate::Map { key, value } => mentions_type_arg(key) || mentions_type_arg(value),
-        TyTemplate::Tuple(ts) | TyTemplate::Union(ts) => ts.iter().any(mentions_type_arg),
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            params.iter().any(|p| mentions_type_arg(&p.ty))
-                || mentions_type_arg(ret)
-                || mentions_type_arg(throws)
-        }
-        TyTemplate::Future(v, e) => mentions_type_arg(v) || mentions_type_arg(e),
-        _ => false,
+        TyTemplate::TypeAlias(_) | TyTemplate::TypeArgRef(_) => true,
+        TyTemplate::Interface(_, args, _) => args.iter().any(mentions_alias_or_type_arg),
+        TyTemplate::AssociatedTypeProjection { .. } => false,
+        _ => any_child(t, mentions_alias_or_type_arg),
     }
 }
 
@@ -1651,133 +1500,52 @@ fn impl_facts(linked: &LinkedMirProgram, j: &mut Json, fid: FuncId, ie: &ImplExp
     // Keep the implementation's bounds on the class's parameters and preserve
     // the default method's own type-parameter bounds substituted into the
     // generated default-method frame.
-    let mut bounds: Vec<Vec<Json>> = rule
+    let in_frame = |t: &TyTemplate| {
+        let mut t = t.clone();
+        t.replace_type_arg_refs(&mut |slot| {
+            let own = || TyTemplate::TypeArgRef(slot);
+            frame_templates
+                .get(slot as usize)
+                .cloned()
+                .unwrap_or_else(own)
+        });
+        template_json(linked, &t)
+    };
+    let mut bounds: Vec<Json> = rule
         .generic_param_bounds
         .iter()
-        .map(|slot| {
-            slot.iter()
-                .map(|b| {
-                    json!({
-                        "iface": template_json(
-                            linked,
-                            &TyTemplate::Interface(b.interface, Default::default(), Default::default()),
-                        ),
-                        "args": b.args.iter().map(|t| template_json(linked, t)).collect::<Vec<_>>(),
-                        "assoc": b
-                            .assoc
-                            .iter()
-                            .map(|(n, t)| json!([n.as_str(), template_json(linked, t)]))
-                            .collect::<Vec<_>>(),
-                    })
-                })
-                .collect()
-        })
+        .map(|slot| bounds_json(linked, slot, |t| template_json(linked, t)))
         .collect();
-    bounds.resize(arity, Vec::new());
-    for k in 0..own {
-        let slot_bounds = sig
-            .generic_param_bounds
-            .get(bound + k)
-            .map(|slot| {
-                slot.iter()
-                    .map(|b| {
-                        json!({
-                            "iface": template_json(
-                                linked,
-                                &TyTemplate::Interface(
-                                    b.interface,
-                                    Default::default(),
-                                    Default::default(),
-                                ),
-                            ),
-                            "args": b
-                                .args
-                                .iter()
-                                .map(|t| {
-                                    template_json(linked, &subst_type_arg_refs(t, &frame_templates))
-                                })
-                                .collect::<Vec<_>>(),
-                            "assoc": b
-                                .assoc
-                                .iter()
-                                .map(|(n, t)| {
-                                    json!([
-                                        n.as_str(),
-                                        template_json(
-                                            linked,
-                                            &subst_type_arg_refs(t, &frame_templates),
-                                        )
-                                    ])
-                                })
-                                .collect::<Vec<_>>(),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        bounds.push(slot_bounds);
-    }
+    bounds.resize(arity, json!([]));
+    bounds.extend((bound..bound + own).map(|slot| {
+        let slot = sig.generic_param_bounds.get(slot);
+        bounds_json(linked, slot.map_or(&[], Vec::as_slice), in_frame)
+    }));
     if let Some(g) = j.get_mut("generic") {
         g["bounds"] = json!(bounds);
     }
 }
 
-/// Substitutes `TyTemplate::TypeArgRef(i)` using `frame[i]` (bounded depth).
-fn subst_type_arg_refs(t: &TyTemplate, frame: &[TyTemplate]) -> TyTemplate {
-    fn walk(t: &mut TyTemplate, frame: &[TyTemplate], depth: usize) {
-        if depth > 64 {
-            return;
-        }
-        if let TyTemplate::TypeArgRef(slot) = t {
-            if let Some(replacement) = frame.get(*slot as usize) {
-                *t = replacement.clone();
-            }
-            return;
-        }
-        let mut child = |c: &mut TyTemplate| walk(c, frame, depth + 1);
-        match t {
-            TyTemplate::List(inner) => child(inner),
-            TyTemplate::Map { key, value, .. } => {
-                child(key);
-                child(value);
-            }
-            TyTemplate::Union(ts) | TyTemplate::Tuple(ts) | TyTemplate::Class(_, ts) => {
-                ts.iter_mut().for_each(child);
-            }
-            TyTemplate::Interface(_, args, assoc) => {
-                args.iter_mut().for_each(&mut child);
-                assoc.iter_mut().for_each(|(_, ty)| child(ty));
-            }
-            TyTemplate::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                params.iter_mut().for_each(|p| child(&mut p.ty));
-                child(ret);
-                child(throws);
-            }
-            TyTemplate::Future(v, e) => {
-                child(v);
-                child(e);
-            }
-            TyTemplate::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                child(base);
-                interface.generics.iter_mut().for_each(&mut child);
-                interface
-                    .associated_types
-                    .iter_mut()
-                    .for_each(|(_, ty)| child(ty));
-            }
-            _ => {}
-        }
-    }
-    let mut out = t.clone();
-    walk(&mut out, frame, 0);
-    out
+/// The interface bounds of one type parameter, with `tpl` for their types.
+fn bounds_json(
+    linked: &LinkedMirProgram,
+    slot: &[RuntimeInterfaceBound],
+    tpl: impl Fn(&TyTemplate) -> Json,
+) -> Json {
+    slot.iter()
+        .map(|b| {
+            let iface = TyTemplate::Interface(b.interface, Default::default(), Default::default());
+            json!({
+                "iface": template_json(linked, &iface),
+                "args": b.args.iter().map(&tpl).collect::<Vec<_>>(),
+                "assoc": b
+                    .assoc
+                    .iter()
+                    .map(|(n, t)| json!([n.as_str(), tpl(t)]))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect()
 }
 
 /// The manifest JSON for the export plan (see `bex2_boundary::manifest`).
@@ -1808,34 +1576,17 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
                         .param_types
                         .iter()
                         .chain([&sig.return_type, &sig.throws_type])
-                        .any(|t| mentions_type_arg(t) || mentions_alias(t));
+                        .any(mentions_alias_or_type_arg);
                 if generic {
                     let tpl = |t: &TyTemplate| {
                         template_json(linked, &pin_projections(t, &sig.generic_param_bounds))
                     };
                     // Each frame slot's interface bounds, so the library can
                     // refuse a type argument that breaks one at instantiate.
-                    let bounds: Vec<Vec<Json>> = sig
+                    let bounds: Vec<Json> = sig
                         .generic_param_bounds
                         .iter()
-                        .map(|slot| {
-                            slot.iter()
-                                .map(|b| {
-                                    json!({
-                                        "iface": template_json(
-                                            linked,
-                                            &TyTemplate::Interface(b.interface, Default::default(), Default::default()),
-                                        ),
-                                        "args": b.args.iter().map(tpl).collect::<Vec<_>>(),
-                                        "assoc": b
-                                            .assoc
-                                            .iter()
-                                            .map(|(n, t)| json!([n.as_str(), tpl(t)]))
-                                            .collect::<Vec<_>>(),
-                                    })
-                                })
-                                .collect()
-                        })
+                        .map(|slot| bounds_json(linked, slot, tpl))
                         .collect();
                     j["generic"] = json!({
                         "params": sig.param_types.iter().map(tpl).collect::<Vec<_>>(),
@@ -1871,7 +1622,7 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
             };
             c.fields
                 .iter()
-                .any(|f| mentions_type_arg(&f.template) || mentions_alias(&f.template))
+                .any(|f| mentions_alias_or_type_arg(&f.template))
                 .then(|| {
                 json!({
                     "p": linked.package(*pkg).display_name.as_str(),
@@ -1895,7 +1646,7 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
                 "p": linked.package(*pkg).display_name.as_str(),
                 "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
                 "n": td.name.as_str(),
-                "body": realized_json(linked, definition),
+                "body": alias_json(linked, definition),
             }))
         })
         .collect();
@@ -1906,11 +1657,6 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
         "generic_classes": generic_classes,
         "aliases": aliases,
         "not_exported": plan.not_exported.iter().map(|(n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),
-        "coverage": {
-            "rust_functions": plan.coverage["rust_functions"],
-            "native": plan.coverage["native"],
-            "unimplemented": plan.coverage["unimplemented"],
-        },
     })
     .to_string()
 }
@@ -1921,107 +1667,44 @@ const WHY_IMPL_PATTERN: &str =
     "a method of an implementation for a type that is not a class with its own type parameters";
 const WHY_UNIMPLEMENTED: &str = "reaches a builtin the native runtime does not implement";
 
-/// The first `rust function` the native runtime does not implement that a
-/// function surely reaches through static calls (direct or transitive), if
-/// any. A call through an interface or a function value is not followed:
-/// the target is not known, so such a function stays exported.
-struct UnimplementedReach<'l> {
-    linked: &'l LinkedMirProgram,
-    /// Settled answers.
-    memo: HashMap<u32, Option<String>>,
-    /// Functions on the current DFS path, with their depth on it.
-    open: HashMap<u32, usize>,
-    /// Functions this query finished without finding anything but whose
-    /// answer leaned on an open function (a call cycle), with the lowest
-    /// depth they leaned on. Settled to "nothing" when the whole query
-    /// finds nothing; dropped otherwise.
-    unsettled: HashMap<u32, usize>,
-}
-
-impl<'l> UnimplementedReach<'l> {
-    fn new(linked: &'l LinkedMirProgram) -> Self {
-        Self {
-            linked,
-            memo: HashMap::new(),
-            open: HashMap::new(),
-            unsettled: HashMap::new(),
-        }
-    }
-
-    fn reach(&mut self, fid: FuncId) -> Option<String> {
-        let (found, _) = self.walk(fid);
-        let unsettled = std::mem::take(&mut self.unsettled);
-        if found.is_none() {
-            // Everything the query visited reaches only what it reached.
-            for raw in unsettled.into_keys() {
-                self.memo.insert(raw, None);
+/// For every function that surely reaches, through static calls, a `rust
+/// function` the native runtime does not implement: the first such builtin in
+/// the program. A call through an interface or a function value is not
+/// followed: the target is not known, so such a function stays exported.
+fn unimplemented_reach(linked: &LinkedMirProgram) -> HashMap<FuncId, FuncId> {
+    let mut callers: HashMap<FuncId, Vec<FuncId>> = HashMap::new();
+    let mut unimplemented = Vec::new();
+    for (raw, (_, lf)) in linked.funcs.iter().enumerate() {
+        let fid = FuncId::new(raw as u32);
+        match &lf.body.kind {
+            MirFunctionKind::Builtin { rust: Some(_), .. } if !runs_natively(linked, fid) => {
+                unimplemented.push(fid);
             }
-        }
-        found
-    }
-
-    /// The answer, and the lowest depth of an open function it leaned on
-    /// (`usize::MAX` for none).
-    fn walk(&mut self, fid: FuncId) -> (Option<String>, usize) {
-        let raw = fid.as_usize() as u32;
-        if let Some(r) = self.memo.get(&raw) {
-            return (r.clone(), usize::MAX);
-        }
-        if let Some(&depth) = self.open.get(&raw) {
-            return (None, depth);
-        }
-        if let Some(&low) = self.unsettled.get(&raw) {
-            return (None, low);
-        }
-        let linked = self.linked;
-        let (_, lf) = linked.func(fid);
-        let (found, low) = match &lf.body.kind {
-            MirFunctionKind::Builtin { rust: Some(_), .. } => (
-                (!runs_natively(linked, fid)).then(|| {
-                    names_of(linked, fid).map_or_else(|| format!("#{raw}"), |(_, q, _)| q)
-                }),
-                usize::MAX,
-            ),
             MirFunctionKind::Bytecode(body) => {
-                let callees: Vec<FuncId> = body
-                    .blocks
-                    .iter()
-                    .filter_map(|bb| match &bb.terminator {
-                        Some(Terminator::Call {
-                            callee: Operand::Constant(Constant::Function(f)),
-                            ..
-                        }) => Some(*f),
-                        _ => None,
-                    })
-                    .collect();
-                let depth = self.open.len();
-                self.open.insert(raw, depth);
-                let mut low = usize::MAX;
-                let mut found = None;
-                for f in callees {
-                    let (r, l) = self.walk(f);
-                    low = low.min(l);
-                    if r.is_some() {
-                        found = r;
-                        break;
+                for bb in &body.blocks {
+                    if let Some(Terminator::Call {
+                        callee: Operand::Constant(Constant::Function(callee)),
+                        ..
+                    }) = &bb.terminator
+                    {
+                        callers.entry(*callee).or_default().push(fid);
                     }
                 }
-                self.open.remove(&raw);
-                // Leaning only on itself (or deeper) is no leaning.
-                (found, if low >= depth { usize::MAX } else { low })
             }
-            _ => (None, usize::MAX),
-        };
-        // A found builtin is certain, and so is "nothing" that leaned on
-        // no open function.
-        let settled = found.is_some() || low == usize::MAX;
-        if settled {
-            self.memo.insert(raw, found.clone());
-        } else {
-            self.unsettled.insert(raw, low);
+            MirFunctionKind::Builtin { .. } => {}
         }
-        (found, if settled { usize::MAX } else { low })
     }
+    let mut reached = HashMap::new();
+    for builtin in unimplemented {
+        let mut pending = vec![builtin];
+        while let Some(fid) = pending.pop() {
+            if let Entry::Vacant(entry) = reached.entry(fid) {
+                entry.insert(builtin);
+                pending.extend(callers.get(&fid).into_iter().flatten());
+            }
+        }
+    }
+    reached
 }
 
 /// The standard library's coverage: every `rust function` of the language

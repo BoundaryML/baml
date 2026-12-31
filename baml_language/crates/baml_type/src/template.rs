@@ -174,135 +174,80 @@ fn walk_template<N: Clone>(
     if !visitor(template, nested) {
         return;
     }
-    let mut visit = |template: &mut TyTemplate<N>, nested| walk_template(template, nested, visitor);
-    let mut child = |template: &mut TyTemplate<N>| visit(template, true);
-    match template {
-        TyTemplate::List(inner) => child(inner),
-        TyTemplate::Map { key, value, .. } => {
-            child(key);
-            child(value);
-        }
-        TyTemplate::Union(members) => {
-            for member in members.iter_mut() {
-                visit(member, nested);
-            }
-        }
-        TyTemplate::Tuple(members) | TyTemplate::Class(_, members) => {
-            members.iter_mut().for_each(&mut child);
-        }
-        TyTemplate::Interface(_, args, associated_bindings) => {
-            args.iter_mut().for_each(&mut child);
-            associated_bindings
-                .iter_mut()
-                .for_each(|(_, binding)| child(binding));
-        }
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params.iter_mut().for_each(|param| child(&mut param.ty));
-            child(ret);
-            child(throws);
-        }
-        TyTemplate::Future(value, error) => {
-            child(value);
-            child(error);
-        }
-        TyTemplate::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            child(base);
-            interface.generics.iter_mut().for_each(&mut child);
-            interface
-                .associated_types
-                .iter_mut()
-                .for_each(|(_, binding)| child(binding));
-        }
-        TyTemplate::TypeArgRef(_)
-        | TyTemplate::Int
-        | TyTemplate::Bigint
-        | TyTemplate::Float
-        | TyTemplate::String
-        | TyTemplate::Bool
-        | TyTemplate::Null
-        | TyTemplate::Uint8Array
-        | TyTemplate::Literal(..)
-        | TyTemplate::Enum(..)
-        | TyTemplate::EnumVariant(..)
-        | TyTemplate::Type
-        | TyTemplate::Resource
-        | TyTemplate::PromptAst
-        | TyTemplate::TypeAlias(..)
-        | TyTemplate::Unknown
-        | TyTemplate::Never => {}
-    }
+    let nested = nested || !matches!(template, TyTemplate::Union(_));
+    template.for_each_child_mut(&mut |child| walk_template(child, nested, visitor));
 }
 
-/// Read-only pre-order traversal: the immutable sibling of [`walk_template`],
-/// arm for arm, so the two cannot disagree about where children live.
+/// Read-only pre-order traversal: the immutable sibling of [`walk_template`].
 /// `visitor` sees every node, parents before children.
 fn visit_template<N: Clone>(template: &TyTemplate<N>, visitor: &mut impl FnMut(&TyTemplate<N>)) {
     visitor(template);
-    let mut child = |template: &TyTemplate<N>| visit_template(template, visitor);
-    match template {
-        TyTemplate::List(inner) => child(inner),
-        TyTemplate::Map { key, value, .. } => {
-            child(key);
-            child(value);
+    template.for_each_child(&mut |child| visit_template(child, visitor));
+}
+
+/// The two versions of one list of where a template's children are, which
+/// cannot disagree this way.
+macro_rules! for_each_child {
+    ($template:expr, $child:expr, $iter:ident, $($borrow:tt)+) => {{
+        let mut child = $child;
+        match $template {
+            TyTemplate::List(inner) => child(inner),
+            TyTemplate::Map { key, value, .. } => {
+                child(key);
+                child(value);
+            }
+            TyTemplate::Union(members)
+            | TyTemplate::Tuple(members)
+            | TyTemplate::Class(_, members) => members.$iter().for_each(child),
+            TyTemplate::Interface(_, args, associated_bindings) => {
+                args.$iter().for_each(&mut child);
+                associated_bindings
+                    .$iter()
+                    .for_each(|(_, binding)| child(binding));
+            }
+            TyTemplate::Function {
+                params,
+                ret,
+                throws,
+                ..
+            } => {
+                params.$iter().for_each(|param| child($($borrow)+ param.ty));
+                child(ret);
+                child(throws);
+            }
+            TyTemplate::Future(value, error) => {
+                child(value);
+                child(error);
+            }
+            TyTemplate::AssociatedTypeProjection {
+                base, interface, ..
+            } => {
+                child(base);
+                interface.generics.$iter().for_each(&mut child);
+                interface
+                    .associated_types
+                    .$iter()
+                    .for_each(|(_, binding)| child(binding));
+            }
+            TyTemplate::TypeArgRef(_)
+            | TyTemplate::Int
+            | TyTemplate::Bigint
+            | TyTemplate::Float
+            | TyTemplate::String
+            | TyTemplate::Bool
+            | TyTemplate::Null
+            | TyTemplate::Uint8Array
+            | TyTemplate::Literal(..)
+            | TyTemplate::Enum(..)
+            | TyTemplate::EnumVariant(..)
+            | TyTemplate::Type
+            | TyTemplate::Resource
+            | TyTemplate::PromptAst
+            | TyTemplate::TypeAlias(..)
+            | TyTemplate::Unknown
+            | TyTemplate::Never => {}
         }
-        TyTemplate::Union(members) | TyTemplate::Tuple(members) | TyTemplate::Class(_, members) => {
-            members.iter().for_each(&mut child);
-        }
-        TyTemplate::Interface(_, args, associated_bindings) => {
-            args.iter().for_each(&mut child);
-            associated_bindings
-                .iter()
-                .for_each(|(_, binding)| child(binding));
-        }
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params.iter().for_each(|param| child(&param.ty));
-            child(ret);
-            child(throws);
-        }
-        TyTemplate::Future(value, error) => {
-            child(value);
-            child(error);
-        }
-        TyTemplate::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            child(base);
-            interface.generics.iter().for_each(&mut child);
-            interface
-                .associated_types
-                .iter()
-                .for_each(|(_, binding)| child(binding));
-        }
-        TyTemplate::TypeArgRef(_)
-        | TyTemplate::Int
-        | TyTemplate::Bigint
-        | TyTemplate::Float
-        | TyTemplate::String
-        | TyTemplate::Bool
-        | TyTemplate::Null
-        | TyTemplate::Uint8Array
-        | TyTemplate::Literal(..)
-        | TyTemplate::Enum(..)
-        | TyTemplate::EnumVariant(..)
-        | TyTemplate::Type
-        | TyTemplate::Resource
-        | TyTemplate::PromptAst
-        | TyTemplate::TypeAlias(..)
-        | TyTemplate::Unknown
-        | TyTemplate::Never => {}
-    }
+    }};
 }
 
 fn class_origin_args<'a, N: Clone + PartialEq>(
@@ -827,6 +772,16 @@ impl<N: Clone> TyTemplate<N> {
     /// answers the same at either head.
     pub fn is_fully_concrete(&self) -> bool {
         <&RealizedTy<N>>::try_from(self).is_ok()
+    }
+
+    /// Calls `f` with each template directly inside this one.
+    pub fn for_each_child(&self, f: &mut impl FnMut(&Self)) {
+        for_each_child!(self, |child: &Self| f(child), iter, &);
+    }
+
+    /// Calls `f` with each template directly inside this one.
+    pub fn for_each_child_mut(&mut self, f: &mut impl FnMut(&mut Self)) {
+        for_each_child!(self, |child: &mut Self| f(child), iter_mut, &mut);
     }
 
     /// Returns `true` when the template contains an associated-type
