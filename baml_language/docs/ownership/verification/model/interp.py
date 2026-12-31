@@ -14,6 +14,7 @@ A bad index, a second lock in one task and a refused call are errors like any `t
 Too many steps, or a type that makes no sense, ends the program quietly.
 Anything the interpreter can't run raises Unsupported, which nothing here catches.
 """
+from contextlib import contextmanager
 import operator
 from syntax import N, parse, at, free, subst
 
@@ -233,6 +234,13 @@ class Interp:
             except Jump as j: err = self.replace(err, j)
         if err: raise err
 
+    @contextmanager
+    def making(self):
+        """collects what was made for a call or an object. If the rest of it fails, that goes away, last one first"""
+        made = []
+        try: yield made
+        except Jump as j: self.each([lambda s=s: self.kill(s, 'was made for something that failed') for s in reversed(made)], j)
+
     def replace(self, old, new):
         """`new` comes out instead of `old`, which was on its way"""
         if old and old.k == 'throw':
@@ -377,12 +385,13 @@ class Interp:
         if k == 'bin':
             return self.apply(e.op, self.val(e.l), self.val(e.r), e.line)
         if k == 'array':
-            ks, out, new = getattr(e, 'keys', None), [], []
-            for i, (m, x) in enumerate(e.es):
-                if m != '...': out.append(self.newslot(self.val(x, True), '[]')); new.append(ks and ks[i]); continue
-                a = self.spread(x)
-                if not isinstance(a, Arr): raise Stop
-                out += [self.newslot(s, '[]') for s in a.e]; new += a.k or [None] * len(a.e)
+            ks, new = getattr(e, 'keys', None), []
+            with self.making() as out:
+                for i, (m, x) in enumerate(e.es):
+                    if m != '...': out.append(self.newslot(self.val(x, True), '[]')); new.append(ks and ks[i]); continue
+                    a = self.spread(x)
+                    if not isinstance(a, Arr): raise Stop
+                    out += [self.newslot(s, '[]') for s in a.e]; new += a.k or [None] * len(a.e)
             if ks:                                  # a later key wins
                 keep = {n: i for i, n in enumerate(new)}; out = [out[i] for i in keep.values()]; new = list(keep)
             return Arr(out, k=new if ks else None)
@@ -442,11 +451,14 @@ class Interp:
 
     def lit(self, e, borrow, mut):
         """(object, targets, parents, what waits)"""
-        fs, own, tg, par, pk = {}, [], [], [], []; ls = e.k == 'array'
+        with self.making() as own: return self.lit_(e, borrow, mut, own)
+
+    def lit_(self, e, borrow, mut, own):
+        fs, tg, par, pk = {}, [], [], []; ls = e.k == 'array'
         if not borrow and not ls and any(n == '...' for n, _, _ in e.fs):
             named = {n for n, _, _ in e.fs}
             for n, mk, x in e.fs:
-                for q, w in (self.spread(x, named) if n == '...' else {n: self.val(x, True)}).items(): fs[q] = self.newslot(w, q)
+                for q, w in (self.spread(x, named) if n == '...' else {n: self.val(x, True)}).items(): fs[q] = self.newslot(w, q); own.append(fs[q])
             return Obj(e.c, fs, tuple(fs.values())), [], [], []
         for n, mk, x in [(i, a, b) for i, (a, b) in enumerate(e.es)] if ls else e.fs:
             if mk == '...':
@@ -570,14 +582,24 @@ class Interp:
         return r
 
     def call(self, f, args, recv, line):
+        with self.making() as made: frame, tmp = self.frame(f, args, recv, line, made)
+        r = self.enter(f, frame)
+        if not isinstance(r, Ref): return self.then(lambda: r, lambda: self.each([lambda pk=pk: self.close(pk) for _, pk in tmp]))
+        for n, pk in tmp:
+            if any(n == q for _, q, _ in f.loans): r.park += pk
+            else: held = self.hold(r.targets, [r.via], 'the result'); self.close(pk); held.live = False
+        return r
+
+    def frame(self, f, args, recv, line, made):
+        """the parameters of a call, and what was passed straight in"""
         frame, items, ps = Env(), [], list(f.params)
         if recv is not None: items.append((ps.pop(0), '', recv))
         items += [(p, m, x) for p, (m, x) in zip(ps, args)]
         later, tmp = [], []                   # tmp: loans passed straight in, by parameter
         for (mode, n, t), mk, x in items:
             if mode == 'own' and isinstance(x, Ref):              # `own self` on an unnamed value
-                self.touch(x.slot, True, x.via, line); v = x.slot.v; x.slot.dead = 'was given away'; self.unhome(v, x.slot); frame[n] = B(self.newslot(v, n), True)
-            elif mode == 'own': frame[n] = B(self.newslot(self.val(x, True), n), True)
+                self.touch(x.slot, True, x.via, line); v = x.slot.v; x.slot.dead = 'was given away'; self.unhome(v, x.slot); frame[n] = B(self.newslot(v, n), True); made.append(frame[n].slot)
+            elif mode == 'own': frame[n] = B(self.newslot(self.val(x, True), n), True); made.append(frame[n].slot)
             elif isinstance(x, N) and self.place(x := self.settle(x)): later.append((mode, n, x))
             elif isinstance(x, N) and x.k != 'lambda':
                 s, h = self.borrow(x, mode == 'mut', n); frame[n] = B(s, False, h, mode == 'mut')
@@ -587,12 +609,7 @@ class Interp:
             if isinstance(x, Ref): tmp.append((n, x.park)); s, h = x.slot, self.hold([(x.slot, mode == 'mut')], x.via if isinstance(x.via, list) else [x.via], n)
             else: s, h = self.borrow(x, mode == 'mut', n)
             frame[n] = B(s, False, h, mode == 'mut')
-        r = self.enter(f, frame)
-        if not isinstance(r, Ref): return self.then(lambda: r, lambda: self.each([lambda pk=pk: self.close(pk) for _, pk in tmp]))
-        for n, pk in tmp:
-            if any(n == q for _, q, _ in f.loans): r.park += pk
-            else: held = self.hold(r.targets, [r.via], 'the result'); self.close(pk); held.live = False
-        return r
+        return frame, tmp
 
     def enter(self, f, frame):
         """run a function's body with these names; what it lends is parked"""
@@ -760,17 +777,23 @@ class Interp:
     def kind(self, v):
         """which of the three kinds a function really is"""
         if isinstance(v, FnRef): return 'look'
-        mine = {n for n, b in v.env.items() if b.own}; hit = []
-        def go(x, tail=False):
+        mine = {n for n, b in v.env.items() if b.own and not isinstance(b.slot.v, (int, str))}; hit = []
+        def gives(x):
+            """`x` lands where something new owns it"""
+            if not isinstance(x, N): return
+            if x.k == 'var' and x.x in mine: hit.append(x)
+            for m, y in x.es if x.k == 'array' else [f[1:] for f in x.fs] if x.k == 'lit' else (): m == '...' or gives(y)
+        def go(x):
             if isinstance(x, (list, tuple)):
-                if len(x) == 2 and x[0] == 'own' and isinstance(x[1], N) and x[1].k == 'var' and x[1].x in mine: hit.append(1)
+                if len(x) == 2 and x[0] == 'own': gives(x[1])
                 for y in x: go(y)
             elif isinstance(x, N):
-                if x.k == 'drop' and x.x in mine or x.k in ('own', 'assign') and (x.e if x.k == 'own' else x.r).k == 'var' and (x.e if x.k == 'own' else x.r).x in mine: hit.append(1)
+                if x.k == 'drop' and x.x in mine: hit.append(x)
+                gives(x.e if x.k in ('own', 'return', 'throw') or x.k == 'expr' and x.tail else x.r if x.k == 'assign' else None)
                 for a, y in x.__dict__.items():
                     if a not in ('k', 'line'): go(y)
-        go(v.body); t = v.body.ss and v.body.ss[-1]
-        if hit or t and t.k == 'expr' and t.tail and t.e.k == 'var' and t.e.x in mine: return 'once'
+        go(v.body)
+        if hit: return 'once'
         return 'mut' if any(b.mut and not b.own for b in v.env.values()) else 'look'
 
     def like(self, t, v):

@@ -13,6 +13,8 @@ IX='function index(own q: int[]) -> int { 0 }\n'
 TWO='class A2 { mut p: int[] }\nclass B2 { p: int[] }\n'
 CALLS='function calls(f: () -> void) -> void { f(); f(); }\n'
 BOOM='function boom() -> int { throw "a"; }\n'
+COUNT='global M = Mutex.new(0);\nclass A { id: int\n implements baml.Drop { function drop(last self) -> void throws never { M.lock() += 1; } } }\nfunction use(own a: A, n: int) -> void { }\n'
+RAN=lambda n: f'own ran = 0;\n{{ borrow m = M.lock(); ran = m; }}\nif (ran == {n}) {{ drop xs; }}\nprint(xs);'
 G='function grow2(mut a: int[]) -> int { a.push(3); 1 }\n'
 P={
 'future in a class, copied':('class Box { job: Future<int> }\nscope { own j = spawn { 1 }; own b = Box { job: j }; own c = b.clone(); }',0),
@@ -288,6 +290,17 @@ P={
 'second lock is caught':('own q = Mutex.new(1);\n{ borrow a = q.lock(); borrow b = q.lock(); } catch { drop xs; }\nprint(xs);',0,1),
 'refused call is caught':('own f: SharedFunction = archive;\n{ f(xs); } catch { drop xs; }\nprint(xs);',0,1),
 'strings are added':('own s = "a" + "b";\ns += "c";\nif (s == "abc") { drop xs; }\nprint(xs);',0,1),
+# what was made for a call or an object goes away when the rest of it fails: the count says whether its `drop` ran
+'argument, then a later one fails':(COUNT+'{ use(A { id: 1 }, [1][9]); } catch { }\n'+RAN(1),0,1),
+'two arguments, then a later one fails':(COUNT+'function use2(own a: A, own b: A, n: int) -> void { }\n{ use2(A { id: 1 }, A { id: 2 }, [1][9]); } catch { }\n'+RAN(2),0,1),
+'field, then a later one fails':(COUNT+'class W { a: A n: int }\n{ own w = W { a: A { id: 1 }, n: [1][9] }; } catch { }\n'+RAN(1),0,1),
+'element, then a later one fails':(COUNT+'{ own l = [A { id: 1 }, A { id: [1][9] }]; } catch { }\n'+RAN(1),0,1),
+'argument, nothing fails':(COUNT+'use(A { id: 1 }, 2);\n'+RAN(1),0,1),
+# which kind a closure really is, when it gives its value to something it builds
+'closure keeps it in a list':('own f: AnyFunction = () -> |own xs| { own a = [xs]; };\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => {} }',1),
+'closure keeps it in an object':('class W { l: int[] }\nown f: AnyFunction = () -> |own xs| { own a = W { l: xs }; };\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => {} }',1),
+'type arguments left out of a pattern, two fit':('class H<T> { f: T }\nown u: H<() -> void> | H<once () -> void> = H { f: () -> |own xs| { drop xs; } };\nmatch (u) { own H { f } => { f(); f(); } }',0,1),
+'the same, called once':('class H<T> { f: T }\nown u: H<() -> void> | H<once () -> void> = H { f: () -> |own xs| { drop xs; } };\nmatch (u) { own H { f } => { f(); } }',1),
 'element removed by a later argument':('own k = [[1], [2]];\nprint(k[0], k.remove(0));',1),
 }
 bad_=0

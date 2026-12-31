@@ -429,7 +429,9 @@ class Checker:
 
     def case(self, t, ty):
         """the type of a `t` that turned out to be a `ty`. A pattern may leave out the type arguments"""
-        return ty and next((q for q in parts(t) if len(ty) == 1 and q[0] == ty[0]), ty) or t
+        if not ty: return t
+        fit = [q for q in parts(t) if len(ty) == 1 and q[0] == ty[0]]
+        return fit[0] if len(fit) == 1 else ('union', *fit) if fit else ty
 
     def element(self, t, line=0):
         """the type of what is in a list. With a line: it is an error if this may be something else"""

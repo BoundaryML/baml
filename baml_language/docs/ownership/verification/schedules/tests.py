@@ -118,7 +118,7 @@ T = {
 'cleanup fails during an error': (RELOCK + 'own q = Mutex.new(0); borrow g = q.lock(); { defer { log("last"); } defer { relock(q); } throw "e"; } catch { print(xs); }', 1, dict(logs="'last'|caught locked twice|[1,2]")),
 'two cleanups fail': (RELOCK + 'own q = Mutex.new(0); borrow g = q.lock(); { defer { risky([1, 2]); } defer { relock(q); } log("a"); } catch { print(xs); }', 1, dict(logs="'a'|caught 'risky'|[1,2]")),
 'two loans to one call fail to end': (SHUT + 'own q = Mutex.new(0); borrow g = q.lock(); { print(shut(q, xs), shut(q, ys)); } catch { xs.push(3); ys.push(5); print(xs, ys); }', 1, dict(logs="[1,2] [4]|'shut'|'shut'|caught locked twice|[1,2,3] [4,5]")),
-'cleanup fails during a cancel': ('own q = Mutex.new(0); { borrow g = q.lock(); scope { spawn { { defer { q.lock() += 1; } log("io"); } catch { xs.length(); } log("io"); }; throw "e"; } } catch { print(xs); }', 1, dict(logs="caught 'e'|[1,2]")),
+'cleanup fails during a cancel': ('own q = Mutex.new(0); own c: Channel<int> = Channel.new(); own t = c.sender(); { scope { spawn { { borrow g = q.lock(); defer { q.lock() += 1; } print(await c.receive()); } catch { log("caught inside"); } log("after"); }; throw "e"; } } catch { print(xs); }', 1, dict(logs="caught 'e'|[1,2]", task='')),
 # an error nobody awaited comes out, however the scope is left
 'task fails, scope left by a lend': ('function f(a: int[]) -> int[] lends { a } { scope { defer { log("d"); } spawn { throw "t"; }; if (a.length() > 0) { lend a } } lend a }\n{ borrow b = f(xs); print(b); } catch { xs.push(3); print(xs); }', 1, dict(logs="'d'|caught 't'|[1,2,3]")),
 }
@@ -136,9 +136,10 @@ def main():
             if ok == 1 and kinds: why.append(f'BAD {r.bads}')
             if want.get('bad') and not kinds & set(want['bad'].split()): why.append(f'wanted {want["bad"]}, saw {kinds}')
             if 'out' in want and ok and len(r.outcomes) != want['out']: why.append(f'{len(r.outcomes)} outcomes')
-            if 'logs' in want and {'|'.join(dict(o[1]).get('m', ())) for o in r.outcomes} != {want['logs']}: why.append(f'logs {[o[1] for o in r.outcomes]}')
-            ends = want.get('ends', '' if ok == 1 and not opt.get('kill') else None)
-            if ends is not None and {dict(o[0])['failed'] for o in r.outcomes} - {ends}: why.append(f'ends {[o[0][-1] for o in r.outcomes]}')
+            for key, task in ('logs', 'm'), ('task', 'm.1'):               # what the main task and the first one it started wrote
+                if key in want and {'|'.join(dict(o[1]).get(task, ())) for o in r.outcomes} != {want[key]}: why.append(f'{key} {[o[1] for o in r.outcomes]}')
+            ended = {dict(o[0])['failed'] for o in r.outcomes}
+            if ended != {want['ends']} if 'ends' in want else ok == 1 and not opt.get('kill') and ended - {''}: why.append(f'ends {[o[0][-1] for o in r.outcomes]}')
             if 'dead' in want and bool(r.deadlocks) != bool(want['dead']): why.append(f'deadlocks {list(r.deadlocks)}')
         if any(set(r.outcomes) != set(rs[0].outcomes) or set(r.deadlocks) != set(rs[0].deadlocks) for r in rs[1:]) and not rs[0].bads: why.append('modes disagree')
         fail += bool(why); print('FAIL' if why else 'ok  ', name.ljust(24), f'{rs[0].states:5} states {rs[0].paths:9} schedules | fast {rs[1].states:4}', *why[:2])

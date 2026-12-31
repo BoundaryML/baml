@@ -1332,7 +1332,7 @@ own y = make();                   // error: this is a borrow, it can't be kept
 
 If the caller should keep it, return it instead. An `own` parameter works the same way: it is yours, so you can lend it, and it never goes in the clause.
 
-**You want a block to lend.** **Not possible.** `lend` always ends the function, also when you write it inside a block. So nothing makes a block's names wait: they end at its `}`. Declare the value outside the block, or move the block into a function that lends.
+**You want a block to lend.** **Not possible.** `lend` always ends the function, also when you write it inside a block. What you lend from there waits for the caller, like any value of the function. The line after the block never gets it: for that line, the block's names have ended at the `}`. Declare the value outside the block, or move the block into a function that lends.
 
 **You want to use a loan without naming it.** It ends with the call it was passed to.
 
