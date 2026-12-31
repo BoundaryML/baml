@@ -17,7 +17,7 @@
 # fixture table both sides must agree on.
 #
 # Package named `sdk_test_*` so cargo-stow's
-# `ignore_crates = ["sdk_test_*"]` rule (see baml_language/stow.toml)
+# `ignore = ["sdk_test_*"]` rule (see baml_language/stow.toml)
 # covers it; the folder name stays short.
 [package]
 name = "sdk_test_harness_runner"

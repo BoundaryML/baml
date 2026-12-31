@@ -95,7 +95,7 @@ embed_telemetry_api_key_from_env_var = "BAML_BRIDGE_BOUNDARY_API_KEY"
 embed_telemetry_env = "staging"
 ```
 
-- `[telemetry.build]` and `[telemetry.bridge]` support the same settings and are configured independently. Legacy `[pack]` and `[generate]` tables are rejected.
+- `[telemetry.build]` and `[telemetry.bridge]` support the same settings and are configured independently.
 - `boundary.upload_source` defaults to `true`; set it to `false` to omit source uploads from cloud recordings.
 - Heap GC policy (`[build.gc]`) and runtime log/GC variable renames (`[build.env_var_names]`) are separate from telemetry. Generated SDKs read `BAML_GC_GROWTH` and `BAML_GC_MIN_GROWTH` directly (`[telemetry.bridge.gc]` is not supported, and `[telemetry.bridge.env_var_names]` cannot alias those names). See [Memory in ENV_VARS.md](../../ENV_VARS.md#memory).
 

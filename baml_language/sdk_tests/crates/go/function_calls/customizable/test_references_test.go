@@ -88,20 +88,20 @@ func Test_references_a_field_holds_the_instance(t *testing.T) {
 func Test_references_a_union_selects_the_instance_arm(t *testing.T) {
 	ctx := context.Background()
 	hasherArm, err := baml_sdk.ReferencesHasherOrMarker(ctx, true)
-	if err != nil || hasherArm.Kind() != baml_sdk.HashDefaultHasherOrReferencesHasherMarkerKindHashDefaultHasher {
+	if err != nil || hasherArm.Kind() != baml_sdk.DefaultHasherOrHasherMarkerKindDefaultHasher {
 		t.Fatalf("hasher or marker(true) = %#v, %v", hasherArm, err)
 	}
 	markerArm, err := baml_sdk.ReferencesHasherOrMarker(ctx, false)
-	if err != nil || markerArm.Kind() != baml_sdk.HashDefaultHasherOrReferencesHasherMarkerKindReferencesHasherMarker {
+	if err != nil || markerArm.Kind() != baml_sdk.DefaultHasherOrHasherMarkerKindHasherMarker {
 		t.Fatalf("hasher or marker(false) = %#v, %v", markerArm, err)
 	}
 	described, err := baml_sdk.ReferencesDescribeHasherOrMarker(
-		ctx, baml_sdk.NewHashDefaultHasherOrReferencesHasherMarkerFromHashDefaultHasher(makeHasher(t, ctx)))
+		ctx, baml_sdk.NewDefaultHasherOrHasherMarkerFromDefaultHasher(makeHasher(t, ctx)))
 	if err != nil || described != "hasher" {
 		t.Fatalf("describe hasher = %q, %v", described, err)
 	}
 	described, err = baml_sdk.ReferencesDescribeHasherOrMarker(
-		ctx, baml_sdk.NewHashDefaultHasherOrReferencesHasherMarkerFromReferencesHasherMarker(baml_sdk.ReferencesHasherMarker{Tag: "marker"}))
+		ctx, baml_sdk.NewDefaultHasherOrHasherMarkerFromHasherMarker(baml_sdk.ReferencesHasherMarker{Tag: "marker"}))
 	if err != nil || described != "marker" {
 		t.Fatalf("describe marker = %q, %v", described, err)
 	}

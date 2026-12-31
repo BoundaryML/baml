@@ -25,13 +25,6 @@ pub(crate) enum SkillCommand {
     Add(SkillAddArgs),
 }
 
-/// Hidden backwards-compatible alias for `baml skill add`.
-#[derive(clap::Subcommand, Clone, Debug)]
-pub(crate) enum AgentCommand {
-    #[command(about = "Deprecated alias for `baml skill add`")]
-    Install(SkillAddArgs),
-}
-
 /// Add or refresh the BAML agent skill bundled with this toolchain.
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
@@ -42,8 +35,6 @@ Examples:
   Add the bundled skill in a specific project:
     baml skill add --project-dir ./my-project")]
 pub(crate) struct SkillAddArgs {}
-
-pub(crate) struct DeprecatedAgentInstall<'a>(pub(crate) &'a SkillAddArgs);
 
 #[derive(Debug, Serialize)]
 pub(crate) struct SkillAdded {
@@ -72,17 +63,6 @@ impl Command for SkillAddArgs {
             .map(|dir| Path::new(dir).join(SKILL_NAME).join("SKILL.md"))
             .collect();
         Ok(Outcome::ok(SkillAdded { root, skills }))
-    }
-}
-
-impl Command for DeprecatedAgentInstall<'_> {
-    type Output = SkillAdded;
-
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<SkillAdded>> {
-        crate::reporter::print_warning(format_args!(
-            "`baml agent install` has been renamed to `baml skill add`; use `baml skill add` instead"
-        ));
-        self.0.run(cx)
     }
 }
 

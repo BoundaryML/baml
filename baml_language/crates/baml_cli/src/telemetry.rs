@@ -207,17 +207,8 @@ fn update_config(
 
     let path = config_path_in(home);
     let mut config = change(read_config(&path).map(Option::unwrap_or_default))?;
-    // Where CLIs kept the ID before `telemetry.toml`.
-    let legacy_path = home.join("telemetry_id");
-    let mut adopted_legacy = false;
     if config.anonymous_id.is_empty() {
-        let legacy = fs::read_to_string(&legacy_path).unwrap_or_default();
-        adopted_legacy = !legacy.trim().is_empty();
-        config.anonymous_id = if adopted_legacy {
-            legacy.trim().to_owned()
-        } else {
-            random_id()
-        };
+        config.anonymous_id = random_id();
     }
     if config.salt.is_empty() {
         config.salt = random_hex();
@@ -231,9 +222,6 @@ fn update_config(
     let mut file = tempfile::NamedTempFile::new_in(target.parent().unwrap_or(home))?;
     file.write_all(serialized.as_bytes())?;
     file.persist(&target)?;
-    if adopted_legacy {
-        let _ = fs::remove_file(legacy_path);
-    }
     Ok(config)
 }
 
@@ -533,20 +521,6 @@ mod tests {
         let second = load_config(home.path()).unwrap();
         assert_eq!(second.anonymous_id, first.anonymous_id);
         assert_eq!(second.salt, first.salt);
-    }
-
-    /// `notified_at` stays 0, so these users still see the notice.
-    #[test]
-    fn a_legacy_id_is_adopted_and_its_file_removed() {
-        let home = tempfile::tempdir().unwrap();
-        let legacy = home.path().join("telemetry_id");
-        fs::write(&legacy, "abc123def456\n").unwrap();
-
-        let config = load_config(home.path()).unwrap();
-        assert_eq!(config.anonymous_id, "abc123def456");
-        assert_eq!(config.notified_at, 0);
-        assert!(!legacy.exists());
-        assert_eq!(saved_config(home.path()).anonymous_id, "abc123def456");
     }
 
     /// A file holding only the opt-out is an opt-out, and is left as written.
