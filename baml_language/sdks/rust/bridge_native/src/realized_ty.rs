@@ -1,19 +1,19 @@
-//! Zero-dependency pure-Rust representation and Protobuf 3 binary wire decoder
-//! for `baml.type.v1.RealizedTyPb` (`crates/baml_type_pb/proto/realized_ty.proto`).
+//! Zero-dependency pure-Rust representation and Borsh binary wire decoder
+//! for `baml_type::RealizedTy<WireHead>` (`crates/baml_type/src/realized_wire.rs`).
 //!
 //! Because `bridge_native` is embedded directly into generated Rust SDK crates
-//! without a `prost` dependency, this module decodes `RealizedTyPb` wire bytes
+//! without a `borsh` dependency, this module decodes Borsh `RealizedTy` wire bytes
 //! directly, canonicalizes types for deterministic matching, and implements
 //! structural equality matching (`RealizedTy::matches_expected`) for handle
 //! validation and zero-rewind union dispatch.
 
 use std::fmt;
 
-use num_bigint::{BigInt, Sign};
+use num_bigint::BigInt;
 
-const MAX_PROTO_DEPTH: usize = 128;
+const MAX_WIRE_DEPTH: usize = 100;
 
-/// Owned nominal type head carried across the FFI boundary (`NominalHeadPb`).
+/// Owned nominal type head carried across the FFI boundary.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WireHead {
     /// Runtime unique `TypeTag` (distinguishes shadowed/unlisted/anonymous declarations).
@@ -135,7 +135,7 @@ impl FunctionParamTy {
     }
 }
 
-/// Lossless host-side representation of `baml.type.v1.RealizedTyPb` (all 24 variants).
+/// Lossless host-side representation of `baml_type::RealizedTy<WireHead>` (all 24 variants).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RealizedTy {
     Int,
@@ -934,1078 +934,249 @@ impl fmt::Display for RealizedTy {
 }
 
 // ============================================================================
-// Zero-dependency Protobuf 3 binary wire decoder
+// Zero-dependency Borsh binary wire decoder
 // ============================================================================
 
-/// Decodes a `baml.type.v1.RealizedTyPb` message from Protobuf 3 binary wire bytes.
-pub fn decode_realized_ty_pb(bytes: &[u8]) -> Result<RealizedTy, String> {
-    let mut raw = RawRealizedTy::default();
-    raw.merge_from(bytes, 0)?;
-    raw.finish()
+/// Decodes a `baml_type::RealizedTy<WireHead>` from Borsh binary wire bytes.
+pub fn decode_realized_ty(bytes: &[u8]) -> Result<RealizedTy, String> {
+    let mut r = BorshReader::new(bytes);
+    let ty = r.read_realized_ty(1)?;
+    if !r.is_empty() {
+        return Err(format!("trailing {} bytes after RealizedTy", r.remaining()));
+    }
+    Ok(ty)
 }
 
-struct ProtoReader<'a> {
+struct BorshReader<'a> {
     buf: &'a [u8],
     pos: usize,
 }
 
-impl<'a> ProtoReader<'a> {
+impl<'a> BorshReader<'a> {
     fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
+    }
+
+    fn remaining(&self) -> usize {
+        self.buf.len() - self.pos
     }
 
     fn is_empty(&self) -> bool {
         self.pos >= self.buf.len()
     }
 
-    fn read_varint(&mut self) -> Result<u64, String> {
-        let mut val: u64 = 0;
-        let mut shift: u32 = 0;
-        for i in 0..10 {
-            let b = *self
-                .buf
-                .get(self.pos)
-                .ok_or_else(|| "truncated protobuf varint".to_string())?;
-            self.pos += 1;
-            if i == 9 && b > 1 {
-                return Err("protobuf varint overflow".to_string());
-            }
-            val |= u64::from(b & 0x7F) << shift;
-            if b & 0x80 == 0 {
-                return Ok(val);
-            }
-            shift += 7;
-        }
-        Err("protobuf varint exceeded 10 bytes".to_string())
+    fn read_u8(&mut self) -> Result<u8, String> {
+        let b = *self
+            .buf
+            .get(self.pos)
+            .ok_or_else(|| "truncated borsh RealizedTy".to_string())?;
+        self.pos += 1;
+        Ok(b)
     }
 
-    fn read_tag(&mut self) -> Result<(u32, u8), String> {
-        const MAX_PROTO_FIELD_NUM: u32 = (1 << 29) - 1; // 536_870_911
-        let tag = self.read_varint()?;
-        let field_num = u32::try_from(tag >> 3)
-            .map_err(|_| format!("protobuf field number overflow: {tag}"))?;
-        if field_num == 0 || field_num > MAX_PROTO_FIELD_NUM {
-            return Err(format!("invalid protobuf field number {field_num}"));
+    fn read_bool(&mut self) -> Result<bool, String> {
+        match self.read_u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            b => Err(format!("invalid borsh bool byte {b}")),
         }
-        let wire_type = (tag & 0x07) as u8;
-        Ok((field_num, wire_type))
     }
 
-    fn read_bytes(&mut self) -> Result<&'a [u8], String> {
-        let len = usize::try_from(self.read_varint()?)
-            .map_err(|_| "protobuf length exceeds usize".to_string())?;
+    fn read_exact<const N: usize>(&mut self) -> Result<[u8; N], String> {
         let end = self
             .pos
-            .checked_add(len)
-            .ok_or_else(|| "protobuf length overflow".to_string())?;
+            .checked_add(N)
+            .ok_or_else(|| "borsh offset overflow".to_string())?;
         let slice = self
             .buf
             .get(self.pos..end)
-            .ok_or_else(|| "truncated protobuf length-delimited field".to_string())?;
+            .ok_or_else(|| "truncated borsh RealizedTy".to_string())?;
         self.pos = end;
-        Ok(slice)
+        let mut out = [0u8; N];
+        out.copy_from_slice(slice);
+        Ok(out)
+    }
+
+    fn read_u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.read_exact::<4>()?))
+    }
+
+    fn read_u64(&mut self) -> Result<u64, String> {
+        Ok(u64::from_le_bytes(self.read_exact::<8>()?))
+    }
+
+    fn read_i64(&mut self) -> Result<i64, String> {
+        Ok(i64::from_le_bytes(self.read_exact::<8>()?))
+    }
+
+    fn read_len(&mut self) -> Result<usize, String> {
+        let len = self.read_u32()? as usize;
+        if len > self.remaining() {
+            return Err("truncated borsh length-prefixed field".to_string());
+        }
+        Ok(len)
+    }
+
+    fn read_bytes(&mut self) -> Result<&'a [u8], String> {
+        let len = self.read_len()?;
+        let start = self.pos;
+        self.pos += len;
+        Ok(&self.buf[start..self.pos])
     }
 
     fn read_string(&mut self) -> Result<String, String> {
         let bytes = self.read_bytes()?;
         std::str::from_utf8(bytes)
             .map(str::to_owned)
-            .map_err(|_| "invalid UTF-8 in protobuf string field".to_string())
+            .map_err(|_| "invalid UTF-8 in borsh string".to_string())
     }
 
-    fn skip_field(&mut self, wire_type: u8) -> Result<(), String> {
-        match wire_type {
-            0 => {
-                self.read_varint()?;
-                Ok(())
-            }
-            1 => {
-                let end = self
-                    .pos
-                    .checked_add(8)
-                    .ok_or_else(|| "protobuf offset overflow".to_string())?;
-                if end > self.buf.len() {
-                    return Err("truncated protobuf 64-bit field".to_string());
-                }
-                self.pos = end;
-                Ok(())
-            }
-            2 => {
-                self.read_bytes()?;
-                Ok(())
-            }
-            5 => {
-                let end = self
-                    .pos
-                    .checked_add(4)
-                    .ok_or_else(|| "protobuf offset overflow".to_string())?;
-                if end > self.buf.len() {
-                    return Err("truncated protobuf 32-bit field".to_string());
-                }
-                self.pos = end;
-                Ok(())
-            }
-            other => Err(format!("unsupported protobuf wire type {other}")),
+    fn read_option_u32(&mut self) -> Result<Option<u32>, String> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.read_u32()?)),
+            tag => Err(format!("invalid borsh Option tag {tag}")),
         }
     }
-}
 
-fn expect_wire_type(got: u8, want: u8, field: &str) -> Result<(), String> {
-    if got == want {
-        Ok(())
-    } else {
-        Err(format!(
-            "unexpected protobuf wire type {got} for `{field}` (expected {want})"
-        ))
-    }
-}
-
-fn check_depth(depth: usize) -> Result<(), String> {
-    if depth >= MAX_PROTO_DEPTH {
-        Err(format!(
-            "RealizedTyPb nesting exceeded maximum depth {MAX_PROTO_DEPTH}"
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn decode_unit(bytes: &[u8]) -> Result<(), String> {
-    let mut r = ProtoReader::new(bytes);
-    while !r.is_empty() {
-        let (_, wt) = r.read_tag()?;
-        r.skip_field(wt)?;
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct RawNominalHead {
-    type_tag: u64,
-    describe_type_id: Option<u32>,
-    qualified_name: String,
-}
-
-impl RawNominalHead {
-    fn merge_from(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 0, "NominalHeadPb.type_tag")?;
-                    self.type_tag = r.read_varint()?;
-                }
-                2 => {
-                    expect_wire_type(wt, 0, "NominalHeadPb.describe_type_id")?;
-                    let v = r.read_varint()?;
-                    let id = u32::try_from(v)
-                        .map_err(|_| format!("NominalHeadPb.describe_type_id overflow: {v}"))?;
-                    self.describe_type_id = Some(id);
-                }
-                3 => {
-                    expect_wire_type(wt, 2, "NominalHeadPb.qualified_name")?;
-                    self.qualified_name = r.read_string()?;
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> WireHead {
-        WireHead {
-            type_tag: self.type_tag,
-            describe_type_id: self.describe_type_id,
-            qualified_name: self.qualified_name,
+    fn read_option_string(&mut self) -> Result<Option<String>, String> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.read_string()?)),
+            tag => Err(format!("invalid borsh Option tag {tag}")),
         }
     }
-}
 
-#[derive(Default)]
-struct RawBigInt {
-    negative: bool,
-    magnitude_le: Vec<u8>,
-}
-
-impl RawBigInt {
-    fn merge_from(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 0, "BigIntPb.negative")?;
-                    self.negative = r.read_varint()? != 0;
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "BigIntPb.magnitude_le")?;
-                    self.magnitude_le = r.read_bytes()?.to_vec();
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> BigInt {
-        let sign = if self.negative {
-            Sign::Minus
-        } else {
-            Sign::Plus
-        };
-        BigInt::from_bytes_le(sign, &self.magnitude_le)
-    }
-}
-
-enum RawLiteralValueKind {
-    Int(i64),
-    Bigint(RawBigInt),
-    Float(String),
-    String(String),
-    Bool(bool),
-}
-
-#[derive(Default)]
-struct RawLiteralValue {
-    value: Option<RawLiteralValueKind>,
-}
-
-impl RawLiteralValue {
-    fn merge_from(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 0, "LiteralValuePb.int_val")?;
-                    #[allow(clippy::cast_possible_wrap)]
-                    let v = r.read_varint()? as i64;
-                    self.value = Some(RawLiteralValueKind::Int(v));
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "LiteralValuePb.bigint_val")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.value, Some(RawLiteralValueKind::Bigint(_))) {
-                        self.value = Some(RawLiteralValueKind::Bigint(RawBigInt::default()));
-                    }
-                    if let Some(RawLiteralValueKind::Bigint(bi)) = &mut self.value {
-                        bi.merge_from(sub)?;
-                    }
-                }
-                3 => {
-                    expect_wire_type(wt, 2, "LiteralValuePb.float_val")?;
-                    self.value = Some(RawLiteralValueKind::Float(r.read_string()?));
-                }
-                4 => {
-                    expect_wire_type(wt, 2, "LiteralValuePb.string_val")?;
-                    self.value = Some(RawLiteralValueKind::String(r.read_string()?));
-                }
-                5 => {
-                    expect_wire_type(wt, 0, "LiteralValuePb.bool_val")?;
-                    self.value = Some(RawLiteralValueKind::Bool(r.read_varint()? != 0));
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<Literal, String> {
-        match self.value {
-            Some(RawLiteralValueKind::Int(v)) => Ok(Literal::Int(v)),
-            Some(RawLiteralValueKind::Bigint(bi)) => Ok(Literal::Bigint(bi.finish())),
-            Some(RawLiteralValueKind::Float(s)) => Ok(Literal::Float(s)),
-            Some(RawLiteralValueKind::String(s)) => Ok(Literal::String(s)),
-            Some(RawLiteralValueKind::Bool(b)) => Ok(Literal::Bool(b)),
-            None => Err("missing required oneof `value` in `LiteralValuePb`".to_string()),
-        }
-    }
-}
-
-#[derive(Default)]
-struct RawLiteralTy {
-    literal: Option<RawLiteralValue>,
-    freshness: i32,
-}
-
-impl RawLiteralTy {
-    fn merge_from(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "LiteralTyPb.literal")?;
-                    self.literal
-                        .get_or_insert_with(RawLiteralValue::default)
-                        .merge_from(r.read_bytes()?)?;
-                }
-                2 => {
-                    expect_wire_type(wt, 0, "LiteralTyPb.freshness")?;
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-                    {
-                        self.freshness = r.read_varint()? as i32;
-                    }
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<(Literal, Freshness), String> {
-        let literal = self
-            .literal
-            .ok_or_else(|| "missing required submessage `LiteralValuePb`".to_string())?
-            .finish()?;
-        let freshness = match self.freshness {
-            0 => Freshness::Regular,
-            1 => Freshness::Fresh,
-            other => {
-                return Err(format!(
-                    "invalid protobuf enum discriminant {other} for `FreshnessPb`"
-                ));
-            }
-        };
-        Ok((literal, freshness))
-    }
-}
-
-#[derive(Default)]
-struct RawClassTy {
-    head: Option<RawNominalHead>,
-    type_args: Vec<RawRealizedTy>,
-}
-
-impl RawClassTy {
-    fn merge_from(&mut self, bytes: &[u8], depth: usize) -> Result<(), String> {
-        check_depth(depth)?;
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "ClassTyPb.head")?;
-                    self.head
-                        .get_or_insert_with(RawNominalHead::default)
-                        .merge_from(r.read_bytes()?)?;
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "ClassTyPb.type_args")?;
-                    let mut arg = RawRealizedTy::default();
-                    arg.merge_from(r.read_bytes()?, depth + 1)?;
-                    self.type_args.push(arg);
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<(WireHead, Box<[RealizedTy]>), String> {
-        let head = self
-            .head
-            .ok_or_else(|| "missing required submessage `NominalHeadPb`".to_string())?
-            .finish();
-        let type_args: Result<Vec<_>, _> = self
-            .type_args
-            .into_iter()
-            .map(RawRealizedTy::finish)
-            .collect();
-        Ok((head, type_args?.into_boxed_slice()))
-    }
-}
-
-#[derive(Default)]
-struct RawAssocBinding {
-    name: String,
-    ty: Option<RawRealizedTy>,
-}
-
-impl RawAssocBinding {
-    fn merge_from(&mut self, bytes: &[u8], depth: usize) -> Result<(), String> {
-        check_depth(depth)?;
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "AssociatedTypeBindingPb.name")?;
-                    self.name = r.read_string()?;
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "AssociatedTypeBindingPb.ty")?;
-                    self.ty
-                        .get_or_insert_with(RawRealizedTy::default)
-                        .merge_from(r.read_bytes()?, depth + 1)?;
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<(String, RealizedTy), String> {
-        let ty = self
-            .ty
-            .ok_or_else(|| "missing required submessage `RealizedTyPb`".to_string())?
-            .finish()?;
-        Ok((self.name, ty))
-    }
-}
-
-#[derive(Default)]
-struct RawInterfaceTy {
-    head: Option<RawNominalHead>,
-    generics: Vec<RawRealizedTy>,
-    associated_types: Vec<RawAssocBinding>,
-}
-
-impl RawInterfaceTy {
-    fn merge_from(&mut self, bytes: &[u8], depth: usize) -> Result<(), String> {
-        check_depth(depth)?;
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "InterfaceTyPb.head")?;
-                    self.head
-                        .get_or_insert_with(RawNominalHead::default)
-                        .merge_from(r.read_bytes()?)?;
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "InterfaceTyPb.generics")?;
-                    let mut g = RawRealizedTy::default();
-                    g.merge_from(r.read_bytes()?, depth + 1)?;
-                    self.generics.push(g);
-                }
-                3 => {
-                    expect_wire_type(wt, 2, "InterfaceTyPb.associated_types")?;
-                    let mut binding = RawAssocBinding::default();
-                    binding.merge_from(r.read_bytes()?, depth + 1)?;
-                    self.associated_types.push(binding);
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::type_complexity)]
-    fn finish(self) -> Result<(WireHead, Box<[RealizedTy]>, Box<[(String, RealizedTy)]>), String> {
-        let head = self
-            .head
-            .ok_or_else(|| "missing required submessage `NominalHeadPb`".to_string())?
-            .finish();
-        let generics: Result<Vec<_>, _> = self
-            .generics
-            .into_iter()
-            .map(RawRealizedTy::finish)
-            .collect();
-        let assoc: Result<Vec<_>, _> = self
-            .associated_types
-            .into_iter()
-            .map(RawAssocBinding::finish)
-            .collect();
-        Ok((
-            head,
-            generics?.into_boxed_slice(),
-            assoc?.into_boxed_slice(),
-        ))
-    }
-}
-
-#[derive(Default)]
-struct RawEnumVariantTy {
-    head: Option<RawNominalHead>,
-    variant: String,
-}
-
-impl RawEnumVariantTy {
-    fn merge_from(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "EnumVariantTyPb.head")?;
-                    self.head
-                        .get_or_insert_with(RawNominalHead::default)
-                        .merge_from(r.read_bytes()?)?;
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "EnumVariantTyPb.variant")?;
-                    self.variant = r.read_string()?;
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<(WireHead, String), String> {
-        let head = self
-            .head
-            .ok_or_else(|| "missing required submessage `NominalHeadPb`".to_string())?
-            .finish();
-        Ok((head, self.variant))
-    }
-}
-
-#[derive(Default)]
-struct RawMapTy {
-    key: Option<RawRealizedTy>,
-    value: Option<RawRealizedTy>,
-}
-
-impl RawMapTy {
-    fn merge_from(&mut self, bytes: &[u8], depth: usize) -> Result<(), String> {
-        check_depth(depth)?;
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "MapTyPb.key")?;
-                    self.key
-                        .get_or_insert_with(RawRealizedTy::default)
-                        .merge_from(r.read_bytes()?, depth + 1)?;
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "MapTyPb.value")?;
-                    self.value
-                        .get_or_insert_with(RawRealizedTy::default)
-                        .merge_from(r.read_bytes()?, depth + 1)?;
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<(RealizedTy, RealizedTy), String> {
-        let key = self
-            .key
-            .ok_or_else(|| "missing required submessage `RealizedTyPb` (key)".to_string())?
-            .finish()?;
-        let value = self
-            .value
-            .ok_or_else(|| "missing required submessage `RealizedTyPb` (value)".to_string())?
-            .finish()?;
-        Ok((key, value))
-    }
-}
-
-#[derive(Default)]
-struct RawUnionTy {
-    members: Vec<RawRealizedTy>,
-}
-
-impl RawUnionTy {
-    fn merge_from(&mut self, bytes: &[u8], depth: usize) -> Result<(), String> {
-        check_depth(depth)?;
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "UnionTyPb.members")?;
-                    let mut member = RawRealizedTy::default();
-                    member.merge_from(r.read_bytes()?, depth + 1)?;
-                    self.members.push(member);
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<Box<[RealizedTy]>, String> {
-        let members: Result<Vec<_>, _> = self
-            .members
-            .into_iter()
-            .map(RawRealizedTy::finish)
-            .collect();
-        Ok(members?.into_boxed_slice())
-    }
-}
-
-#[derive(Default)]
-struct RawFunctionParam {
-    name: Option<String>,
-    ty: Option<RawRealizedTy>,
-    mode: i32,
-}
-
-impl RawFunctionParam {
-    fn merge_from(&mut self, bytes: &[u8], depth: usize) -> Result<(), String> {
-        check_depth(depth)?;
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "FunctionParamTyPb.name")?;
-                    self.name = Some(r.read_string()?);
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "FunctionParamTyPb.ty")?;
-                    self.ty
-                        .get_or_insert_with(RawRealizedTy::default)
-                        .merge_from(r.read_bytes()?, depth + 1)?;
-                }
-                3 => {
-                    expect_wire_type(wt, 0, "FunctionParamTyPb.mode")?;
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-                    {
-                        self.mode = r.read_varint()? as i32;
-                    }
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<FunctionParamTy, String> {
-        let ty = self
-            .ty
-            .ok_or_else(|| "missing required submessage `RealizedTyPb` (param)".to_string())?
-            .finish()?;
-        let mode = match self.mode {
-            0 => FunctionParamMode::Required,
-            1 => FunctionParamMode::Optional,
-            other => {
-                return Err(format!(
-                    "invalid protobuf enum discriminant {other} for `FunctionParamModePb`"
-                ));
-            }
-        };
-        Ok(FunctionParamTy {
-            name: self.name,
-            ty,
-            mode,
+    fn read_head(&mut self) -> Result<WireHead, String> {
+        let type_tag = self.read_u64()?;
+        let describe_type_id = self.read_option_u32()?;
+        let qualified_name = self.read_string()?;
+        Ok(WireHead {
+            type_tag,
+            describe_type_id,
+            qualified_name,
         })
     }
-}
 
-#[derive(Default)]
-struct RawFunctionTy {
-    params: Vec<RawFunctionParam>,
-    ret: Option<RawRealizedTy>,
-    throws: Option<RawRealizedTy>,
-}
-
-impl RawFunctionTy {
-    fn merge_from(&mut self, bytes: &[u8], depth: usize) -> Result<(), String> {
-        check_depth(depth)?;
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "FunctionTyPb.params")?;
-                    let mut param = RawFunctionParam::default();
-                    param.merge_from(r.read_bytes()?, depth + 1)?;
-                    self.params.push(param);
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "FunctionTyPb.ret")?;
-                    self.ret
-                        .get_or_insert_with(RawRealizedTy::default)
-                        .merge_from(r.read_bytes()?, depth + 1)?;
-                }
-                3 => {
-                    expect_wire_type(wt, 2, "FunctionTyPb.throws")?;
-                    self.throws
-                        .get_or_insert_with(RawRealizedTy::default)
-                        .merge_from(r.read_bytes()?, depth + 1)?;
-                }
-                _ => r.skip_field(wt)?,
-            }
+    fn read_literal(&mut self) -> Result<Literal, String> {
+        match self.read_u8()? {
+            0 => Ok(Literal::Int(self.read_i64()?)),
+            1 => Ok(Literal::Bigint(BigInt::from_signed_bytes_le(
+                self.read_bytes()?,
+            ))),
+            2 => Ok(Literal::Float(self.read_string()?)),
+            3 => Ok(Literal::String(self.read_string()?)),
+            4 => Ok(Literal::Bool(self.read_bool()?)),
+            tag => Err(format!("invalid borsh Literal discriminant {tag}")),
         }
-        Ok(())
     }
 
-    fn finish(self) -> Result<(Box<[FunctionParamTy]>, RealizedTy, RealizedTy), String> {
-        let params: Result<Vec<_>, _> = self
-            .params
-            .into_iter()
-            .map(RawFunctionParam::finish)
-            .collect();
-        let ret = self
-            .ret
-            .ok_or_else(|| "missing required submessage `RealizedTyPb` (ret)".to_string())?
-            .finish()?;
-        let throws = self
-            .throws
-            .ok_or_else(|| "missing required submessage `RealizedTyPb` (throws)".to_string())?
-            .finish()?;
-        Ok((params?.into_boxed_slice(), ret, throws))
-    }
-}
-
-#[derive(Default)]
-struct RawFutureTy {
-    value: Option<RawRealizedTy>,
-    throws: Option<RawRealizedTy>,
-}
-
-impl RawFutureTy {
-    fn merge_from(&mut self, bytes: &[u8], depth: usize) -> Result<(), String> {
-        check_depth(depth)?;
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "FutureTyPb.value")?;
-                    self.value
-                        .get_or_insert_with(RawRealizedTy::default)
-                        .merge_from(r.read_bytes()?, depth + 1)?;
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "FutureTyPb.throws")?;
-                    self.throws
-                        .get_or_insert_with(RawRealizedTy::default)
-                        .merge_from(r.read_bytes()?, depth + 1)?;
-                }
-                _ => r.skip_field(wt)?,
-            }
+    fn read_realized_ty_vec(&mut self, depth: usize) -> Result<Box<[RealizedTy]>, String> {
+        let len = self.read_len()?;
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            out.push(self.read_realized_ty(depth)?);
         }
-        Ok(())
+        Ok(out.into_boxed_slice())
     }
 
-    fn finish(self) -> Result<(RealizedTy, RealizedTy), String> {
-        let value = self
-            .value
-            .ok_or_else(|| "missing required submessage `RealizedTyPb` (value)".to_string())?
-            .finish()?;
-        let throws = self
-            .throws
-            .ok_or_else(|| "missing required submessage `RealizedTyPb` (throws)".to_string())?
-            .finish()?;
-        Ok((value, throws))
-    }
-}
-
-#[derive(Default)]
-struct RawTupleTy {
-    elements: Vec<RawRealizedTy>,
-}
-
-impl RawTupleTy {
-    fn merge_from(&mut self, bytes: &[u8], depth: usize) -> Result<(), String> {
-        check_depth(depth)?;
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "TupleTyPb.elements")?;
-                    let mut elem = RawRealizedTy::default();
-                    elem.merge_from(r.read_bytes()?, depth + 1)?;
-                    self.elements.push(elem);
-                }
-                _ => r.skip_field(wt)?,
-            }
+    fn read_realized_ty(&mut self, depth: usize) -> Result<RealizedTy, String> {
+        if depth > MAX_WIRE_DEPTH {
+            return Err(format!(
+                "RealizedTy nesting exceeded maximum depth {MAX_WIRE_DEPTH}"
+            ));
         }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<Box<[RealizedTy]>, String> {
-        let elems: Result<Vec<_>, _> = self
-            .elements
-            .into_iter()
-            .map(RawRealizedTy::finish)
-            .collect();
-        Ok(elems?.into_boxed_slice())
-    }
-}
-
-enum RawRealizedTyKind {
-    Int,
-    Bigint,
-    Float,
-    String,
-    Bool,
-    Null,
-    Uint8Array,
-    Literal(RawLiteralTy),
-    Class(RawClassTy),
-    Interface(Box<RawInterfaceTy>),
-    Enum(RawNominalHead),
-    EnumVariant(RawEnumVariantTy),
-    List(Box<RawRealizedTy>),
-    Map(Box<RawMapTy>),
-    Union(RawUnionTy),
-    Function(Box<RawFunctionTy>),
-    Future(Box<RawFutureTy>),
-    Type,
-    Resource,
-    PromptAst,
-    TypeAlias(RawNominalHead),
-    Unknown,
-    Never,
-    Tuple(RawTupleTy),
-}
-
-#[derive(Default)]
-struct RawRealizedTy {
-    kind: Option<RawRealizedTyKind>,
-}
-
-impl RawRealizedTy {
-    fn merge_from(&mut self, bytes: &[u8], depth: usize) -> Result<(), String> {
-        check_depth(depth)?;
-        let mut r = ProtoReader::new(bytes);
-        while !r.is_empty() {
-            let (field, wt) = r.read_tag()?;
-            match field {
-                1 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.int_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::Int);
-                }
-                2 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.bigint_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::Bigint);
-                }
-                3 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.float_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::Float);
-                }
-                4 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.string_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::String);
-                }
-                5 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.bool_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::Bool);
-                }
-                6 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.null_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::Null);
-                }
-                7 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.uint8_array_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::Uint8Array);
-                }
-                9 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.literal_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::Literal(_))) {
-                        self.kind = Some(RawRealizedTyKind::Literal(RawLiteralTy::default()));
-                    }
-                    if let Some(RawRealizedTyKind::Literal(v)) = &mut self.kind {
-                        v.merge_from(sub)?;
-                    }
-                }
-                10 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.class_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::Class(_))) {
-                        self.kind = Some(RawRealizedTyKind::Class(RawClassTy::default()));
-                    }
-                    if let Some(RawRealizedTyKind::Class(v)) = &mut self.kind {
-                        v.merge_from(sub, depth + 1)?;
-                    }
-                }
-                11 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.interface_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::Interface(_))) {
-                        self.kind = Some(RawRealizedTyKind::Interface(Box::default()));
-                    }
-                    if let Some(RawRealizedTyKind::Interface(v)) = &mut self.kind {
-                        v.merge_from(sub, depth + 1)?;
-                    }
-                }
-                12 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.enum_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::Enum(_))) {
-                        self.kind = Some(RawRealizedTyKind::Enum(RawNominalHead::default()));
-                    }
-                    if let Some(RawRealizedTyKind::Enum(v)) = &mut self.kind {
-                        v.merge_from(sub)?;
-                    }
-                }
-                13 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.enum_variant_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::EnumVariant(_))) {
-                        self.kind =
-                            Some(RawRealizedTyKind::EnumVariant(RawEnumVariantTy::default()));
-                    }
-                    if let Some(RawRealizedTyKind::EnumVariant(v)) = &mut self.kind {
-                        v.merge_from(sub)?;
-                    }
-                }
-                14 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.list_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::List(_))) {
-                        self.kind = Some(RawRealizedTyKind::List(Box::default()));
-                    }
-                    if let Some(RawRealizedTyKind::List(v)) = &mut self.kind {
-                        v.merge_from(sub, depth + 1)?;
-                    }
-                }
-                15 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.map_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::Map(_))) {
-                        self.kind = Some(RawRealizedTyKind::Map(Box::default()));
-                    }
-                    if let Some(RawRealizedTyKind::Map(v)) = &mut self.kind {
-                        v.merge_from(sub, depth + 1)?;
-                    }
-                }
-                16 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.union_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::Union(_))) {
-                        self.kind = Some(RawRealizedTyKind::Union(RawUnionTy::default()));
-                    }
-                    if let Some(RawRealizedTyKind::Union(v)) = &mut self.kind {
-                        v.merge_from(sub, depth + 1)?;
-                    }
-                }
-                17 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.function_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::Function(_))) {
-                        self.kind = Some(RawRealizedTyKind::Function(Box::default()));
-                    }
-                    if let Some(RawRealizedTyKind::Function(v)) = &mut self.kind {
-                        v.merge_from(sub, depth + 1)?;
-                    }
-                }
-                18 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.future_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::Future(_))) {
-                        self.kind = Some(RawRealizedTyKind::Future(Box::default()));
-                    }
-                    if let Some(RawRealizedTyKind::Future(v)) = &mut self.kind {
-                        v.merge_from(sub, depth + 1)?;
-                    }
-                }
-                20 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.type_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::Type);
-                }
-                21 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.resource_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::Resource);
-                }
-                22 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.prompt_ast_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::PromptAst);
-                }
-                25 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.type_alias_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::TypeAlias(_))) {
-                        self.kind = Some(RawRealizedTyKind::TypeAlias(RawNominalHead::default()));
-                    }
-                    if let Some(RawRealizedTyKind::TypeAlias(v)) = &mut self.kind {
-                        v.merge_from(sub)?;
-                    }
-                }
-                28 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.unknown_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::Unknown);
-                }
-                29 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.never_ty")?;
-                    decode_unit(r.read_bytes()?)?;
-                    self.kind = Some(RawRealizedTyKind::Never);
-                }
-                39 => {
-                    expect_wire_type(wt, 2, "RealizedTyPb.tuple_ty")?;
-                    let sub = r.read_bytes()?;
-                    if !matches!(self.kind, Some(RawRealizedTyKind::Tuple(_))) {
-                        self.kind = Some(RawRealizedTyKind::Tuple(RawTupleTy::default()));
-                    }
-                    if let Some(RawRealizedTyKind::Tuple(v)) = &mut self.kind {
-                        v.merge_from(sub, depth + 1)?;
-                    }
-                }
-                _ => r.skip_field(wt)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<RealizedTy, String> {
-        match self.kind {
-            Some(RawRealizedTyKind::Int) => Ok(RealizedTy::Int),
-            Some(RawRealizedTyKind::Bigint) => Ok(RealizedTy::Bigint),
-            Some(RawRealizedTyKind::Float) => Ok(RealizedTy::Float),
-            Some(RawRealizedTyKind::String) => Ok(RealizedTy::String),
-            Some(RawRealizedTyKind::Bool) => Ok(RealizedTy::Bool),
-            Some(RawRealizedTyKind::Null) => Ok(RealizedTy::Null),
-            Some(RawRealizedTyKind::Uint8Array) => Ok(RealizedTy::Uint8Array),
-            Some(RawRealizedTyKind::Literal(v)) => {
-                let (lit, freshness) = v.finish()?;
+        match self.read_u8()? {
+            0 => Ok(RealizedTy::Int),
+            1 => Ok(RealizedTy::Bigint),
+            2 => Ok(RealizedTy::Float),
+            3 => Ok(RealizedTy::String),
+            4 => Ok(RealizedTy::Bool),
+            5 => Ok(RealizedTy::Null),
+            6 => Ok(RealizedTy::Uint8Array),
+            8 => {
+                let lit = self.read_literal()?;
+                let freshness = match self.read_u8()? {
+                    0 => Freshness::Fresh,
+                    1 => Freshness::Regular,
+                    tag => return Err(format!("invalid borsh Freshness discriminant {tag}")),
+                };
                 Ok(RealizedTy::Literal(lit, freshness))
             }
-            Some(RawRealizedTyKind::Class(v)) => {
-                let (head, args) = v.finish()?;
-                Ok(RealizedTy::Class(head, args))
+            9 => {
+                let head = self.read_head()?;
+                let type_args = self.read_realized_ty_vec(depth + 1)?;
+                Ok(RealizedTy::Class(head, type_args))
             }
-            Some(RawRealizedTyKind::Interface(v)) => {
-                let (head, generics, assoc) = v.finish()?;
-                Ok(RealizedTy::Interface(head, generics, assoc))
+            10 => {
+                let head = self.read_head()?;
+                let generics = self.read_realized_ty_vec(depth + 1)?;
+                let n_assoc = self.read_len()?;
+                let mut assoc = Vec::with_capacity(n_assoc);
+                for _ in 0..n_assoc {
+                    let name = self.read_string()?;
+                    let ty = self.read_realized_ty(depth + 1)?;
+                    assoc.push((name, ty));
+                }
+                Ok(RealizedTy::Interface(
+                    head,
+                    generics,
+                    assoc.into_boxed_slice(),
+                ))
             }
-            Some(RawRealizedTyKind::Enum(v)) => Ok(RealizedTy::Enum(v.finish())),
-            Some(RawRealizedTyKind::EnumVariant(v)) => {
-                let (head, variant) = v.finish()?;
+            11 => Ok(RealizedTy::Enum(self.read_head()?)),
+            12 => {
+                let head = self.read_head()?;
+                let variant = self.read_string()?;
                 Ok(RealizedTy::EnumVariant(head, variant))
             }
-            Some(RawRealizedTyKind::List(v)) => Ok(RealizedTy::List(Box::new(v.finish()?))),
-            Some(RawRealizedTyKind::Map(v)) => {
-                let (key, value) = v.finish()?;
-                Ok(RealizedTy::Map {
-                    key: Box::new(key),
-                    value: Box::new(value),
-                })
+            13 => Ok(RealizedTy::List(Box::new(
+                self.read_realized_ty(depth + 1)?,
+            ))),
+            14 => {
+                let key = Box::new(self.read_realized_ty(depth + 1)?);
+                let value = Box::new(self.read_realized_ty(depth + 1)?);
+                Ok(RealizedTy::Map { key, value })
             }
-            Some(RawRealizedTyKind::Union(v)) => Ok(RealizedTy::Union(v.finish()?)),
-            Some(RawRealizedTyKind::Function(v)) => {
-                let (params, ret, throws) = v.finish()?;
+            15 => Ok(RealizedTy::Union(self.read_realized_ty_vec(depth + 1)?)),
+            16 => {
+                let n_params = self.read_len()?;
+                let mut params = Vec::with_capacity(n_params);
+                for _ in 0..n_params {
+                    let name = self.read_option_string()?;
+                    let ty = self.read_realized_ty(depth + 1)?;
+                    let mode = match self.read_u8()? {
+                        0 => FunctionParamMode::Required,
+                        1 => FunctionParamMode::Optional,
+                        tag => {
+                            return Err(format!(
+                                "invalid borsh FunctionParamMode discriminant {tag}"
+                            ));
+                        }
+                    };
+                    params.push(FunctionParamTy { name, ty, mode });
+                }
+                let ret = Box::new(self.read_realized_ty(depth + 1)?);
+                let throws = Box::new(self.read_realized_ty(depth + 1)?);
                 Ok(RealizedTy::Function {
-                    params,
-                    ret: Box::new(ret),
-                    throws: Box::new(throws),
+                    params: params.into_boxed_slice(),
+                    ret,
+                    throws,
                 })
             }
-            Some(RawRealizedTyKind::Future(v)) => {
-                let (value, throws) = v.finish()?;
-                Ok(RealizedTy::Future(Box::new(value), Box::new(throws)))
+            17 => {
+                let val = Box::new(self.read_realized_ty(depth + 1)?);
+                let throws = Box::new(self.read_realized_ty(depth + 1)?);
+                Ok(RealizedTy::Future(val, throws))
             }
-            Some(RawRealizedTyKind::Type) => Ok(RealizedTy::Type),
-            Some(RawRealizedTyKind::Resource) => Ok(RealizedTy::Resource),
-            Some(RawRealizedTyKind::PromptAst) => Ok(RealizedTy::PromptAst),
-            Some(RawRealizedTyKind::TypeAlias(v)) => Ok(RealizedTy::TypeAlias(v.finish())),
-            Some(RawRealizedTyKind::Unknown) => Ok(RealizedTy::Unknown),
-            Some(RawRealizedTyKind::Never) => Ok(RealizedTy::Never),
-            Some(RawRealizedTyKind::Tuple(v)) => Ok(RealizedTy::Tuple(v.finish()?)),
-            None => Err("missing required oneof `kind` in `RealizedTyPb`".to_string()),
+            19 => Ok(RealizedTy::Type),
+            20 => Ok(RealizedTy::Resource),
+            21 => Ok(RealizedTy::PromptAst),
+            24 => Ok(RealizedTy::TypeAlias(self.read_head()?)),
+            27 => Ok(RealizedTy::Unknown),
+            28 => Ok(RealizedTy::Never),
+            38 => Ok(RealizedTy::Tuple(self.read_realized_ty_vec(depth + 1)?)),
+            tag => Err(format!("unknown borsh RealizedTy discriminant {tag}")),
         }
     }
 }
@@ -2014,7 +1185,7 @@ impl RawRealizedTy {
 mod tests {
     use super::*;
 
-    fn convert_head(h: &baml_type_pb::WireHead) -> WireHead {
+    fn convert_head(h: &baml_type::realized_wire::WireHead) -> WireHead {
         WireHead {
             type_tag: h.type_tag,
             describe_type_id: h.describe_type_id,
@@ -2022,7 +1193,7 @@ mod tests {
         }
     }
 
-    fn convert_ty(ty: &baml_type::RealizedTy<baml_type_pb::WireHead>) -> RealizedTy {
+    fn convert_ty(ty: &baml_type::RealizedTy<baml_type::realized_wire::WireHead>) -> RealizedTy {
         match ty {
             baml_type::RealizedTy::Int => RealizedTy::Int,
             baml_type::RealizedTy::Bigint => RealizedTy::Bigint,
@@ -2104,11 +1275,11 @@ mod tests {
 
     #[test]
     fn golden_fixtures_byte_for_byte_parity() {
-        let fixtures = baml_type_pb::golden_fixtures();
+        let fixtures = baml_type::realized_wire::golden_fixtures();
         assert!(fixtures.len() >= 24);
         for (label, pb_ty) in &fixtures {
-            let bytes = baml_type_pb::encode_realized_ty(pb_ty);
-            let decoded = decode_realized_ty_pb(&bytes)
+            let bytes = baml_type::realized_wire::encode_realized_ty(pb_ty);
+            let decoded = decode_realized_ty(&bytes)
                 .unwrap_or_else(|e| panic!("fixture `{label}` decode error: {e}"));
             let expected = convert_ty(pb_ty);
             assert_eq!(decoded, expected, "fixture `{label}` mismatch");
@@ -2170,8 +1341,8 @@ mod tests {
         assert!(actual_fn.matches_expected(&expected_fn_open));
 
         // Rejects empty/corrupt wire bytes cleanly.
-        assert!(decode_realized_ty_pb(&[]).is_err());
-        assert!(decode_realized_ty_pb(&[0xFF, 0xFF]).is_err());
+        assert!(decode_realized_ty(&[]).is_err());
+        assert!(decode_realized_ty(&[0xFF, 0xFF]).is_err());
     }
 
     #[test]
@@ -2237,99 +1408,38 @@ mod tests {
     }
 
     #[test]
-    fn proto3_repeated_message_merging_and_oneof_replacement() {
-        // Two `union_ty` occurrences merge their repeated `members`: [int] + [string].
-        let merged_union_bytes: &[u8] = &[
-            0x82, 0x01, 0x04, 0x0a, 0x02, 0x0a, 0x00, // union_ty { members: [int] }
-            0x82, 0x01, 0x04, 0x0a, 0x02, 0x22, 0x00, // union_ty { members: [string] }
-        ];
-        assert_eq!(
-            decode_realized_ty_pb(merged_union_bytes).unwrap(),
-            RealizedTy::Union(Box::new([RealizedTy::Int, RealizedTy::String]))
+    fn borsh_wire_validation_and_depth_limit() {
+        // Empty input & unknown discriminant & trailing bytes & truncated list.
+        assert!(decode_realized_ty(&[]).is_err());
+        assert!(decode_realized_ty(&[7]).is_err());
+        assert!(decode_realized_ty(&[0, 0]).is_err());
+        assert!(decode_realized_ty(&[13]).is_err());
+        // Huge length prefix does not OOM.
+        assert!(decode_realized_ty(&[15, 0xFF, 0xFF, 0xFF, 0xFF]).is_err());
+        // Invalid Freshness discriminant (99).
+        let mut bad_fresh = vec![8, 0];
+        bad_fresh.extend_from_slice(&1i64.to_le_bytes());
+        bad_fresh.push(99);
+        assert!(decode_realized_ty(&bad_fresh).is_err());
+        // Invalid bool byte (2).
+        assert!(decode_realized_ty(&[8, 4, 2, 1]).is_err());
+        // Invalid UTF-8 in Enum head.
+        assert!(
+            decode_realized_ty(&[11, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0xFF, 0xFE]).is_err()
         );
-
-        // Split `map_ty`: first occurrence has only `key`, second has only `value`.
-        // Required-submessage validation runs after merging all occurrences.
-        let split_map_bytes: &[u8] = &[
-            0x7a, 0x04, 0x0a, 0x02, 0x0a, 0x00, // map_ty { key: int }
-            0x7a, 0x04, 0x12, 0x02, 0x22, 0x00, // map_ty { value: string }
-        ];
-        assert_eq!(
-            decode_realized_ty_pb(split_map_bytes).unwrap(),
-            RealizedTy::Map {
-                key: Box::new(RealizedTy::Int),
-                value: Box::new(RealizedTy::String),
-            }
-        );
-
-        // Different oneof member replaces the previous one.
-        let int_then_string: &[u8] = &[
-            0x0a, 0x00, // int_ty {}
-            0x22, 0x00, // string_ty {}
-        ];
-        assert_eq!(
-            decode_realized_ty_pb(int_then_string).unwrap(),
-            RealizedTy::String
-        );
-
-        // `union_ty([int])` -> `int_ty` -> `union_ty([string])` replaces rather than
-        // preserving the earlier `union_ty([int])`.
-        let union_int_union: &[u8] = &[
-            0x82, 0x01, 0x04, 0x0a, 0x02, 0x0a, 0x00, // union_ty { members: [int] }
-            0x0a, 0x00, // int_ty {}
-            0x82, 0x01, 0x04, 0x0a, 0x02, 0x22, 0x00, // union_ty { members: [string] }
-        ];
-        assert_eq!(
-            decode_realized_ty_pb(union_int_union).unwrap(),
-            RealizedTy::Union(Box::new([RealizedTy::String]))
-        );
-
-        // Nested singular message merging: `enum_ty` (`NominalHeadPb`) split across two
-        // occurrences (field 12 = tag 0x62): first sets `type_tag` + `describe_type_id`,
-        // second sets `qualified_name`.
-        let split_enum_bytes: &[u8] = &[
-            // enum_ty { type_tag: 42, describe_type_id: 7 }
-            0x62, 0x04, 0x08, 0x2a, 0x10, 0x07, // enum_ty { qualified_name: "Color" }
-            0x62, 0x07, 0x1a, 0x05, b'C', b'o', b'l', b'o', b'r',
-        ];
-        assert_eq!(
-            decode_realized_ty_pb(split_enum_bytes).unwrap(),
-            RealizedTy::Enum(WireHead::new(42, Some(7), "Color"))
-        );
-
-        // Nested `list_ty` (field 14 = tag 0x72) merging an inner split `map_ty`.
-        let split_list_map_bytes: &[u8] = &[
-            // list_ty { map_ty { key: int } }
-            0x72, 0x06, 0x7a, 0x04, 0x0a, 0x02, 0x0a, 0x00,
-            // list_ty { map_ty { value: string } }
-            0x72, 0x06, 0x7a, 0x04, 0x12, 0x02, 0x22, 0x00,
-        ];
-        assert_eq!(
-            decode_realized_ty_pb(split_list_map_bytes).unwrap(),
-            RealizedTy::List(Box::new(RealizedTy::Map {
-                key: Box::new(RealizedTy::Int),
-                value: Box::new(RealizedTy::String),
-            }))
-        );
-
-        // Split `LiteralTyPb` (field 9 = tag 0x4a) with split `BigIntPb` inside
-        // `LiteralValuePb.bigint_val` (field 2 = tag 0x12).
-        let split_bigint_literal_bytes: &[u8] = &[
-            // literal_ty { literal { bigint_val { negative: true } }, freshness: Fresh }
-            0x4a, 0x08, 0x0a, 0x04, 0x12, 0x02, 0x08, 0x01, 0x10, 0x01,
-            // literal_ty { literal { bigint_val { magnitude_le: [0x2a] } } }
-            0x4a, 0x07, 0x0a, 0x05, 0x12, 0x03, 0x12, 0x01, 0x2a,
-        ];
-        assert_eq!(
-            decode_realized_ty_pb(split_bigint_literal_bytes).unwrap(),
-            RealizedTy::Literal(Literal::Bigint(BigInt::from(-42)), Freshness::Fresh)
-        );
+        // Depth boundary: MAX_WIRE_DEPTH - 1 List wrappers around Int succeeds; one more fails.
+        let mut at_limit = vec![13u8; MAX_WIRE_DEPTH - 1];
+        at_limit.push(0);
+        assert!(decode_realized_ty(&at_limit).is_ok());
+        let mut over_limit = vec![13u8; MAX_WIRE_DEPTH];
+        over_limit.push(0);
+        assert!(decode_realized_ty(&over_limit).is_err());
     }
 
     #[test]
     fn canonicalize_empty_union_is_never_and_dedups_by_exact_eq() {
-        // Empty union canonicalizes to Never (matching Go and core).
-        let empty_union = decode_realized_ty_pb(&[0x82, 0x01, 0x00]).unwrap();
+        // Empty union (Borsh: tag 15, len 0) canonicalizes to Never (matching Go and core).
+        let empty_union = decode_realized_ty(&[15, 0, 0, 0, 0]).unwrap();
         assert_eq!(empty_union.canonicalize(), RealizedTy::Never);
         assert!(empty_union.canonicalize().exact_eq(&RealizedTy::Never));
 
@@ -2410,7 +1520,7 @@ mod tests {
     }
 
     #[test]
-    fn list_of_union_display_parenthesizes_and_field_num_limit_enforced() {
+    fn list_of_union_display_parenthesizes_and_union_dedup_invariants() {
         let list_of_union = RealizedTy::List(Box::new(RealizedTy::Union(Box::new([
             RealizedTy::Int,
             RealizedTy::String,
@@ -2419,19 +1529,6 @@ mod tests {
         assert_eq!(
             RealizedTy::List(Box::new(RealizedTy::Int)).to_string(),
             "int[]"
-        );
-
-        // Field number 536_870_912 (`(536870912 << 3) | 0` = varint `80 80 80 80 10`)
-        // exceeds the protobuf upper limit (536_870_911) and must be rejected.
-        let invalid_field_num: &[u8] = &[0x0a, 0x00, 0x80, 0x80, 0x80, 0x80, 0x10, 0x00];
-        assert!(decode_realized_ty_pb(invalid_field_num).is_err());
-
-        // Adjacent valid max field number 536_870_911 (`(536870911 << 3) | 0` = varint `f8 ff ff ff 0f`)
-        // is skipped cleanly as an unknown varint field.
-        let valid_max_field_num: &[u8] = &[0x0a, 0x00, 0xf8, 0xff, 0xff, 0xff, 0x0f, 0x00];
-        assert_eq!(
-            decode_realized_ty_pb(valid_max_field_num).unwrap(),
-            RealizedTy::Int
         );
 
         // Order- and grouping-independent union dedup when a tagless head collides with two tagged heads.
@@ -2513,7 +1610,7 @@ mod tests {
         assert!(!RealizedTy::Unknown.inhabits_json());
         assert!(!RealizedTy::List(Box::new(RealizedTy::Unknown)).inhabits_json());
         assert!(!RealizedTy::List(Box::new(RealizedTy::Unknown)).handle_inhabits_json());
-        let empty_union = decode_realized_ty_pb(&[0x82, 0x01, 0x00]).unwrap();
+        let empty_union = decode_realized_ty(&[15, 0, 0, 0, 0]).unwrap();
         assert!(!empty_union.inhabits_json());
     }
 }

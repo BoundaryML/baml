@@ -42,7 +42,7 @@ pub use library::{FunctionDecl, Library, LibrarySlot, Program, TypeDecl};
 pub use num_bigint::BigInt;
 pub use realized_ty::{
     Freshness, FunctionParamMode, FunctionParamTy, Literal, RealizedTy, WireHead,
-    decode_realized_ty_pb,
+    decode_realized_ty,
 };
 pub use serde_json;
 pub use sysops::{

@@ -1,107 +1,96 @@
 package bamllib
 
 import (
-	"encoding/hex"
+	"encoding/binary"
 	"math"
 	"math/big"
 	"testing"
 )
 
-// Minimal proto3 wire encoder used solely by unit tests to build golden
-// RealizedTyPb byte fixtures matching `proto/realized_ty.proto`.
-type pbEnc struct{ b []byte }
+// Minimal Borsh wire encoder used solely by unit tests to build golden
+// RealizedTy byte fixtures matching `baml_type::realized_wire`.
+type borshEnc struct{ b []byte }
 
-func (e *pbEnc) varint(v uint64) {
-	for v >= 0x80 {
-		e.b = append(e.b, byte(v)|0x80)
-		v >>= 7
+func (e *borshEnc) u8(v byte)      { e.b = append(e.b, v) }
+func (e *borshEnc) u32(v uint32)   { e.b = binary.LittleEndian.AppendUint32(e.b, v) }
+func (e *borshEnc) u64(v uint64)   { e.b = binary.LittleEndian.AppendUint64(e.b, v) }
+func (e *borshEnc) i64(v int64)    { e.u64(uint64(v)) }
+func (e *borshEnc) raw(p []byte)   { e.b = append(e.b, p...) }
+func (e *borshEnc) bytes(p []byte) { e.u32(uint32(len(p))); e.b = append(e.b, p...) }
+func (e *borshEnc) str(s string)   { e.bytes([]byte(s)) }
+
+func (e *borshEnc) head(typeTag uint64, descID *uint32, qn string) {
+	e.u64(typeTag)
+	if descID == nil {
+		e.u8(0)
+	} else {
+		e.u8(1)
+		e.u32(*descID)
 	}
-	e.b = append(e.b, byte(v))
+	e.str(qn)
 }
 
-func (e *pbEnc) tag(fn uint32, wt uint8) { e.varint(uint64(fn)<<3 | uint64(wt)) }
-
-func (e *pbEnc) fieldVarint(fn uint32, v uint64) {
-	e.tag(fn, 0)
-	e.varint(v)
-}
-
-func (e *pbEnc) fieldBytes(fn uint32, sub []byte) {
-	e.tag(fn, 2)
-	e.varint(uint64(len(sub)))
-	e.b = append(e.b, sub...)
-}
-
-func (e *pbEnc) fieldString(fn uint32, s string) { e.fieldBytes(fn, []byte(s)) }
-
-func pbUnit(fieldNum uint32) []byte {
-	var e pbEnc
-	e.fieldBytes(fieldNum, nil)
-	return e.b
-}
-
-func pbHead(typeTag uint64, descID *uint32, qn string) []byte {
-	var e pbEnc
-	if typeTag != 0 {
-		e.fieldVarint(1, typeTag)
-	}
-	if descID != nil {
-		e.fieldVarint(2, uint64(*descID))
-	}
-	if qn != "" {
-		e.fieldString(3, qn)
-	}
-	return e.b
-}
-
-func pbMsg(fn uint32, sub []byte) []byte {
-	var e pbEnc
-	e.fieldBytes(fn, sub)
-	return e.b
-}
-
-func pbBigInt(x *big.Int) []byte {
-	var e pbEnc
-	if x.Sign() < 0 {
-		e.fieldVarint(1, 1)
+func borshSignedBigIntLE(x *big.Int) []byte {
+	if x.Sign() == 0 {
+		return []byte{0}
 	}
 	be := x.Bytes()
-	if len(be) > 0 {
-		le := make([]byte, len(be))
-		for i := range be {
-			le[len(be)-1-i] = be[i]
-		}
-		e.fieldBytes(2, le)
+	le := make([]byte, len(be))
+	for i := range be {
+		le[len(be)-1-i] = be[i]
 	}
-	return e.b
+	if x.Sign() > 0 {
+		if le[len(le)-1]&0x80 != 0 {
+			le = append(le, 0x00)
+		}
+		return le
+	}
+	// Negative: two's complement of magnitude.
+	carry := uint16(1)
+	for i := range le {
+		sum := uint16(^le[i]) + carry
+		le[i] = byte(sum)
+		carry = sum >> 8
+	}
+	if le[len(le)-1]&0x80 == 0 {
+		le = append(le, 0xFF)
+	}
+	return le
 }
 
-func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
+func borshFreshnessByte(f Freshness) byte {
+	if f == FreshnessFresh {
+		return 0
+	}
+	return 1
+}
+
+func TestDecodeRealizedTyAll24Variants(t *testing.T) {
 	u32 := func(v uint32) *uint32 { return &v }
 	strPtr := func(s string) *string { return &s }
 
-	// 12 unit variants: exact proto field numbers = Ty discriminant + 1.
+	// 12 unit variants: exact Borsh discriminants matching baml_type::family::Ty.
 	unitCases := []struct {
-		name     string
-		fieldNum uint32
-		want     RealizedTyKind
+		name string
+		tag  byte
+		want RealizedTyKind
 	}{
-		{"int", 1, RealizedTyInt},
-		{"bigint", 2, RealizedTyBigint},
-		{"float", 3, RealizedTyFloat},
-		{"string", 4, RealizedTyString},
-		{"bool", 5, RealizedTyBool},
-		{"null", 6, RealizedTyNull},
-		{"uint8_array", 7, RealizedTyUint8Array},
-		{"type", 20, RealizedTyType},
-		{"resource", 21, RealizedTyResource},
-		{"prompt_ast", 22, RealizedTyPromptAst},
-		{"unknown", 28, RealizedTyUnknown},
-		{"never", 29, RealizedTyNever},
+		{"int", 0, RealizedTyInt},
+		{"bigint", 1, RealizedTyBigint},
+		{"float", 2, RealizedTyFloat},
+		{"string", 3, RealizedTyString},
+		{"bool", 4, RealizedTyBool},
+		{"null", 5, RealizedTyNull},
+		{"uint8_array", 6, RealizedTyUint8Array},
+		{"type", 19, RealizedTyType},
+		{"resource", 20, RealizedTyResource},
+		{"prompt_ast", 21, RealizedTyPromptAst},
+		{"unknown", 27, RealizedTyUnknown},
+		{"never", 28, RealizedTyNever},
 	}
 	for _, tc := range unitCases {
 		t.Run("unit_"+tc.name, func(t *testing.T) {
-			got, err := DecodeRealizedTyPb(pbUnit(tc.fieldNum))
+			got, err := DecodeRealizedTy([]byte{tc.tag})
 			if err != nil {
 				t.Fatalf("decode %s: %v", tc.name, err)
 			}
@@ -111,22 +100,15 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 		})
 	}
 
-	// Literal variants (int, i64::MIN, i64::MAX, bigint zero/huge pos/neg, float, string, bool) + Freshness.
+	// Literal variants (int, i64::MIN, i64::MAX, bigint zero/edge/huge pos/neg, float, string, bool) + Freshness.
 	t.Run("literals_and_freshness", func(t *testing.T) {
-		encodeLit := func(valSub []byte, fresh Freshness) []byte {
-			var lt pbEnc
-			lt.fieldBytes(1, valSub)
-			if fresh != FreshnessRegular {
-				lt.fieldVarint(2, uint64(fresh))
-			}
-			return pbMsg(9, lt.b)
-		}
-
-		// Negative int64 (-42) & MinInt64 / MaxInt64
 		for _, iv := range []int64{-42, 0, math.MinInt64, math.MaxInt64} {
-			var lv pbEnc
-			lv.fieldVarint(1, uint64(iv))
-			got, err := DecodeRealizedTyPb(encodeLit(lv.b, FreshnessFresh))
+			var e borshEnc
+			e.u8(8) // Literal
+			e.u8(0) // Literal::Int
+			e.i64(iv)
+			e.u8(borshFreshnessByte(FreshnessFresh))
+			got, err := DecodeRealizedTy(e.b)
 			if err != nil {
 				t.Fatalf("decode int lit %d: %v", iv, err)
 			}
@@ -139,13 +121,20 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 			}
 		}
 
-		// BigInt zero (0-byte BigIntPb!), huge positive, huge negative
+		// BigInt zero, boundary sign-bit cases (-128, -129, 127, 128, -256), huge positive, huge negative
 		hugePos, _ := new(big.Int).SetString("12345678901234567890123456789012345678901234567890", 10)
 		hugeNeg := new(big.Int).Neg(hugePos)
-		for _, bi := range []*big.Int{big.NewInt(0), big.NewInt(1), big.NewInt(-1), hugePos, hugeNeg} {
-			var lv pbEnc
-			lv.fieldBytes(2, pbBigInt(bi))
-			got, err := DecodeRealizedTyPb(encodeLit(lv.b, FreshnessRegular))
+		for _, bi := range []*big.Int{
+			big.NewInt(0), big.NewInt(1), big.NewInt(-1),
+			big.NewInt(127), big.NewInt(128), big.NewInt(-128), big.NewInt(-129), big.NewInt(-256),
+			hugePos, hugeNeg,
+		} {
+			var e borshEnc
+			e.u8(8) // Literal
+			e.u8(1) // Literal::Bigint
+			e.bytes(borshSignedBigIntLE(bi))
+			e.u8(borshFreshnessByte(FreshnessRegular))
+			got, err := DecodeRealizedTy(e.b)
 			if err != nil {
 				t.Fatalf("decode bigint %s: %v", bi, err)
 			}
@@ -156,9 +145,12 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 
 		// Float literal
 		{
-			var lv pbEnc
-			lv.fieldString(3, "-0.0e5")
-			got, err := DecodeRealizedTyPb(encodeLit(lv.b, FreshnessRegular))
+			var e borshEnc
+			e.u8(8)
+			e.u8(2)
+			e.str("-0.0e5")
+			e.u8(borshFreshnessByte(FreshnessRegular))
+			got, err := DecodeRealizedTy(e.b)
 			if err != nil || got.Literal.Kind != LiteralFloat || got.Literal.Float != "-0.0e5" {
 				t.Fatalf("float lit: %+v, %v", got, err)
 			}
@@ -166,9 +158,12 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 
 		// String literal
 		{
-			var lv pbEnc
-			lv.fieldString(4, "hello\nworld")
-			got, err := DecodeRealizedTyPb(encodeLit(lv.b, FreshnessRegular))
+			var e borshEnc
+			e.u8(8)
+			e.u8(3)
+			e.str("hello\nworld")
+			e.u8(borshFreshnessByte(FreshnessRegular))
+			got, err := DecodeRealizedTy(e.b)
 			if err != nil || got.Literal.Kind != LiteralString || got.Literal.String != "hello\nworld" {
 				t.Fatalf("string lit: %+v, %v", got, err)
 			}
@@ -176,9 +171,12 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 
 		// Bool literal (true + Fresh)
 		{
-			var lv pbEnc
-			lv.fieldVarint(5, 1)
-			got, err := DecodeRealizedTyPb(encodeLit(lv.b, FreshnessFresh))
+			var e borshEnc
+			e.u8(8)
+			e.u8(4)
+			e.u8(1)
+			e.u8(borshFreshnessByte(FreshnessFresh))
+			got, err := DecodeRealizedTy(e.b)
 			if err != nil || got.Literal.Kind != LiteralBool || !got.Literal.Bool || got.Freshness != FreshnessFresh {
 				t.Fatalf("bool lit: %+v, %v", got, err)
 			}
@@ -187,11 +185,13 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 
 	// Class (simple, generic, anonymous, describe_type_id == 0)
 	t.Run("class_variants", func(t *testing.T) {
-		var cls pbEnc
-		cls.fieldBytes(1, pbHead(0x1111222233334444, u32(7), "user.Box"))
-		cls.fieldBytes(2, pbUnit(1)) // Int
-		cls.fieldBytes(2, pbUnit(4)) // String
-		got, err := DecodeRealizedTyPb(pbMsg(10, cls.b))
+		var e borshEnc
+		e.u8(9) // Class
+		e.head(0x1111222233334444, u32(7), "user.Box")
+		e.u32(2)
+		e.u8(0) // Int
+		e.u8(3) // String
+		got, err := DecodeRealizedTy(e.b)
 		if err != nil {
 			t.Fatalf("decode class: %v", err)
 		}
@@ -202,17 +202,20 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 			t.Fatalf("class mismatch: %+v", got)
 		}
 
-		// describe_type_id explicitly 0 vs absent (nil)
-		var zeroCls pbEnc
-		zeroCls.fieldBytes(1, pbHead(0, u32(0), "user.Zero"))
-		gotZero, err := DecodeRealizedTyPb(pbMsg(10, zeroCls.b))
+		var zeroCls borshEnc
+		zeroCls.u8(9)
+		zeroCls.head(0, u32(0), "user.Zero")
+		zeroCls.u32(0)
+		gotZero, err := DecodeRealizedTy(zeroCls.b)
 		if err != nil || gotZero.Head.DescribeTypeID == nil || *gotZero.Head.DescribeTypeID != 0 {
 			t.Fatalf("zero describe_type_id lost presence: %+v, %v", gotZero, err)
 		}
 
-		var anonCls pbEnc
-		anonCls.fieldBytes(1, pbHead(0xDEADBEEFCAFEBABE, nil, ""))
-		gotAnon, err := DecodeRealizedTyPb(pbMsg(10, anonCls.b))
+		var anonCls borshEnc
+		anonCls.u8(9)
+		anonCls.head(0xDEADBEEFCAFEBABE, nil, "")
+		anonCls.u32(0)
+		gotAnon, err := DecodeRealizedTy(anonCls.b)
 		if err != nil || gotAnon.Head.DescribeTypeID != nil || gotAnon.Head.TypeTag != 0xDEADBEEFCAFEBABE {
 			t.Fatalf("anon class mismatch: %+v, %v", gotAnon, err)
 		}
@@ -220,17 +223,17 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 
 	// Interface (with generics & unsorted associated types)
 	t.Run("interface", func(t *testing.T) {
-		var b1, b2 pbEnc
-		b1.fieldString(1, "Item")
-		b1.fieldBytes(2, pbUnit(1))
-		b2.fieldString(1, "Error")
-		b2.fieldBytes(2, pbUnit(29))
-		var iface pbEnc
-		iface.fieldBytes(1, pbHead(0x2222333344445555, u32(12), "user.Iterator"))
-		iface.fieldBytes(2, pbUnit(4))
-		iface.fieldBytes(3, b1.b)
-		iface.fieldBytes(3, b2.b)
-		got, err := DecodeRealizedTyPb(pbMsg(11, iface.b))
+		var e borshEnc
+		e.u8(10) // Interface
+		e.head(0x2222333344445555, u32(12), "user.Iterator")
+		e.u32(1)
+		e.u8(3) // String
+		e.u32(2)
+		e.str("Item")
+		e.u8(0) // Int
+		e.str("Error")
+		e.u8(28) // Never
+		got, err := DecodeRealizedTy(e.b)
 		if err != nil {
 			t.Fatalf("decode interface: %v", err)
 		}
@@ -245,20 +248,27 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 
 	// Enum & EnumVariant & TypeAlias
 	t.Run("enum_enumvariant_typealias", func(t *testing.T) {
-		gotEnum, err := DecodeRealizedTyPb(pbMsg(12, pbHead(0x3333, u32(3), "user.Color")))
+		var en borshEnc
+		en.u8(11)
+		en.head(0x3333, u32(3), "user.Color")
+		gotEnum, err := DecodeRealizedTy(en.b)
 		if err != nil || gotEnum.Kind != RealizedTyEnum || gotEnum.Head.QualifiedName != "user.Color" {
 			t.Fatalf("enum: %+v, %v", gotEnum, err)
 		}
 
-		var ev pbEnc
-		ev.fieldBytes(1, pbHead(0x3333, u32(3), "user.Color"))
-		ev.fieldString(2, "Red")
-		gotEV, err := DecodeRealizedTyPb(pbMsg(13, ev.b))
+		var ev borshEnc
+		ev.u8(12)
+		ev.head(0x3333, u32(3), "user.Color")
+		ev.str("Red")
+		gotEV, err := DecodeRealizedTy(ev.b)
 		if err != nil || gotEV.Kind != RealizedTyEnumVariant || gotEV.Variant != "Red" {
 			t.Fatalf("enum variant: %+v, %v", gotEV, err)
 		}
 
-		gotAlias, err := DecodeRealizedTyPb(pbMsg(25, pbHead(0x4444, nil, "user.JsonValue")))
+		var al borshEnc
+		al.u8(24)
+		al.head(0x4444, nil, "user.JsonValue")
+		gotAlias, err := DecodeRealizedTy(al.b)
 		if err != nil || gotAlias.Kind != RealizedTyTypeAlias || gotAlias.Head.QualifiedName != "user.JsonValue" {
 			t.Fatalf("type alias: %+v, %v", gotAlias, err)
 		}
@@ -267,44 +277,51 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 	// List, Map, Union, Function (with None vs "" vs "limit" param names!), Future, Tuple
 	t.Run("containers_fn_future_tuple", func(t *testing.T) {
 		// List(Int)
-		gotList, err := DecodeRealizedTyPb(pbMsg(14, pbUnit(1)))
+		gotList, err := DecodeRealizedTy([]byte{13, 0})
 		if err != nil || !gotList.Equal(RTList(RTInt())) {
 			t.Fatalf("list: %+v, %v", gotList, err)
 		}
 
 		// Map(String, List(Bool))
-		var mp pbEnc
-		mp.fieldBytes(1, pbUnit(4))
-		mp.fieldBytes(2, pbMsg(14, pbUnit(5)))
-		gotMap, err := DecodeRealizedTyPb(pbMsg(15, mp.b))
+		gotMap, err := DecodeRealizedTy([]byte{14, 3, 13, 4})
 		if err != nil || !gotMap.Equal(RTMap(RTString(), RTList(RTBool()))) {
 			t.Fatalf("map: %+v, %v", gotMap, err)
 		}
 
 		// Union(Int, String, Null)
-		var u pbEnc
-		u.fieldBytes(1, pbUnit(1))
-		u.fieldBytes(1, pbUnit(4))
-		u.fieldBytes(1, pbUnit(6))
-		gotUnion, err := DecodeRealizedTyPb(pbMsg(16, u.b))
+		var u borshEnc
+		u.u8(15)
+		u.u32(3)
+		u.u8(0)
+		u.u8(3)
+		u.u8(5)
+		gotUnion, err := DecodeRealizedTy(u.b)
 		if err != nil || !gotUnion.Equal(RTUnion(RTNull(), RTString(), RTInt())) {
 			t.Fatalf("union: %+v, %v", gotUnion, err)
 		}
 
 		// Function with 3 params: name=nil, name="", name="limit" (optional)
-		var p0, p1, p2, fn pbEnc
-		p0.fieldBytes(2, pbUnit(1))
-		p1.fieldString(1, "")
-		p1.fieldBytes(2, pbUnit(4))
-		p2.fieldString(1, "limit")
-		p2.fieldBytes(2, pbUnit(1))
-		p2.fieldVarint(3, uint64(FunctionParamOptional))
-		fn.fieldBytes(1, p0.b)
-		fn.fieldBytes(1, p1.b)
-		fn.fieldBytes(1, p2.b)
-		fn.fieldBytes(2, pbUnit(3))  // Float
-		fn.fieldBytes(3, pbUnit(29)) // Never
-		gotFn, err := DecodeRealizedTyPb(pbMsg(17, fn.b))
+		var fn borshEnc
+		fn.u8(16)
+		fn.u32(3)
+		// param 0: None, Int, Required
+		fn.u8(0)
+		fn.u8(0)
+		fn.u8(0)
+		// param 1: Some(""), String, Required
+		fn.u8(1)
+		fn.str("")
+		fn.u8(3)
+		fn.u8(0)
+		// param 2: Some("limit"), Int, Optional
+		fn.u8(1)
+		fn.str("limit")
+		fn.u8(0)
+		fn.u8(1)
+		// ret: Float, throws: Never
+		fn.u8(2)
+		fn.u8(28)
+		gotFn, err := DecodeRealizedTy(fn.b)
 		if err != nil || gotFn.Kind != RealizedTyFunction || len(gotFn.Params) != 3 {
 			t.Fatalf("function: %+v, %v", gotFn, err)
 		}
@@ -327,20 +344,19 @@ func TestDecodeRealizedTyPbAll24Variants(t *testing.T) {
 		}
 
 		// Future(String, Never)
-		var fut pbEnc
-		fut.fieldBytes(1, pbUnit(4))
-		fut.fieldBytes(2, pbUnit(29))
-		gotFut, err := DecodeRealizedTyPb(pbMsg(18, fut.b))
+		gotFut, err := DecodeRealizedTy([]byte{17, 3, 28})
 		if err != nil || !gotFut.Equal(RTFuture(RTString(), RTNever())) {
 			t.Fatalf("future: %+v, %v", gotFut, err)
 		}
 
 		// Tuple(Int, Bool, Uint8Array)
-		var tup pbEnc
-		tup.fieldBytes(1, pbUnit(1))
-		tup.fieldBytes(1, pbUnit(5))
-		tup.fieldBytes(1, pbUnit(7))
-		gotTup, err := DecodeRealizedTyPb(pbMsg(39, tup.b))
+		var tup borshEnc
+		tup.u8(38)
+		tup.u32(3)
+		tup.u8(0)
+		tup.u8(4)
+		tup.u8(6)
+		gotTup, err := DecodeRealizedTy(tup.b)
 		if err != nil || !gotTup.Equal(RTTuple(RTInt(), RTBool(), RTUint8Array())) {
 			t.Fatalf("tuple: %+v, %v", gotTup, err)
 		}
@@ -464,26 +480,53 @@ func TestRealizedTyCanonicalizeEqualAndInvariance(t *testing.T) {
 	}
 }
 
-func TestDecodeRealizedTyPbErrorsAndUnknownFields(t *testing.T) {
-	// Empty payload -> missing oneof
-	if _, err := DecodeRealizedTyPb(nil); err == nil {
-		t.Fatal("expected error for empty RealizedTyPb")
+func TestDecodeRealizedTyErrorsAndDepthLimit(t *testing.T) {
+	// Empty payload -> truncated
+	if _, err := DecodeRealizedTy(nil); err == nil {
+		t.Fatal("expected error for empty RealizedTy")
 	}
-	// Truncated varint
-	if _, err := DecodeRealizedTyPb([]byte{0x80}); err == nil {
-		t.Fatal("expected error for truncated varint")
+	// Unknown discriminant (7 = Media, excluded from RealizedTy)
+	if _, err := DecodeRealizedTy([]byte{7}); err == nil {
+		t.Fatal("expected error for unknown discriminant")
 	}
-	// Unknown field before valid field should be skipped cleanly
-	raw, _ := hex.DecodeString("f8072a0a00") // field 127 varint 42, then field 1 (int_ty) empty UnitPb
-	got, err := DecodeRealizedTyPb(raw)
-	if err != nil || got.Kind != RealizedTyInt {
-		t.Fatalf("expected unknown field skip -> Int, got %+v, %v", got, err)
+	// Trailing bytes after Int (0)
+	if _, err := DecodeRealizedTy([]byte{0, 0}); err == nil {
+		t.Fatal("expected error for trailing bytes")
+	}
+	// Truncated List
+	if _, err := DecodeRealizedTy([]byte{13}); err == nil {
+		t.Fatal("expected error for truncated list")
+	}
+	// Oversized length prefix must fail without OOM
+	if _, err := DecodeRealizedTy([]byte{15, 0xFF, 0xFF, 0xFF, 0xFF}); err == nil {
+		t.Fatal("expected error for oversized length prefix")
+	}
+	// Invalid bool byte
+	if _, err := DecodeRealizedTy([]byte{8, 4, 2, 1}); err == nil {
+		t.Fatal("expected error for invalid bool byte")
+	}
+	// Invalid UTF-8
+	if _, err := DecodeRealizedTy([]byte{11, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0xFF, 0xFE}); err == nil {
+		t.Fatal("expected error for invalid UTF-8")
+	}
+	// Depth boundary: maxRealizedTyWireDepth - 1 List wrappers around Int succeeds; one more fails.
+	atLimit := make([]byte, maxRealizedTyWireDepth)
+	for i := 0; i < maxRealizedTyWireDepth-1; i++ {
+		atLimit[i] = 13
+	}
+	atLimit[maxRealizedTyWireDepth-1] = 0
+	if _, err := DecodeRealizedTy(atLimit); err != nil {
+		t.Fatalf("at-limit depth failed: %v", err)
+	}
+	overLimit := append([]byte{13}, atLimit...)
+	if _, err := DecodeRealizedTy(overLimit); err == nil {
+		t.Fatal("expected error for over-limit depth")
 	}
 }
 
 func TestNoMutablePrimitiveSingletons(t *testing.T) {
 	// Mutating a decoded primitive must not affect subsequent constructs or decodes.
-	dec1, err := DecodeRealizedTyPb([]byte{0x0a, 0x00})
+	dec1, err := DecodeRealizedTy([]byte{0})
 	if err != nil || dec1.Kind != RealizedTyInt {
 		t.Fatalf("decode int: %+v, %v", dec1, err)
 	}
@@ -493,9 +536,9 @@ func TestNoMutablePrimitiveSingletons(t *testing.T) {
 	if got := RTInt(); got.Kind != RealizedTyInt || got.Head.QualifiedName != "" {
 		t.Fatalf("RTInt() corrupted after mutating decoded node: %+v", got)
 	}
-	dec2, err := DecodeRealizedTyPb([]byte{0x0a, 0x00})
+	dec2, err := DecodeRealizedTy([]byte{0})
 	if err != nil || dec2.Kind != RealizedTyInt || dec2.Head.QualifiedName != "" {
-		t.Fatalf("DecodeRealizedTyPb corrupted after mutating decoded node: %+v, %v", dec2, err)
+		t.Fatalf("DecodeRealizedTy corrupted after mutating decoded node: %+v, %v", dec2, err)
 	}
 
 	// Mutating each primitive constructor must not affect subsequent calls.
@@ -669,129 +712,6 @@ func TestInhabitsJsonStringKeyUnions(t *testing.T) {
 	}
 	if RTMap(RTUnion(RTLiteralInt(1), RTLiteralBool(true)), RTInt()).InhabitsJson() {
 		t.Fatal("map<1 | true, int> must not inhabit Json")
-	}
-}
-
-func TestDecodeUnitValidation(t *testing.T) {
-	// Malformed UnitPb payloads on int_ty: truncated varint (0a 01 80) and field-0 tag (0a 01 00).
-	if _, err := DecodeRealizedTyPb([]byte{0x0a, 0x01, 0x80}); err == nil {
-		t.Fatal("expected error for truncated varint inside UnitPb")
-	}
-	if _, err := DecodeRealizedTyPb([]byte{0x0a, 0x01, 0x00}); err == nil {
-		t.Fatal("expected error for field-0 tag inside UnitPb")
-	}
-
-	// Every unit variant must reject malformed UnitPb and accept unknown fields inside UnitPb.
-	unitFields := []uint32{1, 2, 3, 4, 5, 6, 7, 20, 21, 22, 28, 29}
-	for _, fn := range unitFields {
-		var badTrunc pbEnc
-		badTrunc.fieldBytes(fn, []byte{0x80})
-		if _, err := DecodeRealizedTyPb(badTrunc.b); err == nil {
-			t.Fatalf("unit field %d accepted truncated UnitPb varint", fn)
-		}
-
-		var badZero pbEnc
-		badZero.fieldBytes(fn, []byte{0x00})
-		if _, err := DecodeRealizedTyPb(badZero.b); err == nil {
-			t.Fatalf("unit field %d accepted field-0 tag inside UnitPb", fn)
-		}
-
-		var withUnknown pbEnc
-		withUnknown.fieldBytes(fn, []byte{0x08, 0x2a}) // unknown field 1 = varint 42
-		if _, err := DecodeRealizedTyPb(withUnknown.b); err != nil {
-			t.Fatalf("unit field %d rejected valid unknown field inside UnitPb: %v", fn, err)
-		}
-	}
-}
-
-func TestDecodeProto3MessageMergingAndOneofReplacement(t *testing.T) {
-	// 1. Repeated union_ty merges members: Union(int, string).
-	rawMergedUnion := []byte{
-		0x82, 0x01, 0x04, 0x0a, 0x02, 0x0a, 0x00,
-		0x82, 0x01, 0x04, 0x0a, 0x02, 0x22, 0x00,
-	}
-	gotUnion, err := DecodeRealizedTyPb(rawMergedUnion)
-	if err != nil {
-		t.Fatalf("merged union_ty failed: %v", err)
-	}
-	if !gotUnion.Equal(RTUnion(RTInt(), RTString())) {
-		t.Fatalf("merged union_ty = %s, want (int | string)", gotUnion)
-	}
-
-	// 2. Split map_ty across two occurrences: first has key only, second has value only.
-	var mapPart1, mapPart2, splitMap pbEnc
-	mapPart1.fieldBytes(1, pbUnit(4)) // key = string
-	mapPart2.fieldBytes(2, pbUnit(1)) // value = int
-	splitMap.fieldBytes(15, mapPart1.b)
-	splitMap.fieldBytes(15, mapPart2.b)
-	gotMap, err := DecodeRealizedTyPb(splitMap.b)
-	if err != nil {
-		t.Fatalf("split map_ty failed: %v", err)
-	}
-	if !gotMap.Equal(RTMap(RTString(), RTInt())) {
-		t.Fatalf("split map_ty = %s, want map<string, int>", gotMap)
-	}
-
-	// 3. Split nested singular submessages: class_ty with split head + split type_args.
-	var cls1, cls2, splitCls pbEnc
-	cls1.fieldBytes(1, pbHead(0xCAFE, nil, ""))
-	cls1.fieldBytes(2, pbUnit(1))
-	cls2.fieldBytes(1, pbHead(0, nil, "user.Pair"))
-	cls2.fieldBytes(2, pbUnit(4))
-	splitCls.fieldBytes(10, cls1.b)
-	splitCls.fieldBytes(10, cls2.b)
-	gotCls, err := DecodeRealizedTyPb(splitCls.b)
-	if err != nil {
-		t.Fatalf("split class_ty failed: %v", err)
-	}
-	if gotCls.Kind != RealizedTyClass || gotCls.Head.TypeTag != 0xCAFE || gotCls.Head.QualifiedName != "user.Pair" ||
-		len(gotCls.TypeArgs) != 2 || !gotCls.TypeArgs[0].Equal(RTInt()) || !gotCls.TypeArgs[1].Equal(RTString()) {
-		t.Fatalf("split class_ty mismatch: %+v", gotCls)
-	}
-
-	// 4. Split LiteralValuePb.bigint_val across two literal_ty occurrences.
-	var bi1, bi2, lv1, lv2, lt1, lt2, splitLit pbEnc
-	bi1.fieldVarint(1, 1) // negative = true
-	bi2.fieldBytes(2, []byte{42})
-	lv1.fieldBytes(2, bi1.b)
-	lv2.fieldBytes(2, bi2.b)
-	lt1.fieldBytes(1, lv1.b)
-	lt2.fieldBytes(1, lv2.b)
-	splitLit.fieldBytes(9, lt1.b)
-	splitLit.fieldBytes(9, lt2.b)
-	gotLit, err := DecodeRealizedTyPb(splitLit.b)
-	if err != nil {
-		t.Fatalf("split bigint literal failed: %v", err)
-	}
-	if !gotLit.Equal(RTLiteralBigint(big.NewInt(-42))) {
-		t.Fatalf("split bigint literal = %s, want -42n", gotLit)
-	}
-
-	// 5. Different oneof member replaces previous one (even if previous was incomplete).
-	var replaced pbEnc
-	replaced.fieldBytes(15, mapPart1.b) // incomplete map_ty (missing value)
-	replaced.fieldBytes(4, nil)         // replaced by string_ty
-	gotReplaced, err := DecodeRealizedTyPb(replaced.b)
-	if err != nil {
-		t.Fatalf("oneof replacement failed: %v", err)
-	}
-	if !gotReplaced.Equal(RTString()) {
-		t.Fatalf("oneof replacement = %s, want string", gotReplaced)
-	}
-
-	// 6. Switching oneof away and back resets the prior builder (no stale merge).
-	var u1, u2, resetOneof pbEnc
-	u1.fieldBytes(1, pbUnit(1)) // int
-	u2.fieldBytes(1, pbUnit(4)) // string
-	resetOneof.fieldBytes(16, u1.b)
-	resetOneof.fieldBytes(5, nil) // bool_ty clears union_ty
-	resetOneof.fieldBytes(16, u2.b)
-	gotReset, err := DecodeRealizedTyPb(resetOneof.b)
-	if err != nil {
-		t.Fatalf("oneof reset failed: %v", err)
-	}
-	if gotReset.Kind != RealizedTyUnion || len(gotReset.Members) != 1 || !gotReset.Members[0].Equal(RTString()) {
-		t.Fatalf("expected fresh single-member Union(string) after oneof reset, got %+v", gotReset)
 	}
 }
 
