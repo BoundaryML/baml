@@ -137,15 +137,17 @@ function _exit(key: reflect.AnyClass | reflect.AnyClass[]) -> void throws never 
 ///
 /// A slot is taken by a task spawned `with` the semaphore, for the whole task,
 /// or by `acquire` or `with` inside a running task. Holders over the cap wait
-/// in line, in the order they arrived; a waiting holder can be cancelled.
+/// in line, and those waiting for just this semaphore get a slot in the order
+/// they arrived; a waiting holder can be cancelled.
 ///
 /// Slots have no owner, so a holder never re-enters: every `acquire` or `with`
 /// takes a slot of its own, and any task may release a permit. A `with` nested
 /// inside another on the same semaphore (in one task, or in a task spawned
 /// `with` it) takes a second slot, so once outer blocks hold every slot, every
 /// inner one waits forever. A spawn with several semaphores starts once every
-/// one has a free slot, and holds none of them while it waits; `with` calls
-/// nested in each other take theirs one at a time.
+/// one has a free slot, and holds none of them while it waits, so later
+/// arrivals can take a free slot before it; `with` calls nested in each other
+/// take theirs one at a time.
 ///
 /// # Examples
 ///
