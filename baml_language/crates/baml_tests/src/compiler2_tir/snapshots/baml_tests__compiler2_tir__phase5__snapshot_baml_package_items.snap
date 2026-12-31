@@ -389,15 +389,10 @@ namespace baml.sync:
   class ChannelFull { methods: [] }
   class Permit { methods: [release] }
   class Semaphore { methods: [new, capacity, active_count, queued_count, acquire, with, _admit] }
-  class Ticket { methods: [] }
   function _admitted
   function _channel_new<T>
-  function _enter
-  function _exit
-  function _held<K>
-  function _wait
+  function _lock
   function _wait_permit
-  function atomic<R, E>
 namespace baml.sys:
   class HostInfo { methods: [] }
   class OsThread { methods: [new, main, is_current, run] }

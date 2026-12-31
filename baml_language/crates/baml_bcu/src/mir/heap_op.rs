@@ -74,7 +74,6 @@ macro_rules! heap_op_table {
                 BytesToString = bytes_to_string(bytes) escape FRESH => [bytes_to_string_lossy(M, V(0))];
                 CancelTokenNew = cancel_token_new() => [cancel_token_new(M, Class(CancelToken))];
                 CancelTokenAny = cancel_token_any(tokens) => [cancel_token_any(M, Class(CancelToken), V(0))];
-                SyncHeld = sync_held(key) => [sync_held(M, V(0))];
                 ChannelNew = channel_new(capacity, elem_ty) => [channel_new(M, Class(Channel), I(0), V(1))];
                 TaskIdCurrent = task_id_current() => [task_id_current(M, Class(TaskId))];
                 TaskIdHash = task_id_hash(id) => [task_id_hash(M, V(0))];
@@ -95,7 +94,6 @@ macro_rules! heap_op_table {
                 FutureCancel = future_cancel(fut) => [future_cancel(M, V(0))];
                 CancelTokenCancel = cancel_token_cancel(tok) => [cancel_token_cancel(M, V(0))];
                 PermitRelease = permit_release(permit) => [permit_release(M, V(0))];
-                SyncExit = sync_exit(key) => [sync_exit(M, V(0))];
                 ChannelClose = channel_close(ch) => [channel_close(M, V(0))];
                 ChannelTrySend = channel_try_send(ch, val) => [channel_try_send_fast(M, V(0), V(1))];
                 DropBegin = drop_begin(obj) => [drop_begin(V(0))];
@@ -106,7 +104,6 @@ macro_rules! heap_op_table {
             /// Has observable side effects and may trigger GC (and thus `baml.Drop` hooks).
             InPlaceMutAlloc(InPlaceMutAllocHeapOp) {
                 ArrayPush = array_push(arr, item) escape STORES_ARG1 => [array_push(M, V(0), V(1))];
-                SyncEnter = sync_enter(key) => [sync_enter(M, V(0))];
                 SemaphoreAdmit = semaphore_admit(sem) => [semaphore_admit(M, Class(Permit), V(0))];
             }
         }
@@ -155,7 +152,6 @@ macro_rules! heap_op_table {
                 TaskReport = task_report(fut) => [task_report(M, I(0))];
                 TaskStack = task_stack(fut) => [task_stack(M, I(0))];
                 AwaitAny = await_any(futures) => [await_any(V(0), Shielded)];
-                SyncWait = sync_wait(ticket) => [sync_atomic_wait(V(0), Shielded)];
                 SyncWaitPermit = sync_wait_permit(permit) => [semaphore_wait_permit(V(0), Shielded)];
                 ChannelSend = channel_send(ch, val, timeout_ns) => [channel_send];
                 ChannelRecv = channel_recv(ch) => [channel_recv];

@@ -70,11 +70,10 @@ pub enum RustPayloadKind {
     OutputFormat,
     Lock,
     Permit,
-    Ticket,
 }
 
 impl RustPayloadKind {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 38] = [
         Self::Foreign,
         Self::DefaultHasher,
         Self::Sha256,
@@ -113,7 +112,6 @@ impl RustPayloadKind {
         Self::OutputFormat,
         Self::Lock,
         Self::Permit,
-        Self::Ticket,
     ];
 
     pub fn spelling(self) -> Option<&'static str> {
@@ -156,7 +154,6 @@ impl RustPayloadKind {
             Self::OutputFormat => Some("OutputFormat"),
             Self::Lock => Some("Lock"),
             Self::Permit => Some("Permit"),
-            Self::Ticket => Some("Ticket"),
         }
     }
 
@@ -200,7 +197,6 @@ impl RustPayloadKind {
             Self::OutputFormat => Some("ai.OutputFormat"),
             Self::Lock => Some("baml.fs.Lock"),
             Self::Permit => Some("baml.sync.Permit"),
-            Self::Ticket => Some("baml.sync.Ticket"),
         }
     }
 
@@ -299,7 +295,6 @@ mod tests {
                 RustPayloadKind::OutputFormat => 35,
                 RustPayloadKind::Lock => 36,
                 RustPayloadKind::Permit => 37,
-                RustPayloadKind::Ticket => 38,
             }
         }
         for (index, kind) in RustPayloadKind::ALL.into_iter().enumerate() {

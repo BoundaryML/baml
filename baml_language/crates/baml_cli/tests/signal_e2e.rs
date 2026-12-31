@@ -162,6 +162,7 @@ function main() -> void {
 "#;
 
 #[test]
+#[ignore = "waits for Mutex"]
 fn first_signal_reports_where_each_task_is() {
     let tmp = tempfile::tempdir().unwrap();
     common::write_project(tmp.path(), DEADLOCK);

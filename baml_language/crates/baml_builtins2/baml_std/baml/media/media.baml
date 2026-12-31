@@ -2,9 +2,10 @@
 /// any class of yours that holds the same fields.
 ///
 /// A value holds any non-empty subset of a URL, raw bytes and base64 text. A
-/// form it lacks is built from one it has the first time it is asked for, and
-/// kept: `bytes()` and `base64()` each compute at most once. The MIME type tells
-/// the modality (`image/...`, `audio/...`, `video/...`, `application/pdf`).
+/// form it lacks is built from one it has when it is asked for. Content fetched
+/// from the URL is kept; tasks that first ask for it at the same moment may each
+/// fetch it. The MIME type tells the modality (`image/...`, `audio/...`,
+/// `video/...`, `application/pdf`).
 ///
 /// Implement it in the class body; the class declares the five fields.
 interface Media requires reflect.AnyClass {
@@ -14,9 +15,13 @@ interface Media requires reflect.AnyClass {
     _mime_type: string?,
     _name: string?,
 
-    /// Returns the raw content: the held bytes, else the base64 text decoded,
-    /// else the content fetched from the URL. The content is kept, and each
-    /// call returns its own copy.
+    // No lock: `bytes()` stores only `_bytes`, `refresh()` alone stores
+    // `_base64`, and the text is read first. So a fetch that began before a
+    // refresh and ends after it cannot bring the old content back.
+
+    /// Returns the raw content: the base64 text decoded, else the held bytes,
+    /// else the content fetched from the URL, which is kept. Each call returns
+    /// its own copy.
     ///
     /// # Throws
     ///
@@ -27,28 +32,20 @@ interface Media requires reflect.AnyClass {
     function bytes(self) -> uint8array
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
-        let kept = root.sync.atomic(
-            self,
-            () -> uint8array
-                throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
-            {
-                if let held: uint8array = self._bytes {
-                    return held;
-                }
-                let made = if let text: string = self._base64 {
-                    uint8array.from_base64(text)
-                } else {
-                    _fetch(self._url)
-                };
-                self._bytes = made;
-                made
-            },
-        );
-        kept.slice(0, kept.length())
+        if let text: string = self._base64 {
+            return uint8array.from_base64(text);
+        }
+        if let held: uint8array = self._bytes {
+            return held.slice(0, held.length());
+        }
+        let fetched = _fetch(self._url);
+        self._bytes = fetched;
+        // The kept array stays the value's own.
+        fetched.slice(0, fetched.length())
     }
 
     /// Returns the content as base64 text: the held text, else `bytes()`
-    /// encoded. The result is kept.
+    /// encoded.
     ///
     /// # Throws
     ///
@@ -56,21 +53,11 @@ interface Media requires reflect.AnyClass {
     function base64(self) -> string
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
-        root.sync.atomic(
-            self,
-            () -> string throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
-                if let held: string = self._base64 {
-                    return held;
-                }
-                let made = self.bytes().to_base64();
-                self._base64 = made;
-                made
-            },
-        )
+        self._base64 ?? self.bytes().to_base64()
     }
 
-    /// Fetches the content from the URL again, keeps it as the bytes, and drops
-    /// the base64 text built from the old content.
+    /// Fetches the content from the URL again and keeps it in place of the old
+    /// content.
     ///
     /// # Throws
     ///
@@ -80,11 +67,8 @@ interface Media requires reflect.AnyClass {
     function refresh(self) -> void
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
-        let fresh = _fetch(self._url);
-        root.sync.atomic(self, () -> void throws never {
-            self._bytes = fresh;
-            self._base64 = null;
-        })
+        self._base64 = _fetch(self._url).to_base64();
+        self._bytes = null;
     }
 
     /// Returns the URL, or `null` if the value was not built from one.
@@ -249,15 +233,12 @@ function _hash(m: Media, state: root.hash.Hasher) -> void throws never {
 }
 
 function _held_bytes(m: Media) -> uint8array? throws never {
-    if let held: uint8array = m._bytes {
-        return held;
-    }
     if let text: string = m._base64 {
         return uint8array.from_base64(text) catch_all (_) {
             _ => null,
         };
     }
-    null
+    m._bytes
 }
 
 function _to_json(m: Media, kind: string) -> root.json.json throws never {

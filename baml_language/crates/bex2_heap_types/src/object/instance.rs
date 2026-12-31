@@ -6,7 +6,7 @@ use std::{
     ptr,
     sync::{
         Arc, Weak,
-        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
     },
 };
 
@@ -23,12 +23,9 @@ pub struct InstanceObject {
     pub fields: u16,
     pub type_tag: TypeTag,
     pub class: ThinPtr<ClassObject>,
-    /// Lazily assigned unique identity id (`0` = unassigned).
-    pub identity_id: AtomicU32,
     pub slots: [SharedValue],
 }
 const _: () = assert!(::core::mem::offset_of!(InstanceObject, class) == 16);
-const _: () = assert!(::core::mem::offset_of!(InstanceObject, identity_id) == 24);
 
 // SAFETY: the slots are the type arguments, then the fields.
 #[expect(unsafe_code)]

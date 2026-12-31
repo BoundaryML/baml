@@ -1211,6 +1211,7 @@ function main_test() -> string throws never {
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
+#[ignore = "waits for Mutex"]
 fn e2e_concurrency_sync_atomic_mutex_and_reentrancy() {
     let src = r#"
 class Account {
@@ -3810,6 +3811,15 @@ corpus_suites::for_each_corpus_suite!(emit_cranelift_corpus_suites);
 // Suites that start their own `baml.http.Server`. `wasm_e2e.rs` runs the client
 // and SSE ones against an external server instead.
 emit_cranelift_corpus_suites! {
+    e2e_baml_suite_media_content:
+        root = "baml_src",
+        suite = "media_content",
+        files = ["media_content/media_content.baml"],
+        excludes = [],
+        cranelift_excludes = [],
+        wasm_excludes = [],
+        cranelift_envs = [];
+
     e2e_baml_suite_http_server:
         root = "baml_src",
         suite = "http_server",
