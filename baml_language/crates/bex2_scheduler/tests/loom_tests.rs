@@ -340,7 +340,6 @@ fn loom_cancel_node_shard_promotion_unlink_and_cascade() {
                         1,
                         Arc::as_ptr(&c).cast_mut(),
                         1,
-                        i,
                         &mut wakes,
                     )
                 };
@@ -365,7 +364,6 @@ fn loom_cancel_node_shard_promotion_unlink_and_cascade() {
                     1,
                     Arc::as_ptr(&c_extra).cast_mut(),
                     1,
-                    3,
                     &mut wakes,
                 )
             };
@@ -418,7 +416,6 @@ fn loom_cancel_node_finish_races_with_child_unlink_and_cancel() {
                 1,
                 Arc::as_ptr(&child).cast_mut(),
                 1,
-                0,
                 &mut wakes,
             );
         }
