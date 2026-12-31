@@ -2364,7 +2364,7 @@ function run_tool(f: SharedFunction, own args: map<string, unknown>) -> void {
 
 The compiler can't deliver these promises alone. This list is what the parts above assume. Today's runtime misses several of them, and we're free to change it.
 
-1. **A scope waits** for all its tasks, also after an error or a cancel. What they borrowed goes away only after that. The scope's own names end before the wait, which is why a task can't borrow them.
+1. **A scope waits** for all its tasks, also after an error or a cancel. What they borrowed goes away only after that. The scope's own names end before the wait, which is why a task can't borrow them. A value that a `lend` hands out of the scope is the exception: it stays until the caller's borrow ends ([section 4.4](#44-cleanup-after-a-loan)).
 2. **Every captured value gets its own storage.** A new `own prices` never reuses the storage of an old one that a task took.
 3. **`await` uses up the future.**
 4. **Waiting pauses the task, never its worker.** Otherwise a program that runs fine on many workers can freeze on one.
