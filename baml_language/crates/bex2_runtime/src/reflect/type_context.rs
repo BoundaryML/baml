@@ -80,6 +80,19 @@ impl<'a> RuntimeTypeContext<'a> {
         )
     }
 
+    /// Whether `ty` names one run-time type, which is what an impl, even a
+    /// blanket one, covers ([`Ty::is_concrete`]). A literal or enum variant
+    /// passes: it stands for its [`concrete_base`].
+    fn is_impl_subject(self, ty: &RealizedTy<TypeHead>) -> bool {
+        match ty {
+            RealizedTy::Interface(..) | RealizedTy::Unknown | RealizedTy::Never => false,
+            RealizedTy::Union(..) | RealizedTy::TypeAlias(..) => {
+                baml_type::normalize::normalize(ty.as_ty(), &self).is_concrete()
+            }
+            _ => true,
+        }
+    }
+
     fn prove(
         self,
         concrete_ty: &RealizedTy<TypeHead>,
@@ -88,8 +101,7 @@ impl<'a> RuntimeTypeContext<'a> {
         requested_assoc: &[(Name, RealizedTy<TypeHead>)],
         stack: &mut Vec<Obligation>,
     ) -> bool {
-        // An interface existential does not implement itself or another interface.
-        if matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown) {
+        if !self.is_impl_subject(concrete_ty) {
             return false;
         }
 
@@ -189,7 +201,7 @@ impl<'a> RuntimeTypeContext<'a> {
             && requested_assoc.is_empty()
             && *iface_ref.has_default_impl() != 0
         {
-            return !matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown);
+            return true;
         }
 
         // Conditional tuple `baml.ops.Compare` derivation (no generic args, no assoc bindings).
@@ -284,7 +296,7 @@ impl<'a> RuntimeTypeContext<'a> {
         iface_args: &[RealizedTy<TypeHead>],
         member_name: &str,
     ) -> Option<RealizedTy<TypeHead>> {
-        if matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown) {
+        if !self.is_impl_subject(concrete_ty) {
             return None;
         }
         if self
