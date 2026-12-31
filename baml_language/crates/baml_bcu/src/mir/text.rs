@@ -13,7 +13,7 @@ use super::{
     AggregateKind, BasicBlock, BinOp, BoundFrame, BuiltinTraceHook, Constant, InlineCallee,
     InlineScope, IntrinsicOp, Local, MirFunction, MirFunctionBody, MirFunctionKind, Operand,
     OperandKind, Place, RealizedTy, RuntimeTy, Rvalue, SiteToken, Statement, StatementKind,
-    SwitchKey, SyntheticKind, Terminator, TyTemplate, TyTemplateInterface, UnaryOp,
+    SwitchKey, Terminator, TyTemplate, TyTemplateInterface, UnaryOp,
 };
 use crate::ids::{FuncId, GlobalId, TypeDefId};
 
@@ -108,10 +108,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
         writeln!(self.f, "}}")?;
 
         for (idx, lambda) in func.lambdas.iter().enumerate() {
-            let (kind, ordinal) = lambda
-                .synthetic
-                .unwrap_or((SyntheticKind::Lambda, u32::try_from(idx).unwrap_or(0)));
-            let lambda_callee = InlineCallee::synthetic(callee.clone(), kind, ordinal);
+            let lambda_callee = callee.child(idx, lambda);
             writeln!(self.f)?;
             self.pad(indent)?;
             writeln!(self.f, "// lambda[{idx}]")?;

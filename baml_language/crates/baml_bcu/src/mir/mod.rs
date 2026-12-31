@@ -480,6 +480,19 @@ impl InlineCallee {
         }
     }
 
+    /// `lambda`, the function at `index` in this one's
+    /// [`lambdas`](MirFunction::lambdas). The linker adds one without an
+    /// identity to each function written in Rust, for its use as a value: it
+    /// is named by its position.
+    #[must_use]
+    pub fn child(&self, index: usize, lambda: &MirFunction) -> Self {
+        let (kind, ordinal) = lambda.synthetic.unwrap_or_else(|| {
+            let ordinal = u32::try_from(index).expect("a lambda index fits");
+            (SyntheticKind::Lambda, ordinal)
+        });
+        Self::synthetic(self.clone(), kind, ordinal)
+    }
+
     /// The top-level module [`FuncId`] enclosing this callee, if backed by a `.bcu` slot.
     pub fn root_func(&self) -> Option<FuncId> {
         let mut current = self;

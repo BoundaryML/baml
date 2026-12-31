@@ -169,6 +169,16 @@ impl Rule {
         }
     }
 
+    /// Whether the verifier asserts this rule of a function in a linked
+    /// program. That is every rule it asserts of a package's MIR but
+    /// `dispatch-operand`. The linker inlines at the caller's types, so a
+    /// dispatch on a `T` can become one on a `bigint`, and it resolves only
+    /// dispatches on classes. The others find the same method at run time,
+    /// at the cost of a lookup, and are counted.
+    pub const fn is_asserted_when_linked(self) -> bool {
+        self.is_asserted() && !matches!(self, Rule::DispatchOperand)
+    }
+
     /// The short name a report lists the rule by.
     pub const fn name(self) -> &'static str {
         match self {
@@ -360,12 +370,13 @@ pub fn count_violations<'db>(
     }
 }
 
-/// Panic on the first site of an [asserted](Rule::is_asserted) rule.
-pub(super) fn assert_rules<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: Subject<'_>) {
-    if !Rule::ALL.iter().any(|rule| rule.is_asserted()) {
-        return;
-    }
-    let mut checker = Checker::new(lookup, &|rule| rule.is_asserted());
+/// Panic on the first site of a rule that `is_asserted` holds of.
+pub(super) fn assert_rules<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    subject: Subject<'_>,
+    is_asserted: fn(Rule) -> bool,
+) {
+    let mut checker = Checker::new(lookup, &is_asserted);
     checker.subject(subject);
     if let Some(violation) = checker.violations.first() {
         // Without the panic hook: [`super::verify_compiled`] reports it.
@@ -3545,7 +3556,7 @@ mod intrinsic_tests {
             .filter(|violation| violation.rule == rule)
             .count();
         let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            assert_rules(lookup, subject);
+            assert_rules(lookup, subject, Rule::is_asserted);
         }))
         .is_err_and(|panic| {
             panic

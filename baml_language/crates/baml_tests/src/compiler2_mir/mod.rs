@@ -11,7 +11,7 @@ use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::item_data::{file_functions, function_data, function_source_map};
 use baml_compiler2_hir_ty::package_interface::export_interface;
 use baml_compiler2_mir::{
-    BcuResolver, InlineCallee, MirFunction, MirFunctionBody, MirFunctionKind, OptLevel,
+    BcuLookup, BcuResolver, InlineCallee, MirFunction, MirFunctionBody, MirFunctionKind, OptLevel,
     StatementKind, Subject, Terminator, func_id_for_function, lower_package,
     pretty::display_function, verify,
 };
@@ -560,6 +560,91 @@ function either(x: unknown, y: unknown, c: bool) -> unknown[] {
     );
     let mir = function_mir(&output, "either");
     assert!(mir.contains("// checked unknown"), "{mir}");
+}
+
+/// A list spread passes an `int[]` to be copied into an `(int | null)[]`. No
+/// test shows it to be one, so inlining the call narrows nothing.
+#[test]
+fn an_inlined_spread_does_not_narrow_its_operand() {
+    let output = optimized_mir_of(
+        r#"
+function spread(xs: int[]) -> (int | null)[] {
+  let out: (int | null)[] = [...xs, null];
+  out
+}
+"#,
+    );
+    let mir = function_mir(&output, "spread");
+    assert!(mir.contains("array_splice"), "{mir}");
+    assert!(!mir.contains("= narrow "), "{mir}");
+}
+
+/// A function inlined at `unknown | Count` declares its locals `unknown`,
+/// which is what that union is.
+#[test]
+fn a_type_argument_that_admits_unknown_is_inlined_as_unknown() {
+    let output = optimized_mir_of(
+        r#"
+class Count { n: int }
+function same<T>(x: T, again: bool) -> T {
+  let kept = x;
+  if (again) { kept = x; }
+  kept
+}
+function main(x: Count, again: bool) -> unknown {
+  same<unknown | Count>(x, again)
+}
+"#,
+    );
+    let mir = function_mir(&output, "main");
+    assert!(mir.contains("[inlined user.same]"), "{mir}");
+    assert!(!mir.contains("unknown |"), "{mir}");
+    assert!(!mir.contains("| unknown"), "{mir}");
+}
+
+/// The function that the linker makes of each one written in Rust, for its use
+/// as a value, declares the types of the Rust function's signature, and does
+/// not go on after a call that cannot return.
+#[test]
+fn a_rust_function_used_as_a_value_keeps_its_types() {
+    let mut db = make_db();
+    let file = db.file("test.baml", "function main() -> int { 1 }");
+    let root = file.source_root(&db);
+    let program = CheckedWorld::collect(&db, root)
+        .expect("the world checks")
+        .compile_linked_mir(OptLevel::One)
+        .unwrap_or_else(|error| panic!("the program links: {error}"));
+    let names = LinkedNames::new(&db, root, &program).expect("the program's names bind");
+    let as_value = |name: &str| {
+        program
+            .packages
+            .iter()
+            .find_map(|package| {
+                let lookup = names.in_package(package.idx);
+                package
+                    .func_range
+                    .clone()
+                    .map(baml_compiler2_mir::FuncId::new)
+                    .find(|&id| lookup.func_display_name(id) == name)
+                    .map(|id| {
+                        let function = &program.func(id).1.body;
+                        let [value] = &function.lambdas[..] else {
+                            panic!("{name} has one function for its use as a value")
+                        };
+                        let callee = InlineCallee::Func(id).child(0, value);
+                        display_function(&lookup, &callee, value)
+                    })
+            })
+            .unwrap_or_else(|| panic!("no function is named {name}"))
+    };
+    let mir = as_value("reflect.Tuple.get_element");
+    assert!(mir.contains("let _2: int // index // param"), "{mir}");
+    let mir = as_value("reflect.Class.has_tag");
+    assert!(mir.contains("let _0: bool // _0 // return"), "{mir}");
+    assert!(mir.contains("let _2: reflect.Type\n"), "{mir}");
+    let mir = as_value("baml.http.Server._serve");
+    assert!(mir.contains("let _0: never // _0 // return"), "{mir}");
+    assert!(mir.contains("unreachable;"), "{mir}");
 }
 
 #[test]
