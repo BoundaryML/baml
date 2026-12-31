@@ -6,9 +6,16 @@
 //! `baml.json.ParseError` has always said. It links nothing but `core` number
 //! parsing, so small wasm32 programs can afford it.
 
-use std::{borrow::Cow, collections::BinaryHeap};
+use std::{borrow::Cow, collections::BinaryHeap, ptr};
 
-use crate::json::JsonNode;
+use bex2_abi::OSWorker;
+use bex2_heap_types::Value;
+
+use crate::{
+    json::{JsonNode, dynamic_json_elem_type},
+    native_stack::{on_thread_stack, stack_is_low},
+    ops::{array_push, map_set_decoded},
+};
 
 /// Arrays and objects may nest this deep, less one (as in `serde_json`).
 const MAX_CONTAINERS: usize = 128;
@@ -28,7 +35,13 @@ pub(crate) struct Scanner<'t> {
     text: &'t str,
     pos: usize,
     containers: usize,
+    /// How many keys the last object had that [`Self::baml_json`] read. The
+    /// next one likely has as many.
+    last_len: usize,
 }
+
+/// Most room to make for an object whose size is only a guess.
+const MAX_GUESS: usize = 16;
 
 type Scan<T> = Result<T, String>;
 
@@ -42,6 +55,7 @@ impl<'t> Scanner<'t> {
             text,
             pos: 0,
             containers: 0,
+            last_len: 0,
         }
     }
 
@@ -396,6 +410,56 @@ impl<'t> Scanner<'t> {
                 JsonNode::Object(entries)
             }
             _ => return self.no_value(),
+        })
+    }
+
+    /// Reads any value as in-memory `json`, or `None` where [`Self::whole_node`]
+    /// has none. The roots are then left as they are.
+    pub(crate) fn baml_json(&mut self, w: &mut OSWorker) -> Option<Value> {
+        if stack_is_low(w) {
+            let worker = ptr::from_mut(w);
+            // SAFETY: `w` is not used until the call returns.
+            return on_thread_stack(w, || self.baml_json(unsafe { &mut *worker }));
+        }
+        Some(match self.peek()? {
+            b'"' => w.alloc_string_val(&self.string().ok()?),
+            b'[' => {
+                self.open().ok()?;
+                let ty = dynamic_json_elem_type(w);
+                let array = w.alloc_array_val(0, ty);
+                let root = w.push_root(array);
+                let mut first = true;
+                while self.next_element(first).ok()? {
+                    first = false;
+                    let value = self.baml_json(w)?;
+                    // SAFETY: `root` holds the array.
+                    unsafe { array_push(w, w.get_root(root), value) };
+                }
+                let array = w.get_root(root);
+                w.pop_roots_to(root);
+                array
+            }
+            b'{' => {
+                self.open().ok()?;
+                let (string, json) = (w.sentinels().string_type, dynamic_json_elem_type(w));
+                let map = w.alloc_map_val(self.last_len.min(MAX_GUESS), string, json);
+                let root = w.push_root(map);
+                let mut len = 0;
+                while let Some(key) = self.next_key(len == 0).ok()? {
+                    len += 1;
+                    let key = w.alloc_string_val(&key);
+                    let r_key = w.push_root(key);
+                    let value = self.baml_json(w)?;
+                    // SAFETY: `root` holds the map.
+                    unsafe { map_set_decoded(w, root, w.get_root(r_key), value) };
+                    w.pop_roots_to(r_key);
+                }
+                self.last_len = len;
+                let map = w.get_root(root);
+                w.pop_roots_to(root);
+                map
+            }
+            _ => self.whole_node()?.to_baml_json(w),
         })
     }
 

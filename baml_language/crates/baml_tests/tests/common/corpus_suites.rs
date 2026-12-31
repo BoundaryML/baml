@@ -1009,6 +1009,19 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
+
+            e2e_baml_suite_json_walks:
+                root = "baml_src",
+                suite = "json_walks",
+                files = ["json_walks/json_walks.baml"],
+                excludes = [],
+                // Minutes under the GC stress that the native run turns on.
+                cranelift_excludes = [
+                    "*from_and_to_copy_a_value_nested_100000_deep*",
+                    "*to_refuses_a_recursive_alias_nested_past_its_limit*",
+                ],
+                wasm_excludes = [],
+                cranelift_envs = [];
         }
     };
 }

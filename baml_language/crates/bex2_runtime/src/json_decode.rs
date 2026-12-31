@@ -1549,13 +1549,13 @@ impl TextDecoder<'_> {
         }
         let first = self.scan.peek()?;
         match ty {
-            Ty::Unknown => Some(self.whole_node(w)?.to_baml_json(w)),
+            Ty::Unknown => self.scan.baml_json(w),
             Ty::TypeAlias(head) => match alias_definition(w, head) {
                 Some(definition) if alias_steps < MAX_ALIAS_STEPS => {
                     self.value(w, definition, alias_steps + 1)
                 }
                 Some(_) => None,
-                None => Some(self.whole_node(w)?.to_baml_json(w)),
+                None => self.scan.baml_json(w),
             },
             Ty::Union(members) => {
                 let mut non_null = members.iter().filter(|m| !m.is_null());
