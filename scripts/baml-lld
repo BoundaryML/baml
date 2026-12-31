@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Build `baml-lld`, the self-contained LLVM linker shipped with the toolchain.
+
+One executable links ELF, Mach-O, PE and WebAssembly (`-flavor gnu|darwin|link|wasm`)
+and depends on nothing but the operating system. It is built from the official
+LLVM source release pinned below, with only the backend wasm LTO needs: native
+BAML archives hold machine code, so ELF/Mach-O/PE links never run a backend.
+
+Subcommands:
+
+  key    --target T               print a cache key covering every build input
+  build  --target T --out DIR     write DIR/bin/baml-lld[.exe] and its licenses
+  check  DIR --target T           verify a built or staged copy
+
+`--target` is the BAML host triple the linker will run on. Linux builds run in a
+pinned Alpine container and are fully static, so gnu and musl hosts of one
+architecture share a binary.
+"""
+
+import argparse
+import hashlib
+import os
+import platform
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+from typing import List
+
+# Must be at least the LLVM version of the pinned rustc (`rustc -vV`): the
+# wasm32 runtime archives are LLVM bitcode, which older readers reject.
+LLVM_VERSION = "23.1.8"
+LLVM_SHA256 = "3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433"
+LLVM_URL = (
+    "https://github.com/llvm/llvm-project/releases/download/"
+    f"llvmorg-{LLVM_VERSION}/llvm-project-{LLVM_VERSION}.src.tar.xz"
+)
+# lld and LLVMSupport include headers from `libunwind` and `libc`; neither is built.
+SOURCE_DIRS = ("cmake", "libc", "libunwind", "lld", "llvm", "third-party")
+
+ALPINE_IMAGE = "alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2"
+ALPINE_PACKAGES = (
+    "clang",
+    "cmake",
+    "compiler-rt",
+    "libc++-dev",
+    "libc++-static",
+    "lld",
+    "llvm",
+    "llvm-libunwind-static",
+    "musl-dev",
+    "linux-headers",
+    "python3",
+    "samurai",
+)
+MACOS_DEPLOYMENT_TARGET = "11.0"
+
+CMAKE_OPTIONS = {
+    "CMAKE_BUILD_TYPE": "Release",
+    "LLVM_ENABLE_PROJECTS": "lld",
+    "LLVM_TARGETS_TO_BUILD": "WebAssembly",
+    "LLVM_APPEND_VC_REV": "OFF",
+    "LLVM_BUILD_TOOLS": "OFF",
+    "LLVM_ENABLE_ASSERTIONS": "OFF",
+    "LLVM_ENABLE_BACKTRACES": "OFF",
+    "LLVM_ENABLE_BINDINGS": "OFF",
+    "LLVM_ENABLE_LIBEDIT": "OFF",
+    "LLVM_ENABLE_LIBXML2": "OFF",
+    "LLVM_ENABLE_PLUGINS": "OFF",
+    "LLVM_ENABLE_ZLIB": "OFF",
+    "LLVM_ENABLE_ZSTD": "OFF",
+    "LLVM_INCLUDE_BENCHMARKS": "OFF",
+    "LLVM_INCLUDE_DOCS": "OFF",
+    "LLVM_INCLUDE_EXAMPLES": "OFF",
+    "LLVM_INCLUDE_TESTS": "OFF",
+}
+
+TARGETS = (
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-pc-windows-msvc",
+    "x86_64-pc-windows-msvc",
+)
+
+
+def exe_name(target: str) -> str:
+    return "baml-lld.exe" if "windows" in target else "baml-lld"
+
+
+def build_name(target: str) -> str:
+    """Hosts that share a binary share a build."""
+    if "linux" in target:
+        return f"{target.split('-')[0]}-linux"
+    return target
+
+
+def cache_key(target: str) -> str:
+    digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+    return f"baml-lld-{LLVM_VERSION}-{build_name(target)}-{digest}"
+
+
+def run(command: List[str], **kwargs) -> None:
+    print("+", " ".join(command), flush=True)
+    subprocess.run(command, check=True, **kwargs)
+
+
+def fetch_source(work: Path) -> Path:
+    archive = work / LLVM_URL.rsplit("/", 1)[1]
+    if not archive.is_file():
+        print(f"downloading {LLVM_URL}", flush=True)
+        partial = archive.with_suffix(".part")
+        with urllib.request.urlopen(LLVM_URL) as response, partial.open("wb") as out:
+            shutil.copyfileobj(response, out)
+        partial.replace(archive)
+    digest = hashlib.sha256()
+    with archive.open("rb") as source:
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != LLVM_SHA256:
+        archive.unlink()
+        raise SystemExit(f"{archive.name}: sha256 is {digest.hexdigest()}, expected {LLVM_SHA256}")
+
+    src = work / "src"
+    if src.exists():
+        shutil.rmtree(src)
+    prefix = archive.name[: -len(".tar.xz")]
+    with tarfile.open(archive) as tar:
+        for member in tar:
+            root, _, rest = member.name.partition("/")
+            top = rest.split("/", 1)[0]
+            if root != prefix or top not in SOURCE_DIRS or "/test/" in rest or "/unittests/" in rest:
+                continue
+            member.name = rest
+            if sys.version_info >= (3, 12):
+                tar.extract(member, src, filter="data")
+            else:
+                tar.extract(member, src)
+    return src
+
+
+def platform_options(target: str, src: Path) -> dict:
+    arch = target.split("-")[0]
+    if "linux" in target:
+        prefix_map = f"-ffile-prefix-map={src}=llvm-project"
+        return {
+            "CMAKE_C_COMPILER": "clang",
+            "CMAKE_CXX_COMPILER": "clang++",
+            "CMAKE_AR": "/usr/bin/llvm-ar",
+            "CMAKE_RANLIB": "/usr/bin/llvm-ranlib",
+            "CMAKE_C_FLAGS": prefix_map,
+            "CMAKE_CXX_FLAGS": f"-stdlib=libc++ {prefix_map}",
+            "CMAKE_EXE_LINKER_FLAGS": (
+                "-static -fuse-ld=lld -stdlib=libc++ --rtlib=compiler-rt --unwindlib=libunwind "
+                "-Wl,--icf=safe -Wl,-z,stack-size=8388608"
+            ),
+            "LLVM_ENABLE_PIC": "OFF",
+            "LLVM_DEFAULT_TARGET_TRIPLE": f"{arch}-unknown-linux-musl",
+        }
+    if "darwin" in target:
+        return {
+            "CMAKE_OSX_ARCHITECTURES": "arm64" if arch == "aarch64" else arch,
+            "CMAKE_OSX_DEPLOYMENT_TARGET": MACOS_DEPLOYMENT_TARGET,
+            "LLVM_DEFAULT_TARGET_TRIPLE": target,
+        }
+    return {
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
+        "LLVM_DEFAULT_TARGET_TRIPLE": target,
+    }
+
+
+def build_here(target: str, work: Path, out: Path) -> None:
+    src = fetch_source(work)
+    build = work / "build"
+    if build.exists():
+        shutil.rmtree(build)
+    options = {**CMAKE_OPTIONS, **platform_options(target, src)}
+    run(
+        ["cmake", "-G", "Ninja", "-S", str(src / "llvm"), "-B", str(build)]
+        + [f"-D{key}={value}" for key, value in options.items()]
+    )
+    run(["cmake", "--build", str(build), "--target", "lld"])
+
+    exe = out / "bin" / exe_name(target)
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    built = build / "bin" / ("lld.exe" if "windows" in target else "lld")
+    shutil.copyfile(built.resolve(), exe)
+    exe.chmod(0o755)
+    if "linux" in target:
+        run(["llvm-strip", "--strip-all", str(exe)])
+    elif "darwin" in target:
+        run(["strip", "-x", str(exe)])
+        run(["codesign", "--force", "--sign", "-", str(exe)])
+    licenses = out / "licenses" / "baml-lld"
+    licenses.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src / "lld" / "LICENSE.TXT", licenses / "LICENSE.TXT")
+
+
+def build(target: str, work: Path, out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    if "linux" in target and not os.environ.get("BAML_LLD_IN_CONTAINER"):
+        host = {"arm64": "aarch64", "AMD64": "x86_64"}.get(platform.machine(), platform.machine())
+        if host != target.split("-")[0]:
+            raise SystemExit(f"build {target} on a {target.split('-')[0]} machine, not {host}")
+        script = Path(__file__).resolve()
+        inner = (
+            f"apk add --no-cache {' '.join(ALPINE_PACKAGES)} && "
+            f"python3 /baml-lld build --target {target} --work /work --out /out && "
+            f"chown -R {os.getuid()}:{os.getgid()} /out /work"
+        )
+        run(
+            ["docker", "run", "--rm", "-e", "BAML_LLD_IN_CONTAINER=1"]
+            + ["-v", f"{script}:/baml-lld:ro"]
+            + ["-v", f"{work.resolve()}:/work", "-v", f"{out.resolve()}:/out"]
+            + [ALPINE_IMAGE, "sh", "-euc", inner]
+        )
+    else:
+        build_here(target, work.resolve(), out.resolve())
+    check(out, target)
+
+
+def check(root: Path, target: str) -> None:
+    exe = root / "bin" / exe_name(target)
+    if not exe.is_file():
+        raise SystemExit(f"error: missing {exe}")
+    print(f"{exe}: {exe.stat().st_size / 1e6:.1f} MB")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("key", "build", "check"):
+        command = sub.add_parser(name)
+        command.add_argument("--target", required=True, choices=TARGETS)
+        if name == "build":
+            command.add_argument("--out", required=True, type=Path)
+            command.add_argument("--work", type=Path, help="keep the source and build tree here")
+        if name == "check":
+            command.add_argument("root", type=Path)
+    args = parser.parse_args()
+    if args.command == "key":
+        print(cache_key(args.target))
+    elif args.command == "check":
+        check(args.root, args.target)
+    elif args.work:
+        build(args.target, args.work, args.out)
+    else:
+        with tempfile.TemporaryDirectory(prefix="baml-lld-") as work:
+            build(args.target, Path(work), args.out)
+
+
+if __name__ == "__main__":
+    main()
