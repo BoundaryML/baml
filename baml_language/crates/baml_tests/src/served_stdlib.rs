@@ -19,27 +19,14 @@ use crate::corpus::{baml_src_dir, collect_baml_files};
 
 type Files = Vec<(String, String)>;
 
-/// How a refused program's diagnostics differ between the two provenances.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Differs {
-    /// Both report the error, in other words.
-    Message,
-    /// Only the sources report it.
-    OnlyFromSources,
-}
-
-/// Refused programs whose diagnostics do differ, by project and code. None is
-/// about finding an implementation: each is a check that only the declarations
-/// in the sources get. An entry that no longer differs in its way fails the
-/// test.
-const KNOWN: [(&str, &str, Differs); 4] = [
+/// Refused programs whose diagnostics do differ, by project and code. Both
+/// provenances report the error, in other words. An entry that no longer
+/// differs, or that only one of them still reports, fails the test.
+const KNOWN: [(&str, &str); 2] = [
     // An overlap with a served implementation names it in the message, there
     // being no source to point to.
-    ("cleanup_interface_blanket_impl", "E0132", Differs::Message),
-    ("panic_interface_blanket_impl", "E0132", Differs::Message),
-    // The signature an exported method is shown with does not name `self`.
-    ("cleanup_interface_signatures", "E0120", Differs::Message),
-    ("unit_type", "E0120", Differs::Message),
+    ("cleanup_interface_blanket_impl", "E0132"),
+    ("panic_interface_blanket_impl", "E0132"),
 ];
 
 /// Every `.baml` file under `dir`, by its path from there.
@@ -167,7 +154,7 @@ fn refused_programs_have_the_same_diagnostics_against_the_stdlib_interfaces() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    let is = |(project, line): &(String, String), (known, code, _): &(&str, &str, Differs)| {
+    let is = |(project, line): &(String, String), (known, code): &(&str, &str)| {
         project == known && line.contains(&format!(" {code}: "))
     };
     for known in &KNOWN {
@@ -176,10 +163,9 @@ fn refused_programs_have_the_same_diagnostics_against_the_stdlib_interfaces() {
                 .iter()
                 .any(|this| is(this, known) && this.1.starts_with(sign))
         };
-        let (project, code, how) = known;
         assert!(
-            said("- ") && said("+ ") == (*how == Differs::Message),
-            "{project} {code} no longer differs as `KNOWN` says: {differ:#?}"
+            said("- ") && said("+ "),
+            "{known:?} is not reported by both, in other words: {differ:#?}"
         );
     }
     let mut differ: Vec<String> = differ
