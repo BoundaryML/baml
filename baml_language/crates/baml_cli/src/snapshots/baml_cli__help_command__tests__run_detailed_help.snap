@@ -87,7 +87,8 @@ Run output options:
 
 Build options:
       --wasm
-          Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js)
+          Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js). The heap is
+          limited to 64 MiB; set `BAML_WASM_MAX_HEAP` to a number of bytes to change that
 
       --recipe <RECIPE>
           Compile and run inside a recipe environment [possible values: cloudflare-workers,

@@ -604,6 +604,29 @@ impl SafepointCoordinator {
         self.with_stop_the_world_raw(initiator, |stw, _mutators| op(stw))
     }
 
+    /// Like [`Self::with_stop_the_world`], but returns `None` without running
+    /// `op` unless every other mutator is idle (`SAFEPOINT_IDLE`): none runs BAML
+    /// code, native code or a collection's leftover work.
+    pub fn with_peers_idle<Ext: MutatorExt, R>(
+        &self,
+        initiator: &mut Mutator<Ext>,
+        op: impl FnOnce(&mut StwGuard<'_>) -> R,
+    ) -> Option<R> {
+        let initiator_id = ptr::from_mut(initiator).cast::<u8>();
+        self.with_stop_the_world_raw(initiator, |stw, mutators| {
+            mutators
+                .iter()
+                .filter(|m| m.identity != initiator_id)
+                .all(|m| {
+                    // SAFETY: a registered mutator's state outlives its registration.
+                    let state = unsafe { &*m.safepoint_state }.load(Ordering::SeqCst);
+                    state & !SAFEPOINT_STW_HOLD == SAFEPOINT_IDLE
+                })
+                .then(|| op(stw))
+        })
+        .flatten()
+    }
+
     /// Like [`Self::with_stop_the_world`], additionally exposing every registered
     /// mutator whose extension type matches `Ext` (`&mut Ext`) while the world
     /// is stopped. Registered mutators with other extension types (such as
@@ -1489,8 +1512,22 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Like [`Self::alloc_raw`], tagging `> 8 KiB` LOS allocations with `is_noscan`
     /// so pointer-free leaves (`MapIndex`, `BigInt`) skip card scanning & grey queuing.
     pub fn alloc_raw_with_noscan(&mut self, size: usize, is_noscan: bool) -> *mut u8 {
+        self.try_alloc_raw_with_noscan(size, is_noscan)
+            .unwrap_or_else(|| {
+                self.heap.va.exhausted(
+                    "large object space",
+                    format_args!("requested {size} bytes after a major collection"),
+                )
+            })
+    }
+
+    /// [`Self::alloc_raw_with_noscan`], or `None` if `size` bytes do not fit in
+    /// the Large Object Space even after a major collection. Only objects over
+    /// [`LARGE_OBJECT_THRESHOLD`] return `None`: running out of room for small
+    /// ones is found while collecting, where there is no caller to tell.
+    fn try_alloc_raw_with_noscan(&mut self, size: usize, is_noscan: bool) -> Option<*mut u8> {
         self.debug_assert_owner_thread();
-        let aligned = checked_align_up_16(size.max(VALUE_ALIGN)).expect("allocation size overflow");
+        let aligned = checked_align_up_16(size.max(VALUE_ALIGN))?;
 
         if self.safepoint.is_stw_requested() {
             self.poll_safepoint();
@@ -1519,18 +1556,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                             break;
                         }
                     }
-                    self.heap
-                        .try_alloc_large_object(aligned, is_noscan)
-                        .unwrap_or_else(|| {
-                            self.heap.va.exhausted(
-                                "large object space",
-                                format_args!("requested {aligned} bytes after a major collection"),
-                            )
-                        })
+                    self.heap.try_alloc_large_object(aligned, is_noscan)?
                 }
             };
             self.safepoint.sync_all_card_table_biases(&self.heap.cards);
-            return ptr;
+            return Some(ptr);
         }
 
         let mut did_pressure_gc = false;
@@ -1553,7 +1583,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     self.header.tlab_bump.set(result.add(aligned));
                     ptr::write_bytes(result, 0, aligned);
                 }
-                return result;
+                return Some(result);
             }
 
             // 2. Refill private Nursery TLAB via lock-free CAS on `heap.bump`.
@@ -1778,11 +1808,23 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Allocates an [`ArrayStorageObject`] with capacity `cap` (slots initialized
     /// to `Value::NULL`). Returns [`Sentinels::empty_array_storage`] when `cap == 0`.
     pub fn alloc_array_storage(&mut self, cap: usize) -> ThinPtr<ArrayStorageObject> {
+        self.try_alloc_array_storage(cap).unwrap_or_else(|| {
+            self.heap.va.exhausted(
+                "large object space",
+                format_args!("array of {cap} elements"),
+            )
+        })
+    }
+
+    /// [`Self::alloc_array_storage`], or `None` if `cap` elements do not fit in the heap.
+    fn try_alloc_array_storage(&mut self, cap: usize) -> Option<ThinPtr<ArrayStorageObject>> {
         if cap == 0 {
-            return self.heap.sentinels().empty_array_storage;
+            return Some(self.heap.sentinels().empty_array_storage);
         }
-        let raw =
-            self.alloc_raw_for_layout(array_storage_alloc_size(cap), ObjectLayout::ArrayStorage);
+        let raw = self.try_alloc_raw_with_noscan(
+            ArrayStorageObject::alloc_size(cap)?,
+            is_noscan_layout(ObjectLayout::ArrayStorage),
+        )?;
         let prefix = prefix_mut!(raw, ArrayStorageObject);
         unsafe {
             write_header(raw, ObjectLayout::ArrayStorage);
@@ -1794,7 +1836,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             for slot in storage_mut.data_mut() {
                 *slot.get_mut() = Value::NULL;
             }
-            storage
+            Some(storage)
         }
     }
 
@@ -1821,14 +1863,33 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         ty: ThinPtr<TypeObject>,
         cap: usize,
     ) -> ThinPtr<ArrayObject> {
+        self.try_alloc_array_with_capacity(ty, cap)
+            .unwrap_or_else(|| {
+                self.heap.va.exhausted(
+                    "large object space",
+                    format_args!("array of {cap} elements"),
+                )
+            })
+    }
+
+    /// [`Self::alloc_array_with_capacity`], or `None` if `cap` elements do not
+    /// fit in the heap.
+    pub fn try_alloc_array_with_capacity(
+        &mut self,
+        ty: ThinPtr<TypeObject>,
+        cap: usize,
+    ) -> Option<ThinPtr<ArrayObject>> {
         if cap == 0 {
-            return self.alloc_array_empty(ty);
+            return Some(self.alloc_array_empty(ty));
         }
         let ext_mark = self.external_root_mark();
         let mut ty_word = ty.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut ty_word) };
 
-        let storage = self.alloc_array_storage(cap);
+        let Some(storage) = self.try_alloc_array_storage(cap) else {
+            self.pop_external_roots_to(ext_mark);
+            return None;
+        };
         let mut storage_word = storage.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut storage_word) };
 
@@ -1841,7 +1902,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         unsafe {
             raw.cast::<ArrayObject>()
                 .write(ArrayObject::new(ty, 0, storage));
-            thin_from_raw::<ArrayObject>(raw)
+            Some(thin_from_raw::<ArrayObject>(raw))
         }
     }
 
@@ -2082,6 +2143,18 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             );
         }
         true
+    }
+
+    /// Allocates a [`BytesObject`] of `len` zero bytes, or `None` if they do not
+    /// fit in the heap or the host cannot provide them.
+    pub fn try_alloc_zeroed_bytes(&mut self, len: usize) -> Option<ThinPtr<BytesObject>> {
+        if !self.external_bytes_fit(len) {
+            return None;
+        }
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(len).ok()?;
+        buf.resize(len, 0u8);
+        Some(self.alloc_bytes(&buf))
     }
 
     /// Allocates a [`StringObject`] wrapping an existing [`SharedStr`] and

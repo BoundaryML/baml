@@ -22,9 +22,9 @@ use baml_type::{RealizedTy, TyTemplate, normalize::TypeContext as _, template::S
 use bex2_abi::{
     ARRAY_STORAGE_LARGE_MIN_CAPACITY, BigintOp, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON,
     CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING, OSWorker, RtError, RtPanic, RtTrap,
-    TAG_OBJ_GENERIC, TAG_OBJ_TYPE, VirtualCacheEntry, VirtualFrameArgs, WellKnownClass,
-    array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value, fnv1a_32, instance_slots_ptr,
-    lookup_class_hook_ptr, map_entries_hashes_ptr_raw, map_entries_records_ptr,
+    TAG_OBJ_BYTES, TAG_OBJ_GENERIC, TAG_OBJ_TYPE, VirtualCacheEntry, VirtualFrameArgs,
+    WellKnownClass, array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value, fnv1a_32,
+    instance_slots_ptr, lookup_class_hook_ptr, map_entries_hashes_ptr_raw, map_entries_records_ptr,
     map_index_slots_ptr, small_string_as_str, string_object_as_str, string_slice_as_str,
     tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload, write_out,
 };
@@ -6437,26 +6437,30 @@ pub unsafe extern "C" fn baml_rt_bytes_from_raw(
     unsafe { write_out(out, res) };
 }
 
+/// The allocated value, or null with `AllocFailure` raised if there was no room.
+/// A length that does not fit in `usize` (possible on wasm32) belongs here too:
+/// it is too large, not negative.
+fn or_alloc_failure(w: &mut OSWorker, allocated: Option<Value>, message: &str) -> Value {
+    allocated.unwrap_or_else(|| {
+        w.throw_panic(RtPanic::AllocFailure(message));
+        Value::NULL
+    })
+}
+
 /// Allocates a zero-filled non-moving [`BytesObject`] of `size` bytes (`uint8array.zeroes`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_zeroes(worker: *mut OSWorker, size: i64, out: *mut Value) {
     let w = unsafe { &mut *worker };
-    let Ok(n) = usize::try_from(size) else {
+    let res = if size < 0 {
         w.throw_error(RtError::InvalidArgument("uint8array.zeroes: negative size"));
-        unsafe { write_out(out, Value::NULL) };
-        return;
+        Value::NULL
+    } else {
+        let bytes = usize::try_from(size)
+            .ok()
+            .and_then(|n| w.try_alloc_zeroed_bytes(n))
+            .map(|obj| unsafe { Value::object(TAG_OBJ_BYTES, obj.cast::<Object>()) });
+        or_alloc_failure(w, bytes, "uint8array.zeroes: allocation failed")
     };
-    let mut buf = Vec::new();
-    if buf.try_reserve_exact(n).is_err() {
-        w.throw_panic(RtPanic::AllocFailure(
-            "uint8array.zeroes: allocation failed",
-        ));
-        unsafe { write_out(out, Value::NULL) };
-        return;
-    }
-    buf.resize(n, 0);
-    let arc = ThinArc::<[u8]>::from(buf.as_slice());
-    let res = w.alloc_bytes_arc_val(arc);
     unsafe { write_out(out, res) };
 }
 
@@ -6597,22 +6601,26 @@ fn resolve_insert_index(len: usize, index: i64) -> Option<usize> {
 }
 
 /// Allocates a new array of `len` elements, each holding `value`, with element type `elem_ty`.
-/// Zero or negative `len` returns an empty typed array (`NB-20`, `NB-41`).
+/// Zero or negative `len` returns an empty typed array (`NB-20`, `NB-41`); a `len`
+/// that does not fit in the heap raises `AllocFailure`.
 pub unsafe fn array_filled(
     w: &mut OSWorker,
     len: i64,
     value: Value,
     elem_ty: ThinPtr<TypeObject>,
 ) -> Value {
-    let Ok(n) = usize::try_from(len) else {
-        return w.alloc_array_val(0, elem_ty);
-    };
-    if n == 0 {
+    if len <= 0 {
         return w.alloc_array_val(0, elem_ty);
     }
     let mark = w.root_mark();
     let r_val = w.push_root(value);
-    let arr_val = w.alloc_array_val(n, elem_ty);
+    let n = usize::try_from(len).unwrap_or(usize::MAX);
+    let allocated = w.try_alloc_array_val(n, elem_ty);
+    let arr_val = or_alloc_failure(w, allocated, "Array.filled: allocation failed");
+    if arr_val.is_null() {
+        w.pop_roots_to(mark);
+        return arr_val;
+    }
     let cur_val = w.get_root(r_val);
     let arr_obj = value_as_raw_ptr(arr_val).cast::<ArrayObject>();
     let st_ptr = unsafe { (*arr_obj).ptr };

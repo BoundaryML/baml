@@ -1198,7 +1198,7 @@ export class BamlRuntime {
     const ptr = this.#exports.baml_wasm_alloc(n) >>> 0;
     if (ptr === 0) {
       throw new BamlOutOfMemory(
-        `out of memory: host allocation of ${n} bytes failed. Raise it with the \`maxHeapBytes\` option.`,
+        `out of memory: host allocation of ${n} bytes failed. Raise it with the \`maxHeapBytes\` option (\`BAML_WASM_MAX_HEAP\` for \`baml run --wasm\`).`,
       );
     }
     return ptr;
@@ -1249,7 +1249,7 @@ export class BamlRuntime {
     }
     const oom = panic?.match(/(?:out of memory|capacity overflow)[^\n]*/)?.[0];
     if (oom) {
-      return new BamlOutOfMemory(`${oom}. Raise it with the \`maxHeapBytes\` option.`, {
+      return new BamlOutOfMemory(`${oom}. Raise it with the \`maxHeapBytes\` option (\`BAML_WASM_MAX_HEAP\` for \`baml run --wasm\`).`, {
         cause: err,
       });
     }
@@ -2281,8 +2281,21 @@ export class BamlRuntime {
         ) {
           return;
         }
+        let rc;
+        try {
+          rc = this.#exports.baml_wasm_deadlock(this.#scratch);
+        } catch (e) {
+          this.#failAll(e);
+          return;
+        }
+        if (rc === 1) {
+          this.#kick();
+          return;
+        }
         const message =
-          "deadlock: all BAML tasks are blocked with no pending timers or host operations";
+          rc === 0
+            ? decoder.decode(this.#takeResult())
+            : "deadlock: a BAML task waits for an event, but no timer or host operation is pending";
         const outcome = {
           status: "failed",
           kind: "deadlock",
@@ -2324,7 +2337,7 @@ export class BamlRuntime {
         this.#exports.baml_wasm_discard?.(handle >>> 0);
         c.reject(
           new BamlOutOfMemory(
-            "out of memory: failed to allocate response buffer. Raise it with the `maxHeapBytes` option.",
+            "out of memory: failed to allocate response buffer. Raise it with the `maxHeapBytes` option (`BAML_WASM_MAX_HEAP` for `baml run --wasm`).",
           ),
         );
         continue;

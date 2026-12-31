@@ -729,6 +729,22 @@ impl FnCx<'_, '_> {
         })));
     }
 
+    /// The block that suspends the task with this function's parameters saved
+    /// and then enters it (see [`OverflowAction::SuspendOrCall`]).
+    fn stack_suspend_block(&mut self) -> R<BlockId> {
+        let entry = self.f.entry();
+        let suspend = self.block();
+        self.switch_to(suspend);
+        self.unwind = None;
+        self.cur_debug_chain = u32::MAX;
+        self.shielded = None;
+        self.saved_handling = None;
+        self.exc_blocks.clear();
+        self.rt_check(RtImport::StackSuspend, &[])?;
+        self.goto(entry);
+        Ok(suspend)
+    }
+
     /// Inline fuel poll (used before recursive tail calls) continuing in a fresh block.
     pub(crate) fn emit_fuel_poll(&mut self) {
         let cont = self.block();
@@ -778,7 +794,12 @@ pub(crate) fn lower_function<'a>(
         debug_assert_eq!(base, SCRATCH_BASE);
     }
     let overflow = cx.rt_import(RtImport::SafepointOrOverflow);
-    cx.f.set_overflow(OverflowAction::CallWithWorkerAndReturn(overflow));
+    if cx.m.may_recurse[spec.id.as_usize()] {
+        let suspend = cx.stack_suspend_block()?;
+        cx.f.set_overflow(OverflowAction::SuspendOrCall { suspend, overflow });
+    } else {
+        cx.f.set_overflow(OverflowAction::CallWithWorkerAndReturn(overflow));
+    }
     cx.f.set_result_box(abi_result_box(spec.ret_abi));
     Ok(cx.f)
 }

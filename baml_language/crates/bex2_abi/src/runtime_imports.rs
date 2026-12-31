@@ -9,7 +9,7 @@
 //!   ([`RtRet`]),
 //! - its [`Effects`] (collects, throws, suspends, calls BAML) and calling route
 //!   ([`RtKind`]),
-//! - its [`Availability`] (`Always`, `NativeAsync`, or `PackMain`).
+//! - its [`Availability`] (`Always`, `NativeAsync`, `PackMain`, or `Stackless`).
 
 /// Backend-neutral parameter and return types for `baml_rt_*` C-ABI helpers.
 ///
@@ -113,6 +113,8 @@ pub enum Availability {
     NativeAsync,
     /// Native packed-executable `main` driver (`baml_rt_main`); native only.
     PackMain,
+    /// Entry point of the stackless execution model; wasm only.
+    Stackless,
 }
 
 /// Complete descriptor for one `baml_rt_*` runtime helper.
@@ -166,6 +168,7 @@ macro_rules! with_runtime_imports {
         $mac! {
             // Scheduler suspension stubs (naked on native, stackless park on wasm).
             YieldTask / yield_task : Naked "baml_rt_yield" () -> () [Void], SUSPEND, Always;
+            StackSuspend / stack_suspend : Naked "baml_rt_stack_suspend" () -> () [Void], SUSPEND_THROW, Stackless;
             AwaitSlow / await_slow : Naked "baml_rt_await_slow" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
             AwaitAny / await_any : Naked "baml_rt_await_any" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
             Sleep / sleep : Naked "baml_rt_sleep" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
@@ -230,7 +233,7 @@ macro_rules! with_runtime_imports {
             ArrayJoin / array_join : Anchored "baml_rt_array_join_start" (Ptr, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
             ArrayReverse / array_reverse : Anchored "baml_rt_array_reverse" (Ptr, Value, Ptr) -> () [Out], GC, Always;
             ArrayConcat / array_concat : Anchored "baml_rt_array_concat" (Ptr, Value, Value, Ptr) -> () [Out], GC, Always;
-            ArrayFilled / array_filled : Anchored "baml_rt_array_filled" (Ptr, I64, Value, Ptr, Ptr) -> () [Out], GC, Always;
+            ArrayFilled / array_filled : Anchored "baml_rt_array_filled" (Ptr, I64, Value, Ptr, Ptr) -> () [Out], GC_THROW, Always;
             ArrayIsPrimitive / array_is_primitive : Leaf "baml_rt_array_is_primitive" (Value) -> (I64) [WordBool], NONE, Always;
             CleanupBegin / cleanup_begin : Leaf "baml_rt_cleanup_begin" (Value) -> (I64) [WordBool], NONE, Always;
             ArrayPrimitiveSort / array_primitive_sort : Anchored "baml_rt_array_primitive_sort" (Ptr, Value, Ptr) -> () [Out], GC_THROW, Always;

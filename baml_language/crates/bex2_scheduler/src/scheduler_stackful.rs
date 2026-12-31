@@ -530,17 +530,22 @@ impl BexScheduler {
             }
         }
         if need_mon {
+            self.start_monitor(sched_arc);
+        }
+    }
+
+    fn start_monitor(&self, sched_arc: Arc<Self>) {
+        {
             let mut mon_guard = self.backend.preempt_mon_handle.lock().unwrap();
             if !self.backend.preempt_mon_started.load(Ordering::Acquire) {
                 {
                     let mut stop = self.backend.preempt_mon_lock.lock().unwrap();
                     *stop = false;
                 }
-                let sched_clone = Arc::clone(&sched_arc);
                 let mon_handle = thread::Builder::new()
                     .name("bex2-preempt-monitor".to_owned())
                     .spawn(move || {
-                        sched_clone.preempt_monitor_loop();
+                        sched_arc.preempt_monitor_loop();
                     })
                     .expect("spawn preemption monitor thread");
                 *mon_guard = Some(mon_handle);
@@ -561,6 +566,7 @@ impl BexScheduler {
     /// reliably preempted during teardown!
     fn preempt_monitor_loop(&self) {
         let quantum = Duration::from_millis(PREEMPT_POLL_MS);
+        let mut quiet_ticks = 0;
         let mut stop_guard = self.backend.preempt_mon_lock.lock().unwrap();
         loop {
             if *stop_guard {
@@ -600,9 +606,50 @@ impl BexScheduler {
                 // long-running tasks yield promptly to let waiting sockets make progress.
                 self.try_poll_io_from_preempt_monitor();
                 self.check_and_preempt_long_runners();
+                self.look_for_deadlock(&mut quiet_ticks);
             }
 
             stop_guard = self.backend.preempt_mon_lock.lock().unwrap();
+        }
+    }
+
+    /// Calls `hook`, on the monitor thread, if the program running on this
+    /// scheduler deadlocks (see [`Self::is_deadlocked`]). Only for a process
+    /// that runs one program and starts no other call into it: elsewhere the
+    /// embedder may still do something that ends the wait.
+    pub fn on_deadlock(&self, hook: super::DeadlockHook) {
+        let _ = self.deadlock_hook.set(hook);
+    }
+
+    /// Looks for a deadlock once no worker has run a task for a few ticks, and
+    /// then ever less often, down to once a second.
+    fn look_for_deadlock(&self, quiet_ticks: &mut u32) {
+        const FIRST_LOOK: u32 = 4;
+        const LEAST_OFTEN: u32 = 200;
+        let Some(hook) = self.deadlock_hook.get() else {
+            return;
+        };
+        let running = |ws: &super::WorkerSlot| ws.run_start_ns.load(Ordering::Acquire) != 0;
+        if self.workers.iter().any(running) || self.has_pending_work() {
+            *quiet_ticks = 0;
+            return;
+        }
+        *quiet_ticks += 1;
+        if *quiet_ticks < LEAST_OFTEN {
+            if *quiet_ticks < FIRST_LOOK || !quiet_ticks.is_power_of_two() {
+                return;
+            }
+        } else if !quiet_ticks.is_multiple_of(LEAST_OFTEN) {
+            return;
+        }
+        let mut worker = OSWorker::new(Arc::clone(&self.runtime));
+        if !self.all_tasks_stuck(&mut worker) {
+            return;
+        }
+        // Collecting may let the program go on; then look again soon.
+        *quiet_ticks = 0;
+        if self.is_deadlocked(&mut worker) {
+            hook(&self.task_report(&mut worker));
         }
     }
 
@@ -624,7 +671,7 @@ impl BexScheduler {
                 earliest <= now
             }
         };
-        if !has_expired_timer && !self.any_queued_work() && !self.has_task_waiting_for_turn() {
+        if !has_expired_timer && !self.has_queued_items() && !self.has_task_waiting_for_turn() {
             return;
         }
         let now = now_opt.unwrap_or_else(monotonic_now_ns);
@@ -1625,7 +1672,7 @@ impl BexScheduler {
         None
     }
 
-    fn any_queued_work(&self) -> bool {
+    pub(super) fn has_queued_items(&self) -> bool {
         if self.backend.global_queue.has_items(Ordering::SeqCst) {
             return true;
         }
@@ -1663,13 +1710,13 @@ impl BexScheduler {
             if was_last {
                 // Delicate Dance: SeqCst fence + final recheck of all queues & timers!
                 fence(Ordering::SeqCst);
-                if self.any_queued_work() || self.has_expired_timers() {
+                if self.has_queued_items() || self.has_expired_timers() {
                     return None;
                 }
             }
         }
 
-        if self.is_stopping(is_main) || self.any_queued_work() {
+        if self.is_stopping(is_main) || self.has_queued_items() {
             return None;
         }
 
@@ -1678,6 +1725,15 @@ impl BexScheduler {
             if let Some(f) = hook {
                 f(ptr::from_mut(worker));
             }
+        }
+
+        // The monitor thread finds deadlocks; a program that has spawned nothing
+        // has not needed it until now.
+        if self.deadlock_hook.get().is_some()
+            && !self.backend.preempt_mon_started.load(Ordering::Acquire)
+            && let Some(sched_arc) = self.backend.self_weak.get().and_then(Weak::upgrade)
+        {
+            self.start_monitor(sched_arc);
         }
 
         // Step 2: Enter `SAFEPOINT_IDLE` so STW GC pins this worker without waking it!
@@ -1696,7 +1752,7 @@ impl BexScheduler {
                     }
                     SetPollerParkedOutcome::Set => {
                         // Post-set SeqCst recheck (pairs with `maybe_wake_worker` / `wake_all`).
-                        if self.is_stopping(is_main) || self.any_queued_work() {
+                        if self.is_stopping(is_main) || self.has_queued_items() {
                             self.backend.park_state.clear_poller_parked();
                             drop(poller_guard);
                             worker.exit_idle();
@@ -1772,7 +1828,7 @@ impl BexScheduler {
                         let now = monotonic_now_ns();
                         if self.active_io_poller().is_none()
                             && !self.is_stopping(is_main)
-                            && !self.any_queued_work()
+                            && !self.has_queued_items()
                             && earliest_now != u64::MAX
                             && earliest_now > now
                         {
@@ -1833,7 +1889,7 @@ impl BexScheduler {
             && !self.poller_claimed.load(Ordering::SeqCst)
             && (self.has_active_io_waiters() || self.min_global_timer_deadline() != u64::MAX);
 
-        if self.any_queued_work() || self.has_expired_timers() || needs_poller_retry {
+        if self.has_queued_items() || self.has_expired_timers() || needs_poller_retry {
             if self
                 .backend
                 .park_state

@@ -19,6 +19,8 @@ use bex2_abi::{
 use bex2_heap::StackMaps;
 use bex2_heap_types::usize_from_u64;
 use bex2_scheduler::Scheduler;
+#[cfg(not(target_family = "wasm"))]
+use bex2_scheduler::{DEADLOCK_MESSAGE, TaskReport};
 
 use crate::{
     call::{CallResult, FailureKind, Machine, Request, ResultFormat},
@@ -94,6 +96,11 @@ pub unsafe fn run_packed_cli(
     } else {
         Scheduler::new(Arc::clone(worker.runtime()))
     };
+    // Only a program that owns its process may end it.
+    #[cfg(not(target_family = "wasm"))]
+    if bex2_scheduler::os_thread::main_thread().is_some() {
+        scheduler.on_deadlock(exit_on_deadlock);
+    }
     let mut session = CliSession {
         scheduler: Some(scheduler),
         worker,
@@ -174,6 +181,15 @@ pub unsafe fn run_packed_cli(
     }
 
     exit_code
+}
+
+/// Ends the process: nothing can wake its main task any more.
+#[cfg(not(target_family = "wasm"))]
+#[allow(clippy::exit)]
+fn exit_on_deadlock(report: &TaskReport) {
+    let _ = std::io::stdout().flush();
+    let _ = writeln!(std::io::stderr(), "error: {DEADLOCK_MESSAGE}\n{report}");
+    std::process::exit(1);
 }
 
 /// Async-signal-safe fatal crash diagnostic handler (`SIGSEGV`, `SIGBUS`,

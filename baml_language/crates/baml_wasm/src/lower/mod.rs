@@ -156,6 +156,7 @@ pub struct WasmObject {
 pub fn worker_layout() -> WorkerLayout {
     WorkerLayout {
         stack_limit: u32_of(bex2_abi::OS_WORKER_STACK_LIMIT_OFFSET),
+        stack_floor: u32_of(bex2_abi::OS_WORKER_STACK_FLOOR_OFFSET),
         top_fp: u32_of(bex2_abi::OS_WORKER_TOP_FP_OFFSET),
         status: u32_of(bex2_abi::OS_WORKER_STATUS_OFFSET),
         resume_value: u32_of(bex2_abi::OS_WORKER_RESUME_VALUE_OFFSET),
@@ -190,6 +191,7 @@ pub(crate) struct ModCx<'a> {
     pub(crate) imports: Vec<ImportedFunction>,
     pub(crate) statics: statics::StaticLayout,
     pub(crate) may_suspend: Vec<bool>,
+    pub(crate) may_recurse: Vec<bool>,
     pub(crate) recursive_scc: Vec<u32>,
     pub(crate) tramp_ty: TypeId,
     pub(crate) reloc: IdRelocation,
@@ -402,6 +404,7 @@ pub fn compile_dynamic_scion(
         imports: Vec::new(),
         statics: statics::StaticLayout::default(),
         may_suspend: analysis.may_suspend,
+        may_recurse: analysis.may_recurse,
         recursive_scc: analysis.recursive_scc,
         tramp_ty,
         reloc: IdRelocation::default(),
@@ -622,6 +625,7 @@ fn compile_impl(
         imports: Vec::new(),
         statics: statics::StaticLayout::default(),
         may_suspend: analysis.may_suspend,
+        may_recurse: analysis.may_recurse,
         recursive_scc: analysis.recursive_scc,
         tramp_ty,
         reloc: target.reloc().cloned().unwrap_or_default(),

@@ -81,7 +81,7 @@ pub const FRAME_ALIGN: usize = 16;
 pub const INVALID_SITE_ID: u32 = 0;
 /// Largest frame size a site entry may declare, in bytes. A compiled
 /// function's frame is at most a few hundred kilobytes, and a frame larger
-/// than the task stack (256 KiB by default) overflows it on entry anyway. The
+/// than the task stack overflows it on entry anyway. The
 /// bound keeps `fp + frame_size` far from the top of a 32-bit address space
 /// for any frame pointer inside a task stack.
 pub const MAX_FRAME_SIZE: u32 = 1 << 20;
