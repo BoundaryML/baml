@@ -158,17 +158,18 @@ struct GcRootInnerTable {
     weak: Vec<Option<Value>>,
     weak_free: Vec<u32>,
 
-    /// 1:1 heap-object dedup: current raw heap ptr -> `RootId`.
+    /// 1:1 heap-object dedup: `(current raw heap ptr, is_panic)` -> `RootId`.
     /// Rebuilt lazily from `strong` when `by_addr_epoch != epoch` after a
     /// moving collection (skipping slots whose `weak.strong_count() == 0`).
-    by_addr: HashMap<usize, RootId>,
+    by_addr: HashMap<(usize, bool), RootId>,
     by_addr_epoch: u64,
     epoch: u64,
 }
 
 #[inline]
-fn addr_key(val: Value) -> Option<usize> {
-    val.as_ptr().map(|p| p.addr().as_ptr() as usize)
+fn addr_key(val: Value) -> Option<(usize, bool)> {
+    val.as_ptr()
+        .map(|p| (p.addr().as_ptr() as usize, val.is_panic()))
 }
 
 impl GcRootInnerTable {
@@ -261,6 +262,10 @@ impl GcRootTable {
     /// concurrently relocating `val`.
     pub fn root<E: MutatorExt>(self: &Arc<Self>, mutator: &mut Mutator<E>, val: Value) -> GcHandle {
         mutator.debug_assert_owner_thread();
+        assert!(
+            Arc::ptr_eq(mutator.heap().roots(), self),
+            "GcRootTable::root requires a mutator from this table's heap"
+        );
         debug_assert!(
             !mutator.is_in_native_or_idle(),
             "GcRootTable::root requires a RUNNING mutator"
@@ -274,6 +279,10 @@ impl GcRootTable {
     /// returned [`Value`] before the next allocation or safepoint poll.
     pub fn resolve<E: MutatorExt>(&self, mutator: &Mutator<E>, handle: &GcHandle) -> Value {
         mutator.debug_assert_owner_thread();
+        assert!(
+            std::ptr::eq(Arc::as_ptr(mutator.heap().roots()), self),
+            "GcRootTable::resolve requires a mutator from this table's heap"
+        );
         debug_assert!(
             !mutator.is_in_native_or_idle(),
             "GcRootTable::resolve requires a RUNNING mutator"
@@ -292,6 +301,10 @@ impl GcRootTable {
         handle: &GcHandle,
     ) -> GcWeakHandle {
         mutator.debug_assert_owner_thread();
+        assert!(
+            Arc::ptr_eq(mutator.heap().roots(), self),
+            "GcRootTable::downgrade requires a mutator from this table's heap"
+        );
         debug_assert!(
             !mutator.is_in_native_or_idle(),
             "GcRootTable::downgrade requires a RUNNING mutator"
@@ -314,6 +327,10 @@ impl GcRootTable {
         weak: &GcWeakHandle,
     ) -> Option<GcHandle> {
         mutator.debug_assert_owner_thread();
+        assert!(
+            Arc::ptr_eq(mutator.heap().roots(), self),
+            "GcRootTable::upgrade requires a mutator from this table's heap"
+        );
         debug_assert!(
             !mutator.is_in_native_or_idle(),
             "GcRootTable::upgrade requires a RUNNING mutator"
@@ -390,6 +407,7 @@ impl GcRootTable {
             t.rebuild_by_addr();
             if let Some(&rid) = t.by_addr.get(&addr)
                 && let Some(slot) = t.strong.get(rid.0 as usize).and_then(Option::as_ref)
+                && slot.value.header() == val.header()
                 && let Some(inner) = slot.weak.upgrade()
             {
                 return GcHandle { inner };
@@ -639,5 +657,72 @@ mod tests {
         drop(guard);
         dropper.join().unwrap();
         assert_eq!(table.strong_count(), 1);
+    }
+
+    #[test]
+    fn dedup_preserves_distinct_value_headers_for_same_address() {
+        let mut mutator = Mutator::standalone(16 * 1024);
+        let s = mutator.alloc_string("panic-flag-dedup-object-over-29-bytes");
+        let plain =
+            unsafe { Value::object(bex2_heap_types::TruncatedTypeTag::from_raw(100), s.cast()) };
+        let panic = plain.with_panic();
+        let table = Arc::clone(mutator.heap().roots());
+
+        let h_plain1 = table.root(&mut mutator, plain);
+        let h_panic1 = table.root(&mut mutator, panic);
+        assert_ne!(
+            h_plain1.root_id(),
+            h_panic1.root_id(),
+            "plain and panic values at the same address must not share a RootId"
+        );
+        assert!(!table.resolve(&mutator, &h_plain1).is_panic());
+        assert!(table.resolve(&mutator, &h_panic1).is_panic());
+
+        // Each header variant still deduplicates independently.
+        let h_plain2 = table.root(&mut mutator, plain);
+        let h_panic2 = table.root(&mut mutator, panic);
+        assert_eq!(h_plain1.root_id(), h_plain2.root_id());
+        assert_eq!(h_panic1.root_id(), h_panic2.root_id());
+        assert_eq!(table.strong_count(), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "requires a mutator from this table's heap")]
+    fn root_rejects_mutator_from_different_heap() {
+        let mut a = Mutator::standalone(16 * 1024);
+        let b = Mutator::standalone(16 * 1024);
+        let b_roots = Arc::clone(b.heap().roots());
+        let _ = b_roots.root(&mut a, Value::int(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "requires a mutator from this table's heap")]
+    fn resolve_rejects_mutator_from_different_heap() {
+        let a = Mutator::standalone(16 * 1024);
+        let mut b = Mutator::standalone(16 * 1024);
+        let b_roots = Arc::clone(b.heap().roots());
+        let h = b_roots.root(&mut b, Value::int(1));
+        let _ = b_roots.resolve(&a, &h);
+    }
+
+    #[test]
+    #[should_panic(expected = "requires a mutator from this table's heap")]
+    fn downgrade_rejects_mutator_from_different_heap() {
+        let mut a = Mutator::standalone(16 * 1024);
+        let mut b = Mutator::standalone(16 * 1024);
+        let b_roots = Arc::clone(b.heap().roots());
+        let h = b_roots.root(&mut b, Value::int(1));
+        let _ = b_roots.downgrade(&mut a, &h);
+    }
+
+    #[test]
+    #[should_panic(expected = "requires a mutator from this table's heap")]
+    fn upgrade_rejects_mutator_from_different_heap() {
+        let mut a = Mutator::standalone(16 * 1024);
+        let mut b = Mutator::standalone(16 * 1024);
+        let b_roots = Arc::clone(b.heap().roots());
+        let h = b_roots.root(&mut b, Value::int(1));
+        let w = b_roots.downgrade(&mut b, &h);
+        let _ = b_roots.upgrade(&mut a, &w);
     }
 }
