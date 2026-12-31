@@ -70,7 +70,8 @@ pub(crate) fn receiver_class<'db>(
 
 // ── Declarations, wherever they live ────────────────────────────────────────
 
-fn method_named<'db>(
+/// The method named `name` among `methods`, those of one source declaration.
+pub(crate) fn method_named<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     methods: &[FunctionLoc<'db>],
     name: &Name,
@@ -997,7 +998,7 @@ fn instantiate_per_arm(
                 instantiation,
                 &arm_instantiation,
             );
-            reduce_closed_projections(facts, &instantiated, crate::infer::PROJECTION_FINALIZE_FUEL)
+            reduce_closed_projections(facts, &instantiated)
         })
         .collect()
 }

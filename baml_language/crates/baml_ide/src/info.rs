@@ -1890,10 +1890,9 @@ pub(crate) fn collect_type_surface<'db>(
                                 .render_for(reader, method_sig_style()),
                             docstring: None,
                             location: None,
-                            is_instance:
-                                baml_compiler2_hir_ty::package_interface::exported_takes_self(
-                                    exported,
-                                ),
+                            is_instance: baml_compiler2_hir_ty::callable::callable_takes_self(
+                                db, func,
+                            ),
                         }
                     }
                 })

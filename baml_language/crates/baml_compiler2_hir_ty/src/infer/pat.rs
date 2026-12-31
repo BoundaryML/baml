@@ -1508,9 +1508,7 @@ impl<'db> InferenceContext<'db> {
     /// `int`): overlap and coverage need the type a field holds.
     fn reduced_for_pattern(&self, ty: &Ty) -> Ty {
         match ClosedTy::try_from(ty) {
-            Ok(closed) if closed.has_projection() => self
-                .reduce_projections(&closed, super::PROJECTION_FINALIZE_FUEL)
-                .into_ty(),
+            Ok(closed) if closed.has_projection() => self.reduce_projections(&closed).into_ty(),
             Ok(_) | Err(OpenTy) => ty.clone(),
         }
     }

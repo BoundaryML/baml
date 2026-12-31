@@ -39,7 +39,7 @@ pub fn cyclic_self_references<'db>(
 ) -> CyclicSelfReferences {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
     let resolve = |target: TypeRefId| {
-        let head = layout::written_interface_head(db, interface.file(db), &data.type_refs, target)?;
+        let head = super::written_interface_head(db, interface.file(db), &data.type_refs, target)?;
         layout::interface_ref_of(db, &head)
     };
     let declared = |name: &Name| {

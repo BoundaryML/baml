@@ -1589,7 +1589,7 @@ impl<'db> InferenceContext<'db> {
         if erased.has_error() {
             return self.canonicalize_unions(&erased);
         }
-        self.canonicalize_unions(&self.reduce_projections(&erased, PROJECTION_FINALIZE_FUEL))
+        self.canonicalize_unions(&self.reduce_projections(&erased))
     }
 
     fn finalize_in_place(&mut self, ty: &mut Ty) {
@@ -1602,7 +1602,7 @@ impl<'db> InferenceContext<'db> {
     /// written order instead of applying union set algebra.
     fn finalize_emission_ty(&mut self, ty: &Ty) -> ClosedTy {
         let erased = erase_infer(&self.table.resolve_completely(ty));
-        self.reduce_projections(&erased, PROJECTION_FINALIZE_FUEL)
+        self.reduce_projections(&erased)
     }
 
     /// A type with every union node's SPELLING normalized: members resolved,
@@ -1662,33 +1662,7 @@ impl<'db> InferenceContext<'db> {
     /// `(IntStore as Store).Item` finalizes as `int`. Targeted rather than
     /// full canonicalization, which would also expand nominal aliases;
     /// renders keep those by design.
-    pub(super) fn reduce_projections(&self, ty: &ClosedTy, fuel: u32) -> ClosedTy {
-        if fuel == 0 || !ty.has_projection() {
-            return ty.clone();
-        }
-        let rebuilt = ty.map_children(|child| self.reduce_projections(child, fuel));
-        // Node-local normalization (rustc's lazy normalize): a ground
-        // projection reduces through the oracle. The closed descent means
-        // the plain image is total; destructuring it hands the oracle its
-        // native vocabulary in one step.
-        if let InferTy::AssociatedTypeProjection { .. } = rebuilt.kind()
-            && let baml_type::Ty::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-                ..
-            } = rebuilt.to_plain()
-            && let baml_type::normalize::ProjectionStep::Reduced(step) =
-                baml_type::normalize::TypeContext::project(
-                    &self.facts,
-                    &base,
-                    &interface,
-                    &member,
-                    fuel,
-                )
-        {
-            return self.reduce_projections(&ClosedTy::from_plain(&step), fuel - 1);
-        }
-        rebuilt
+    pub(super) fn reduce_projections(&self, ty: &ClosedTy) -> ClosedTy {
+        crate::impls::reduce_written_projections(&self.facts, ty)
     }
 }

@@ -455,9 +455,7 @@ impl InferenceContext<'_> {
             // `list<int> | list<int>` must collapse before a projection
             // over it can reduce (B-1576).
             let canonical = self.canonicalize_unions(&closed);
-            resolved = self
-                .reduce_projections(&canonical, PROJECTION_FINALIZE_FUEL)
-                .into_ty();
+            resolved = self.reduce_projections(&canonical).into_ty();
         }
         // Normalize the whole union/alias, not just an alias head: a member
         // can itself name a nullable union. The shared algebra expands

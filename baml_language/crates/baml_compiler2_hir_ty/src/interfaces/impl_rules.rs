@@ -48,7 +48,7 @@ unsafe impl salsa::SalsaValue for ImplData<'_> {}
 
 /// Where in an `implements` block a diagnostic originated. Span-free
 /// (Salsa-stable); check.rs maps it to a source range via [`impl_diagnostic_spans`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub enum ImplDiagnosticLocation {
     /// The interface-target type expr (`implement <here> for T`). Also covers
     /// associated-type bindings, which are part of the interface reference.
@@ -71,19 +71,6 @@ pub enum ImplDiagnosticLocation {
     AssociatedBinding(Name),
 }
 
-/// Why [`impl_data`] could not produce an [`ImplData`].
-#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
-pub enum ImplDataError {
-    /// The implements target does not name an interface. The diagnostics
-    /// lowered before the failure ride along so check.rs still surfaces them.
-    InterfaceUnresolved {
-        diagnostics: Vec<(TirTypeError, ImplDiagnosticLocation)>,
-    },
-    /// The impl header references its own resolution: **concrete projections in
-    /// an impl header are illegal** (the salsa cycle converges here).
-    CyclicHeader,
-}
-
 /// The names in `names`, each once and in order, with whether it occurs again.
 fn distinct_names<'a>(names: impl IntoIterator<Item = &'a Name>) -> Vec<(&'a Name, bool)> {
     let mut distinct: Vec<(&Name, bool)> = Vec::new();
@@ -96,24 +83,15 @@ fn distinct_names<'a>(names: impl IntoIterator<Item = &'a Name>) -> Vec<(&'a Nam
     distinct
 }
 
-/// The fallback for a self-referential [`impl_data`] computation.
-fn impl_data_cycle_result<'db>(
-    _db: &'db dyn baml_compiler2_hir::Db,
-    _id: salsa::Id,
-    _impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
-) -> Result<ImplData<'db>, ImplDataError> {
-    Err(ImplDataError::CyclicHeader)
-}
-
 /// Resolve one `implements` block to its [`ImplData`]. All of this impl's
-/// diagnostics are owned here — in [`ImplData::diagnostics`] on success, or the
-/// `InterfaceUnresolved` payload on failure — and surfaced at the impl's span
-/// by check.rs.
-#[salsa::tracked(returns(ref), cycle_result = impl_data_cycle_result)]
+/// diagnostics are owned here — in [`ImplData::diagnostics`], or in the `Err` of
+/// a block whose target names no interface or whose header needs itself — and
+/// surfaced at the impl's span by check.rs.
+#[salsa::tracked(returns(ref))]
 pub fn impl_data<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
-) -> Result<ImplData<'db>, ImplDataError> {
+) -> Result<ImplData<'db>, Vec<(TirTypeError, ImplDiagnosticLocation)>> {
     use baml_compiler2_hir::item_data::impl_block_data;
 
     // The lowering below answers a cycle through this block with an error of
@@ -122,7 +100,10 @@ pub fn impl_data<'db>(
         crate::impls::impl_facts(db, impl_loc),
         crate::impls::ImplHeaderResolution::Cyclic
     ) {
-        return Err(ImplDataError::CyclicHeader);
+        return Err(vec![(
+            TirTypeError::CyclicImplHeader,
+            ImplDiagnosticLocation::ForTarget,
+        )]);
     }
     let file = impl_loc.file(db);
     let block = impl_block_data(db, impl_loc);
@@ -211,11 +192,10 @@ pub fn impl_data<'db>(
             }],
             _ => interface_target_diags,
         };
-        let diagnostics = tagged(head_diags, ImplDiagnosticLocation::InterfaceTarget)
+        return Err(tagged(head_diags, ImplDiagnosticLocation::InterfaceTarget)
             .chain(tagged(for_target_diags, ImplDiagnosticLocation::ForTarget))
             .chain(tagged(bound_diags, ImplDiagnosticLocation::Bound))
-            .collect();
-        return Err(ImplDataError::InterfaceUnresolved { diagnostics });
+            .collect());
     };
 
     let decls = layout::interface_assoc_decls(db, interface);
@@ -634,17 +614,8 @@ pub fn validate_impl_signatures<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
 ) -> Vec<(TirTypeError, ImplDiagnosticLocation)> {
-    let data = match impl_data(db, impl_loc) {
-        Ok(data) => data,
-        // A cyclic header can't carry its own diagnostic — re-detect and
-        // surface it here so the user's impl doesn't silently vanish.
-        Err(ImplDataError::CyclicHeader) => {
-            return vec![(
-                TirTypeError::CyclicImplHeader,
-                ImplDiagnosticLocation::ForTarget,
-            )];
-        }
-        Err(ImplDataError::InterfaceUnresolved { .. }) => return Vec::new(),
+    let Ok(data) = impl_data(db, impl_loc) else {
+        return Vec::new();
     };
     let mut diags = Vec::new();
     let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);

@@ -1238,33 +1238,19 @@ fn impl_display_segment<'db>(
     db: &'db dyn crate::Db,
     impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
 ) -> String {
-    use baml_compiler2_hir::item_data::impl_block_data;
-    let block = impl_block_data(db, impl_loc);
-    let impl_params = baml_compiler2_hir_ty::lower::impl_frame(db, impl_loc);
-    let impl_bounds = baml_compiler2_hir_ty::lower::impl_generic_bounds(db, impl_loc);
-    let ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, impl_loc.file(db))
-        .with_frame(impl_params.clone())
-        .with_bounds(impl_bounds);
-    let iface_ty = ctx.lower_type_ref_at(
-        &block.type_refs,
-        block.interface_target,
-        baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
-    );
-    let iface_ty = baml_compiler2_hir_ty::lower::reject_holes(&iface_ty);
+    let head = baml_compiler2_hir_ty::impls::lower_impl_head(db, impl_loc);
     // Associated-type pins are excluded from the rendered identity.
-    let iface_ty = match &iface_ty {
-        baml_type::Ty::Interface(qtn, args, _pins) => {
-            baml_type::Ty::Interface(qtn.clone(), args.clone(), Box::default())
-        }
-        _ => iface_ty,
-    };
-    let target_ty = baml_compiler2_hir_ty::lower::impl_self_ty(db, impl_loc);
+    let iface_ty = head
+        .interface
+        .map_or_else(baml_type::Ty::error, |interface| {
+            baml_type::Ty::Interface(interface.name, interface.generics, Box::default())
+        });
     impl_segment(
         db,
         file_package(db, impl_loc.file(db)).root,
-        &target_ty,
+        &head.for_ty,
         &iface_ty,
-        &impl_params,
+        &baml_compiler2_hir_ty::lower::impl_frame(db, impl_loc),
     )
 }
 
@@ -3934,15 +3920,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         use baml_compiler2_hir_ty::interfaces::{
             Determination, MemberNamespace, determine_member_interface,
         };
-        let (determination, _) = determine_member_interface(
+        let viewer = baml_compiler2_hir::file_package::file_package(self.db, self.file).root;
+        let facts = baml_compiler2_hir_ty::facts::Facts::with_bounds(
             self.db,
-            baml_compiler2_hir::file_package::file_package(self.db, self.file).root,
-            &self.enclosing_generic_param_bounds(),
-            ty,
-            None,
-            member,
-            MemberNamespace::Value,
+            viewer,
+            self.enclosing_generic_param_bounds(),
         );
+        let determination =
+            determine_member_interface(viewer, &facts, ty, None, member, MemberNamespace::Value);
         match determination {
             Determination::Determined(view) => {
                 Some((view.name, view.generics, view.associated_types))

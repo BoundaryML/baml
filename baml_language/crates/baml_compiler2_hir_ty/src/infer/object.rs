@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::{
-    extern_loc::ClassRowBody,
     layout::{class_fields, class_generic_params, class_head, class_ref_of},
+    package_interface::ExportedClassBody,
 };
 
 impl<'db> InferenceContext<'db> {
@@ -182,7 +182,7 @@ impl<'db> InferenceContext<'db> {
                 .is_some(),
             DeclRef::External(class) => matches!(
                 extern_class_row(self.db, class).body,
-                ClassRowBody::RustType(_)
+                ExportedClassBody::RustType(_)
             ),
         };
         let refusal = if baml_type::type_kind::is_type_kind_class_decl(self.lang(), &class_name) {

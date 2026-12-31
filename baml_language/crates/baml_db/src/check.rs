@@ -954,8 +954,6 @@ fn check_interfaces(
     file: SourceFile,
     file_id: FileId,
 ) -> Vec<Diagnostic> {
-    use baml_compiler2_hir_ty::interfaces::ImplDataError;
-
     let mut diagnostics = Vec::new();
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
 
@@ -1009,11 +1007,6 @@ fn check_interfaces(
         };
         for &mounted_package in baml_compiler2_hir::package::package_dependency_closure(db, pkg_id)
         {
-            // Precompiled stdlib rows are rehydrated like source-backed
-            // facts and take the ordinary coherence road above.
-            if baml_compiler2_hir::package::is_precompiled_stdlib(db, mounted_package) {
-                continue;
-            }
             let Some(interface) =
                 baml_compiler2_hir_ty::package_interface::mounted_interface(db, mounted_package)
             else {
@@ -1062,16 +1055,14 @@ dependency's `{partner}`)"
     for &impl_loc in baml_compiler2_hir::item_data::file_impls(db, file) {
         // `impl_data` owns an impl's structural diagnostics whether or not it
         // fully resolves: an unresolved interface target still carries the
-        // diagnostics it lowered (the bad target, the for-target, the bounds). A
-        // cyclic header carries none — `validate_impl_signatures` re-detects and
-        // surfaces `CyclicImplHeader` for it.
+        // diagnostics it lowered (the bad target, the for-target, the bounds), and
+        // a cyclic header the cycle.
         let structural = match baml_compiler2_hir_ty::interfaces::impl_data(db, impl_loc).as_ref() {
-            Ok(data) => Some(&data.diagnostics),
-            Err(ImplDataError::InterfaceUnresolved { diagnostics }) => Some(diagnostics),
-            Err(ImplDataError::CyclicHeader) => None,
+            Ok(data) => &data.diagnostics,
+            Err(diagnostics) => diagnostics,
         };
         let signatures = baml_compiler2_hir_ty::interfaces::validate_impl_signatures(db, impl_loc);
-        for (error, loc) in structural.into_iter().flatten().chain(signatures) {
+        for (error, loc) in structural.iter().chain(signatures) {
             for span in baml_compiler2_hir_ty::interfaces::impl_diagnostic_spans(db, impl_loc, loc)
             {
                 diagnostics.push(spanned_diagnostic(
