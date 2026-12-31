@@ -29,8 +29,9 @@
              calls and `loans`; `defer`; moving a value into another variable, field or array;
              frozen fields; futures handed to another task; types; `Mutex`, channels, errors,
              cancellation, printing
-    looser   a future may be awaited twice, and awaiting an unknown one gives 0. The checker accepts
-             more than the doc there, so the theorems cover the doc's programs too.
+    looser   a future may be awaited twice, and awaiting an unknown one leaves its register alone.
+             The checker accepts more than the doc there, so the theorems cover the doc's programs
+             too.
   Each access is one read, one write, or one read-and-change of a place and all below it. Memory is
   sequentially consistent apart from accesses in progress (section 10); a weak hardware memory model
   is not covered. "Same memory" includes cell names, which are (task, count) and so don't depend on

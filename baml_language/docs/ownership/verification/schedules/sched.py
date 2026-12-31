@@ -453,12 +453,8 @@ class World:
             b = w.look(T, e.f)
             if b: return (yield from w.call_clo(T, b, e))
             if e.f in w.fns: return (yield from w.call(T, w.fns[e.f], e.args, None, e.line))
-            out, hs = [], []
-            for m, x in e.args:
-                s, h = yield from w.arg(T, m, x); out.append(show(s.v)); hs += [h] if h else []
-            yield from w.io(T, e.line); T.log.append(' '.join(out))
-            for h in hs: w.named(T, h); pk, h.park = h.park, []; w.unhold(T, h); yield from w.drop_ref(T, Ref(None, [], [], pk))
-            return None
+            frame, passed = yield from w.args(T, w.marked([f'argument {i + 1}' for i in range(len(e.args))], e.args), e.line)
+            return (yield from w.framed(T, [frame], 0, passed, w.write(T, frame, e.line)))
         if k == 'method': return (yield from w.method(T, e))
         if k in ('field', 'index'):
             r = yield from w.ev(T, e.e)
@@ -521,8 +517,8 @@ class World:
             return Arr(es, bor, [s for s in bor if any(s is t for t in ms)]), tg, par, pk
         return Obj(e.c, fs, own, ms), tg, par, pk
 
-    def borrow(w, T, e, mut, name):
-        """(slot, hold). The hold is on T.tmp until somebody names it"""
+    def borrow(w, T, e, mut, name, passed=False):
+        """(slot, hold). The hold is on T.tmp until somebody names it. `passed`: an argument, so an unnamed lock stays shut for the call"""
         p = yield from w.place(T, e)
         if p:
             yield from w.touch(T, p[0], mut, p[1], e.line, acc=False); h = w.hold(T, [(p[0], mut)], p[1], name); T.tmp.append(h); return p[0], h
@@ -533,9 +529,9 @@ class World:
         else:
             r = yield from w.ev(T, e)
             if isinstance(r, Ref):
-                pk = r.park + (r.guard if r.whole else []); s = r.slot
+                keep = r.whole or passed; pk = r.park + (r.guard if keep else []); s = r.slot
                 h = w.hold(T, r.tg, r.via, name, pk)
-                if not r.whole and r.guard: r.park = []; T.tmp.append(h); yield from w.drop_ref(T, r); T.tmp.remove(h)   # a lock nobody named
+                if not keep and r.guard: r.park = []; T.tmp.append(h); yield from w.drop_ref(T, r); T.tmp.remove(h)   # a lock nobody named
             else: pk = []; s = w.slot(T, r, name); h = w.hold(T, [], [], name)
         for x in pk:
             if x in T.tmp: T.tmp.remove(x)
@@ -543,16 +539,14 @@ class World:
 
     def named(w, T, h): T.tmp.remove(h) if h in T.tmp else None
 
-    def call(w, T, f, args, recv, line):
-        ps, items, frame, later, passed = list(f.params), [], [], [], []
-        if recv is not None: items.append((ps.pop(0), recv))
-        items += [(p, x) for p, (m, x) in zip(ps, args)]
-        mark = len(T.tmp)
+    def args(w, T, items, line):
+        """(names of the call, what each argument leaves waiting). Values first, then borrows of what has a name"""
+        frame, later, passed = [], [], []
         for (mode, n, t), x in items:
             if mode == 'own': frame.append((n, B(w.slot(T, (yield from w.val(T, x, True)), n), True)))
             elif isinstance(x, Ref) or x.k in ('var', 'field', 'index') and w.root_name(T, x): later.append((mode, n, x)); frame.append((n, None))
             else:
-                s, h = yield from w.borrow(T, x, mode == 'mut', n); pk, h.park = h.park, []
+                s, h = yield from w.borrow(T, x, mode == 'mut', n, True); pk, h.park = h.park, []
                 T.tmp += pk; passed.append((n, pk)); frame.append((n, B(s, False, h)))
         got = {}
         for mode, n, x in later:
@@ -563,14 +557,41 @@ class World:
         frame = [(n, got.get(n) or b) for n, b in frame]
         for _, b in frame:
             if b.hold: w.named(T, b.hold)
-        saved, T.env = T.env, [frame, []]; r = None
-        try: r = yield from w.fbody(T, f.body.ss, f)
+        return frame, passed
+
+    def marked(w, names, args):
+        """arguments of a closure, `print` or `log`: a look, unless the call says `own`"""
+        return [(('own' if m == 'own' else 'look', n, None), x) for n, (m, x) in zip(names, args)]
+
+    def write(w, T, frame, line):
+        """the body of `print` and `log`"""
+        out = []
+        for _, b in frame: yield from w.touch(T, b.slot, False, [b.hold], line); out.append(show(b.slot.v))
+        yield from w.io(T, line); T.log.append(' '.join(out))
+
+    def framed(w, T, env, depth, passed, body):
+        """run a body with its own names. They end down to `depth`, then what was passed in without a name ends"""
+        saved, T.env = T.env, env
+        try:
+            try: r = yield from body
+            except (Throw, Cancel): yield from w.fail(T, depth); raise
+            yield from w.unwind(T, depth)
+        finally: T.env = saved
+        for _, p in passed: yield from w.drop_ref(T, Ref(None, [], [], p))
+        return r
+
+    def call(w, T, f, args, recv, line):
+        ps, items = list(f.params), []
+        if recv is not None: items.append((ps.pop(0), recv))
+        items += [(p, x) for p, (m, x) in zip(ps, args)]
+        frame, passed = yield from w.args(T, items, line); env = [frame, []]
+        try: return (yield from w.framed(T, env, 0, passed, w.fbody(T, f.body.ss, f)))
         except Ret as x:
-            r = x.r; env = T.env
+            r = x.r
             for blk in env:
                 for _, b in blk:
                     if isinstance(b, B) and b.hold and not b.hold.park: w.unhold(T, b.hold)
-            T.env = saved; pk = Park(env); T.tmp.append(pk)
+            pk = Park(env); T.tmp.append(pk)
             # `loan m.lock()`: the lock now waits like any other cleanup. A lock nobody named is over here.
             if r.whole: r.park += r.guard
             else:
@@ -581,10 +602,6 @@ class World:
                     g = [y for y in p if isinstance(y, Unlock)]; r.guard += g; r.park += [y for y in p if y not in g]
                 else: yield from w.drop_ref(T, Ref(None, [], [], p))
             return r
-        except (Throw, Cancel): yield from w.fail(T, 0); T.env = saved; raise
-        yield from w.unwind(T, 0); T.env = saved
-        for _, p in passed: yield from w.drop_ref(T, Ref(None, [], [], p))
-        return r
 
     def root_name(w, T, x):
         while x.k in ('field', 'index'): x = x.e
@@ -616,10 +633,10 @@ class World:
         r = yield from w.ev(T, e)
         return r if isinstance(r, Ref) else Ref(w.slot(T, r, 'tmp'), [], [])
 
-    def copy(w, T, v):
+    def clone(w, T, v):
         if type(v) is Obj:
-            fs = {k: w.slot(T, w.copy(T, s.v), k) for k, s in v.f.items()}; return Obj(v.c, fs, list(fs.values()))
-        if type(v) is Arr: return Arr([w.slot(T, w.copy(T, s.v), '[]') for s in v.e])
+            fs = {k: w.slot(T, w.clone(T, s.v), k) for k, s in v.f.items()}; return Obj(v.c, fs, list(fs.values()))
+        if type(v) is Arr: return Arr([w.slot(T, w.clone(T, s.v), '[]') for s in v.e])
         return v
 
     def method(w, T, e):
@@ -639,9 +656,9 @@ class World:
         s, via, _ = p
         if s.dead: raise Bad('dead', e.line, f'`{s.name}` {s.dead}')
         v = s.v; t = type(v)
-        if t is Obj:
-            if n == 'copy': yield from w.touch(T, s, False, via, e.line); out = w.copy(T, v)
-            elif n in w.cls[v.c].methods: return (yield from w.call(T, w.cls[v.c].methods[n], e.args, r if r else e.r, e.line))
+        if n == 'clone' and not (t is Obj and n in w.cls[v.c].methods): yield from w.touch(T, s, False, via, e.line); out = w.clone(T, v)
+        elif t is Obj:
+            if n in w.cls[v.c].methods: return (yield from w.call(T, w.cls[v.c].methods[n], e.args, r if r else e.r, e.line))
             else: raise Stop('method')
         elif t is Box and n == 'lock':
             yield from w.touch(T, s, False, via, e.line, deep=False); return (yield from w.lock(T, v, via, e.line))
@@ -655,7 +672,6 @@ class World:
             T.h = hash((T.h, v.ch.wh)); v.ch.wh = hash((T.h, 's')); out = None
         elif t is Arr:
             if n == 'length': yield from w.touch(T, s, False, via, e.line); out = len(v.e)
-            elif n == 'copy': yield from w.touch(T, s, False, via, e.line); out = w.copy(T, v)
             elif n in ('push', 'remove', 'pop'):
                 a = []
                 for m, x in e.args: a.append((yield from w.val(T, x, True)))
@@ -705,25 +721,15 @@ class World:
             yield from w.touch(T, p[0], False, p[1], e.line, deep=not shallow, acc=False); tg.append((p[0], False)); par += p[1]; env.setdefault(n, B(b.slot, False))
         return Clo([n for n, _ in getattr(e, 'ps', [])], e.b, list(env.items()), own, [t for t, m in tg if m]), tg, par
 
-    def arg(w, T, m, x):
-        """an argument nobody declared as `own`: an object or list written here borrows what it names"""
-        if m != 'own' and x.k in ('lit', 'array'): return (yield from w.borrow(T, x, False, 'an argument'))
-        v = yield from w.val(T, x, m == 'own'); s = w.slot(T, 0, 'an argument'); s.v = v; return s, None
-
     def call_clo(w, T, b, e):
         c = b.slot.v
         if type(c) is not Clo: raise Stop('call')
         yield from w.touch(T, b.slot, False, [b.hold] if b.hold else [], e.line, deep=False)
-        fr = [(n, B(x.slot, x.own, b.hold if not x.own else None)) for n, x in c.env]
-        for n, (m, x) in zip(c.ps, e.args):
-            s, h = yield from w.arg(T, m, x); fr.append((n, B(s, False, h)))
-            if h: w.named(T, h)
+        caps = [(n, B(x.slot, x.own, b.hold if not x.own else None)) for n, x in c.env]
+        frame, passed = yield from w.args(T, w.marked(c.ps, e.args), e.line)
         for x in c.owned:
             if x.slot.dead: raise Bad('dead', e.line, f'`{x.slot.name}` {x.slot.dead}')
-        saved, T.env = T.env, [fr, []]
-        try: r = yield from w.body(T, c.body.ss)
-        except (Throw, Cancel): yield from w.fail(T, 1); T.env = saved; raise
-        yield from w.unwind(T, 1); T.env = saved; return r
+        return (yield from w.framed(T, [caps, frame, []], 1, passed, w.body(T, c.body.ss)))      # what it captured outlives the call
 
     def body(w, T, ss):
         r = None
@@ -956,11 +962,11 @@ class World:
                 for s in w.main: yield from w.stmt(T, s)
             except (Throw, Cancel) as x: err = x
             # what the caller sees: the names of the program's own block, before they end
-            w.snap = tuple((n, show(b.slot.v)) for n, b in T.env[0] if isinstance(b, B) and b.own and not b.slot.dead) + (
-                ('failed', 'cancelled' if isinstance(err, Cancel) else repr(err.v) if err else ''),)
+            w.snap = tuple((n, show(b.slot.v)) for n, b in T.env[0] if isinstance(b, B) and b.own and not b.slot.dead)
             if err: yield from w.fail(T, 0)
             else: yield from w.unwind(T, 0)
-        except (Throw, Cancel) as x: T.err = x
+        except (Throw, Cancel) as x: err = x
+        w.snap += (('failed', 'cancelled' if isinstance(err, Cancel) else repr(err.v) if err else ''),)
         w.end(T)
         if 'exit-early' in w.mut:
             left = [K.id for K in w.order if not K.done]

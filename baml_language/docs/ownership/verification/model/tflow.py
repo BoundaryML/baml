@@ -4,7 +4,7 @@ tflow.py small K    : every program of up to K statements over the alphabet belo
 tflow.py drops K    : the same over objects whose class has a `drop`; more words switch rules off"""
 import re, sys, time, itertools
 from concurrent.futures import ProcessPoolExecutor
-from syntax import parse, ParseError
+from syntax import parse, ParseError, templates
 from checker import Checker
 from interp import execute
 PP = parse('''
@@ -237,13 +237,8 @@ for (borrow p = list; p != null; borrow p = p.next) { BODY print(p); }|for (borr
 borrow A = p.l;|borrow mut A = p.next;|p.next = null;|list.next = null;|print(list);|own A = list;|A.next = null;|own A = p.l.clone();|own A = p.l.take_all();|A.l.push(1);|xss.push([1]);
 match (xss) { borrow [mut x, mut y] => { BODY x.push(1); y.push(1); }, _ => {} }|match (xss) { borrow [mut x, ..rest] => { BODY print(rest); x.push(1); }, _ => {} }|match (xss) { own [x, ..rest] => { BODY print(rest); }, _ => { BODY } }|own A = [...xss];|borrow A = [...xss];|own A = [xs, ...xss];|own A = xss.take_all();|own A = Node { ...list, l: [1] };|own A = Box { ...box, o: null };|print(xss);|x.push(2);|borrow mut A = x;|own A = x;'''
 def alphabet(A):
-    out, cur, d = [], '', 0
-    for ch in A.replace('\n', '|').replace('||', '|'):                                            # split on `|` outside braces
-        d += (ch == '{') - (ch == '}')
-        if ch == '|' and not d: out.append(cur); cur = ''
-        else: cur += ch
-    out.append(cur); r = []
-    for a in out:
+    r = []
+    for a in templates(A):
         for n in (('a', 'b') if re.search(r'\bA\b', a) else ('',)):
             b = re.sub(r'\bA\b', n, a); r += [re.sub(r'\bB\b', m, b) for m in ('a', 'b')] if re.search(r'\bB\b', b) else [b]
     return list(dict.fromkeys(r))
