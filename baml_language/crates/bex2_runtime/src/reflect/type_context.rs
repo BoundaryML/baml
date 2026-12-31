@@ -1146,53 +1146,7 @@ fn template_slots_available(ty: &TyTemplate<TypeHead>, present: &[bool]) -> bool
 }
 
 pub(crate) fn max_slot_in_template(ty: &TyTemplate<TypeHead>) -> usize {
-    match ty {
-        TyTemplate::TypeArgRef(slot) => (*slot as usize) + 1,
-        TyTemplate::Class(_, args) => args.iter().map(max_slot_in_template).max().unwrap_or(0),
-        TyTemplate::Interface(_, args, assoc) => args
-            .iter()
-            .map(max_slot_in_template)
-            .chain(assoc.iter().map(|(_, t)| max_slot_in_template(t)))
-            .max()
-            .unwrap_or(0),
-        TyTemplate::List(inner) => max_slot_in_template(inner),
-        TyTemplate::Map { key, value } => {
-            max_slot_in_template(key).max(max_slot_in_template(value))
-        }
-        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => {
-            elems.iter().map(max_slot_in_template).max().unwrap_or(0)
-        }
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => params
-            .iter()
-            .map(|p| max_slot_in_template(&p.ty))
-            .max()
-            .unwrap_or(0)
-            .max(max_slot_in_template(ret))
-            .max(max_slot_in_template(throws)),
-        TyTemplate::Future(ok, err) => max_slot_in_template(ok).max(max_slot_in_template(err)),
-        TyTemplate::AssociatedTypeProjection {
-            base, interface, ..
-        } => max_slot_in_template(base)
-            .max(
-                interface
-                    .generics
-                    .iter()
-                    .map(max_slot_in_template)
-                    .max()
-                    .unwrap_or(0),
-            )
-            .max(
-                interface
-                    .associated_types
-                    .iter()
-                    .map(|(_, t)| max_slot_in_template(t))
-                    .max()
-                    .unwrap_or(0),
-            ),
-        _ => 0,
-    }
+    let mut slots = 0;
+    ty.for_each_type_arg_ref(&mut |slot| slots = slots.max(slot as usize + 1));
+    slots
 }

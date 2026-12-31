@@ -1815,7 +1815,7 @@ unsafe fn materialize(
         .map(|idx| {
             let tmpl = ctx
                 .build_ty_template_head(u32::try_from(idx).expect("static type table exceeds u32"));
-            template_is_parametric(&tmpl).then_some(tmpl)
+            (!tmpl.is_fully_concrete()).then_some(tmpl)
         })
         .collect();
 
@@ -1871,34 +1871,5 @@ unsafe fn materialize(
         strings: string_ptrs,
         well_known,
         dynamic: crate::dynamic::Registry::default(),
-    }
-}
-
-fn template_is_parametric(tmpl: &TyTemplate<TypeHead>) -> bool {
-    match tmpl {
-        TyTemplate::TypeArgRef(_) | TyTemplate::AssociatedTypeProjection { .. } => true,
-        TyTemplate::Class(_, args) => args.iter().any(template_is_parametric),
-        TyTemplate::Interface(_, args, assoc) => {
-            args.iter().any(template_is_parametric)
-                || assoc.iter().any(|(_, t)| template_is_parametric(t))
-        }
-        TyTemplate::List(inner) => template_is_parametric(inner),
-        TyTemplate::Map { key, value } => {
-            template_is_parametric(key) || template_is_parametric(value)
-        }
-        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => {
-            elems.iter().any(template_is_parametric)
-        }
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            params.iter().any(|p| template_is_parametric(&p.ty))
-                || template_is_parametric(ret)
-                || template_is_parametric(throws)
-        }
-        TyTemplate::Future(ok, err) => template_is_parametric(ok) || template_is_parametric(err),
-        _ => false,
     }
 }
