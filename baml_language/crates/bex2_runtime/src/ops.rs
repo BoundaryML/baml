@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ffi::c_void,
     hash::{DefaultHasher, Hasher},
     ptr::{self, NonNull},
@@ -24,9 +25,9 @@ use bex2_heap_types::{
     BytesObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
     FutureObject, HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject,
     MapEntriesObject, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
-    RealizedFunctionObject, Ref, RustInstanceObject, SharedStr, SmallStringObject, StringObject,
-    StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead, TypeObject, Value,
-    atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
+    RealizedFunctionObject, Ref, RustInstanceObject, SharedStr, SharedValue, SmallStringObject,
+    StringObject, StringSliceObject, ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead,
+    TypeObject, Value, atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
 };
 use num_bigint::{BigInt, Sign};
 
@@ -598,38 +599,141 @@ pub(crate) fn immediate_value_hash_u64(val: Value) -> Option<u64> {
 /// Bails with [`FastHashErr::NeedsResumable`] on the first class/Rust instance
 /// carrying a custom `baml.ops.Equals.hash` hook so the resumable driver can
 /// invoke it with zero Rust frames on the stack.
-pub(crate) unsafe fn hash_value_fast(w: &mut OSWorker, val: Value) -> Result<u32, FastHashErr> {
-    let mut active = Vec::new();
-    unsafe { hash_value_depth_fast(w, val, &mut active, 0) }
+pub(crate) unsafe fn hash_value_fast(w: &OSWorker, val: Value) -> Result<u32, FastHashErr> {
+    unsafe { hash_value_depth_fast(w, val, &mut HashWalk::default()) }
 }
 
 pub unsafe fn hash_value(w: &mut OSWorker, val: Value) -> Result<u32, String> {
     match unsafe { hash_value_fast(w, val) } {
         Ok(h) => Ok(h),
         Err(FastHashErr::Unhashable(msg)) => Err(msg),
-        Err(FastHashErr::NeedsResumable) => {
-            Err("TypeError: custom Hash hook requires resumable dispatch".to_string())
+        Err(FastHashErr::NeedsResumable) => crate::resumable::hash_value_sync_fallback(w, val)
+            .map_err(|err| match err {
+                crate::resumable::SyncHashErr::Unhashable(msg) => msg,
+                crate::resumable::SyncHashErr::NeedsHook => {
+                    "TypeError: custom Hash hook requires resumable dispatch".to_string()
+                }
+            }),
+    }
+}
+
+/// The hash of a container, folded over its children's hashes. The recursive
+/// walk and `HashDriver` share it, so a value hashes the same in both.
+pub(crate) enum HashAcc {
+    /// Elements, slots or fields, in order.
+    Children(u64),
+    /// Entries, in any order.
+    Map { count: u64, sum: u64, xor: u64 },
+}
+
+impl HashAcc {
+    pub(crate) unsafe fn children(val: Value, layout: ObjectLayout) -> Self {
+        let len = unsafe { Children::of(val, layout) }.len() as u64;
+        Self::Children(match layout {
+            ObjectLayout::Tuple => 0x9e37_79b9_7f4a_7c15 ^ len,
+            ObjectLayout::Array => 0x517c_c1b7_2722_0a95 ^ len,
+            _ => {
+                let class = unsafe { instance_class_ref(val).unwrap_unchecked() };
+                splitmix64(0x6c62_272e_07bb_0142 ^ class_hash_seed(class) ^ len)
+            }
+        })
+    }
+
+    pub(crate) fn map(len: usize) -> Self {
+        Self::Map {
+            count: len as u64,
+            sum: 0,
+            xor: 0,
+        }
+    }
+
+    pub(crate) fn add_child(&mut self, hash: u32) {
+        if let Self::Children(acc) = self {
+            *acc = splitmix64(acc.rotate_left(13) ^ u64::from(hash));
+        }
+    }
+
+    pub(crate) fn add_entry(&mut self, key: u32, val: u32) {
+        if let Self::Map { sum, xor, .. } = self {
+            let val = splitmix64(u64::from(val) ^ 0x9e37_79b9_7f4a_7c15);
+            let mix = splitmix64(u64::from(key).rotate_left(19) ^ val);
+            *sum = sum.wrapping_add(mix);
+            *xor ^= mix;
+        }
+    }
+
+    pub(crate) fn finish(&self) -> u32 {
+        fold_hash_u32(match *self {
+            Self::Children(acc) => acc,
+            Self::Map { count, sum, xor } => {
+                splitmix64(0x243f_6a88_85a3_08d3 ^ count ^ sum.rotate_left(7) ^ xor)
+            }
+        })
+    }
+}
+
+fn class_hash_seed(class: Ref<'_, ClassObject>) -> u64 {
+    match class.type_tag().raw() {
+        0 => u64::from(fnv1a_32(class.name().as_bytes())),
+        tag => tag,
+    }
+}
+
+/// The state of one hash walk. The collector cannot run, so addresses are stable.
+#[derive(Default)]
+pub(crate) struct HashWalk {
+    active: Vec<u64>,
+    steps: usize,
+    /// Containers already hashed, so that shared children are hashed once.
+    /// Only filled past `HASH_MEMO_AFTER` containers: small keys pay nothing.
+    done: HashMap<u64, u32>,
+}
+impl HashWalk {
+    /// A walk inside the containers at the `active` addresses.
+    pub(crate) fn inside(active: Vec<u64>) -> Self {
+        Self {
+            active,
+            ..Self::default()
+        }
+    }
+}
+
+/// See [`HashWalk::done`].
+const HASH_MEMO_AFTER: usize = 64;
+
+unsafe fn hash_children(
+    w: &OSWorker,
+    val: Value,
+    layout: ObjectLayout,
+    walk: &mut HashWalk,
+) -> Result<u32, FastHashErr> {
+    let mut hash = |v| unsafe { hash_value_depth_fast(w, v, walk) };
+    match layout {
+        ObjectLayout::Cell => hash(unsafe { cell_value(val) }),
+        ObjectLayout::Map => {
+            let entries = unsafe { snapshot_map_entries(value_as_raw_ptr(val).cast()) };
+            let mut acc = HashAcc::map(entries.len());
+            for (k, v, _) in entries {
+                acc.add_entry(hash(k)?, hash(v)?);
+            }
+            Ok(acc.finish())
+        }
+        _ => {
+            let mut acc = unsafe { HashAcc::children(val, layout) };
+            let children = unsafe { Children::of(val, layout) };
+            for child in (0..children.len()).filter_map(|i| children.get(i)) {
+                acc.add_child(hash(child)?);
+            }
+            Ok(acc.finish())
         }
     }
 }
 
 pub(crate) unsafe fn hash_value_depth_fast(
-    w: &mut OSWorker,
+    w: &OSWorker,
     val: Value,
-    active: &mut Vec<usize>,
-    depth: usize,
+    walk: &mut HashWalk,
 ) -> Result<u32, FastHashErr> {
-    if stack_is_low(w) {
-        let worker = ptr::from_mut(w);
-        return on_thread_stack(w, || unsafe {
-            hash_value_depth_fast(&mut *worker, val, active, depth)
-        });
-    }
-    if depth >= MAX_RECURSION_DEPTH {
-        return Err(FastHashErr::Unhashable(
-            "TypeError: maximum recursion depth exceeded while hashing key".to_string(),
-        ));
-    }
     if val.is_null() {
         return Ok(fold_hash_u32(0x517c_c1b7_2722_0a95));
     }
@@ -697,190 +801,49 @@ pub(crate) unsafe fn hash_value_depth_fast(
                 u64::from(fnv1a_32_atomic(bytes)) ^ (bytes.len() as u64),
             )))
         }
-        ObjectLayout::Tuple => {
-            let raw = value_as_raw_ptr(val);
-            let tup =
-                unsafe { ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
-            let len = unsafe { *tup.as_ref().len() } as usize;
-            let mark = w.root_mark();
-            let r_tup = w.push_root(val);
-            let mut acc: u64 = 0x9e37_79b9_7f4a_7c15 ^ (len as u64);
-            for i in 0..len {
-                let cur_raw = value_as_raw_ptr(w.get_root(r_tup));
-                let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
-                let eh = match unsafe { hash_value_depth_fast(w, elem, active, depth + 1) } {
-                    Ok(h) => u64::from(h),
-                    Err(err) => {
-                        w.pop_roots_to(mark);
-                        return Err(err);
+        ObjectLayout::Tuple
+        | ObjectLayout::Instance
+        | ObjectLayout::Array
+        | ObjectLayout::Cell
+        | ObjectLayout::Map => {
+            let payload = value_raw_payload(val);
+            if let Some(&hash) = walk.done.get(&payload) {
+                return Ok(hash);
+            }
+            if walk.active.contains(&payload) {
+                return Err(FastHashErr::Unhashable(format!(
+                    "TypeError: cannot hash a cyclic {}",
+                    match layout {
+                        ObjectLayout::Tuple => "tuple",
+                        ObjectLayout::Instance => "instance",
+                        ObjectLayout::Array => "array",
+                        ObjectLayout::Cell => "cell",
+                        _ => "map",
                     }
-                };
-                acc = splitmix64(acc.rotate_left(13) ^ eh);
+                )));
             }
-            w.pop_roots_to(mark);
-            Ok(fold_hash_u32(acc))
-        }
-        ObjectLayout::Instance => {
-            let cur_payload = value_raw_payload(val);
-            if active
-                .iter()
-                .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
-            {
-                return Err(FastHashErr::Unhashable(
-                    "TypeError: cannot hash a cyclic instance".to_string(),
-                ));
+            if layout == ObjectLayout::Instance {
+                let class = unsafe { instance_class_ref(val).unwrap_unchecked() };
+                if unsafe { has_custom_structural_hook(w, class, val, HookKind::Hash) } {
+                    return Err(FastHashErr::NeedsResumable);
+                }
             }
-            let raw = value_as_raw_ptr(val);
-            let inst =
-                unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
-            let cls = unsafe { *inst.as_ref().class() };
-            let cls_ref = unsafe { cls.as_ref() };
-
-            if unsafe { has_custom_structural_hook(w, cls_ref, val, HookKind::Hash) } {
+            if walk.active.len() >= MAX_RECURSION_DEPTH {
                 return Err(FastHashErr::NeedsResumable);
             }
-
-            let mark = w.root_mark();
-            let r_inst = w.push_root(val);
-            active.push(r_inst);
-
-            let tag_raw = cls_ref.type_tag().raw();
-            let cls_seed = if tag_raw != 0 {
-                tag_raw
-            } else {
-                u64::from(fnv1a_32(cls_ref.name().as_bytes()))
-            };
-            let type_args = usize::from(*cls_ref.type_args());
-            let field_count = usize::from(*cls_ref.field_count());
-            let mut acc: u64 = splitmix64(0x6c62_272e_07bb_0142 ^ cls_seed ^ (field_count as u64));
-            for i in 0..field_count {
-                let cur_raw = value_as_raw_ptr(w.get_root(r_inst));
-                let field_val =
-                    unsafe { (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed() };
-                let fh = match unsafe { hash_value_depth_fast(w, field_val, active, depth + 1) } {
-                    Ok(h) => u64::from(h),
-                    Err(err) => {
-                        active.pop();
-                        w.pop_roots_to(mark);
-                        return Err(err);
-                    }
-                };
-                acc = splitmix64(acc.rotate_left(13) ^ fh);
+            if stack_is_low(w) {
+                return on_thread_stack(w, || unsafe { hash_value_depth_fast(w, val, walk) });
             }
-            active.pop();
-            w.pop_roots_to(mark);
-            Ok(fold_hash_u32(acc))
-        }
-        ObjectLayout::Cell => {
-            let cur_payload = value_raw_payload(val);
-            if active
-                .iter()
-                .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
+            walk.active.push(payload);
+            let res = unsafe { hash_children(w, val, layout, walk) };
+            walk.active.pop();
+            walk.steps += 1;
+            if walk.steps > HASH_MEMO_AFTER
+                && let Ok(hash) = res
             {
-                return Err(FastHashErr::Unhashable(
-                    "TypeError: cannot hash a cyclic cell".to_string(),
-                ));
+                walk.done.insert(payload, hash);
             }
-            let mark = w.root_mark();
-            let r_cell = w.push_root(val);
-            active.push(r_cell);
-            let cell = value_as_raw_ptr(val).cast::<CellObject>();
-            let inner = unsafe { (*cell).value.get_relaxed() };
-            let res = unsafe { hash_value_depth_fast(w, inner, active, depth + 1) };
-            active.pop();
-            w.pop_roots_to(mark);
             res
-        }
-        ObjectLayout::Array => {
-            let cur_payload = value_raw_payload(val);
-            if active
-                .iter()
-                .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
-            {
-                return Err(FastHashErr::Unhashable(
-                    "TypeError: cannot hash a cyclic array".to_string(),
-                ));
-            }
-            let mark = w.root_mark();
-            let r_arr = w.push_root(val);
-            active.push(r_arr);
-            let arr_ptr = value_as_raw_ptr(val).cast::<ArrayObject>();
-            let (len, _) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
-            let mut acc: u64 = 0x517c_c1b7_2722_0a95 ^ (len as u64);
-            for i in 0..len {
-                let cur_arr = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
-                let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                if i >= cur_len {
-                    break;
-                }
-                let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
-                let eh = match unsafe { hash_value_depth_fast(w, elem, active, depth + 1) } {
-                    Ok(h) => u64::from(h),
-                    Err(err) => {
-                        active.pop();
-                        w.pop_roots_to(mark);
-                        return Err(err);
-                    }
-                };
-                acc = splitmix64(acc.rotate_left(13) ^ eh);
-            }
-            active.pop();
-            w.pop_roots_to(mark);
-            Ok(fold_hash_u32(acc))
-        }
-        ObjectLayout::Map => {
-            let cur_payload = value_raw_payload(val);
-            if active
-                .iter()
-                .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
-            {
-                return Err(FastHashErr::Unhashable(
-                    "TypeError: cannot hash a cyclic map".to_string(),
-                ));
-            }
-            let mark = w.root_mark();
-            let r_map = w.push_root(val);
-            active.push(r_map);
-
-            let raw_entries = unsafe { snapshot_map_entries_rooted(w, r_map) };
-            let entry_roots: Vec<(usize, usize)> = raw_entries
-                .into_iter()
-                .map(|(k, v, _)| (w.push_root(k), w.push_root(v)))
-                .collect();
-
-            let mut sum_acc: u64 = 0;
-            let mut xor_acc: u64 = 0;
-            let count = entry_roots.len() as u64;
-            for (rk, rv) in entry_roots {
-                let kh =
-                    match unsafe { hash_value_depth_fast(w, w.get_root(rk), active, depth + 1) } {
-                        Ok(h) => u64::from(h),
-                        Err(err) => {
-                            active.pop();
-                            w.pop_roots_to(mark);
-                            return Err(err);
-                        }
-                    };
-                let vh =
-                    match unsafe { hash_value_depth_fast(w, w.get_root(rv), active, depth + 1) } {
-                        Ok(h) => u64::from(h),
-                        Err(err) => {
-                            active.pop();
-                            w.pop_roots_to(mark);
-                            return Err(err);
-                        }
-                    };
-                let entry_mix =
-                    splitmix64(kh.rotate_left(19) ^ splitmix64(vh ^ 0x9e37_79b9_7f4a_7c15));
-                sum_acc = sum_acc.wrapping_add(entry_mix);
-                xor_acc ^= entry_mix;
-            }
-            active.pop();
-            w.pop_roots_to(mark);
-            Ok(fold_hash_u32(splitmix64(
-                0x243f_6a88_85a3_08d3 ^ count ^ sum_acc.rotate_left(7) ^ xor_acc,
-            )))
         }
         ObjectLayout::RustInstance => {
             let raw = value_as_raw_ptr(val);
@@ -895,12 +858,7 @@ pub(crate) unsafe fn hash_value_depth_fast(
                 return Err(FastHashErr::NeedsResumable);
             }
 
-            let tag_raw = cls_ref.type_tag().raw();
-            let cls_seed = if tag_raw != 0 {
-                tag_raw
-            } else {
-                u64::from(fnv1a_32(cls_ref.name().as_bytes()))
-            };
+            let cls_seed = class_hash_seed(cls_ref);
             let payload = ri_ref.payload();
             let key_bits = if let Some(hash_fn) = payload.vtable().and_then(|v| v.hash_fn) {
                 unsafe { hash_fn(payload.data().cast_const()) }
@@ -1921,7 +1879,7 @@ pub(crate) unsafe fn map_probe_locked(
                 unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Relaxed) };
             if entry_hash == hash {
                 let rec = unsafe { &*records.add(i) };
-                if unsafe { value_eq_no_gc(w, rec.key.get_relaxed(), key) }? {
+                if unsafe { value_eq_fast(w, rec.key.get_relaxed(), key) }? {
                     return Ok(Ok((i, None)));
                 }
             }
@@ -1956,7 +1914,7 @@ pub(crate) unsafe fn map_probe_locked(
                 };
                 if entry_hash == hash {
                     let rec = unsafe { &*records.add(entry_idx) };
-                    if unsafe { value_eq_no_gc(w, rec.key.get_relaxed(), key) }? {
+                    if unsafe { value_eq_fast(w, rec.key.get_relaxed(), key) }? {
                         return Ok(Ok((entry_idx, Some(bucket))));
                     }
                 }
@@ -1981,7 +1939,7 @@ enum MapProbeOutcome {
 unsafe fn map_probe_seqlock_attempt(
     map: *const MapObject,
     hash: u32,
-    is_key: impl Fn(Value) -> Result<bool, NeedsResumable>,
+    mut is_key: impl FnMut(Value) -> Result<bool, NeedsResumable>,
 ) -> MapProbeOutcome {
     let len = unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) };
     let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
@@ -2079,20 +2037,9 @@ pub(crate) unsafe fn map_get_str(map: *mut MapObject, key: &str) -> Option<Value
 
     let hash = fnv1a_32(key.as_bytes());
     let is_key = |entry: Value| Ok(unsafe { bex2_heap::read_string_str(entry) } == Some(key));
-    let flags = unsafe { AtomicU8::from_ptr(map.cast::<u8>().add(1)) };
-    let is_locked = || flags.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits() != 0;
     for _ in 0..LOCK_FREE_TRIES {
-        let before = unsafe { (*map).epoch.load(Ordering::Acquire) };
-        if !is_locked() {
-            let outcome = unsafe { map_probe_seqlock_attempt(map, hash, is_key) };
-            fence(Ordering::SeqCst);
-            let unchanged =
-                !is_locked() && unsafe { (*map).epoch.load(Ordering::Relaxed) } == before;
-            match outcome {
-                MapProbeOutcome::Found(val) if unchanged => return Some(val),
-                MapProbeOutcome::NotFound if unchanged => return None,
-                _ => {}
-            }
+        if let Some(Ok(found)) = unsafe { map_lookup_seqlock_once(map, hash, is_key) } {
+            return found;
         }
         std::hint::spin_loop();
     }
@@ -2254,6 +2201,17 @@ unsafe fn map_collect_seqlock_candidates(
     None
 }
 
+/// The live entries of `map`, without letting the collector run. Waiting is
+/// safe: the holder of the lock never allocates or collects. The caller must
+/// not hold it.
+unsafe fn snapshot_map_entries(map: *const MapObject) -> Vec<(Value, Value, u32)> {
+    let mut out = Vec::new();
+    while !unsafe { MapObject::try_snapshot(map, &mut out) } {
+        std::thread::yield_now();
+    }
+    out
+}
+
 pub(crate) unsafe fn snapshot_map_entries_rooted(
     w: &mut OSWorker,
     r_map: usize,
@@ -2317,6 +2275,32 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
     }
 }
 
+/// One lock-free lookup, or `None` if a writer got in the way.
+unsafe fn map_lookup_seqlock_once(
+    map: *const MapObject,
+    hash: u32,
+    is_key: impl FnMut(Value) -> Result<bool, NeedsResumable>,
+) -> Option<Result<Option<Value>, NeedsResumable>> {
+    let flags = unsafe { AtomicU8::from_ptr(map.cast_mut().cast::<u8>().add(1)) };
+    let is_locked = || flags.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits() != 0;
+    let before = unsafe { (*map).epoch.load(Ordering::Acquire) };
+    if is_locked() {
+        return None;
+    }
+    let outcome = unsafe { map_probe_seqlock_attempt(map, hash, is_key) };
+    // Speculative reads must complete before the lock and epoch are checked.
+    fence(Ordering::SeqCst);
+    if is_locked() || unsafe { (*map).epoch.load(Ordering::Relaxed) } != before {
+        return None;
+    }
+    match outcome {
+        MapProbeOutcome::Found(val) => Some(Ok(Some(val))),
+        MapProbeOutcome::NotFound => Some(Ok(None)),
+        MapProbeOutcome::NeedsResumable => Some(Err(NeedsResumable)),
+        MapProbeOutcome::Retry => None,
+    }
+}
+
 /// Epoch seqlock map lookup for non-hooked keys: zero atomic writes on uncontended reads,
 /// safepoint-aware backoff on writer contention. Returns `Err(NeedsResumable)` if key
 /// comparison requires a custom `Equals` hook, nested `Map` comparison, or deep recursion.
@@ -2328,37 +2312,12 @@ pub(crate) unsafe fn map_lookup_seqlock_fast(
 ) -> Result<Option<Value>, NeedsResumable> {
     let mut spins: u32 = 0;
     loop {
-        let map_ptr = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
-        let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
-        let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-        if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
-            spins = spins.wrapping_add(1);
-            if spins < 16 {
-                std::hint::spin_loop();
-            } else {
-                worker.poll_safepoint();
-                std::thread::yield_now();
-                spins = 0;
-            }
-            continue;
-        }
-
+        let map = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
         let key = worker.get_root(r_key);
-        let is_key = |entry| unsafe { value_eq_no_gc(worker, entry, key) };
-        let attempt = unsafe { map_probe_seqlock_attempt(map_ptr, hash, is_key) };
-        // Full fence ensures speculative reads complete before checking LOCKED and epoch.
-        fence(Ordering::SeqCst);
-        let f2 = flags_atom.load(Ordering::Acquire);
-        let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-        if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
-            match attempt {
-                MapProbeOutcome::Found(val) => return Ok(Some(val)),
-                MapProbeOutcome::NotFound => return Ok(None),
-                MapProbeOutcome::NeedsResumable => return Err(NeedsResumable),
-                MapProbeOutcome::Retry => {}
-            }
+        let is_key = |entry| unsafe { value_eq_fast(worker, entry, key) };
+        if let Some(found) = unsafe { map_lookup_seqlock_once(map, hash, is_key) } {
+            return found;
         }
-
         spins = spins.wrapping_add(1);
         if spins < 16 {
             std::hint::spin_loop();
@@ -3384,36 +3343,83 @@ pub unsafe fn map_values(w: &mut OSWorker, map: Value) -> Value {
     }
 }
 
-enum MapEqMode<'a> {
-    /// Non-GC mode for `map_probe_locked` / `map_probe_seqlock_attempt`:
-    /// bails with [`NeedsResumable`] on `Map`, custom `Equals` hooks, or deep recursion.
-    BailOnMap {
-        w: &'a OSWorker,
-        active: &'a mut Vec<(u64, u64)>,
-    },
-    WithWorker {
-        w: &'a mut OSWorker,
-        active: &'a mut Vec<(usize, usize)>,
-    },
+/// The positional children of a container: the elements of an array, the slots
+/// of a tuple, or the fields of an instance (not its type arguments).
+pub(crate) enum Children<'a> {
+    Shared(&'a [SharedValue]),
+    Tuple(&'a [TupleSlot]),
 }
 
-impl MapEqMode<'_> {
+impl Children<'_> {
+    /// Reads `val`, an array, tuple or instance.
+    ///
+    /// # Safety
+    /// The collector must not run while the result is in use. A concurrent
+    /// `push` or `pop` is fine: the storage stays in memory until it runs.
     #[inline]
-    fn worker(&self) -> &OSWorker {
-        match self {
-            Self::BailOnMap { w, .. } => w,
-            Self::WithWorker { w, .. } => w,
+    pub(crate) unsafe fn of(val: Value, layout: ObjectLayout) -> Self {
+        let raw = value_as_raw_ptr(val);
+        unsafe {
+            match layout {
+                ObjectLayout::Array => {
+                    let (len, st) = snapshot_array_len_and_storage(raw.cast());
+                    let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
+                    Self::Shared(std::slice::from_raw_parts(data, len))
+                }
+                ObjectLayout::Tuple => {
+                    let tup = ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()));
+                    let len = *tup.as_ref().len() as usize;
+                    Self::Tuple(std::slice::from_raw_parts(tuple_data_ptr(raw), len))
+                }
+                _ => {
+                    debug_assert_eq!(layout, ObjectLayout::Instance);
+                    let class = instance_class_ref(val).unwrap_unchecked();
+                    let fields = instance_slots_ptr(raw).add(usize::from(*class.type_args()));
+                    let len = usize::from(*class.field_count());
+                    Self::Shared(std::slice::from_raw_parts(fields, len))
+                }
+            }
         }
     }
 
     #[inline]
-    fn is_active(&self, lp: u64, rp: u64) -> bool {
+    pub(crate) fn len(&self) -> usize {
         match self {
-            Self::BailOnMap { active, .. } => active.iter().any(|&(al, ar)| al == lp && ar == rp),
-            Self::WithWorker { w, active } => active.iter().any(|&(rl, rr)| {
-                value_raw_payload(w.get_root(rl)) == lp && value_raw_payload(w.get_root(rr)) == rp
-            }),
+            Self::Shared(slots) => slots.len(),
+            Self::Tuple(slots) => slots.len(),
         }
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, i: usize) -> Option<Value> {
+        match self {
+            Self::Shared(slots) => slots.get(i).map(SharedValue::get_relaxed),
+            Self::Tuple(slots) => slots.get(i).map(|slot| slot.value),
+        }
+    }
+}
+
+/// Child `i` of `val`, read afresh: for walks that let the collector run
+/// between two children.
+#[inline]
+pub(crate) unsafe fn child_at(val: Value, layout: ObjectLayout, i: usize) -> Option<Value> {
+    unsafe { Children::of(val, layout) }.get(i)
+}
+
+#[inline]
+const fn is_string_layout(layout: ObjectLayout) -> bool {
+    matches!(
+        layout,
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice
+    )
+}
+
+#[inline]
+pub(crate) unsafe fn cell_value(val: Value) -> Value {
+    unsafe {
+        (*value_as_raw_ptr(val).cast::<CellObject>())
+            .value
+            .get_relaxed()
     }
 }
 
@@ -3474,24 +3480,27 @@ unsafe fn type_ptr_slice_eq(
 /// finish in O(V + E) instead of O(2^N)).
 const FAST_EQ_MAX_STEPS: usize = 4096;
 
-#[inline]
-unsafe fn value_eq_no_gc(w: &OSWorker, lhs: Value, rhs: Value) -> Result<bool, NeedsResumable> {
-    let mut active = Vec::new();
-    let mut mode = MapEqMode::BailOnMap {
-        w,
-        active: &mut active,
-    };
-    let mut steps = 0usize;
-    unsafe { value_eq_core(&mut mode, lhs, rhs, 0, &mut steps) }
-}
-
+/// Structural equality between two BAML [`Value`]s. Bails with
+/// [`NeedsResumable`] on a custom `Equals` hook, past [`MAX_RECURSION_DEPTH`] or
+/// `FAST_EQ_MAX_STEPS`, or on a map that a writer keeps locked. Never lets the
+/// collector run, so map probes may call it with raw pointers in hand.
 pub(crate) unsafe fn value_eq_fast(
-    w: &mut OSWorker,
+    w: &OSWorker,
     lhs: Value,
     rhs: Value,
 ) -> Result<bool, NeedsResumable> {
-    let mut active = Vec::new();
-    unsafe { value_eq_depth_fast(w, lhs, rhs, 0, &mut active) }
+    unsafe { EqWalk::new(w).eq(lhs, rhs) }
+}
+
+/// [`value_eq_fast`] that does not enter containers or cells: `EqDriver` does.
+pub(crate) unsafe fn value_eq_shallow(
+    w: &OSWorker,
+    lhs: Value,
+    rhs: Value,
+) -> Result<bool, NeedsResumable> {
+    let mut walk = EqWalk::new(w);
+    walk.steps = FAST_EQ_MAX_STEPS;
+    unsafe { walk.eq(lhs, rhs) }
 }
 
 pub unsafe fn value_eq(w: &mut OSWorker, lhs: Value, rhs: Value) -> bool {
@@ -3510,582 +3519,317 @@ pub unsafe fn value_eq(w: &mut OSWorker, lhs: Value, rhs: Value) -> bool {
     res
 }
 
-pub(crate) unsafe fn value_eq_depth_fast(
-    w: &mut OSWorker,
-    lhs: Value,
-    rhs: Value,
-    depth: usize,
-    active: &mut Vec<(usize, usize)>,
-) -> Result<bool, NeedsResumable> {
-    let mut mode = MapEqMode::WithWorker { w, active };
-    let mut steps = 0usize;
-    unsafe { value_eq_core(&mut mode, lhs, rhs, depth, &mut steps) }
+/// The one structural equality walk.
+///
+/// 1. Pointer identity is checked before a custom `Equals` hook.
+/// 2. Type arguments of generic classes are compared before the hook and fields.
+/// 3. A pair that is already being compared higher up is equal.
+/// 4. Past the depth or step budget it returns `Err(NeedsResumable)`, and
+///    `EqDriver` finishes deep or shared-child graphs on the heap.
+struct EqWalk<'a> {
+    w: &'a OSWorker,
+    /// Addresses of the pairs being compared. The collector cannot run.
+    active: Vec<(u64, u64)>,
+    steps: usize,
 }
 
-/// Single structural equality core shared by `value_eq_depth_fast` and map probes.
-///
-/// Guarantees:
-/// 1. Pointer-identity short-circuit runs BEFORE custom `eq_hook`.
-/// 2. Generic class `type_args` are compared BEFORE fields and `eq_hook`.
-/// 3. Coinductive cycle guard returns `Ok(true)` for active `(lhs, rhs)` pairs.
-/// 4. Recursion at `depth >= MAX_RECURSION_DEPTH` or `*steps >= FAST_EQ_MAX_STEPS`
-///    returns `Err(NeedsResumable)` so `EqDriver` finishes arbitrarily deep or
-///    shared-child DAG graphs on the heap with memoization.
-unsafe fn value_eq_core(
-    mode: &mut MapEqMode<'_>,
-    lhs: Value,
-    rhs: Value,
-    depth: usize,
-    steps: &mut usize,
-) -> Result<bool, NeedsResumable> {
-    if lhs.is_null() && rhs.is_null() {
-        return Ok(true);
+impl<'a> EqWalk<'a> {
+    fn new(w: &'a OSWorker) -> Self {
+        Self {
+            w,
+            active: Vec::new(),
+            steps: 0,
+        }
     }
-    if lhs.is_omitted() && rhs.is_omitted() {
-        return Ok(true);
-    }
-    if let (Some(a), Some(b)) = (lhs.as_boolean(), rhs.as_boolean()) {
-        return Ok(a == b);
-    }
-    if let (Some(a), Some(b)) = (lhs.as_int(), rhs.as_int()) {
-        return Ok(a == b);
-    }
-    if let (Some(a), Some(b)) = (lhs.as_float(), rhs.as_float()) {
-        return Ok(a == b || (a.is_nan() && b.is_nan()));
-    }
-    if stack_is_low(mode.worker()) {
-        let worker = ptr::from_ref(mode.worker());
-        return on_thread_stack(unsafe { &*worker }, || unsafe {
-            value_eq_core(mode, lhs, rhs, depth, steps)
-        });
-    }
-    let ll_opt = unsafe { value_layout(lhs) };
-    let rl_opt = unsafe { value_layout(rhs) };
-    if ll_opt == Some(ObjectLayout::Cell) || rl_opt == Some(ObjectLayout::Cell) {
-        if depth >= MAX_RECURSION_DEPTH || *steps >= FAST_EQ_MAX_STEPS {
+
+    fn take_step(&mut self) -> Result<(), NeedsResumable> {
+        if self.active.len() >= MAX_RECURSION_DEPTH || self.steps >= FAST_EQ_MAX_STEPS {
             return Err(NeedsResumable);
         }
-        *steps += 1;
-        let nl = if ll_opt == Some(ObjectLayout::Cell) {
-            unsafe {
-                (*value_as_raw_ptr(lhs).cast::<CellObject>())
-                    .value
-                    .get_relaxed()
-            }
-        } else {
-            lhs
-        };
-        let nr = if rl_opt == Some(ObjectLayout::Cell) {
-            unsafe {
-                (*value_as_raw_ptr(rhs).cast::<CellObject>())
-                    .value
-                    .get_relaxed()
-            }
-        } else {
-            rhs
-        };
-        return unsafe { value_eq_core(mode, nl, nr, depth + 1, steps) };
-    }
-    let (Some(ll), Some(rl)) = (ll_opt, rl_opt) else {
-        return Ok(false);
-    };
-    if matches!(
-        ll,
-        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice
-    ) && matches!(
-        rl,
-        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice
-    ) {
-        return Ok(unsafe { string_eq(lhs, rhs) });
-    }
-    if ll != rl {
-        return Ok(false);
-    }
-    let lp = value_raw_payload(lhs);
-    let rp = value_raw_payload(rhs);
-    if lp == rp {
-        return Ok(true);
+        self.steps += 1;
+        Ok(())
     }
 
-    match ll {
-        ObjectLayout::BigInt => Ok(unsafe { bigint_cmp(lhs, rhs) }.is_eq()),
-        ObjectLayout::EnumVariant => {
-            let a = value_as_raw_ptr(lhs).cast::<EnumVariantObject>();
-            let b = value_as_raw_ptr(rhs).cast::<EnumVariantObject>();
-            if unsafe { (*a).owner != (*b).owner } {
-                return Ok(false);
-            }
-            if unsafe { lookup_custom_enum_hook(mode.worker(), lhs, HookKind::Eq) }.is_some() {
-                return Err(NeedsResumable);
-            }
-            Ok(unsafe { (*a).index == (*b).index })
-        }
-        ObjectLayout::Type => {
-            let ta = unsafe { &*value_as_raw_ptr(lhs).cast::<TypeObject>() };
-            let tb = unsafe { &*value_as_raw_ptr(rhs).cast::<TypeObject>() };
-            Ok(canonical_types_eq(mode.worker(), &ta.ty, &tb.ty))
-        }
-        ObjectLayout::Bytes => Ok(
-            match (unsafe { read_bytes_slice(lhs) }, unsafe {
-                read_bytes_slice(rhs)
-            }) {
-                (Some(sl), Some(sr)) => atomic_bytes_eq(sl, sr),
-                _ => false,
-            },
-        ),
-        ObjectLayout::Future => {
-            let a = value_as_raw_ptr(lhs).cast::<FutureObject>();
-            let b = value_as_raw_ptr(rhs).cast::<FutureObject>();
-            let id_a = unsafe { (*a).identity_id.load(Ordering::Acquire) };
-            let id_b = unsafe { (*b).identity_id.load(Ordering::Acquire) };
-            Ok(id_a != 0 && id_a == id_b)
-        }
-        ObjectLayout::RealizedFunction => {
-            let la = unsafe {
-                ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(lhs).cast(),
-                ))
-            };
-            let rb = unsafe {
-                ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(rhs).cast(),
-                ))
-            };
-            let (la_ref, rb_ref) = unsafe { (la.as_ref(), rb.as_ref()) };
-            if la_ref.function() != rb_ref.function() {
-                return Ok(false);
-            }
-            Ok(unsafe { type_ptr_slice_eq(mode.worker(), la_ref.type_args(), rb_ref.type_args()) })
-        }
-        ObjectLayout::BoundMethod => {
-            let la = unsafe {
-                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(lhs).cast(),
-                ))
-            };
-            let rb = unsafe {
-                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(rhs).cast(),
-                ))
-            };
-            let (la_ref, rb_ref) = unsafe { (la.as_ref(), rb.as_ref()) };
-            if la_ref.function() != rb_ref.function() {
-                return Ok(false);
-            }
-            let recv_a = *la_ref.receiver();
-            let recv_b = *rb_ref.receiver();
-            let same_recv = if let (Some(fa), Some(fb)) = (recv_a.as_float(), recv_b.as_float()) {
-                fa == fb || (fa.is_nan() && fb.is_nan())
-            } else {
-                recv_a.to_words() == recv_b.to_words()
-            };
-            if !same_recv {
-                return Ok(false);
-            }
-            Ok(unsafe { type_ptr_slice_eq(mode.worker(), la_ref.type_args(), rb_ref.type_args()) })
-        }
-        ObjectLayout::HostClosure => {
-            let la = unsafe {
-                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(lhs).cast(),
-                ))
-            };
-            let rb = unsafe {
-                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(rhs).cast(),
-                ))
-            };
-            Ok(unsafe {
-                ptr::eq(
-                    &raw const **la.as_ref().handle(),
-                    &raw const **rb.as_ref().handle(),
-                )
-            })
-        }
-        ObjectLayout::RustInstance => {
-            let la = unsafe {
-                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(lhs).cast(),
-                ))
-            };
-            let rb = unsafe {
-                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(rhs).cast(),
-                ))
-            };
-            let (la_ref, rb_ref) = unsafe { (la.as_ref(), rb.as_ref()) };
-            let ca = *la_ref.class();
-            if ca != *rb_ref.class() {
-                return Ok(false);
-            }
-            if !unsafe { type_ptr_slice_eq(mode.worker(), la_ref.slots(), rb_ref.slots()) } {
-                return Ok(false);
-            }
-            let ca_ref = unsafe { ca.as_ref() };
-            if unsafe { has_custom_structural_hook(mode.worker(), ca_ref, lhs, HookKind::Eq) } {
-                return Err(NeedsResumable);
-            }
-            let pa = la_ref.payload();
-            let pb = rb_ref.payload();
-            if let (Some(va), Some(vb)) = (pa.vtable(), pb.vtable())
-                && (ptr::eq(va, vb) || (va.type_id)() == (vb.type_id)())
-                && let Some(eq_fn) = va.eq_fn
-            {
-                return Ok(unsafe { eq_fn(pa.data().cast_const(), pb.data().cast_const()) });
-            }
-            Ok(false)
-        }
-        ObjectLayout::Instance => {
-            let la_raw = value_as_raw_ptr(lhs);
-            let rb_raw = value_as_raw_ptr(rhs);
-            let la = unsafe {
-                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(la_raw.cast()))
-            };
-            let rb = unsafe {
-                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(rb_raw.cast()))
-            };
-            let ca = unsafe { *la.as_ref().class() };
-            if ca != unsafe { *rb.as_ref().class() } {
-                return Ok(false);
-            }
-            let ca_ref = unsafe { ca.as_ref() };
-            let type_args = usize::from(*ca_ref.type_args());
-            if !unsafe { instance_type_args_eq(mode.worker(), la_raw, rb_raw, type_args) } {
-                return Ok(false);
-            }
-            if unsafe { has_custom_structural_hook(mode.worker(), ca_ref, lhs, HookKind::Eq) } {
-                return Err(NeedsResumable);
-            }
-            if mode.is_active(lp, rp) {
+    unsafe fn eq(&mut self, mut lhs: Value, mut rhs: Value) -> Result<bool, NeedsResumable> {
+        let (ll, rl) = loop {
+            if lhs.is_null() && rhs.is_null() || lhs.is_omitted() && rhs.is_omitted() {
                 return Ok(true);
             }
-            if depth >= MAX_RECURSION_DEPTH || *steps >= FAST_EQ_MAX_STEPS {
-                return Err(NeedsResumable);
+            if let (Some(a), Some(b)) = (lhs.as_boolean(), rhs.as_boolean()) {
+                return Ok(a == b);
             }
-            *steps += 1;
-            let field_count = usize::from(*ca_ref.field_count());
-            unsafe {
-                value_eq_instance_fields(mode, lhs, rhs, type_args, field_count, depth, steps)
+            if let (Some(a), Some(b)) = (lhs.as_int(), rhs.as_int()) {
+                return Ok(a == b);
             }
+            if let (Some(a), Some(b)) = (lhs.as_float(), rhs.as_float()) {
+                return Ok(a == b || (a.is_nan() && b.is_nan()));
+            }
+            let (ll, rl) = unsafe { (value_layout(lhs), value_layout(rhs)) };
+            if ll != Some(ObjectLayout::Cell) && rl != Some(ObjectLayout::Cell) {
+                let (Some(ll), Some(rl)) = (ll, rl) else {
+                    return Ok(false);
+                };
+                break (ll, rl);
+            }
+            self.take_step()?;
+            if ll == Some(ObjectLayout::Cell) {
+                lhs = unsafe { cell_value(lhs) };
+            }
+            if rl == Some(ObjectLayout::Cell) {
+                rhs = unsafe { cell_value(rhs) };
+            }
+        };
+        if is_string_layout(ll) && is_string_layout(rl) {
+            return Ok(unsafe { string_eq(lhs, rhs) });
         }
-        ObjectLayout::Tuple => {
-            let lt_raw = value_as_raw_ptr(lhs);
-            let rt_raw = value_as_raw_ptr(rhs);
-            let lt =
-                unsafe { ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(lt_raw.cast())) };
-            let rt =
-                unsafe { ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(rt_raw.cast())) };
-            let len = unsafe { *lt.as_ref().len() } as usize;
-            if len != unsafe { *rt.as_ref().len() } as usize {
-                return Ok(false);
-            }
-            if mode.is_active(lp, rp) {
-                return Ok(true);
-            }
-            if depth >= MAX_RECURSION_DEPTH || *steps >= FAST_EQ_MAX_STEPS {
-                return Err(NeedsResumable);
-            }
-            *steps += 1;
-            unsafe { value_eq_tuple_slots(mode, lhs, rhs, len, depth, steps) }
+        if ll != rl {
+            return Ok(false);
         }
-        ObjectLayout::Array => {
-            let cur_l = value_as_raw_ptr(lhs).cast::<ArrayObject>();
-            let cur_r = value_as_raw_ptr(rhs).cast::<ArrayObject>();
-            let (len_l, _) = unsafe { snapshot_array_len_and_storage(cur_l) };
-            let (len_r, _) = unsafe { snapshot_array_len_and_storage(cur_r) };
-            if len_l != len_r {
-                return Ok(false);
-            }
-            if mode.is_active(lp, rp) {
-                return Ok(true);
-            }
-            if depth >= MAX_RECURSION_DEPTH || *steps >= FAST_EQ_MAX_STEPS {
-                return Err(NeedsResumable);
-            }
-            *steps += 1;
-            unsafe { value_eq_array_elems(mode, lhs, rhs, depth, steps) }
+        // Pointer-identity short-circuit precedes custom `Equals` hooks (NB-26).
+        let pair = (value_raw_payload(lhs), value_raw_payload(rhs));
+        if pair.0 == pair.1 {
+            return Ok(true);
         }
-        ObjectLayout::Map => {
-            let cur_l = value_as_raw_ptr(lhs).cast::<MapObject>();
-            let cur_r = value_as_raw_ptr(rhs).cast::<MapObject>();
-            let len_l = unsafe {
-                (&*(&raw const (*cur_l).len).cast::<AtomicU32>()).load(Ordering::Acquire)
-            };
-            let len_r = unsafe {
-                (&*(&raw const (*cur_r).len).cast::<AtomicU32>()).load(Ordering::Acquire)
-            };
-            if len_l != len_r {
-                return Ok(false);
+        if stack_is_low(self.w) {
+            return on_thread_stack(self.w, || unsafe { self.eq(lhs, rhs) });
+        }
+
+        match ll {
+            ObjectLayout::BigInt => Ok(unsafe { bigint_cmp(lhs, rhs) }.is_eq()),
+            ObjectLayout::EnumVariant => {
+                let a = value_as_raw_ptr(lhs).cast::<EnumVariantObject>();
+                let b = value_as_raw_ptr(rhs).cast::<EnumVariantObject>();
+                if unsafe { (*a).owner != (*b).owner } {
+                    return Ok(false);
+                }
+                if unsafe { lookup_custom_enum_hook(self.w, lhs, HookKind::Eq) }.is_some() {
+                    return Err(NeedsResumable);
+                }
+                Ok(unsafe { (*a).index == (*b).index })
             }
-            if len_l == 0 {
-                return Ok(true);
+            ObjectLayout::Type => {
+                let ta = unsafe { &*value_as_raw_ptr(lhs).cast::<TypeObject>() };
+                let tb = unsafe { &*value_as_raw_ptr(rhs).cast::<TypeObject>() };
+                Ok(canonical_types_eq(self.w, &ta.ty, &tb.ty))
             }
-            if mode.is_active(lp, rp) {
-                return Ok(true);
-            }
-            if depth >= MAX_RECURSION_DEPTH || *steps >= FAST_EQ_MAX_STEPS {
-                return Err(NeedsResumable);
-            }
-            *steps += 1;
-            match mode {
-                MapEqMode::BailOnMap { .. } => Err(NeedsResumable),
-                MapEqMode::WithWorker { w, active } => unsafe {
-                    value_eq_maps(w, active, lhs, rhs, depth, steps)
+            ObjectLayout::Bytes => Ok(
+                match (unsafe { read_bytes_slice(lhs) }, unsafe {
+                    read_bytes_slice(rhs)
+                }) {
+                    (Some(sl), Some(sr)) => atomic_bytes_eq(sl, sr),
+                    _ => false,
                 },
+            ),
+            ObjectLayout::Future => {
+                let a = value_as_raw_ptr(lhs).cast::<FutureObject>();
+                let b = value_as_raw_ptr(rhs).cast::<FutureObject>();
+                let id_a = unsafe { (*a).identity_id.load(Ordering::Acquire) };
+                let id_b = unsafe { (*b).identity_id.load(Ordering::Acquire) };
+                Ok(id_a != 0 && id_a == id_b)
             }
+            ObjectLayout::RealizedFunction => {
+                let la = unsafe {
+                    ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(
+                        value_as_raw_ptr(lhs).cast(),
+                    ))
+                };
+                let rb = unsafe {
+                    ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(
+                        value_as_raw_ptr(rhs).cast(),
+                    ))
+                };
+                let (la_ref, rb_ref) = unsafe { (la.as_ref(), rb.as_ref()) };
+                if la_ref.function() != rb_ref.function() {
+                    return Ok(false);
+                }
+                Ok(unsafe { type_ptr_slice_eq(self.w, la_ref.type_args(), rb_ref.type_args()) })
+            }
+            ObjectLayout::BoundMethod => {
+                let la = unsafe {
+                    ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(
+                        value_as_raw_ptr(lhs).cast(),
+                    ))
+                };
+                let rb = unsafe {
+                    ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(
+                        value_as_raw_ptr(rhs).cast(),
+                    ))
+                };
+                let (la_ref, rb_ref) = unsafe { (la.as_ref(), rb.as_ref()) };
+                if la_ref.function() != rb_ref.function() {
+                    return Ok(false);
+                }
+                let recv_a = *la_ref.receiver();
+                let recv_b = *rb_ref.receiver();
+                let same_recv = if let (Some(fa), Some(fb)) = (recv_a.as_float(), recv_b.as_float())
+                {
+                    fa == fb || (fa.is_nan() && fb.is_nan())
+                } else {
+                    recv_a.to_words() == recv_b.to_words()
+                };
+                if !same_recv {
+                    return Ok(false);
+                }
+                Ok(unsafe { type_ptr_slice_eq(self.w, la_ref.type_args(), rb_ref.type_args()) })
+            }
+            ObjectLayout::HostClosure => {
+                let la = unsafe {
+                    ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(
+                        value_as_raw_ptr(lhs).cast(),
+                    ))
+                };
+                let rb = unsafe {
+                    ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(
+                        value_as_raw_ptr(rhs).cast(),
+                    ))
+                };
+                Ok(unsafe {
+                    ptr::eq(
+                        &raw const **la.as_ref().handle(),
+                        &raw const **rb.as_ref().handle(),
+                    )
+                })
+            }
+            ObjectLayout::RustInstance => {
+                let la = unsafe {
+                    ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                        value_as_raw_ptr(lhs).cast(),
+                    ))
+                };
+                let rb = unsafe {
+                    ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                        value_as_raw_ptr(rhs).cast(),
+                    ))
+                };
+                let (la_ref, rb_ref) = unsafe { (la.as_ref(), rb.as_ref()) };
+                let ca = *la_ref.class();
+                if ca != *rb_ref.class() {
+                    return Ok(false);
+                }
+                if !unsafe { type_ptr_slice_eq(self.w, la_ref.slots(), rb_ref.slots()) } {
+                    return Ok(false);
+                }
+                let ca_ref = unsafe { ca.as_ref() };
+                if unsafe { has_custom_structural_hook(self.w, ca_ref, lhs, HookKind::Eq) } {
+                    return Err(NeedsResumable);
+                }
+                let pa = la_ref.payload();
+                let pb = rb_ref.payload();
+                if let (Some(va), Some(vb)) = (pa.vtable(), pb.vtable())
+                    && (ptr::eq(va, vb) || (va.type_id)() == (vb.type_id)())
+                    && let Some(eq_fn) = va.eq_fn
+                {
+                    return Ok(unsafe { eq_fn(pa.data().cast_const(), pb.data().cast_const()) });
+                }
+                Ok(false)
+            }
+            ObjectLayout::Instance => {
+                let (la_raw, rb_raw) = (value_as_raw_ptr(lhs), value_as_raw_ptr(rhs));
+                let la = unsafe {
+                    ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(la_raw.cast()))
+                };
+                let rb = unsafe {
+                    ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(rb_raw.cast()))
+                };
+                let ca = unsafe { *la.as_ref().class() };
+                if ca != unsafe { *rb.as_ref().class() } {
+                    return Ok(false);
+                }
+                let ca_ref = unsafe { ca.as_ref() };
+                let type_args = usize::from(*ca_ref.type_args());
+                if !unsafe { instance_type_args_eq(self.w, la_raw, rb_raw, type_args) } {
+                    return Ok(false);
+                }
+                if unsafe { has_custom_structural_hook(self.w, ca_ref, lhs, HookKind::Eq) } {
+                    return Err(NeedsResumable);
+                }
+                unsafe { self.children(lhs, rhs, ll, pair) }
+            }
+            ObjectLayout::Tuple | ObjectLayout::Array => unsafe {
+                self.children(lhs, rhs, ll, pair)
+            },
+            ObjectLayout::Map => unsafe { self.maps(lhs, rhs, pair) },
+            _ => Ok(false),
         }
-        _ => Ok(false),
     }
-}
 
-unsafe fn value_eq_instance_fields(
-    mode: &mut MapEqMode<'_>,
-    lhs: Value,
-    rhs: Value,
-    type_args: usize,
-    field_count: usize,
-    depth: usize,
-    steps: &mut usize,
-) -> Result<bool, NeedsResumable> {
-    match mode {
-        MapEqMode::BailOnMap { w, active } => {
-            let lp = value_raw_payload(lhs);
-            let rp = value_raw_payload(rhs);
-            let sa = unsafe { instance_slots_ptr(value_as_raw_ptr(lhs)) };
-            let sb = unsafe { instance_slots_ptr(value_as_raw_ptr(rhs)) };
-            active.push((lp, rp));
-            let mut inner = MapEqMode::BailOnMap { w, active };
-            for i in 0..field_count {
-                let vl = unsafe { (*sa.add(type_args + i)).get_relaxed() };
-                let vr = unsafe { (*sb.add(type_args + i)).get_relaxed() };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
-                    Ok(true) => {}
-                    other => {
-                        if let MapEqMode::BailOnMap { active, .. } = inner {
-                            active.pop();
-                        }
-                        return other;
-                    }
-                }
-            }
-            if let MapEqMode::BailOnMap { active, .. } = inner {
-                active.pop();
-            }
-            Ok(true)
+    unsafe fn children(
+        &mut self,
+        lhs: Value,
+        rhs: Value,
+        layout: ObjectLayout,
+        pair: (u64, u64),
+    ) -> Result<bool, NeedsResumable> {
+        let (lhs, rhs) = unsafe { (Children::of(lhs, layout), Children::of(rhs, layout)) };
+        if lhs.len() != rhs.len() {
+            return Ok(false);
         }
-        MapEqMode::WithWorker { w, active } => {
-            let mark = w.root_mark();
-            let rl = w.push_root(lhs);
-            let rr = w.push_root(rhs);
-            active.push((rl, rr));
-            let mut res = Ok(true);
-            for i in 0..field_count {
-                let cur_l = value_as_raw_ptr(w.get_root(rl));
-                let cur_r = value_as_raw_ptr(w.get_root(rr));
-                let vl = unsafe { (*instance_slots_ptr(cur_l).add(type_args + i)).get_relaxed() };
-                let vr = unsafe { (*instance_slots_ptr(cur_r).add(type_args + i)).get_relaxed() };
-                let mut inner = MapEqMode::WithWorker { w, active };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
-                    Ok(true) => {}
-                    other => {
-                        res = other;
-                        break;
-                    }
-                }
-            }
-            active.pop();
-            w.pop_roots_to(mark);
-            res
+        if self.active.contains(&pair) {
+            return Ok(true);
         }
-    }
-}
-
-unsafe fn value_eq_tuple_slots(
-    mode: &mut MapEqMode<'_>,
-    lhs: Value,
-    rhs: Value,
-    len: usize,
-    depth: usize,
-    steps: &mut usize,
-) -> Result<bool, NeedsResumable> {
-    match mode {
-        MapEqMode::BailOnMap { w, active } => {
-            let lp = value_raw_payload(lhs);
-            let rp = value_raw_payload(rhs);
-            let sl = unsafe { tuple_data_ptr(value_as_raw_ptr(lhs)) };
-            let sr = unsafe { tuple_data_ptr(value_as_raw_ptr(rhs)) };
-            active.push((lp, rp));
-            let mut res = Ok(true);
-            for i in 0..len {
-                let vl = unsafe { (*sl.add(i)).value };
-                let vr = unsafe { (*sr.add(i)).value };
-                let mut inner = MapEqMode::BailOnMap { w, active };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
-                    Ok(true) => {}
-                    other => {
-                        res = other;
-                        break;
-                    }
-                }
-            }
-            active.pop();
-            res
-        }
-        MapEqMode::WithWorker { w, active } => {
-            let mark = w.root_mark();
-            let rl = w.push_root(lhs);
-            let rr = w.push_root(rhs);
-            active.push((rl, rr));
-            let mut res = Ok(true);
-            for i in 0..len {
-                let cur_l = value_as_raw_ptr(w.get_root(rl));
-                let cur_r = value_as_raw_ptr(w.get_root(rr));
-                let vl = unsafe { (*tuple_data_ptr(cur_l).add(i)).value };
-                let vr = unsafe { (*tuple_data_ptr(cur_r).add(i)).value };
-                let mut inner = MapEqMode::WithWorker { w, active };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
-                    Ok(true) => {}
-                    other => {
-                        res = other;
-                        break;
-                    }
-                }
-            }
-            active.pop();
-            w.pop_roots_to(mark);
-            res
-        }
-    }
-}
-
-unsafe fn value_eq_array_elems(
-    mode: &mut MapEqMode<'_>,
-    lhs: Value,
-    rhs: Value,
-    depth: usize,
-    steps: &mut usize,
-) -> Result<bool, NeedsResumable> {
-    match mode {
-        MapEqMode::BailOnMap { w, active } => {
-            let lp = value_raw_payload(lhs);
-            let rp = value_raw_payload(rhs);
-            let aa = value_as_raw_ptr(lhs).cast::<ArrayObject>();
-            let ab = value_as_raw_ptr(rhs).cast::<ArrayObject>();
-            let (la, sta) = unsafe { snapshot_array_len_and_storage(aa) };
-            let (lb, stb) = unsafe { snapshot_array_len_and_storage(ab) };
-            if la != lb {
-                return Ok(false);
-            }
-            let da = unsafe { array_storage_data_ptr(sta.addr().as_ptr().cast::<u8>()) };
-            let db = unsafe { array_storage_data_ptr(stb.addr().as_ptr().cast::<u8>()) };
-            active.push((lp, rp));
-            let mut res = Ok(true);
-            for i in 0..la {
-                let vl = unsafe { (*da.add(i)).get_relaxed() };
-                let vr = unsafe { (*db.add(i)).get_relaxed() };
-                let mut inner = MapEqMode::BailOnMap { w, active };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
-                    Ok(true) => {}
-                    other => {
-                        res = other;
-                        break;
-                    }
-                }
-            }
-            active.pop();
-            res
-        }
-        MapEqMode::WithWorker { w, active } => {
-            let mark = w.root_mark();
-            let rl = w.push_root(lhs);
-            let rr = w.push_root(rhs);
-            active.push((rl, rr));
-            let mut res = Ok(true);
-            let mut i = 0usize;
-            loop {
-                let cur_l = value_as_raw_ptr(w.get_root(rl)).cast::<ArrayObject>();
-                let cur_r = value_as_raw_ptr(w.get_root(rr)).cast::<ArrayObject>();
-                let (len_l, stl) = unsafe { snapshot_array_len_and_storage(cur_l) };
-                let (len_r, str_) = unsafe { snapshot_array_len_and_storage(cur_r) };
-                if len_l != len_r {
-                    res = Ok(false);
-                    break;
-                }
-                if i >= len_l {
-                    break;
-                }
-                let dl = unsafe { array_storage_data_ptr(stl.addr().as_ptr().cast::<u8>()) };
-                let dr = unsafe { array_storage_data_ptr(str_.addr().as_ptr().cast::<u8>()) };
-                let vl = unsafe { (*dl.add(i)).get_relaxed() };
-                let vr = unsafe { (*dr.add(i)).get_relaxed() };
-                let mut inner = MapEqMode::WithWorker { w, active };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
-                    Ok(true) => {}
-                    other => {
-                        res = other;
-                        break;
-                    }
-                }
-                i += 1;
-            }
-            active.pop();
-            w.pop_roots_to(mark);
-            res
-        }
-    }
-}
-
-unsafe fn value_eq_maps(
-    w: &mut OSWorker,
-    active: &mut Vec<(usize, usize)>,
-    lhs: Value,
-    rhs: Value,
-    depth: usize,
-    steps: &mut usize,
-) -> Result<bool, NeedsResumable> {
-    let mark = w.root_mark();
-    let rl = w.push_root(lhs);
-    let rr = w.push_root(rhs);
-    active.push((rl, rr));
-    let raw_entries = unsafe { snapshot_map_entries_rooted(w, rl) };
-    let entry_roots: Vec<(usize, usize, u32)> = raw_entries
-        .into_iter()
-        .map(|(k, v, h)| (w.push_root(k), w.push_root(v), h))
-        .collect();
-    let cur_r = value_as_raw_ptr(w.get_root(rr)).cast::<MapObject>();
-    let len_r = unsafe { (&*(&raw const (*cur_r).len).cast::<AtomicU32>()).load(Ordering::Acquire) }
-        as usize;
-    if entry_roots.len() != len_r {
-        active.pop();
-        w.pop_roots_to(mark);
-        return Ok(false);
-    }
-    let mut res = Ok(true);
-    for (r_ek, r_ev, hash) in entry_roots {
-        let other_val = match unsafe { map_lookup_seqlock_fast(w, rr, r_ek, hash) } {
-            Ok(Some(v)) => v,
-            Ok(None) => {
-                res = Ok(false);
-                break;
-            }
-            Err(NeedsResumable) => {
-                res = Err(NeedsResumable);
-                break;
-            }
-        };
-        let ev = w.get_root(r_ev);
-        let mut inner = MapEqMode::WithWorker { w, active };
-        match unsafe { value_eq_core(&mut inner, ev, other_val, depth + 1, steps) } {
-            Ok(true) => {}
-            other => {
-                res = other;
+        self.take_step()?;
+        self.active.push(pair);
+        let mut res = Ok(true);
+        for (a, b) in (0..lhs.len()).filter_map(|i| lhs.get(i).zip(rhs.get(i))) {
+            res = unsafe { self.eq(a, b) };
+            if !matches!(res, Ok(true)) {
                 break;
             }
         }
+        self.active.pop();
+        res
     }
-    active.pop();
-    w.pop_roots_to(mark);
-    res
+
+    unsafe fn maps(
+        &mut self,
+        lhs: Value,
+        rhs: Value,
+        pair: (u64, u64),
+    ) -> Result<bool, NeedsResumable> {
+        let len = unsafe { map_len(lhs) };
+        if len != unsafe { map_len(rhs) } {
+            return Ok(false);
+        }
+        if len == 0 || self.active.contains(&pair) {
+            return Ok(true);
+        }
+        self.take_step()?;
+        let mut entries = Vec::new();
+        let map = value_as_raw_ptr(lhs).cast::<MapObject>();
+        // This thread itself may hold the lock (a key that contains the map
+        // being probed), so give up after a few tries.
+        if !(0..16).any(|_| {
+            std::hint::spin_loop();
+            unsafe { MapObject::try_snapshot(map, &mut entries) }
+        }) {
+            return Err(NeedsResumable);
+        }
+        self.active.push(pair);
+        let res = unsafe { self.map_entries(&entries, rhs) };
+        self.active.pop();
+        res
+    }
+
+    unsafe fn map_entries(
+        &mut self,
+        entries: &[(Value, Value, u32)],
+        rhs: Value,
+    ) -> Result<bool, NeedsResumable> {
+        if i64::try_from(entries.len()) != Ok(unsafe { map_len(rhs) }) {
+            return Ok(false);
+        }
+        let other = value_as_raw_ptr(rhs).cast::<MapObject>();
+        for &(key, val, hash) in entries {
+            let found = (0..16).find_map(|_| unsafe {
+                map_lookup_seqlock_once(other, hash, |entry| self.eq(entry, key))
+            });
+            match found.ok_or(NeedsResumable)?? {
+                Some(other_val) if unsafe { self.eq(val, other_val) }? => {}
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
 }
 
 pub unsafe fn is_type(w: &mut OSWorker, val: Value, ty: *const TypeObject) -> bool {
@@ -8262,43 +8006,25 @@ pub(crate) unsafe fn value_kind_rank(val: Value) -> u8 {
 }
 
 pub(crate) unsafe fn compare_structural_fast(
-    w: &mut OSWorker,
+    w: &OSWorker,
     compare_iface: Option<ThinPtr<InterfaceObject>>,
     lhs: Value,
     rhs: Value,
 ) -> Result<std::cmp::Ordering, NeedsResumable> {
     let mut active = Vec::new();
-    unsafe { compare_structural_depth_fast(w, compare_iface, lhs, rhs, &mut active, false, 0) }
+    unsafe { compare_structural_depth_fast(w, compare_iface, lhs, rhs, &mut active, false) }
 }
 
 pub(crate) unsafe fn compare_structural_depth_fast(
-    w: &mut OSWorker,
+    w: &OSWorker,
     compare_iface: Option<ThinPtr<InterfaceObject>>,
     lhs: Value,
     rhs: Value,
-    active: &mut Vec<(usize, usize)>,
+    active: &mut Vec<(u64, u64)>,
     allow_custom: bool,
-    depth: usize,
 ) -> Result<std::cmp::Ordering, NeedsResumable> {
     use std::cmp::Ordering as StdOrdering;
 
-    if stack_is_low(w) {
-        let worker = ptr::from_mut(w);
-        return on_thread_stack(w, || unsafe {
-            compare_structural_depth_fast(
-                &mut *worker,
-                compare_iface,
-                lhs,
-                rhs,
-                active,
-                allow_custom,
-                depth,
-            )
-        });
-    }
-    if depth >= MAX_RECURSION_DEPTH {
-        return Ok(StdOrdering::Equal);
-    }
     let (Some(lhs), Some(rhs)) = (unwrap_cells(lhs), unwrap_cells(rhs)) else {
         return Ok(StdOrdering::Equal);
     };
@@ -8363,150 +8089,40 @@ pub(crate) unsafe fn compare_structural_depth_fast(
                 Ok(unsafe { (*ea).type_tag.raw().cmp(&(*eb).type_tag.raw()) })
             }
         }
-        Some(ObjectLayout::Tuple) => {
-            let pa = value_raw_payload(lhs);
-            let pb = value_raw_payload(rhs);
-            if pa == 0 || pb == 0 {
-                return Ok(StdOrdering::Equal);
-            }
-            if active.iter().any(|&(ra, rb)| {
-                value_raw_payload(w.get_root(ra)) == pa && value_raw_payload(w.get_root(rb)) == pb
-            }) {
-                return Ok(StdOrdering::Equal);
-            }
-            let mark = w.root_mark();
-            let rl = w.push_root(lhs);
-            let rr = w.push_root(rhs);
-            active.push((rl, rr));
-
-            let mut i = 0usize;
-            let result = loop {
-                let cur_l = value_as_raw_ptr(w.get_root(rl));
-                let cur_r = value_as_raw_ptr(w.get_root(rr));
-                let ta = unsafe {
-                    ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(cur_l.cast()))
-                };
-                let tb = unsafe {
-                    ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(cur_r.cast()))
-                };
-                let len_a = unsafe { *ta.as_ref().len() } as usize;
-                let len_b = unsafe { *tb.as_ref().len() } as usize;
-                let common = len_a.min(len_b);
-                if i >= common {
-                    break Ok(len_a.cmp(&len_b));
+        Some(layout @ (ObjectLayout::Tuple | ObjectLayout::Array | ObjectLayout::Instance)) => {
+            if layout == ObjectLayout::Instance {
+                let class = |v| unsafe { instance_class_ref(v).unwrap_unchecked() };
+                let tags = (class(lhs).type_tag().raw(), class(rhs).type_tag().raw());
+                if tags.0 != tags.1 {
+                    return Ok(tags.0.cmp(&tags.1));
                 }
-                let ea = unsafe { (*tuple_data_ptr(cur_l).add(i)).value };
-                let eb = unsafe { (*tuple_data_ptr(cur_r).add(i)).value };
-                match unsafe {
-                    compare_structural_depth_fast(w, compare_iface, ea, eb, active, true, depth + 1)
-                } {
-                    Ok(StdOrdering::Equal) => i += 1,
-                    other => break other,
-                }
-            };
-
-            active.pop();
-            w.pop_roots_to(mark);
-            result
-        }
-        Some(ObjectLayout::Array) => {
-            let pa = value_raw_payload(lhs);
-            let pb = value_raw_payload(rhs);
-            if pa == 0 || pb == 0 {
+            }
+            let pair = (value_raw_payload(lhs), value_raw_payload(rhs));
+            if active.contains(&pair) {
                 return Ok(StdOrdering::Equal);
             }
-            if active.iter().any(|&(ra, rb)| {
-                value_raw_payload(w.get_root(ra)) == pa && value_raw_payload(w.get_root(rb)) == pb
-            }) {
-                return Ok(StdOrdering::Equal);
+            if active.len() >= MAX_RECURSION_DEPTH {
+                return Err(NeedsResumable);
             }
-            let mark = w.root_mark();
-            let rl = w.push_root(lhs);
-            let rr = w.push_root(rhs);
-            active.push((rl, rr));
-
-            let mut i = 0usize;
-            let result = loop {
-                let cur_l = value_as_raw_ptr(w.get_root(rl)).cast::<ArrayObject>();
-                let cur_r = value_as_raw_ptr(w.get_root(rr)).cast::<ArrayObject>();
-                let (len_a, sta) = unsafe { snapshot_array_len_and_storage(cur_l) };
-                let (len_b, stb) = unsafe { snapshot_array_len_and_storage(cur_r) };
-                let common = len_a.min(len_b);
-                if i >= common {
-                    break Ok(len_a.cmp(&len_b));
-                }
-                let da = unsafe { array_storage_data_ptr(sta.addr().as_ptr().cast::<u8>()) };
-                let db = unsafe { array_storage_data_ptr(stb.addr().as_ptr().cast::<u8>()) };
-                let ea = unsafe { (*da.add(i)).get_relaxed() };
-                let eb = unsafe { (*db.add(i)).get_relaxed() };
-                match unsafe {
-                    compare_structural_depth_fast(w, compare_iface, ea, eb, active, true, depth + 1)
-                } {
-                    Ok(StdOrdering::Equal) => i += 1,
-                    other => break other,
-                }
-            };
-
-            active.pop();
-            w.pop_roots_to(mark);
-            result
-        }
-        Some(ObjectLayout::Instance) => {
-            let pa = value_raw_payload(lhs);
-            let pb = value_raw_payload(rhs);
-            if pa == 0 || pb == 0 {
-                return Ok(StdOrdering::Equal);
+            if stack_is_low(w) {
+                return on_thread_stack(w, || unsafe {
+                    compare_structural_depth_fast(w, compare_iface, lhs, rhs, active, allow_custom)
+                });
             }
-            let la = unsafe {
-                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(lhs).cast(),
-                ))
-            };
-            let rb = unsafe {
-                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(rhs).cast(),
-                ))
-            };
-            let ca = unsafe { *la.as_ref().class() };
-            let cb = unsafe { *rb.as_ref().class() };
-            if ca != cb {
-                let ta_raw = unsafe { ca.as_ref().type_tag().raw() };
-                let tb_raw = unsafe { cb.as_ref().type_tag().raw() };
-                return Ok(ta_raw.cmp(&tb_raw));
-            }
-            if active.iter().any(|&(ra, rb)| {
-                value_raw_payload(w.get_root(ra)) == pa && value_raw_payload(w.get_root(rb)) == pb
-            }) {
-                return Ok(StdOrdering::Equal);
-            }
-            let ca_ref = unsafe { ca.as_ref() };
-            let type_args = usize::from(*ca_ref.type_args());
-            let field_count = usize::from(*ca_ref.field_count());
-
-            let mark = w.root_mark();
-            let rl = w.push_root(lhs);
-            let rr = w.push_root(rhs);
-            active.push((rl, rr));
-
+            active.push(pair);
+            let (lhs, rhs) = unsafe { (Children::of(lhs, layout), Children::of(rhs, layout)) };
             let mut result = Ok(StdOrdering::Equal);
-            for i in 0..field_count {
-                let cur_l = value_as_raw_ptr(w.get_root(rl));
-                let cur_r = value_as_raw_ptr(w.get_root(rr));
-                let fl = unsafe { (*instance_slots_ptr(cur_l).add(type_args + i)).get_relaxed() };
-                let fr = unsafe { (*instance_slots_ptr(cur_r).add(type_args + i)).get_relaxed() };
-                match unsafe {
-                    compare_structural_depth_fast(w, compare_iface, fl, fr, active, true, depth + 1)
-                } {
-                    Ok(StdOrdering::Equal) => {}
-                    other => {
-                        result = other;
-                        break;
-                    }
+            for (a, b) in (0..lhs.len()).map_while(|i| lhs.get(i).zip(rhs.get(i))) {
+                result =
+                    unsafe { compare_structural_depth_fast(w, compare_iface, a, b, active, true) };
+                if !matches!(result, Ok(StdOrdering::Equal)) {
+                    break;
                 }
             }
-
+            if matches!(result, Ok(StdOrdering::Equal)) {
+                result = Ok(lhs.len().cmp(&rhs.len()));
+            }
             active.pop();
-            w.pop_roots_to(mark);
             result
         }
         _ => Ok(StdOrdering::Equal),
@@ -8623,6 +8239,26 @@ pub(crate) unsafe fn hash_structural_fast(
     }
 }
 
+/// Writes what the hash of `val` starts with, and returns how many children follow.
+pub(crate) unsafe fn push_children_header(
+    buf: &mut Vec<u8>,
+    val: Value,
+    layout: ObjectLayout,
+) -> usize {
+    let len = unsafe { Children::of(val, layout) }.len();
+    let count = (len as u64).to_le_bytes();
+    match layout {
+        ObjectLayout::Array => push_framed_hash_bytes(buf, 7, &count),
+        ObjectLayout::Tuple => push_framed_hash_bytes(buf, 11, &count),
+        _ => {
+            let class = unsafe { instance_class_ref(val).unwrap_unchecked() };
+            push_framed_hash_bytes(buf, 9, &class.type_tag().raw().to_le_bytes());
+            buf.extend_from_slice(&count);
+        }
+    }
+    len
+}
+
 pub(crate) unsafe fn hash_structural_depth_fast(
     w: &mut OSWorker,
     equals_iface: Option<ThinPtr<InterfaceObject>>,
@@ -8632,25 +8268,6 @@ pub(crate) unsafe fn hash_structural_depth_fast(
     allow_custom: bool,
     depth: usize,
 ) -> Result<bool, NeedsResumable> {
-    if stack_is_low(w) {
-        let worker = ptr::from_mut(w);
-        return on_thread_stack(w, || unsafe {
-            hash_structural_depth_fast(
-                &mut *worker,
-                equals_iface,
-                val,
-                buf,
-                active,
-                allow_custom,
-                depth,
-            )
-        });
-    }
-    if depth >= MAX_RECURSION_DEPTH {
-        w.throw_panic(RtPanic::UserPanic("Cannot hash a cyclic value"));
-        return Ok(false);
-    }
-
     let layout = unsafe { value_layout(val) };
     let is_heap_container = matches!(
         layout,
@@ -8673,6 +8290,16 @@ pub(crate) unsafe fn hash_structural_depth_fast(
         {
             w.throw_panic(RtPanic::UserPanic("Cannot hash a cyclic value"));
             return Ok(false);
+        }
+        if depth >= MAX_RECURSION_DEPTH {
+            return Err(NeedsResumable);
+        }
+        if stack_is_low(w) {
+            let worker = ptr::from_mut(w);
+            return on_thread_stack(w, || unsafe {
+                let w = &mut *worker;
+                hash_structural_depth_fast(w, equals_iface, val, buf, active, allow_custom, depth)
+            });
         }
         let rv = w.push_root(val);
         active.push(rv);
@@ -8755,30 +8382,6 @@ pub(crate) unsafe fn hash_structural_depth_fast(
             push_framed_hash_bytes(buf, 6, &bytes);
             finish_scope(w, active, Ok(true))
         }
-        Some(ObjectLayout::Array) => {
-            let rv = r_val.expect("array is rooted");
-            let cur_arr = value_as_raw_ptr(w.get_root(rv)).cast::<ArrayObject>();
-            let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-            push_framed_hash_bytes(buf, 7, &(len as u64).to_le_bytes());
-            let mut i = 0usize;
-            while i < len {
-                let cur_arr = value_as_raw_ptr(w.get_root(rv)).cast::<ArrayObject>();
-                let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                if i >= cur_len {
-                    break;
-                }
-                let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
-                match unsafe {
-                    hash_structural_depth_fast(w, equals_iface, elem, buf, active, true, depth + 1)
-                } {
-                    Ok(true) => {}
-                    other => return finish_scope(w, active, other),
-                }
-                i += 1;
-            }
-            finish_scope(w, active, Ok(true))
-        }
         Some(ObjectLayout::Map) => {
             let rv = r_val.expect("map is rooted");
             let raw_entries = unsafe { snapshot_map_entries_rooted(w, rv) };
@@ -8822,35 +8425,15 @@ pub(crate) unsafe fn hash_structural_depth_fast(
             push_framed_hash_bytes(buf, 8, &map_bytes);
             finish_scope(w, active, Ok(true))
         }
-        Some(ObjectLayout::Instance) => {
-            let rv = r_val.expect("instance is rooted");
-            let cur_raw = value_as_raw_ptr(w.get_root(rv));
-            let inst = unsafe {
-                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(cur_raw.cast()))
-            };
-            let cls_ptr = unsafe { *inst.as_ref().class() };
-            let cls_ref = unsafe { cls_ptr.as_ref() };
-            let type_tag = cls_ref.type_tag().raw().cast_signed();
-            let type_args = usize::from(*cls_ref.type_args());
-            let field_count = usize::from(*cls_ref.field_count());
-
-            push_framed_hash_bytes(buf, 9, &type_tag.to_le_bytes());
-            buf.extend_from_slice(&(field_count as u64).to_le_bytes());
-
-            for i in 0..field_count {
-                let cur_raw = value_as_raw_ptr(w.get_root(rv));
-                let field_val =
-                    unsafe { (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed() };
+        Some(layout @ (ObjectLayout::Array | ObjectLayout::Instance | ObjectLayout::Tuple)) => {
+            let rv = r_val.expect("containers are rooted");
+            let len = unsafe { push_children_header(buf, val, layout) };
+            for i in 0..len {
+                let Some(child) = (unsafe { child_at(w.get_root(rv), layout, i) }) else {
+                    break;
+                };
                 match unsafe {
-                    hash_structural_depth_fast(
-                        w,
-                        equals_iface,
-                        field_val,
-                        buf,
-                        active,
-                        true,
-                        depth + 1,
-                    )
+                    hash_structural_depth_fast(w, equals_iface, child, buf, active, true, depth + 1)
                 } {
                     Ok(true) => {}
                     other => return finish_scope(w, active, other),
@@ -8864,26 +8447,6 @@ pub(crate) unsafe fn hash_structural_depth_fast(
             let index = u64::from(unsafe { (*ev).index });
             push_framed_hash_bytes(buf, 10, &type_tag.to_le_bytes());
             buf.extend_from_slice(&index.to_le_bytes());
-            finish_scope(w, active, Ok(true))
-        }
-        Some(ObjectLayout::Tuple) => {
-            let rv = r_val.expect("tuple is rooted");
-            let cur_raw = value_as_raw_ptr(w.get_root(rv));
-            let tup = unsafe {
-                ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(cur_raw.cast()))
-            };
-            let len = unsafe { *tup.as_ref().len() } as usize;
-            push_framed_hash_bytes(buf, 11, &(len as u64).to_le_bytes());
-            for i in 0..len {
-                let cur_raw = value_as_raw_ptr(w.get_root(rv));
-                let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
-                match unsafe {
-                    hash_structural_depth_fast(w, equals_iface, elem, buf, active, true, depth + 1)
-                } {
-                    Ok(true) => {}
-                    other => return finish_scope(w, active, other),
-                }
-            }
             finish_scope(w, active, Ok(true))
         }
         Some(ObjectLayout::RustInstance) => {
