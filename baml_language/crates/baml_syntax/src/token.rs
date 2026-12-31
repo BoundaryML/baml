@@ -231,6 +231,11 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("quote")]
     Quote,
+    /// `scope { … }`: a block that waits for its tasks. A name before anything
+    /// but a `{`.
+    #[group(contextual)]
+    #[token("scope")]
+    Scope,
 
     #[group(punct)]
     #[token("{")]

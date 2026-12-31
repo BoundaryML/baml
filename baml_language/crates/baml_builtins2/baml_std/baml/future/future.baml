@@ -122,6 +122,18 @@ class Future<T, E> {
             }
         `
     }
+
+    /// (internal) `true` if the future settled with an error that no `await`
+    /// has thrown yet.
+    //baml:trust_me_bro
+    function _failed_unobserved(self) -> bool throws never {
+        `
+            bb0: {
+                _0 = heap.future_failed_unobserved(copy _1);
+                return;
+            }
+        `
+    }
 }
 
 //baml:trust_me_bro(suspend)

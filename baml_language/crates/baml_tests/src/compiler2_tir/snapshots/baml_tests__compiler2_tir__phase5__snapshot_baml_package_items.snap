@@ -148,7 +148,7 @@ namespace baml.fs:
 namespace baml.future:
   class AllFailed<E> { methods: [] }
   class Failure<E> { methods: [] }
-  class Future<T, E> { methods: [cancel, is_settled, is_cancelled, is_result, is_error, state, stack_trace, _id] }
+  class Future<T, E> { methods: [cancel, is_settled, is_cancelled, is_result, is_error, state, stack_trace, _id, _failed_unobserved] }
   class Panicked { methods: [] }
   enum State
   class Success<T> { methods: [] }
@@ -379,6 +379,8 @@ namespace baml.spawn:
   class Root { methods: [new] }
   class TaskId { methods: [current] }
   function __spawn<T, E>
+  function _scope_abandon
+  function _scope_join
   function _task_id_eq
   function _task_id_hash
   function _task_id_to_string

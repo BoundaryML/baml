@@ -62,6 +62,7 @@ type Kind =
         | "ObjectField" // key, value
         | "SpreadElement" // value
         | "QuoteExpr" // body
+        | "ScopeExpr" // body
         // Templates
         | "BacktickString" // parts
         | "TaggedTemplateExpr" // tag, template
@@ -398,6 +399,7 @@ function _parentheses(n: Node, part: Part?) -> Kind? throws never {
         | "ObjectLiteral"
         | "MapLiteral"
         | "QuoteExpr"
+        | "ScopeExpr"
         | "OptionalFieldAccessExpr"
         | "OptionalCallExpr"
         | "OptionalIndexExpr" => "ParenExpr",

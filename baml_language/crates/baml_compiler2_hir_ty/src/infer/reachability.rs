@@ -192,6 +192,7 @@ impl<'db> Reachability<'_, 'db> {
                 stmts.iter().any(|stmt| self.stmt_exits(*stmt))
                     || tail_expr.is_some_and(|tail| self.expr_exits(tail))
             }
+            Expr::Scope { body, .. } => self.expr_exits(*body),
             Expr::If {
                 condition,
                 then_branch,

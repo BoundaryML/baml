@@ -279,6 +279,7 @@ macro_rules! with_runtime_imports {
             FutureCancel / future_cancel : Leaf "baml_rt_future_cancel" (Ptr, Value) -> (I8) [Bool], NONE, Always;
             FutureState / future_state : Leaf "baml_rt_future_state" (Ptr, Ptr, Value, Ptr) -> () [Out], NONE, Always;
             FutureId / future_id : Leaf "baml_rt_future_id" (Value) -> (I64) [Int], NONE, Always;
+            FutureFailedUnobserved / future_failed_unobserved : Leaf "baml_rt_future_failed_unobserved" (Value) -> (I8) [Bool], NONE, Always;
 
             CancelTokenNew / cancel_token_new : Anchored "baml_rt_cancel_token_new" (Ptr, Ptr, Ptr) -> () [Out], GC, Always;
             CancelTokenAny / cancel_token_any : Anchored "baml_rt_cancel_token_any" (Ptr, Ptr, Value, Ptr) -> () [Out], GC, Always;

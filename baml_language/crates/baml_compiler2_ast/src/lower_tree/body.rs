@@ -5,7 +5,8 @@ use baml_syntax::{
         AnyForStep, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember,
         AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block,
         DestructurePattern, FileTree, GenericArgs, IfExpr, IfLetExpr, LambdaExpr, LetStmt,
-        ObjectLiteral, ParamList, PathExpr, QuoteExpr, StringLit, TestDef, UnaryExpr, WithClause,
+        ObjectLiteral, ParamList, PathExpr, QuoteExpr, ScopeExpr, StringLit, TestDef, UnaryExpr,
+        WithClause,
     },
     ops,
     token::TokenKind,
@@ -121,7 +122,7 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
             let node = *v.node(id);
             let span = v.range_of(id);
             let body = match node.body {
-                Ok(block) => block_expr(ctx, v, block),
+                Ok(block) => ctx.outside_scope(|ctx| block_expr(ctx, v, block)),
                 Err(_) => ctx.alloc_expr(Expr::Missing, span),
             };
             ctx.alloc_stmt(Stmt::Defer { body }, span)
@@ -227,7 +228,7 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
 /// do not nest), so the collector is cleared for its duration.
 pub(crate) fn lambda_body(ctx: &mut LoweringContext, v: View<'_>, block: Id<Block>) -> ExprId {
     let saved = ctx.testset_collector_var.take();
-    let body = block_expr(ctx, v, block);
+    let body = ctx.outside_scope(|ctx| block_expr(ctx, v, block));
     ctx.testset_collector_var = saved;
     body
 }
@@ -239,7 +240,7 @@ pub(crate) fn testset_collector_body(
     collector: Name,
 ) -> ExprId {
     let saved = ctx.testset_collector_var.replace(collector);
-    let body = block_expr(ctx, v, block);
+    let body = ctx.outside_scope(|ctx| block_expr(ctx, v, block));
     ctx.testset_collector_var = saved;
     body
 }
@@ -784,6 +785,7 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
         AnyExpr::Object(id) => object_literal(ctx, v, id),
         AnyExpr::Catch(id) => catch_expr(ctx, v, id),
         AnyExpr::Spawn(id) => spawn_expr(ctx, v, id),
+        AnyExpr::Scope(id) => scope_expr(ctx, v, id),
         AnyExpr::Array(id) => {
             let node = *v.node(id);
             let elements: Vec<_> = v.tree.list(node.elements).to_vec();
@@ -1208,9 +1210,7 @@ fn spawn_expr(
         return ctx.alloc_expr(Expr::Missing, span);
     };
     let block_span = v.range_of(block);
-    let saved_collector = ctx.testset_collector_var.take();
-    let body = block_expr(ctx, v, block);
-    ctx.testset_collector_var = saved_collector;
+    let body = lambda_body(ctx, v, block);
     let lambda = LambdaDef {
         kind: LambdaKind::Spawn,
         params: Vec::new(),
@@ -1256,14 +1256,25 @@ fn spawn_expr(
         Expr::Path(baml_base::compiler_path!(baml.spawn.__spawn)),
         span,
     );
-    ctx.alloc_expr(
+    let launched = ctx.alloc_expr(
         Expr::Call {
             callee: launch,
             type_args: Vec::new(),
             args: vec![CallArg::positional(plan)],
         },
         span,
-    )
+    );
+    if let Some(spawns) = &mut ctx.scope_spawns {
+        spawns.push(launched);
+    }
+    launched
+}
+
+fn scope_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<ScopeExpr>) -> ExprId {
+    let outer = ctx.scope_spawns.replace(Vec::new());
+    let body = block_expr(ctx, v, v.node(id).body);
+    let spawns = std::mem::replace(&mut ctx.scope_spawns, outer).unwrap_or_default();
+    ctx.alloc_expr(Expr::Scope { body, spawns }, v.range_of(id))
 }
 
 fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> ExprId {
@@ -1283,12 +1294,8 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
         .throws
         .and_then(|clause| v.node(clause).ty.ok())
         .map(|ty| types::lower_type(v, &mut ctx.diags, ty));
-    let body = node.body.ok().map(|block| {
-        let saved_collector = ctx.testset_collector_var.take();
-        let body = block_expr(ctx, v, block);
-        ctx.testset_collector_var = saved_collector;
-        body
-    });
+    // The body lowers into this arena; a `test` inside it registers nowhere.
+    let body = node.body.ok().map(|block| lambda_body(ctx, v, block));
     let lambda = LambdaDef {
         kind: LambdaKind::Anonymous,
         params,

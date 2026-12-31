@@ -731,6 +731,15 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [("BAML_WORKERS", "4")];
 
+            e2e_baml_suite_scope:
+                root = "baml_src",
+                suite = "scope",
+                files = ["scope/scope.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [("BAML_WORKERS", "4")];
+
             e2e_baml_suite_native_only:
                 root = "native_baml_src",
                 suite = "native_only",

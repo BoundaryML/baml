@@ -168,6 +168,9 @@ pub(crate) struct LoweringContext {
     /// calls using this variable name. This supports dynamic test generation inside
     /// `for`/`if` blocks inside a testset body.
     pub(crate) testset_collector_var: Option<Name>,
+    /// The spawns seen so far in the `scope` block being lowered; `None`
+    /// outside one, and in code that is a function of its own.
+    pub(crate) scope_spawns: Option<Vec<ExprId>>,
     pub(crate) diags: Vec<LoweringDiagnostic>,
     pub(crate) env_var_refs: Vec<EnvVarRef>,
     /// Expressions that contain unwrapped `?.` operators and need an `OptionalChain` wrapper.
@@ -209,6 +212,7 @@ impl LoweringContext {
             type_annotations: Arena::new(),
             source_map: AstSourceMap::new(),
             testset_collector_var: None,
+            scope_spawns: None,
             diags: Vec::new(),
             env_var_refs: Vec::new(),
             needs_chain_wrap: std::collections::HashSet::new(),
@@ -216,6 +220,15 @@ impl LoweringContext {
             file_scope_introducer: None,
             tag_values: Vec::new(),
         }
+    }
+
+    /// Lower code that is a function of its own with `lower`: a `spawn` in it
+    /// belongs to no `scope` around it.
+    pub(crate) fn outside_scope<R>(&mut self, lower: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = self.scope_spawns.take();
+        let result = lower(self);
+        self.scope_spawns = saved;
+        result
     }
 
     pub(crate) fn warn_const_introducer(&mut self, span: TextRange) {
