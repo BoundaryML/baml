@@ -2435,7 +2435,6 @@ impl BexScheduler {
                     StepNext::YieldToScheduler => WaitResolution::ReParked,
                 }
             }
-            ActiveWait::Channel { timer } => self.wait_on_channel(slot, worker, task, timer),
             wait => {
                 t.active_wait = wait;
                 match self.drive_wait(slot, worker, task) {
@@ -2552,6 +2551,25 @@ impl BexScheduler {
                     None
                 }
             }
+            // Once a peer has completed the wait, that is how it ends.
+            ActiveWait::Channel { timer } => {
+                let waiter = &t.channel_waiter;
+                // SAFETY: this is the waiting task.
+                let request = unsafe { waiter.request() }.expect("a channel to wait on");
+                let stop = if interrupted {
+                    Some(ChannelStatus::Cancelled)
+                } else {
+                    request.is_expired().then_some(ChannelStatus::TimedOut)
+                };
+                // SAFETY: as above.
+                if let Some(outcome) = unsafe { waiter.poll(stop) } {
+                    return Some(Self::channel_wait_end(t, request.is_send, outcome));
+                }
+                if let Some(deadline_ns) = request.deadline() {
+                    timer.get_or_insert_with(|| self.arm_task_timer(slot, deadline_ns, task));
+                }
+                None
+            }
             _ => unreachable!("not driven yet"),
         }
     }
@@ -2573,7 +2591,8 @@ impl BexScheduler {
             }
             ActiveWait::Sleep {
                 timer: Some(timer), ..
-            } => {
+            }
+            | ActiveWait::Channel { timer: Some(timer) } => {
                 self.cancel_timer(timer);
             }
             _ => {}
@@ -2606,27 +2625,6 @@ impl BexScheduler {
         // SAFETY: slab tasks never move.
         let task_gen = unsafe { (*task).generation(Ordering::Acquire) };
         self.arm_timer(slot, deadline_ns, TimerTarget::BexTask { task, task_gen })
-    }
-
-    /// Parks `task` on `wait`, unless `ready` says that it can go on. Once this
-    /// returns `true`, another worker may be running the task.
-    fn park_unless(
-        &self,
-        task: *mut BexTask,
-        wait: ActiveWait,
-        ready: impl FnOnce() -> bool,
-    ) -> bool {
-        // SAFETY: Exclusive runnable ownership of `task`.
-        let t = unsafe { &mut *task };
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-        t.active_wait = wait;
-        // A wake before the state was set did nothing, so look again.
-        if !ready() && self.commit_park(task) {
-            return true;
-        }
-        t.set_state(TASK_RUNNABLE, Ordering::Release);
-        t.active_wait = ActiveWait::None;
-        false
     }
 
     /// Commits `TASK_PARKING -> TASK_PARKED`. Returns `true` if parked, `false`
@@ -2670,7 +2668,11 @@ impl BexScheduler {
     ) -> StepNext {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
-        t.wait_shielded = t.shielded_depth > 0 || t.park_arg != 0;
+        t.wait_shielded = t.shielded_depth > 0
+            || match op {
+                PARK_OP_CHANNEL_WAIT => t.park_extra & 2 != 0,
+                _ => t.park_arg != 0,
+            };
         let started = match op {
             PARK_OP_COMPLETE => {
                 self.handle_complete(slot, worker, task);
@@ -2690,7 +2692,7 @@ impl BexScheduler {
             PARK_OP_ATOMIC_WAIT | PARK_OP_SEMAPHORE_WAIT => Self::start_admission_wait(t),
             PARK_OP_FINALIZER_NEXT => return self.handle_finalizer_next(task),
             PARK_OP_COLLECT_GARBAGE => return self.handle_collect_garbage(slot, worker, task),
-            PARK_OP_CHANNEL_WAIT => return self.handle_channel_wait(slot, worker, task),
+            PARK_OP_CHANNEL_WAIT => self.start_channel_wait(task),
             other => panic!("bex2_scheduler: unknown ParkOp {other}"),
         };
         self.begin_wait(slot, worker, task, started)
@@ -3273,91 +3275,14 @@ impl BexScheduler {
             .ok_or(WaitEnd::Value(Value::NULL))
     }
 
-    fn must_stop(&self, task: *mut BexTask, shielded: bool) -> bool {
-        // SAFETY: slab tasks never move.
-        self.is_root_abandoned(task) || (!shielded && unsafe { (*task).is_cancelled() })
-    }
-
-    fn finish_channel_wait(
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        is_send: bool,
-        (status, received): (ChannelStatus, Value),
-    ) {
-        // SAFETY: Exclusive runnable ownership of `task`.
-        let t = unsafe { &mut *task };
-        if status == ChannelStatus::Cancelled {
-            t.park_arg = 0;
-            Self::set_task_cancelled_exception(worker, task);
-            return;
-        }
-        t.park_arg = status as usize;
-        // SAFETY: `task` has a valid `SwitchFrame`.
-        unsafe {
-            t.set_switch_frame_result(if is_send {
-                Value::int(status as i64)
-            } else {
-                received
-            });
-        }
-    }
-
-    /// Parks `task` until the wait in its `channel_waiter` ends.
-    fn wait_on_channel(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        mut timer: Option<TimerHandle>,
-    ) -> WaitResolution {
-        // SAFETY: slab tasks never move, and this is the waiting task.
-        let waiter = unsafe { &(*task).channel_waiter };
-        let Some(request) = (unsafe { waiter.request() }) else {
-            return WaitResolution::Resume;
-        };
-        let stop = || {
-            if self.must_stop(task, request.shielded) {
-                Some(ChannelStatus::Cancelled)
-            } else {
-                request.is_expired().then_some(ChannelStatus::TimedOut)
-            }
-        };
-        loop {
-            if let Some(outcome) = unsafe { waiter.poll(stop()) } {
-                if let Some(handle) = timer {
-                    self.cancel_timer(handle);
-                }
-                Self::finish_channel_wait(worker, task, request.is_send, outcome);
-                return WaitResolution::Resume;
-            }
-            if timer.is_none()
-                && let Some(deadline) = request.deadline()
-            {
-                let task_gen = request.task.generation;
-                timer =
-                    Some(self.arm_timer(slot, deadline, TimerTarget::BexTask { task, task_gen }));
-            }
-            let ready = || waiter.is_done() || stop().is_some();
-            if self.park_unless(task, ActiveWait::Channel { timer }, ready) {
-                return WaitResolution::ReParked;
-            }
-        }
-    }
-
     /// `PARK_OP_CHANNEL_WAIT`: sends or receives, waiting if necessary.
-    fn handle_channel_wait(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-    ) -> StepNext {
+    fn start_channel_wait(&self, task: *mut BexTask) -> Result<ActiveWait, WaitEnd> {
         // SAFETY: Exclusive runnable ownership of `task`.
         let t = unsafe { &mut *task };
-        let flags = std::mem::take(&mut t.park_extra);
-        let value = std::mem::replace(&mut t.park_val0, Value::NULL);
+        let value = std::mem::take(&mut t.park_val0);
         let request = ChannelRequest {
-            is_send: (flags & 1) != 0,
-            shielded: ((flags >> 1) & 1) != 0 || t.shielded_depth > 0,
+            is_send: std::mem::take(&mut t.park_extra) & 1 != 0,
+            shielded: t.wait_shielded,
             deadline_ns: std::mem::take(&mut t.park_deadline_ns),
             // SAFETY: as above.
             task: unsafe { BexTaskRef::from_raw(task) },
@@ -3365,30 +3290,41 @@ impl BexScheduler {
         // SAFETY: nothing was allocated since the caller stored the pointer.
         let channel = unsafe { extract_channel_from_raw(std::mem::take(&mut t.park_arg)) };
 
-        // Waiting is a cancellation checkpoint, but an attempt that is already
-        // out of time does not wait.
-        let outcome = if channel.is_some()
-            && !request.is_expired()
-            && !request.shielded
-            && t.is_cancelled()
-        {
-            Some((ChannelStatus::Cancelled, Value::NULL))
-        } else if let Some(channel) = channel {
-            let mut wakes = WakeList::default();
-            let waiter = unsafe { &(*task).channel_waiter };
-            let outcome = channel.start(&self.runtime.heap, waiter, request, value, &mut wakes);
-            self.wake_tasks(wakes);
-            outcome
-        } else {
-            Some((ChannelStatus::Closed, Value::NULL))
+        let outcome = match channel {
+            None => Some((ChannelStatus::Closed, Value::NULL)),
+            // Waiting is a cancellation checkpoint, but an attempt that is already
+            // out of time does not wait.
+            Some(_) if !request.is_expired() && self.is_interrupted(task) => {
+                Some((ChannelStatus::Cancelled, Value::NULL))
+            }
+            Some(channel) => {
+                let mut wakes = WakeList::default();
+                let heap = &self.runtime.heap;
+                let outcome = channel.start(heap, &t.channel_waiter, request, value, &mut wakes);
+                self.wake_tasks(wakes);
+                outcome
+            }
         };
         match outcome {
-            Some(outcome) => {
-                Self::finish_channel_wait(worker, task, request.is_send, outcome);
-                StepNext::ContinueSameTask
-            }
-            None => self.wait_on_channel(slot, worker, task, None).into(),
+            Some(outcome) => Err(Self::channel_wait_end(t, request.is_send, outcome)),
+            None => Ok(ActiveWait::Channel { timer: None }),
         }
+    }
+
+    fn channel_wait_end(
+        t: &mut BexTask,
+        is_send: bool,
+        (status, received): (ChannelStatus, Value),
+    ) -> WaitEnd {
+        if status == ChannelStatus::Cancelled {
+            return WaitEnd::Cancelled;
+        }
+        t.park_arg = status as usize;
+        WaitEnd::Value(if is_send {
+            Value::int(status as i64)
+        } else {
+            received
+        })
     }
 
     pub fn alloc_cancelled_exception(&self, worker: &mut OSWorker) -> Value {
