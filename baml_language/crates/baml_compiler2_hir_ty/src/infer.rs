@@ -588,46 +588,38 @@ fn infer_parameter_defaults<'db>(
     infer_body_impl(db, BodyOwnerId::ParameterDefaults(function))
 }
 
-/// A class's typed-tag arguments, inferred as a body of their own.
+/// A declaration's typed-tag arguments, inferred as a body of their own.
+///
+/// The unit argument makes salsa intern the key: a tracked function of one
+/// argument needs a salsa struct, which `BodyOwnerId` is not.
 #[salsa::tracked(returns(ref))]
-fn infer_class_tags<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    class: baml_compiler2_hir::loc::ClassLoc<'db>,
-) -> InferenceResult<'db> {
-    let checked = crate::tags::checked_class_tags(db, class);
-    infer_tags(db, BodyOwnerId::ClassTags(class), &checked.arg_checks)
-}
-
-/// An enum's typed-tag arguments, inferred as a body of their own.
-#[salsa::tracked(returns(ref))]
-fn infer_enum_tags<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    enm: baml_compiler2_hir::loc::EnumLoc<'db>,
-) -> InferenceResult<'db> {
-    let checked = crate::tags::checked_enum_tags(db, enm);
-    infer_tags(db, BodyOwnerId::EnumTags(enm), &checked.arg_checks)
-}
-
-/// A function's typed-tag arguments, inferred as a body of their own.
-#[salsa::tracked(returns(ref))]
-fn infer_function_tags<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> InferenceResult<'db> {
-    let checked = crate::tags::checked_function_tags(db, function);
-    infer_tags(db, BodyOwnerId::FunctionTags(function), &checked.arg_checks)
-}
-
-/// Most declarations have no tag argument to check, and need no inference run.
 fn infer_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
-    arg_checks: &[(ExprId, baml_type::Ty)],
+    _unit: (),
 ) -> InferenceResult<'db> {
-    if arg_checks.is_empty() {
+    // Most declarations have no tag argument to check, and need no inference
+    // run.
+    if tag_arg_checks(db, owner).is_empty() {
         return InferenceResult::empty(baml_type::Ty::Never);
     }
     infer_body_impl(db, owner)
+}
+
+/// Each matched tag argument of `owner`, with its `build_tag` parameter's
+/// declared type. An owner that is not a declaration's tags has none.
+fn tag_arg_checks<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+) -> &'db [(ExprId, baml_type::Ty)] {
+    match owner {
+        BodyOwnerId::ClassTags(class) => &crate::tags::checked_class_tags(db, class).arg_checks,
+        BodyOwnerId::EnumTags(enm) => &crate::tags::checked_enum_tags(db, enm).arg_checks,
+        BodyOwnerId::FunctionTags(function) => {
+            &crate::tags::checked_function_tags(db, function).arg_checks
+        }
+        BodyOwnerId::Function(_) | BodyOwnerId::Let(_) | BodyOwnerId::ParameterDefaults(_) => &[],
+    }
 }
 
 /// The function whose environment `owner` types in: itself, or the one its
@@ -667,9 +659,9 @@ pub fn infer_body<'db>(
         BodyOwnerId::Function(function) => infer_function_body(db, function),
         BodyOwnerId::Let(let_binding) => infer_let_body(db, let_binding),
         BodyOwnerId::ParameterDefaults(function) => infer_parameter_defaults(db, function),
-        BodyOwnerId::ClassTags(class) => infer_class_tags(db, class),
-        BodyOwnerId::EnumTags(enm) => infer_enum_tags(db, enm),
-        BodyOwnerId::FunctionTags(function) => infer_function_tags(db, function),
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_) => {
+            infer_tags(db, owner, ())
+        }
     }
 }
 
@@ -722,68 +714,17 @@ pub fn checked_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
 ) -> Result<&'db CheckedInferenceResult<'db>, &'db UncheckedBody> {
-    match owner {
-        BodyOwnerId::Function(function) => checked_function_body(db, function),
-        BodyOwnerId::Let(let_binding) => checked_let_body(db, let_binding),
-        BodyOwnerId::ParameterDefaults(function) => checked_parameter_defaults(db, function),
-        BodyOwnerId::ClassTags(class) => checked_class_tags_body(db, class),
-        BodyOwnerId::EnumTags(enm) => checked_enum_tags_body(db, enm),
-        BodyOwnerId::FunctionTags(function) => checked_function_tags_body(db, function),
-    }
-    .as_ref()
+    checked_owner_body(db, owner, ()).as_ref()
 }
 
+/// The unit argument is for the reason [`infer_tags`] has one.
 #[salsa::tracked(returns(ref))]
-fn checked_function_body<'db>(
+fn checked_owner_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+    owner: BodyOwnerId<'db>,
+    _unit: (),
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_function_body(db, function))
-}
-
-#[salsa::tracked(returns(ref))]
-fn checked_let_body<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_let_body(db, let_binding))
-}
-
-#[salsa::tracked(returns(ref))]
-fn checked_parameter_defaults<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_parameter_defaults(db, function))
-}
-
-#[salsa::tracked(returns(ref))]
-fn checked_class_tags_body<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    class: baml_compiler2_hir::loc::ClassLoc<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_class_tags(db, class))
-}
-
-#[salsa::tracked(returns(ref))]
-fn checked_enum_tags_body<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    enm: baml_compiler2_hir::loc::EnumLoc<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_enum_tags(db, enm))
-}
-
-#[salsa::tracked(returns(ref))]
-fn checked_function_tags_body<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_function_tags(db, function))
-}
-
-fn checked_body_impl<'db>(
-    result: &InferenceResult<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    let result = infer_body(db, owner);
     if result
         .diagnostics
         .iter()
@@ -894,14 +835,11 @@ fn infer_body_impl<'db>(
                 })
                 .collect()
         }
-        BodyOwnerId::ClassTags(class) => {
-            tag_roots(&crate::tags::checked_class_tags(db, class).arg_checks)
-        }
-        BodyOwnerId::EnumTags(enm) => {
-            tag_roots(&crate::tags::checked_enum_tags(db, enm).arg_checks)
-        }
-        BodyOwnerId::FunctionTags(function) => {
-            tag_roots(&crate::tags::checked_function_tags(db, function).arg_checks)
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_) => {
+            tag_arg_checks(db, owner)
+                .iter()
+                .map(|(arg, expected)| (*arg, Some(crate::impls::interned_ty(expected))))
+                .collect()
         }
     };
     if let Some(arena) = expr_body {
@@ -925,14 +863,6 @@ fn owner_throws_clause<'db>(
         },
         crate::lower::DeclaredThrows::Omitted => ThrowsClause::Inferred,
     }
-}
-
-/// Each matched tag argument, with its `build_tag` parameter's declared type.
-fn tag_roots(arg_checks: &[(ExprId, baml_type::Ty)]) -> Vec<(ExprId, Option<Ty>)> {
-    arg_checks
-        .iter()
-        .map(|(arg, expected)| (*arg, Some(crate::impls::interned_ty(expected))))
-        .collect()
 }
 
 /// What a written `Self` means in `function`'s body, when it is a concrete
