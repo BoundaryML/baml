@@ -6,7 +6,7 @@ The rules in `../ownership.md` hold up in a model of the language. There is no c
 
 | Check | Result |
 | --- | --- |
-| Every snippet in the doc, through a checker written from the rules | 159 snippets. All 96 error lines are rejected, and nothing else is. |
+| Every snippet in the doc, through a checker written from the rules | 160 snippets. All 96 error lines are rejected, and nothing else is. |
 | Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
 | Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 222,675 accepted. None went wrong when run. |
 | Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
@@ -16,7 +16,7 @@ The rules in `../ownership.md` hold up in a model of the language. There is no c
 | Every program of up to 3 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 927,080 tried and 225,028 accepted. None went wrong when run. With programs of up to 2 statements, some do go wrong without the check at run time, or if `match` ignores the kind. |
 | `binding_lifetime`, asked after 159,104 accepted programs | It always said what the checker then allowed. |
 | 468 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
-| Every snippet rewritten in Rust | All 159 compile once the error lines are taken out or fixed. Rust rejects 83 of the 96 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
+| Every snippet rewritten in Rust | All 160 compile once the error lines are taken out or fixed. Rust rejects 83 of the 96 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
 "Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
@@ -50,6 +50,7 @@ Each proof covers its own small language:
 | `model/` | Every small program with `match`, early exits and linked lists | `python3 tflow.py small 3` |
 | `model/` | The same for classes with a `drop`. Add a rule's name to switch it off | `python3 tflow.py drops 3`, `python3 tflow.py drops 2 drop-owns` |
 | `model/` | Calls on an `AnyFunction`, and whether `binding_lifetime x` agrees with the checker | `python3 treflect.py small 3`, `python3 treflect.py perm 3` |
+| `model/` | The order in which an object and its fields run their `drop` | `python3 torder.py` |
 | `model/` | Every small program, then each rule switched off | `python3 evidence.py small 4`, `python3 evidence.py knock` |
 | `model/` | Random programs on four cores | `BASE=900 ./run4.sh 75` |
 | `schedules/` | `sched.py` runs a program under every order its tasks could take, with and without a cancel | `python3 tests.py`, `python3 run.py small 3 0/6`, `python3 run.py random 811 60`, `python3 run.py knock` |

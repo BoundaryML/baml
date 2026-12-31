@@ -1,0 +1,37 @@
+"""In what order each class's `drop` runs: python3 torder.py"""
+import sys
+from interp import Interp, Obj, Bad
+
+T = 'implements baml.Drop { function drop(last self) -> void throws never { print(self.id); } } }\n'
+PRE = ('class A { id: int\n ' + T + 'class Two { first: A\n second: A }\nclass Out { id: int\n first: A\n second: A\n ' + T
+       + 'class Deep { mut one: Out\n two: A }\n')
+A = lambda n: 'A { id: %d }' % n
+CASES = {
+    'the object, then its fields': (f'own o = Out {{ id: 0, first: {A(1)}, second: {A(2)} }};\ndrop o;', [0, 1, 2]),
+    'as declared, not as written': (f'own o = Out {{ second: {A(2)}, first: {A(1)}, id: 0 }};\ndrop o;', [0, 1, 2]),
+    'no drop of its own': (f'own o = Two {{ second: {A(2)}, first: {A(1)} }};\ndrop o;', [1, 2]),
+    'at the end of a block': (f'{{ own o = Two {{ second: {A(2)}, first: {A(1)} }}; print(o); }}\nown p = {A(3)};\ndrop p;', [1, 2, 3]),
+    'inside each other': (f'own d = Deep {{ two: {A(4)}, one: Out {{ second: {A(3)}, id: 1, first: {A(2)} }} }};\ndrop d;', [1, 2, 3, 4]),
+    'a field given a new value': (f'own d = Deep {{ two: {A(4)}, one: Out {{ id: 1, first: {A(2)}, second: {A(3)} }} }};\n'
+                                  f'd.one = Out {{ id: 5, first: {A(6)}, second: {A(7)} }};\ndrop d;', [1, 2, 3, 5, 6, 7, 4]),
+    'under borrow': (f'borrow o = Two {{ second: {A(2)}, first: {A(1)} }};\ndrop o;', [1, 2]),
+}
+
+
+class Seen(Interp):
+    def cleanup(self, slot, via=None):
+        v = slot.v
+        if not slot.dead and isinstance(v, Obj) and 'id' in v.f: self.seen.append(v.f['id'].v)
+        super().cleanup(slot, via)
+
+
+if __name__ == '__main__':
+    from checker import Checker
+    wrong = 0
+    for k, (src, want) in CASES.items():
+        it = Seen(PRE, src, False, 4000); it.seen = []
+        e = Checker(src, PRE).check({})
+        try: it.run({}); it.finish()
+        except Bad as b: e = [b]
+        if e or it.seen != want: wrong += 1; print('WRONG', k, e[:2], it.seen, 'instead of', want)
+    print(f'{len(CASES)} programs, {wrong} wrong'); sys.exit(bool(wrong))

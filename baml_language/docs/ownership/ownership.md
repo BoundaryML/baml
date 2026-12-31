@@ -960,6 +960,34 @@ print("working");                 // then: closed 3, almost done, closed 1
 
 If you gave the object away, it ends with its new owner instead. In a `global` it never runs ([section 9](#9-global-variables)).
 
+**You want to know what happens to the objects inside it.** The object's own `drop` runs first, because it may still need its fields. Then the fields end, in the order the class declares them.
+
+```baml
+class Ticket {
+  id: int
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("closed", self.id);
+    }
+  }
+}
+
+class Trip {
+  there: Ticket
+  back: Ticket
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("trip over", self.there.id);
+    }
+  }
+}
+
+own trip = Trip { back: Ticket { id: 2 }, there: Ticket { id: 1 } };
+drop trip;                        // trip over 1, closed 1, closed 2
+```
+
 **You want to borrow something that has a `drop`.** That's fine, to look or to change. It just can't end while you do.
 
 ```baml
@@ -2336,6 +2364,7 @@ What was tried, what was found, and what isn't covered is in `verification/READM
 - **A receiver is never marked at the call,** not for `mut self` and not for `own self`.
 - **Taking apart needs the whole thing.** `own` with a pattern uses the value up, and a class with a `drop` can't be taken apart.
 - **A class with a `drop` owns all its parts.** It can't be built from borrows, not even when its `drop` only looks.
+- **An object's own `drop` runs first,** then its fields end, in the order the class declares them.
 - **A spread is its pieces, written out.**
 - **Calling a function known only while running** looks like any other call, on `SharedFunction`, `MutFunction` and `OnceFunction`. `AnyFunction` is any of the three, and has to be matched before it can be called. `reflect.call_any` goes away, and `call_dynamic` takes a map it uses up.
 - **`binding_lifetime x`** says what you may do with `x` on that line.

@@ -197,7 +197,10 @@ class Interp:
                 try: self.block(f.body)
                 except Jump: pass
                 self.env, self.scopes, self.temps = saved, scopes, temps; self.stack.pop()
-        for s in v.own if isinstance(v, (Obj, Arr)) else [b.slot for b in v.owned] if isinstance(v, Clo) else (): self.cleanup(s, via)
+        own = v.own if isinstance(v, (Obj, Arr)) else [b.slot for b in v.owned] if isinstance(v, Clo) else ()
+        if isinstance(v, Obj) and v.c in self.cls:       # in the order the class declares them, not the order they were written
+            at = {id(v.f[n]): i for i, n in enumerate(self.cls[v.c].fields) if n in v.f}; own = sorted(own, key=lambda s: at.get(id(s), len(at)))
+        for s in own: self.cleanup(s, via)
 
     def kill(self, slot, why, clean=True):
         if slot.dead: return
