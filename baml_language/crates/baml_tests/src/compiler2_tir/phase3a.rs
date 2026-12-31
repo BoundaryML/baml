@@ -26,7 +26,7 @@ fn prompt_template_failures_have_good_diagnostics() {
         (
             "undef_var",
             "prompt`Hi ${nobody}!`",
-            "unresolved name: nobody",
+            "unresolved name: `nobody`",
         ),
         (
             "ctx_bad_field",
@@ -166,7 +166,7 @@ fn union_normalization_alias() {
       { : never
         return x : user.A
       }
-      !! 58..59: type mismatch: expected string, got A
+      !! 58..59: expected `string`, found `A`
     }
     ");
 }
@@ -206,7 +206,7 @@ fn unresolved_variable() {
       { : never
         return nonexistent_var : !error
       }
-      !! 29..44: unresolved name: nonexistent_var
+      !! 29..44: unresolved name: `nonexistent_var`
     }
     ");
 }
@@ -219,7 +219,7 @@ fn unresolved_variable_in_let() {
         let x = unknown_thing : !error
         return x : !error
       }
-      !! 30..43: unresolved name: unknown_thing
+      !! 30..43: unresolved name: `unknown_thing`
     }
     ");
 }
@@ -242,7 +242,7 @@ function build(option: string) -> Config {
         "expected a shorthand-specific near-match diagnostic, got:\n{tir}"
     );
     assert!(
-        !tir.contains("unresolved name: options"),
+        !tir.contains("unresolved name: `options"),
         "shorthand should not fall back to the generic unresolved-name diagnostic:\n{tir}"
     );
 }
@@ -260,7 +260,7 @@ function build(v: string?) -> map<string, string> {
 "#,
     );
     assert!(
-        tir.contains("unresolved name: key"),
+        tir.contains("unresolved name: `key"),
         "a quoted entry with an unbound value is a plain unresolved name, got:\n{tir}"
     );
     assert!(
@@ -342,7 +342,7 @@ function build() -> map<string, string> {
 "#,
     );
     assert!(
-        tir.contains("unresolved name: options"),
+        tir.contains("unresolved name: `options"),
         "expected the ordinary unresolved-name diagnostic, got:\n{tir}"
     );
     assert!(
@@ -369,7 +369,7 @@ function build(option: string) -> Config {
         "expected an exact-field-name shorthand diagnostic, got:\n{tir}"
     );
     assert!(
-        !tir.contains("unresolved name: option"),
+        !tir.contains("unresolved name: `option"),
         "the shorthand value resolves; only the class-field mismatch should be diagnosed:\n{tir}"
     );
 }
@@ -449,7 +449,7 @@ function Main() -> int {
       { : !error
         MissingFunction(1) : !error
       }
-      !! 28..43: unresolved name: MissingFunction
+      !! 28..43: unresolved name: `MissingFunction`
     }
     ");
 }
@@ -615,7 +615,7 @@ function required_after_default(a: int = 1, b: int) -> int { b }
 "#,
     );
     insta::assert_snapshot!("optional_param_default_declaration_diagnostics", tir);
-    assert!(tir.contains("type mismatch: expected int, got \"bad\""));
+    assert!(tir.contains("expected `int`, found `\"bad\"`"));
     assert!(tir.contains("default for parameter `a` cannot reference later parameter `b`"));
     assert!(tir.contains("function user.forward_ref_in_match"));
     assert!(tir.contains("required parameter `b` cannot appear after a defaulted parameter"));
@@ -688,9 +688,12 @@ function whole_path() -> void { let x = nothing.at.all; }
 "#,
     );
     for name in ["missing", "absent", "nothing.at.all"] {
-        assert!(tir.contains(&format!("unresolved name: {name}\n")), "{tir}");
+        assert!(
+            tir.contains(&format!("unresolved name: `{name}`\n")),
+            "{tir}"
+        );
     }
-    assert!(!tir.contains("unresolved name: make"), "{tir}");
+    assert!(!tir.contains("unresolved name: `make"), "{tir}");
 }
 
 #[test]
@@ -708,7 +711,7 @@ class Counter {
     );
     assert_eq!(tir.matches("`self` cannot have a default value").count(), 1);
     assert!(
-        !tir.contains("type mismatch: expected user.Counter, got null"),
+        !tir.contains("expected `user.Counter`, found `null`"),
         "{tir}"
     );
 }
@@ -765,7 +768,7 @@ fn calling_non_function() {
         let x = 42 : 42 -> int
         return x(1) : !error
       }
-      !! 41..42: `int` is not a function — it cannot be called
+      !! 41..42: `int` is not a function and cannot be called
     }
     ");
 }
@@ -781,7 +784,7 @@ fn calling_class_as_function() {
       { : never
         return Foo(1) : !error
       }
-      !! 56..59: unresolved name: Foo
+      !! 56..59: unresolved name: `Foo`
     }
     ");
 }
@@ -1119,7 +1122,7 @@ fn indexing_bool() {
       { : never
         return x[0] : !error
       }
-      !! 36..40: type `bool` is not indexable
+      !! 36..40: cannot index into type `bool`
     }
     ");
 }
@@ -1131,7 +1134,7 @@ fn indexing_int() {
       { : never
         return x[0] : !error
       }
-      !! 35..39: type `int` is not indexable
+      !! 35..39: cannot index into type `int`
     }
     ");
 }
@@ -1643,7 +1646,7 @@ fn lambda_return_mismatch_uses_lambda_contract() {
             }
         true : true
       }
-      !! 52..59: type mismatch: expected int, got "wrong"
+      !! 52..59: expected `int`, found `"wrong"`
     }
     lambda user.f {
     }
@@ -1657,7 +1660,7 @@ fn void_function_return_value_error() {
       { : never
         return 42 : 42
       }
-      !! 30..32: type mismatch: expected void, got 42
+      !! 30..32: expected `void`, found `42`
     }
     ");
 }
@@ -1727,7 +1730,7 @@ function main() -> void {
 "#,
     );
     assert!(
-        !tir.contains("type mismatch"),
+        !tir.contains("`, found `"),
         "expected lambda alias checking without mismatches, got:\n{tir}"
     );
     assert!(
@@ -1756,7 +1759,7 @@ function main() -> int {
 "#,
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "heterogeneous pushes into `unknown[]` should type-check, got:\n{output}"
     );
     assert!(

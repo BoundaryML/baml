@@ -325,8 +325,8 @@ impl TypeRefSourceMap {
 /// allocated in.
 #[derive(Debug, Default)]
 pub struct TypeRefBuilder {
-    store: TypeRefStore,
-    source_map: TypeRefSourceMap,
+    pub(crate) store: TypeRefStore,
+    pub(crate) source_map: TypeRefSourceMap,
 }
 
 impl TypeRefBuilder {
@@ -336,7 +336,7 @@ impl TypeRefBuilder {
 
     /// Allocate a node and its span together. The lockstep is the invariant that
     /// makes `TypeRefSourceMap::span` a plain index rather than a lookup.
-    fn alloc(&mut self, ty: TypeRef, span: TextRange) -> TypeRefId {
+    pub(crate) fn alloc(&mut self, ty: TypeRef, span: TextRange) -> TypeRefId {
         let id = self.store.types.alloc(ty);
         let span_id = self.source_map.spans.alloc(span);
         debug_assert_eq!(

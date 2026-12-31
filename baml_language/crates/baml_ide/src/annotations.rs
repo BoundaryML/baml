@@ -143,8 +143,8 @@ pub fn file_annotations(
             FunctionOrigin::AutoDerive => continue,
         }
 
-        let body = baml_compiler2_hir::body::function_body(db, func_loc);
-        let FunctionBody::Expr(expr_body) = body.as_ref() else {
+        let FunctionBody::Expr(expr_body) = baml_compiler2_hir::body::function_body(db, func_loc)
+        else {
             continue;
         };
         let Some(source_map) = baml_compiler2_hir::body::function_body_source_map(db, func_loc)
@@ -174,8 +174,7 @@ pub fn file_annotations(
     // `let` gets one, and the hints inside its initializer — a body like a
     // function's.
     for &let_loc in item_data::file_lets(db, file) {
-        let body = baml_compiler2_hir::body::let_body(db, let_loc);
-        let baml_compiler2_hir::body::LetBody::Expr(expr_body) = body.as_ref() else {
+        let Some(expr_body) = baml_compiler2_hir::body::let_body(db, let_loc) else {
             continue;
         };
         let Some(source_map) = baml_compiler2_hir::body::let_body_source_map(db, let_loc) else {

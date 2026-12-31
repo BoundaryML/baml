@@ -52,11 +52,7 @@ impl<'db> NamespaceShadow<'db> {
                 self.ns_name, self.ns_name
             ),
         );
-        let contributions = crate::file_symbol_contributions(db, file);
-        let named = (contributions.types.iter())
-            .chain(&contributions.values)
-            .find(|(_, contribution)| contribution.definition == def);
-        if let Some((_, contribution)) = named {
+        if let Some((_, contribution)) = def.contribution(db) {
             diag = diag.with_primary(
                 Span {
                     file_id: file.file_id(db),
@@ -237,7 +233,7 @@ pub enum PathHead {
 
 /// The package `first` names when it heads a qualified path written in
 /// `own`: `root` is `own` itself, any other name is `own`'s edge of that
-/// name ([`dependency_named`]). `None` when `first` names no package the
+/// name in [`edge_table`]. `None` when `first` names no package the
 /// writer can see — the path is then read in the surrounding scope.
 ///
 /// A package's own declared name is NOT among its edges: a package spells
@@ -247,18 +243,11 @@ pub enum PathHead {
 /// manifest is display metadata and the default a dependent spells the
 /// package by, never a way to reach it.
 ///
-/// Stdlib roots additionally reach their siblings through the implicit edges
-/// of [`edge_table`]: `trace.Span` uses `baml.errors.Context`, while `baml`
-/// already depends on `trace`.
-///
 /// The ONE place a written first segment becomes a package; whether the
 /// segment is read as one at all is [`path_head`]'s call.
 pub fn path_package(db: &dyn crate::Db, own: SourceRoot, first: &Name) -> Option<SourceRoot> {
     if first == ROOT_SEGMENT {
         return Some(own);
-    }
-    if own.kind(db) != SourceRootKind::Stdlib {
-        return dependency_named(db, own, first);
     }
     edge_table(db, own)
         .iter()
@@ -521,7 +510,7 @@ pub fn program_order(
 pub fn owns_no_slot<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
     is_required_interface_method(db, function)
         || matches!(
-            function_body(db, function).as_ref(),
+            function_body(db, function),
             FunctionBody::Builtin(kind) if kind.lowers_at_call_site()
         )
 }
@@ -604,10 +593,8 @@ impl<'db> PackageItems<'db> {
 /// Merges the [`namespace_items`] of every namespace of a package, each of
 /// which Salsa caches on its own.
 ///
-/// `namespaces` is in the order the package's files first name them. That
-/// order is kept because consumers that key by short name
-/// (`baml_compiler2_mir::lower::enum_variants`) take the last of two
-/// namespaces that declare one name.
+/// `namespaces` is in the order the package's files first name them, so
+/// that a walk over it is deterministic.
 #[salsa::tracked(returns(ref))]
 pub fn package_items<'db>(db: &'db dyn crate::Db, root: SourceRoot) -> PackageItems<'db> {
     let namespaces: IndexMap<Vec<Name>, NamespaceItems<'db>> = namespace_files(db, root)

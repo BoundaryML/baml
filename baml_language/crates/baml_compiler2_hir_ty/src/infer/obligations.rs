@@ -852,7 +852,7 @@ impl<'db> InferenceContext<'db> {
     /// leaving open inference variables intact.
     fn normalize_confirmation_pin(&mut self, pin: &Ty) -> Ty {
         let pin = self.table.resolve_completely(pin);
-        crate::impls::reduce_closed_projections(&self.facts, &pin, super::PROJECTION_FINALIZE_FUEL)
+        crate::impls::reduce_closed_projections(&self.facts, &pin)
     }
 
     /// The impl's declared bounds at `instantiation` become NESTED
@@ -1132,17 +1132,20 @@ impl<'db> InferenceContext<'db> {
         if let Some(references) = self.own_references(ty) {
             let eq = crate::impls::AliasOnlyFacts::new(self.db);
             return references.iter().any(|have| {
-                crate::impls::head_satisfies(self.db, have, interface, &eq)
+                crate::impls::head_satisfies(have, interface, &eq)
                     || crate::impls::interface_requires(self.db, have, interface, ty)
             });
         }
         // A reducible projection reduces inside the canonical algebra; a
         // still-symbolic one proves against its declared bound through the
-        // algebra's projection-subtype rule (`associated_type_bound`).
+        // algebra's projection-subtype rule (`associated_type_bound`), or
+        // against that bound at its own base, which the algebra does not see.
         if matches!(ty.kind(), InferTy::AssociatedTypeProjection { .. }) {
-            return self.sub(ty, &interface.to_ty());
+            return self.sub(ty, &interface.to_ty())
+                || crate::impls::meets_bound(&self.facts, ty, interface) == Ok(true);
         }
-        crate::impls::implements_interface(self.db, &self.facts, ty, interface)
+        let rigid = crate::impls::RigidBounds::Judge(&self.facts);
+        crate::impls::resolve_implementation(self.db, rigid, ty, interface).is_some()
     }
 
     fn resolve_interface_ref(&mut self, interface: &InferInterface) -> InferInterface {

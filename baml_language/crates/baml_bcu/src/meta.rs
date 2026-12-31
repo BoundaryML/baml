@@ -3,8 +3,6 @@
 //! Every type here is pure data with deterministic Borsh serialization and no
 //! dependency on Salsa or compiler internals.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
 use baml_type::{
     BuiltinKind, ClassCrossing, DefaultCompilerHead, FunctionParamTy, Head, Interface, ParamTy, Ty,
@@ -418,29 +416,10 @@ impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for Option<T> {
     }
 }
 
-impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for BTreeSet<T>
-where
-    T::Out: Ord,
-{
-    type Out = BTreeSet<T::Out>;
-    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
-        self.iter().map(|item| item.try_map_heads(f)).collect()
-    }
-}
-
 impl<N: Head, M: Head, K: Clone + std::hash::Hash + Eq, T: MapHeads<N, M>> MapHeads<N, M>
     for IndexMap<K, T>
 {
     type Out = IndexMap<K, T::Out>;
-    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
-        self.iter()
-            .map(|(key, item)| Ok((key.clone(), item.try_map_heads(f)?)))
-            .collect()
-    }
-}
-
-impl<N: Head, M: Head, K: Clone + Ord, T: MapHeads<N, M>> MapHeads<N, M> for BTreeMap<K, T> {
-    type Out = BTreeMap<K, T::Out>;
     fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
         self.iter()
             .map(|(key, item)| Ok((key.clone(), item.try_map_heads(f)?)))

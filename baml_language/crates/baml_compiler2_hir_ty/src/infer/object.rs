@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::{
-    extern_loc::ClassRowBody,
     layout::{class_fields, class_generic_params, class_head, class_ref_of},
+    package_interface::ExportedClassBody,
 };
 
 impl<'db> InferenceContext<'db> {
@@ -60,11 +60,9 @@ impl<'db> InferenceContext<'db> {
             // fields (or explicit `field as class_field` links). Name the
             // backing class field, and still type the value against it so a
             // wrong value ALSO reports (both diagnostics carry signal).
-            let link = match class {
-                DeclRef::Source(class) if field_ty.is_none() => {
-                    self.constructor_interface_field_link(class, &field.name)
-                }
-                _ => None,
+            let link = match field_ty {
+                Some(_) => None,
+                None => self.constructor_interface_field_link(class, &field.name),
             };
             if let Some(class_field) = &link {
                 field_ty = declared(class_field);
@@ -180,7 +178,7 @@ impl<'db> InferenceContext<'db> {
                 .is_some(),
             DeclRef::External(class) => matches!(
                 extern_class_row(self.db, class).body,
-                ClassRowBody::RustType(_)
+                ExportedClassBody::RustType(_)
             ),
         };
         let refusal = if baml_type::type_kind::is_type_kind_class_decl(self.lang(), &class_name) {

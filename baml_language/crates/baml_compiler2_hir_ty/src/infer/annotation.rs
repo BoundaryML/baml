@@ -130,13 +130,12 @@ impl InferenceContext<'_> {
         let instantiated = if lowered.has_infer() {
             self.queue_body_lowering_diagnostics(diagnostics.clone());
             let instantiated = self.instantiate_holes(&lowered, IngestHoles::Anchored(type_ref));
-            let completed = self.complete_interface_existentials(&instantiated, type_ref);
             self.deferred_annotation_wf.push(DeferredAnnotationWf {
                 type_ref,
-                ty: completed.clone(),
+                ty: instantiated.clone(),
                 reported: diagnostics,
             });
-            completed
+            instantiated
         } else {
             self.queue_judged_body_type(type_ref, &lowered, diagnostics);
             self.instantiate_holes(&lowered, IngestHoles::Anchored(type_ref))
@@ -157,42 +156,35 @@ impl InferenceContext<'_> {
     /// associated types of every interface existential in it filled in and the
     /// missing required ones reported, innermost first. Lowering leaves these
     /// out, because a default may mention an argument that is still a hole;
-    /// here each hole is a variable.
+    /// here a parameter of its own stands for each hole.
     fn complete_interface_existentials(&mut self, ty: &Ty, type_ref: BodyTypeRefId) -> Ty {
         let ty = ty.map_children(|child| self.complete_interface_existentials(child, type_ref));
         let InferTy::Interface(name, args, pins) = ty.kind() else {
             return ty;
         };
-        let Some(meta) = crate::lower::interface_assoc_meta(self.db, name) else {
-            return ty;
-        };
+        let mut holes = Vec::new();
+        collect_infer_vars(&ty, &mut holes);
+        let filled: FxHashMap<baml_type::ParamTy, Ty> = holes
+            .into_iter()
+            .map(|hole| (hole_placeholder(&Ty::infer_var(hole)), Ty::infer_var(hole)))
+            .collect();
+        let interface = ClosedTy::try_from(skolemize_infer(&ty))
+            .unwrap_or_else(|_| unreachable!("skolemize_infer replaced every variable"))
+            .to_plain()
+            .as_interface()
+            .unwrap_or_else(|| unreachable!("the node is an interface"));
         let mut errors = Vec::new();
-        let mut pins = pins.to_vec();
-        crate::lower::complete_existential_pins(
-            name,
-            &meta.members,
-            &mut pins,
-            Ty::error,
-            |default, so_far| {
-                let self_ty = Ty::intern(InferTy::Interface(
-                    name.clone(),
-                    args.clone(),
-                    so_far.into(),
-                ));
-                let mut bindings: FxHashMap<baml_type::ParamTy, Ty> = meta
-                    .params
-                    .iter()
-                    .cloned()
-                    .zip(args.iter().cloned())
-                    .collect();
-                bindings.insert(meta.self_param.clone(), self_ty);
-                Ty::from_plain(default).substitute_bindings(&bindings)
-            },
-            &mut errors,
-        );
+        let unwritten = crate::lower::unwritten_existential_pins(self.db, &interface, &mut errors);
         for error in errors {
             self.report_error(type_ref, error);
         }
+        let mut pins = pins.to_vec();
+        pins.extend(
+            unwritten
+                .into_iter()
+                .map(|(name, ty)| (name, Ty::from_plain(&ty).substitute_bindings(&filled))),
+        );
+        pins.sort_by(|(a, _), (b, _)| a.cmp(b));
         Ty::intern(InferTy::Interface(name.clone(), args.clone(), pins.into()))
     }
 
@@ -227,7 +219,15 @@ impl InferenceContext<'_> {
             vars.entry(hole)
                 .or_insert_with(|| self.new_hole_var(policy));
         }
-        replace_infer_vars(lowered, &|hole| vars[&hole].clone())
+        if vars.is_empty() {
+            return lowered.clone();
+        }
+        let completed = match policy {
+            IngestHoles::Anchored(at) => self.complete_interface_existentials(lowered, at),
+            // Lowering already completed a type whose holes are errors.
+            IngestHoles::ExprPosition(_) => lowered.clone(),
+        };
+        replace_infer_vars(&completed, &|hole| vars[&hole].clone())
     }
 
     fn new_hole_var(&mut self, policy: IngestHoles) -> Ty {
@@ -256,5 +256,14 @@ impl InferenceContext<'_> {
     /// the report never depends on whether that variable happens to solve.
     pub(super) fn reject_expr_position_holes(&mut self, lowered: &Ty, at: ExprId) -> Ty {
         self.instantiate_holes(lowered, IngestHoles::ExprPosition(at))
+    }
+}
+
+/// The parameter that stands for the inference variable `var` where a type is
+/// needed that has none.
+fn hole_placeholder(var: &Ty) -> baml_type::ParamTy {
+    match skolemize_infer(var).kind() {
+        InferTy::TypeVar(placeholder) => placeholder.clone(),
+        _ => unreachable!("an inference variable skolemizes to a type variable"),
     }
 }

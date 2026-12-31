@@ -56,11 +56,6 @@ impl InferenceContext<'_> {
     /// Checking mode: infer with the expectation, then constrain -
     /// `Sub(actual, expected)`, discharged eagerly. Definite failures are
     /// recorded against the checked expression, never dropped.
-    ///
-    /// A block that ends in a value where the unit type is expected is
-    /// marked as a [`Self::unit_positions`] entry: the value would be
-    /// dropped silently, so its mismatch reports at the expression that
-    /// produces it and names the remedy.
     pub(super) fn check_expr(&mut self, body: &ExprBody, expr: ExprId, expected: &Ty) -> Ty {
         self.check_expr_fits(body, expr, expected).0
     }
@@ -81,6 +76,11 @@ impl InferenceContext<'_> {
 
     /// [`Self::check_expr`], also answering whether the expression fits as
     /// far as is known now.
+    ///
+    /// A block that ends in a value is marked as a [`Self::unit_positions`]
+    /// entry: where the unit type is expected the value would be dropped
+    /// silently, so its mismatch reports at the expression that produces it
+    /// and names the remedy.
     pub(super) fn check_expr_fits(
         &mut self,
         body: &ExprBody,

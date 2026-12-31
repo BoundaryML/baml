@@ -4,7 +4,7 @@
 //! collects `FileSymbolContributions`, and records expression→scope mappings
 //! with per-scope `ScopeBindings`.
 //!
-//! Scope chain: Project → Package → Namespace* → File → Items.
+//! The root scope is the file's; the items' open inside it.
 
 mod bodies;
 mod rust_decls;
@@ -24,7 +24,7 @@ use crate::{
     file_package::file_package,
     ids::LocalItemId,
     item_data::ScopeOwner,
-    item_tree::{ItemEntry, ItemSource, impl_head_name, required_method},
+    item_tree::{ItemEntry, ItemSource, impl_head_name},
     loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
     scope::{FileScopeId, Scope, ScopeId, ScopeKind},
     semantic_index::{
@@ -65,32 +65,19 @@ impl<'db> SemanticIndexBuilder<'db> {
 
     /// Build the `FileSemanticIndex` from a list of AST items.
     ///
-    /// `file_range` is the full text range of the file (used for
-    /// Project/Package/Namespace/File scopes).
+    /// `file_range` is the full text range of the file, which the root scope
+    /// spans.
     pub(crate) fn build(
         mut self,
         items: &[ast::Item],
         file_range: TextRange,
     ) -> FileSemanticIndex<'db> {
-        // The structural scopes: Project → Package → Namespace* → File. The
-        // package's name, if it declares one, is only there for dumps.
-        self.push_scope(ScopeKind::Project, None, file_range);
-        let package_name = self.file.source_root(self.db).self_name(self.db);
-        self.push_scope(ScopeKind::Package, package_name, file_range);
-        for name in self.namespace_path.clone() {
-            self.push_scope(ScopeKind::Namespace, Some(name), file_range);
-        }
-        let file_name = Name::new(self.file.path(self.db).file_name());
-        self.push_scope(ScopeKind::File, Some(file_name), file_range);
-
+        self.push_scope(ScopeKind::File, None, file_range);
         for (index, item) in items.iter().enumerate() {
             self.lower_item(item, index);
         }
-        self.validate_phase1_builtin_contracts(items);
-
-        while !self.scope_stack.is_empty() {
-            self.pop_scope();
-        }
+        self.validate_rust_decls(items);
+        self.pop_scope();
 
         // The tables are searched by key.
         self.index.expr_scopes.sort_by_key(|(key, _)| *key);
@@ -293,7 +280,8 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     /// Lower a function item, or a method of `owner`, which belongs to its
-    /// owner's scope and not to the package namespace.
+    /// owner's scope and not to the package namespace. A required interface
+    /// method has no body to walk, so it opens no scope.
     fn lower_function(
         &mut self,
         f: &ast::FunctionDef,
@@ -317,14 +305,17 @@ impl<'db> SemanticIndexBuilder<'db> {
             self.pop_scope();
         }
 
+        for param in &f.params {
+            self.reject_root_name(&param.name, param.name_span);
+        }
+        if f.body.is_none() && matches!(owner, Some(ScopeOwner::Interface(_))) {
+            return loc;
+        }
+
         self.push_item_scope(loc, ScopeKind::Function, Some(f.name.clone()), f.span);
         let scope_id = self.current_scope_id();
-        for (idx, param) in f.params.iter().enumerate() {
-            self.reject_root_name(&param.name, param.name_span);
-            self.index.scope_bindings[scope_id.index() as usize]
-                .params
-                .push((param.name.clone(), idx));
-        }
+        self.index.scope_bindings[scope_id.index() as usize].params =
+            f.params.iter().map(|param| param.name.clone()).collect();
         self.emit_duplicate_param_diagnostics(&f.params);
         self.walk_parameter_defaults(&f.params, &f.defaults);
 
@@ -336,8 +327,7 @@ impl<'db> SemanticIndexBuilder<'db> {
         loc
     }
 
-    /// Lower the methods with a body that `owner`, the AST item at `index`,
-    /// declares.
+    /// Lower the methods that `owner`, the AST item at `index`, declares.
     fn lower_methods(
         &mut self,
         owner: impl Into<ScopeOwner<'db>>,
@@ -406,21 +396,7 @@ impl<'db> SemanticIndexBuilder<'db> {
     fn lower_interface(&mut self, i: &ast::InterfaceDef, index: usize) {
         let loc = self.alloc(&i.name, InterfaceLoc::new, ItemSource::Item(index), None);
         self.push_item_scope(loc, ScopeKind::Class, Some(i.name.clone()), i.span);
-        self.lower_methods(loc, index, &i.default_methods);
-        // A required signature is the same kind of item, just bodyless. With no
-        // body to walk it opens no scope, but the names it declares are checked
-        // like a body's.
-        for m in &i.required_methods {
-            self.reject_root_generics(&m.generic_params);
-            for param in &m.params {
-                self.reject_root_name(&param.name, param.name_span);
-            }
-            let source = ItemSource::Required(Box::new(required_method(m)));
-            let method = self.alloc(&m.name, FunctionLoc::new, source, Some(loc.into()));
-            self.index.item_tree[&ScopeOwner::Interface(loc)]
-                .methods
-                .push(method);
-        }
+        self.lower_methods(loc, index, &i.methods);
 
         // An interface is a contract, not a data type: neither it nor its
         // fields take attributes.
@@ -441,15 +417,15 @@ impl<'db> SemanticIndexBuilder<'db> {
             .associated_types
             .iter()
             .map(|a| (&a.name, a.name_span, DefinitionKind::AssociatedType));
-        let required = i
-            .required_methods
-            .iter()
-            .map(|m| (&m.name, m.name_span, DefinitionKind::Method));
+        // Of a required and a default method of one name, the default is the
+        // duplicate.
+        let (required, defaults): (Vec<_>, Vec<_>) =
+            i.methods.iter().partition(|m| m.body.is_none());
         self.emit_duplicate_diagnostics(
             fields
                 .chain(associated_types)
-                .chain(required)
-                .chain(method_names(&i.default_methods)),
+                .chain(method_names(required))
+                .chain(method_names(defaults)),
         );
 
         self.pop_scope();
@@ -502,11 +478,11 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 }
 
-fn method_names(
-    methods: &[ast::FunctionDef],
-) -> impl Iterator<Item = (&Name, TextRange, DefinitionKind)> {
+fn method_names<'a>(
+    methods: impl IntoIterator<Item = &'a ast::FunctionDef>,
+) -> impl Iterator<Item = (&'a Name, TextRange, DefinitionKind)> {
     methods
-        .iter()
+        .into_iter()
         .map(|m| (&m.name, m.name_span, DefinitionKind::Method))
 }
 

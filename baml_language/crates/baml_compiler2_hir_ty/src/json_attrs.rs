@@ -18,6 +18,8 @@ use text_size::TextRange;
 
 use crate::{
     diagnostics::TirTypeError,
+    facts::{uncached_alias_def, unfold_alias_with},
+    impls::is_json_alias,
     tags::{StdlibTags, checked_class_tags, stdlib_tags},
 };
 
@@ -221,19 +223,15 @@ pub fn class_errors<'db>(
     errors
 }
 
-/// `ty`, or the type an alias of it resolves to.
+/// `ty` with its aliases followed, save that `json` stays the alias it is.
 fn resolved(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
-    let mut seen = Vec::new();
-    let mut current = ty.clone();
-    while let Ty::TypeAlias(head) = &current
-        && !is_json(db, &current)
-        && !seen.contains(head)
-        && let Some(value) = crate::facts::uncached_alias_def(db, head)
-    {
-        seen.push(head.clone());
-        current = value;
-    }
-    current
+    unfold_alias_with(ty.clone(), |head| {
+        if is_json_alias(db, head) {
+            None
+        } else {
+            uncached_alias_def(db, head)
+        }
+    })
 }
 
 /// Whether `ty` is `map<string, json>`, through any aliases.
@@ -247,7 +245,7 @@ fn is_json_object(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
 }
 
 fn is_json(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
-    matches!(ty, Ty::TypeAlias(head) if crate::impls::is_json_alias(db, head))
+    matches!(ty, Ty::TypeAlias(head) if is_json_alias(db, head))
 }
 
 /// The literal `ty` is, through any aliases.

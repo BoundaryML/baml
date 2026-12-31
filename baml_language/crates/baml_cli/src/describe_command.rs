@@ -397,15 +397,11 @@ fn workspace_local_prefix(
     local_path: &str,
 ) -> String {
     let first_seg = local_path.split('.').next().unwrap_or(local_path);
-    let shadowed_by_dep = first_seg == baml_compiler2_hir::package::ROOT_SEGMENT
-        || baml_compiler2_hir::package::dependency_named(
-            db,
-            member_root,
-            &baml_db::Name::new(first_seg),
-        )
-        .is_some();
+    let names_package =
+        baml_compiler2_hir::package::path_package(db, member_root, &baml_db::Name::new(first_seg))
+            .is_some();
     let candidate = format!("{member_name}.{local_path}");
-    if shadowed_by_dep || builtin_target_exists(db, member_root, all_files, &candidate) {
+    if names_package || builtin_target_exists(db, member_root, all_files, &candidate) {
         format!(
             "{member_name}.{}",
             baml_compiler2_hir::package::ROOT_SEGMENT

@@ -13,27 +13,26 @@
 //! [`definition_of`]: a root served from its interface has rows, not items,
 //! whatever files it happens to carry.
 
-use baml_base::{Name, SourceFile, SourceRoot};
+use baml_base::{Name, SourceRoot};
 use baml_compiler2_ast::ImplOrigin;
 use baml_compiler2_hir::{
     contributions::Definition,
-    file_package::file_package,
     item_data::{self, MethodOwner},
     loc::{ClassLoc, DeclRef, FunctionLoc, ImplLoc},
     package::{is_served_from_interface, package_items},
-    type_ref::{TypeRefId, TypeRefStore},
 };
 use baml_type::{DeclName, Interface, ParamTy, Ty};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::{
     extern_loc::{
-        AliasRef, ClassRef, ClassRowBody, EnumRef, ImplRef, InterfaceRef, extern_alias_row,
-        extern_class_row, extern_enum_row, extern_impl_row, extern_interface_row,
-        mounted_alias_loc, mounted_class_loc, mounted_enum_loc, mounted_interface_loc,
+        AliasRef, ClassRef, EnumRef, ImplRef, InterfaceRef, extern_alias_row, extern_class_row,
+        extern_enum_row, extern_impl_row, extern_interface_row, mounted_alias_loc,
+        mounted_class_loc, mounted_enum_loc, mounted_interface_loc,
     },
     facts::definition_of,
     lower::{class_qualified_name, qualify_def, resolve_class_fields},
+    package_interface::ExportedClassBody,
 };
 
 // ── Head → ref ───────────────────────────────────────────────────────────────
@@ -143,23 +142,6 @@ pub fn interface_head<'db>(
         DeclRef::Source(interface) => crate::lower::interface_qualified_name(db, interface),
         DeclRef::External(interface) => interface.head(db).clone(),
     }
-}
-
-/// The interface a constraint written in `file` names.
-pub(crate) fn written_interface_head(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    type_refs: &TypeRefStore,
-    target: TypeRefId,
-) -> Option<DeclName> {
-    let package = file_package(db, file);
-    crate::interfaces::resolve_ref_to_interface_name(
-        db,
-        type_refs,
-        target,
-        package_items(db, package.root),
-        &package.namespace_path,
-    )
 }
 
 // ── Enumerators ──────────────────────────────────────────────────────────────
@@ -330,8 +312,8 @@ pub fn class_crossing<'db>(
     let rust_type = match class {
         DeclRef::Source(class) => item_data::class_data(db, class).rust_type,
         DeclRef::External(class) => match extern_class_row(db, class).body {
-            ClassRowBody::RustType(kind) => Some(*kind),
-            ClassRowBody::Fields(_) => None,
+            ExportedClassBody::RustType(kind) => Some(*kind),
+            ExportedClassBody::Fields(_) => None,
         },
     };
     match rust_type {
@@ -393,7 +375,12 @@ fn impl_block_head<'db>(
     block: ImplLoc<'db>,
 ) -> Option<DeclName> {
     let data = item_data::impl_block_data(db, block);
-    written_interface_head(db, block.file(db), &data.type_refs, data.interface_target)
+    crate::interfaces::written_interface_head(
+        db,
+        block.file(db),
+        &data.type_refs,
+        data.interface_target,
+    )
 }
 
 /// Find the in-body `implements <interface_head>` block declared directly inside
@@ -843,7 +830,14 @@ fn source_required_heads<'db>(
     let data = item_data::interface_data(db, interface);
     data.requires
         .iter()
-        .map(|&target| written_interface_head(db, interface.file(db), &data.type_refs, target))
+        .map(|&target| {
+            crate::interfaces::written_interface_head(
+                db,
+                interface.file(db),
+                &data.type_refs,
+                target,
+            )
+        })
         .collect()
 }
 
@@ -922,7 +916,7 @@ fn source_required_settle<'db>(
 /// over the interface's own frame. The other targets are not lowered.
 ///
 /// An exported row lists its whole closure rather than its direct targets.
-pub(crate) fn interface_required<'db>(
+pub fn interface_required<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
     wanted: &dyn Fn(&DeclName) -> bool,
@@ -993,6 +987,29 @@ pub fn interface_field_names<'db>(
     interface: InterfaceRef<'db>,
 ) -> Vec<Name> {
     declared_field_names(db, interface).cloned().collect()
+}
+
+/// The class field behind `interface_field` of the interface `block`
+/// implements: the one its `field as class_field` link names, else the class
+/// field of the same name.
+pub fn backing_field<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    block: ImplRef<'db>,
+    interface_field: &Name,
+) -> Name {
+    let linked = match block {
+        DeclRef::Source(block) => item_data::impl_block_data(db, block)
+            .field_links
+            .iter()
+            .find(|link| link.interface_field == *interface_field)
+            .map(|link| &link.class_field),
+        DeclRef::External(block) => extern_impl_row(db, block)
+            .field_links
+            .iter()
+            .find(|(field, _)| field == interface_field)
+            .map(|(_, class_field)| class_field),
+    };
+    linked.unwrap_or(interface_field).clone()
 }
 
 /// The declared type of the interface's field `index` (in

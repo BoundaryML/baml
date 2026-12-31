@@ -555,7 +555,7 @@ impl<'db> InferenceContext<'db> {
         // determined once `Self` is known.
         let qself_plain = self.materialize_ty(&qself);
         let interface_plain = self.materialize_ty(&interface);
-        let (determination, diagnostics) = crate::interfaces::determine_member_interface_with_facts(
+        let determination = crate::interfaces::determine_member_interface(
             self.viewer(),
             &self.facts,
             &qself_plain,
@@ -563,9 +563,6 @@ impl<'db> InferenceContext<'db> {
             member,
             crate::interfaces::MemberNamespace::Value,
         );
-        for error in diagnostics {
-            self.report_error(anchors.interface, error);
-        }
         let value = match determination {
             Determination::Determined(realized) => {
                 let head = (&realized.name, written_args.to_vec());
@@ -585,6 +582,13 @@ impl<'db> InferenceContext<'db> {
             Determination::Undeclared { .. }
             | Determination::Ambiguous(_)
             | Determination::InvalidBase => None,
+            Determination::QualifierNotInterface => {
+                self.report_error(
+                    anchors.interface,
+                    TirTypeError::NonInterfaceProjectionQualifier,
+                );
+                return Ty::error();
+            }
             // An already-poisoned input was reported where it was lowered.
             Determination::Poisoned => return Ty::error(),
         };
@@ -699,11 +703,7 @@ impl<'db> InferenceContext<'db> {
         record_at: ExprId,
     ) -> Ty {
         let frame = callable_generic_frame(self.db, method);
-        let position = if self.is_reflect_package_function_lookup(method) {
-            crate::lower::TypePosition::ExtractionContract
-        } else {
-            crate::lower::TypePosition::Existential
-        };
+        let position = self.type_arg_position(method);
         // A static class method supplies the whole declared frame at the
         // call site: owner params first, then its own. A qualifier that pins
         // the owner prefix leaves only the method's suffix writable.
@@ -805,7 +805,7 @@ impl<'db> InferenceContext<'db> {
         if matches!(qself.kind(), InferTy::EnumVariant(..)) {
             return None;
         }
-        let (determination, _) = crate::interfaces::determine_member_interface_with_facts(
+        let determination = crate::interfaces::determine_member_interface(
             self.viewer(),
             &self.facts,
             &rendered_plain(&qself),
@@ -837,6 +837,7 @@ impl<'db> InferenceContext<'db> {
             }
             Determination::Undeclared { .. }
             | Determination::SubjectDoesNotImplementQualifier { .. }
+            | Determination::QualifierNotInterface
             | Determination::InvalidBase
             | Determination::Poisoned => None,
         }
@@ -1166,62 +1167,31 @@ impl<'db> InferenceContext<'db> {
         })
     }
 
-    /// The type a read of global `binding` has: its annotation when it has
-    /// one — read without inferring the initializer, which is what lets an
-    /// annotated global appear in its own initializer's call graph — else
-    /// the initializer's type, widened like any binding site.
-    ///
-    /// `None` (after diagnosing) when an unannotated global's type depends
-    /// on itself.
-    pub(super) fn global_value_ty(
-        &mut self,
-        binding: crate::extern_loc::GlobalRef<'db>,
-    ) -> Option<Ty> {
-        let binding = match binding {
-            DeclRef::Source(binding) => binding,
-            DeclRef::External(binding) => {
-                return Some(Ty::from_plain(
-                    &crate::extern_loc::extern_let_row(self.db, binding).ty,
-                ));
+    /// The type a read of global `binding` has; `None` for one that has none
+    /// ([`crate::globals::global_value_type_as_written`]).
+    pub(super) fn global_value_ty(&self, binding: crate::extern_loc::GlobalRef<'db>) -> Option<Ty> {
+        match binding {
+            DeclRef::Source(binding) => {
+                crate::globals::global_value_type_as_written(self.db, binding)
             }
-        };
-        if let Some(declared) = crate::lower::let_type_as_written(self.db, binding) {
-            return Some(declared.as_ty().clone());
+            DeclRef::External(binding) => Some(Ty::from_plain(
+                &crate::extern_loc::extern_let_row(self.db, binding).ty,
+            )),
         }
-        if self.owner == BodyOwnerId::Let(binding) || let_owner_is_in_flight(self.db, binding) {
-            // A source global's type can only depend on itself through
-            // references its initializer (or a function it reaches) makes,
-            // and each of those is an initialization edge: the cycle is
-            // reported once, deterministically, as E0181 by
-            // `crate::globals`. Reporting it here too would be order-
-            // dependent and would advise an annotation that cannot help.
-            return None;
-        }
-        // The initializer's own type is the EXPRESSION type, so a fresh
-        // literal arrives unwidened - `let n = 5` would bind `5` and
-        // `n.to_string()` would be E0007 on a type with no members. A
-        // top-level let is a binding site like any other, so
-        // `global_value_type` widens it (an annotation is how a global opts
-        // out), and the package interface exports the same type.
-        crate::globals::global_value_type_as_written(self.db, binding)
     }
 
     /// The type of the tagged-template body parameter a path starts at, if its
     /// first segment names one and the path is read in scope at all — a path
     /// the compiler wrote into a language package (`PathHead::Lang`) is not.
-    fn template_param_head_ty(&self, head: PathHead, segments: &[baml_type::Name]) -> Option<Ty> {
+    pub(super) fn template_param_head_ty(
+        &self,
+        head: PathHead,
+        segments: &[baml_type::Name],
+    ) -> Option<Ty> {
         match head {
             PathHead::Lang(_) => None,
             PathHead::Package(_) | PathHead::Plain => self.template_param_ty(segments.first()?),
         }
-    }
-
-    pub(super) fn template_param_heads(
-        &self,
-        head: PathHead,
-        segments: &[baml_type::Name],
-    ) -> bool {
-        self.template_param_head_ty(head, segments).is_some()
     }
 
     /// Whether a path goes on from a name that is also a top-level `let` of

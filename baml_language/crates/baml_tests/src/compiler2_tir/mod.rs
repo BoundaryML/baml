@@ -952,61 +952,22 @@ pub(crate) mod support {
         }
     }
 
-    /// The dump's fully qualified item name: `package` (the file's package as
-    /// the program spells it — a package scope carries only a declared name,
-    /// which an unnamed workspace lacks) followed by the enclosing scopes.
+    /// The dump's fully qualified item name: `module`, the file's package and
+    /// namespace as the program spells them, followed by the enclosing scopes.
     fn qualified_name(
-        scopes: &[baml_compiler2_hir::scope::Scope<'_>],
-        scope_idx: usize,
-        package: &str,
+        index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
+        scope: baml_compiler2_hir::scope::FileScopeId,
+        module: &str,
     ) -> String {
-        let mut parts = Vec::new();
-        let mut cur = scope_idx;
-        loop {
-            let s = &scopes[cur];
-            match s.kind {
-                ScopeKind::Project => break,
-                ScopeKind::File => {}
-                ScopeKind::Package => parts.push(package.to_string()),
-                _ => {
-                    if let Some(ref name) = s.name {
-                        parts.push(name.to_string());
-                    }
-                }
-            }
-            if let Some(parent) = s.parent {
-                cur = parent.index() as usize;
-            } else {
-                break;
-            }
-        }
-        parts.reverse();
-        parts.join(".")
-    }
-
-    /// What each free function of a package may throw, by its dotted name.
-    fn package_throw_facts(
-        db: &ProjectDatabase,
-        root: baml_base::SourceRoot,
-    ) -> std::collections::BTreeMap<baml_base::Name, std::collections::BTreeSet<baml_type::Ty>>
-    {
-        let items = baml_compiler2_hir::package::package_items(db, root);
-        let mut facts = std::collections::BTreeMap::new();
-        for (namespace, names) in &items.namespaces {
-            for definition in names.values.values() {
-                let baml_compiler2_hir::contributions::Definition::Function(function) = definition
-                else {
-                    continue;
-                };
-                let name = &baml_compiler2_hir::item_data::function_data(db, *function).name;
-                let path: Vec<&str> = namespace.iter().chain([name]).map(|s| s.as_str()).collect();
-                facts.insert(
-                    baml_base::Name::new(path.join(".")),
-                    baml_compiler2_hir_ty::package_interface::runtime_throw_facts(db, *function),
-                );
-            }
-        }
-        facts
+        let enclosing = index.ancestor_scopes(scope);
+        let names = enclosing
+            .iter()
+            .rev()
+            .filter_map(|id| index.scopes[id.index() as usize].name.as_deref());
+        std::iter::once(module)
+            .chain(names)
+            .collect::<Vec<_>>()
+            .join(".")
     }
 
     /// Render a file's TIR output in the same format as the onion skin tool.
@@ -1016,20 +977,11 @@ pub(crate) mod support {
         let index = baml_compiler2_hir::file_semantic_index(db, file);
 
         let pkg_info = baml_compiler2_hir::file_package::file_package(db, file);
-        let pkg_id = pkg_info.root;
 
-        // Pre-compute throw sets for the package
-        let throw_sets = package_throw_facts(db, pkg_id);
-
-        let mut class_cycle_map = std::collections::HashMap::new();
-        for members in baml_compiler2_hir_ty::lower::package_class_cycles(db, pkg_id) {
-            let cycle = baml_type::decl_cycles::ClassCycleInfo {
-                members: members.clone(),
-            };
-            for member in members {
-                class_cycle_map.insert(member.clone(), cycle.cycle_path(|decl| vp.path(decl)));
-            }
-        }
+        let module = std::iter::once(vp.display_label(pkg_info.root).to_string())
+            .chain(pkg_info.namespace_path.iter().map(ToString::to_string))
+            .collect::<Vec<_>>()
+            .join(".");
         for (i, scope) in index.scopes.iter().enumerate() {
             let scope_id = index.scope_ids[i];
             let kind_str = match &scope.kind {
@@ -1041,12 +993,7 @@ pub(crate) mod support {
                 ScopeKind::TypeAlias => "type",
                 _ => continue,
             };
-            let fqn = qualified_name(
-                &index.scopes,
-                i,
-                &baml_compiler2_hir_ty::render::Viewpoint::canonical(db)
-                    .display_label(pkg_info.root),
-            );
+            let fqn = qualified_name(index, scope_id.file_scope_id(db), &module);
 
             // ── Structural scopes (class/enum/type alias) ───────────
             if matches!(
@@ -1106,21 +1053,6 @@ pub(crate) mod support {
                                     }
                                 }
                                 writeln!(output, "}}").ok();
-                                // Render class cycle diagnostic if applicable
-                                let qn = baml_type::DeclName::in_root(
-                                    pkg_info.root,
-                                    pkg_info.namespace_path.clone(),
-                                    name.clone(),
-                                );
-                                if let Some(cycle_path) = class_cycle_map.get(&qn) {
-                                    let start = u32::from(scope.range.start());
-                                    let end = u32::from(scope.range.end());
-                                    writeln!(
-                                        output,
-                                        "  !! {start}..{end}: class cycle: {cycle_path}"
-                                    )
-                                    .ok();
-                                }
                                 break;
                             }
                         }
@@ -1166,7 +1098,7 @@ pub(crate) mod support {
                 continue;
             };
 
-            let mut func_body_opt: Option<std::sync::Arc<FunctionBody>> = None;
+            let mut expr_body = None;
             let mut sig_display = String::new();
             if matches!(scope.kind, ScopeKind::Function) {
                 // The authoritative scope→item link (replaces the fragile
@@ -1175,7 +1107,7 @@ pub(crate) mod support {
                     scope.owner
                 {
                     let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
-                    func_body_opt = Some(baml_compiler2_hir::body::function_body(db, func_loc));
+                    expr_body = baml_compiler2_hir::body::body(db, func_loc.into());
                     let sig = baml_compiler2_hir_ty::lower::function_signature(db, func_loc);
 
                     let gp = &func_data.generic_params;
@@ -1207,35 +1139,22 @@ pub(crate) mod support {
                         })
                         .collect();
                     let ret = sig.ret.render_with(&vp);
-                    // Inferred throws from the package transitive throw set.
-                    let inferred_throws: Option<String> = {
-                        let key = baml_base::Name::new(&*fqn);
-                        throw_sets
-                            .get(&key)
-                            .filter(|facts| !facts.is_empty())
-                            .map(|facts| {
-                                let types: Vec<String> =
-                                    facts.iter().map(|f| f.render_with(&vp)).collect();
-                                types.join(" | ")
-                            })
-                    };
                     // "Written a clause?" is a source-level question, so the
                     // display reads the syntax side; the signature itself
-                    // carries only the effective type.
-                    let clause_written =
-                        baml_compiler2_hir::item_data::elaborated_function_data(db, func_loc)
-                            .throws
-                            .is_some();
-                    let throws = match (clause_written, &inferred_throws) {
-                        (true, Some(inferred)) => {
-                            format!(" throws {} infers {inferred}", sig.throws.render_with(&vp))
-                        }
-                        (true, None) => format!(" throws {}", sig.throws.render_with(&vp)),
-                        (false, Some(inferred)) => format!(" throws {inferred}"),
-                        (false, None) => " throws never".to_string(),
+                    // carries only the effective type. An omitted clause shows
+                    // as `never`, whatever the body throws.
+                    let clause_written = baml_compiler2_hir::item_data::function_data(db, func_loc)
+                        .throws
+                        .is_some();
+                    let throws = if clause_written {
+                        sig.throws.render_with(&vp)
+                    } else {
+                        "never".to_string()
                     };
-                    sig_display =
-                        format!("{generics_display}({}) -> {ret}{throws}", params.join(", "));
+                    sig_display = format!(
+                        "{generics_display}({}) -> {ret} throws {throws}",
+                        params.join(", ")
+                    );
                 }
             }
 
@@ -1245,14 +1164,6 @@ pub(crate) mod support {
             }
 
             writeln!(output, "{kind_str} {fqn}{sig_display} {{").ok();
-
-            let expr_body = func_body_opt.as_ref().and_then(|fb| {
-                if let FunctionBody::Expr(body) = fb.as_ref() {
-                    Some(body)
-                } else {
-                    None
-                }
-            });
 
             if let Some(body) = expr_body
                 && let Some(root) = body.root_expr
@@ -1270,9 +1181,11 @@ pub(crate) mod support {
                 let source_map = baml_compiler2_hir::body::body_source_map(db, owner);
                 let type_ref_spans =
                     baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, owner);
+                let file_vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
                 let mut rendered = Vec::new();
                 for diagnostic in &inference.diagnostics {
-                    rendered.push(diagnostic.render(db, file, source_map, type_ref_spans.as_ref()));
+                    let rd = diagnostic.render(db, file, source_map, type_ref_spans.as_ref());
+                    rendered.push((rd.range, rd.severity, rd.error.render(&file_vp)));
                 }
                 if let baml_compiler2_hir::body::BodyOwnerId::Function(func_loc) = owner {
                     let defaults_owner =
@@ -1283,12 +1196,8 @@ pub(crate) mod support {
                     let defaults_spans =
                         baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, defaults_owner);
                     for diagnostic in &defaults.diagnostics {
-                        rendered.push(diagnostic.render(
-                            db,
-                            file,
-                            defaults_map,
-                            defaults_spans.as_ref(),
-                        ));
+                        let rd = diagnostic.render(db, file, defaults_map, defaults_spans.as_ref());
+                        rendered.push((rd.range, rd.severity, rd.error.render(&file_vp)));
                     }
                     for (range, error) in
                         baml_compiler2_hir_ty::defaults::parameter_default_diagnostics(db, func_loc)
@@ -1299,22 +1208,21 @@ pub(crate) mod support {
                                 ),
                             )
                     {
-                        rendered.push(baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                            message: error.render(&vp),
-                            error,
+                        rendered.push((
                             range,
-                            severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                            related: Vec::new(),
-                        });
+                            baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                            error.render(&vp),
+                        ));
                     }
                 }
-                rendered.sort_by_key(|rd| (rd.range.start(), rd.range.end()));
-                for rd in &rendered {
-                    let marker = match rd.severity {
+                rendered.sort_by_key(|(range, ..)| (range.start(), range.end()));
+                for (range, severity, message) in &rendered {
+                    let marker = match severity {
                         baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error => "!!",
                         baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning => "??",
                     };
-                    writeln!(output, "  {marker} {rd}").ok();
+                    let (start, end) = (u32::from(range.start()), u32::from(range.end()));
+                    writeln!(output, "  {marker} {start}..{end}: {message}").ok();
                 }
             }
 
@@ -2237,7 +2145,7 @@ pub(crate) mod support {
                 .map(|id| type_ref_to_string(&func.type_refs, id, &prefix, &local_type_names))
                 .unwrap_or_else(|| "?".into());
             let func_body = baml_compiler2_hir::body::function_body(db, loc);
-            let body_kind = match func_body.as_ref() {
+            let body_kind = match func_body {
                 baml_compiler2_hir::body::FunctionBody::Expr(_) => "expr",
                 baml_compiler2_hir::body::FunctionBody::Builtin(_) => "builtin",
                 baml_compiler2_hir::body::FunctionBody::Missing => "missing",
@@ -2251,7 +2159,7 @@ pub(crate) mod support {
                 body_kind
             )
             .ok();
-            if let baml_compiler2_hir::body::FunctionBody::Expr(body) = func_body.as_ref() {
+            if let baml_compiler2_hir::body::FunctionBody::Expr(body) = func_body {
                 if let Some(root) = body.root_expr {
                     writeln!(output, " {{").ok();
                     writeln!(
@@ -2292,7 +2200,7 @@ pub(crate) mod support {
                     parent.name.as_ref().map(|n| n.to_string())
                 })
                 .unwrap_or_else(|| "?".into());
-            let params: Vec<&str> = bindings.params.iter().map(|(n, _)| n.as_str()).collect();
+            let params: Vec<&str> = bindings.params.iter().map(|n| n.as_str()).collect();
             let capture_names: Vec<&str> =
                 bindings.captures.iter().map(|(n, _)| n.as_str()).collect();
             writeln!(
@@ -2325,7 +2233,7 @@ pub(crate) mod support {
             })
             .unwrap_or_else(|| panic!("function `{function_name}` not found"));
         let func_body = baml_compiler2_hir::body::function_body(db, func_loc);
-        let body = match func_body.as_ref() {
+        let body = match func_body {
             FunctionBody::Expr(body) => body,
             _ => panic!("function `{function_name}` has no expression body"),
         };

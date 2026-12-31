@@ -105,8 +105,8 @@ fn checked_declaration<'db>(
             TirTypeError::InvalidTraceHook { message },
         )
     };
-    let target_body = baml_compiler2_hir::body::function_body(db, function);
-    let FunctionBody::Expr(target_body) = target_body.as_ref() else {
+    let FunctionBody::Expr(target_body) = baml_compiler2_hir::body::function_body(db, function)
+    else {
         return Err(vec![invalid(
             "The target has no BAML body.\n\
              help: Attach the hook to a function with a BAML body.",
