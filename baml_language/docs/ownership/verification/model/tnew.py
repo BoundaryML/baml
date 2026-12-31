@@ -1,6 +1,13 @@
-"""Corner cases of the newer rules: await, copies, unnamed values, global, defer. (program, accepted?)"""
+"""Corner cases of the newer rules: await, copies, unnamed values, global, defer, throw.
+(program, accepted?, does the interpreter see it go wrong?) An accepted one must run clean."""
 import sys
 from fuzz import *
+L='class L { mut l: int[]\n implements baml.Drop { function drop(last self) -> void throws never { print(self.l); } } }\n'
+C2='class C2 { mut a: int[] mut b: int[] }\nfunction get(c: C2) -> C2 lends { c } { lend c }\n'
+K='class K { mut run: () -> void }\n'
+ONCE='() -> |own xs| { archive(own xs); }'
+IX='function index(own q: int[]) -> int { 0 }\n'
+G='function grow2(mut a: int[]) -> int { a.push(3); 1 }\n'
 P={
 'future in a class, copied':('class Box { job: Future<int> }\nscope { own j = spawn { 1 }; own b = Box { job: j }; own c = b.clone(); }',0),
 'futures array copied':('scope { own js = [spawn { 1 }]; own c = js.clone(); }',0),
@@ -110,11 +117,123 @@ P={
 'after a drop, other functions may give self away':('class L { l: int[]\n implements baml.Drop { function drop(last self) -> void throws never { print(self.l); } }\n function done(own self) -> void { own k = self; } }\nprint(1);',1),
 'drop of an object made of borrows':('class V { mut l: int[]\n implements baml.Drop { function drop(last self) -> void throws never { self.l.push(1); } } }\nborrow mut v = V { l: mut xs };\nprint(v.l);',0),
 'borrow a loan out of a scope':('borrow a = { borrow z = zip(xs, ys); z };',0),
+# changing through what is only a look, or frozen
+'class pattern mut from look':(C2+'own c = C2 { a: [1], b: [2] };\nborrow C2 { mut a, b } = get(c);\na.push(3);',0),
+'class pattern look from look':(C2+'own c = C2 { a: [1], b: [2] };\nborrow C2 { a, b } = get(c);\nprint(a, b, c);',0),
+'class pattern of literal, mut from look':(C2+'borrow C2 { mut a, b } = C2 { a: xs, b: ys };\na.push(3);',0),
+'class pattern of inner object':('class T { mut a: int[] mut k: T? }\nfunction inner2(mut c: T) -> T lends mut { mut c } { lend c.k }\nown t = T { a: [1], k: T { a: [2], k: null } };\nborrow T { mut a } = inner2(mut t);\nt.k.a.push(1);\nprint(a);',0),
+'class pattern keeps the lock':(C2+'function g2(mut c: C2) -> C2 lends { mut c } { defer { c.a.push(1); } lend c }\nown c = C2 { a: [1], b: [2] };\nborrow C2 { a } = g2(mut c);\nprint(c.a);\nprint(a);',0),
+'list pattern keeps the lock':('function g2(mut c: int[][]) -> int[][] lends { mut c } { defer { c[0].push(1); } lend c }\nown c = [[1]];\nif (borrow [a] = g2(mut c)) { print(c); print(a); }',0,1),
+'list pattern keeps the lock, borrow':('function g2(mut c: int[][]) -> int[][] lends { mut c } { defer { c[0].push(1); } lend c }\nown c = [[1]];\nborrow [a] = g2(mut c);\nprint(c);\nprint(a);',0,1),
+'look-only result as mut':('function mk() -> int[] lends { } { own q = [1]; lend q }\nreset(mut mk());',0,1),
+'look-only result as mut receiver':('function mk() -> int[] lends { } { own q = [1]; lend q }\nmk().push(1);',0),
+'assign part of look-only':('function mk() -> Cursor lends { } { own q = Cursor { items: [1], at: 0 }; lend q }\nmk().at = 3;',0),
+'frozen part of unnamed as mut':('reset(mut zip(xs, ys).first);',0,1),
+'frozen part of unnamed, method':('zip(xs, ys).first.push(1);',0,1),
+'frozen part of unnamed, assign':('zip(xs, ys).first = [1];',0,1),
+'mut part of unnamed':('zip(xs, ys).curr += 1;\nwrap(mut xs).items.push(1);',1),
+# a closure may do less than its type says, never more; lent for change, exactly that
+'once returned as a look':('function mk(own xs: int[]) -> () -> void { '+ONCE+' }\nown f = mk([1]);\nf();\nf();',0,1),
+'once returned as a look, with return':('function mk(own xs: int[]) -> () -> void { return '+ONCE+'; }',0),
+'expr arg kind':('function mk(own xs: int[]) -> once () -> void { '+ONCE+' }\nfunction twice(f: () -> void) -> void { f(); f(); }\ntwice(mk([1]));',0,1),
+'view field kind':(K+'borrow k = K { run: '+ONCE+' };',0),
+'view field kind, named':(K+'own f = '+ONCE+';\nborrow k = K { run: f };',0),
+'view field kind, call':(K+'function mk(own xs: int[]) -> once () -> void { '+ONCE+' }\nborrow k = K { run: mk([1]) };',0),
+'lend kind':('function mk(mut p: int[]) -> () -> void lends { mut p } { borrow mut f = () -> |mut p| { p.push(1); }; lend f }',0),
+'lend kind, in place':('function mk(mut p: int[]) -> () -> void lends { mut p } { lend () -> |mut p| { p.push(1); } }',0),
+'lend mut exact':('function mk() -> once () -> void lends mut { } { own f = () -> { print(1); }; defer { f(); f(); } lend f }',0),
+'lend union exact':('class A2 { x: int[] }\nclass B2 { y: int[] }\nfunction g(mut a: A2) -> A2 | B2 lends mut { mut a } { lend a }',0),
+'lend union look':('class A2 { x: int[] }\nclass B2 { y: int[] }\nfunction g(a: A2) -> A2 | B2 lends { a } { lend a }',1),
+'view mut union exact':('class A2 { x: int[] }\nclass B2 { y: int[] }\nclass H2 { mut u: A2 | B2 }\nown a = A2 { x: [1] };\nborrow mut h = H2 { u: mut a };\nh.u = B2 { y: [1] };\ndrop h;\nprint(a.x);',0),
+'closure param kind':('borrow g = (f: () -> void) -> { f(); f(); };\ng('+ONCE+');',0,1),
+'mixed list kind':('own fs = ['+ONCE+', () -> { print(1); }];\nborrow f = fs[0];\nf();\nf();',0,1),
+'list decl kind':('own fs: (() -> void)[] = ['+ONCE+'];\nborrow f = fs[0];\nf();\nf();',0,1),
+'list param kind':('function g(fs: (() -> void)[]) -> void { borrow f = fs[0]; f(); f(); }\ng(['+ONCE+']);',0,1),
+'push kind':('own fs = [() -> { print(1); }];\nfs.push('+ONCE+');\nborrow f = fs[0];\nf();\nf();',0),
+'mut list exact':('function g(mut fs: (once () -> void)[], own ys: int[]) -> void { fs.push(() -> |own ys| { archive(own ys); }); }\nown fs = [() -> { print(1); }];\ng(mut fs, own ys);',0),
+'generic kind':('function pick<T>(own a: T, own b: T) -> T { b }\nown f = pick(() -> { print(1); }, '+ONCE+');\nf();\nf();',0,1),
+'for_each once':('xs.for_each((q) -> |own ys| { archive(own ys); });',0,1),
+'assign to a part of a loan, kind':(K+'function k2(mut k: K) -> K lends mut { mut k } { lend k }\nown k = K { run: () -> { print(1); } };\nk2(mut k).run = '+ONCE+';\nk.run();\n',0),
+'mutex exact':('function g(m: Mutex<once () -> void>, own ys: int[]) -> void { borrow mut f = m.lock(); f = () -> |own ys| { archive(own ys); }; }\nown m2 = Mutex.new(() -> { print(1); });\ng(m2, own ys);',0),
+# what is inside `[ ]` and in a call runs once, and first
+'index of temp gives':(IX+'print(xs.clone()[index(own ys)]);\nprint(ys);',0,1),
+'index of temp gives, fine':(IX+'print(xs.clone()[index(own ys)]);',1),
+'index gives its base':(IX+'print(smallest(xs, ys)[index(own ys)]);',0,1),
+'index of place once':(IX+'print(xs[index(own ys)]);',1),
+'index receiver once':(IX+'own c = [[1]];\nc[index(own ys)].push(1);',1),
+'index mut arg once':(IX+'own c = [[1]];\nreset(mut c[index(own ys)]);',1),
+'index own copy arg once':('function two(own k: int) -> void { print(k); }\n'+IX+'two(own xs[index(own ys)]);',1),
+'index match once':(IX+'own c = [[1]];\nmatch (c[index(own ys)]) { borrow [a, b] => { print(a); }, _ => {} }',1),
+'index in loop':(IX+'own c = [[1]];\nfor (borrow q in c[index(own ys)]) { print(q); }',1),
+'index in loop cond':(IX+'while (xs[index(own ys)] > 0) { print(1); }',0,1),
+'index pattern':(IX+C2+'own c = [C2 { a: [1], b: [2] }];\nborrow C2 { a, b } = c[index(own ys)];\nprint(a, b);',1),
+'index borrow':(IX+'own c = [[1]];\nborrow a = c[index(own ys)];\nprint(a);',1),
+'index assign':(IX+'own c = [[1]];\nc[index(own ys)] = [2];',1),
+'index lend':(IX+'function f(p: int[][], own q: int[]) -> int[] lends { p } { lend p[index(own q)] }\nown c = [[1]];\nprint(f(c, own ys));',1),
+'index view':(IX+'own c = [[1]];\nborrow z = [c[index(own ys)]];\nprint(z);',1),
+'index in closure':(IX+'own f = () -> |own ys, own xs| { print(xs[index(own ys)]); };\nf();',1),
+'receiver value once':('function id2(own q: int[]) -> int[] { q }\nprint(id2(own xs).length());',1),
+'receiver value once, own self':('function mk(own q: int[]) -> L { L { l: q } }\n'+L+'mk(own xs).drop();',1),
+'clone of temp gives':('function id2(own q: int[]) -> int[] { q }\nown a = id2(own xs).clone();\nprint(xs);',0,1),
+'read then give in one call':('print(xs, eat2(own xs));\nfunction eat2(own q: int[]) -> int { 1 }',0,1),
+'view then give in one call':('print([xs], eat2(own xs));\nfunction eat2(own q: int[]) -> int { 1 }',0,1),
+'view then give, closure':('borrow f = (a: int[][], b: int) -> { print(a); };\nf([xs], eat2(own xs));\nfunction eat2(own q: int[]) -> int { 1 }',0,1),
+'read then give, closure':('borrow f = (a: int[], b: int) -> { print(a); };\nf(xs, eat2(own xs));\nfunction eat2(own q: int[]) -> int { 1 }',0,1),
+'read then change in one call':('function bump(mut q: int[]) -> int { q.push(1); 1 }\nprint(xs, bump(mut xs));',1),
+# what a closure and a call hold, `throw`, `global`
+'local name':('borrow f = () -> { own xs = [2]; print(xs); };\nxs.push(3);\nf();',1),
+'local name later':('borrow f = () -> { print(xs); own xs = [2]; print(xs); };\nxs.push(3);\nf();',0,1),
+'local loop name':('borrow f = () -> { for (borrow xs in [[1]]) { print(xs); } };\nxs.push(3);\nf();',1),
+'arg ends':('borrow f = (x: int[][]) -> { print(x); };\nf([xs]);\nxs.push(1);',1),
+'arg loan':('borrow f = (x: int[]) -> { print(x); };\nf(made());\nf(smallest(xs, ys));\nxs.push(1);',1),
+'try read':('drop xs;\n{ print(xs); } catch { }',0,1),
+'try give':('{ archive(own xs); throw "a"; } catch { print(xs); }',0,1),
+'try ok':('{ own t = [1]; borrow b = t; throw "a"; } catch { print(xs); }\nxs.push(1);',1),
+'try fn':('function f(mut a: int[]) -> void { borrow mut b = a; b.push(1); throw "x"; }\n{ f(mut xs); } catch { xs.push(1); }\nprint(xs);',1),
+'global':('global K = [1];\nprint(K);\nfunction f() -> int[] lends { } { lend K }\nborrow a = f();\nprint(a, K);',1),
+'part of new value by pattern':('borrow k = { borrow [a] = [[1]]; a };\nprint(k);',0),
+'part of new value by class pattern':(C2+'borrow k = { borrow C2 { a } = C2 { a: [1], b: [2] }; a };\nprint(k);',0),
+'part of a lend by class pattern':(C2+'borrow k = { borrow C2 { a } = get(C2 { a: [1], b: [2] }); a };\nprint(k);',0),
+'arity':('archive(own xs, own ys);\nprint(ys);',0),
+'print, look then give':('print(xs, own xs);',0,1),
+'closure, look then give':('borrow f = (x: int[], y: int[]) -> { print(x, y); };\nf(xs, own xs);',0,1),
+'print, list then change':(G+'print([xs], grow2(mut xs));',0,1),
+'print, lent then change':(G+'print(tail(xs, ys), grow2(mut xs));',0,1),
+'closure, list then change':(G+'borrow f = (x: int[][], y: int) -> { print(x); };\nf([xs], grow2(mut xs));',0,1),
+'closure, lent then change':(G+'borrow f = (x: int[], y: int) -> { print(x); };\nf(tail(xs, ys), grow2(mut xs));',0,1),
+'closure, change then look':(G+'borrow f = (x: int[], y: int) -> { print(x); };\nf(xs, grow2(mut xs));\nxs.push(1);',1),
+'a local name hides a function':('function go() -> void { print(1); }\nown go = '+ONCE+';\ngo();\ngo();',0,1),
+'class pattern of a lock':('borrow Cursor { mut items } = Mutex.new(Cursor { items: [1], at: 0 }).lock();',0),
+'class pattern of a named mutex lock':('own q = Mutex.new(Cursor { items: [1], at: 0 });\nborrow Cursor { mut items } = q.lock();\nitems.push(1);',0),
+'match on lock':('own q = Mutex.new(Cursor { items: [1], at: 0 });\nmatch (q.lock()) { borrow Cursor { mut items } => { items.push(1); } }',1),
+'lock named then pattern':('own q = Mutex.new(Cursor { items: [1], at: 0 });\nborrow mut c = q.lock();\nborrow Cursor { mut items } = c;\nitems.push(1);',1),
+'frozen field of a union of three':('class A3 { p: int[] }\nclass B3 { p: int[] }\nclass D3 { mut p: int[] }\nown u: A3 | B3 | D3 = A3 { p: [1] };\nu.p.push(1);',0,1),
+'mut field of a union of three':('class A3 { mut p: int[] }\nclass B3 { mut p: int[] }\nclass D3 { mut p: int[] }\nown u: A3 | B3 | D3 = A3 { p: [1] };\nu.p.push(1);',1),
+'returned closure of a closure':('own mk = () -> |own xs| { () -> |own xs| { archive(own xs); } };\nown g: once () -> void = mk();\ng();',1),
+'closure result kind':('function g(own f: () -> (() -> void)) -> void { own h = f(); h(); h(); }\ng(() -> |own xs| { () -> |own xs| { archive(own xs); } });',0,1),
+'task error is caught':('{ scope { spawn |mut xs| { xs.push(1); throw "a"; }; } } catch { xs.push(2); }\nprint(xs);',1),
+'task error at await':('{ scope { own j = spawn { throw "a"; }; await j; xs.push(1); } } catch { xs.push(2); }',1),
+'throw in the middle of a call':('function boom() -> int { throw "a"; }\nfunction two(a: int[][], b: int) -> void { print(a); }\n{ own t = [1]; two([t, xs], boom()); } catch { xs.push(1); }\nprint(xs);',1),
+'throw while a loan waits':('function boom() -> int { throw "a"; }\n{ own t = [1]; print(tail(xs, t), boom()); } catch { xs.push(1); }\nxs.push(1);',1),
+'throw out of a loop':('{ for (borrow mut c in cars) { c.name = "b"; throw "a"; } } catch { cars.push(Car { name: "c" }); }\nprint(cars);',1),
+'given away before a throw in a loop':('{ while (n > 0) { archive(own xs); throw "a"; } } catch { print(xs); }',0,1),
+'global closure called':('global F = () -> { print(1); };\nF();\nF();',1),
+'global in a task':('global K = [1];\nscope { spawn { print(K); }; print(K); }\nglobal_spawn { print(K); };',1),
+'global dropped':('global K = [1];\ndrop K;',0),
+'global given':('global K = [1];\nown a = K;',0,1),
+'global changed under a borrow':('global K = [1];\nfunction r() -> void { borrow mut t = K; t = []; }\nborrow a = K;\nr();\nprint(a);',0,1),
+'index of a lent list':(IX+'borrow a = xs;\nprint(tail(xs, ys)[0], a);',1),
+'spread index':(IX+'own c = [[1]];\nown a = [...c[index(own ys)]];',1),
+'view of fresh temp into mut arg':('reset(mut { borrow y = xs; y });',0,1),
+'named closure for_each':('own show = (q: int) -> { print(q); };\nxs.for_each(show);',1),
+'named mut closure for_each':('borrow mut show = (q: int) -> |mut ys| { ys.push(q); };\nxs.for_each(show);',0,1),
+'loan of narrower closure':('function mk(own k: int[]) -> once () -> void lends { } { own f = () -> { print(1); }; lend f }\nborrow f = mk([1]);',1),
 }
 bad_=0
-for k,(s,w) in P.items():
+for k,(s,w,*wrong) in P.items():
     try: e=Checker(s,PP).check(GT)
     except Exception as x: e=[('CRASH',repr(x))]
-    g=(not e)==bool(w) and not (e and e[0][0]=='CRASH'); bad_+=not g
-    print('ok  ' if g else 'FAIL',k,e[:2] if not g or not w else '')
+    b=bad(s) if w or wrong else None
+    g=(not e)==bool(w) and bool(b)==bool(wrong) and not (e and e[0][0]=='CRASH'); bad_+=not g
+    print('ok  ' if g else 'FAIL',k,e[:2] if not g or not w else '',b or '')
 print(f'{len(P)} programs, {bad_} wrong'); sys.exit(bool(bad_))

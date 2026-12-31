@@ -385,9 +385,9 @@ def endVars : List Var → SState → Option SState
   | [], S => some S
   | x :: K, S => (endVar S x).bind (endVars K)
 
-/-- end of a block: end its names, then forget them -/
+/-- end of a block: end its names, newest first, then forget them -/
 def endBlock (K : List Var) (S : SState) : Option SState :=
-  (endVars K S).map fun S => { S with env := S.env.filter fun p => decide (p.1 ∉ K) }
+  (endVars K.reverse S).map fun S => { S with env := S.env.filter fun p => decide (p.1 ∉ K) }
 
 /-- names are not reused while known (shadowing is renamed away first) -/
 def canDeclare (S : SState) (x : Var) : Bool := (look S.env x).isNone && notLent S x
@@ -1105,10 +1105,13 @@ theorem R.forget {S σ} (K : List Var) (h : R S σ) (hd : ∀ x, x ∈ K → σ.
   · simp only [hx, if_true]; exact .inl ⟨hd x hx, by simp⟩
   · simp only [hx, if_false]; exact h.vars x
 
+theorem kills_reverse (σ : DState) (K : List Var) : σ.kills K.reverse = σ.kills K := by
+  simp [DState.kills]
+
 theorem endBlock_ok {K S S' σ} (h : R S σ) (he : endBlock K S = some S') : R S' (σ.kills K) := by
   simp only [endBlock, Option.map_eq_some_iff] at he
   obtain ⟨S1, h1, rfl⟩ := he
-  exact (endVars_ok h h1).forget K fun x hx => by simp [DState.kills, hx]
+  exact (kills_reverse σ K ▸ endVars_ok h h1).forget K fun x hx => by simp [DState.kills, hx]
 
 /-! ### weakening (where paths meet) -/
 
@@ -1933,6 +1936,8 @@ example : accepts (new 1 ;; .borrow 5 [⟨[0], .mut, [⟨.mut, 1, []⟩]⟩, ⟨
     .drop 5 ;; rd 1) = true := by decide
 -- §4 loaning a loan out of a block: `borrow x = { borrow mut y = foo.items; loan y[0] }`
 example : accepts (new 0 ;; .block [3] (bm 4 0 [items] ;; bm 3 4 [.idx]) ;; wr 3 ;; .drop 3 ;; wr 0) = true := by decide
+/-- a block's names end newest first, so a borrow may be of an owner made in the same block -/
+example : accepts (.block [] (new 0 ;; bo 1 0 ;; rd 1)) = true := by decide
 -- §8 a loop that borrows each element for change
 example : accepts (new 0 ;; .loop (bm 3 0 [items, .idx] ;; wr 3 [name]) ;; wr 0) = true := by decide
 -- §10 two tasks look; afterwards the owner may change it
