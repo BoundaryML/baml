@@ -3830,6 +3830,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     let opts = JsonReadOpts {
         aliased: aliased != 0,
         skip_top_custom_hook: false,
+        may_restart: false,
     };
     start_json_decode_text(w, &raw, &ty, opts, step)
 }
@@ -3851,6 +3852,7 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     let opts = JsonReadOpts {
         aliased: aliased != 0,
         skip_top_custom_hook: skip_top_custom_hook != 0,
+        may_restart: false,
     };
     match unsafe { JsonNode::from_baml_json(w, val, &ty, opts.aliased) } {
         Ok(node) => start_json_decode(w, &node, &ty, opts, step),

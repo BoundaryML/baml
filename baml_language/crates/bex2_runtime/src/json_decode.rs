@@ -755,6 +755,9 @@ struct Decoder<'n> {
     /// The next class or enum decodes by shape even if it has an override.
     skip_override: bool,
     extras: Option<&'static DecodeExtras>,
+    /// The value may be dropped and decoded again, so no instance may be made
+    /// that would run a `baml.Cleanup` when it is collected.
+    may_restart: bool,
     mode: Mode,
     /// From the root to the current value.
     path: Vec<Step<'n>>,
@@ -1085,6 +1088,10 @@ impl<'n> Decoder<'n> {
                 "cannot decode JSON into native class `{}`",
                 &**cls.name()
             )));
+        }
+        if self.may_restart && cls.cleanup().is_some() {
+            // Fatal, so that no other union member takes the value.
+            return self.fatal(String::new());
         }
         let JsonNode::Object(entries) = node else {
             return Err(self.fail(format_args!(
@@ -1479,6 +1486,7 @@ pub(crate) fn decode_node(
         aliased: opts.aliased,
         skip_override: opts.skip_top_custom_hook,
         extras,
+        may_restart: opts.may_restart,
         mode: Mode::Decode,
         path: Vec::new(),
         path_base: 0,
@@ -1508,7 +1516,8 @@ pub(crate) fn decode_node(
 // ============================================================================
 
 /// Decodes JSON text without building its tree, or returns `None` if that takes
-/// more than reading it once: a union, a call into BAML code, or any error. [`decode_node`]
+/// more than reading it once: a union, a call into BAML code, a class with a
+/// `baml.Cleanup`, or any error. [`decode_node`]
 /// then has the answer. What this does return is what `decode_node` would.
 pub(crate) fn decode_text(
     w: &mut OSWorker,
@@ -1663,6 +1672,7 @@ impl TextDecoder<'_> {
         let opts = JsonReadOpts {
             aliased: self.aliased,
             skip_top_custom_hook: false,
+            may_restart: true,
         };
         let (value, deferred) = decode_node(w, &node, ty, opts, Some(self.extras));
         w.pop_roots_to(deferred.r_pool);
@@ -1684,6 +1694,9 @@ impl TextDecoder<'_> {
         if !self.plain.iter().any(known) {
             if (self.extras.class_override)(w, class, type_args).is_some()
                 || cls.kind().contains(ClassKind::RUST)
+                // If this decode is dropped, so is the instance, and its cleanup
+                // would run although the program never saw it.
+                || cls.cleanup().is_some()
             {
                 return None;
             }

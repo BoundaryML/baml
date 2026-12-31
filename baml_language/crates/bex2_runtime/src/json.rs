@@ -31,6 +31,8 @@ pub(crate) const MAX_NESTING_MSG: &str = "value nests more than 128 levels deep"
 pub(crate) struct JsonReadOpts {
     pub(crate) aliased: bool,
     pub(crate) skip_top_custom_hook: bool,
+    /// The caller may drop the value and decode the document again.
+    pub(crate) may_restart: bool,
 }
 
 /// Relocation-safe O(1) active container cycle tracker backed by `OSWorker`
