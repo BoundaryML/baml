@@ -219,7 +219,10 @@ impl Command for BridgeArgs {
 
 impl AddBridgeArgs {
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
-        let scope = Scope::open(cx.project_dir.as_deref())?;
+        let scope = Scope::open(
+            cx.project_dir.as_deref(),
+            crate::project_load::Loading::Strict,
+        )?;
         let taken = outputs_of(&scope.packages);
         let package = scope.one(self.package.package.as_deref(), "baml bridge add")?;
         let toml_path = package.root.join("baml.toml");
@@ -426,7 +429,10 @@ fn add_language_bridge_to_manifest(
 impl BridgeBuildArgs {
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
         let reporter = Reporter::new();
-        let scope = Scope::open(cx.project_dir.as_deref())?;
+        let scope = Scope::open(
+            cx.project_dir.as_deref(),
+            crate::project_load::Loading::Strict,
+        )?;
         let outputs = outputs_of(&scope.packages);
         let package = scope.one(self.package.package.as_deref(), "baml bridge build")?;
         if self.language.is_none() && self.destination.is_none() {

@@ -37,10 +37,11 @@ use clap::Args;
 use serde::Serialize;
 
 use crate::{
+    launch::Runnable,
     native_build::{Artifact, NativeBuildConfig, NativeBuildProfile, Program},
     native_link::{self, WASM_TARGET_TRIPLE},
     output::{Command, CommandContext, Outcome, Report, Style},
-    project_load::{Scope, validate_file_project_flags},
+    project_load::{Source, validate_file_project_flags},
     project_session::CLI_OPT_LEVEL,
     recipe::Recipe,
     reporter::Reporter,
@@ -62,7 +63,7 @@ pub(crate) fn validate_help_param_names<'a>(
 }
 
 /// Shared native build/linking flags flattened into `build`, `run`, and `test`.
-#[derive(Args, Clone, Debug, Default)]
+#[derive(Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeBuildFlags {
     #[command(flatten)]
     pub rust: RustOptions,
@@ -116,57 +117,37 @@ impl NativeBuildFlags {
     }
 }
 
-/// A freshly compiled temporary native executable cleaned up on drop.
-pub(crate) struct TempNativeExe {
-    _temp_dir: tempfile::TempDir,
-    pub(crate) path: PathBuf,
-}
-
-/// Load either a standalone `--file` or a project at `project_dir`, exclude
-/// tests, run diagnostic checks, and invoke `compile` with the checked world.
-pub(crate) fn load_checked_world<T>(
-    file: Option<&Path>,
-    project_dir: Option<&Path>,
+/// Loads, checks and links `source` without its tests, for a [`Program`] that has
+/// only what the caller needs of it.
+pub(crate) fn load_linked_mir(
+    source: &Source,
     error_context: &str,
-    compile: impl FnOnce(&baml_db::CheckedWorld<'_>) -> Result<T>,
-) -> Result<(ProjectDatabase, SourceRoot, T, bool)> {
-    let (mut db, package, needs_format_hint) = if let Some(file) = file {
-        let standalone = crate::run_command::load_standalone_source(file)?;
-        (
-            standalone.db,
-            standalone.package,
-            standalone.needs_format_hint,
-        )
-    } else {
-        let session =
-            crate::project_session::ProjectSession::open(project_dir, None, "baml build")?;
-        if session.is_empty() {
-            anyhow::bail!("no `.baml` files found in {}", session.root().display());
+) -> Result<(ProjectDatabase, SourceRoot, LinkedMirProgram)> {
+    let (mut db, package) = match source {
+        Source::File(file) => crate::run_command::load_standalone_source(file)?,
+        Source::Package(package) => {
+            let session = crate::project_session::ProjectSession::open_package(package)?;
+            if session.is_empty() {
+                anyhow::bail!("no `.baml` files found in {}", session.root().display());
+            }
+            (session.db, session.package)
         }
-        let needs_format_hint = session.needs_format_hint();
-        (session.db, session.package, needs_format_hint)
     };
     db.exclude_tests(package);
-    let output = {
-        let diagnostics = ProjectDiagnostics::collect(&db);
-        let world = crate::check_command::checked_world(&diagnostics, package, error_context)?;
-        compile(&world)?
-    };
-    Ok((db, package, output, needs_format_hint))
+    let linked = link(&db, package, error_context)?;
+    Ok((db, package, linked))
 }
 
-/// Load and link a standalone `--file` or project to an unoptimized (`O0`)
-/// [`LinkedMirProgram`], for a [`Program`] that has only what the caller needs of it.
-pub(crate) fn load_linked_mir_unoptimized(
-    file: Option<&Path>,
-    project_dir: Option<&Path>,
+/// Checks the program of `package` and links it, unoptimized.
+pub(crate) fn link(
+    db: &ProjectDatabase,
+    package: SourceRoot,
     error_context: &str,
-) -> Result<(ProjectDatabase, SourceRoot, LinkedMirProgram, bool)> {
-    load_checked_world(file, project_dir, error_context, |world| {
-        world
-            .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
-            .map_err(|e| anyhow!("compilation failed: {e}"))
-    })
+) -> Result<LinkedMirProgram> {
+    let diagnostics = ProjectDiagnostics::collect(db);
+    crate::check_command::checked_world(&diagnostics, package, error_context)?
+        .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+        .map_err(|error| anyhow!("compilation failed: {error}"))
 }
 
 /// Compile a temporary host-native executable (`Dev` profile) for `run --native`
@@ -177,7 +158,7 @@ pub(crate) fn compile_temp_native_exe(
     program: &Program<'_>,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
-) -> Result<TempNativeExe> {
+) -> Result<Runnable> {
     let temp_dir = tempfile::Builder::new()
         .prefix(prefix)
         .tempdir()
@@ -188,10 +169,7 @@ pub(crate) fn compile_temp_native_exe(
         .join(format!("{bin_stem}{}", std::env::consts::EXE_SUFFIX));
     let config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
     program.build(&Artifact::Executable, &path, &config)?;
-    Ok(TempNativeExe {
-        _temp_dir: temp_dir,
-        path,
-    })
+    Ok(Runnable::native(temp_dir, &path))
 }
 
 /// Build one or more BAML targets as a standalone executable, WebAssembly
@@ -375,13 +353,6 @@ impl Command for PackArgs {
         let mut args = self.clone();
         args.project_dir.clone_from(&cx.project_dir);
         args.validate_flags()?;
-        if args.file.is_none() {
-            args.project_dir = crate::project_load::one_project_dir(
-                args.project_dir.as_deref(),
-                args.package.package.as_deref(),
-                "baml build",
-            )?;
-        }
         args.run_with_reporter(&Reporter::new())
     }
 }
@@ -464,19 +435,16 @@ impl PackArgs {
                 "cannot build: compilation errors found"
             }
         };
-        let (db, root, linked, needs_format_hint) = load_linked_mir_unoptimized(
-            self.file.as_deref(),
-            self.project_dir.as_deref(),
-            refused,
-        )?;
-        if needs_format_hint {
+        let source = self.source()?;
+        let (db, root, linked) = load_linked_mir(&source, refused)?;
+        if crate::run_command::needs_format_hint(&db, root) {
             reporter.warning(crate::run_command::FORMAT_HINT);
         }
         let input = Input {
             db: &db,
             root,
             linked,
-            basename: self.resolve_output_basename()?,
+            basename: output_basename(&source)?,
         };
         let packed = match backend {
             BuildBackend::Native if self.shared => {
@@ -815,34 +783,32 @@ impl PackArgs {
         )
     }
 
-    /// Pick the default output basename.
-    ///
-    /// - `--file <PATH>` single-file mode: file stem (e.g. `foo.baml` →
-    ///   `foo`). `baml.toml` isn't consulted — single-file packs are
-    ///   intentionally hermetic.
-    /// - Project mode: the package's `name`, else the name of its folder.
-    fn resolve_output_basename(&self) -> Result<String> {
-        if let Some(file) = self.file.as_deref() {
-            // Keep `--file` hermetic: derive the name from the file path
-            // alone, never from `--project-dir`/project markers. A path with no
-            // usable file-name component (no stem, e.g. `..`, or a non-UTF-8
-            // name) can't be named automatically — bail rather than leak the
-            // cwd's project context into a single-file pack.
-            return file
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "cannot derive an output name from `{}`; pass `-o <PATH>` to name the output.",
-                        file.display()
-                    )
-                });
+    fn source(&self) -> Result<Source> {
+        let (file, project_dir) = (self.file.as_deref(), self.project_dir.as_deref());
+        let name = self.package.package.as_deref();
+        match Source::find(file, project_dir, name, "baml build")? {
+            Some(source) => Ok(source),
+            None => Err(crate::project_load::not_in_a_project(project_dir)?),
         }
-        Ok(Scope::open(self.project_dir.as_deref())?
-            .one(None, "baml build")?
-            .name
-            .clone())
+    }
+}
+
+/// The name of the output when the command line gives none: that of the package,
+/// or of the file without its extension. A file is in no package, so its
+/// surroundings are never consulted.
+fn output_basename(source: &Source) -> Result<String> {
+    match source {
+        Source::Package(package) => Ok(package.name.clone()),
+        Source::File(file) => file
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                anyhow!(
+                    "cannot derive an output name from `{}`; pass `-o <PATH>` to name the output.",
+                    file.display()
+                )
+            }),
     }
 }
 
@@ -981,7 +947,15 @@ fn format_target_label<'a, T>(
     }
 }
 
+/// The functions that a command line can run.
 pub(crate) fn collect_native_callables(linked: &LinkedMirProgram) -> Vec<ResolvedNativeTarget> {
+    let mut callables = collect_functions(linked);
+    callables.retain(|callable| matches!(linked.func(callable.func_id).1.key, FuncKey::Free(_)));
+    callables
+}
+
+/// The functions and methods of the package and of those it depends on directly.
+pub(crate) fn collect_functions(linked: &LinkedMirProgram) -> Vec<ResolvedNativeTarget> {
     let root = linked.package(linked.root_package);
     let mut packages = Vec::with_capacity(1 + root.edges.len());
     packages.push((root.display_name.as_str(), linked.root_package, true));
@@ -1001,20 +975,26 @@ pub(crate) fn collect_native_callables(linked: &LinkedMirProgram) -> Vec<Resolve
         for raw in pkg.func_range.clone() {
             let func_id = FuncId::new(raw);
             let (_, lf) = linked.func(func_id);
-            let FuncKey::Free(wire) = &lf.key else {
-                continue;
-            };
             if !lf.body.origin.is_user_callable()
                 || !matches!(lf.body.kind, MirFunctionKind::Bytecode(_))
             {
                 continue;
             }
-            let local_path = if wire.namespace().is_empty() {
-                wire.name().to_string()
-            } else {
-                let ns: Vec<&str> = wire.namespace().iter().map(baml_db::Name::as_str).collect();
-                format!("{}.{}", ns.join("."), wire.name())
+            let (namespace, class, name) = match &lf.key {
+                FuncKey::Free(wire) => (wire.namespace().as_slice(), None, wire.name()),
+                FuncKey::Method { class, name } => {
+                    let (_, class) = linked.type_def(*class);
+                    (class.namespace.as_slice(), Some(&class.name), name)
+                }
+                _ => continue,
             };
+            let segments: Vec<&str> = namespace
+                .iter()
+                .chain(class)
+                .chain([name])
+                .map(baml_db::Name::as_str)
+                .collect();
+            let local_path = segments.join(".");
             let qualified_name = format!("{spelling}.{local_path}");
             let display_name = if is_root_pkg {
                 local_path
@@ -1326,7 +1306,12 @@ mod tests {
         std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
         let mut args = pack_args();
         args.project_dir = Some(tmp.path().to_path_buf());
-        assert_eq!(args.resolve_output_basename().unwrap(), "my_app");
+        assert_eq!(
+            args.source()
+                .and_then(|source| output_basename(&source))
+                .unwrap(),
+            "my_app"
+        );
     }
 
     /// `--file foo.baml` → file stem.
@@ -1334,7 +1319,12 @@ mod tests {
     fn test_build_binary_file_mode_defaults_to_file_stem() {
         let mut args = pack_args();
         args.file = Some(PathBuf::from("scripts/foo.baml"));
-        assert_eq!(args.resolve_output_basename().unwrap(), "foo");
+        assert_eq!(
+            args.source()
+                .and_then(|source| output_basename(&source))
+                .unwrap(),
+            "foo"
+        );
     }
 
     /// `--file` ignores adjacent `baml.toml` — single-file packs are
@@ -1354,7 +1344,12 @@ mod tests {
         args.file = Some(baml_file);
         // `--project-dir` is omitted, and file mode short-circuits project lookup.
         // Stem wins.
-        assert_eq!(args.resolve_output_basename().unwrap(), "hello");
+        assert_eq!(
+            args.source()
+                .and_then(|source| output_basename(&source))
+                .unwrap(),
+            "hello"
+        );
     }
 
     /// A `--file` path with no usable file-name component (here `..`, which
@@ -1374,7 +1369,10 @@ mod tests {
         args.project_dir = Some(tmp.path().to_path_buf());
         args.file = Some(PathBuf::from("..")); // no file_stem
 
-        let err = args.resolve_output_basename().unwrap_err();
+        let err = args
+            .source()
+            .and_then(|source| output_basename(&source))
+            .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("-o"), "expected a `-o` hint, got: {msg}");
         assert!(
@@ -1432,9 +1430,8 @@ mod tests {
 
         let mut args = pack_args();
         args.project_dir = Some(tmp.path().to_path_buf());
-        let err = load_linked_mir_unoptimized(
-            args.file.as_deref(),
-            args.project_dir.as_deref(),
+        let err = load_linked_mir(
+            &args.source().unwrap(),
             "cannot pack: compilation errors found",
         )
         .unwrap_err();
@@ -1448,9 +1445,8 @@ mod tests {
     /// than silently returning an empty project.
     #[test]
     fn test_load_standalone_missing_file_errors() {
-        let err = load_linked_mir_unoptimized(
-            Some(Path::new("/nonexistent/ghost/path.baml")),
-            None,
+        let err = load_linked_mir(
+            &Source::File("/nonexistent/ghost/path.baml".into()),
             "cannot pack: compilation errors found",
         )
         .unwrap_err();
@@ -1517,9 +1513,8 @@ function main() -> int { add(1, 2) }
 
         let mut args = pack_args();
         args.file = Some(file);
-        let (_, _, linked, _) = load_linked_mir_unoptimized(
-            args.file.as_deref(),
-            args.project_dir.as_deref(),
+        let (_, _, linked) = load_linked_mir(
+            &args.source().unwrap(),
             "cannot pack: compilation errors found",
         )
         .unwrap();

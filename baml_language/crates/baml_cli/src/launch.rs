@@ -4,14 +4,35 @@
 
 use std::{
     io,
+    path::Path,
     process::{Child, ChildStdout, Command, ExitStatus},
 };
 
-use crate::ExitCode;
+use anyhow::{Context, Result};
 
-/// Runs `command` to its end, with this process's own standard streams.
-pub(crate) fn run(command: &mut Command) -> io::Result<ExitCode> {
-    Ok(Launched::spawn(command)?.wait()?.status.into())
+/// A program in a temporary folder, which is deleted with this.
+pub(crate) struct Runnable {
+    _folder: tempfile::TempDir,
+    /// Starts the program. The caller adds the arguments and the environment.
+    pub(crate) command: Command,
+}
+
+impl Runnable {
+    pub(crate) fn native(folder: tempfile::TempDir, program: &Path) -> Self {
+        Self {
+            _folder: folder,
+            command: Command::new(program),
+        }
+    }
+
+    pub(crate) fn node(folder: tempfile::TempDir, options: &[&str], script: &Path) -> Self {
+        let mut command = Command::new("node");
+        command.args(options).arg(script);
+        Self {
+            _folder: folder,
+            command,
+        }
+    }
 }
 
 /// How a launched program ended.
@@ -29,9 +50,16 @@ pub(crate) struct Launched {
 }
 
 impl Launched {
-    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(crate) fn spawn(command: &mut Command) -> Result<Self> {
         let signals = signals::Forwarding::start();
-        let child = command.spawn()?;
+        let child = command.spawn().with_context(|| {
+            let program = command.get_program().to_string_lossy();
+            let hint = match &*program {
+                "node" => " (ensure Node.js 22+ is installed on PATH)",
+                _ => "",
+            };
+            format!("failed to execute `{program}`{hint}")
+        })?;
         signals.send_to(&child);
         Ok(Self { child, signals })
     }

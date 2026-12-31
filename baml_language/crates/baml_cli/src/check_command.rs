@@ -15,7 +15,10 @@ use rayon::prelude::*;
 use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome},
-    project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
+    project_load::{
+        Loading, PackagesArgs, ResolvedProject, Scope, SourceCache, build_db_from_packages,
+        resolve_package,
+    },
     reporter::Reporter,
     rust::{self, RustOptions, Written},
 };
@@ -58,19 +61,13 @@ impl Command for CheckArgs {
         self.rust_options.require("`--rust`", self.rust)?;
         crate::macros::configure(self.rust_options, false);
         let reporter = Reporter::new();
-        let packages = Scope::open(cx.project_dir.as_deref())?
+        let mut sources = SourceCache::new();
+        let packages = Scope::open(cx.project_dir.as_deref(), Loading::Strict)?
             .many(&self.packages)?
             .iter()
-            .map(resolve_package)
+            .map(|package| resolve_package(package, Loading::Strict, &mut sources))
             .collect::<Result<Vec<_>>>()?;
-        let no_files = packages.iter().all(|package| {
-            package.package.files.is_empty()
-                && package
-                    .dependencies
-                    .iter()
-                    .all(|dependency| dependency.files.is_empty())
-        });
-        if no_files {
+        if packages.iter().all(ResolvedProject::is_empty) {
             let folders: Vec<_> = packages
                 .iter()
                 .map(|package| package.package.root.display().to_string())

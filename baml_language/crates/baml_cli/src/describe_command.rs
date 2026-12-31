@@ -736,7 +736,10 @@ impl DescribeArgs {
         options: DescribeOptions,
     ) -> Result<Outcome<DescribeReport>> {
         let name = self.name.as_deref().unwrap_or("");
-        let scope = crate::project_load::Scope::open_lenient(cx.project_dir.as_deref())?;
+        let scope = crate::project_load::Scope::open(
+            cx.project_dir.as_deref(),
+            crate::project_load::Loading::Lenient,
+        )?;
         let display_root = scope
             .workspace
             .clone()
@@ -747,7 +750,17 @@ impl DescribeArgs {
             packages: Vec::new(),
             workspace: true,
         })?;
-        let resolved = crate::project_load::read_packages_lenient(&selected)?;
+        let mut sources = crate::project_load::SourceCache::new();
+        let resolved = selected
+            .iter()
+            .map(|package| {
+                crate::project_load::resolve_package(
+                    package,
+                    crate::project_load::Loading::Lenient,
+                    &mut sources,
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut member_names = Vec::with_capacity(selected.len());
         for pkg in &selected {
             // Only admit a standalone package's name into the workspace selector

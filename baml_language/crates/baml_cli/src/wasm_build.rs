@@ -7,7 +7,6 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -18,6 +17,7 @@ use base64::Engine as _;
 use flate2::{Compression, write::GzEncoder};
 
 use crate::{
+    launch::Runnable,
     native_build::{Artifact, Built, NativeBuildProfile, Program},
     native_link::WASM_TARGET_TRIPLE,
     pack_command::NativeBuildFlags,
@@ -1417,12 +1417,6 @@ export declare function instantiate(options?: BamlInstantiateOptions): Promise<B
     out
 }
 
-/// A compiled temporary wasm module + Node runner cleaned up on drop.
-pub(crate) struct TempWasmRun {
-    _temp_dir: tempfile::TempDir,
-    pub(crate) entry_mjs: PathBuf,
-}
-
 /// Extra runner options for `baml run --wasm` / `baml run --recipe node-wasm` /
 /// `baml test --recipe node-wasm`.
 #[derive(Debug, Default)]
@@ -1442,7 +1436,7 @@ pub(crate) fn compile_temp_wasm_runner(
     native_flags: &NativeBuildFlags,
     run_opts: &TempWasmRunOptions,
     reporter: &Reporter,
-) -> Result<TempWasmRun> {
+) -> Result<Runnable> {
     let temp_dir = tempfile::Builder::new()
         .prefix(prefix)
         .tempdir()
@@ -1485,10 +1479,7 @@ pub(crate) fn compile_temp_wasm_runner(
     let entry_mjs = temp_dir.path().join("entry.mjs");
     fs::write(&entry_mjs, entry_src)?;
 
-    Ok(TempWasmRun {
-        _temp_dir: temp_dir,
-        entry_mjs,
-    })
+    Ok(Runnable::node(temp_dir, &[], &entry_mjs))
 }
 
 /// Derives `(<stem>.mjs, <stem>.d.mts, <stem>.wasm)` from `output_base`,
@@ -1517,19 +1508,6 @@ fn derive_wasm_compiler_path(output_base: &Path) -> PathBuf {
     let mut s = base.as_os_str().to_os_string();
     s.push(".compiler.wasm");
     PathBuf::from(s)
-}
-
-/// Spawns `node <entry_mjs> [child_args...]` with inherited stdio.
-pub(crate) fn spawn_node_inherited(
-    entry_mjs: &Path,
-    child_args: &[String],
-) -> Result<crate::ExitCode> {
-    crate::launch::run(Command::new("node").arg(entry_mjs).args(child_args)).with_context(|| {
-        format!(
-            "failed to execute `node {}` (ensure Node.js 22+ is installed on PATH)",
-            entry_mjs.display()
-        )
-    })
 }
 
 #[cfg(test)]

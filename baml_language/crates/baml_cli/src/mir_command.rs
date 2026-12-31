@@ -277,12 +277,10 @@ impl MirArgs {
         };
         if let Some(source) = &self.expression {
             let body = crate::run_command::load_expression_source(source)?;
-            let loaded = crate::run_command::expression_db(file, project_dir, &body)?;
-            return Ok((loaded.db, loaded.package));
+            return crate::run_command::expression_db(file, project_dir, None, &body);
         }
         if let Some(file) = file {
-            let source = crate::run_command::load_standalone_source(file)?;
-            return Ok((source.db, source.package));
+            return crate::run_command::load_standalone_source(file);
         }
         // Outside any project the standard library is still a program to
         // print with `--package` or `--all-packages`.

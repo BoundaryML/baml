@@ -133,15 +133,6 @@ pub struct RustOptions {
 }
 
 impl RustOptions {
-    /// What is turned on here or in `other`.
-    pub(crate) fn or(self, other: Self) -> Self {
-        Self {
-            strict: self.strict || other.strict,
-            locked: self.locked || other.locked,
-            offline: self.offline || other.offline,
-        }
-    }
-
     /// Rejects these flags on a command that does nothing with Rust code unless
     /// it has the flag `needed`.
     pub(crate) fn require(self, needed: &str, has_needed: bool) -> Result<()> {

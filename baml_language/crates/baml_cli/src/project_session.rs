@@ -18,8 +18,8 @@ use anyhow::Result;
 use baml_db::{OptLevel, ProjectDatabase, SourceRoot, project_search_dir};
 
 use crate::project_load::{
-    ResolvedProject, Scope, Selected, build_db_from_sources, resolve_leniently, resolve_package,
-    resolve_search_start,
+    Loading, ResolvedProject, Scope, Selected, SourceCache, build_db_from_sources,
+    not_in_a_project, resolve_package, resolve_search_start,
 };
 
 /// The optimization level every CLI compile uses (the emit default).
@@ -40,11 +40,11 @@ impl ProjectSession {
     /// else the one `from` is in, else the only one. The session may still have
     /// zero files — commands own their empty-project error text.
     pub(crate) fn open(from: Option<&Path>, name: Option<&str>, command: &str) -> Result<Self> {
-        Self::open_package(&Scope::open(from)?.one(name, command)?)
+        Self::open_package(&Scope::open(from, Loading::Strict)?.one(name, command)?)
     }
 
     pub(crate) fn open_package(package: &Selected) -> Result<Self> {
-        Self::from_resolved(resolve_package(package)?)
+        Self::load(package, Loading::Strict)
     }
 
     /// Lenient open for introspection commands (`describe`): never fails on a
@@ -56,11 +56,27 @@ impl ProjectSession {
         name: Option<&str>,
         command: &str,
     ) -> Result<Self> {
-        let resolved = match resolve_leniently(from, name, command)? {
-            Some(resolved) => resolved,
-            None => return Self::projectless(from),
+        match Self::find_lenient(from, name, command)? {
+            Some(session) => Ok(session),
+            None if name.is_some() => Err(not_in_a_project(from)?),
+            None => Self::projectless(from),
+        }
+    }
+
+    /// [`Self::open_lenient`], or `None` outside any project.
+    pub(crate) fn find_lenient(
+        from: Option<&Path>,
+        name: Option<&str>,
+        command: &str,
+    ) -> Result<Option<Self>> {
+        let Some(scope) = Scope::find(from, Loading::Lenient)? else {
+            return Ok(None);
         };
-        Self::from_resolved(resolved)
+        Self::load(&scope.one(name, command)?, Loading::Lenient).map(Some)
+    }
+
+    fn load(package: &Selected, loading: Loading) -> Result<Self> {
+        Self::from_resolved(resolve_package(package, loading, &mut SourceCache::new())?)
     }
 
     /// A session with the standard library and no package's code.
@@ -91,25 +107,10 @@ impl ProjectSession {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.resolved.package.files.is_empty()
-            && self
-                .resolved
-                .dependencies
-                .iter()
-                .all(|dep| dep.files.is_empty())
+        self.resolved.is_empty()
     }
 
     pub(crate) fn root(&self) -> &PathBuf {
         &self.resolved.package.root
-    }
-
-    /// Whether any source would change under `baml fmt` — the shared input
-    /// for `run`/`pack`'s format advisory.
-    pub(crate) fn needs_format_hint(&self) -> bool {
-        self.resolved
-            .package
-            .files
-            .iter()
-            .any(|(_, source)| crate::run_command::source_needs_format_hint(source))
     }
 }
