@@ -3,10 +3,9 @@
 use std::{
     borrow::Cow,
     io::{self, Write},
-    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use bcs_api::cloud::billing::Usage;
 use clap::{Args, Subcommand};
 use serde::Serialize;
@@ -19,8 +18,6 @@ use crate::{
         layout::{Column, Fields, Table},
     },
 };
-
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum UsageCommands {
@@ -130,20 +127,20 @@ impl CloudCommand for UsageGetArgs {
     type Output = UsageReport;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
-        let end = SystemTime::now();
-        let unix_ms = |time: SystemTime| -> Result<i64> {
-            let since_epoch = time
-                .duration_since(UNIX_EPOCH)
-                .context("the system clock is before 1970")?;
-            Ok(i64::try_from(since_epoch.as_millis())?)
-        };
+        let end = jiff::Timestamp::now().as_millisecond();
         let usage = cloud.client.usage(
             &cloud.organization()?.id,
-            unix_ms(end - DAY * self.days)?,
-            unix_ms(end)?,
+            days_before(end, self.days),
+            end,
         )?;
         Ok(Outcome::ok(UsageReport(usage)))
     }
+}
+
+/// `days` before `end`, in Unix milliseconds; no further back than 1970.
+fn days_before(end: i64, days: u32) -> i64 {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    (end - i64::from(days) * DAY_MS).max(0)
 }
 
 #[cfg(test)]
@@ -152,6 +149,14 @@ mod tests {
 
     use super::*;
     use crate::output::text_of;
+
+    #[test]
+    fn more_days_than_since_1970_report_everything() {
+        let end = 1_800_057_600_000;
+        assert_eq!(days_before(end, 2), 1_799_884_800_000);
+        assert_eq!(days_before(end, 30_000), 0);
+        assert_eq!(days_before(end, u32::MAX), 0);
+    }
 
     #[test]
     fn usage_is_totals_then_one_row_per_day() {
