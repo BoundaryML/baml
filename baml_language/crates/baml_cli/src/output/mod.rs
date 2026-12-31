@@ -61,7 +61,7 @@ pub(crate) struct OutputArgs {
         help_heading = "Global options",
         display_order = 30
     )]
-    pub color: Option<ColorChoice>,
+    pub color: Option<When>,
 
     #[arg(
         long,
@@ -73,7 +73,7 @@ pub(crate) struct OutputArgs {
         help_heading = "Global options",
         display_order = 80
     )]
-    pub hyperlinks: Option<HyperlinkChoice>,
+    pub hyperlinks: Option<When>,
 
     #[arg(
         long = "diagnostic-format",
@@ -99,24 +99,23 @@ pub(crate) enum OutputPreset {
     Agent,
 }
 
+/// When to use a terminal feature.
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ColorChoice {
-    /// Enable color independently for each interactive terminal stream.
+pub(crate) enum When {
+    /// Independently for each interactive terminal stream.
     Auto,
-    /// Always emit ANSI color.
     Always,
-    /// Never emit ANSI color.
     Never,
 }
 
-#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HyperlinkChoice {
-    /// Enable hyperlinks independently for each interactive terminal stream.
-    Auto,
-    /// Always emit terminal hyperlinks.
-    Always,
-    /// Never emit terminal hyperlinks.
-    Never,
+impl When {
+    fn resolve(self, auto: bool) -> bool {
+        match self {
+            Self::Auto => auto,
+            Self::Always => true,
+            Self::Never => false,
+        }
+    }
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,22 +129,11 @@ pub(crate) enum DiagnosticFormatChoice {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AgentSkillCheckPolicy {
-    /// Fail immediately on command #1 when missing or mismatched (detected agents).
-    Require,
-    /// Warn on commands 1..=3 within 10 minutes per directory, then error on #4+.
-    WarnThenRequire,
-    /// Skip all validation and counter state (CI environments).
-    Off,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OutputPolicy {
     pub stdout: StreamPolicy,
     pub stderr: StreamPolicy,
-    pub diagnostics: DiagnosticPolicy,
+    pub diagnostics: DiagnosticFormat,
     pub progress: bool,
-    pub agent_skill_check: AgentSkillCheckPolicy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,15 +142,8 @@ pub(crate) struct StreamPolicy {
     pub hyperlinks: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DiagnosticPolicy {
-    pub format: DiagnosticFormat,
-    pub show_error_codes: bool,
-}
-
 #[derive(Clone, Copy)]
 struct OutputSignals {
-    is_ci: bool,
     running_in_agent: bool,
     color_forced: bool,
     stdout_auto_color: bool,
@@ -180,12 +161,8 @@ const DEFAULT_POLICY: OutputPolicy = OutputPolicy {
         color: false,
         hyperlinks: false,
     },
-    diagnostics: DiagnosticPolicy {
-        format: DiagnosticFormat::Human,
-        show_error_codes: true,
-    },
+    diagnostics: DiagnosticFormat::Human,
     progress: true,
-    agent_skill_check: AgentSkillCheckPolicy::WarnThenRequire,
 };
 
 static OUTPUT_POLICY: RwLock<OutputPolicy> = RwLock::new(DEFAULT_POLICY);
@@ -236,10 +213,6 @@ pub(crate) fn progress() -> bool {
     policy().progress
 }
 
-pub(crate) fn agent_skill_check() -> AgentSkillCheckPolicy {
-    policy().agent_skill_check
-}
-
 /// How to render diagnostics about `files`. In a workspace, where most packages
 /// have a `main.baml`, paths are from its top.
 pub(crate) fn diagnostic_render_config<'a>(
@@ -247,9 +220,8 @@ pub(crate) fn diagnostic_render_config<'a>(
 ) -> RenderConfig {
     let policy = policy();
     RenderConfig {
-        format: policy.diagnostics.format,
+        format: policy.diagnostics,
         color: policy.stderr.color,
-        show_error_codes: policy.diagnostics.show_error_codes,
         paths_from: files
             .into_iter()
             .find_map(|file| workspace::locate(&NativeFiles, file).workspace),
@@ -257,99 +229,43 @@ pub(crate) fn diagnostic_render_config<'a>(
 }
 
 fn resolve(args: OutputArgs, signals: OutputSignals) -> OutputPolicy {
-    let preset = match args.preset {
-        OutputPreset::Auto if signals.running_in_agent => OutputPreset::Agent,
-        OutputPreset::Auto => OutputPreset::Human,
-        explicit => explicit,
+    let for_agent = match args.preset {
+        OutputPreset::Auto => signals.running_in_agent,
+        OutputPreset::Human => false,
+        OutputPreset::Agent => true,
     };
-    let mut policy = preset.policy(signals);
-
-    if let Some(color) = args.color {
-        policy.stdout.color = resolve_color(color, signals.stdout_auto_color);
-        policy.stderr.color = resolve_color(color, signals.stderr_auto_color);
-    }
-    if let Some(hyperlinks) = args.hyperlinks {
-        policy.stdout.hyperlinks = resolve_hyperlinks(hyperlinks, signals.stdout_is_terminal);
-        policy.stderr.hyperlinks = resolve_hyperlinks(hyperlinks, signals.stderr_is_terminal);
-    }
-    if let Some(format) = args.diagnostic_format {
-        policy.diagnostics.format = match format {
-            DiagnosticFormatChoice::Human => DiagnosticFormat::Human,
-            DiagnosticFormatChoice::Agent => DiagnosticFormat::Agent,
-            DiagnosticFormatChoice::Concise => DiagnosticFormat::Concise,
+    let stream = |auto_color: bool, is_terminal: bool| {
+        let default_color = if for_agent {
+            signals.color_forced
+        } else {
+            auto_color
         };
-    }
-    policy.agent_skill_check = if signals.is_ci {
-        AgentSkillCheckPolicy::Off
-    } else if signals.running_in_agent {
-        AgentSkillCheckPolicy::Require
-    } else {
-        AgentSkillCheckPolicy::WarnThenRequire
-    };
-
-    policy
-}
-
-impl OutputPreset {
-    fn policy(self, signals: OutputSignals) -> OutputPolicy {
-        match self {
-            Self::Agent => OutputPolicy {
-                stdout: StreamPolicy {
-                    color: signals.color_forced,
-                    hyperlinks: false,
-                },
-                stderr: StreamPolicy {
-                    color: signals.color_forced,
-                    hyperlinks: false,
-                },
-                diagnostics: DiagnosticPolicy {
-                    format: DiagnosticFormat::Agent,
-                    show_error_codes: true,
-                },
-                progress: false,
-                agent_skill_check: AgentSkillCheckPolicy::WarnThenRequire,
-            },
-            Self::Human | Self::Auto => OutputPolicy {
-                stdout: StreamPolicy {
-                    color: signals.stdout_auto_color,
-                    hyperlinks: signals.stdout_is_terminal,
-                },
-                stderr: StreamPolicy {
-                    color: signals.stderr_auto_color,
-                    hyperlinks: signals.stderr_is_terminal,
-                },
-                diagnostics: DiagnosticPolicy {
-                    format: DiagnosticFormat::Human,
-                    show_error_codes: true,
-                },
-                progress: true,
-                agent_skill_check: AgentSkillCheckPolicy::WarnThenRequire,
-            },
+        StreamPolicy {
+            color: args
+                .color
+                .map_or(default_color, |when| when.resolve(auto_color)),
+            hyperlinks: args
+                .hyperlinks
+                .map_or(is_terminal && !for_agent, |when| when.resolve(is_terminal)),
         }
+    };
+    OutputPolicy {
+        stdout: stream(signals.stdout_auto_color, signals.stdout_is_terminal),
+        stderr: stream(signals.stderr_auto_color, signals.stderr_is_terminal),
+        diagnostics: match args.diagnostic_format {
+            Some(DiagnosticFormatChoice::Human) => DiagnosticFormat::Human,
+            Some(DiagnosticFormatChoice::Agent) => DiagnosticFormat::Agent,
+            Some(DiagnosticFormatChoice::Concise) => DiagnosticFormat::Concise,
+            None if for_agent => DiagnosticFormat::Agent,
+            None => DiagnosticFormat::Human,
+        },
+        progress: !for_agent,
     }
 }
 
-fn resolve_color(choice: ColorChoice, auto: bool) -> bool {
-    match choice {
-        ColorChoice::Auto => auto,
-        ColorChoice::Always => true,
-        ColorChoice::Never => false,
-    }
-}
-
-fn resolve_hyperlinks(choice: HyperlinkChoice, is_terminal: bool) -> bool {
-    match choice {
-        HyperlinkChoice::Auto => is_terminal,
-        HyperlinkChoice::Always => true,
-        HyperlinkChoice::Never => false,
-    }
-}
-
-/// Capture the shared CI/agent signals and each stream's terminal capabilities
-/// before resolving output presets and the agent skill-check policy.
+/// Whether an agent is running this, and what each stream's terminal can do.
 fn output_signals() -> Result<OutputSignals, baml_env::EnvError> {
     Ok(OutputSignals {
-        is_ci: baml_env::is_ci(),
         running_in_agent: baml_env::agent::detect()?.is_some(),
         color_forced: env_truthy("CLICOLOR_FORCE"),
         stdout_auto_color: auto_color(&console::Term::stdout()),
@@ -377,7 +293,6 @@ mod tests {
     use super::*;
 
     const INTERACTIVE: OutputSignals = OutputSignals {
-        is_ci: false,
         running_in_agent: false,
         color_forced: false,
         stdout_auto_color: true,
@@ -410,9 +325,8 @@ mod tests {
         assert!(!policy.stderr.color);
         assert!(!policy.stdout.hyperlinks);
         assert!(!policy.stderr.hyperlinks);
-        assert_eq!(policy.diagnostics.format, DiagnosticFormat::Agent);
+        assert_eq!(policy.diagnostics, DiagnosticFormat::Agent);
         assert!(!policy.progress);
-        assert_eq!(policy.agent_skill_check, AgentSkillCheckPolicy::Require);
     }
 
     #[test]
@@ -432,19 +346,15 @@ mod tests {
         assert!(policy.stderr.color);
         assert!(!policy.stdout.hyperlinks);
         assert!(policy.stderr.hyperlinks);
-        assert_eq!(policy.diagnostics.format, DiagnosticFormat::Human);
+        assert_eq!(policy.diagnostics, DiagnosticFormat::Human);
         assert!(policy.progress);
-        assert_eq!(
-            policy.agent_skill_check,
-            AgentSkillCheckPolicy::WarnThenRequire
-        );
     }
 
     #[test]
     fn granular_settings_override_agent_preset() {
         let mut output_args = args(OutputPreset::Agent);
-        output_args.color = Some(ColorChoice::Always);
-        output_args.hyperlinks = Some(HyperlinkChoice::Always);
+        output_args.color = Some(When::Always);
+        output_args.hyperlinks = Some(When::Always);
         output_args.diagnostic_format = Some(DiagnosticFormatChoice::Human);
 
         let policy = resolve(output_args, INTERACTIVE);
@@ -453,7 +363,7 @@ mod tests {
         assert!(policy.stderr.color);
         assert!(policy.stdout.hyperlinks);
         assert!(policy.stderr.hyperlinks);
-        assert_eq!(policy.diagnostics.format, DiagnosticFormat::Human);
+        assert_eq!(policy.diagnostics, DiagnosticFormat::Human);
         assert!(!policy.progress);
     }
 
@@ -471,35 +381,6 @@ mod tests {
         assert!(policy.stderr.color);
         assert!(!policy.stdout.hyperlinks);
         assert!(!policy.stderr.hyperlinks);
-        assert_eq!(policy.diagnostics.format, DiagnosticFormat::Agent);
-    }
-
-    #[test]
-    fn ci_disables_skill_check_even_when_agent_is_detected() {
-        for running_in_agent in [false, true] {
-            let policy = resolve(
-                args(OutputPreset::Auto),
-                OutputSignals {
-                    is_ci: true,
-                    running_in_agent,
-                    ..INTERACTIVE
-                },
-            );
-            assert_eq!(policy.agent_skill_check, AgentSkillCheckPolicy::Off);
-        }
-    }
-
-    #[test]
-    fn explicit_human_output_does_not_disable_agent_skill_requirement() {
-        let policy = resolve(
-            args(OutputPreset::Human),
-            OutputSignals {
-                running_in_agent: true,
-                ..INTERACTIVE
-            },
-        );
-
-        assert_eq!(policy.diagnostics.format, DiagnosticFormat::Human);
-        assert_eq!(policy.agent_skill_check, AgentSkillCheckPolicy::Require);
+        assert_eq!(policy.diagnostics, DiagnosticFormat::Agent);
     }
 }

@@ -65,8 +65,6 @@ pub struct RenderConfig {
     pub format: DiagnosticFormat,
     /// Whether to use colors in output.
     pub color: bool,
-    /// Whether to show error codes.
-    pub show_error_codes: bool,
     /// Show files below this folder by their path from it, instead of by the
     /// shortest path that tells them apart.
     pub paths_from: Option<PathBuf>,
@@ -77,7 +75,6 @@ impl Default for RenderConfig {
         Self {
             format: DiagnosticFormat::Human,
             color: true,
-            show_error_codes: true,
             paths_from: None,
         }
     }
@@ -89,7 +86,6 @@ impl RenderConfig {
         Self {
             format: DiagnosticFormat::Human,
             color: true,
-            show_error_codes: true,
             paths_from: None,
         }
     }
@@ -99,7 +95,6 @@ impl RenderConfig {
         Self {
             format: DiagnosticFormat::Agent,
             color: false,
-            show_error_codes: true,
             paths_from: None,
         }
     }
@@ -109,7 +104,6 @@ impl RenderConfig {
         Self {
             format: DiagnosticFormat::Human,
             color: false,
-            show_error_codes: true,
             paths_from: None,
         }
     }
@@ -119,7 +113,6 @@ impl RenderConfig {
         Self {
             format: DiagnosticFormat::Concise,
             color: false,
-            show_error_codes: true,
             paths_from: None,
         }
     }
@@ -143,7 +136,6 @@ pub fn render_diagnostic(
             file_paths,
             &SourceHighlights::new(),
             config.color,
-            config.show_error_codes,
         ),
         DiagnosticFormat::Agent => {
             let mut path_cache = HashMap::new();
@@ -153,7 +145,6 @@ pub fn render_diagnostic(
                 file_paths,
                 &mut path_cache,
                 config.color,
-                config.show_error_codes,
             )
         }
         DiagnosticFormat::Concise => render_concise(diagnostic, sources, file_paths),
@@ -213,20 +204,13 @@ pub fn render_diagnostics_with_highlighters(
                     file_paths,
                     &handler,
                     config.color,
-                    config.show_error_codes,
                     message_highlighter,
                 ) {
                     Ok(output) => output,
                     Err(DiagnosticMessageHighlightError) => {
                         let handler = miette_handler(None, false, diagnostic.severity);
                         render_miette_with_handler(
-                            diagnostic,
-                            sources,
-                            file_paths,
-                            &handler,
-                            false,
-                            config.show_error_codes,
-                            None,
+                            diagnostic, sources, file_paths, &handler, false, None,
                         )
                         .expect("no-color diagnostics do not invoke the message highlighter")
                     }
@@ -238,7 +222,6 @@ pub fn render_diagnostics_with_highlighters(
                 file_paths,
                 &mut path_cache,
                 config.color,
-                config.show_error_codes,
             ),
             DiagnosticFormat::Concise => render_concise(diagnostic, sources, file_paths),
         })
@@ -301,20 +284,11 @@ fn render_miette(
     file_paths: FilePaths<'_>,
     highlights: &SourceHighlights,
     color: bool,
-    show_error_codes: bool,
 ) -> String {
     let highlighter = color.then(|| DiagnosticHighlighter::new(highlights, file_paths));
     let handler = miette_handler(highlighter, color, diagnostic.severity);
-    render_miette_with_handler(
-        diagnostic,
-        sources,
-        file_paths,
-        &handler,
-        color,
-        show_error_codes,
-        None,
-    )
-    .expect("rendering without a message highlighter cannot fail semantic highlighting")
+    render_miette_with_handler(diagnostic, sources, file_paths, &handler, color, None)
+        .expect("rendering without a message highlighter cannot fail semantic highlighting")
 }
 
 fn miette_handler(
@@ -352,17 +326,10 @@ fn render_miette_with_handler(
     file_paths: FilePaths<'_>,
     handler: &GraphicalReportHandler,
     color: bool,
-    show_error_codes: bool,
     message_highlighter: Option<&dyn DiagnosticMessageHighlighter>,
 ) -> Result<String, DiagnosticMessageHighlightError> {
-    let diagnostic = build_rendered_diagnostic(
-        diagnostic,
-        sources,
-        file_paths,
-        color,
-        show_error_codes,
-        message_highlighter,
-    )?;
+    let diagnostic =
+        build_rendered_diagnostic(diagnostic, sources, file_paths, color, message_highlighter)?;
     let mut output = String::new();
     if handler.render_report(&mut output, &diagnostic).is_err() {
         return Ok("<error rendering diagnostic>".to_string());
@@ -379,7 +346,6 @@ fn build_rendered_diagnostic(
     sources: &HashMap<FileId, String>,
     file_paths: FilePaths<'_>,
     color: bool,
-    show_error_codes: bool,
     message_highlighter: Option<&dyn DiagnosticMessageHighlighter>,
 ) -> Result<RenderedDiagnostic, DiagnosticMessageHighlightError> {
     let primary_file = diagnostic
@@ -437,7 +403,7 @@ fn build_rendered_diagnostic(
 
     let mut rendered = RenderedDiagnostic {
         message,
-        code: show_error_codes.then(|| diagnostic.code()),
+        code: Some(diagnostic.code()),
         severity: miette_severity(diagnostic.severity),
         source: primary_file.and_then(|file_id| named_source(file_id, sources, file_paths)),
         labels,
@@ -1099,7 +1065,6 @@ fn render_agent(
     file_paths: FilePaths<'_>,
     path_cache: &mut HashMap<FileId, String>,
     color: bool,
-    show_error_codes: bool,
 ) -> String {
     let primary_index = diagnostic
         .annotations
@@ -1108,11 +1073,7 @@ fn render_agent(
         .or((!diagnostic.annotations.is_empty()).then_some(0));
 
     let level = severity_name(diagnostic.severity);
-    let label = if show_error_codes {
-        format!("{level}[{}]", diagnostic.code())
-    } else {
-        level.to_string()
-    };
+    let label = format!("{level}[{}]", diagnostic.code());
     let label = if color {
         severity_style(diagnostic.severity).style(label).to_string()
     } else {

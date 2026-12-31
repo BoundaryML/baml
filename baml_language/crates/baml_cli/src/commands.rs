@@ -647,10 +647,7 @@ mod tests {
         let Commands::Test(args) = parse(&["baml", "test", "--color", "always"]).command else {
             panic!("expected test command")
         };
-        assert_eq!(
-            args.cli_output.color,
-            Some(crate::output::ColorChoice::Always)
-        );
+        assert_eq!(args.cli_output.color, Some(crate::output::When::Always));
     }
 
     #[test]
@@ -844,11 +841,8 @@ mod tests {
         ]);
 
         assert_eq!(cli.output.preset, crate::output::OutputPreset::Human);
-        assert_eq!(cli.output.color, Some(crate::output::ColorChoice::Never));
-        assert_eq!(
-            cli.output.hyperlinks,
-            Some(crate::output::HyperlinkChoice::Always)
-        );
+        assert_eq!(cli.output.color, Some(crate::output::When::Never));
+        assert_eq!(cli.output.hyperlinks, Some(crate::output::When::Always));
         assert_eq!(
             cli.output.diagnostic_format,
             Some(crate::output::DiagnosticFormatChoice::Agent)
