@@ -177,6 +177,8 @@ allow = ["baml_bcu", "baml_builtins2*", "baml_compiler_*", "baml_compiler2_*", "
 crates = ["baml_*"]
 deps = ["baml_type"]
 allow = ["baml_bcu", "baml_compiler2_*", "baml_cranelift", "baml_db", "baml_ide", "baml_macros", "baml_mir_linker", "baml_native_plan", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_sdkpool", "baml_type_*", "baml_wasm"]
+# For golden `RealizedTyPb` wire parity tests in `baml_native`.
+allow_dev = ["baml_native"]
 
 [[rules]]
 crates = ["baml_*"]

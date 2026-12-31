@@ -29,6 +29,10 @@ serde_json = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+[dev-dependencies]
+baml_type = { workspace = true }
+baml_type_pb = { workspace = true }
+
 [lints]
 workspace = true
 

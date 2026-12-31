@@ -93,6 +93,10 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
         include_str!("../../baml_go/bamllib/program.go"),
     ),
     (
+        "baml_go/bamllib/realized_ty.go",
+        include_str!("../../baml_go/bamllib/realized_ty.go"),
+    ),
+    (
         "baml_go/bamllib/sysops.go",
         include_str!("../../baml_go/bamllib/sysops.go"),
     ),

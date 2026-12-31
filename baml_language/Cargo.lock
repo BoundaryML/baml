@@ -657,6 +657,8 @@ dependencies = [
 name = "baml_native"
 version = "0.28.0"
 dependencies = [
+ "baml_type",
+ "baml_type_pb",
  "indexmap",
  "libc",
  "libloading",
