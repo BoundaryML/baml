@@ -1201,6 +1201,26 @@ fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
         has_waiters: has_waiters_fn,
     };
 
+    // The poller is process-wide, and workers of other tests would poll it too.
+    if std::env::var_os("BAML_NB50_POLLER_CHILD").is_none() {
+        let exe = std::env::current_exe().expect("current test binary");
+        let out = std::process::Command::new(exe)
+            .env("BAML_NB50_POLLER_CHILD", "1")
+            .args([
+                "--exact",
+                "nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency",
+                "--nocapture",
+            ])
+            .output()
+            .expect("spawn child test");
+        assert!(
+            out.status.success(),
+            "child test failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+
     // The process-wide poller keeps its state forever.
     let mock: &'static PreemptMonitorMock = Box::leak(Box::new(PreemptMonitorMock {
         has_waiters: AtomicBool::new(true),
