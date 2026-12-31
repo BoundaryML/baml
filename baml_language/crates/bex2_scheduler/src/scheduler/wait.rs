@@ -6,12 +6,9 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-use bex2_abi::{
-    FUTURE_PENDING, OSWorker, RtPanic, WellKnownClass, array_storage_data_ptr, value_as_raw_ptr,
-    value_layout,
-};
+use bex2_abi::{FUTURE_PENDING, OSWorker, RtPanic, WellKnownClass, value_as_raw_ptr, value_layout};
 use bex2_heap_types::{
-    ArrayObject, FUTURE_CANCELLED, FUTURE_READY, FutureObject, InstanceObject, ObjectLayout, Value,
+    FUTURE_CANCELLED, FUTURE_READY, FutureObject, InstanceObject, ObjectLayout, Value,
 };
 
 use super::{
@@ -30,7 +27,7 @@ use crate::{
         extract_channel_from_raw, extract_delay_nanos, extract_permit_ticket,
         extract_rust_handle_arc,
     },
-    sync::{ChannelRequest, ChannelStatus, WakeList, snapshot_array_len_and_storage},
+    sync::{ChannelRequest, ChannelStatus, WakeList, array_elements},
     sync_primitives::AtomicU64 as TaskState,
     task::{
         ActiveWait, BexTask, BexTaskRef, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT,
@@ -100,11 +97,8 @@ impl BexScheduler {
         task: *mut BexTask,
     ) -> StepNext {
         let on_park = || {
-            if self.has_telemetry_hooks.load(Ordering::Acquire) {
-                let hook = self.telemetry_hooks.lock().unwrap().on_task_park;
-                if let Some(f) = hook {
-                    f(task);
-                }
+            if let Some(f) = self.telemetry().and_then(|hooks| hooks.on_task_park) {
+                f(task);
             }
         };
         // SAFETY: slab tasks never move.
@@ -429,30 +423,23 @@ impl BexScheduler {
         // this one, e.g. timers that expired together), the winner is the one
         // that settled first, not the first in input order.
         let mut first_settled: Option<(u64, i64)> = None;
-        if unsafe { value_layout(futures_val) } == Some(ObjectLayout::Array) {
-            let arr = value_as_raw_ptr(futures_val).cast::<ArrayObject>();
-            // SAFETY: Verified `ObjectLayout::Array`.
-            let (len, storage) = unsafe { snapshot_array_len_and_storage(arr) };
-            if len > 0 {
-                nodes.reserve(len);
-                let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
-                for (i, index) in (0..len).zip(0_i64..) {
-                    let future = unsafe { (*data.add(i)).get_relaxed() };
-                    let Some(fut) = value_as_future(future) else {
-                        continue;
-                    };
-                    if unsafe { future_status(fut) } != FUTURE_PENDING {
-                        let settled = (unsafe { future_settle_seq(fut) }, index);
-                        first_settled = Some(first_settled.map_or(settled, |f| f.min(settled)));
-                    }
-                    let target = WaiterTarget::Task {
-                        task,
-                        generation,
-                        first_of: Some((&raw const t.await_winner, index)),
-                    };
-                    nodes.push(WaiterNode::new(future, target));
-                }
+        // SAFETY: nothing here allocates on the heap.
+        let futures = unsafe { array_elements(futures_val) };
+        nodes.reserve(futures.size_hint().0);
+        for (future, index) in futures.zip(0_i64..) {
+            let Some(fut) = value_as_future(future) else {
+                continue;
+            };
+            if unsafe { future_status(fut) } != FUTURE_PENDING {
+                let settled = (unsafe { future_settle_seq(fut) }, index);
+                first_settled = Some(first_settled.map_or(settled, |f| f.min(settled)));
             }
+            let target = WaiterTarget::Task {
+                task,
+                generation,
+                first_of: Some((&raw const t.await_winner, index)),
+            };
+            nodes.push(WaiterNode::new(future, target));
         }
         let winner = first_settled.map_or(-1, |(_, index)| index);
         t.await_winner.store(winner, Ordering::SeqCst);
