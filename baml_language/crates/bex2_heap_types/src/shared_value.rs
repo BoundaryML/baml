@@ -36,6 +36,8 @@ pub enum SlotSync {
     /// lock on the two words: whoever reads or writes the header holds the
     /// flag while it touches the payload, readers included.
     BusyBit,
+    /// Plain reads and writes: the target has one thread.
+    SingleThread,
 }
 
 /// What this target uses. Compiled code that shares a slot with
@@ -278,7 +280,7 @@ pub unsafe fn atomic_store_u128_pub(ptr: *mut u128, val: u128) {
     );
     let words = [val as u64, (val >> 64) as u64];
     debug_assert!(
-        SLOT_SYNC == SlotSync::Atomic128 || words[0] & Value::BUSY_WORD == 0,
+        SLOT_SYNC != SlotSync::BusyBit || words[0] & Value::BUSY_WORD == 0,
         "low word bit 63 is reserved on BusyBit targets"
     );
     // SAFETY: caller's contract.
@@ -634,9 +636,61 @@ mod slot {
     }
 }
 
+/// One thread runs a wasm module built without `atomics`, so two plain words
+/// are one unit.
+#[cfg(all(not(miri), target_family = "wasm", not(target_feature = "atomics")))]
+#[expect(unsafe_code)]
+mod slot {
+    use super::SlotSync;
+
+    pub(super) const SYNC: SlotSync = SlotSync::SingleThread;
+
+    pub(super) unsafe fn load(slot: *mut [u64; 2]) -> [u64; 2] {
+        // SAFETY: the caller's contract.
+        unsafe { slot.read() }
+    }
+
+    pub(super) unsafe fn load_relaxed(slot: *const [u64; 2]) -> [u64; 2] {
+        // SAFETY: the caller's contract.
+        unsafe { slot.read() }
+    }
+
+    pub(super) unsafe fn swap(slot: *mut [u64; 2], new: [u64; 2]) -> [u64; 2] {
+        // SAFETY: the caller's contract.
+        unsafe { slot.replace(new) }
+    }
+
+    pub(super) unsafe fn store_pub(slot: *mut [u64; 2], new: [u64; 2]) {
+        // SAFETY: the caller's contract.
+        unsafe { slot.write(new) };
+    }
+
+    pub(super) unsafe fn cas(
+        slot: *mut [u64; 2],
+        expected: [u64; 2],
+        new: [u64; 2],
+    ) -> Result<[u64; 2], [u64; 2]> {
+        // SAFETY: the caller's contract.
+        let observed = unsafe { slot.read() };
+        if observed != expected {
+            return Err(observed);
+        }
+        // SAFETY: the caller's contract.
+        unsafe { slot.write(new) };
+        Ok(observed)
+    }
+}
+
 /// The busy flag: for a target with no 128-bit atomic instruction, and for
 /// Miri, which does not run assembly.
-#[cfg(any(miri, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+#[cfg(any(
+    miri,
+    not(any(
+        target_arch = "aarch64",
+        target_arch = "x86_64",
+        all(target_family = "wasm", not(target_feature = "atomics"))
+    ))
+))]
 #[expect(unsafe_code)]
 mod slot {
     use std::{

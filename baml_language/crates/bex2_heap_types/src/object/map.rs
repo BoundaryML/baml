@@ -5,8 +5,8 @@ use std::{
 };
 
 use crate::{
-    ObjectHeader, ObjectHeaderFlags, ObjectLayout, ObjectTail, SharedValue, ThinAccess, ThinPtr,
-    TypeObject, Value, WritableLayout, atomic_load_u128_relaxed,
+    ObjectHeader, ObjectHeaderFlags, ObjectLayout, ObjectTail, SLOT_SYNC, SharedValue, SlotSync,
+    ThinAccess, ThinPtr, TypeObject, Value, WritableLayout, atomic_load_u128_relaxed,
 };
 
 /// A live entry of a map: its key, its value and the hash of its key.
@@ -68,7 +68,7 @@ impl MapObject {
     #[expect(unsafe_code)]
     pub unsafe fn try_read<R>(map: *const Self, read: impl FnOnce() -> R) -> Option<R> {
         // There is one thread, and it does not leave a write half done.
-        if cfg!(target_family = "wasm") {
+        if SLOT_SYNC == SlotSync::SingleThread {
             return Some(read());
         }
         // SAFETY: the caller's contract. Writers change both fields atomically.

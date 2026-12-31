@@ -37,9 +37,10 @@ use bex2_heap_types::{
     BytesObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
     FutureObject, HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject,
     MapEntriesObject, MapIndexObject, MapObject, MapRecord, MapSnapshotEntry, Object, ObjectLayout,
-    RealizedFunctionObject, Ref, RustInstanceObject, SharedStr, SharedValue, SmallStringObject,
-    StringObject, StringSliceObject, ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead,
-    TypeObject, Value, atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
+    RealizedFunctionObject, Ref, RustInstanceObject, SLOT_SYNC, SharedStr, SharedValue, SlotSync,
+    SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr, TupleObject, TupleSlot,
+    TypeHead, TypeObject, Value, atomic_load_u128_relaxed, try_lock_object, unlock_object,
+    usize_from_u64,
 };
 use num_bigint::{BigInt, Sign};
 
@@ -2026,7 +2027,7 @@ impl MapTable {
     /// The table of a map that a writer may be changing.
     #[inline]
     unsafe fn snapshot(map: *const MapObject) -> Self {
-        if cfg!(target_family = "wasm") {
+        if SLOT_SYNC == SlotSync::SingleThread {
             // One thread: spare the 16-byte load, which is not one instruction there.
             return unsafe { Self::locked(map) };
         }
