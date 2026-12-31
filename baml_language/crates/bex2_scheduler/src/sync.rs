@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     ptr::{self, NonNull},
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Weak,
         atomic::{AtomicU8, AtomicUsize, fence},
     },
 };
@@ -27,7 +27,7 @@ use smallvec::SmallVec;
 
 use crate::{
     scheduler::{SchedulerWakeGate, monotonic_now_ns},
-    sync_primitives::{AtomicBool, AtomicPtr, AtomicU64, FastMutex, FastMutexGuard, Ordering},
+    sync_primitives::{AtomicBool, AtomicPtr, AtomicU64, FastMutex, Mutex, MutexGuard, Ordering},
     task::{
         BexTask, BexTaskRef, CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK, CHANNEL_WAIT_TIMED_OUT,
         TASK_PARKED,
@@ -100,14 +100,14 @@ struct Children {
 unsafe impl Send for Children {}
 
 /// The children of one node, or one shard of them.
-struct ChildList(FastMutex<Children>);
+struct ChildList(Mutex<Children>);
 
 #[repr(align(128))]
 struct Shard(ChildList);
 
 impl ChildList {
     fn new() -> Self {
-        Self(FastMutex::new(Children {
+        Self(Mutex::new(Children {
             head: ptr::null_mut(),
             len: 0,
         }))
@@ -192,7 +192,7 @@ pub struct CancelNode {
     /// Allocated on first use and kept until the node is dropped, so a child
     /// can always lock the list it read from `on`.
     shards: AtomicPtr<[Shard; CANCEL_SHARD_COUNT]>,
-    tokens: FastMutex<Vec<Arc<CancelTokenInner>>>,
+    tokens: Mutex<Vec<Arc<CancelTokenInner>>>,
 }
 
 // SAFETY: see the guards documented on each field.
@@ -224,7 +224,7 @@ impl CancelNode {
             inline: ChildList::new(),
             sharded: AtomicBool::new(false),
             shards: AtomicPtr::new(ptr::null_mut()),
-            tokens: FastMutex::new(Vec::new()),
+            tokens: Mutex::new(Vec::new()),
         }
     }
 
@@ -371,7 +371,7 @@ impl CancelNode {
     }
 
     /// Takes `self` off the list it is on, and returns that list, still locked.
-    fn leave_list(&self) -> Option<(&ChildList, FastMutexGuard<'_, Children>)> {
+    fn leave_list(&self) -> Option<(&ChildList, MutexGuard<'_, Children>)> {
         loop {
             // SAFETY: lists live as long as the nodes, which outlast this call.
             let list = unsafe { self.on.load(Ordering::Acquire).as_ref() }?;
@@ -475,7 +475,7 @@ struct CancelTokenState {
 pub struct CancelTokenInner {
     /// Set before `state` is emptied, and read again under its lock.
     cancelled: AtomicBool,
-    state: FastMutex<CancelTokenState>,
+    state: Mutex<CancelTokenState>,
 }
 
 impl Drop for CancelTokenInner {
@@ -496,7 +496,7 @@ impl CancelTokenInner {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             cancelled: AtomicBool::new(false),
-            state: FastMutex::new(CancelTokenState::default()),
+            state: Mutex::new(CancelTokenState::default()),
         })
     }
 
@@ -824,7 +824,7 @@ impl Admissions {
 /// Who holds, and who waits for, the semaphores and `baml.sync.atomic` keys of
 /// a [`crate::Scheduler`].
 #[derive(Default)]
-pub struct AdmissionTable(Mutex<Admissions>);
+pub struct AdmissionTable(FastMutex<Admissions>);
 
 impl AdmissionTable {
     /// Asks for all of `needs` for a task. If the ticket is not granted yet, the
@@ -837,7 +837,7 @@ impl AdmissionTable {
     ) -> Arc<Ticket> {
         let needs = needs.into_iter().collect::<Needs>();
         let task = BexTaskRef::new(task, task_gen);
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.0.lock();
         if table.try_take(&needs, task) {
             table.ticket(needs, task, TICKET_GRANTED)
         } else {
@@ -849,7 +849,7 @@ impl AdmissionTable {
     /// Does nothing the second time.
     pub fn release(&self, ticket: &Ticket) -> WakeList {
         let mut wakes = WakeList::default();
-        self.0.lock().unwrap().release(ticket, &mut wakes);
+        self.0.lock().release(ticket, &mut wakes);
         wakes
     }
 
@@ -862,7 +862,7 @@ impl AdmissionTable {
         mut keys: Vec<u64>,
     ) -> Option<Arc<Ticket>> {
         let owner = BexTaskRef::new(task, task_gen);
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.0.lock();
         keys.retain(|key| match table.held_keys.get_mut(key) {
             Some(hold) if hold.owner == owner => {
                 hold.depth += 1;
@@ -878,7 +878,7 @@ impl AdmissionTable {
     pub fn exit(&self, task: *mut BexTask, task_gen: u32, keys: &[u64]) -> WakeList {
         let owner = BexTaskRef::new(task, task_gen);
         let mut wakes = WakeList::default();
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.0.lock();
         let mut freed = Vec::new();
         for &key in keys {
             if let Some(hold) = table.held_keys.get_mut(&key)
@@ -901,7 +901,7 @@ impl AdmissionTable {
     pub fn release_keys_of(&self, task: *mut BexTask, task_gen: u32) -> WakeList {
         let owner = BexTaskRef::new(task, task_gen);
         let mut wakes = WakeList::default();
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.0.lock();
         let waiting: Vec<_> = table
             .waiting
             .values()
@@ -925,7 +925,7 @@ impl AdmissionTable {
     /// Every `(waiting_task, holding_task)` pair of `baml.sync.atomic` right now,
     /// once each.
     pub fn blocked_by(&self) -> Vec<(BexTaskRef, BexTaskRef)> {
-        let table = self.0.lock().unwrap();
+        let table = self.0.lock();
         let mut seen = HashSet::new();
         table
             .waiting
@@ -1497,7 +1497,7 @@ mod admission_tests {
         table.release(&waiting);
         assert_eq!((a.queued_count(), b.queued_count()), (0, 0));
         assert_eq!(table.release(&held).into_iter().count(), 0);
-        assert!(table.0.lock().unwrap().waiting.is_empty());
+        assert!(table.0.lock().waiting.is_empty());
     }
 }
 

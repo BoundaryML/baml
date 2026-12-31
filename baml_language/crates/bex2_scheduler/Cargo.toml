@@ -25,6 +25,7 @@ workspace = true
 bex2_abi = { workspace = true }
 bex2_heap = { workspace = true }
 bex2_heap_types = { workspace = true }
+parking_lot = { workspace = true }
 smallvec = { workspace = true }
 
 [dev-dependencies]

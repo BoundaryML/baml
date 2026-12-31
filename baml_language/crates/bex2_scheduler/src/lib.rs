@@ -47,10 +47,10 @@ pub use future::{
 };
 #[cfg(not(stackless))]
 pub use park::{
-    IDLE_EMPTY, OSWorkerParker, ParkStateSnapshot, PushIdleOutcome, SchedulerParkState,
-    SetPollerParkedOutcome, VyukovMpscQueue,
+    GlobalQueue, IDLE_EMPTY, OSWorkerParker, ParkHost, ParkStateSnapshot, SchedulerParkState,
+    Watchdog,
 };
-pub use park::{TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTarget};
+pub use park::{TimerHandle, TimerHeap, TimerTarget, Timers};
 #[cfg(not(stackless))]
 pub use pkg_init::{
     ASYNC_START_PENDING, ASYNC_START_READY, ASYNC_START_THREW, RustAsyncStartFn,
@@ -106,6 +106,8 @@ pub use sync::{
     ChannelInner, ChannelStatus, ChannelWaiter, Need, PermitDropGuard, SemaphoreInner, TaskIdInner,
     Ticket, WakeList, atomic_key_id, extract_atomic_key_ids, snapshot_array_len_and_storage,
 };
+#[doc(hidden)]
+pub use sync_primitives::FastMutex;
 #[cfg(baml_loom)]
 pub use sync_primitives::WakeFlag;
 #[cfg(baml_loom)]

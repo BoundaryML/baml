@@ -459,6 +459,144 @@ fn nested_drain_defers_pinned_tasks_but_runs_callbacks() {
     assert!(SECOND_RAN.load(Ordering::SeqCst));
 }
 
+/// The first I/O of a process may start on an `OsThread`, once every worker is idle and
+/// the preemption monitor sleeps. A worker must still wait for it.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn first_io_on_an_os_thread_finishes_while_workers_are_idle() {
+    use std::{ptr, sync::OnceLock, thread, time::Instant};
+
+    use bex2_abi::{OSWorker, Runtime};
+    use bex2_heap::StackMaps;
+    use bex2_heap_types::Value;
+    use bex2_scheduler::{
+        BexTask, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT,
+        NativeAsyncOps, Scheduler, register_io_poller_raw, register_native_async_ops,
+    };
+    use bex2_scheduler_test_support::{
+        RustRootTask, alloc_rust_task_closure, task_async_await, task_await_future,
+        task_spawn_simple, task_yield,
+    };
+
+    static THREAD: OnceLock<Arc<OsThreadHandle>> = OnceLock::new();
+    /// The task that waits for I/O, and its generation.
+    static WAITER: Mutex<Option<(usize, u32)>> = Mutex::new(None);
+    static IS_READY: AtomicBool = AtomicBool::new(false);
+    static IS_KICKED: AtomicBool = AtomicBool::new(false);
+
+    /// A poller whose I/O is always ready.
+    unsafe extern "C" fn poll_nonblocking(
+        _state: *mut c_void,
+        wake: IoWakeCallbackFn,
+        ctx: *mut c_void,
+    ) -> usize {
+        let Some((task, generation)) = WAITER.lock().unwrap().take() else {
+            return 0;
+        };
+        IS_READY.store(true, Ordering::SeqCst);
+        unsafe { wake(ctx, task as *mut u8, generation, ptr::null()) };
+        1
+    }
+    unsafe extern "C" fn poll_blocking(
+        state: *mut c_void,
+        _waker: *mut c_void,
+        timeout_ns: u64,
+        wake: IoWakeCallbackFn,
+        ctx: *mut c_void,
+    ) -> usize {
+        let start = Instant::now();
+        while !IS_KICKED.swap(false, Ordering::SeqCst)
+            && start.elapsed() < Duration::from_nanos(timeout_ns)
+        {
+            if unsafe { poll_nonblocking(state, wake, ctx) } != 0 {
+                return 1;
+            }
+            thread::sleep(Duration::from_micros(200));
+        }
+        0
+    }
+    unsafe extern "C" fn waker_new(_state: *mut c_void) -> *mut c_void {
+        ptr::dangling_mut::<u8>().cast()
+    }
+    unsafe extern "C" fn waker_free(_waker: *mut c_void) {}
+    unsafe extern "C" fn kick(_waker: *mut c_void) {
+        IS_KICKED.store(true, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn has_waiters(_state: *mut c_void) -> u8 {
+        u8::from(WAITER.lock().unwrap().is_some())
+    }
+    static POLLER: IoPollerOps = IoPollerOps {
+        poll_nonblocking,
+        poll_blocking,
+        waker_new,
+        waker_free,
+        wake: kick,
+        has_waiters,
+    };
+
+    unsafe extern "C" fn start_io(
+        worker: *mut OSWorker,
+        _op: *mut c_void,
+        _out: *mut Value,
+    ) -> u64 {
+        if IS_READY.load(Ordering::SeqCst) {
+            return NATIVE_ASYNC_DONE;
+        }
+        assert!(THREAD.get().unwrap().is_current());
+        assert!(unsafe { register_io_poller_raw(&raw const POLLER, ptr::null_mut()) });
+        let task = unsafe { (&*worker).ext.current_task }.cast::<BexTask>();
+        let generation = unsafe { (*task).generation(Ordering::Acquire) };
+        *WAITER.lock().unwrap() = Some((task as usize, generation));
+        NATIVE_ASYNC_WAIT
+    }
+    unsafe extern "C" fn drop_op(_worker: *mut OSWorker, _op: *mut c_void) {}
+    static OPS: NativeAsyncOps = NativeAsyncOps {
+        poll: start_io,
+        drop_op,
+    };
+
+    unsafe extern "C" fn pinned(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        let task = unsafe { (&*worker).ext.current_task }.cast::<BexTask>();
+        unsafe { (*task).os_thread = THREAD.get().cloned() };
+        worker = unsafe { task_yield(worker) };
+        // Long enough for the workers and the monitor to go to sleep.
+        thread::sleep(Duration::from_millis(100));
+        unsafe { task_async_await(worker, ptr::dangling_mut::<u8>().cast(), false) }.0
+    }
+    unsafe extern "C" fn root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        let closure = alloc_rust_task_closure(unsafe { &mut *worker }, pinned, &[]);
+        let future;
+        (worker, future) = unsafe { task_spawn_simple(worker, closure) };
+        unsafe { task_await_future(worker, future, false) }.0
+    }
+
+    let t = spawn_os_thread(Some("sched-first-io"), None).expect("spawn os thread");
+    assert!(THREAD.set(t).is_ok());
+    unsafe { register_native_async_ops(&raw const OPS) };
+    let (finished, is_finished) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(Arc::clone(&rt));
+        let sched = Scheduler::with_worker_count(rt, 2);
+        unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+        sched.detach();
+        finished.send(()).unwrap();
+    });
+    is_finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("nobody waited for the I/O");
+}
+
 /// On Windows, the main thread's mailbox is drained by messages to a hidden window. If that
 /// window cannot be created, activation must fail instead of starting a loop that never wakes.
 #[cfg(windows)]
