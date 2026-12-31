@@ -1219,7 +1219,7 @@ pub struct BexTask {
     /// `true` for the single persistent `run_finalizer_queue` finalizer task.
     pub is_finalizer: bool,
     /// `true` for `run_finalizer_queue` and any descendant task spawned (transitively) inside a
-    /// `baml.Cleanup` hook; prevents self-deadlock on `baml.sys.collect_garbage()`.
+    /// `baml.Drop` hook; prevents self-deadlock on `baml.sys.collect_garbage()`.
     pub in_finalizer_scope: bool,
     /// Epoch of the `PendingFinalizer` currently executing on `run_finalizer_queue` (`0` if none).
     pub active_finalizer_epoch: u64,

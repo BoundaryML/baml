@@ -270,7 +270,7 @@ pub enum DiagnosticId {
     FromJsonMustImplementInterface,
     /// Retired (E0144): a class declared a `cleanup` method whose signature
     /// was not the magic-finalizer shape `cleanup(self) -> void`. Nothing
-    /// produces it since `baml.Cleanup` replaced the magic method; the variant
+    /// produces it since `baml.Drop` replaced the magic method; the variant
     /// stays so later variants keep their cached discriminants.
     CleanupMagicMethodSignature,
 
@@ -475,11 +475,11 @@ pub enum DiagnosticId {
     /// A `self` method on a `rust class` explicitly specifies a different rust
     /// crate than the enclosing `rust class` (E0194).
     RustMethodCrateMismatch,
-    /// User code explicitly invoked or referenced `baml.Cleanup.cleanup` (E0195);
-    /// cleanup finalizers are invoked automatically by the garbage collector.
-    ExplicitCleanupCall,
-    /// A `rust class` directly declared `implements baml.Cleanup` (E0196).
-    RustClassImplementsCleanup,
+    /// User code explicitly invoked or referenced `baml.Drop.drop` (E0195);
+    /// drop finalizers are invoked automatically by the garbage collector.
+    ExplicitDropCall,
+    /// A `rust class` directly declared `implements baml.Drop` (E0196).
+    RustClassImplementsDrop,
     /// A folder holding BAML files has a name that cannot be a namespace
     /// (E0197).
     InvalidFolderName,
@@ -718,8 +718,8 @@ impl DiagnosticId {
             DiagnosticId::RustNameReserved => "E0192",
             DiagnosticId::InvalidRustCrateName => "E0193",
             DiagnosticId::RustMethodCrateMismatch => "E0194",
-            DiagnosticId::ExplicitCleanupCall => "E0195",
-            DiagnosticId::RustClassImplementsCleanup => "E0196",
+            DiagnosticId::ExplicitDropCall => "E0195",
+            DiagnosticId::RustClassImplementsDrop => "E0196",
             DiagnosticId::InvalidFolderName => "E0197",
             DiagnosticId::InvalidDefaultImpl => "E0198",
             DiagnosticId::InherentMethodCollidesWithDefaultImpl => "E0199",

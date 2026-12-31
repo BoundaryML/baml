@@ -343,11 +343,11 @@ pub fn panic_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName>
     )
 }
 
-/// The `baml.Cleanup` finalizer interface head, if the `baml` package is installed.
-pub fn cleanup_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName> {
+/// The `baml.Drop` finalizer interface head, if the `baml` package is installed.
+pub fn drop_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName> {
     DeclName::of_lang_item(
         baml_compiler2_hir::package::lang_roots(db),
-        baml_base::CLEANUP_INTERFACE,
+        baml_base::DROP_INTERFACE,
     )
 }
 
@@ -401,57 +401,57 @@ fn source_class_is_panic<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassL
     panic_interface_head(db).is_some_and(|head| class_in_body_impl_for(db, class, &head).is_some())
 }
 
-/// The `cleanup` finalizer method of `class`, if it declares an in-body
-/// `implements baml.Cleanup { function cleanup(self) ... }` (BEP-042 / BEP-093).
+/// The `drop` finalizer method of `class`, if it declares an in-body
+/// `implements baml.Drop { function drop(self) ... }` (BEP-042 / BEP-093).
 #[salsa::tracked(returns(copy))]
-pub fn class_cleanup_method<'db>(
+pub fn class_drop_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
 ) -> Option<FunctionLoc<'db>> {
     if item_data::class_data(db, class).rust_type.is_some() {
         return None;
     }
-    let block = class_in_body_impl_for(db, class, &cleanup_interface_head(db)?)?;
+    let block = class_in_body_impl_for(db, class, &drop_interface_head(db)?)?;
     item_data::impl_block_data(db, block)
         .methods
         .iter()
         .copied()
-        .find(|&method| is_named_cleanup(db, method))
+        .find(|&method| is_named_drop(db, method))
 }
 
-fn is_named_cleanup<'db>(db: &'db dyn baml_compiler2_hir::Db, function: FunctionLoc<'db>) -> bool {
-    item_data::function_data(db, function).name.as_str() == baml_base::CLEANUP_METHOD
+fn is_named_drop<'db>(db: &'db dyn baml_compiler2_hir::Db, function: FunctionLoc<'db>) -> bool {
+    item_data::function_data(db, function).name.as_str() == baml_base::DROP_METHOD
 }
 
-/// Whether `function` is a class's `baml.Cleanup.cleanup` finalizer method.
-pub fn is_cleanup_finalizer<'db>(
+/// Whether `function` is a class's `baml.Drop.drop` finalizer method.
+pub fn is_drop_finalizer<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
 ) -> bool {
     // The name is the cheap test: it spares every other function the owner lookup.
-    if !is_named_cleanup(db, function) {
+    if !is_named_drop(db, function) {
         return false;
     }
     let Some(MethodOwner::Impl(block)) = item_data::method_owner(db, function) else {
         return false;
     };
     item_data::impl_enclosing_class(db, block)
-        .is_some_and(|class| class_cleanup_method(db, class) == Some(function))
+        .is_some_and(|class| class_drop_method(db, class) == Some(function))
 }
 
-/// Whether `interface` is `baml.Cleanup`.
-pub fn interface_is_cleanup<'db>(
+/// Whether `interface` is `baml.Drop`.
+pub fn interface_is_drop<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
 ) -> bool {
-    cleanup_interface_head(db).is_some_and(|head| interface_head(db, interface) == head)
+    drop_interface_head(db).is_some_and(|head| interface_head(db, interface) == head)
 }
 
-/// Whether `impl_block` implements `baml.Cleanup` (source or external `.bmeta`).
-pub fn impl_is_cleanup<'db>(db: &'db dyn baml_compiler2_hir::Db, impl_block: ImplRef<'db>) -> bool {
-    cleanup_interface_head(db).is_some_and(|cleanup| match impl_block {
-        DeclRef::Source(block) => impl_block_head(db, block) == Some(cleanup),
-        DeclRef::External(block) => extern_impl_row(db, block).interface.name == cleanup,
+/// Whether `impl_block` implements `baml.Drop` (source or external `.bmeta`).
+pub fn impl_is_drop<'db>(db: &'db dyn baml_compiler2_hir::Db, impl_block: ImplRef<'db>) -> bool {
+    drop_interface_head(db).is_some_and(|head| match impl_block {
+        DeclRef::Source(block) => impl_block_head(db, block) == Some(head),
+        DeclRef::External(block) => extern_impl_row(db, block).interface.name == head,
     })
 }
 

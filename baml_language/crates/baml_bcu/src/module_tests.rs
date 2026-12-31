@@ -40,7 +40,7 @@ fn sample_module() -> crate::BcuModuleTables {
 
     // Pre-allocate known IDs by pushing locals first, then imports.
     // TypeDefs:
-    //   0: local class root.User (with method func 1, cleanup func 2)
+    //   0: local class root.User (with method func 1, drop func 2)
     //   1: local enum root.ui.Color
     //   2: local interface root.Show (default func 3, structural_default func 4)
     //   3: local recursive type alias root.Json
@@ -54,7 +54,7 @@ fn sample_module() -> crate::BcuModuleTables {
     // Funcs:
     //   0: root.main (local bytecode with lambda, CFG, inline scope, constants)
     //   1: root.User.greet (local method)
-    //   2: root.User.cleanup (local finalizer)
+    //   2: root.User.drop (local finalizer)
     //   3: root.Show.default.describe (local interface default)
     //   4: root._equals_default (local builtin with native_key)
     //   5: impl(root, int as root.Show).show (local impl method)
@@ -64,7 +64,7 @@ fn sample_module() -> crate::BcuModuleTables {
     //   9: imported free function http.fetch (DepSlot(1))
     let main_fn = FuncId::new(0);
     let user_greet_fn = FuncId::new(1);
-    let user_cleanup_fn = FuncId::new(2);
+    let user_drop_fn = FuncId::new(2);
     let show_default_fn = FuncId::new(3);
     let builtin_eq_fn = FuncId::new(4);
     let impl_show_fn = FuncId::new(5);
@@ -124,9 +124,9 @@ fn sample_module() -> crate::BcuModuleTables {
                 generic_param_count: 1,
                 methods: vec![
                     (Name::new("greet"), user_greet_fn),
-                    (Name::new("cleanup"), user_cleanup_fn),
+                    (Name::new("drop"), user_drop_fn),
                 ],
-                cleanup: Some(user_cleanup_fn),
+                drop_hook: Some(user_drop_fn),
                 tags: Vec::new(),
             }),
         }),
@@ -590,13 +590,13 @@ fn sample_module() -> crate::BcuModuleTables {
         funcs.push_local(LocalFunc {
             key: FuncKey::Method {
                 class: user_id,
-                name: Name::new("cleanup"),
+                name: Name::new("drop"),
             },
             file: Some(BcuFileId::new(0)),
             body: trivial_return(RuntimeTy::Null),
             tags: Vec::new(),
         }),
-        user_cleanup_fn
+        user_drop_fn
     );
     assert_eq!(
         funcs.push_local(LocalFunc {
@@ -1194,7 +1194,7 @@ fn rust_native_metadata_round_trips() {
             }),
             generic_param_count: 0,
             methods: Vec::new(),
-            cleanup: None,
+            drop_hook: None,
             tags: Vec::new(),
         }),
     });
@@ -1212,7 +1212,7 @@ fn rust_native_metadata_round_trips() {
             rust: Some(RustClassMeta { crate_name: None }),
             generic_param_count: 0,
             methods: Vec::new(),
-            cleanup: None,
+            drop_hook: None,
             tags: Vec::new(),
         }),
     });

@@ -20,15 +20,15 @@ fn list(ty: RuntimeTy) -> RuntimeTy {
 }
 
 /// A class with `(name, ty, template)` fields, `generic_param_count` type
-/// parameters and an optional `cleanup` finalizer.
+/// parameters and an optional `drop` finalizer.
 fn class_with(
     fields: &[(&str, RuntimeTy, TyTemplate)],
     generic_param_count: u32,
-    cleanup: Option<FuncId>,
+    drop_hook: Option<FuncId>,
 ) -> LocalTypeDecl {
     LocalTypeDecl::Class(LocalClassDecl {
         generic_param_count,
-        cleanup,
+        drop_hook,
         ..class_decl(class_fields(fields))
     })
 }
@@ -538,11 +538,11 @@ fn cleaning_up_a_cleaned_up_body_adds_nothing() {
 }
 
 // ============================================================================
-// 4. `scalar_replace`: nested, generic, escaping, and cleanup finalizer guards
+// 4. `scalar_replace`: nested, generic, escaping, and drop finalizer guards
 // ============================================================================
 
 #[test]
-fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
+fn scalar_replace_nested_generic_escaping_and_drop_hook_guards() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
     let int_field = |name| (name, RuntimeTy::Int, TyTemplate::Int);
@@ -568,17 +568,17 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
             None,
         ),
     ));
-    // TypeDef 3: `Finalized { v: int }` with `cleanup = Some(FuncId(0))`
+    // TypeDef 3: `Finalized { v: int }` with `drop_hook = Some(FuncId(0))`
     let finalized_id = module.type_defs.push_local(type_def(
         "Finalized",
         class_with(&[int_field("v")], 0, Some(FuncId::new(0))),
     ));
 
-    // Func 0: cleanup method for Finalized
+    // Func 0: drop method for Finalized
     module.funcs.push_local(func(
         FuncKey::Method {
             class: finalized_id,
-            name: Name::new("cleanup"),
+            name: Name::new("drop"),
         },
         bytecode(
             1,
@@ -651,7 +651,7 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
         )],
     );
 
-    // Func 4: `Finalized` with `cleanup` -> MUST stay allocated even though it does not escape!
+    // Func 4: `Finalized` with `drop` -> MUST stay allocated even though it does not escape!
     let f_finalized = body(
         vec![
             tmp(RuntimeTy::Int),
@@ -708,10 +708,10 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
         "escaping Inner must NOT be scalar-replaced"
     );
 
-    // 4. Finalized class with `cleanup` kept!
+    // 4. Finalized class with `drop` kept!
     assert!(
         has_class_agg(func_body(&prog1, 4), finalized_id),
-        "class with cleanup finalizer must NOT be scalar-replaced"
+        "class with drop finalizer must NOT be scalar-replaced"
     );
 
     // 5. Determinism check: running O2 a second time produces a bit-for-bit identical program.
@@ -1338,14 +1338,14 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
     let mut pkg_mod = module(&pkg_meta, &["main.baml"]);
     pkg_mod.dependencies.add_language(LangPackage::Baml);
 
-    // Local funcs first in SymbolTable (0: holder_cleanup, 1: f_eq, 2: f_fin, 3: f_push),
+    // Local funcs first in SymbolTable (0: holder_drop, 1: f_eq, 2: f_fin, 3: f_push),
     // then imports (4: baml.ops.equals_equals, 5: baml.Array.push).
     let imp_eq = FuncId::new(4);
     let imp_push = FuncId::new(5);
 
-    // Dummy cleanup function + finalizable class Holder { arr: int[] }
-    let cleanup_id = pkg_mod.funcs.push_local(func(
-        free("holder_cleanup"),
+    // Dummy drop function + finalizable class Holder { arr: int[] }
+    let drop_id = pkg_mod.funcs.push_local(func(
+        free("holder_drop"),
         bytecode(
             1,
             returns(
@@ -1363,7 +1363,7 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
                 TyTemplate::List(Box::new(TyTemplate::Int)),
             )],
             0,
-            Some(cleanup_id),
+            Some(drop_id),
         ),
     ));
     let xs_1 = || Rvalue::Array(TyTemplate::Int, vec![int(1)]);

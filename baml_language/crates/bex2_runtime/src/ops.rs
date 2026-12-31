@@ -9737,16 +9737,16 @@ pub unsafe extern "C" fn baml_rt_deep_copy(
     unsafe { write_out(out, res) };
 }
 
-/// Atomically test-and-sets [`ObjectHeaderFlags::CLEANED_UP`] on `obj` and
+/// Atomically test-and-sets [`ObjectHeaderFlags::DROP_HOOK_STARTED`] on `obj` and
 /// returns `1` iff this call transitioned the flag from unset to set (BEP-042 /
-/// BEP-093 run-once `baml.Cleanup` finalizer guard).
+/// BEP-093 run-once `baml.Drop` finalizer guard).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_cleanup_begin(obj_hdr: u64, obj_pay: u64) -> u64 {
+pub unsafe extern "C" fn baml_rt_drop_begin(obj_hdr: u64, obj_pay: u64) -> u64 {
     let val = value_from_parts(obj_hdr, obj_pay);
     let Some(obj) = val.as_ptr() else {
         return 1;
     };
-    u64::from(unsafe { obj.as_ref() }.header().begin_cleanup())
+    u64::from(unsafe { obj.as_ref() }.header().begin_drop_hook())
 }
 
 /// Returns `1` iff `arr` is empty or its first element is a primitive sortable

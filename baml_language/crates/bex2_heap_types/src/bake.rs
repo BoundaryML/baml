@@ -873,7 +873,7 @@ mod tests {
                     key: "area".to_owned(),
                     value: method_at.into(),
                 }],
-                cleanup: Some(7),
+                drop_hook: Some(7),
                 tags: Vec::new(),
                 rust_payload: RustPayloadKind::None,
                 fields: Vec::new(),
@@ -955,7 +955,7 @@ mod tests {
             class.package().map(ThinPtr::addr),
             Some(memory.address(package_at))
         );
-        assert_eq!(class.cleanup().get(), Some(7));
+        assert_eq!(class.drop_hook().get(), Some(7));
         // SAFETY: as above.
         let methods = unsafe { class.methods().as_slice_unchecked() };
         assert_eq!(methods.len(), 1);

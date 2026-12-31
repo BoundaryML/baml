@@ -566,10 +566,10 @@ pub enum TirTypeError {
     NotIterable {
         ty: Ty,
     },
-    /// Explicit call or method reference to `baml.Cleanup.cleanup` (E0195).
-    /// Cleanup finalizers are run automatically by the garbage collector and
+    /// Explicit call or method reference to `baml.Drop.drop` (E0195).
+    /// Drop finalizers are run automatically by the garbage collector and
     /// cannot be invoked or taken as function values by user code.
-    ExplicitCleanupCall,
+    ExplicitDropCall,
     /// The operand of a `...spread` in a list literal is statically no list,
     /// or in a map literal no map (`[...maybe_list]` with `maybe_list: int[]?`).
     /// `ty` is the operand's type.
@@ -1105,8 +1105,8 @@ pub enum TirTypeError {
         /// only declaring fields).
         in_class_only: bool,
     },
-    /// A `rust class` directly declares `implements baml.Cleanup` (E0196).
-    RustClassImplementsCleanup {
+    /// A `rust class` directly declares `implements baml.Drop` (E0196).
+    RustClassImplementsDrop {
         class_name: Name,
     },
     /// An `implements` block provides a method the interface neither requires nor
@@ -1623,8 +1623,8 @@ impl TirTypeError {
                     .text("cannot iterate over type ")
                     .type_expr(t(ty));
             }
-            Self::ExplicitCleanupCall => {
-                "cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers \
+            Self::ExplicitDropCall => {
+                "cannot explicitly call or reference `baml.Drop.drop`; drop finalizers \
                  are invoked automatically by the garbage collector"
                     .to_string()
             }
@@ -2342,8 +2342,8 @@ impl TirTypeError {
                     t(interface)
                 )
             }
-            Self::RustClassImplementsCleanup { class_name } => format!(
-                "rust class `{class_name}` cannot implement `baml.Cleanup`; use Rust `Drop` \
+            Self::RustClassImplementsDrop { class_name } => format!(
+                "rust class `{class_name}` cannot implement `baml.Drop`; use Rust `Drop` \
                  for GC teardown and a regular `close(self)` method for `defer`, or wrap it \
                  in an ordinary `class` for an async finalizer"
             ),

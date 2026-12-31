@@ -36,7 +36,7 @@ A function belongs in Tier 3 **only if** it satisfies at least one branch of the
    - Maps 1:1 to a single hardware CPU instruction via MIR `UnaryOp` (e.g., `float_abs`, `float_sqrt`, `float_floor`, `float_ceil`, `float_trunc`, `float_trunc_to_int`, `int_clz`, `int_ctz`, `int_popcnt`).
 2. **Special runtime or scheduler behavior**:
    - Core M:N fiber scheduler / synchronization / timer primitives (`AwaitAny`, `SyncWait`, `SysSleep`, `CancelToken`, `Semaphore`),
-   - Garbage collection & finalization (`SysCollectGarbage`, `CleanupBegin`),
+   - Garbage collection & finalization (`SysCollectGarbage`, `DropBegin`),
    - Host closure invocation (`CallHostValue`), dynamic operator dispatch (`EqualsEquals`, `DispatchBinaryOp`), or type-driven generic JSON (`JsonDecode`, `JsonTo`, `JsonStringify`, `JsonFrom`).
 
 > **Note**: Do **not** add a `FallibleHeapOp` just to chase speed. See the comparison table below — `FallibleHeapOp` is a *capability* boundary, not a speed win.

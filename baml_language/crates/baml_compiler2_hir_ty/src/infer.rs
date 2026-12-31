@@ -1785,11 +1785,11 @@ fn diagnostic_example_ty(ty: &Ty) -> Ty {
     }
 }
 
-/// Whether `resolution` targets `baml.Cleanup.cleanup` (either virtually
-/// through `baml.Cleanup` or concretely through an `implements baml.Cleanup`
-/// block, in-package or imported via `.bmeta`). Inherent `cleanup` methods and
-/// unrelated interfaces named `cleanup` return `false`.
-fn is_cleanup_method_resolution<'db, T>(
+/// Whether `resolution` targets `baml.Drop.drop` (either virtually
+/// through `baml.Drop` or concretely through an `implements baml.Drop`
+/// block, in-package or imported via `.bmeta`). Inherent `drop` methods and
+/// unrelated interfaces named `drop` return `false`.
+fn is_drop_method_resolution<'db, T>(
     db: &'db dyn baml_compiler2_hir::Db,
     resolution: &MemberResolution<'db, T>,
 ) -> bool {
@@ -1800,8 +1800,8 @@ fn is_cleanup_method_resolution<'db, T>(
             },
             ..
         } => {
-            method.as_str() == baml_base::CLEANUP_METHOD
-                && crate::layout::interface_is_cleanup(db, *interface)
+            method.as_str() == baml_base::DROP_METHOD
+                && crate::layout::interface_is_drop(db, *interface)
         }
         MemberResolution::Method {
             callee: MethodCallee::Concrete {
@@ -1809,8 +1809,8 @@ fn is_cleanup_method_resolution<'db, T>(
             },
             ..
         } => {
-            crate::callable::callable_display_name(db, *func).as_str() == baml_base::CLEANUP_METHOD
-                && crate::layout::impl_is_cleanup(db, *impl_block)
+            crate::callable::callable_display_name(db, *func).as_str() == baml_base::DROP_METHOD
+                && crate::layout::impl_is_drop(db, *impl_block)
         }
         _ => false,
     }

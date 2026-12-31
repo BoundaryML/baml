@@ -9,8 +9,8 @@ class CscTracked {
     id: int,
     counter: CscCounter,
 
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {
+    implements baml.Drop {
+        function drop(self) -> void throws never {
             self.counter.value += self.id;
         }
     }

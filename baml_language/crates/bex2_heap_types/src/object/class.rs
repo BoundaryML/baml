@@ -42,8 +42,8 @@ pub struct ClassObject {
     ///
     /// At most `1<<32 - 1` methods
     pub methods: ArenaMap<SharedStr, ThinPtr<RawFunctionObject>>,
-    /// Which method is its cleanup
-    pub cleanup: ArenaOption<u32>,
+    /// Which method is its `baml.Drop` finalizer
+    pub drop_hook: ArenaOption<u32>,
     /// Baked typed `@` tags attached to this class, in declaration order.
     pub tags: ArenaList<TagEntry>,
     pub rust_payload: RustPayloadKind,

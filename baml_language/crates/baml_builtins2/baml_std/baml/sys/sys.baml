@@ -145,9 +145,9 @@ class Subprocess {
         self._state.close()
     }
 
-    implements root.Cleanup {
+    implements root.Drop {
         /// Release the process handle; also invoked by GC. Termination stays explicit.
-        function cleanup(self) -> void throws never {
+        function drop(self) -> void throws never {
             self.close();
         }
     }
@@ -382,7 +382,7 @@ function _sleep(delay_nanos: bigint) -> null throws never {
     `
 }
 
-/// Forces a full garbage collection and runs queued `cleanup()` finalizers before returning.
+/// Forces a full garbage collection and runs queued `drop()` finalizers before returning.
 /// Intended for deterministic tests and runtime diagnostics; production code should normally
 /// let the runtime schedule collections automatically.
 //baml:trust_me_bro(suspend)

@@ -1,0 +1,33 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0132
+
+  × overlapping interface implementations for the same receiver/interface
+   ╭─[drop_interface_blanket_impl.baml:2:1]
+ 2 │ ╭─▶ implement<T> baml.Drop for T {
+ 3 │ │       function drop(self) -> void throws never {}
+ 4 │ ╰─▶ }
+   ╰────
+  ╰─▶   ☞ conflicting implementation is here
+           ╭─[sys.baml:148:16]
+       148 │     implements root.Drop {
+           ·                ─────────
+           ╰────
+
+  [type] E0126
+
+  × interface `baml.Drop` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+   ╭─[drop_interface_blanket_impl.baml:2:14]
+ 2 │ implement<T> baml.Drop for T {
+   ·              ─────────
+   ╰────
+
+  [type] E0139
+
+  × orphan rule: implementing the foreign interface `baml.Drop` requires a local type before the uncovered parameter `T`
+   ╭─[drop_interface_blanket_impl.baml:2:14]
+ 2 │ implement<T> baml.Drop for T {
+   ·              ─────────
+   ╰────

@@ -57,7 +57,7 @@ const NETPOLL_PREEMPT_MONITOR_INTERVAL_NS: u64 = 2_000_000;
 const NETPOLL_NO_WAKER_TIMEOUT_NS: u64 = 10_000_000;
 /// Bit set on `WorkerSlotExtra::preempt_guard` when an `OSWorker` is tearing down its loop.
 const PREEMPT_EXITING: usize = 1usize << (usize::BITS - 1);
-/// Default bounded timeout for draining `baml.Cleanup` finalizers on shutdown (`NB-49`).
+/// Default bounded timeout for draining `baml.Drop` finalizers on shutdown (`NB-49`).
 const DEFAULT_FINALIZER_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 
 fn finalizer_shutdown_timeout() -> Duration {
@@ -1145,16 +1145,16 @@ impl BexScheduler {
         fq.completed_epoch() >= target_epoch
     }
 
-    /// Forces a final Major GC, enqueues all remaining non-`CLEANED_UP` instances for
+    /// Forces a final Major GC, enqueues all remaining non-`DROP_HOOK_STARTED` instances for
     /// process teardown, drains them on the live scheduler within one bounded shutdown
     /// timeout (`NB-49`), and always shuts down background workers cleanly.
     pub fn drain_all_finalizers_for_exit(self: &Arc<Self>, worker: &mut OSWorker) {
-        if self.runtime.heap.has_cleanup_activity() {
+        if self.runtime.heap.has_drop_hook_activity() {
             force_major_gc(worker);
             let target = self
                 .runtime
                 .heap
-                .enqueue_all_remaining_cleanups_for_shutdown();
+                .enqueue_all_remaining_drop_hooks_for_shutdown();
             if target > self.runtime.heap.finalizer_queue().completed_epoch() {
                 let _ = self.drain_finalizers_until(worker, target, finalizer_shutdown_timeout());
             }

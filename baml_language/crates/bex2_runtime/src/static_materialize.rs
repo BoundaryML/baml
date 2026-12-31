@@ -1158,10 +1158,10 @@ unsafe fn materialize(
                 .iter()
                 .map(|(mname, fi)| (SharedStr::from(mname.as_str()), func_ptrs[*fi as usize])),
         );
-        let cleanup_slot = cls.cleanup.and_then(|_| {
+        let drop_hook_slot = cls.drop_hook.and_then(|_| {
             unsafe { methods_map.as_slice_unchecked() }
                 .iter()
-                .position(|entry| &*entry.key == bex2_abi::CLASS_HOOK_CLEANUP)
+                .position(|entry| &*entry.key == bex2_abi::CLASS_HOOK_DROP)
                 .map(|idx| u32::try_from(idx).expect("class method index fits in u32"))
         });
         let class_tags = builder.write_slice(cls.tags.iter().map(|t| TagEntry {
@@ -1193,7 +1193,7 @@ unsafe fn materialize(
                 .write(cls.namespace_path.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).docstring).write(cls.docstring.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).methods).write(methods_map);
-            (&raw mut (*prefix).cleanup).write(cleanup_slot.into());
+            (&raw mut (*prefix).drop_hook).write(drop_hook_slot.into());
             (&raw mut (*prefix).tags).write(class_tags);
             (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
             let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();

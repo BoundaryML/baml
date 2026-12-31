@@ -201,7 +201,7 @@ pub enum HookKind {
     Eq,
     Hash,
     ToString,
-    Cleanup,
+    Drop,
 }
 
 impl HookKind {
@@ -211,7 +211,7 @@ impl HookKind {
         Self::Eq,
         Self::Hash,
         Self::ToString,
-        Self::Cleanup,
+        Self::Drop,
     ];
 
     /// The hook's entry in its class's static method table.
@@ -222,7 +222,7 @@ impl HookKind {
             Self::Eq => bex2_abi::CLASS_HOOK_EQ,
             Self::Hash => bex2_abi::CLASS_HOOK_HASH,
             Self::ToString => bex2_abi::CLASS_HOOK_TO_STRING,
-            Self::Cleanup => bex2_abi::CLASS_HOOK_CLEANUP,
+            Self::Drop => bex2_abi::CLASS_HOOK_DROP,
         }
     }
 
@@ -2009,7 +2009,7 @@ impl<'a> ReachState<'a> {
                     self.types.push(tag.tag_class);
                     self.func_value(tag.thunk);
                 }
-                self.attach_hooks(tid, cls.cleanup);
+                self.attach_hooks(tid, cls.drop_hook);
             }
             LocalTypeDecl::Enum(en) => {
                 self.register_type_key(&TypeKey::Enum(tid));
@@ -2115,11 +2115,11 @@ impl<'a> ReachState<'a> {
         self.call_named_iface(NamedType::Hasher, &["write", "finish"]);
     }
 
-    fn attach_hooks(&mut self, tid: TypeDefId, cleanup: Option<FuncId>) {
+    fn attach_hooks(&mut self, tid: TypeDefId, drop_hook: Option<FuncId>) {
         let program = self.program;
         let mut hooks: Hooks<FuncId> = [None; HookKind::ALL.len()];
-        hooks[HookKind::Cleanup as usize] = cleanup;
-        if let Some(fid) = cleanup {
+        hooks[HookKind::Drop as usize] = drop_hook;
+        if let Some(fid) = drop_hook {
             self.enqueue_func(fid);
         }
         // Structural hooks are the methods of the impl rules for `tid` of `FromJson`,
@@ -3201,7 +3201,7 @@ mod tests {
                 rust: None,
                 generic_param_count: 0,
                 methods: Vec::new(),
-                cleanup: None,
+                drop_hook: None,
                 tags: Vec::new(),
             }),
         }

@@ -169,7 +169,7 @@ fn stub_bcu_from_meta(meta: &BcuMeta, kind: PackageKind) -> BcuModule {
                             generic_param_count: u32::try_from(generic_params.len())
                                 .expect("generic param count fits u32"),
                             methods: Vec::new(),
-                            cleanup: None,
+                            drop_hook: None,
                             tags: Vec::new(),
                         }),
                     });

@@ -81,8 +81,8 @@ pub enum FuncUse {
     InlineCallee,
     /// A class's inherent method.
     ClassMethod,
-    /// A class's `cleanup` finalizer.
-    Cleanup,
+    /// A class's `drop` finalizer.
+    DropHook,
     /// An interface method's default body.
     InterfaceDefault,
     /// Conditional tuple-`Compare` fallback helper.
@@ -874,8 +874,8 @@ macro_rules! make_mir_visitor {
                         for (_, func) in &$($mut)? class.methods {
                             flow!($mode, self.visit_func(func, FuncUse::ClassMethod));
                         }
-                        if let Some(func) = &$($mut)? class.cleanup {
-                            flow!($mode, self.visit_func(func, FuncUse::Cleanup));
+                        if let Some(func) = &$($mut)? class.drop_hook {
+                            flow!($mode, self.visit_func(func, FuncUse::DropHook));
                         }
                         for tag in &$($mut)? class.tags {
                             flow!($mode, self.visit_type_def(&$($mut)? tag.tag_class));

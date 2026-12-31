@@ -327,8 +327,8 @@ pub struct LocalClassDecl {
     pub generic_param_count: u32,
     /// Inherent methods in declaration order.
     pub methods: Vec<(Name, FuncId)>,
-    /// Optional BEP-042 `cleanup` finalizer method.
-    pub cleanup: Option<FuncId>,
+    /// Optional BEP-042 `drop` finalizer method.
+    pub drop_hook: Option<FuncId>,
     /// Typed `@` tags attached to this class, in declaration order.
     pub tags: Vec<LocalTagEntry>,
 }

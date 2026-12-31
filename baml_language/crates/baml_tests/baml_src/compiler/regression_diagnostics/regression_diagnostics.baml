@@ -77,13 +77,13 @@ test "integer and hash-bounded generic map key annotations compile" {
     ` })
 }
 
-test "baml.Cleanup signature mismatch matrix reports E0120" {
+test "baml.Drop signature mismatch matrix reports E0120" {
     root.compiler.AssertHasCode(
         { "extra_param.baml": `
             class Bad {
                 x: int,
-                implements baml.Cleanup {
-                    function cleanup(self, force: bool) -> void {}
+                implements baml.Drop {
+                    function drop(self, force: bool) -> void {}
                 }
             }
             function main() -> int { 0 }
@@ -94,8 +94,8 @@ test "baml.Cleanup signature mismatch matrix reports E0120" {
         { "return_type.baml": `
             class Bad {
                 x: int,
-                implements baml.Cleanup {
-                    function cleanup(self) -> string { "nope" }
+                implements baml.Drop {
+                    function drop(self) -> string { "nope" }
                 }
             }
             function main() -> int { 0 }
@@ -106,8 +106,8 @@ test "baml.Cleanup signature mismatch matrix reports E0120" {
         { "self_default.baml": `
             class Bad {
                 x: int,
-                implements baml.Cleanup {
-                    function cleanup(self = null) -> void {}
+                implements baml.Drop {
+                    function drop(self = null) -> void {}
                 }
             }
             function main() -> int { 0 }
@@ -118,8 +118,8 @@ test "baml.Cleanup signature mismatch matrix reports E0120" {
         { "throws.baml": `
             class Bad {
                 x: int,
-                implements baml.Cleanup {
-                    function cleanup(self) -> void throws baml.json.ParseError {
+                implements baml.Drop {
+                    function drop(self) -> void throws baml.json.ParseError {
                         throw baml.json.ParseError { message: "boom" }
                     }
                 }

@@ -289,12 +289,12 @@ fn membership_diagnostics<'db>(
         ));
     }
     if let Some(class) = class
-        && layout::cleanup_interface_head(db).as_ref() == Some(name)
+        && layout::drop_interface_head(db).as_ref() == Some(name)
     {
         let class_data = baml_compiler2_hir::item_data::class_data(db, class);
         if class_data.rust_type.is_some() {
             diags.push((
-                TirTypeError::RustClassImplementsCleanup {
+                TirTypeError::RustClassImplementsDrop {
                     class_name: class_data.name.clone(),
                 },
                 ImplDiagnosticLocation::InterfaceTarget,

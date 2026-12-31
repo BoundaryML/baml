@@ -1384,7 +1384,7 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::InvalidSpreadOperand { .. } => DiagnosticId::InvalidSpreadOperand,
         TirTypeError::NotCallable { .. } => DiagnosticId::NotCallable,
         TirTypeError::NotIterable { .. } => DiagnosticId::NotCallable,
-        TirTypeError::ExplicitCleanupCall => DiagnosticId::ExplicitCleanupCall,
+        TirTypeError::ExplicitDropCall => DiagnosticId::ExplicitDropCall,
         TirTypeError::NotIndexable { .. } => DiagnosticId::NotIndexable,
         TirTypeError::InvalidBinaryOp { .. } => DiagnosticId::InvalidOperator,
         TirTypeError::OrderingDifferentTypes { .. }
@@ -1515,7 +1515,7 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::OutOfBodyImplementsInClassOnlyInterface { .. } => {
             DiagnosticId::OutOfBodyImplementsInClassOnlyInterface
         }
-        TirTypeError::RustClassImplementsCleanup { .. } => DiagnosticId::RustClassImplementsCleanup,
+        TirTypeError::RustClassImplementsDrop { .. } => DiagnosticId::RustClassImplementsDrop,
         TirTypeError::UnknownInterfaceMember { .. } => DiagnosticId::UnknownInterfaceMember,
         TirTypeError::MissingInterfaceField { .. } => DiagnosticId::MissingInterfaceField,
         TirTypeError::InterfaceFieldTypeMismatch { .. } => DiagnosticId::InterfaceFieldTypeMismatch,

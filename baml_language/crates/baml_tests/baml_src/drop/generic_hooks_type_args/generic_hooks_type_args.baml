@@ -1,6 +1,6 @@
 // Runtime hooks on a generic class see the class type argument: each of
-// `ToString`, `ToJson`, `Equals.eq`, `Equals.hash` and `Cleanup` calls
-// `reflect.Type.of<T>()` and `is T`. A `Cleanup` hook on a class that
+// `ToString`, `ToJson`, `Equals.eq`, `Equals.hash` and `Drop` calls
+// `reflect.Type.of<T>()` and `is T`. A `Drop` hook on a class that
 // implements `baml.panics.Panic` still sees itself as a `Panic`.
 
 class Log {
@@ -47,8 +47,8 @@ class HookBox<T> {
         }
     }
 
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {
+    implements baml.Drop {
+        function drop(self) -> void throws never {
             self.log.entries.push(`clean:${ty_tag<T>()}:${self.id}`);
         }
     }
@@ -60,8 +60,8 @@ class PanicResource<T> {
 
     implements baml.panics.Panic {}
 
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {
+    implements baml.Drop {
+        function drop(self) -> void throws never {
             let is_p = self is baml.panics.Panic;
             self.log.entries.push(`panic_clean:${is_p}:${ty_tag<T>()}:${self.code}`);
         }
@@ -82,7 +82,7 @@ function has_wrong(log: Log) -> bool throws never {
     log.entries.some((e: string) -> bool { e.includes("WRONG") })
 }
 
-function cleanup_hooks_log() -> Log throws never {
+function drop_hooks_log() -> Log throws never {
     let log = Log { entries: [] };
     drop_hooked(log);
     baml.sys.collect_garbage();
@@ -117,8 +117,8 @@ test "eq and hash hooks see the class type argument during map lookup" {
     assert.is_true(!has_wrong(log))
 }
 
-test "cleanup hooks see the class type argument and the panic interface" {
-    let log = cleanup_hooks_log();
+test "drop hooks see the class type argument and the panic interface" {
+    let log = drop_hooks_log();
     assert.is_true(has_entry(log, "clean:int:1"))
     assert.is_true(has_entry(log, "panic_clean:true:string:99"))
     assert.is_true(!has_wrong(log))

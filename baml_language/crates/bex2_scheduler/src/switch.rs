@@ -304,7 +304,7 @@ mod aarch64_impl {
     }
 
     /// Pure-assembly persistent `run_finalizer_queue` finalizer loop trampoline
-    /// (ZERO Rust frames on `run_finalizer_queue`'s `BexTaskStack` across every `cleanup()` call).
+    /// (ZERO Rust frames on `run_finalizer_queue`'s `BexTaskStack` across every `drop()` call).
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_finalizer_loop_trampoline() {
         naked_asm!(
@@ -315,7 +315,7 @@ mod aarch64_impl {
             "mov x3, xzr",
             "mov w9, #{OP_FINALIZER_NEXT}",
             "bl {ret_sched}",
-            // Resumed with `x0 = cleanup_fn`, `x21 = live worker`, `x19 = run_finalizer_queue`.
+            // Resumed with `x0 = drop_hook_fn`, `x21 = live worker`, `x19 = run_finalizer_queue`.
             // Reload fresh GC-forwarded `instance_ptr` from `run_finalizer_queue.boot_receiver.payload`.
             "mov x16, x0",
             "mov x0, x21",
@@ -801,7 +801,7 @@ mod x86_64_sysv_impl {
             "xor ecx, ecx",
             "mov r10d, {OP_FINALIZER_NEXT}",
             "call {ret_sched}",
-            // Resumed with `rax = cleanup_fn`, `r15 = live worker`, `rbx = run_finalizer_queue`, `rsp` 16B aligned.
+            // Resumed with `rax = drop_hook_fn`, `r15 = live worker`, `rbx = run_finalizer_queue`, `rsp` 16B aligned.
             "mov rdi, r15",
             "mov rsi, [rbx + {BOOT_RECV_PAY_OFF}]",
             "call rax",

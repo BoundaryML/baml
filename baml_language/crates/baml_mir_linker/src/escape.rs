@@ -874,7 +874,7 @@ impl<'a> LocalTypes<'a> {
     fn may_finalize(&self, class: TypeDefId) -> bool {
         match self.type_defs.get(class.as_usize()) {
             Some((_, td)) => match &td.decl {
-                LocalTypeDecl::Class(cls) => cls.cleanup.is_some(),
+                LocalTypeDecl::Class(cls) => cls.drop_hook.is_some(),
                 _ => true,
             },
             None => true,
@@ -1289,7 +1289,7 @@ impl<'a> Graph<'a> {
                 }
                 // A finalizer may run on another thread.
                 // The class of a mounted package is a stub without its
-                // `cleanup`: only `finalizable` tells there.
+                // `drop`: only `finalizable` tells there.
                 if let AggregateKind::Class {
                     class, finalizable, ..
                 } = kind
@@ -2138,7 +2138,7 @@ mod tests {
     }
 
     /// The class of a mounted package is a stub that does not say it has a
-    /// `cleanup`, but an allocation of it does.
+    /// `drop`, but an allocation of it does.
     #[test]
     fn a_field_of_a_finalizable_instance_is_shared() {
         for finalizable in [false, true] {

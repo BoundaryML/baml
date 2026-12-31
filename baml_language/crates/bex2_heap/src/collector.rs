@@ -4,7 +4,7 @@
 //! - **Minor GC (`GcMode::Minor`)**: Age-Mark Semi-Space Nursery Cheney copy +
 //!   512B dirty-card scanning over Old-Gen `scan_blocks` & LOS + promotion of
 //!   aged survivors (`addr < age_mark`) into Immix `scan_blocks`/`noscan_blocks`
-//!   + young-only `droppable_objects` & `cleanup_instances` sweep.
+//!   + young-only `droppable_objects` & `drop_hook_instances` sweep.
 //! - **Major GC (`GcMode::Major`)**: Promotes Nursery survivors into Immix,
 //!   marks all reachable Old-Gen & LOS objects into side bitmaps (`mark_bitmap`,
 //!   exact `line_mark_table[first..=last]`), runs optional bounded opportunistic
@@ -355,7 +355,7 @@ impl PendingEntombs {
 /// Result of [`collect_stop_the_world_with_mode`], consumed **after** resuming mutators.
 pub struct CollectOutcome {
     pub pending_entombs: Vec<PendingEntombs>,
-    pub revived_cleanup_count: usize,
+    pub revived_drop_hook_count: usize,
     pub live_bytes: usize,
     pub is_major: bool,
     pub promoted_bytes: usize,
@@ -454,7 +454,7 @@ pub fn collect_stop_the_world_with_mode(
         GcMode::Major => {
             let empty = CollectOutcome {
                 pending_entombs: Vec::new(),
-                revived_cleanup_count: 0,
+                revived_drop_hook_count: 0,
                 live_bytes: 0,
                 is_major: true,
                 promoted_bytes: 0,
@@ -1307,7 +1307,7 @@ fn collect_minor_stw(
 
     let mut outcome = CollectOutcome {
         pending_entombs: Vec::new(),
-        revived_cleanup_count: 0,
+        revived_drop_hook_count: 0,
         live_bytes: 0,
         is_major: false,
         promoted_bytes: 0,
@@ -1516,19 +1516,19 @@ fn collect_minor_stw(
     let mut nursery_scan_ptr = to_start;
     unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
 
-    // 4. Revive unreachable `young_cleanup_instances` (`old_cleanup_instances` untouched!).
+    // 4. Revive unreachable `young_drop_hook_instances` (`old_drop_hook_instances` untouched!).
     {
-        let mut young_cu = heap.young_cleanup_instances.lock().unwrap();
-        let mut old_cu = heap.old_cleanup_instances.lock().unwrap();
+        let mut young_cu = heap.young_drop_hook_instances.lock().unwrap();
+        let mut old_cu = heap.old_drop_hook_instances.lock().unwrap();
         let mut surviving_young = Vec::new();
-        let mut dead_cleanups: Vec<(u32, usize)> = Vec::new();
+        let mut dead_drop_hooks: Vec<(u32, usize)> = Vec::new();
         for old_ptr in young_cu.drain(..) {
             let addr = old_ptr.addr().as_ptr() as usize;
             if addr >= from_start && addr < from_end {
                 if let Some(fwd) = unsafe { read_forwarded(addr) } {
                     if !unsafe { fwd.as_ref() }
                         .flags()
-                        .contains(ObjectHeaderFlags::CLEANED_UP)
+                        .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
                     {
                         let inst = unsafe { fwd.cast::<InstanceObject>() };
                         if copier.in_to(fwd.addr().as_ptr() as usize) {
@@ -1539,17 +1539,17 @@ fn collect_minor_stw(
                     }
                 } else if !unsafe { old_ptr.cast::<Object>().as_ref() }
                     .flags()
-                    .contains(ObjectHeaderFlags::CLEANED_UP)
+                    .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
                 {
                     let class = unsafe { *old_ptr.as_ref().class() };
                     let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
-                    if let Some(idx) = unsafe { real_class.as_ref().cleanup().get() } {
-                        dead_cleanups.push((idx, addr));
+                    if let Some(idx) = unsafe { real_class.as_ref().drop_hook().get() } {
+                        dead_drop_hooks.push((idx, addr));
                     }
                 }
             } else if !unsafe { old_ptr.cast::<Object>().as_ref() }
                 .flags()
-                .contains(ObjectHeaderFlags::CLEANED_UP)
+                .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
             {
                 old_cu.push(old_ptr);
             }
@@ -1558,14 +1558,14 @@ fn collect_minor_stw(
         drop(old_cu);
         drop(young_cu);
 
-        for (cleanup_method_index, addr) in dead_cleanups {
+        for (drop_method_index, addr) in dead_drop_hooks {
             let new_addr = unsafe { copier.scavenge_object(addr) };
             let inst_ptr = unsafe {
                 ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(new_addr as *mut ()))
             };
             heap.finalizer_queue
-                .push_stw(copier.stw, inst_ptr, cleanup_method_index);
-            outcome.revived_cleanup_count += 1;
+                .push_stw(copier.stw, inst_ptr, drop_method_index);
+            outcome.revived_drop_hook_count += 1;
         }
         unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
     }
@@ -2035,12 +2035,12 @@ fn collect_major_stw(
     walk_all_roots(heap, roots, &mut marker);
     unsafe { marker.drain_mark_stack() };
 
-    // 3. Revive unreachable `young_cleanup_instances` + `old_cleanup_instances`.
+    // 3. Revive unreachable `young_drop_hook_instances` + `old_drop_hook_instances`.
     {
-        let mut young_cu = heap.young_cleanup_instances.lock().unwrap();
-        let mut old_cu = heap.old_cleanup_instances.lock().unwrap();
+        let mut young_cu = heap.young_drop_hook_instances.lock().unwrap();
+        let mut old_cu = heap.old_drop_hook_instances.lock().unwrap();
         let mut surviving_old = Vec::new();
-        let mut dead_cleanups: Vec<(u32, usize)> = Vec::new();
+        let mut dead_drop_hooks: Vec<(u32, usize)> = Vec::new();
 
         let is_live_or_fwd = |addr: usize| -> Option<usize> {
             if addr >= from_start && addr < from_end {
@@ -2065,18 +2065,18 @@ fn collect_major_stw(
                 };
                 if !unsafe { live_obj.as_ref() }
                     .flags()
-                    .contains(ObjectHeaderFlags::CLEANED_UP)
+                    .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
                 {
                     surviving_old.push(unsafe { live_obj.cast::<InstanceObject>() });
                 }
             } else if !unsafe { old_ptr.cast::<Object>().as_ref() }
                 .flags()
-                .contains(ObjectHeaderFlags::CLEANED_UP)
+                .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
             {
                 let class = unsafe { *old_ptr.as_ref().class() };
                 let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
-                if let Some(idx) = unsafe { real_class.as_ref().cleanup().get() } {
-                    dead_cleanups.push((idx, addr));
+                if let Some(idx) = unsafe { real_class.as_ref().drop_hook().get() } {
+                    dead_drop_hooks.push((idx, addr));
                 }
             }
         }
@@ -2084,14 +2084,14 @@ fn collect_major_stw(
         drop(old_cu);
         drop(young_cu);
 
-        for (cleanup_method_index, addr) in dead_cleanups {
+        for (drop_method_index, addr) in dead_drop_hooks {
             let live_addr = unsafe { marker.mark_or_promote(addr) };
             let inst_ptr = unsafe {
                 ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(live_addr as *mut ()))
             };
             heap.finalizer_queue
-                .push_stw(marker.stw, inst_ptr, cleanup_method_index);
-            outcome.revived_cleanup_count += 1;
+                .push_stw(marker.stw, inst_ptr, drop_method_index);
+            outcome.revived_drop_hook_count += 1;
         }
         unsafe { marker.drain_mark_stack() };
     }
@@ -2318,11 +2318,11 @@ fn collect_major_stw(
         let mut fixup = DefragFixup { heap };
         walk_all_roots(heap, roots, &mut fixup);
 
-        // Fixup `old_droppables` and `old_cleanup_instances`.
+        // Fixup `old_droppables` and `old_drop_hook_instances`.
         for p in heap.old_droppables.lock().unwrap().iter_mut() {
             unsafe { fixup.fixup_word((&raw mut *p).cast::<usize>()) };
         }
-        for p in heap.old_cleanup_instances.lock().unwrap().iter_mut() {
+        for p in heap.old_drop_hook_instances.lock().unwrap().iter_mut() {
             unsafe { fixup.fixup_word((&raw mut *p).cast::<usize>()) };
         }
         for w in heap.watched_futures.lock().unwrap().iter_mut() {

@@ -3996,20 +3996,19 @@ emit_cranelift_corpus_suites! {
         cranelift_envs = [];
 }
 
-/// Runs `baml_src/cleanup/cleanup.baml` at both `-O0` and `-O2` (with
-/// `BAML_GC_STRESS=1`) to verify lexical `baml.Cleanup` keep-alive behavior
+/// Runs `baml_src/drop/drop.baml` at both `-O0` and `-O2` (with
+/// `BAML_GC_STRESS=1`) to verify lexical `baml.Drop` keep-alive behavior
 /// across optimization and inlining tiers.
 #[test]
-fn e2e_cleanup_keep_alive_o0_and_o2() {
+fn e2e_drop_keep_alive_o0_and_o2() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src");
-    let src = std::fs::read_to_string(root.join("cleanup/cleanup.baml"))
-        .expect("read cleanup/cleanup.baml");
+    let src = std::fs::read_to_string(root.join("drop/drop.baml")).expect("read drop/drop.baml");
     let serialized = {
         let mut db = ProjectDatabase::new();
-        let app = db.workspace(Path::new("/cranelift-cleanup-o0-o2"));
-        db.file("cleanup/cleanup.baml", &src);
-        let driver = corpus_driver("__cleanup_o0_o2_driver", &[], 8);
-        db.file("__cleanup_o0_o2_driver.baml", &driver);
+        let app = db.workspace(Path::new("/cranelift-drop-o0-o2"));
+        db.file("drop/drop.baml", &src);
+        let driver = corpus_driver("__drop_o0_o2_driver", &[], 8);
+        db.file("__drop_o0_o2_driver.baml", &driver);
         serialize_world_and_drop_db(db, app)
     };
 
@@ -4019,16 +4018,16 @@ fn e2e_cleanup_keep_alive_o0_and_o2() {
             &program,
             Some(&single(
                 &program,
-                "__cleanup_o0_o2_driver",
-                "__cleanup_o0_o2_driver",
+                "__drop_o0_o2_driver",
+                "__drop_o0_o2_driver",
             )),
             &opts,
         );
-        let exe = Exe::link(&format!("cleanup_keep_alive_{label}"), &obj);
+        let exe = Exe::link(&format!("drop_keep_alive_{label}"), &obj);
         let output = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
         assert!(
             output.status.success(),
-            "cleanup suite failed at {label}:\nstdout:\n{}\nstderr:\n{}",
+            "drop suite failed at {label}:\nstdout:\n{}\nstderr:\n{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );

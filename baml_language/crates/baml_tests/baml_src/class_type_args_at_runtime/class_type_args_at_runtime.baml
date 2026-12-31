@@ -191,7 +191,7 @@ test "repeated_generic_impl_calls_keep_their_type_args" {
     )
 }
 
-// ─── Generic class runtime hooks (ToString, ToJson, Equals, Hash, Cleanup) ───
+// ─── Generic class runtime hooks (ToString, ToJson, Equals, Hash, Drop) ───
 
 class HookLog {
     entries: string[],

@@ -100,7 +100,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::ArrayConcat => baml_rt_array_concat as *const (),
         RuntimeFunctionId::ArrayFilled => baml_rt_array_filled as *const (),
         RuntimeFunctionId::ArrayIsPrimitive => baml_rt_array_is_primitive as *const (),
-        RuntimeFunctionId::CleanupBegin => baml_rt_cleanup_begin as *const (),
+        RuntimeFunctionId::DropBegin => baml_rt_drop_begin as *const (),
         RuntimeFunctionId::ArrayPrimitiveSort => baml_rt_array_primitive_sort as *const (),
         RuntimeFunctionId::ArrayRemoveAt => baml_rt_array_remove_at as *const (),
         RuntimeFunctionId::ArrayInsert => baml_rt_array_insert as *const (),

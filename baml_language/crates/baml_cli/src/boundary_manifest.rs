@@ -1163,7 +1163,7 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
             }
         }
     }
-    // A class `cleanup` hook runs on the thread that ran a collection, right
+    // A class `drop` hook runs on the thread that ran a collection, right
     // after it, inside whatever allocation started it: if the program can
     // make an instance of a class whose hook can wait, every function of
     // the program can wait. "Can make": a construction of the class in a
@@ -1190,11 +1190,11 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
     }
     let hook_waits = |class: TypeDefId| match &linked.type_def(class).1.decl {
         LocalTypeDecl::Class(c) => c
-            .cleanup
+            .drop_hook
             .is_some_and(|f| waits.get(f.as_usize()).copied().unwrap_or(true)),
         _ => false,
     };
-    let cleanup_waits = reached.iter().any(|&raw| {
+    let drop_hook_waits = reached.iter().any(|&raw| {
         let MirFunctionKind::Bytecode(body) = &linked.func(FuncId::new(raw)).1.body.kind else {
             return false;
         };
@@ -1210,7 +1210,7 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
             })
         })
     });
-    if cleanup_waits {
+    if drop_hook_waits {
         waits.iter_mut().for_each(|w| *w = true);
     }
     waits

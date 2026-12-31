@@ -1,4 +1,4 @@
-//! Frameless stubs: trampolines, class hook adapters, cleanup adapters, and
+//! Frameless stubs: trampolines, class hook adapters, drop-hook adapters, and
 //! the program init function with its trampoline.
 //!
 //! A trampoline has the `TrampolineFn` type `(worker, args, argc, out,
@@ -141,12 +141,12 @@ fn declare_stubs_inner(cx: &mut ModCx<'_>, scion: bool) -> Stubs {
             (HookKind::Eq, self_kind, 2),
             (HookKind::Hash, self_kind, 2),
             (HookKind::ToString, self_kind, 1),
-            (HookKind::Cleanup, self_kind, 1),
+            (HookKind::Drop, self_kind, 1),
         ] {
             let Some(target) = hooks[kind as usize] else {
                 continue;
             };
-            let params: &[ValType] = if kind == HookKind::Cleanup {
+            let params: &[ValType] = if kind == HookKind::Drop {
                 &[ValType::I32, ValType::I32]
             } else {
                 &TRAMPOLINE_PARAMS
@@ -630,7 +630,7 @@ fn build_trampoline(
     e.f
 }
 
-fn build_cleanup_adapter(cx: &ModCx<'_>, h: &HookStub, callee: &Callee2<'_>) -> Function {
+fn build_drop_hook_adapter(cx: &ModCx<'_>, h: &HookStub, callee: &Callee2<'_>) -> Function {
     let f = cx.mb.new_function(h.func);
     let cur = f.entry();
     let mut e = E { f, cur };
@@ -792,8 +792,8 @@ pub(crate) fn define_stubs(cx: &mut ModCx<'_>, stubs: &Stubs) -> Result<(), Comp
     for h in &stubs.class_hooks {
         let spec = &reach.funcs[h.target.as_usize()];
         if spec.arity() < h.min_arity {
-            let construct = if h.kind == HookKind::Cleanup {
-                "ClassHookAdapter(Cleanup)"
+            let construct = if h.kind == HookKind::Drop {
+                "ClassHookAdapter(Drop)"
             } else {
                 "ClassHookTrampoline"
             };
@@ -815,8 +815,8 @@ pub(crate) fn define_stubs(cx: &mut ModCx<'_>, stubs: &Stubs) -> Result<(), Comp
             param_abis: &spec.param_abis,
             ret_abi: spec.ret_abi,
         };
-        let f = if h.kind == HookKind::Cleanup {
-            build_cleanup_adapter(cx, h, &callee)
+        let f = if h.kind == HookKind::Drop {
+            build_drop_hook_adapter(cx, h, &callee)
         } else {
             build_trampoline(
                 cx,
