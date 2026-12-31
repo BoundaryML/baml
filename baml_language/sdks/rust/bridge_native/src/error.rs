@@ -1,10 +1,12 @@
 //! Error surface of a generated SDK on the native back end.
 //!
-//! The shape follows `baml_bridge::Error`, so code written against a generated
-//! SDK compiles with either back end: every generated function returns
-//! `Result<T, Error<E>>`, where `E` is the Rust form of the function's BAML
-//! `throws` contract. One variant is new, [`Error::Refused`]: the library
-//! declined to run the call (or could not copy its result) and said why.
+//! Every generated function returns `Result<T, Error<E>>`, where `E` is the
+//! Rust form of the function's BAML `throws` contract.
+//!
+//! The variants follow the `baml_bridge::Error` of BAML 0.28 and earlier, with
+//! two differences. [`Error::Refused`] is new: the library declined to run the
+//! call (or could not copy its result) and said why. `CalledSyncFromAsync` is
+//! gone because this back end never returned it; delete any match arm for it.
 //!
 //! How the library's call statuses map here:
 //!
@@ -16,7 +18,7 @@
 //! | Cancelled | [`Error::Panic`] with class `baml.panics.Cancelled` |
 //! | TimedOut | [`Error::Panic`] with class `baml.panics.Timeout` |
 //! | Refused | [`Error::Refused`] with the library's message |
-//! | Exited | the process exits with the code, as with today's back end |
+//! | Exited | the process exits with the code |
 
 use std::{convert::Infallible, fmt, sync::Arc};
 
