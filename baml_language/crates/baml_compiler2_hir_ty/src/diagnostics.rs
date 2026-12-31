@@ -590,12 +590,6 @@ pub enum TirTypeError {
     NotIndexable {
         ty: Ty,
     },
-    /// A class destructuring pattern names a field the class does not declare.
-    UnknownClassPatternField {
-        class_name: DeclName,
-        field_name: Name,
-        suggestions: Vec<Name>,
-    },
     /// Invalid operand types for a binary operator (e.g. `true + false`).
     InvalidBinaryOp {
         op: baml_compiler2_ast::BinaryOp,
@@ -1672,11 +1666,6 @@ impl TirTypeError {
                 };
             }
             Self::UnknownClassField {
-                class_name,
-                field_name,
-                suggestions,
-            }
-            | Self::UnknownClassPatternField {
                 class_name,
                 field_name,
                 suggestions,

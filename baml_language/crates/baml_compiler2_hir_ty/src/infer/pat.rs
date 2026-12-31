@@ -852,7 +852,7 @@ impl<'db> InferenceContext<'db> {
             } else {
                 self.report_error(
                     pat,
-                    TirTypeError::UnknownClassPatternField {
+                    TirTypeError::UnknownClassField {
                         class_name: name.clone(),
                         field_name: field_name.clone(),
                         suggestions: crate::diagnostics::similar_name_suggestions(
