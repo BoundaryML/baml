@@ -122,7 +122,7 @@ func Test_union_aliases_are_transparent_and_flatten_before_thresholding(t *testi
 }
 
 func Test_closed_union_zero_value_returns_an_input_error(t *testing.T) {
-	var zero baml_sdk.StringOrInt
+	var zero baml_sdk.IntOrString
 	_, err := baml_sdk.GoCodegenUnionEdgesRoundTripSmallAlias(context.Background(), zero)
 	if err == nil || !strings.Contains(err.Error(), "zero or invalid") {
 		t.Fatalf("unexpected zero-union error: %v", err)
@@ -176,18 +176,18 @@ func Test_overlapping_map_arms_preserve_exact_kind_for_empty_and_nonempty_values
 }
 
 func Test_overlapping_literal_arms_round_trip_with_exact_kind(t *testing.T) {
-	broad := baml_sdk.NewStringOrStringLiteral5cbcfd2eFromString("ordinary")
-	literal := baml_sdk.NewStringOrStringLiteral5cbcfd2eFromStringLiteral5cbcfd2e()
-	for _, input := range []baml_sdk.StringOrStringLiteral5cbcfd2e{broad, literal} {
+	broad := baml_sdk.NewDraftOrStringFromString("ordinary")
+	literal := baml_sdk.NewDraftOrStringFromDraft()
+	for _, input := range []baml_sdk.DraftOrString{broad, literal} {
 		got, err := baml_sdk.GoCodegenUnionEdgesRoundTripStringAndLiteral(context.Background(), input)
 		if err != nil || got.Kind() != input.Kind() {
 			t.Fatalf("string/literal kind %q -> %q, %v", input.Kind(), got.Kind(), err)
 		}
 	}
 
-	draft := baml_sdk.NewStringLiteral5cbcfd2eOrStringLiteralc0776e37FromStringLiteral5cbcfd2e()
-	published := baml_sdk.NewStringLiteral5cbcfd2eOrStringLiteralc0776e37FromStringLiteralc0776e37()
-	for _, input := range []baml_sdk.StringLiteral5cbcfd2eOrStringLiteralc0776e37{draft, published} {
+	draft := baml_sdk.NewDraftOrPublishedFromDraft()
+	published := baml_sdk.NewDraftOrPublishedFromPublished()
+	for _, input := range []baml_sdk.DraftOrPublished{draft, published} {
 		got, err := baml_sdk.GoCodegenUnionEdgesRoundTripStringLiterals(context.Background(), input)
 		if err != nil || got.Kind() != input.Kind() {
 			t.Fatalf("literal kind %q -> %q, %v", input.Kind(), got.Kind(), err)
@@ -202,36 +202,36 @@ func Test_overlapping_literal_arms_round_trip_with_exact_kind(t *testing.T) {
 func Test_primitive_literal_union_constructors_round_trip_with_exact_kind_and_value(t *testing.T) {
 	ctx := context.Background()
 
-	minusOne := baml_sdk.NewIntLiteral49b6f42bOrIntLiteral49d0b523FromIntLiteral49b6f42b()
+	minusOne := baml_sdk.NewInt42OrIntNeg1FromIntNeg1()
 	gotMinusOne, err := baml_sdk.GoCodegenUnionEdgesRoundTripIntLiterals(ctx, minusOne)
-	if value, ok := gotMinusOne.AsIntLiteral49b6f42b(); err != nil || gotMinusOne.Kind() != minusOne.Kind() || !ok || value != -1 {
+	if value, ok := gotMinusOne.AsIntNeg1(); err != nil || gotMinusOne.Kind() != minusOne.Kind() || !ok || value != -1 {
 		t.Fatalf("int -1 literal = %d, %t, %q -> %q, %v", value, ok, minusOne.Kind(), gotMinusOne.Kind(), err)
 	}
-	fortyTwo := baml_sdk.NewIntLiteral49b6f42bOrIntLiteral49d0b523FromIntLiteral49d0b523()
+	fortyTwo := baml_sdk.NewInt42OrIntNeg1FromInt42()
 	gotFortyTwo, err := baml_sdk.GoCodegenUnionEdgesRoundTripIntLiterals(ctx, fortyTwo)
-	if value, ok := gotFortyTwo.AsIntLiteral49d0b523(); err != nil || gotFortyTwo.Kind() != fortyTwo.Kind() || !ok || value != 42 {
+	if value, ok := gotFortyTwo.AsInt42(); err != nil || gotFortyTwo.Kind() != fortyTwo.Kind() || !ok || value != 42 {
 		t.Fatalf("int 42 literal = %d, %t, %q -> %q, %v", value, ok, fortyTwo.Kind(), gotFortyTwo.Kind(), err)
 	}
 
-	huge := baml_sdk.NewBigintLiteral0b6bb443OrBigintLiteralc1360becFromBigintLiteral0b6bb443()
+	huge := baml_sdk.NewBigint123456789012345678901234567890OrBigint42FromBigint123456789012345678901234567890()
 	gotHuge, err := baml_sdk.GoCodegenUnionEdgesRoundTripBigintLiterals(ctx, huge)
-	if value, ok := gotHuge.AsBigintLiteral0b6bb443(); err != nil || gotHuge.Kind() != huge.Kind() || !ok || value.String() != "123456789012345678901234567890" {
+	if value, ok := gotHuge.AsBigint123456789012345678901234567890(); err != nil || gotHuge.Kind() != huge.Kind() || !ok || value.String() != "123456789012345678901234567890" {
 		t.Fatalf("huge bigint literal = %v, %t, %q -> %q, %v", value, ok, huge.Kind(), gotHuge.Kind(), err)
 	}
-	bigFortyTwo := baml_sdk.NewBigintLiteral0b6bb443OrBigintLiteralc1360becFromBigintLiteralc1360bec()
+	bigFortyTwo := baml_sdk.NewBigint123456789012345678901234567890OrBigint42FromBigint42()
 	gotBigFortyTwo, err := baml_sdk.GoCodegenUnionEdgesRoundTripBigintLiterals(ctx, bigFortyTwo)
-	if value, ok := gotBigFortyTwo.AsBigintLiteralc1360bec(); err != nil || gotBigFortyTwo.Kind() != bigFortyTwo.Kind() || !ok || value.String() != "42" {
+	if value, ok := gotBigFortyTwo.AsBigint42(); err != nil || gotBigFortyTwo.Kind() != bigFortyTwo.Kind() || !ok || value.String() != "42" {
 		t.Fatalf("bigint 42 literal = %v, %t, %q -> %q, %v", value, ok, bigFortyTwo.Kind(), gotBigFortyTwo.Kind(), err)
 	}
 
-	falseLiteral := baml_sdk.NewBoolLiteral59aabd97OrBoolLiteral67054145FromBoolLiteral59aabd97()
+	falseLiteral := baml_sdk.NewFalseOrTrueFromFalse()
 	gotFalse, err := baml_sdk.GoCodegenUnionEdgesRoundTripBoolLiterals(ctx, falseLiteral)
-	if value, ok := gotFalse.AsBoolLiteral59aabd97(); err != nil || gotFalse.Kind() != falseLiteral.Kind() || !ok || value {
+	if value, ok := gotFalse.AsFalse(); err != nil || gotFalse.Kind() != falseLiteral.Kind() || !ok || value {
 		t.Fatalf("false literal = %t, %t, %q -> %q, %v", value, ok, falseLiteral.Kind(), gotFalse.Kind(), err)
 	}
-	trueLiteral := baml_sdk.NewBoolLiteral59aabd97OrBoolLiteral67054145FromBoolLiteral67054145()
+	trueLiteral := baml_sdk.NewFalseOrTrueFromTrue()
 	gotTrue, err := baml_sdk.GoCodegenUnionEdgesRoundTripBoolLiterals(ctx, trueLiteral)
-	if value, ok := gotTrue.AsBoolLiteral67054145(); err != nil || gotTrue.Kind() != trueLiteral.Kind() || !ok || !value {
+	if value, ok := gotTrue.AsTrue(); err != nil || gotTrue.Kind() != trueLiteral.Kind() || !ok || !value {
 		t.Fatalf("true literal = %t, %t, %q -> %q, %v", value, ok, trueLiteral.Kind(), gotTrue.Kind(), err)
 	}
 }

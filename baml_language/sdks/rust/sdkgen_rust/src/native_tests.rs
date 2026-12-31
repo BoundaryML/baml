@@ -1021,7 +1021,6 @@ fn unions_are_flat_and_named_by_their_members() {
             "pubenumBoolOrIntOrKlassOrString{Bool(::core::primitive::bool),\
              Int(::core::primitive::i64),Klass(crate::Klass),String(::std::string::String),}",
             "impl::std::convert::From<crate::BoolOrString>forBoolOrIntOrKlassOrString{",
-            "pubtypeStringOrBool=BoolOrString;",
         ] {
             assert!(
                 lib.contains(expected),

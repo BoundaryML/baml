@@ -3951,67 +3951,6 @@ fn render_union_type(body: &mut String, key: &GoUnionKey, renderer: &mut ClassTy
         );
         let _ = writeln!(body, "\treturn {arm_local}.Value, {ok_local}\n}}\n");
     }
-    if let Some(old) = names.deprecated() {
-        if !old.type_name.is_empty() {
-            let _ = writeln!(
-                body,
-                "// Deprecated: {} is the former name of {type_name}.\ntype {} = {type_name}\n",
-                old.type_name, old.type_name
-            );
-            let _ = writeln!(
-                body,
-                "// Deprecated: {} is the former name of {variant_name}.\ntype {} = {variant_name}\n",
-                old.variant_name, old.variant_name
-            );
-            let _ = writeln!(
-                body,
-                "// Deprecated: {} is the former name of {kind_name}.\ntype {} = {kind_name}\n",
-                old.kind_name, old.kind_name
-            );
-        }
-        for member in key.members() {
-            let Some(former) = old.arms.get(member) else {
-                continue;
-            };
-            let arm = names.arm(member);
-            let wrapper = arm.wrapper().identifier(renderer.current_package);
-            let constructor = arm.constructor().identifier(renderer.current_package);
-            let constant = arm.kind_constant().identifier(renderer.current_package);
-            let as_method = arm.as_method().identifier(renderer.current_package);
-            let member_ty = renderer.render_projected(member, &owner, false);
-            if let Some(name) = &former[0] {
-                let _ = writeln!(
-                    body,
-                    "// Deprecated: {name} is the former name of {wrapper}.\ntype {name} = {wrapper}\n"
-                );
-            }
-            if let Some(name) = &former[1] {
-                if matches!(member, GoTy::Literal(_)) {
-                    let _ = writeln!(
-                        body,
-                        "// Deprecated: use {constructor}.\nfunc {name}() {type_name} {{ return {constructor}() }}\n"
-                    );
-                } else {
-                    let _ = writeln!(
-                        body,
-                        "// Deprecated: use {constructor}.\nfunc {name}({value_parameter} {member_ty}) {type_name} {{ return {constructor}({value_parameter}) }}\n"
-                    );
-                }
-            }
-            if let Some(name) = &former[2] {
-                let _ = writeln!(
-                    body,
-                    "// Deprecated: {name} is the former name of {constant}.\nconst {name} = {constant}\n"
-                );
-            }
-            if let Some(name) = &former[3] {
-                let _ = writeln!(
-                    body,
-                    "// Deprecated: use {as_method}.\nfunc ({value_parameter} {type_name}) {name}() ({member_ty}, bool) {{ return {value_parameter}.{as_method}() }}\n"
-                );
-            }
-        }
-    }
 }
 
 /// An alias of a union gets its own constructors, next to the union's
