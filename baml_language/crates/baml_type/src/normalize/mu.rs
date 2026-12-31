@@ -83,7 +83,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{Head, MuDisplay, NormalParam, NormalTy, TypeContext, WrittenOrder};
-use crate::{FunctionParamMode, Name, Ty};
+use crate::{CallKind, FunctionParamMode, Hold, Lends, Name, Ty};
 
 /// Canonicalize a term containing at least one μ-binder.
 ///
@@ -186,8 +186,10 @@ enum Node {
     Union(Vec<StateId>),
     Tuple(Vec<StateId>),
     Function {
-        params: Vec<(Option<StrId>, FunctionParamMode, StateId)>,
+        call: CallKind,
+        params: Vec<(Option<StrId>, FunctionParamMode, Hold, StateId)>,
         ret: StateId,
+        lends: Option<Box<Lends<u32>>>,
         throws: StateId,
     },
     Projection {
@@ -355,9 +357,10 @@ fn children(node: &Node) -> Vec<StateId> {
             params,
             ret,
             throws,
+            ..
         } => params
             .iter()
-            .map(|(_, _, s)| *s)
+            .map(|(_, _, _, s)| *s)
             .chain([*ret, *throws])
             .collect(),
         Node::Projection {
@@ -465,8 +468,10 @@ impl Builder {
                 auto.alloc(Node::Tuple(elements))
             }
             NormalTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => {
                 let params = params
@@ -475,6 +480,7 @@ impl Builder {
                         (
                             p.name.as_ref().map(|n| StrId(auto.strs.intern(n))),
                             p.mode,
+                            p.hold,
                             self.intern_term(auto, &p.ty),
                         )
                     })
@@ -482,8 +488,10 @@ impl Builder {
                 let ret = self.intern_term(auto, ret);
                 let throws = self.intern_term(auto, throws);
                 auto.alloc(Node::Function {
+                    call: *call,
                     params,
                     ret,
+                    lends: lends.clone(),
                     throws,
                 })
             }
@@ -805,7 +813,11 @@ enum LocalKey {
     Future,
     Union,
     Tuple(usize),
-    Function(Vec<(Option<StrId>, FunctionParamMode)>),
+    Function(
+        CallKind,
+        Vec<(Option<StrId>, FunctionParamMode, Hold)>,
+        Option<Box<Lends<u32>>>,
+    ),
     Projection(StrId),
 }
 
@@ -823,11 +835,18 @@ fn local_key<H: Head>(auto: &Automaton<'_, H>, s: StateId) -> LocalKey {
         Node::Future(..) => LocalKey::Future,
         Node::Union(_) => LocalKey::Union,
         Node::Tuple(elements) => LocalKey::Tuple(elements.len()),
-        Node::Function { params, .. } => LocalKey::Function(
+        Node::Function {
+            call,
+            params,
+            lends,
+            ..
+        } => LocalKey::Function(
+            *call,
             params
                 .iter()
-                .map(|(name, mode, _)| (*name, *mode))
+                .map(|(name, mode, hold, _)| (*name, *mode, *hold))
                 .collect(),
+            lends.clone(),
         ),
         Node::Projection { member, .. } => LocalKey::Projection(*member),
     }
@@ -1030,8 +1049,10 @@ enum RbShape {
     Union(Vec<Rb>),
     Tuple(Vec<Rb>),
     Function {
-        params: Vec<(Option<StrId>, FunctionParamMode, Rb)>,
+        call: CallKind,
+        params: Vec<(Option<StrId>, FunctionParamMode, Hold, Rb)>,
         ret: Box<Rb>,
+        lends: Option<Box<Lends<u32>>>,
         throws: Box<Rb>,
     },
     Projection {
@@ -1160,17 +1181,22 @@ fn expand<H: Head>(
                 .collect(),
         ),
         Node::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
         } => {
-            let (params, ret, throws) = (params.clone(), *ret, *throws);
+            let (call, params, ret, lends, throws) =
+                (*call, params.clone(), *ret, lends.clone(), *throws);
             RbShape::Function {
+                call,
                 params: params
                     .into_iter()
-                    .map(|(n, m, t)| (n, m, child(auto, t, path, &mut refs)))
+                    .map(|(n, m, hold, t)| (n, m, hold, child(auto, t, path, &mut refs)))
                     .collect(),
                 ret: Box::new(child(auto, ret, path, &mut refs)),
+                lends,
                 throws: Box::new(child(auto, throws, path, &mut refs)),
             }
         }
@@ -1318,19 +1344,24 @@ fn convert<H: Head>(
                     }
                 }
                 RbShape::Function {
+                    call,
                     params,
                     ret,
+                    lends,
                     throws,
                 } => NormalTy::Function {
+                    call: *call,
                     params: params
                         .iter()
-                        .map(|(name, mode, t)| NormalParam {
+                        .map(|(name, mode, hold, t)| NormalParam {
                             name: name.map(|n| auto.strs.get(n.0).clone()),
                             ty: convert(auto, t, binders, displays, rec),
                             mode: *mode,
+                            hold: *hold,
                         })
                         .collect(),
                     ret: Box::new(convert(auto, ret, binders, displays, rec)),
+                    lends: lends.clone(),
                     throws: Box::new(convert(auto, throws, binders, displays, rec)),
                 },
                 RbShape::Projection {
@@ -1694,22 +1725,28 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
                 }
             }
             Node::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => {
-                let (params, ret, throws) = (params.clone(), *ret, *throws);
+                let (call, params, ret, lends, throws) =
+                    (*call, params.clone(), *ret, lends.clone(), *throws);
                 let mut out_params = Vec::with_capacity(params.len());
-                for (name, mode, t) in params {
+                for (name, mode, hold, t) in params {
                     out_params.push(crate::FunctionParamTy {
                         name: name.map(|n| auto.strs.get(n.0).clone()),
                         ty: self.render(t, path)?,
                         mode,
+                        hold,
                     });
                 }
                 Ty::Function {
+                    call,
                     params: out_params.into(),
                     ret: Box::new(self.render(ret, path)?),
+                    lends,
                     throws: Box::new(self.render(throws, path)?),
                 }
             }

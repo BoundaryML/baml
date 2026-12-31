@@ -395,6 +395,7 @@ fn reachable_handle_classes(linked: &LinkedMirProgram, root_funcs: &[FuncId]) ->
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 for p in params {
                     visit_template(linked, &p.ty, root, visited_classes, handle_classes, queue);
@@ -1304,6 +1305,7 @@ fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
             params,
             ret,
             throws,
+            ..
         } => {
             let mut obj = serde_json::Map::new();
             obj.insert("k".to_string(), json!("fn"));
@@ -1485,6 +1487,7 @@ fn mentions_alias(t: &TyTemplate) -> bool {
             params,
             ret,
             throws,
+            ..
         } => {
             params.iter().any(|p| mentions_alias(&p.ty))
                 || mentions_alias(ret)
@@ -1506,6 +1509,7 @@ fn mentions_type_arg(t: &TyTemplate) -> bool {
             params,
             ret,
             throws,
+            ..
         } => {
             params.iter().any(|p| mentions_type_arg(&p.ty))
                 || mentions_type_arg(ret)

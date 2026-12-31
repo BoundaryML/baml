@@ -1,7 +1,7 @@
 pub use baml_type::{
-    CodegenFunctionParamTy as CallableParam, CodegenInterface as InterfaceBound, CodegenTy as Ty,
-    Freshness, FunctionParamMode as CodegenFunctionParamMode, ParamTy, QualifiedTypeName as Name,
-    is_synthetic_effect_param,
+    CallKind, CodegenFunctionParamTy as CallableParam, CodegenInterface as InterfaceBound,
+    CodegenTy as Ty, Freshness, FunctionParamMode as CodegenFunctionParamMode, Hold, ParamTy,
+    QualifiedTypeName as Name, is_synthetic_effect_param,
 };
 
 pub fn any_type_child(ty: &Ty, mut predicate: impl FnMut(&Ty) -> bool) -> bool {
@@ -33,6 +33,8 @@ mod traversal_tests {
             Box::new([("Item".into(), var("Associated"))]),
         );
         let ty = Ty::Function {
+            call: baml_type::CallKind::Shared,
+            lends: None,
             params: Box::new([CallableParam::required(
                 None,
                 Ty::Map {

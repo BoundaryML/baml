@@ -135,19 +135,24 @@ fn rename_typevars(ty: &Ty, renames: &HashMap<String, String>) -> Ty {
             args.iter().map(|t| rename_typevars(t, renames)).collect(),
         ),
         Ty::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
         } => Ty::Function {
+            call: *call,
             params: params
                 .iter()
                 .map(|p| CallableParam {
                     name: p.name.clone(),
                     ty: rename_typevars(&p.ty, renames),
                     mode: p.mode,
+                    hold: p.hold,
                 })
                 .collect(),
             ret: Box::new(rename_typevars(ret, renames)),
+            lends: lends.clone(),
             throws: Box::new(rename_typevars(throws, renames)),
         },
         Ty::Future(value, error) => Ty::Future(
@@ -203,12 +208,15 @@ mod tests {
 
     fn callback_ty() -> Ty {
         Ty::Function {
+            call: baml_sdkgen_types::CallKind::Shared,
             params: Box::new([CallableParam {
+                hold: baml_sdkgen_types::Hold::Look,
                 name: Some(BaseName::new("value")),
                 ty: int(),
                 mode: baml_sdkgen_types::CodegenFunctionParamMode::Required,
             }]),
             ret: Box::new(int()),
+            lends: None,
             throws: Box::new(effect_var()),
         }
     }

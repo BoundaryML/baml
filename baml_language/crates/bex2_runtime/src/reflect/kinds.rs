@@ -1131,8 +1131,10 @@ fn alloc_tag_builders_array(w: &mut OSWorker, tags: &[TagEntry], pos_iface_name:
     let elem_ty = w.alloc_type(
         None,
         RealizedTy::Function {
+            call: baml_type::CallKind::Shared,
             params: Box::new([]),
             ret: Box::new(ret_ty),
+            lends: None,
             throws: Box::new(RealizedTy::Never),
         },
     );

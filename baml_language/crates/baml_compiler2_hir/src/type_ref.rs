@@ -12,7 +12,7 @@
 
 use std::{fmt, ops::Index};
 
-use baml_base::{Literal, Name, Path};
+use baml_base::{CallKind, Hold, Lends, Literal, Name, Path};
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
@@ -63,8 +63,10 @@ pub enum TypeRefKind {
         value: Literal,
     },
     Function {
+        call: CallKind,
         params: Box<[FunctionTypeParamRef]>,
         ret: TypeRefId,
+        lends: Option<Lends<Name>>,
         throws: Option<TypeRefId>,
     },
     Unknown,
@@ -76,6 +78,7 @@ pub enum TypeRefKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FunctionTypeParamRef {
+    pub hold: Hold,
     pub name: Option<Name>,
     pub optional: bool,
     pub ty: TypeRefId,
@@ -232,12 +235,15 @@ impl fmt::Display for TypeRefDisplay<'_> {
             }
             TypeRefKind::Literal { value } => write!(f, "{value}"),
             TypeRefKind::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => {
-                f.write_str("(")?;
+                write!(f, "{call}(")?;
                 write_separated(f, ", ", params, |f, param| {
+                    param.hold.fmt(f)?;
                     if let Some(name) = &param.name {
                         write!(f, "{name}{}: ", if param.optional { "?" } else { "" })?;
                     }
@@ -245,6 +251,9 @@ impl fmt::Display for TypeRefDisplay<'_> {
                 })?;
                 f.write_str(") -> ")?;
                 write_nested(f, ret, false)?;
+                if let Some(lends) = lends {
+                    write!(f, " {lends}")?;
+                }
                 if let Some(throws) = throws {
                     write!(f, " throws {}", show(throws))?;
                 }
@@ -365,20 +374,24 @@ impl TypeRefBuilder {
                 value: value.clone(),
             },
             TypeExprKind::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => TypeRefKind::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|p| FunctionTypeParamRef {
+                        hold: p.hold,
                         name: p.name.clone(),
                         optional: p.optional,
                         ty: self.lower(&p.ty),
                     })
                     .collect(),
                 ret: self.lower(ret),
+                lends: lends.clone(),
                 throws: throws.as_ref().map(|t| self.lower(t)),
             },
             TypeExprKind::Unknown => TypeRefKind::Unknown,
@@ -495,8 +508,10 @@ mod tests {
         };
         let func = |params, ret, throws| {
             TypeExprKind::Function {
+                call: baml_base::CallKind::Shared,
                 params,
                 ret: Box::new(ret),
+                lends: None,
                 throws,
             }
             .at(sp)
@@ -539,11 +554,13 @@ mod tests {
             func(
                 vec![
                     FunctionTypeParam {
+                        hold: baml_base::Hold::Look,
                         name: Some(Name::new("a")),
                         optional: false,
                         ty: prim(TypeExprKind::Int),
                     },
                     FunctionTypeParam {
+                        hold: baml_base::Hold::Look,
                         name: Some(Name::new("b")),
                         optional: true,
                         ty: prim(TypeExprKind::String),

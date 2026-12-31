@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use baml_base::{Name, Path};
+use baml_base::{CallKind, Hold, Lends, Name, Path};
 use la_arena::{Arena, Idx};
+use rustc_hash::FxHashMap;
 use text_size::TextRange;
 
 /// Lowered argument expressions for all `@` tags on a declaration
@@ -83,8 +84,11 @@ pub enum TypeExprKind {
     /// realized, so a function type carries no generic parameters of its own —
     /// it may only reference type variables from the enclosing context.
     Function {
+        /// `mut (int) -> void`, `once (int) -> void`.
+        call: CallKind,
         params: Vec<FunctionTypeParam>,
         ret: Box<TypeExpr>,
+        lends: Option<Lends<Name>>,
         throws: Option<Box<TypeExpr>>,
     },
     Unknown,
@@ -193,6 +197,7 @@ impl TypeExprKind {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 for param in params {
                     out.push(&mut param.ty);
@@ -375,6 +380,7 @@ impl std::fmt::Display for TypeExprKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FunctionTypeParam {
+    pub hold: Hold,
     pub name: Option<Name>,
     pub optional: bool,
     pub ty: TypeExpr,
@@ -409,6 +415,12 @@ pub struct ExprBody {
     pub catch_arms: Arena<CatchArm>,
     pub type_annotations: Arena<TypeExpr>,
     pub tag_values: Vec<ExprId>,
+    /// The word each pattern that binds something was written with. A name
+    /// inside a pattern has its own entry: `borrow [mut a, b]` changes `a`.
+    pub pattern_holds: FxHashMap<PatId, Hold>,
+    /// The `own` or `mut` written on a call argument, or on a value in an
+    /// object, list or map literal.
+    pub marks: FxHashMap<ExprId, Hold>,
     pub root_expr: Option<ExprId>,
 }
 
@@ -422,6 +434,8 @@ impl Default for ExprBody {
             catch_arms: Arena::new(),
             type_annotations: Arena::new(),
             tag_values: Vec::new(),
+            pattern_holds: FxHashMap::default(),
+            marks: FxHashMap::default(),
             root_expr: None,
         }
     }
@@ -1505,6 +1519,7 @@ pub struct FunctionDef {
     pub params: Vec<Param>,
     pub defaults: FunctionDefaults,
     pub return_type: Option<TypeExpr>,
+    pub lends: Option<Lends<Name>>,
     pub throws: Option<TypeExpr>,
     pub body: Option<FunctionBodyDef>,
     pub metadata: FunctionMetadata,
@@ -1540,6 +1555,9 @@ pub enum LambdaKind {
 pub struct LambdaDef {
     pub kind: LambdaKind,
     pub params: Vec<Param>,
+    /// `|mut x, own y|`: what the body changes or takes. Everything else it
+    /// uses from outside is a look.
+    pub captures: Vec<CaptureDef>,
     pub defaults: FunctionDefaults,
     pub return_type: Option<TypeExpr>,
     pub throws: Option<TypeExpr>,
@@ -1554,6 +1572,16 @@ pub struct LambdaDef {
     /// lambdas that `lower_cst` builds for top-level `test` / `testset`
     /// registration carry an empty range here while their expression node
     /// carries the test block's real range.
+    pub span: TextRange,
+}
+
+/// One entry of a closure's capture list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureDef {
+    /// [`Hold::Mut`] or [`Hold::Own`].
+    pub hold: Hold,
+    pub name: Name,
+    pub fields: Vec<Name>,
     pub span: TextRange,
 }
 
@@ -1587,6 +1615,10 @@ pub use baml_type::BuiltinKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
+    pub hold: Hold,
+    /// `last self`, the object a `drop` finishes: an `own` that stays in one
+    /// piece to the end.
+    pub is_last: bool,
     pub name: Name,
     pub type_expr: Option<TypeExpr>,
     pub default: Option<DefaultExprId>,
@@ -1744,6 +1776,8 @@ pub struct AssociatedTypeBindingDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldDef {
     pub name: Name,
+    /// `mut name: T`: the field can change after construction.
+    pub mutable: bool,
     pub type_expr: TypeExpr,
     pub attributes: Vec<TagAttr>,
     pub docstring: Option<std::string::String>,

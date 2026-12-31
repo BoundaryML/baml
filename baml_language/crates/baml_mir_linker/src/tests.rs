@@ -998,6 +998,9 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
 
 fn sig_with_type_params(names: &[&str]) -> RuntimeSignature {
     RuntimeSignature {
+        call: baml_type::CallKind::Shared,
+        param_holds: vec![],
+        lends: None,
         param_names: vec![],
         param_types: vec![],
         param_has_default: vec![],

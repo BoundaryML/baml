@@ -46,13 +46,13 @@ impl EntryPoint {
     }
 }
 
-/// Optional return & throws type metadata allocated in the owning [`PackageArena`](crate::PackageArena)
+/// Optional type metadata allocated in the owning [`PackageArena`](crate::PackageArena)
 /// only when reflection metadata is materialized, keeping non-reflect binaries lean.
 #[derive(crate::Bake)]
 #[repr(C)]
 pub struct FunctionSignatureMeta {
-    pub ret_ty: TyTemplate<TypeHead>,
-    pub throws_ty: TyTemplate<TypeHead>,
+    /// The function's own type, over the type arguments it is given.
+    pub ty: TyTemplate<TypeHead>,
 }
 
 /// What a function is: one per function, whatever it is called with.
@@ -136,7 +136,6 @@ pub struct RawFunctionValueParam {
     pub name: SharedStr,
     /// If `true`, then `OmittedArg` may be passed here
     pub is_kwarg: bool,
-    pub ty: TyTemplate<TypeHead>,
 }
 
 #[derive(crate::Bake)]

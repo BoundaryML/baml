@@ -1473,10 +1473,13 @@ fn build_ty_template(
                 TyTemplate::Literal(Literal::Bigint(bi), Freshness::Regular)
             }),
         TypeDesc::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
         } => TyTemplate::Function {
+            call: *call,
             params: params
                 .iter()
                 .map(|p| {
@@ -1484,11 +1487,13 @@ fn build_ty_template(
                         name: p.name.as_deref().map(Name::new),
                         ty: get_ty(pool, p.ty)?,
                         mode: p.mode,
+                        hold: p.hold,
                     })
                 })
                 .collect::<Result<Vec<_>, GraftError>>()?
                 .into_boxed_slice(),
             ret: Box::new(get_ty(pool, *ret)?),
+            lends: lends.clone(),
             throws: Box::new(get_ty(pool, *throws)?),
         },
         TypeDesc::Future { ok, throws } => TyTemplate::Future(
@@ -1617,10 +1622,13 @@ fn build_realized_ty(
                 RealizedTy::Literal(Literal::Bigint(bi), Freshness::Regular)
             }),
         TypeDesc::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
         } => RealizedTy::Function {
+            call: *call,
             params: params
                 .iter()
                 .map(|p| {
@@ -1628,11 +1636,13 @@ fn build_realized_ty(
                         name: p.name.as_deref().map(Name::new),
                         ty: get_ty(pool, p.ty)?,
                         mode: p.mode,
+                        hold: p.hold,
                     })
                 })
                 .collect::<Result<Vec<_>, GraftError>>()?
                 .into_boxed_slice(),
             ret: Box::new(get_ty(pool, *ret)?),
+            lends: lends.clone(),
             throws: Box::new(get_ty(pool, *throws)?),
         },
         TypeDesc::Future { ok, throws } => RealizedTy::Future(

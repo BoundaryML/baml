@@ -1197,36 +1197,6 @@ fn collect_infer_vars(ty: &Ty, out: &mut Vec<baml_type::interned::InferVar>) {
     baml_type::interned::for_each_child(ty.kind(), |child| collect_infer_vars(child, out));
 }
 
-fn function_param_pairs(
-    actual: &[baml_type::interned::InferFunctionParamTy],
-    expected: &[baml_type::interned::InferFunctionParamTy],
-) -> Option<Vec<(Ty, Ty)>> {
-    use baml_type::FunctionParamMode;
-    let required = |params: &[baml_type::interned::InferFunctionParamTy]| {
-        params
-            .iter()
-            .filter(|param| param.mode == FunctionParamMode::Required)
-            .map(|param| param.ty.clone())
-            .collect::<Vec<Ty>>()
-    };
-    let (actual_required, expected_required) = (required(actual), required(expected));
-    if actual_required.len() != expected_required.len() {
-        return None;
-    }
-    let mut pairs: Vec<(Ty, Ty)> = expected_required.into_iter().zip(actual_required).collect();
-    for expected_param in expected
-        .iter()
-        .filter(|param| param.mode == FunctionParamMode::Optional)
-    {
-        expected_param.name.as_ref()?;
-        let actual_param = actual.iter().find(|param| {
-            param.mode == FunctionParamMode::Optional && param.name == expected_param.name
-        })?;
-        pairs.push((expected_param.ty.clone(), actual_param.ty.clone()));
-    }
-    Some(pairs)
-}
-
 /// The callable's OWN generic parameters that are effects: unbounded, and
 /// occurring only as a member of a `throws` type, the signature's own or a
 /// function-typed parameter's (`guard<E>(cb: ((Event) -> void throws E)?)`,
@@ -1289,6 +1259,7 @@ fn mentions_param_as_value(ty: &Ty, param: &baml_type::ParamTy) -> bool {
             params,
             ret,
             throws,
+            ..
         } => {
             params
                 .iter()
@@ -1438,19 +1409,24 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
             )
         }
         Plain::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
         } => Plain::Function {
+            call: *call,
             params: params
                 .iter()
                 .map(|param| baml_type::FunctionParamTy {
                     name: param.name.clone(),
                     ty: nearest_scoped_relaxation(&param.ty, variance.flip()),
                     mode: param.mode,
+                    hold: param.hold,
                 })
                 .collect(),
             ret: Box::new(nearest_scoped_relaxation(ret, variance)),
+            lends: lends.clone(),
             throws: Box::new(nearest_scoped_relaxation(throws, variance)),
         },
         _ => variance.bound(),
@@ -1485,27 +1461,35 @@ fn first_scoped_param(
     found
 }
 
+/// The type of a method as a value ([`baml_type::bind_receiver`]).
 fn bind_receiver(fn_ty: Ty) -> Ty {
     let InferTy::Function {
+        call,
         params,
         ret,
+        lends,
         throws,
     } = fn_ty.kind()
     else {
         return fn_ty;
     };
-    let binds = params.first().is_some_and(|param| {
-        param
+    let Some((receiver, params)) = params.split_first().filter(|(first, _)| {
+        first
             .name
             .as_ref()
             .is_some_and(|name| name.as_str() == "self")
-    });
-    if !binds {
+    }) else {
         return fn_ty;
-    }
+    };
+    let Some((call, lends)) = baml_type::bind_receiver(*call, receiver.hold, lends.as_deref())
+    else {
+        return Ty::error();
+    };
     Ty::intern(InferTy::Function {
-        params: params[1..].to_vec().into_boxed_slice(),
+        call,
+        params: params.into(),
         ret: ret.clone(),
+        lends,
         throws: throws.clone(),
     })
 }

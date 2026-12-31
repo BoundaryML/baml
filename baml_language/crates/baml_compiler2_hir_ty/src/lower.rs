@@ -761,10 +761,13 @@ impl Lowering<'_, '_> {
                 LoweringTy::Literal(value.clone(), Freshness::Regular)
             }
             TypeRefKind::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => LoweringTy::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|param| LoweringFunctionParamTy {
@@ -775,9 +778,15 @@ impl Lowering<'_, '_> {
                         } else {
                             baml_type::FunctionParamMode::Required
                         },
+                        hold: param.hold,
                     })
                     .collect(),
                 ret: self.lower_boxed(store, *ret),
+                lends: lower_lends(lends.as_ref(), |root| {
+                    params
+                        .iter()
+                        .position(|param| param.name.as_ref() == Some(root))
+                }),
                 throws: match throws {
                     Some(throws) => self.lower_boxed(store, *throws),
                     None if position == TypePosition::ExtractionContract => {
@@ -1940,6 +1949,7 @@ pub struct FunctionSignature {
     pub generic_params: Vec<ParamTy>,
     pub params: Vec<SignatureParam>,
     pub ret: baml_type::Ty,
+    pub lends: Option<Box<baml_type::Lends<u32>>>,
     /// The effective error type - total, whatever its provenance: the
     /// written clause when closed; the body-inferred effect when the clause
     /// is open (omitted `throws` means `throws _`, spec Functions rule 3);
@@ -1952,6 +1962,7 @@ pub struct FunctionSignature {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SignatureParam {
     pub name: Name,
+    pub hold: baml_type::Hold,
     pub ty: baml_type::Ty,
     pub has_default: bool,
 }
@@ -2148,6 +2159,7 @@ fn lower_function_signature<'db>(
         .iter()
         .map(|param| SignatureParam {
             name: param.name.clone(),
+            hold: param.hold,
             ty: match param.callable_type_ref() {
                 Some(type_ref) => Some(lower(type_ref)),
                 None if param.name.as_str() == "self" => receiver_ty(),
@@ -2171,10 +2183,28 @@ fn lower_function_signature<'db>(
     };
     FunctionSignature {
         generic_params: scope.frame.clone(),
+        lends: lower_lends(data.lends.as_ref(), |root| {
+            data.params.iter().position(|param| param.name == *root)
+        }),
         params,
         ret,
         throws,
     }
+}
+
+/// A written `lends` clause with each parameter by its position. A clause that
+/// starts at anything but a parameter is none.
+fn lower_lends(
+    lends: Option<&baml_type::Lends<Name>>,
+    position: impl Fn(&Name) -> Option<usize>,
+) -> Option<Box<baml_type::Lends<u32>>> {
+    let root = |name: &Name| {
+        position(name)
+            .and_then(|at| u32::try_from(at).ok())
+            .ok_or(())
+    };
+    let lends = lends?.try_map_roots(root).ok()?;
+    Some(Box::new(lends.sorted()))
 }
 
 /// Whether a declared throws clause is an open contract: it names `unknown`
@@ -3397,7 +3427,7 @@ type Ok = app.Wrap<Ok>
 
 #[cfg(test)]
 mod reject_holes_tests {
-    use baml_type::{FunctionParamTy, Interface, Ty as PlainTy};
+    use baml_type::{CallKind, FunctionParamTy, Interface, Lends, Ty as PlainTy};
 
     use super::*;
 
@@ -3422,8 +3452,13 @@ mod reject_holes_tests {
                 },
                 $ty::Future(one(), one()),
                 $ty::Function {
+                    call: CallKind::Once,
                     params: Box::new([$param::optional(Some(Name::new("x")), $leaf)]),
                     ret: one(),
+                    lends: Some(Box::new(Lends {
+                        mutable: true,
+                        places: vec![],
+                    })),
                     throws: one(),
                 },
                 $ty::AssociatedTypeProjection {

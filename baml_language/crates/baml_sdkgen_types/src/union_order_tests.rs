@@ -91,6 +91,8 @@ fn ty(json: &Json) -> Ty {
         "function" => {
             let signature = &json["signature"];
             Ty::Function {
+                call: baml_type::CallKind::Shared,
+                lends: None,
                 params: signature["params"]
                     .as_array()
                     .expect("params")

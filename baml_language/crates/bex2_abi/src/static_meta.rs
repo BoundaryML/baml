@@ -316,6 +316,7 @@ pub struct StaticFnParamTypeDesc {
     pub name: Option<String>,
     pub ty_idx: u32,
     pub mode: FunctionParamMode,
+    pub hold: baml_type::Hold,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -343,8 +344,10 @@ pub enum StaticTypeDesc {
     LiteralFloat(u64),
     LiteralBigInt(String),
     Function {
+        call: baml_type::CallKind,
         params: Vec<StaticFnParamTypeDesc>,
         ret: u32,
+        lends: Option<Box<baml_type::Lends<u32>>>,
         throws: u32,
     },
     Future(u32, u32),
@@ -367,7 +370,6 @@ pub enum StaticTypeDesc {
 pub struct StaticParamDesc {
     pub name: String,
     pub is_kwarg: bool,
-    pub ty_idx: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -387,8 +389,8 @@ pub struct StaticFuncDesc {
     pub is_macro: bool,
     /// Value parameters (`RawFunctionObject::value_args`).
     pub params: Vec<StaticParamDesc>,
-    pub ret_ty_idx: Option<u32>,
-    pub throws_ty_idx: Option<u32>,
+    /// The function's own type (`FunctionSignatureMeta::ty`).
+    pub ty_idx: Option<u32>,
     /// Typed `@` tags attached to the declaration, in declaration order.
     pub tags: Vec<StaticTagDesc>,
 }

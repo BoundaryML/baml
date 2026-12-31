@@ -5968,9 +5968,12 @@ mod tests {
 
     fn callable(params: Vec<(Option<&str>, Ty)>, ret: Ty, throws: Ty) -> Ty {
         Ty::Function {
+            call: baml_sdkgen_types::CallKind::Shared,
+            lends: None,
             params: params
                 .into_iter()
                 .map(|(name, ty)| baml_sdkgen_types::CallableParam {
+                    hold: baml_sdkgen_types::Hold::Look,
                     name: name.map(BaseName::new),
                     ty,
                     mode: baml_sdkgen_types::CodegenFunctionParamMode::Required,
@@ -6100,7 +6103,10 @@ mod tests {
             Ty::Never,
         )));
         let optional = Ty::Function {
+            call: baml_sdkgen_types::CallKind::Shared,
+            lends: None,
             params: vec![baml_sdkgen_types::CallableParam {
+                hold: baml_sdkgen_types::Hold::Look,
                 name: Some(BaseName::new("y")),
                 ty: Ty::Int,
                 mode: baml_sdkgen_types::CodegenFunctionParamMode::Optional,

@@ -280,6 +280,9 @@ fn sample_module() -> crate::BcuModuleTables {
         scoped_type_params: Vec::new(),
         layout: CallLayout::positional(1),
         signature: Some(RuntimeSignature {
+            call: baml_type::CallKind::Shared,
+            param_holds: vec![baml_type::Hold::Look],
+            lends: None,
             param_names: vec!["delta".to_owned()],
             param_types: vec![TyTemplate::Int],
             param_has_default: vec![false],
@@ -503,6 +506,9 @@ fn sample_module() -> crate::BcuModuleTables {
         scoped_type_params: Vec::new(),
         layout: CallLayout::positional(1),
         signature: Some(RuntimeSignature {
+            call: baml_type::CallKind::Shared,
+            param_holds: vec![baml_type::Hold::Look],
+            lends: None,
             param_names: vec!["x".to_owned()],
             param_types: vec![TyTemplate::Int],
             param_has_default: vec![false],

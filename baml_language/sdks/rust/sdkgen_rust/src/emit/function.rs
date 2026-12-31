@@ -237,6 +237,7 @@ fn emit_binding_in(
                 params: callback_params,
                 ret: callback_ret,
                 throws: callback_throws,
+                ..
             } = &arg.ty
             else {
                 unreachable!("matched a function type above");

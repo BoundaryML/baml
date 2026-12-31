@@ -521,7 +521,7 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
     match layout {
         ObjectLayout::RawFunction => {
             let func = unsafe { &*raw.cast::<RawFunctionObject>() };
-            reconstruct_raw_fn_ty(func, &[], false, ctx)
+            function_ty(func, &[], false, ctx)
         }
         ObjectLayout::RealizedFunction => {
             let rf = unsafe {
@@ -534,7 +534,7 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
                 .iter()
                 .map(|t| unsafe { t.as_ref().ty.clone() })
                 .collect();
-            reconstruct_raw_fn_ty(&func, &bound, false, ctx)
+            function_ty(&func, &bound, false, ctx)
         }
         ObjectLayout::Closure => {
             let cl =
@@ -548,7 +548,7 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
                 .take(n_ta)
                 .map(|c| unsafe { c.generic.as_ref().ty.clone() })
                 .collect();
-            reconstruct_raw_fn_ty(&func, &bound, false, ctx)
+            function_ty(&func, &bound, false, ctx)
         }
         ObjectLayout::BoundMethod => {
             let bm = unsafe {
@@ -561,7 +561,7 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
                 .iter()
                 .map(|t| unsafe { t.as_ref().ty.clone() })
                 .collect();
-            reconstruct_raw_fn_ty(&func, &bound, true, ctx)
+            function_ty(&func, &bound, true, ctx)
         }
         ObjectLayout::HostClosure => {
             let hc = unsafe {
@@ -575,13 +575,16 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
                     name: None,
                     ty: unsafe { p.as_ref().ty.clone() },
                     mode: FunctionParamMode::Required,
+                    hold: baml_type::Hold::Look,
                 })
                 .collect();
             let ret = unsafe { hc_ref.return_ty().as_ref().ty.clone() };
             let throws = unsafe { hc_ref.throws_ty().as_ref().ty.clone() };
             Some(RealizedTy::Function {
+                call: baml_type::CallKind::Shared,
                 params,
                 ret: Box::new(ret),
+                lends: None,
                 throws: Box::new(throws),
             })
         }
@@ -589,36 +592,36 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
     }
 }
 
-fn reconstruct_raw_fn_ty(
+/// The type of `func` with `type_args`; of a method with its receiver bound
+/// when `drop_self`.
+fn function_ty(
     func: &RawFunctionObject,
-    bound_type_args: &[RealizedTy<TypeHead>],
+    type_args: &[RealizedTy<TypeHead>],
     drop_self: bool,
     ctx: RuntimeTypeContext<'_>,
 ) -> Option<RealizedTy<TypeHead>> {
-    let sig_ptr = func.signature?;
-    let sig = unsafe { sig_ptr.as_ref() };
-    let all_params = unsafe { func.value_args.as_slice_unchecked() };
-    let skip = usize::from(drop_self && !all_params.is_empty());
-    let mut params = Vec::with_capacity(all_params.len().saturating_sub(skip));
-    for p in all_params.iter().skip(skip) {
-        let ty = p.ty.substitute(bound_type_args, &ctx).ok()?;
-        let name_str: &str = &p.name;
-        params.push(RealizedFunctionParamTy {
-            name: (!name_str.is_empty()).then(|| Name::new(name_str)),
-            ty,
-            mode: if p.is_kwarg {
-                FunctionParamMode::Optional
-            } else {
-                FunctionParamMode::Required
-            },
-        });
+    let signature = unsafe { func.signature.as_ref()?.as_ref() };
+    let RealizedTy::Function {
+        mut call,
+        params,
+        ret,
+        mut lends,
+        throws,
+    } = signature.ty.substitute(type_args, &ctx).ok()?
+    else {
+        return None;
+    };
+    let mut params = params.into_vec();
+    if drop_self && !params.is_empty() {
+        let receiver = params.remove(0);
+        (call, lends) = baml_type::bind_receiver(call, receiver.hold, lends.as_deref())?;
     }
-    let ret = sig.ret_ty.substitute(bound_type_args, &ctx).ok()?;
-    let throws = sig.throws_ty.substitute(bound_type_args, &ctx).ok()?;
     Some(RealizedTy::Function {
-        params: params.into_boxed_slice(),
-        ret: Box::new(ret),
-        throws: Box::new(throws),
+        call,
+        params: params.into(),
+        ret,
+        lends,
+        throws,
     })
 }
 

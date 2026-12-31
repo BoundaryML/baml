@@ -2371,6 +2371,8 @@ pub(crate) mod tests {
 
     fn never_function() -> RuntimeTy {
         RuntimeTy::Function {
+            call: baml_type::CallKind::Shared,
+            lends: None,
             params: Box::new([]),
             ret: Box::new(RuntimeTy::Never),
             throws: Box::new(RuntimeTy::Never),
@@ -2670,6 +2672,8 @@ pub(crate) mod tests {
             locals: vec![
                 local(RuntimeTy::Int),
                 local(RuntimeTy::Function {
+                    call: baml_type::CallKind::Shared,
+                    lends: None,
                     params: Box::new([]),
                     ret: Box::new(RuntimeTy::Int),
                     throws: Box::new(RuntimeTy::Never),

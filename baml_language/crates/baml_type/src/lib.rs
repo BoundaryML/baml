@@ -26,7 +26,10 @@
 
 use std::fmt;
 
-pub use baml_base::{ConcreteMediaKind, Literal, MediaKind, Name, Span, qualified_name};
+pub use baml_base::{
+    CallKind, ConcreteMediaKind, Hold, Lends, LentPlace, Literal, MediaKind, Name, Span,
+    qualified_name,
+};
 use borsh::{BorshDeserialize, BorshSerialize};
 
 pub mod accepts_null;
@@ -39,6 +42,7 @@ pub mod decl_cycles;
 mod declaration_name;
 pub mod dynamic_compile;
 mod family;
+mod function_shape;
 mod head;
 pub mod int;
 pub mod interned;
@@ -66,6 +70,8 @@ pub use call_layout::{CallLayout, LayoutMismatch};
 pub use crossing::{BoundaryClass, ClassCrossing};
 pub use declaration_name::DeclarationName;
 pub use family::*;
+use function_shape::render_lends;
+pub use function_shape::{FunctionFit, FunctionShape, ParamPair, ParamShape, bind_receiver};
 pub use head::{Head, TaggedTypeName};
 pub use int::IntShiftError;
 pub use names::*;
@@ -801,26 +807,36 @@ impl<N: Clone> LoweringTy<N> {
             }
             LoweringTy::Literal(lit, _freshness) => lit.to_string(),
             LoweringTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => {
                 let ps: Vec<String> = params
                     .iter()
                     .map(|param| {
                         let ty = param.ty.render_with(s);
+                        let hold = param.hold;
                         match (&param.name, param.mode) {
-                            (Some(name), FunctionParamMode::Optional) => format!("{name}?: {ty}"),
-                            (Some(name), FunctionParamMode::Required) => format!("{name}: {ty}"),
-                            (None, _) => ty,
+                            (Some(name), FunctionParamMode::Optional) => {
+                                format!("{hold}{name}?: {ty}")
+                            }
+                            (Some(name), FunctionParamMode::Required) => {
+                                format!("{hold}{name}: {ty}")
+                            }
+                            (None, _) => format!("{hold}{ty}"),
                         }
                     })
                     .collect();
+                let result = ret.render_as_function_result(s);
+                let clause = lends.as_ref().map_or_else(String::new, |lends| {
+                    let names = params.iter().map(|param| param.name.as_ref());
+                    format!(" {}", render_lends(lends, names))
+                });
                 format!(
-                    "({}) -> {} throws {}",
+                    "{call}({}) -> {result}{clause} throws {}",
                     ps.join(", "),
-                    ret.render_as_function_result(s),
                     throws.render_with(s),
                 )
             }
@@ -1007,15 +1023,22 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 write!(f, "{}", parts.join(" | "))
             }
             LoweringTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => {
-                let param_strs: Vec<std::string::String> =
-                    params.iter().map(|p| p.ty.to_string()).collect();
-                write!(f, "({}) -> ", param_strs.join(", "))?;
+                let param_strs: Vec<std::string::String> = params
+                    .iter()
+                    .map(|p| format!("{}{}", p.hold, p.ty))
+                    .collect();
+                write!(f, "{call}({}) -> ", param_strs.join(", "))?;
                 ret.fmt_as_function_result(f)?;
+                if let Some(lends) = lends {
+                    let unnamed = params.iter().map(|_| None);
+                    write!(f, " {}", render_lends(lends, unnamed))?;
+                }
                 write!(f, " throws {throws}")
             }
             LoweringTy::Unknown => write!(f, "unknown"),
@@ -1113,8 +1136,10 @@ mod tests {
             Ty::union([ty_int(), ty_string()]),
             Ty::Future(boxed(ty_int()), boxed(Ty::<TypeName>::null())),
             Ty::Function {
+                call: crate::CallKind::Shared,
                 params: Box::new([]),
                 ret: boxed(Ty::<TypeName>::null()),
+                lends: None,
                 throws: boxed(Ty::<TypeName>::null()),
             },
             Ty::TypeAlias(qtn("A")),
@@ -1156,8 +1181,10 @@ mod tests {
                 Ty::<TypeName>::Literal(Literal::Int(1), Freshness::Regular),
             ])),
             Ty::Function {
+                call: crate::CallKind::Shared,
                 params: Box::new([]),
                 ret: boxed(Ty::<TypeName>::null()),
+                lends: None,
                 throws: boxed(Ty::<TypeName>::null()),
             },
             Ty::Future(boxed(ty_int()), boxed(Ty::<TypeName>::null())),
@@ -1220,12 +1247,16 @@ mod tests {
     #[test]
     fn test_function_display_parenthesizes_nested_function_returns() {
         let ty = Ty::Function {
+            call: crate::CallKind::Shared,
             params: Box::new([]),
             ret: Box::new(Ty::Function {
+                call: crate::CallKind::Shared,
                 params: Box::new([FunctionParamTy::required(None, ty_int())]),
                 ret: Box::new(ty_string()),
+                lends: None,
                 throws: Box::new(Ty::<TypeName>::Never {}),
             }),
+            lends: None,
             throws: Box::new(Ty::<TypeName>::Never {}),
         };
 
@@ -1238,8 +1269,10 @@ mod tests {
     #[test]
     fn test_function_display_parenthesizes_function_postfix_types() {
         let callback = Ty::Function {
+            call: crate::CallKind::Shared,
             params: Box::new([FunctionParamTy::required(None, ty_int())]),
             ret: Box::new(ty_string()),
+            lends: None,
             throws: Box::new(Ty::<TypeName>::Never {}),
         };
 

@@ -367,6 +367,7 @@ fn register_unions_in(
             params,
             ret,
             throws,
+            ..
         } => {
             for param in params {
                 register_unions_in(&param.ty, leaf, namer, analysis, registry);

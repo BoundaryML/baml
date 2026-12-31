@@ -138,6 +138,7 @@ pub(crate) fn wire_ty(
             params,
             ret,
             throws,
+            ..
         } => {
             let FunctionParts {
                 params,

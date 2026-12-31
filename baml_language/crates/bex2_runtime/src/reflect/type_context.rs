@@ -9,7 +9,8 @@
 use std::borrow::Cow;
 
 use baml_type::{
-    FunctionParamMode, Interface, Literal, Name, ParamTy, RealizedTy, Ty, TyTemplate,
+    FunctionShape, Interface, Literal, Name, ParamTy, RealizedFunctionParamTy, RealizedTy, Ty,
+    TyTemplate, TyTemplateFunctionParamTy,
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use bex2_heap_types::{
@@ -582,33 +583,36 @@ impl<'a> RuntimeTypeContext<'a> {
             }
             (
                 TyTemplate::Function {
+                    call,
                     params,
                     ret,
+                    lends,
                     throws,
                 },
                 RealizedTy::Function {
+                    call: ccall,
                     params: cparams,
                     ret: cret,
+                    lends: clends,
                     throws: cthrows,
                 },
             ) => {
-                // As in `normalize`: a required parameter is its position, whatever
-                // it is called; an optional one is its name, in any order.
-                let required = |mode: &FunctionParamMode| *mode == FunctionParamMode::Required;
-                let positional = params.iter().filter(|p| required(&p.mode));
-                let concrete_positional = cparams.iter().filter(|p| required(&p.mode));
-                params.len() == cparams.len()
-                    && positional.clone().count() == concrete_positional.clone().count()
-                    && positional
-                        .zip(concrete_positional)
-                        .all(|(p, cp)| self.match_template(&p.ty, &cp.ty, bindings))
-                    && params.iter().filter(|p| !required(&p.mode)).all(|p| {
-                        cparams
-                            .iter()
-                            .find(|cp| !required(&cp.mode) && cp.name == p.name)
-                            .is_some_and(|cp| self.match_template(&p.ty, &cp.ty, bindings))
+                let pattern = FunctionShape::new(
+                    *call,
+                    params.iter().map(TyTemplateFunctionParamTy::shape),
+                    lends.as_deref(),
+                );
+                let concrete = FunctionShape::new(
+                    *ccall,
+                    cparams.iter().map(RealizedFunctionParamTy::shape),
+                    clends.as_deref(),
+                );
+                pattern.equal_params(&concrete).is_some_and(|pairs| {
+                    pairs.iter().all(|pair| {
+                        let (p, c) = (&params[pair.actual], &cparams[pair.expected]);
+                        self.match_template(&p.ty, &c.ty, bindings)
                     })
-                    && self.match_template(ret, cret, bindings)
+                }) && self.match_template(ret, cret, bindings)
                     && self.match_template(throws, cthrows, bindings)
             }
             (TyTemplate::Union(parts), RealizedTy::Union(cparts)) => {
@@ -1118,6 +1122,7 @@ pub(crate) fn max_slot_in_template(ty: &TyTemplate<TypeHead>) -> usize {
             params,
             ret,
             throws,
+            ..
         } => params
             .iter()
             .map(|p| max_slot_in_template(&p.ty))

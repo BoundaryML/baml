@@ -205,6 +205,9 @@ pub(crate) fn build_runtime_signature<'db>(
     let return_type = reduce_ground_projections(db, &signature.ret);
 
     RuntimeSignature {
+        call: baml_type::CallKind::Shared,
+        param_holds: signature.params.iter().map(|param| param.hold).collect(),
+        lends: signature.lends.clone(),
         param_names: signature
             .params
             .iter()

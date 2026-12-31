@@ -16,6 +16,7 @@ use std::fmt;
 
 use baml_base::{Name, RustDirectives};
 pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing, FunctionParamMode};
+use baml_type::{CallKind, Hold, Lends, TyTemplateFunctionParamTy};
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use heap_op::{
     AllocHeapOp, CallEscapeEffect, CallHeapOp, FallibleHeapOp, HeapEscapeEffect, HeapEscapeReturn,
@@ -282,10 +283,13 @@ pub enum MirFunctionKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct RuntimeSignature {
+    pub call: CallKind,
     pub param_names: Vec<String>,
+    pub param_holds: Vec<Hold>,
     pub param_types: Vec<TyTemplate>,
     pub param_has_default: Vec<bool>,
     pub return_type: TyTemplate,
+    pub lends: Option<Box<Lends<u32>>>,
     pub throws_type: TyTemplate,
     pub docstring: Option<String>,
     pub display_type_params: Vec<String>,
@@ -293,6 +297,46 @@ pub struct RuntimeSignature {
     pub generic_param_bounds: Vec<Vec<RuntimeInterfaceBound>>,
     pub display_param_types: Vec<String>,
     pub display_return_type: String,
+}
+
+impl RuntimeSignature {
+    /// How the parameter at `position` is passed: by name when `layout` names
+    /// it. Without a layout for it, by name when it has a default.
+    pub fn param_mode(&self, layout: &CallLayout, position: usize) -> FunctionParamMode {
+        let by_name = match layout.0.get(position) {
+            Some(slot) => slot.is_some(),
+            None => self.param_has_default.get(position) == Some(&true),
+        };
+        if by_name {
+            FunctionParamMode::Optional
+        } else {
+            FunctionParamMode::Required
+        }
+    }
+
+    /// The whole type of the function.
+    pub fn function_type(&self, layout: &CallLayout) -> TyTemplate {
+        let params = self
+            .param_names
+            .iter()
+            .zip(&self.param_types)
+            .zip(&self.param_holds);
+        let params = params
+            .enumerate()
+            .map(|(at, ((name, ty), hold))| TyTemplateFunctionParamTy {
+                name: (!name.is_empty()).then(|| Name::new(name)),
+                ty: ty.clone(),
+                mode: self.param_mode(layout, at),
+                hold: *hold,
+            });
+        TyTemplate::Function {
+            call: self.call,
+            params: params.collect(),
+            ret: Box::new(self.return_type.clone()),
+            lends: self.lends.clone(),
+            throws: Box::new(self.throws_type.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]

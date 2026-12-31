@@ -536,6 +536,7 @@ mod tests {
             generic_param_bounds: Vec::new(),
             params: Vec::new(),
             return_type: Ty::Int,
+            lends: None,
             callable_throws: Ty::Never,
             builtin_kind: None,
             is_language_internal: false,

@@ -8,6 +8,7 @@ pub mod language;
 pub mod line_index;
 pub mod namespace;
 pub mod num_lit;
+pub mod ownership;
 pub mod package_order;
 pub mod qualified_name;
 pub mod source_path;
@@ -17,6 +18,7 @@ pub use expansion::*;
 pub use files::*;
 pub use lang::*;
 pub use language::*;
+pub use ownership::*;
 pub use source_path::{InvalidSourcePath, SourcePath};
 
 pub const DROP_INTERFACE: LangItem = LangItem::new(LangPackage::Baml, {

@@ -2476,7 +2476,10 @@ mod tests {
             zero_arg_func(
                 "make_adder",
                 Ty::Function {
+                    call: baml_sdkgen_types::CallKind::Shared,
+                    lends: None,
                     params: vec![baml_sdkgen_types::CallableParam {
+                        hold: baml_sdkgen_types::Hold::Look,
                         name: Some(BaseName::new("x")),
                         ty: Ty::Int,
                         mode: baml_sdkgen_types::CodegenFunctionParamMode::Required,
@@ -3510,6 +3513,8 @@ mod tests {
                         name: BaseName::new("callback"),
                         docstring: None,
                         ty: Ty::Function {
+                            call: baml_sdkgen_types::CallKind::Shared,
+                            lends: None,
                             params: Box::new([baml_sdkgen_types::CallableParam::required(
                                 None,
                                 type_var(BaseName::new("T")),

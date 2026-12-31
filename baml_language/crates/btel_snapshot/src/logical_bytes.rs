@@ -90,6 +90,7 @@ impl Blob<'_> {
                         params,
                         ret,
                         throws,
+                        ..
                     } => {
                         pending.extend(params.iter().map(|param| &param.ty));
                         pending.extend([ret.as_ref(), throws.as_ref()]);

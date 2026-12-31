@@ -4,7 +4,7 @@
 //! hold one as bytes. It holds a [`TypeDesc`] instead, and whoever places
 //! the image builds the type from it.
 
-use baml_type::FunctionParamMode;
+use baml_type::{CallKind, FunctionParamMode, Hold, Lends};
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::ImageTypeId;
@@ -62,8 +62,10 @@ pub enum TypeDesc<Head> {
     /// In base ten.
     LiteralBigInt(String),
     Function {
+        call: CallKind,
         params: Vec<FunctionParamDesc>,
         ret: ImageTypeId,
+        lends: Option<Box<Lends<u32>>>,
         throws: ImageTypeId,
     },
     Future {
@@ -90,6 +92,7 @@ pub struct FunctionParamDesc {
     pub name: Option<String>,
     pub ty: ImageTypeId,
     pub mode: FunctionParamMode,
+    pub hold: Hold,
 }
 
 impl<Head> TypeDesc<Head> {
@@ -135,12 +138,16 @@ impl<Head> TypeDesc<Head> {
             Self::LiteralFloat(bits) => TypeDesc::LiteralFloat(bits),
             Self::LiteralBigInt(value) => TypeDesc::LiteralBigInt(value),
             Self::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => TypeDesc::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             },
             Self::Future { ok, throws } => TypeDesc::Future { ok, throws },

@@ -27,7 +27,7 @@ use baml_type::{
 use ena::unify as ut;
 use rustc_hash::FxHashMap;
 
-use super::{collect_infer_vars, function_param_pairs};
+use super::collect_infer_vars;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct VarKey(InferVar);
@@ -213,14 +213,21 @@ pub(super) fn equal_child_pairs(left: &Ty, right: &Ty) -> Option<Vec<(Ty, Ty)>> 
                 params: lp,
                 ret: lr,
                 throws: le,
+                ..
             },
             InferTy::Function {
                 params: rp,
                 ret: rr,
                 throws: re,
+                ..
             },
-        ) if lp.len() == rp.len() => {
-            let mut pairs = function_param_pairs(rp, lp)?;
+        ) => {
+            let shape = right.kind().function_shape()?;
+            let params = left.kind().function_shape()?.equal_params(&shape)?;
+            let mut pairs: Vec<(Ty, Ty)> = params
+                .iter()
+                .map(|pair| (lp[pair.actual].ty.clone(), rp[pair.expected].ty.clone()))
+                .collect();
             pairs.push((lr.clone(), rr.clone()));
             pairs.push((le.clone(), re.clone()));
             Some(pairs)
@@ -970,6 +977,8 @@ mod tests {
     fn func(params: impl IntoIterator<Item = Ty>, ret: Ty, throws: Ty) -> Ty {
         use baml_type::interned::InferFunctionParamTy;
         Ty::intern(InferTy::Function {
+            call: baml_type::CallKind::Shared,
+            lends: None,
             params: params
                 .into_iter()
                 .map(|ty| InferFunctionParamTy::required(None, ty))

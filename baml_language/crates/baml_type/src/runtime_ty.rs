@@ -319,10 +319,13 @@ pub fn lower_to_runtime<N: Head>(
         Ty::Literal(lit, _freshness) => RuntimeTy::Literal(lit.clone(), Freshness::Regular),
 
         Ty::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
         } => RuntimeTy::Function {
+            call: *call,
             params: params
                 .iter()
                 .map(|param| {
@@ -330,10 +333,12 @@ pub fn lower_to_runtime<N: Head>(
                         name: param.name.clone(),
                         ty: lower_to_runtime(&param.ty, resolved)?,
                         mode: param.mode,
+                        hold: param.hold,
                     })
                 })
                 .collect::<Result<Box<[_]>, NotRuntimeTy>>()?,
             ret: Box::new(lower_to_runtime(ret, resolved)?),
+            lends: lends.clone(),
             throws: Box::new(lower_to_runtime(throws, resolved)?),
         },
 
@@ -558,6 +563,7 @@ mod tests {
     #[test]
     fn round_trip_function() {
         let ty: Ty<TypeName> = Ty::Function {
+            call: crate::CallKind::Shared,
             params: Box::new([
                 crate::FunctionParamTy::required(Some(Name::new("a")), Ty::Int),
                 crate::FunctionParamTy::optional(
@@ -566,6 +572,7 @@ mod tests {
                 ),
             ]),
             ret: Box::new(Ty::Bool),
+            lends: None,
             throws: Box::new(Ty::Never),
         };
         assert_round_trips(ty);
@@ -628,8 +635,10 @@ mod tests {
     #[test]
     fn nested_infer_in_function_ret_blocks_conversion() {
         let ty: LoweringTy<TypeName> = LoweringTy::Function {
+            call: crate::CallKind::Shared,
             params: Box::new([]),
             ret: Box::new(LoweringTy::Infer),
+            lends: None,
             throws: Box::new(LoweringTy::Never),
         };
         assert_eq!(

@@ -124,21 +124,29 @@ fn write_call_args_vals(w: &mut OSWorker, args: &[Value], type_args: &[Value]) -
 }
 
 use super::{
-    alloc_instance_with_fields, alloc_type_val, arg_at, program_of, read_string_map_entries,
-    read_type_ty, throw_compilation_error, throw_user_panic, type_context::RuntimeTypeContext,
-    value_concrete_ty, value_fits_ty,
+    alloc_instance_with_fields, alloc_type_val, arg_at, callable_realized_ty, function_ty,
+    program_of, read_string_map_entries, read_type_ty, throw_compilation_error, throw_user_panic,
+    type_context::RuntimeTypeContext, value_concrete_ty, value_fits_ty,
 };
 use crate::ops::{array_push, map_set};
 
 struct ReconstructedCallable {
     name: Option<String>,
     docstring: Option<String>,
-    params: Box<[RealizedFunctionParamTy<TypeHead>]>,
-    ret: RealizedTy<TypeHead>,
-    throws: RealizedTy<TypeHead>,
+    /// A [`RealizedTy::Function`].
+    ty: RealizedTy<TypeHead>,
     entry: *const u8,
     prefix_arg: Option<Value>,
     bound_type_args: Vec<ThinPtr<TypeObject>>,
+}
+
+impl ReconstructedCallable {
+    fn params(&self) -> &[RealizedFunctionParamTy<TypeHead>] {
+        match &self.ty {
+            RealizedTy::Function { params, .. } => params,
+            _ => unreachable!("a callable has a function type"),
+        }
+    }
 }
 
 fn declared_fn_name(func: &RawFunctionObject) -> Option<String> {
@@ -183,22 +191,19 @@ fn extract_callable(
                     name.unwrap_or_else(|| "<anonymous>".to_owned()),
                 ));
             }
-            let (params, ret, throws) =
-                reconstruct_raw_sig(&func, &[], false, ctx).ok_or_else(|| {
-                    if !func.type_args.is_empty() {
-                        CallableExtractError::UnspecializedGeneric(
-                            name.clone().unwrap_or_else(|| "<anonymous>".to_owned()),
-                        )
-                    } else {
-                        CallableExtractError::NotCallable
-                    }
-                })?;
+            let ty = function_ty(&func, &[], false, ctx).ok_or_else(|| {
+                if !func.type_args.is_empty() {
+                    CallableExtractError::UnspecializedGeneric(
+                        name.clone().unwrap_or_else(|| "<anonymous>".to_owned()),
+                    )
+                } else {
+                    CallableExtractError::NotCallable
+                }
+            })?;
             Ok(ReconstructedCallable {
                 name,
                 docstring: func.docstring.as_deref().map(str::to_owned),
-                params,
-                ret,
-                throws,
+                ty,
                 entry: func.entry.as_ptr().as_ptr().cast_const(),
                 prefix_arg: None,
                 bound_type_args: Vec::new(),
@@ -225,18 +230,15 @@ fn extract_callable(
                 .take(bound_count)
                 .map(|t| unsafe { t.as_ref().ty.clone() })
                 .collect();
-            let (params, ret, throws) =
-                reconstruct_raw_sig(&func, &bound, false, ctx).ok_or_else(|| {
-                    CallableExtractError::UnspecializedGeneric(
-                        name.clone().unwrap_or_else(|| "<anonymous>".to_owned()),
-                    )
-                })?;
+            let ty = function_ty(&func, &bound, false, ctx).ok_or_else(|| {
+                CallableExtractError::UnspecializedGeneric(
+                    name.clone().unwrap_or_else(|| "<anonymous>".to_owned()),
+                )
+            })?;
             Ok(ReconstructedCallable {
                 name,
                 docstring: func.docstring.as_deref().map(str::to_owned),
-                params,
-                ret,
-                throws,
+                ty,
                 entry: rf_ref.entry().as_ptr().as_ptr().cast_const(),
                 prefix_arg: None,
                 bound_type_args: ta_ptrs,
@@ -254,14 +256,12 @@ fn extract_callable(
                 .take(n_ta)
                 .map(|c| unsafe { c.generic.as_ref().ty.clone() })
                 .collect();
-            let (params, ret, throws) = reconstruct_raw_sig(&func, &bound, false, ctx)
-                .ok_or(CallableExtractError::NotCallable)?;
+            let ty =
+                function_ty(&func, &bound, false, ctx).ok_or(CallableExtractError::NotCallable)?;
             Ok(ReconstructedCallable {
                 name: None,
                 docstring: func.docstring.as_deref().map(str::to_owned),
-                params,
-                ret,
-                throws,
+                ty,
                 entry: cl_ref.entry().as_ptr().as_ptr().cast_const(),
                 prefix_arg: Some(f_val),
                 bound_type_args: Vec::new(),
@@ -288,19 +288,16 @@ fn extract_callable(
                 .take(bound_count)
                 .map(|t| unsafe { t.as_ref().ty.clone() })
                 .collect();
-            let (params, ret, throws) =
-                reconstruct_raw_sig(&func, &bound, true, ctx).ok_or_else(|| {
-                    CallableExtractError::UnspecializedGeneric(
-                        name.clone().unwrap_or_else(|| "<anonymous>".to_owned()),
-                    )
-                })?;
+            let ty = function_ty(&func, &bound, true, ctx).ok_or_else(|| {
+                CallableExtractError::UnspecializedGeneric(
+                    name.clone().unwrap_or_else(|| "<anonymous>".to_owned()),
+                )
+            })?;
             let recv = *bm_ref.receiver();
             Ok(ReconstructedCallable {
                 name,
                 docstring: func.docstring.as_deref().map(str::to_owned),
-                params,
-                ret,
-                throws,
+                ty,
                 entry: bm_ref.entry().as_ptr().as_ptr().cast_const(),
                 prefix_arg: Some(recv),
                 bound_type_args: ta_ptrs,
@@ -311,23 +308,11 @@ fn extract_callable(
                 ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast()))
             };
             let hc_ref = unsafe { hc.as_ref() };
-            let params: Box<[RealizedFunctionParamTy<TypeHead>]> = hc_ref
-                .params()
-                .iter()
-                .map(|p| RealizedFunctionParamTy {
-                    name: None,
-                    ty: unsafe { p.as_ref().ty.clone() },
-                    mode: FunctionParamMode::Required,
-                })
-                .collect();
-            let ret = unsafe { hc_ref.return_ty().as_ref().ty.clone() };
-            let throws = unsafe { hc_ref.throws_ty().as_ref().ty.clone() };
+            let ty = callable_realized_ty(w, f_val).ok_or(CallableExtractError::NotCallable)?;
             Ok(ReconstructedCallable {
                 name: None,
                 docstring: None,
-                params,
-                ret,
-                throws,
+                ty,
                 entry: hc_ref.entry().as_ptr().as_ptr().cast_const(),
                 prefix_arg: Some(f_val),
                 bound_type_args: Vec::new(),
@@ -335,40 +320,6 @@ fn extract_callable(
         }
         _ => Err(CallableExtractError::NotCallable),
     }
-}
-
-#[allow(clippy::type_complexity)]
-fn reconstruct_raw_sig(
-    func: &RawFunctionObject,
-    bound_type_args: &[RealizedTy<TypeHead>],
-    drop_self: bool,
-    ctx: RuntimeTypeContext<'_>,
-) -> Option<(
-    Box<[RealizedFunctionParamTy<TypeHead>]>,
-    RealizedTy<TypeHead>,
-    RealizedTy<TypeHead>,
-)> {
-    let sig_ptr = func.signature?;
-    let sig = unsafe { sig_ptr.as_ref() };
-    let all_params = unsafe { func.value_args.as_slice_unchecked() };
-    let skip = usize::from(drop_self && !all_params.is_empty());
-    let mut params = Vec::with_capacity(all_params.len().saturating_sub(skip));
-    for p in all_params.iter().skip(skip) {
-        let ty = p.ty.substitute(bound_type_args, &ctx).ok()?;
-        let name_str: &str = &p.name;
-        params.push(RealizedFunctionParamTy {
-            name: (!name_str.is_empty()).then(|| Name::new(name_str)),
-            ty,
-            mode: if p.is_kwarg {
-                FunctionParamMode::Optional
-            } else {
-                FunctionParamMode::Required
-            },
-        });
-    }
-    let ret = sig.ret_ty.substitute(bound_type_args, &ctx).ok()?;
-    let throws = sig.throws_ty.substitute(bound_type_args, &ctx).ok()?;
-    Some((params.into_boxed_slice(), ret, throws))
 }
 
 fn throw_invalid_argument_error(
@@ -463,16 +414,16 @@ pub unsafe extern "C" fn reflect_signature(
     let r_arg_ty = w.push_root(arg_ty_val);
     let arg_ty =
         super::type_val_to_ptr(w.get_root(r_arg_ty)).unwrap_or_else(|| w.sentinels().unknown_type);
-    let args_arr = w.alloc_array_val(info.params.len(), arg_ty);
+    let args_arr = w.alloc_array_val(info.params().len(), arg_ty);
     let r_args = w.push_root(args_arr);
     let str_ty = w.sentinels().string_type;
     let arg_ty =
         super::type_val_to_ptr(w.get_root(r_arg_ty)).unwrap_or_else(|| w.sentinels().unknown_type);
-    let opts_map = w.alloc_map_val(info.params.len(), str_ty, arg_ty);
+    let opts_map = w.alloc_map_val(info.params().len(), str_ty, arg_ty);
     let r_opts = w.push_root(opts_map);
 
     let mut pos_idx = 0usize;
-    for param in &info.params {
+    for param in info.params() {
         match param.mode {
             FunctionParamMode::Required => {
                 let iter_mark = w.root_mark();
@@ -521,9 +472,12 @@ pub unsafe extern "C" fn reflect_signature(
         .as_deref()
         .map_or(Value::NULL, |s| w.alloc_string_val(s));
     let r_name = w.push_root(name_val);
-    let ret_val = alloc_type_val(w, info.ret);
+    let RealizedTy::Function { ret, throws, .. } = info.ty else {
+        unreachable!("a callable has a function type")
+    };
+    let ret_val = alloc_type_val(w, *ret);
     let r_ret = w.push_root(ret_val);
-    let err_val = alloc_type_val(w, info.throws);
+    let err_val = alloc_type_val(w, *throws);
     let r_err = w.push_root(err_val);
     let doc_val = info
         .docstring
@@ -607,16 +561,16 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
         let raw = bex2_abi::value_as_raw_ptr(w.get_root(rt));
         *slot = unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
     }
-    let mut final_args: Vec<Value> = Vec::with_capacity(info.params.len() + 1);
+    let mut final_args: Vec<Value> = Vec::with_capacity(info.params().len() + 1);
     if let Some(prefix) = info.prefix_arg {
         final_args.push(prefix);
     }
 
-    let mut addressable: Vec<String> = Vec::with_capacity(info.params.len());
+    let mut addressable: Vec<String> = Vec::with_capacity(info.params().len());
     let mut matched = 0usize;
     let mut positional_idx = 0usize;
 
-    for param in &info.params {
+    for param in info.params() {
         let key = match (&param.name, param.mode) {
             (Some(name), _) => Some(name.as_str().to_owned()),
             (None, FunctionParamMode::Required) => Some(format!("$arg{positional_idx}")),
@@ -669,13 +623,8 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
             .find(|(k, _)| !addressable.iter().any(|a| a == k))
             .map_or((String::new(), Value::NULL), |(k, v)| (k.clone(), *v));
         let got = value_concrete_ty(w, unknown_val).unwrap_or(RealizedTy::Unknown);
-        let expected = RealizedTy::Function {
-            params: info.params,
-            ret: Box::new(info.ret),
-            throws: Box::new(info.throws),
-        };
         w.pop_roots_to(mark);
-        throw_invalid_argument_error(w, &unknown_key, expected, got);
+        throw_invalid_argument_error(w, &unknown_key, info.ty, got);
         return std::ptr::null();
     }
 

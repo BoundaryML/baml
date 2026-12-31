@@ -543,6 +543,7 @@ impl<'t> Items<'t> {
             params,
             defaults,
             return_type,
+            lends: None,
             throws,
             body,
             metadata: FunctionMetadata {
@@ -634,6 +635,7 @@ impl<'t> Items<'t> {
             params,
             defaults: FunctionDefaults::empty(),
             return_type,
+            lends: None,
             throws,
             body: None,
             attributes: Vec::new(),
@@ -744,6 +746,7 @@ impl<'t> Items<'t> {
             attributes: self.attributes(field.docs, tag_ctx),
             docstring: self.docstring(field.docs),
             name,
+            mutable: false,
             type_expr,
             span,
             name_span: v.name_range(field.name),

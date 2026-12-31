@@ -1088,12 +1088,14 @@ impl Program {
             Ty::Optional(t) => RealizedTy::optional(r(t)?),
             Ty::Union(ts) => RealizedTy::Union(ts.iter().map(r).collect::<Option<_>>()?),
             Ty::Function(f) => RealizedTy::Function {
+                call: baml_type::CallKind::Shared,
                 params: f
                     .params
                     .iter()
                     .map(|p| Some(RealizedFunctionParamTy::required(None, r(p)?)))
                     .collect::<Option<_>>()?,
                 ret: Box::new(r(&f.ret)?),
+                lends: None,
                 throws: Box::new(r(&f.throws)?),
             },
             Ty::Future(v, e) => RealizedTy::Future(Box::new(r(v)?), Box::new(r(e)?)),
@@ -1190,6 +1192,7 @@ impl Program {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 let param_layout = if params
                     .iter()
@@ -1331,6 +1334,7 @@ impl Builder {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 let param_layout = if params
                     .iter()
@@ -1468,6 +1472,7 @@ impl Builder {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 let param_layout = if params
                     .iter()

@@ -1255,6 +1255,7 @@ fn exported_function<'db>(
         docstring: func_data.docstring.clone(),
         params,
         return_type: reduce(&own.return_type),
+        lends: own.lends.clone(),
         // The written clause, or what the body throws where it is open.
         callable_throws: reduce(&sig.throws),
         generic_param_bounds: plain_bounds(&own.generic_params, &all_bounds),

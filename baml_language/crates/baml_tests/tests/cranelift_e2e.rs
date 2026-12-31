@@ -3652,21 +3652,23 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
             .unwrap_or_else(|| panic!("function `{suffix}` not materialized"))
     };
 
+    let type_of = |f: &bex2_heap_types::RawFunctionObject| {
+        let signature = unsafe { f.signature.expect("a signature").as_ref() };
+        match &signature.ty {
+            TyTemplate::Function { params, ret, .. } => (params.clone(), ret.clone()),
+            other => panic!("expected a function type, got {other:?}"),
+        }
+    };
+
     let phantom_fn = unsafe { find_fn("phantom").as_ref() };
     assert_eq!(phantom_fn.body_required_type_args, 0);
 
     let sig_only_fn = unsafe { find_fn("sig_only_generic").as_ref() };
     assert_eq!(sig_only_fn.body_required_type_args, 0);
-    let sig_only_params = unsafe { sig_only_fn.value_args.as_slice_unchecked() };
+    let (sig_only_params, sig_only_ret) = type_of(&sig_only_fn);
     assert_eq!(sig_only_params.len(), 1);
     assert_eq!(sig_only_params[0].ty, TyTemplate::TypeArgRef(0));
-    let sig_only_meta = unsafe {
-        sig_only_fn
-            .signature
-            .expect("sig_only_generic signature")
-            .as_ref()
-    };
-    assert_eq!(sig_only_meta.ret_ty, TyTemplate::TypeArgRef(0));
+    assert_eq!(*sig_only_ret, TyTemplate::TypeArgRef(0));
 
     let body_first_fn = unsafe { find_fn("body_reads_first").as_ref() };
     assert_eq!(body_first_fn.body_required_type_args, 1);
@@ -3678,7 +3680,7 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     assert_eq!(describe_fn.body_required_type_args, 2);
 
     let assert_sig_only_types = |label: &str, f: &bex2_heap_types::RawFunctionObject| {
-        let params = unsafe { f.value_args.as_slice_unchecked() };
+        let (params, ret) = type_of(f);
         assert_eq!(params.len(), 1, "{label}: expected 1 param");
         match &params[0].ty {
             TyTemplate::Class(head, args) => {
@@ -3687,12 +3689,7 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
             }
             other => panic!("{label}: expected SigOnlyParam class param, got {other:?}"),
         }
-        let sig = unsafe {
-            f.signature
-                .unwrap_or_else(|| panic!("{label}: missing FunctionSignatureMeta"))
-                .as_ref()
-        };
-        match &sig.ret_ty {
+        match &*ret {
             TyTemplate::Class(head, args) => {
                 assert!(args.is_empty(), "{label}: SigOnlyRet has no type args");
                 assert_eq!(head.head_display_name(), "SigOnlyRet", "{label}");
@@ -3708,7 +3705,7 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     assert_sig_only_types("entry_point#lambda_0", &lam_fn);
 
     let entry_fn = unsafe { find_fn("entry_point").as_ref() };
-    let entry_params = unsafe { entry_fn.value_args.as_slice_unchecked() };
+    let (entry_params, _) = type_of(&entry_fn);
     match &entry_params[4].ty {
         TyTemplate::Interface(head, args, assoc) => {
             assert_eq!(head.head_display_name(), "Container");

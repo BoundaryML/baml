@@ -533,16 +533,20 @@ fn function_subtyping_is_contravariant_in_params_covariant_in_return() {
     let never = Ty::Never;
     let float = Ty::Float;
     let foo = Ty::Function {
+        call: crate::CallKind::Shared,
         params: Box::new([FunctionParamTy::required(
             None,
             union(vec![Ty::int(), Ty::string()]),
         )]),
         ret: Box::new(Ty::bool()),
+        lends: None,
         throws: Box::new(never.clone()),
     };
     let expected = Ty::Function {
+        call: crate::CallKind::Shared,
         params: Box::new([FunctionParamTy::required(None, Ty::int())]),
         ret: Box::new(union(vec![Ty::bool(), float])),
+        lends: None,
         throws: Box::new(never),
     };
     assert!(is_subtype(&foo, &expected, &ctx));
@@ -553,8 +557,10 @@ fn function_subtyping_is_contravariant_in_params_covariant_in_return() {
 fn function_throws_is_covariant() {
     let ctx = Ctx::default();
     let mk = |throws: Ty| Ty::Function {
+        call: crate::CallKind::Shared,
         params: Box::new([]),
         ret: Box::new(Ty::string()),
+        lends: None,
         throws: Box::new(throws),
     };
     let never = Ty::Never;
@@ -566,8 +572,10 @@ fn function_throws_is_covariant() {
 fn function_required_param_names_are_insignificant() {
     let ctx = Ctx::default();
     let mk = |name: Option<&str>| Ty::Function {
+        call: crate::CallKind::Shared,
         params: Box::new([FunctionParamTy::required(name.map(Name::new), Ty::int())]),
         ret: Box::new(Ty::string()),
+        lends: None,
         throws: Box::new(Ty::Never),
     };
     assert!(equivalent(&mk(Some("a")), &mk(Some("b")), &ctx));
@@ -578,8 +586,10 @@ fn function_required_param_names_are_insignificant() {
 fn function_optional_params_follow_the_superset_rule() {
     let ctx = Ctx::default();
     let func = |params: Vec<FunctionParamTy>| Ty::Function {
+        call: crate::CallKind::Shared,
         params: params.into(),
         ret: Box::new(Ty::string()),
+        lends: None,
         throws: Box::new(Ty::Never),
     };
     let req = FunctionParamTy::required(None, Ty::string());
@@ -601,16 +611,211 @@ fn function_optional_params_follow_the_superset_rule() {
 fn function_optional_and_required_params_are_incomparable() {
     let ctx = Ctx::default();
     let mk = |optional: bool| Ty::Function {
+        call: crate::CallKind::Shared,
         params: Box::new([if optional {
             FunctionParamTy::optional(Some(Name::new("value")), Ty::int())
         } else {
             FunctionParamTy::required(Some(Name::new("value")), Ty::int())
         }]),
         ret: Box::new(Ty::string()),
+        lends: None,
         throws: Box::new(Ty::Never),
     };
     assert!(!is_subtype(&mk(true), &mk(false), &ctx));
     assert!(!is_subtype(&mk(false), &mk(true), &ctx));
+}
+
+/// Which function fits which: section 6.2 of `docs/ownership/ownership.md`.
+mod function_fits {
+    use baml_base::LentPlace;
+
+    use super::*;
+
+    /// `(item: int) -> string`, to change one part of.
+    #[derive(Clone)]
+    struct Parts {
+        call: CallKind,
+        params: Vec<FunctionParamTy>,
+        ret: Ty,
+        lends: Option<Lends<u32>>,
+    }
+
+    fn parts() -> Parts {
+        Parts {
+            call: CallKind::Shared,
+            params: vec![held(Hold::Look, Ty::int())],
+            ret: Ty::string(),
+            lends: None,
+        }
+    }
+
+    impl From<Parts> for Ty {
+        fn from(parts: Parts) -> Self {
+            Ty::Function {
+                call: parts.call,
+                params: parts.params.into(),
+                ret: Box::new(parts.ret),
+                lends: parts.lends.map(|lends| Box::new(lends.sorted())),
+                throws: Box::new(Ty::Never),
+            }
+        }
+    }
+
+    fn held(hold: Hold, ty: Ty) -> FunctionParamTy {
+        FunctionParamTy {
+            hold,
+            ..FunctionParamTy::required(Some(Name::new("item")), ty)
+        }
+    }
+
+    fn lends(mutable: bool, roots: &[u32]) -> Option<Lends<u32>> {
+        let place = |&root| LentPlace {
+            mutable,
+            root,
+            fields: vec![],
+        };
+        Some(Lends {
+            mutable,
+            places: roots.iter().map(place).collect(),
+        })
+    }
+
+    #[track_caller]
+    fn check(actual: impl Into<Ty>, expected: impl Into<Ty>, fits: bool) {
+        let (actual, expected) = (actual.into(), expected.into());
+        assert_eq!(
+            is_subtype(&actual, &expected, &Ctx::default()),
+            fits,
+            "{actual:?} where {expected:?} is asked for"
+        );
+    }
+
+    #[test]
+    fn whoever_may_call_the_expected_one_may_call_this_one() {
+        let kinds = [CallKind::Shared, CallKind::Mut, CallKind::Once];
+        for (a, call) in kinds.into_iter().enumerate() {
+            for (b, wanted) in kinds.into_iter().enumerate() {
+                let expected = Parts {
+                    call: wanted,
+                    ..parts()
+                };
+                check(Parts { call, ..parts() }, expected, a <= b);
+            }
+        }
+    }
+
+    #[test]
+    fn a_parameter_has_the_same_mark() {
+        let holds = [Hold::Look, Hold::Mut, Hold::Own];
+        for hold in holds {
+            for wanted in holds {
+                let with = |hold| Parts {
+                    params: vec![held(hold, Ty::int())],
+                    ..parts()
+                };
+                check(with(hold), with(wanted), hold == wanted);
+            }
+        }
+    }
+
+    #[test]
+    fn a_parameter_may_accept_more_unless_it_is_mut() {
+        for hold in [Hold::Look, Hold::Mut, Hold::Own] {
+            let with = |ty| Parts {
+                params: vec![held(hold, ty)],
+                ..parts()
+            };
+            let wide = union(vec![Ty::int(), Ty::string()]);
+            check(with(wide.clone()), with(Ty::int()), hold != Hold::Mut);
+            check(with(Ty::int()), with(wide), false);
+        }
+    }
+
+    #[test]
+    fn a_result_may_be_narrower_unless_the_caller_may_change_it() {
+        for mutable in [false, true] {
+            let with = |ret| Parts {
+                ret,
+                lends: lends(mutable, &[0]),
+                ..parts()
+            };
+            let wide = Ty::optional(Ty::string());
+            check(with(Ty::string()), with(wide.clone()), !mutable);
+            check(with(wide), with(Ty::string()), false);
+        }
+    }
+
+    #[test]
+    fn the_same_places_stay_lent() {
+        let clauses = [
+            None,
+            lends(false, &[]),
+            lends(false, &[0]),
+            lends(true, &[0]),
+        ];
+        for (a, clause) in clauses.iter().enumerate() {
+            for (b, wanted) in clauses.iter().enumerate() {
+                let with = |lends: &Option<Lends<u32>>| Parts {
+                    lends: lends.clone(),
+                    ..parts()
+                };
+                check(with(clause), with(wanted), a == b);
+            }
+        }
+    }
+
+    /// A clause names a parameter by its position. Optional parameters fit by
+    /// name in any order, and the position of the same one then differs.
+    #[test]
+    fn a_lent_optional_parameter_is_found_in_any_order() {
+        let optional = |name: &str| FunctionParamTy::optional(Some(Name::new(name)), Ty::int());
+        let with = |names: &[&str], lent| Parts {
+            params: names.iter().map(|&name| optional(name)).collect(),
+            lends: lends(false, &[lent]),
+            ..parts()
+        };
+        check(with(&["b", "a"], 0), with(&["a", "b"], 1), true);
+        check(with(&["b", "a"], 0), with(&["a", "b"], 0), false);
+        // The function may have one that the type leaves out.
+        check(with(&["a", "b"], 1), with(&["b"], 0), true);
+        check(with(&["a", "b"], 0), with(&["b"], 0), false);
+    }
+
+    /// `type Step = mut (own Step) -> string lends { item }` goes through the
+    /// automaton for recursive types.
+    #[test]
+    fn a_recursive_function_type_keeps_every_part() {
+        let step = |call, hold, lent: bool| {
+            let mut ctx = Ctx::default();
+            let body = Parts {
+                call,
+                params: vec![held(hold, alias("Step"))],
+                lends: lent.then(|| lends(false, &[0])).flatten(),
+                ..parts()
+            };
+            ctx.aliases.insert(qtn("Step"), body.into());
+            normalize(&alias("Step"), &ctx)
+        };
+        let whole = step(CallKind::Mut, Hold::Own, true);
+        let Ty::Function {
+            call,
+            params,
+            lends: clause,
+            ..
+        } = &whole
+        else {
+            panic!("{whole:?} is a function");
+        };
+        assert_eq!((*call, params[0].hold), (CallKind::Mut, Hold::Own));
+        assert_eq!(clause.as_deref(), lends(false, &[0]).as_ref());
+        for other in [
+            step(CallKind::Shared, Hold::Own, true),
+            step(CallKind::Mut, Hold::Look, true),
+            step(CallKind::Mut, Hold::Own, false),
+        ] {
+            assert_ne!(whole, other);
+        }
+    }
 }
 
 #[test]
@@ -1169,8 +1374,10 @@ fn any_function(pins: Vec<(&str, Ty)>) -> Ty {
 
 fn simple_fn(ret: Ty, throws: Ty) -> Ty {
     Ty::Function {
+        call: crate::CallKind::Shared,
         params: Box::new([FunctionParamTy::required(None, Ty::int())]),
         ret: Box::new(ret),
+        lends: None,
         throws: Box::new(throws),
     }
 }
@@ -1310,8 +1517,10 @@ fn kind_corpus() -> (Ctx, Vec<Ty>) {
         map_ty(Ty::string(), alias("Json")),
         map_ty(Ty::string(), Ty::int()),
         Ty::Function {
+            call: crate::CallKind::Shared,
             params: Box::new([FunctionParamTy::required(None, Ty::int())]),
             ret: Box::new(Ty::bool()),
+            lends: None,
             throws: Box::new(Ty::Never),
         },
         Ty::Future(Box::new(Ty::int()), Box::new(Ty::Never)),

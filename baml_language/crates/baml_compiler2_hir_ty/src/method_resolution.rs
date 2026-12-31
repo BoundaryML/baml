@@ -966,6 +966,7 @@ pub(crate) fn instantiate_member_signature<'db>(
         instantiate_per_arm(facts, &Ty::from_plain(declared), instantiation, &arms[..1]).remove(0)
     };
     Ty::intern(InferTy::Function {
+        call: baml_type::CallKind::Shared,
         params: signature
             .params
             .iter()
@@ -973,9 +974,11 @@ pub(crate) fn instantiate_member_signature<'db>(
                 name: param.name.clone(),
                 ty: inward(&param.ty),
                 mode: param.mode,
+                hold: param.hold,
             })
             .collect(),
         ret: outward(&signature.return_type),
+        lends: signature.lends.clone(),
         throws: outward(callable_throws_of(db, callable)),
     })
 }

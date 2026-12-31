@@ -834,6 +834,7 @@ impl Builder<'_> {
             params,
             ret,
             throws,
+            ..
         } = t
         else {
             return self.lower(ty);
@@ -1156,6 +1157,7 @@ impl Builder<'_> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 if !(self.plan.caps.function_values || self.plan.caps.host_functions) {
                     return Err("function values need handles, not supported natively yet".into());
@@ -1590,6 +1592,8 @@ mod tests {
 
     fn fn_ty(params: Vec<Ty>, ret: Ty, throws: Ty) -> Ty {
         Ty::Function {
+            call: baml_type::CallKind::Shared,
+            lends: None,
             params: params
                 .into_iter()
                 .map(|t| crate::CallableParam::required(None, t))
@@ -1944,6 +1948,8 @@ mod tests {
         let plan = plan_of(
             func(
                 vec![Ty::Function {
+                    call: baml_type::CallKind::Shared,
+                    lends: None,
                     params: Box::new([]),
                     ret: Box::new(Ty::Int),
                     throws: Box::new(Ty::Never),

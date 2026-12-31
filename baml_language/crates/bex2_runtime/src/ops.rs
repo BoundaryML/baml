@@ -577,10 +577,13 @@ mod type_algebra {
                     .collect::<Option<Box<[_]>>>()?,
             ),
             TyTemplate::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => RealizedTy::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|p| {
@@ -588,10 +591,12 @@ mod type_algebra {
                             name: p.name.clone(),
                             ty: subst_template_plain(&p.ty, type_args)?,
                             mode: p.mode,
+                            hold: p.hold,
                         })
                     })
                     .collect::<Option<Box<[_]>>>()?,
                 ret: Box::new(subst_template_plain(ret, type_args)?),
+                lends: lends.clone(),
                 throws: Box::new(subst_template_plain(throws, type_args)?),
             },
             TyTemplate::Future(ok, err) => RealizedTy::Future(
