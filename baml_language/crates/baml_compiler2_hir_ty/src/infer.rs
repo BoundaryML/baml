@@ -39,7 +39,7 @@ pub(crate) mod truthy;
 pub mod unify;
 mod writeback;
 
-use std::{cell::RefCell, sync::Arc};
+use std::sync::Arc;
 
 use baml_compiler2_ast::{
     ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprField, PatId, Pattern,

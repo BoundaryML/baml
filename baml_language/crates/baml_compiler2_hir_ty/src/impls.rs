@@ -2103,7 +2103,7 @@ impl<'a, 'db> ProjectionReducer<'a, 'db> {
     /// `ty` reduced, and whether that changed it.
     fn reduce(&mut self, ty: &Ty, fuel: u32) -> (Ty, bool) {
         let reads_aliases = self.alias_values == AliasValues::Reduce;
-        if fuel == 0 || (!ty.has_projection() && !(reads_aliases && ty_contains_alias(ty))) {
+        if fuel == 0 || !(ty.has_projection() || reads_aliases && ty_contains_alias(ty)) {
             return (ty.clone(), false);
         }
         let mut children_changed = false;

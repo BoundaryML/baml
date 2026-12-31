@@ -439,8 +439,8 @@ pub fn mounted_tag_classes(
     out
 }
 
-fn resolve_tag_class<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+fn resolve_tag_class(
+    db: &dyn baml_compiler2_hir::Db,
     ctx: &LowerCtx<'_>,
     tag: &TagAttr,
 ) -> Result<DeclName, Box<TirTypeError>> {
