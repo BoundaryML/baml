@@ -149,6 +149,8 @@ struct TestMeta {
     ty_iface: *const TypeObject,
     ty_lit_fast: *const TypeObject,
     ty_timing: *const TypeObject,
+    ty_shared_keys: *const TypeObject,
+    ty_shared_keys_hooked: *const TypeObject,
     static_hello_long: *const StringObject,
 }
 
@@ -179,6 +181,9 @@ fn meta() -> &'static TestMeta {
         const TY_LIT_FAST: u32 = 17;
         const TY_BIGINT: u32 = 18;
         const TY_TIMING: u32 = 19;
+        const TY_REST_MAP: u32 = 20;
+        const TY_SHARED_KEYS: u32 = 21;
+        const TY_SHARED_KEYS_HOOKED: u32 = 22;
 
         const CLS_NODE: u32 = 0;
         const CLS_CLEANUP: u32 = 1;
@@ -189,6 +194,8 @@ fn meta() -> &'static TestMeta {
         const CLS_SER_ERR: u32 = 6;
         const CLS_RUST_BOX: u32 = 7;
         const CLS_TIMING: u32 = 8;
+        const CLS_SHARED_KEYS: u32 = 9;
+        const CLS_SHARED_KEYS_HOOKED: u32 = 10;
 
         const FN_CLEANUP: u32 = 0;
         const FN_CUSTOM_FROM_JSON: u32 = 1;
@@ -196,6 +203,46 @@ fn meta() -> &'static TestMeta {
         const FN_THROWING_FROM_JSON: u32 = 3;
         const FN_THROWING_TO_STRING: u32 = 4;
         const FN_NODE_DESCRIBE: u32 = 5;
+
+        let shared_keys_class = |name: &str, type_tag, tail_ty| {
+            let field = |name: &str, ty_idx| StaticFieldDesc {
+                name: name.to_owned(),
+                ty_idx,
+                ..Default::default()
+            };
+            let id = || Some("id".to_owned());
+            StaticClassDesc {
+                pkg_idx: 0,
+                name: name.to_owned(),
+                type_tag,
+                fields: vec![
+                    field("id", TY_INT),
+                    StaticFieldDesc {
+                        json_rename: id(),
+                        ..field("renamed", TY_INT)
+                    },
+                    StaticFieldDesc {
+                        alias: id(),
+                        ..field("aliased", TY_UNKNOWN)
+                    },
+                    StaticFieldDesc {
+                        json_flatten: true,
+                        ..field("rest", TY_REST_MAP)
+                    },
+                    StaticFieldDesc {
+                        json_rename: id(),
+                        ..field("last", TY_UNKNOWN)
+                    },
+                    StaticFieldDesc {
+                        json_rename: id(),
+                        skip: true,
+                        ..field("skipped", TY_UNKNOWN)
+                    },
+                    field("tail", tail_ty),
+                ],
+                ..Default::default()
+            }
+        };
 
         let fn_ptrs: [*const u8; 6] = [
             test_instance_cleanup as *const u8,
@@ -362,6 +409,9 @@ fn meta() -> &'static TestMeta {
                     ],
                     ..Default::default()
                 },
+                // 9, 10: fields that share the JSON key `id`, without and with a from_json hook
+                shared_keys_class("SharedKeys", 109, TY_UNKNOWN),
+                shared_keys_class("SharedKeysHooked", 110, TY_CUSTOM),
             ],
             enums: vec![StaticEnumDesc {
                 pkg_idx: 0,
@@ -392,26 +442,29 @@ fn meta() -> &'static TestMeta {
             }],
             type_aliases: vec![],
             types: vec![
-                StaticTypeDesc::Null,
-                StaticTypeDesc::Bool,
-                StaticTypeDesc::Int,
-                StaticTypeDesc::Float,
-                StaticTypeDesc::String,
-                StaticTypeDesc::Unknown,
-                StaticTypeDesc::Array(TY_INT),
-                StaticTypeDesc::Optional(TY_STRING),
-                StaticTypeDesc::Optional(TY_BOOL),
-                StaticTypeDesc::Class(CLS_NODE, vec![]),
-                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),
-                StaticTypeDesc::Array(TY_CUSTOM),
-                StaticTypeDesc::Enum(0),
-                StaticTypeDesc::Map(TY_ENUM, TY_INT),
-                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),
-                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]),
-                StaticTypeDesc::Interface(0, vec![], vec![]),
-                StaticTypeDesc::LiteralString("fast".to_owned()),
-                StaticTypeDesc::BigInt,
-                StaticTypeDesc::Class(CLS_TIMING, vec![]),
+                StaticTypeDesc::Null,                                  // 0
+                StaticTypeDesc::Bool,                                  // 1
+                StaticTypeDesc::Int,                                   // 2
+                StaticTypeDesc::Float,                                 // 3
+                StaticTypeDesc::String,                                // 4
+                StaticTypeDesc::Unknown,                               // 5
+                StaticTypeDesc::Array(TY_INT),                         // 6
+                StaticTypeDesc::Optional(TY_STRING),                   // 7
+                StaticTypeDesc::Optional(TY_BOOL),                     // 8
+                StaticTypeDesc::Class(CLS_NODE, vec![]),               // 9
+                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),             // 10
+                StaticTypeDesc::Array(TY_CUSTOM),                      // 11
+                StaticTypeDesc::Enum(0),                               // 12
+                StaticTypeDesc::Map(TY_ENUM, TY_INT),                  // 13
+                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),       // 14
+                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]),  // 15
+                StaticTypeDesc::Interface(0, vec![], vec![]),          // 16
+                StaticTypeDesc::LiteralString("fast".to_owned()),      // 17
+                StaticTypeDesc::BigInt,                                // 18
+                StaticTypeDesc::Class(CLS_TIMING, vec![]),             // 19
+                StaticTypeDesc::Map(TY_STRING, TY_UNKNOWN),            // 20
+                StaticTypeDesc::Class(CLS_SHARED_KEYS, vec![]),        // 21
+                StaticTypeDesc::Class(CLS_SHARED_KEYS_HOOKED, vec![]), // 22
             ],
             functions: vec![
                 StaticFuncDesc {
@@ -561,6 +614,8 @@ fn meta() -> &'static TestMeta {
             ty_iface: type_slots[TY_IFACE as usize],
             ty_lit_fast: type_slots[TY_LIT_FAST as usize],
             ty_timing: type_slots[TY_TIMING as usize],
+            ty_shared_keys: type_slots[TY_SHARED_KEYS as usize],
+            ty_shared_keys_hooked: type_slots[TY_SHARED_KEYS_HOOKED as usize],
             static_hello_long: string_slots[0],
         }
     })
@@ -1380,6 +1435,69 @@ fn json_parse_and_stringify_with_gc_in_custom_from_json() {
     assert_eq!(node_json, r#"{"val":42,"node_label":"root"}"#);
 }
 
+/// A field whose type has a custom `from_json` moves its class from the fast decoder to the
+/// resumable one. Both must give every field that reads a JSON key that key's value.
+#[test]
+fn json_fields_sharing_a_key_decode_alike_with_and_without_from_json_hook() {
+    let m = meta();
+    // Slots: id, renamed, aliased, rest, last, skipped.
+    let cases = [
+        (
+            r#"{"id":7,"x":1,"tail":{"raw":"t"}}"#,
+            0,
+            ["7", "7", "null", r#"{"x":1}"#, "7", "7"],
+        ),
+        (
+            r#"{"id":7,"x":1,"tail":{"raw":"t"}}"#,
+            1,
+            ["7", "7", "7", r#"{"x":1}"#, "7", "null"],
+        ),
+        // The last of a repeated key wins, for every field that reads it.
+        (
+            r#"{"id":1,"id":7,"tail":{"raw":"t"}}"#,
+            0,
+            ["7", "7", "null", "{}", "7", "7"],
+        ),
+    ];
+    for (json, aliased, expected) in cases {
+        for (decoder, ty) in [
+            ("fast", m.ty_shared_keys),
+            ("resumable", m.ty_shared_keys_hooked),
+        ] {
+            let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 8192);
+            let json_in = w.alloc_string_val(json);
+            let (jh, jp) = value_to_parts(json_in);
+            let val = unsafe {
+                drive_resumable_test(w.as_mut(), |w, step| {
+                    baml_rt_json_parse_start(w, jh, jp, aliased, ty, step)
+                })
+            };
+            assert!(
+                !w.has_exception(),
+                "{decoder} decode of {json} (aliased = {aliased}) should succeed"
+            );
+            let r_val = w.push_root(val);
+            let written = unsafe { stringify_json_value(w.as_mut(), val, ptr::null()) };
+            let message = written.expect_err("two fields cannot both be written as `id`");
+            assert!(
+                message.contains("duplicate JSON object key `id`"),
+                "{message}"
+            );
+            let decoded: Vec<String> = (0..expected.len())
+                .map(|i| unsafe {
+                    let inst = value_as_raw_ptr(w.get_root(r_val));
+                    let slot = (*instance_slots_ptr(inst).add(i)).get_relaxed();
+                    stringify_json_value(w.as_mut(), slot, ptr::null()).expect("slot stringify")
+                })
+                .collect();
+            assert_eq!(
+                decoded, expected,
+                "{decoder} decode of {json} (aliased = {aliased})"
+            );
+        }
+    }
+}
+
 #[test]
 fn p1_3_and_p1_4_json_enum_map_keys_and_clean_union_fallback() {
     let m = meta();
@@ -2003,7 +2121,7 @@ fn p1_8_cycle_guards_prevent_stack_overflow() {
     }
 
     let v1 = w.get_root(r1);
-    let rendered = unsafe { format_value_to_string(&w, v1) }.expect("cyclic format");
+    let rendered = unsafe { format_value_to_string(&mut w, v1) }.expect("cyclic format");
     assert!(rendered.contains("<...>"));
 
     let v1 = w.get_root(r1);
@@ -2770,7 +2888,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
     let r_sum = w.push_root(sum);
     let cur_sum = w.get_root(r_sum);
     assert_eq!(
-        unsafe { format_value_to_string(&w, cur_sum) }.as_deref(),
+        unsafe { format_value_to_string(&mut w, cur_sum) }.as_deref(),
         Some("750000000000000000000000")
     );
 
@@ -2781,7 +2899,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
     let r_diff = w.push_root(diff);
     let cur_diff = w.get_root(r_diff);
     assert_eq!(
-        unsafe { format_value_to_string(&w, cur_diff) }.as_deref(),
+        unsafe { format_value_to_string(&mut w, cur_diff) }.as_deref(),
         Some("1250000000000000000000000")
     );
 
@@ -2792,7 +2910,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
     let r_prod = w.push_root(prod);
     let cur_prod = w.get_root(r_prod);
     assert_eq!(
-        unsafe { format_value_to_string(&w, cur_prod) }.as_deref(),
+        unsafe { format_value_to_string(&mut w, cur_prod) }.as_deref(),
         Some("-250000000000000000000000000000000000000000000000")
     );
 
@@ -2803,7 +2921,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
     let r_quot = w.push_root(quot);
     let cur_quot = w.get_root(r_quot);
     assert_eq!(
-        unsafe { format_value_to_string(&w, cur_quot) }.as_deref(),
+        unsafe { format_value_to_string(&mut w, cur_quot) }.as_deref(),
         Some("1000000000000000000000000")
     );
 
@@ -2811,7 +2929,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
     let (qh, qp) = value_to_parts(w.get_root(r_quot));
     unsafe { baml_rt_bigint_neg(w.as_mut(), qh, qp, &raw mut neg) };
     assert_eq!(
-        unsafe { format_value_to_string(&w, neg) }.as_deref(),
+        unsafe { format_value_to_string(&mut w, neg) }.as_deref(),
         Some("-1000000000000000000000000")
     );
     w.pop_roots_to(0);
@@ -3188,7 +3306,7 @@ fn wave5_nb75_throw_panic_sets_user_panic_exception() {
         exc.is_panic(),
         "baml_native_rt_throw_panic must mark exception as panic"
     );
-    let rendered = unsafe { format_value_to_string(&w, exc) }.unwrap_or_default();
+    let rendered = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
     assert!(
         rendered.contains(msg),
         "panic payload should preserve message, got: {rendered:?}"
@@ -4030,7 +4148,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         .take_exception()
         .expect("NB-57: mutating Equals hook must throw bounded panic");
     assert!(exc.is_panic());
-    let rendered = unsafe { format_value_to_string(&w, exc) }.unwrap_or_default();
+    let rendered = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
     assert!(
         rendered.contains("Map mutated concurrently or recursively"),
         "unexpected NB-57 panic message: {rendered:?}"
@@ -4079,7 +4197,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         let (m, k) = (w.get_root(r_map), w.get_root(r_bad));
         assert!(!unsafe { map_has(&mut w, m, k) });
         let (prior, _) = w.take_exception().expect("prior exception preserved");
-        let prior_msg = unsafe { format_value_to_string(&w, prior) }.unwrap_or_default();
+        let prior_msg = unsafe { format_value_to_string(&mut w, prior) }.unwrap_or_default();
         assert!(prior_msg.contains("PRIOR_EXC"), "got: {prior_msg:?}");
     }
 
@@ -4372,7 +4490,7 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
 
     let str_val = w.alloc_string_val("hello");
     assert_eq!(
-        unsafe { format_value_to_string(&w, str_val) }.as_deref(),
+        unsafe { format_value_to_string(&mut w, str_val) }.as_deref(),
         Some("hello")
     );
     let str_ty = w.sentinels().string_type;
@@ -4384,22 +4502,22 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
     assert_eq!(new_len, 1);
     let cur_arr = w.get_root(r_arr);
     assert_eq!(
-        unsafe { format_value_to_string(&w, cur_arr) }.as_deref(),
+        unsafe { format_value_to_string(&mut w, cur_arr) }.as_deref(),
         Some("[\"hello\"]")
     );
     let int_ty = w.sentinels().int_type;
     let tup1 = w.alloc_tuple_val(&[(int_ty, Value::int(7))]);
     assert_eq!(
-        unsafe { format_value_to_string(&w, tup1) }.as_deref(),
+        unsafe { format_value_to_string(&mut w, tup1) }.as_deref(),
         Some("(7,)")
     );
     let bytes_val = w.alloc_bytes_val(&[10, 20, 30]);
     assert_eq!(
-        unsafe { format_value_to_string(&w, bytes_val) }.as_deref(),
+        unsafe { format_value_to_string(&mut w, bytes_val) }.as_deref(),
         Some("[10, 20, 30]")
     );
     let big_bytes = w.alloc_bytes_val(&vec![1u8; 300]);
-    let big_bytes_str = unsafe { format_value_to_string(&w, big_bytes) }.unwrap();
+    let big_bytes_str = unsafe { format_value_to_string(&mut w, big_bytes) }.unwrap();
     assert!(big_bytes_str.ends_with(", <...>]"));
 
     let check_cmp = |a: i128, b: i128, w: &mut OSWorker| {
@@ -4992,7 +5110,7 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
         unsafe { array_push(&mut w, ch, cs) };
     }
     let ch = w.get_root(r_huge);
-    let bounded = unsafe { format_value_to_string(&w, ch) }.expect("bounded");
+    let bounded = unsafe { format_value_to_string(&mut w, ch) }.expect("bounded");
     assert!(bounded.len() <= 128 * 1024 && bounded.ends_with("<...>]"));
 
     let empty = w.alloc_map_val(4, unk_ty, unk_ty);
@@ -5000,7 +5118,7 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
     let (ce, ct) = (w.get_root(r_empty), w.get_root(r_tail));
     assert!(unsafe { map_get(&mut w, ce, ct) }.is_null());
     let (exc, _) = w.take_exception().expect("missing key ToString panic");
-    let msg = unsafe { format_value_to_string(&w, exc) }.unwrap_or_default();
+    let msg = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
     assert!(
         msg.contains("ToString") && !msg.contains("Hash/Equals"),
         "got: {msg:?}"

@@ -135,6 +135,7 @@ pub struct WasmObject {
 pub fn worker_layout() -> WorkerLayout {
     WorkerLayout {
         stack_limit: u32_of(bex2_abi::OS_WORKER_STACK_LIMIT_OFFSET),
+        stack_floor: u32_of(bex2_abi::OS_WORKER_STACK_FLOOR_OFFSET),
         top_fp: u32_of(bex2_abi::OS_WORKER_TOP_FP_OFFSET),
         status: u32_of(bex2_abi::OS_WORKER_STATUS_OFFSET),
         resume_value: u32_of(bex2_abi::OS_WORKER_RESUME_VALUE_OFFSET),
@@ -167,6 +168,7 @@ pub(crate) struct ModCx<'a> {
     pub(crate) imports: Vec<ImportedFunction>,
     pub(crate) statics: statics::StaticLayout,
     pub(crate) may_suspend: Vec<bool>,
+    pub(crate) may_recurse: Vec<bool>,
     pub(crate) recursive_scc: Vec<u32>,
     pub(crate) tramp_ty: TypeId,
     /// Whether this is a program that can compile packages at run time.
@@ -274,6 +276,7 @@ pub fn compile_dynamic_scion(
         imports: Vec::new(),
         statics: statics::StaticLayout::default(),
         may_suspend: analysis.may_suspend,
+        may_recurse: analysis.may_recurse,
         recursive_scc: analysis.recursive_scc,
         tramp_ty,
         runtime_compile: false,
@@ -401,6 +404,7 @@ pub fn compile_object_reachable(
         imports: Vec::new(),
         statics: statics::StaticLayout::default(),
         may_suspend: analysis.may_suspend,
+        may_recurse: analysis.may_recurse,
         recursive_scc: analysis.recursive_scc,
         tramp_ty,
         runtime_compile: reach.has_runtime_compile(),
@@ -452,8 +456,8 @@ pub fn compile_object_reachable(
 
 /// Returns `true` when the program requires the full resumable host-boundary
 /// JSON/Display codec (custom `FromJson`/`ToJson` hooks, non-`baml.errors`
-/// `ToString` hooks, `@json.flatten`/`@json.fallback` fields, or dynamic
-/// compilation). Built-in `baml.errors.*` `ToString` hooks (such as
+/// `ToString` hooks, enums with their own `Equals`, `@json.flatten`/
+/// `@json.fallback` fields, or dynamic compilation). Built-in `baml.errors.*` `ToString` hooks (such as
 /// `baml.errors.Context`) are invoked directly by the lean error renderer and
 /// do not require the full resumable codec.
 fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
@@ -515,7 +519,12 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
                         return true;
                     }
                 }
-                baml_native_plan::reach::BuiltinHookInterface::Equals => {}
+                // Decoding a map with such a key calls its `hash` and `eq`.
+                baml_native_plan::reach::BuiltinHookInterface::Equals => {
+                    if matches!(rule.for_ty_pattern, baml_bcu::mir::TyTemplate::Enum(_)) {
+                        return true;
+                    }
+                }
             }
         }
     }
@@ -529,12 +538,26 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
     false
 }
 
+/// Returns `true` when a reachable class has a field whose type names an
+/// associated type. The host-boundary decoder needs impl lookup to reduce one,
+/// and has no other use for it.
+fn needs_field_projections(cx: &ModCx<'_>) -> bool {
+    cx.reach.types.iter().any(|&tid| {
+        matches!(
+            &cx.program.type_def(tid).1.decl,
+            LocalTypeDecl::Class(cls) if cls.fields.iter().any(|f| f.template.has_projection())
+        )
+    })
+}
+
 /// Emits the link-time `baml_wasm_register_hooks(descriptor: i32) -> i32`
-/// function in `program.o`. Calling `baml_wasm_enable_full_embed_codec`
-/// and `baml_wasm_enable_runtime_compile` only when actually needed lets
-/// `wasm-ld --gc-sections` dead-strip both subsystems from ordinary programs.
+/// function in `program.o`. Calling `baml_wasm_enable_full_embed_codec`,
+/// `baml_wasm_enable_field_projections`, and `baml_wasm_enable_runtime_compile`
+/// only when actually needed lets `wasm-ld --gc-sections` dead-strip all three
+/// subsystems from ordinary programs.
 fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), CompileError> {
     let want_full_codec = needs_full_embed_codec(cx, stubs);
+    let want_field_projections = !want_full_codec && needs_field_projections(cx);
     let want_rt_compile = cx.runtime_compile;
 
     let debug_info_hook = if !cx.debug.is_empty() && !cx.mb.site_debug_chains().is_empty() {
@@ -561,6 +584,8 @@ fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), C
 
     let full_codec_fn =
         want_full_codec.then(|| cx.import_named("baml_wasm_enable_full_embed_codec", &[], &[]));
+    let field_projections_fn = want_field_projections
+        .then(|| cx.import_named("baml_wasm_enable_field_projections", &[], &[]));
     let rt_compile_fn = want_rt_compile.then(|| {
         cx.import_named(
             "baml_wasm_enable_runtime_compile",
@@ -597,6 +622,9 @@ fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), C
     }
     if let Some(enable_codec) = full_codec_fn {
         f.push(b0, Inst::Call(enable_codec));
+    }
+    if let Some(enable_projections) = field_projections_fn {
+        f.push(b0, Inst::Call(enable_projections));
     }
     if let Some(enable_rt) = rt_compile_fn {
         let rc = f.new_local(ValType::I32, crate::ir::LocalClass::Scalar);

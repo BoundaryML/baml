@@ -25,7 +25,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use ::http::{
@@ -59,11 +59,11 @@ use rustls::{
     ServerConfig,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _},
 };
+use std_net_policy::timeout_from_le_bytes;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use tungstenite::handshake::derive_accept_key;
 
-use super::ResponseBodyState;
 use crate::{
     bindings::{
         AsyncGcThrow,
@@ -75,7 +75,7 @@ use crate::{
         },
         ws::WebSocket,
     },
-    optional_timeout_from_le_bytes,
+    client::{BodyState, read_body},
 };
 
 type IoThrow<'s> = AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>;
@@ -246,8 +246,8 @@ pub(crate) async fn serve<'s>(
             tls_keys
                 .as_ref()
                 .map(|keys| gc.rust_arc::<crate::http::_TlsKeys>(keys)),
-            optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&tls_handshake_timeout_nanos)),
-            optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&header_read_timeout_nanos)),
+            timeout_from_le_bytes(&gc.bigint_le_bytes(&tls_handshake_timeout_nanos)),
+            timeout_from_le_bytes(&gc.bigint_le_bytes(&header_read_timeout_nanos)),
         )
     });
 
@@ -535,10 +535,10 @@ type Reply = HttpResponse<ReplyBody>;
 
 enum ReplyBody {
     Ready(ServerBody),
-    Fetched {
-        state: Arc<Mutex<ResponseBodyState>>,
-        deadline: Option<Instant>,
-    },
+    /// A fetched response's body. Its connection reads it whole, within the
+    /// limit of the request that fetched it, before answering, as the VM's
+    /// `wire_response` does.
+    Fetched(Arc<Mutex<BodyState>>),
 }
 
 fn ready(response: HttpResponse<ServerBody>) -> Reply {
@@ -620,16 +620,15 @@ fn build_response(
     let body = {
         let mut state = body.state.lock().unwrap_or_else(PoisonError::into_inner);
         match &mut *state {
-            ResponseBodyState::Buffered(bytes) => Some(ReplyBody::Ready(full_body(bytes.clone()))),
-            ResponseBodyState::Streaming(stream) => stream
+            BodyState::Buffered(bytes) => Some(ReplyBody::Ready(full_body(bytes.clone()))),
+            // A streaming body is served once; a second serve is a 500, as
+            // in the VM.
+            BodyState::Streaming(stream) => stream
                 .receiver
                 .take()
                 .map(|chunks| ReplyBody::Ready(streaming_body(chunks))),
-            ResponseBodyState::Live(_) | ResponseBodyState::Host(_) => Some(ReplyBody::Fetched {
-                state: Arc::clone(&body.state),
-                deadline: body.deadline,
-            }),
-            ResponseBodyState::Consumed => None,
+            BodyState::Live { .. } => Some(ReplyBody::Fetched(Arc::clone(&body.state))),
+            BodyState::Consumed => None,
         }
     };
     let Some(body) = body else {
@@ -1030,12 +1029,11 @@ async fn handle_request(
     let (parts, body) = response.into_parts();
     let body = match body {
         ReplyBody::Ready(body) => body,
-        ReplyBody::Fetched { state, deadline } => {
-            match super::consume_response_bytes(state, deadline, None).await {
-                Ok((bytes, _)) => full_body(bytes),
-                Err(_) => return internal_error(),
-            }
-        }
+        // A body that cannot be read in time, or was read already, is a 500.
+        ReplyBody::Fetched(state) => match read_body(&state).await {
+            Ok((bytes, _)) => full_body(bytes),
+            Err(_) => return internal_error(),
+        },
     };
     HttpResponse::from_parts(parts, body)
 }
@@ -1098,6 +1096,7 @@ mod tests {
         net::SocketAddr,
         ptr,
         sync::atomic::{AtomicUsize, Ordering},
+        time::Instant,
     };
 
     use ::http::header::HOST;
@@ -1509,7 +1508,7 @@ mod tests {
 
     #[test]
     fn too_many_response_headers_are_a_500() {
-        let body = crate::http::_ResponseBody::from_buffered(Vec::new());
+        let body = crate::http::_ResponseBody::new(BodyState::Buffered(Vec::new()));
         let respond = |headers: Vec<(String, String)>| build_response(200, &headers, &body);
         let many = |name: fn(usize) -> String| -> Vec<(String, String)> {
             (0..40_000).map(|i| (name(i), "v".to_string())).collect()

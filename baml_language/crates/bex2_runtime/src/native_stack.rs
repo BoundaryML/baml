@@ -97,14 +97,30 @@ use bex2_abi::OSWorker;
 /// so on a task's stack of the default size they always move.
 const TYPE_WALK_STACK: usize = 1024 * 1024;
 
+/// More stack than [`parse_json`](crate::json_text::parse_json) takes at its
+/// limit of 127 levels, at which it has no worker to ask.
+const JSON_PARSE_STACK: usize = 128 * 1024;
+
 /// Calls `f`, which walks a type, where the stack is large.
 #[inline]
 pub(crate) fn with_type_walk_stack<R>(w: &OSWorker, f: impl FnOnce() -> R) -> R {
-    if stack_has_less_than(w, TYPE_WALK_STACK) {
+    with_stack(w, TYPE_WALK_STACK, f)
+}
+
+/// Calls `f`, which parses JSON text into a tree, where the stack is large enough.
+#[inline]
+pub(crate) fn with_json_parse_stack<R>(w: &OSWorker, f: impl FnOnce() -> R) -> R {
+    with_stack(w, JSON_PARSE_STACK, f)
+}
+
+#[inline]
+fn with_stack<R>(w: &OSWorker, bytes: usize, f: impl FnOnce() -> R) -> R {
+    if stack_has_less_than(w, bytes) {
         on_thread_stack(w, f)
     } else {
         f()
     }
 }
 
-pub(crate) use imp::{on_thread_stack, stack_has_less_than, stack_is_low};
+use imp::stack_has_less_than;
+pub(crate) use imp::{on_thread_stack, stack_is_low};

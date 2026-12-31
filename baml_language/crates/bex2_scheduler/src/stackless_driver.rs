@@ -1,3 +1,32 @@
+//! The driver loop and root tasks of the stackless execution model.
+//!
+//! The driver runs on the host's call stack. It pops ready items from the
+//! single run queue and runs each task until the task suspends or completes,
+//! then returns to the host when nothing is ready, with the next timer
+//! deadline. It never blocks: the host calls it again when a timer is due or
+//! an I/O completion arrives. See `WASM_BACKEND.md`, "Runtime port >
+//! Scheduler".
+//!
+//! Running a task (`stackless_run_frames`):
+//!
+//! 1. First run: set `worker.top_fp` to the stack base and call the task's
+//!    boot function (a `TrampolineFn`). If it returns without suspending, the
+//!    task completed with the value in its boot out-slot.
+//! 2. Resume: the task's saved stack pointer is its top frame. Load
+//!    `worker.resume_value` with the delivered result, look up the frame's
+//!    site, and call the site's resume thunk with `fp | 1`.
+//! 3. After every call: if the suspending byte is set, clear it; the entry
+//!    point that suspended has already recorded the park operation and the
+//!    stack pointer. Otherwise the frame finished with its boxed result in
+//!    `worker.resume_value` (and possibly an exception pending): pop it by its
+//!    site's frame size and resume the next frame the same way. When no frames
+//!    remain, the task completed with `worker.resume_value`.
+//!
+//! Each call in 1 and 2 starts with an empty host call stack and may push
+//! `ENGINE_STACK_BUDGET` bytes of frames. A function that needs more suspends
+//! with `PARK_OP_STACK`, and step 2 continues with it at once. The depth of
+//! recursion is thus limited by the task's own stack only, which grows here.
+
 use std::{
     collections::{HashMap, VecDeque},
     ffi::c_void,
@@ -23,13 +52,14 @@ pub(super) use crate::task_stack::{
 };
 use crate::{
     stackless::{
-        ActiveWorkerGuard, call_resume_thunk, fuel_refill, max_tick_polls, max_turn_polls,
-        time_slice_ns,
+        ActiveWorkerGuard, ENGINE_STACK_BUDGET, call_resume_thunk, fuel_refill, max_tick_polls,
+        max_turn_polls, safepoint_or_overflow, time_slice_ns,
     },
     task::{
-        BexTask, NativeFutureTask, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, RunItem, TASK_DEAD,
-        TASK_RUNNABLE,
+        BexTask, NativeFutureTask, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_STACK,
+        RunItem, TASK_DEAD, TASK_RUNNABLE,
     },
+    task_stack::max_stack_usable_bytes,
 };
 
 #[inline]
@@ -305,6 +335,34 @@ unsafe fn running_stack(ext_ptr: *mut c_void) -> RunningStack {
     RunningStack { top_fp, stack_base }
 }
 
+/// Free bytes below which a task's stack is replaced by a larger one, or 0 once
+/// it has its final size. Functions that recursion cannot go through do not
+/// suspend, so this much must be left for them.
+fn growth_reserve(t: &BexTask) -> usize {
+    let size = t.stack.as_ref().map_or(0, BexTaskStack::usable_size);
+    if size < max_stack_usable_bytes(t.is_root) {
+        ENGINE_STACK_BUDGET.min(size / 2)
+    } else {
+        0
+    }
+}
+
+/// Sets the worker's stack limits for a call into compiled code whose frames
+/// start below `fp`.
+///
+/// # Safety
+/// `task` is running on the worker, and no reference to either is live.
+unsafe fn set_stack_limits(wp: *mut OSWorker, task: *mut BexTask, fp: usize) {
+    // SAFETY: forwarded from the caller.
+    let (worker, t) = unsafe { (&mut *wp, &*task) };
+    let floor = t.stack_limit.addr();
+    let limit = fp
+        .saturating_sub(ENGINE_STACK_BUDGET)
+        .max(floor + growth_reserve(t));
+    *worker.ext.stack_floor = floor;
+    worker.set_task_stack_limit(limit as *mut u8);
+}
+
 static REGISTER_RUNNING_STACK: Once = Once::new();
 
 /// `TrampolineFn` adapter that runs a `ProgramInitFn` passed in place of the
@@ -434,7 +492,7 @@ impl BexScheduler {
             .pop_front()
     }
 
-    fn has_ready_items(&self) -> bool {
+    pub fn has_queued_items(&self) -> bool {
         !self
             .backend
             .run_queue
@@ -555,7 +613,7 @@ impl BexScheduler {
                     while let Some(io_item) = self.try_poll_io_nonblocking() {
                         self.push_global(io_item);
                     }
-                    if self.has_ready_items() || pump_status == ExternalPumpStatus::MoreWork {
+                    if self.has_queued_items() || pump_status == ExternalPumpStatus::MoreWork {
                         if budget_exhausted(items_run) {
                             return DriverStatus::Yielded;
                         }
@@ -578,7 +636,7 @@ impl BexScheduler {
             } else {
                 false
             };
-            if budget_exhausted(items_run) && (self.has_ready_items() || pump_more) {
+            if budget_exhausted(items_run) && (self.has_queued_items() || pump_more) {
                 return DriverStatus::Yielded;
             }
         }
@@ -730,10 +788,11 @@ impl BexScheduler {
         // refilled once per turn by `run_task_step` (and by
         // `baml_rt_safepoint_poll` when a turn continues), so immediate
         // `ContinueSameTask` continuations preserve remaining fuel.
-        let base = unsafe { (*task).boot_fp };
+        let mut base = unsafe { (*task).boot_fp };
 
         if unsafe { (*task).sp } == 0 {
             unsafe {
+                set_stack_limits(wp, task, base);
                 (*wp).set_top_fp(base);
                 (*wp).set_resume_value(Value::NULL);
             }
@@ -750,48 +809,46 @@ impl BexScheduler {
                     unsafe {
                         cleanup(worker_ptr, instance as usize as *mut u8);
                     }
-                    if unsafe { (*wp).is_suspending() } {
-                        unsafe {
-                            (*wp).clear_suspending();
-                            (*wp).set_resume_value(Value::NULL);
-                        }
-                        return;
-                    }
                 }
-                unsafe { (*task).park_op = PARK_OP_FINALIZER_NEXT };
-                return;
-            }
-            // SAFETY: `boot_fn` was set from a `TrampolineFn` (entry closure,
-            // bound method, raw function, or a root task's trampoline).
-            let boot: TrampolineFn = unsafe { std::mem::transmute((*task).boot_fn) };
-            unsafe {
-                boot(
-                    worker_ptr,
-                    (*task).boot_args_ptr as *const Value,
-                    (*task).boot_arg_count,
-                    &raw mut (*task).boot_out,
-                    (*task).boot_type_args_ptr as *const Value,
-                    (*task).boot_type_arg_count,
-                );
-            }
-            if unsafe { (*wp).is_suspending() } {
+            } else {
+                // SAFETY: `boot_fn` was set from a `TrampolineFn` (entry closure,
+                // bound method, raw function, or a root task's trampoline).
+                let boot: TrampolineFn = unsafe { std::mem::transmute((*task).boot_fn) };
                 unsafe {
-                    (*wp).clear_suspending();
-                    (*wp).set_resume_value(Value::NULL);
+                    boot(
+                        worker_ptr,
+                        (*task).boot_args_ptr as *const Value,
+                        (*task).boot_arg_count,
+                        &raw mut (*task).boot_out,
+                        (*task).boot_type_args_ptr as *const Value,
+                        (*task).boot_type_arg_count,
+                    );
                 }
-                debug_assert!(
-                    unsafe { (*task).sp != 0 && (*task).sp <= base },
-                    "suspended without a frame"
-                );
+            }
+            if unsafe { !(*wp).is_suspending() } {
+                unsafe {
+                    (*task).park_op = if (*task).is_finalizer {
+                        PARK_OP_FINALIZER_NEXT
+                    } else {
+                        PARK_OP_COMPLETE
+                    };
+                }
                 return;
             }
-            unsafe { (*task).park_op = PARK_OP_COMPLETE };
-            return;
-        }
-
-        unsafe {
-            let val = (*task).resume.take_value();
-            (*wp).set_resume_value(val);
+            debug_assert!(
+                unsafe { (*task).sp != 0 && (*task).sp <= base },
+                "suspended without a frame"
+            );
+            if !self.continue_after_suspension(wp, task) {
+                return;
+            }
+            base = unsafe { (*task).boot_fp };
+        } else {
+            // Resume: deliver the parked call's result to the top frame.
+            unsafe {
+                let val = (*task).resume.take_value();
+                (*wp).set_resume_value(val);
+            }
         }
         loop {
             let sp = unsafe { (*task).sp };
@@ -821,15 +878,18 @@ impl BexScheduler {
             let frame_size = site.frame_size as usize;
             let thunk = site.resume_thunk;
             assert!(thunk != 0, "stackless: site {site_id} has no resume thunk");
-            unsafe { (*wp).set_top_fp(sp) };
+            unsafe {
+                (*wp).set_top_fp(sp);
+                set_stack_limits(wp, task, sp);
+            }
             // SAFETY: the site table maps this site to its function's thunk.
             unsafe { call_resume_thunk(worker_ptr, thunk, sp) };
             if unsafe { (*wp).is_suspending() } {
-                unsafe {
-                    (*wp).clear_suspending();
-                    (*wp).set_resume_value(Value::NULL);
+                if !self.continue_after_suspension(wp, task) {
+                    return;
                 }
-                return;
+                base = unsafe { (*task).boot_fp };
+                continue;
             }
             unsafe { (*task).sp = sp + frame_size };
             if unsafe { (*task).is_root } && self.is_root_cancelled(task) {
@@ -846,6 +906,49 @@ impl BexScheduler {
                 return;
             }
         }
+    }
+
+    /// Clears the suspending byte after `task` unwound to the driver. Returns
+    /// `true` if it only ran out of stack: it then has room again, or a pending
+    /// `StackOverflow`, and its top frame is to be resumed at once.
+    fn continue_after_suspension(&self, wp: *mut OSWorker, task: *mut BexTask) -> bool {
+        // SAFETY: no compiled code or other reference to the worker or the task
+        // is active; both outlive the turn.
+        let (worker, t) = unsafe { (&mut *wp, &mut *task) };
+        worker.clear_suspending();
+        worker.set_resume_value(Value::NULL);
+        if t.park_op != PARK_OP_STACK {
+            return false;
+        }
+        if !self.ensure_stack_room(t) {
+            safepoint_or_overflow(worker);
+        }
+        true
+    }
+
+    /// Moves a suspended task to a larger stack if it has reached the reserve of
+    /// its current one. Returns `false` if there is no memory for that.
+    fn ensure_stack_room(&self, t: &mut BexTask) -> bool {
+        while t.sp - t.stack_limit.addr() < growth_reserve(t) {
+            let stack = t.stack.as_ref().expect("a suspended task has a stack");
+            let size = (stack.usable_size() * 2).min(max_stack_usable_bytes(t.is_root));
+            let Ok(new) = BexTaskStack::try_allocate(size) else {
+                return false;
+            };
+            let used = t.boot_fp - t.sp;
+            let sp = new.stack_hi().wrapping_sub(used);
+            // SAFETY: the frames occupy `sp..boot_fp` of the old stack, and
+            // `size` is larger than that stack. Frames hold no addresses of
+            // stack memory.
+            unsafe { ptr::copy_nonoverlapping(t.sp as *const u8, sp, used) };
+            t.sp = sp.expose_provenance();
+            t.boot_fp = new.stack_hi().expose_provenance();
+            t.stack_limit = new.stack_limit();
+            if let Some(old) = t.stack.replace(new) {
+                self.stacks.release(old);
+            }
+        }
+        true
     }
 
     /// Starts `trampoline(args, type_args)` as a root task. It runs when the

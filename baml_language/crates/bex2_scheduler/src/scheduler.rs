@@ -556,6 +556,10 @@ impl SchedulerWakeGate {
         state.tasks.remove(&(ptr as usize));
     }
 
+    pub(crate) fn has_live_native_futures(&self) -> bool {
+        !self.live_native_futures.lock().unwrap().tasks.is_empty()
+    }
+
     /// Marks the registry closed and upgrades every still-live [`NativeFutureTask`]
     /// via [`NativeFutureTask::try_add_ref`] while holding the registry lock (preventing
     /// any concurrent `release_ref` from freeing a task mid-upgrade).
@@ -793,7 +797,14 @@ pub struct BexScheduler {
     has_telemetry_hooks: AtomicBool,
     task_failed_hook: Mutex<Option<(TaskFailedHook, usize)>>,
     has_task_failed_hook: AtomicBool,
+    /// See `BexScheduler::on_deadlock`.
+    #[cfg(not(stackless))]
+    deadlock_hook: std::sync::OnceLock<DeadlockHook>,
 }
+
+/// Called with the tasks of a deadlocked program (see [`BexScheduler::on_deadlock`]).
+#[cfg(not(stackless))]
+pub type DeadlockHook = fn(&crate::TaskReport);
 
 /// Embedder hook fired when a spawned task under an embedder call (`embedder_data != 0`)
 /// settles its future with an error: `(ctx, worker, call_id, future, error, context)`.
@@ -962,6 +973,8 @@ impl BexScheduler {
             has_telemetry_hooks: AtomicBool::new(false),
             task_failed_hook: Mutex::new(None),
             has_task_failed_hook: AtomicBool::new(false),
+            #[cfg(not(stackless))]
+            deadlock_hook: std::sync::OnceLock::new(),
         });
 
         let raw_ptr = Arc::as_ptr(&sched).cast::<c_void>().cast_mut();
@@ -1773,6 +1786,16 @@ impl BexScheduler {
             self.wake_task(task, task_gen);
         }
         transitioned
+    }
+
+    /// Whether something other than a parked task's waker is due to run: an armed
+    /// timer, a queued item, a native future, a `Drop` or a finalizer.
+    pub(crate) fn has_pending_work(&self) -> bool {
+        self.min_global_timer_deadline() != u64::MAX
+            || self.has_queued_items()
+            || self.wake_gate.has_live_native_futures()
+            || !self.runtime.heap.user_drops.is_empty()
+            || !self.runtime.heap.finalizer_queue().is_empty()
     }
 
     #[inline]

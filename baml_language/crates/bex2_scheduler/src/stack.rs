@@ -2,9 +2,9 @@
 //! and [`BexTaskStack`] lifecycle management.
 //!
 //! ## Default Arena Mode (Solving Linux `vm.max_map_count`)
-//! Standard spawned-task stacks (`256 KiB` default) are carved out of contiguous
-//! `64 MiB` virtual arenas (`256 × 256 KiB` stacks = **1 single OS VMA** per
-//! 256 concurrent `BexTask`s). Stack overflow safety relies on Cranelift's
+//! Spawned-task stacks ([`DEFAULT_TASK_STACK_USABLE`]) are carved out of contiguous
+//! virtual arenas of [`STACKS_PER_ARENA`] stacks (**1 single OS VMA** per 256
+//! concurrent `BexTask`s). Stack overflow safety relies on Cranelift's
 //! existing prologue `fp < worker.stack_limit` software check with
 //! [`RUNTIME_STACK_RESERVE`] (`32 KiB`), while all heavy Rust `Future` polling
 //! runs on `OSWorker.scheduler_sp` (8 MiB OS thread stack).
@@ -32,29 +32,15 @@ use std::{
 
 use bex2_heap::os_page_size;
 
+use crate::stack_size::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE};
+
 pub const RUNTIME_STACK_RESERVE: usize = 32 * 1024;
-
-/// Default usable virtual size for spawned `BexTask` stacks.
-///
-/// On 64-bit Unix, arena mappings use demand-paged `mmap` (zero physical RSS for
-/// untouched pages, scavenged via `madvise`), so reserving `1 MiB` (`992 KiB`
-/// above `RUNTIME_STACK_RESERVE`) gives deeply recursive fibers like parsers
-/// ample stack headroom with zero RSS cost for shallow tasks (`SEED-03`).
-/// On Windows (`alloc_zeroed`) and 32-bit platforms, keep `256 KiB` to avoid
-/// eager physical commit or address-space pressure.
-#[cfg(all(unix, target_pointer_width = "64"))]
-pub const DEFAULT_TASK_STACK_USABLE: usize = 1024 * 1024;
-
-#[cfg(not(all(unix, target_pointer_width = "64")))]
-pub const DEFAULT_TASK_STACK_USABLE: usize = 256 * 1024;
 
 pub const STACKS_PER_ARENA: usize = 256;
 
 pub const LOCAL_STACK_CACHE_CAP: usize = 32;
 
 pub const LOCAL_STACK_CACHE_BATCH: usize = 16;
-
-pub const MAIN_STACK_USABLE: usize = 8 * 1024 * 1024;
 
 pub const MAX_POOLED_STACKS: usize = 256;
 

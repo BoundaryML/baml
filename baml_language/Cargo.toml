@@ -104,11 +104,13 @@ std_crypto = { path = "crates/std_crypto" }
 std_csv = { path = "crates/std_csv" }
 std_env = { path = "crates/std_env" }
 std_fs = { path = "crates/std_fs" }
+std_rawfs = { path = "crates/std_rawfs" }
 std_glob = { path = "crates/std_glob" }
 std_http = { path = "crates/std_http" }
 std_io = { path = "crates/std_io" }
 std_json = { path = "crates/std_json" }
 std_net = { path = "crates/std_net" }
+std_net_policy = { path = "crates/std_net_policy" }
 std_process = { path = "crates/std_process" }
 std_random = { path = "crates/std_random" }
 std_regex = { path = "crates/std_regex" }
@@ -370,6 +372,10 @@ strip = false
 debug-assertions = true
 overflow-checks = true
 
+# See `profile.dev.package.url`.
+[profile.fasttest.package.url]
+debug-assertions = false
+
 # Tests run the compiler thousands of times, in process and through spawned
 # debug `baml-cli`s, so test time dwarfs build time. At opt-level 0 the
 # compiler test suite takes about four times as long as at opt-level 1.
@@ -405,6 +411,12 @@ opt-level = 3
 # spawned-CLI e2e suites (exit_code_e2e and friends) pay per test.
 [profile.dev.package.salsa]
 opt-level = 3
+
+# `std_url` turns the path `/a/../b` into the URL `file:///a/../b`, as
+# `Url::from_file_path` does. The crate's debug-only invariant check rejects
+# such a URL, because parsing its text would give `file:///b`.
+[profile.dev.package.url]
+debug-assertions = false
 
 [profile.profiling]
 inherits = "release"

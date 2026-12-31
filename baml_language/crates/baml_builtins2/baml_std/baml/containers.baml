@@ -39,6 +39,9 @@ class Array<T> {
     ///   empty array.
     /// - `value`: the value stored in every slot.
     ///
+    /// # Panics
+    /// - `baml.panics.AllocFailure` if `length` elements cannot be allocated.
+    ///
     /// # Examples
     /// ```baml
     /// baml.Array.filled(3, 0)     // [0, 0, 0]
@@ -52,7 +55,9 @@ class Array<T> {
     function filled(length: int, value: T) -> T[] throws never {
         `
             bb0: {
-                _0 = heap.array_filled(copy _1, copy _2);
+                _0 = do_not_use_heap_call array_filled(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
                 return;
             }
         `

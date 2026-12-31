@@ -36,6 +36,9 @@ namespace baml:
   function _trunc_to_int
   function deep_copy<T>
 namespace baml.archive:
+  function _entries
+  function _extract
+  function _read_file
   function entries
   function extract
   function read_file

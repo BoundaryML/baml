@@ -5471,7 +5471,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     &type_arg_vals,
                     &eval_args,
                     receiver,
-                    None,
+                    Some(destination),
                     eff_unwind,
                 )?;
                 self.write_place(destination, result, eff_unwind)?;
@@ -6442,7 +6442,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     Opnd::DestListElemTy => RtArg::Payload(self.eval_dest_list_elem_type_val(
                         dest_place,
                         true,
-                        "AllocHeapOp::ArrayFilled",
+                        "FallibleHeapOp::ArrayFilled",
                     )?),
                     Opnd::K(_) | Opnd::Shielded => {
                         let k = match opnd {

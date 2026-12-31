@@ -409,6 +409,21 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
         NormalTy::canonical(a, self) == NormalTy::canonical(b, self)
     }
 
+    /// Feeds the canonical form of `ty` to `state`: two types that are
+    /// [`Self::equivalent`] hash alike.
+    ///
+    /// Hashing what [`Self::normalize`] returns does not have that property,
+    /// because it spells a recursive type by the alias names it met.
+    ///
+    /// Whether two targets agree on the result is up to `state`: lengths and
+    /// enum discriminants reach it as `usize` and `isize`.
+    fn hash_canonical<S: std::hash::Hasher>(&self, ty: &Ty<H>, state: &mut S)
+    where
+        Self: Sized,
+    {
+        std::hash::Hash::hash(&NormalTy::canonical(ty, self), state);
+    }
+
     fn is_subtype(&self, sub: &Ty<H>, sup: &Ty<H>) -> bool
     where
         Self: Sized,
