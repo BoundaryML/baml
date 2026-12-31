@@ -875,6 +875,19 @@ fn mentions_type_var(ty: &Ty) -> bool {
     }
 }
 
+pub(crate) fn collect_rel_imports_for_tys<'a>(
+    tys: impl IntoIterator<Item = &'a Ty>,
+    current: &LeafPath,
+    names: Option<&PythonNames>,
+    native: bool,
+) -> Vec<RelImport> {
+    let mut acc = RootImportSets::default();
+    for ty in tys {
+        collect_root_imports(ty, current, &mut acc, names, native);
+    }
+    acc.into_rel()
+}
+
 fn collect_root_imports(
     ty: &Ty,
     current: &LeafPath,

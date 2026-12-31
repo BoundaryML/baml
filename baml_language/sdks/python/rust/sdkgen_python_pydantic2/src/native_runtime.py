@@ -1263,9 +1263,9 @@ def _realized_ty_to_desc(rt: dict, st=None) -> dict:
             node["args"] = [_realized_ty_to_desc(g, st) for g in gens]
         assoc = rt.get("associated_types")
         if assoc:
-            node["associated_types"] = {
-                b["name"]: _realized_ty_to_desc(b["ty"], st) for b in assoc
-            }
+            node["associated_types"] = [
+                [b["name"], _realized_ty_to_desc(b["ty"], st)] for b in assoc
+            ]
         return node
     if k == "enum":
         head = rt["head"]
@@ -3210,13 +3210,24 @@ class _State:
             tid = t.get("id")
             qn = self.types[tid]["qualified_name"] if tid is not None and tid < len(self.types) else t.get("qualified_name", t.get("name", ""))
             args = t.get("args") or ()
-            assoc = t.get("associated_types") or {}
+            assoc = t.get("associated_types") or ()
             if not args and not assoc:
                 return f"interface:{qn}"
             parts = [self.ckey(a) for a in args]
             if isinstance(assoc, dict):
                 for ak in sorted(assoc):
                     parts.append(f"{ak}={self.ckey(assoc[ak])}")
+            elif isinstance(assoc, (list, tuple)):
+                pairs = []
+                for entry in assoc:
+                    if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                        pairs.append((str(entry[0]), entry[1]))
+                    elif isinstance(entry, dict) and "name" in entry:
+                        aty = entry.get("type", entry.get("ty"))
+                        if aty is not None:
+                            pairs.append((str(entry["name"]), aty))
+                for ak, av in sorted(pairs, key=lambda kv: kv[0]):
+                    parts.append(f"{ak}={self.ckey(av)}")
             return f"interface:{qn}<{','.join(parts)}>"
         if k == "never":
             return "null"

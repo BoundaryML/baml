@@ -980,6 +980,20 @@ fn ts_shape_key(t: &NTy, plan: &NativePlan) -> String {
                 NThrows::Ty(ty) => ts_shape_key(ty, plan),
             }
         ),
+        NTy::Interface(n, args, assoc) => {
+            if args.is_empty() && assoc.is_empty() {
+                format!("interface:{}", describe_name(n))
+            } else {
+                let mut parts: Vec<String> = args.iter().map(|a| ts_shape_key(a, plan)).collect();
+                let mut sorted_assoc: Vec<(&str, &NTy)> =
+                    assoc.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                sorted_assoc.sort_by_key(|(k, _)| *k);
+                for (k, v) in sorted_assoc {
+                    parts.push(format!("{k}={}", ts_shape_key(v, plan)));
+                }
+                format!("interface:{}<{}>", describe_name(n), parts.join(","))
+            }
+        }
         other => other.key(plan),
     }
 }

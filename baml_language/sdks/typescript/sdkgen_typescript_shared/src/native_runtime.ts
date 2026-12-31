@@ -1950,7 +1950,7 @@ export function realizedTyToDesc(
       if (tid !== undefined && tid !== null) node.id = tid;
       if (rt.generics.length > 0) node.args = rt.generics.map(rec);
       if (rt.associatedTypes.length > 0) {
-        node.associated_types = rt.associatedTypes.map((a) => ({ name: a.name, type: rec(a.ty) }));
+        node.associated_types = rt.associatedTypes.map((a) => [a.name, rec(a.ty)]);
       }
       return node;
     }
@@ -2389,8 +2389,22 @@ export class State {
           for (const a of t.args) parts.push(this.ckey(a, typeParams));
         }
         if (Array.isArray(t.associated_types)) {
-          const sorted = [...t.associated_types].sort((a, b) => String(a.name).localeCompare(String(b.name)));
-          for (const a of sorted) parts.push(`${a.name}=${this.ckey(a.type ?? a.ty, typeParams)}`);
+          const pairs: [string, any][] = t.associated_types
+            .map((a: any): [string, any] | null => {
+              if (Array.isArray(a) && a.length >= 2) return [String(a[0]), a[1]];
+              if (a && typeof a === "object" && a.name !== undefined) {
+                return [String(a.name), a.type ?? a.ty];
+              }
+              return null;
+            })
+            .filter((x: [string, any] | null): x is [string, any] => x !== null && x[1] !== undefined)
+            .sort((a: [string, any], b: [string, any]) => a[0].localeCompare(b[0]));
+          for (const [aname, aty] of pairs) parts.push(`${aname}=${this.ckey(aty, typeParams)}`);
+        } else if (t.associated_types && typeof t.associated_types === "object") {
+          for (const aname of Object.keys(t.associated_types).sort()) {
+            const aty = t.associated_types[aname];
+            if (aty !== undefined) parts.push(`${aname}=${this.ckey(aty, typeParams)}`);
+          }
         }
         return parts.length > 0 ? `interface:${qn}<${parts.join(",")}>` : `interface:${qn}`;
       }

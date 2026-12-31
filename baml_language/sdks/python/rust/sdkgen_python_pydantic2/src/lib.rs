@@ -81,6 +81,55 @@ fn collect_interface_members<'a>(iface_name: &Name, pool: &'a SymbolPool) -> Int
     (fields, methods)
 }
 
+fn collect_ty_type_vars(ty: &baml_sdkgen_types::Ty, out: &mut BTreeSet<String>) {
+    use baml_sdkgen_types::Ty;
+    match ty {
+        Ty::TypeVar(v) => {
+            out.insert(v.as_str().to_string());
+        }
+        Ty::List(inner) => collect_ty_type_vars(inner, out),
+        Ty::Map { key, value, .. } => {
+            collect_ty_type_vars(key, out);
+            collect_ty_type_vars(value, out);
+        }
+        Ty::Union(items) | Ty::Tuple(items) => {
+            for item in items {
+                collect_ty_type_vars(item, out);
+            }
+        }
+        Ty::Class(_, args) => {
+            for a in args {
+                collect_ty_type_vars(a, out);
+            }
+        }
+        Ty::Interface(_, args, assoc) => {
+            for a in args {
+                collect_ty_type_vars(a, out);
+            }
+            for (_, a) in assoc {
+                collect_ty_type_vars(a, out);
+            }
+        }
+        Ty::Function {
+            params,
+            ret,
+            throws,
+            ..
+        } => {
+            for p in params {
+                collect_ty_type_vars(&p.ty, out);
+            }
+            collect_ty_type_vars(ret, out);
+            collect_ty_type_vars(throws, out);
+        }
+        Ty::Future(ok, err) => {
+            collect_ty_type_vars(ok, out);
+            collect_ty_type_vars(err, out);
+        }
+        _ => {}
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_interface_tokens(
     tokens: impl Iterator<Item = Name>,
@@ -96,14 +145,13 @@ fn render_interface_tokens(
     if tokens.is_empty() {
         return (String::new(), String::new());
     }
+    let mut header = String::new();
     let mut out = String::new();
     let mut public_names = Vec::new();
+    let mut stub_tys: Vec<&baml_sdkgen_types::Ty> = Vec::new();
     if native && !stub && !module.contains("import _baml_native as _baml_rt") {
         let dots = ".".repeat(leaf_path.segments.len() + 1);
-        let _ = writeln!(out, "\nfrom {dots} import _baml_native as _baml_rt");
-    }
-    if native && stub && !module.contains("import typing") {
-        out.push_str("\nimport typing\n");
+        let _ = writeln!(header, "\nfrom {dots} import _baml_native as _baml_rt");
     }
     let mode_str = match client_mode {
         ClientMode::Sync => "sync",
@@ -144,11 +192,41 @@ fn render_interface_tokens(
                     let _ = writeln!(out, "\n{tv} = typing.TypeVar({tv:?})");
                     tv_map.insert(orig.as_str().to_string(), tv.clone());
                 }
+                tv_map.insert(
+                    iface.self_param.as_str().to_string(),
+                    "typing_extensions.Self".to_string(),
+                );
+            }
+            tv_map
+                .entry("Self".to_string())
+                .or_insert_with(|| "typing_extensions.Self".to_string());
+            let mut referenced_tvs = BTreeSet::new();
+            for (_, f) in &fields {
+                stub_tys.push(&f.ty);
+                collect_ty_type_vars(&f.ty, &mut referenced_tvs);
+            }
+            for (_, m) in &methods {
+                for arg in &m.function.arguments {
+                    stub_tys.push(&arg.ty);
+                    collect_ty_type_vars(&arg.ty, &mut referenced_tvs);
+                }
+                stub_tys.push(&m.function.return_type);
+                collect_ty_type_vars(&m.function.return_type, &mut referenced_tvs);
+            }
+            for tv_orig in referenced_tvs {
+                if let std::collections::btree_map::Entry::Vacant(entry) = tv_map.entry(tv_orig) {
+                    let tv = format!("_{bare}__{}", entry.key());
+                    let _ = writeln!(out, "\n{tv} = typing.TypeVar({tv:?})");
+                    entry.insert(tv);
+                }
             }
             let bases = if generic_params.is_empty() {
-                "typing.Protocol".to_string()
+                "_BamlInterface".to_string()
             } else {
-                format!("typing.Protocol[{}]", generic_params.join(", "))
+                format!(
+                    "_BamlInterface, typing.Generic[{}]",
+                    generic_params.join(", ")
+                )
             };
             let ctx = crate::translate_ty::TranslateCtx {
                 current_leaf: leaf_path.clone(),
@@ -162,10 +240,17 @@ fn render_interface_tokens(
                 type_var_names: tv_map,
                 native: true,
             };
+            let method_names: BTreeSet<&str> = methods
+                .iter()
+                .map(|(_, m)| m.function.name.as_str())
+                .collect();
             let _ = writeln!(out, "\nclass {bare}({bases}):");
             let _ = writeln!(out, "    __baml_interface_fqn__: str");
             for (_, f) in &fields {
                 let py_field = names.field(&name, f.name.as_str());
+                if method_names.contains(py_field.as_ref()) {
+                    continue;
+                }
                 let ty_py = crate::translate_ty::translate_ty(&f.ty, &ctx);
                 let _ = writeln!(out, "    {py_field}: {ty_py}");
             }
@@ -185,9 +270,14 @@ fn render_interface_tokens(
                     ClientMode::Sync => "def",
                     ClientMode::Async => "async def",
                 };
+                let override_suffix = if matches!(py_meth, "release" | "downgrade") {
+                    "  # type: ignore[override]"
+                } else {
+                    ""
+                };
                 let _ = writeln!(
                     out,
-                    "    {prefix} {py_meth}({}) -> {ret_py}: ...",
+                    "    {prefix} {py_meth}({}) -> {ret_py}: ...{override_suffix}",
                     params.join(", ")
                 );
             }
@@ -260,6 +350,50 @@ fn render_interface_tokens(
             }
         }
     }
+    if native && stub {
+        if !module.contains("import typing\n") {
+            header.push_str("\nimport typing\n");
+        }
+        if out.contains("typing_extensions.") && !module.contains("import typing_extensions\n") {
+            header.push_str("import typing_extensions\n");
+        }
+        let rel_imports = leaf::collect_rel_imports_for_tys(stub_tys, leaf_path, Some(names), true);
+        let missing_rel: Vec<_> = rel_imports
+            .into_iter()
+            .filter(|r| !module.contains(r.render("").trim()))
+            .collect();
+        if !missing_rel.is_empty() {
+            header.push_str("\nif typing.TYPE_CHECKING:\n");
+            for r in missing_rel {
+                header.push_str(&r.render("    "));
+            }
+        }
+        let b3_refs = [
+            ("BamlInterface", "_BamlInterface"),
+            ("BamlRef", "_BamlRef"),
+            ("ListRef", "_ListRef"),
+            ("MapRef", "_MapRef"),
+            ("TupleRef", "_TupleRef"),
+            ("FutureRef", "_FutureRef"),
+            ("WeakRef", "_WeakRef"),
+            ("BamlPyHandle", "_BamlPyHandle"),
+        ];
+        let needed_refs: Vec<_> = b3_refs
+            .iter()
+            .filter(|(orig, alias)| {
+                out.contains(alias) && !module.contains(&format!("{orig} as {alias}"))
+            })
+            .collect();
+        if !needed_refs.is_empty() {
+            let dots = ".".repeat(leaf_path.segments.len() + 1);
+            let list = needed_refs
+                .iter()
+                .map(|(orig, alias)| format!("{orig} as {alias}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(header, "\nfrom {dots}_baml_native import {list}");
+        }
+    }
     let mut all_out = String::new();
     if !public_names.is_empty() {
         let names = public_names
@@ -274,7 +408,7 @@ fn render_interface_tokens(
         };
         let _ = writeln!(all_out, "\n__all__ {assign} [{names}]\n");
     }
-    (out, all_out)
+    (format!("{header}{out}"), all_out)
 }
 
 const PYTHON_BANNER: &str = "\
