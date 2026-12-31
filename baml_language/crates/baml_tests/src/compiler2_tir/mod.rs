@@ -1183,10 +1183,9 @@ pub(crate) mod support {
                     // "Written a clause?" is a source-level question, so the
                     // display reads the syntax side; the signature itself
                     // carries only the effective type.
-                    let clause_written =
-                        baml_compiler2_hir::item_data::elaborated_function_data(db, func_loc)
-                            .throws
-                            .is_some();
+                    let clause_written = baml_compiler2_hir::item_data::function_data(db, func_loc)
+                        .throws
+                        .is_some();
                     let throws = match (clause_written, &inferred_throws) {
                         (true, Some(inferred)) => {
                             format!(" throws {} infers {inferred}", sig.throws.render_with(&vp))

@@ -12,7 +12,7 @@ mod tests {
     use baml_base::Name;
     use baml_compiler2_hir::{
         file_semantic_index,
-        item_data::{elaborated_function_data, function_data},
+        item_data::{FunctionData, function_data},
         loc::FunctionLoc,
         namespace::NamespaceId,
         package::package_items,
@@ -46,6 +46,12 @@ mod tests {
                     == name
             })
             .unwrap_or_else(|| panic!("missing function {name}"))
+    }
+
+    /// The type calls check the first parameter of `sig` against.
+    fn first_param_type(sig: &FunctionData) -> String {
+        let type_ref = sig.params[0].callable_type_ref().expect("annotated");
+        sig.type_refs.display(type_ref).to_string()
     }
 
     fn find_method_loc<'db>(
@@ -1548,15 +1554,15 @@ builtin function intrinsic_fn() -> int
             "function direct(cb: (value: int) -> string) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "direct"));
+        let sig = function_data(&db, find_function_loc(&db, file, "direct"));
 
-        assert!(sig.user_generic_params.is_empty());
+        assert!(sig.generic_params.is_empty());
         assert_eq!(
             sig.synthetic_effect_params,
             vec![Name::new("__effect_param_0")]
         );
         assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
+            first_param_type(sig),
             "(value: int) -> string throws __effect_param_0"
         );
     }
@@ -1572,15 +1578,15 @@ builtin function intrinsic_fn() -> int
             "function opt(cb: ((value: int) -> string)?) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "opt"));
+        let sig = function_data(&db, find_function_loc(&db, file, "opt"));
 
-        assert!(sig.user_generic_params.is_empty());
+        assert!(sig.generic_params.is_empty());
         assert_eq!(
             sig.synthetic_effect_params,
             vec![Name::new("__effect_param_0")]
         );
         assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
+            first_param_type(sig),
             "((value: int) -> string throws __effect_param_0)?"
         );
     }
@@ -1595,14 +1601,14 @@ builtin function intrinsic_fn() -> int
             "function opt(cb: ((value: int) -> string) | null) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "opt"));
+        let sig = function_data(&db, find_function_loc(&db, file, "opt"));
 
         assert_eq!(
             sig.synthetic_effect_params,
             vec![Name::new("__effect_param_0")]
         );
         assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
+            first_param_type(sig),
             "((value: int) -> string throws __effect_param_0) | null"
         );
     }
@@ -1617,7 +1623,7 @@ builtin function intrinsic_fn() -> int
             "class Holder {\n  cb: ((value: int) -> string)?\n}\nfunction take(h: Holder) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "take"));
+        let sig = function_data(&db, find_function_loc(&db, file, "take"));
 
         assert!(sig.synthetic_effect_params.is_empty());
     }
@@ -1630,13 +1636,10 @@ builtin function intrinsic_fn() -> int
             "type Handler = (value: int) -> string throws never\nfunction use_alias(cb: Handler) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "use_alias"));
+        let sig = function_data(&db, find_function_loc(&db, file, "use_alias"));
 
         assert!(sig.synthetic_effect_params.is_empty());
-        assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
-            "Handler"
-        );
+        assert_eq!(first_param_type(sig), "Handler");
     }
 
     /// A nested callback position is NOT opened to an effect parameter — only the
@@ -1650,14 +1653,14 @@ builtin function intrinsic_fn() -> int
             "function nested(cb: ((value: int) -> string) -> string) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "nested"));
+        let sig = function_data(&db, find_function_loc(&db, file, "nested"));
 
         assert_eq!(
             sig.synthetic_effect_params,
             vec![Name::new("__effect_param_0")]
         );
         assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
+            first_param_type(sig),
             "((value: int) -> string) -> string throws __effect_param_0"
         );
     }
@@ -1672,7 +1675,7 @@ builtin function intrinsic_fn() -> int
             "function returns_handler() -> (value: int) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "returns_handler"));
+        let sig = function_data(&db, find_function_loc(&db, file, "returns_handler"));
 
         assert!(sig.synthetic_effect_params.is_empty());
         assert_eq!(
@@ -1693,7 +1696,7 @@ builtin function intrinsic_fn() -> int
             "function returns_wrapper() -> ((value: int) -> string) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "returns_wrapper"));
+        let sig = function_data(&db, find_function_loc(&db, file, "returns_wrapper"));
 
         assert!(sig.synthetic_effect_params.is_empty());
         assert_eq!(
@@ -1712,7 +1715,7 @@ builtin function intrinsic_fn() -> int
             "function returns_explicit_wrapper() -> ((value: int) -> string throws string) -> string throws never { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(
+        let sig = function_data(
             &db,
             find_function_loc(&db, file, "returns_explicit_wrapper"),
         );
@@ -1734,15 +1737,15 @@ builtin function intrinsic_fn() -> int
             "class Box<T> {\n  value: T\n  function run(cb: (value: T) -> string) -> string { return \"ok\"; }\n}",
         );
 
-        let sig = elaborated_function_data(&db, find_method_loc(&db, file, "Box", "run"));
+        let sig = function_data(&db, find_method_loc(&db, file, "Box", "run"));
 
-        assert!(sig.user_generic_params.is_empty());
+        assert!(sig.generic_params.is_empty());
         assert_eq!(
             sig.synthetic_effect_params,
             vec![Name::new("__effect_param_0")]
         );
         assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
+            first_param_type(sig),
             "(value: T) -> string throws __effect_param_0"
         );
     }

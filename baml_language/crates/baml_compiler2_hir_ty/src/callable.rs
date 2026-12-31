@@ -9,7 +9,7 @@ pub use baml_bcu::{ExternalCallTarget, ExternalLinkability};
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, function_body},
     contributions::Definition,
-    item_data::{MethodOwner, elaborated_function_data, function_data, method_owner},
+    item_data::{MethodOwner, function_data, method_owner},
     loc::{DeclRef, FunctionLoc},
     package::{is_served_from_interface, lang_roots, package_items},
 };
@@ -138,8 +138,8 @@ fn own_start<'db>(
     function: FunctionLoc<'db>,
     frame: &[ParamTy],
 ) -> usize {
-    let own = elaborated_function_data(db, function);
-    frame.len() - own.user_generic_params.len() - own.synthetic_effect_params.len()
+    let own = function_data(db, function);
+    frame.len() - own.generic_params.len() - own.synthetic_effect_params.len()
 }
 
 fn function_signature_ty_cycle_initial<'db>(
@@ -323,7 +323,7 @@ pub struct CallableFrame<'db> {
 ///
 /// `own_start` is the OWNER frame's length in both lanes: everything after
 /// it is the callable's own — its declared parameters, then the synthetic
-/// effect parameters elaborated onto the signature — which is also exactly
+/// effect parameters of its callbacks — which is also exactly
 /// what an exported row lists as its `generic_params`.
 pub fn callable_generic_frame<'db>(
     db: &'db dyn baml_compiler2_hir::Db,

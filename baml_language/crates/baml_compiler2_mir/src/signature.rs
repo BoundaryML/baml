@@ -526,24 +526,20 @@ fn compute_function_metadata<'db>(
         .collect();
     let null_template = || crate::TyTemplate::Null;
 
-    // Runtime parameter templates come from the ELABORATED signature — the one
-    // the checker types calls against. Only the effect differs from the raw
-    // spelling: a callback parameter with an omitted `throws` is opened to a
+    // Runtime parameter templates come from the type the checker checks calls
+    // against. Only the effect differs from the written one: a callback parameter with an omitted `throws` is opened to a
     // synthetic effect parameter that each call site instantiates, which
     // `tir2_to_template` erases to `unknown` (an open contract the host
-    // boundary accepts opaquely), whereas the raw lowering falls back to
+    // boundary accepts opaquely), whereas the written type falls back to
     // `never` — the spelling of an EXPLICIT `throws never`, a closed contract
-    // the boundary enforces. Display keeps the raw spelling the user wrote.
-    let elaborated = baml_compiler2_hir::item_data::elaborated_function_data(db, func_loc);
-    debug_assert_eq!(elaborated.params.len(), func.params.len());
+    // the boundary enforces. Display keeps the spelling the user wrote.
     let mut param_types = Vec::with_capacity(func.params.len());
     let mut display_param_types = Vec::with_capacity(func.params.len());
-    for (param, elaborated_param) in func.params.iter().zip(&elaborated.params) {
+    for param in &func.params {
         if let Some(id) = param.type_ref {
             display_param_types.push(resolve_display_tir(func_store, id).render_with(&vp));
-            let elaborated_ty =
-                resolve_display_tir(&elaborated.type_refs, elaborated_param.type_ref);
-            param_types.push(to_template(&elaborated_ty, interner));
+            let callable_ty = resolve_display_tir(func_store, param.opened_type_ref.unwrap_or(id));
+            param_types.push(to_template(&callable_ty, interner));
         } else if let Some(tir_ty) = (param.name.as_str() == "self")
             .then(self_param_ty)
             .flatten()
