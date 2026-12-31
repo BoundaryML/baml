@@ -12,8 +12,7 @@
 //! # Representation
 //!
 //! Everything operates on [`Ty`] — the widest representation. The runtime
-//! subenum layers ([`crate::RuntimeTy`], [`crate::RealizedTy`],
-//! [`crate::ConcreteTy`]) are subsets of `Ty`, so a runtime caller widens up via
+//! subenum layers ([`crate::RuntimeTy`], [`crate::RealizedTy`]) are subsets of `Ty`, so a runtime caller widens up via
 //! the infallible `Ty::from(..)` and calls the same checker. The compiler-only
 //! variant `Error` is handled here
 //! because inference asks subtype questions while those variants are live; a

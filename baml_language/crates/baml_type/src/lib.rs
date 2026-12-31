@@ -1,27 +1,21 @@
 //! Unified type system for BAML.
 //!
-//! Includes six main type representations:
+//! Includes four main type representations:
 //! - [`Ty`]: the full type representation containing all compiler and runtime types.
 //! - [`RuntimeTy`]: the runtime-facing deep subset of [`Ty`] that excludes type inference helper types.
 //! - [`CodegenTy`]: the generator-independent deep subset used for public API
 //!   declarations. It preserves aliases, generic type variables and the
 //!   associated-type projections of a type parameter in scope (`T.Item`), but
 //!   excludes compiler-only inference states.
-//! - [`ConcreteTy`]: like [`RuntimeTy`] but only the concrete-layout variants (plus `never`).
-//!   Not deep: parameter types are [`RuntimeTy`]s.
 //! - [`RealizedTy`]: the realized deep subset of [`RuntimeTy`] that excludes type variables.
-//! - [`ConcreteRealizedTy`]: like [`RealizedTy`] but only contains concrete types.
-//!   Not deep: parameter types are [`RealizedTy`]s.
 //!
 //! The following represents the infallible conversion hierarchy:
 //! ```text
 //!     `Ty`
 //!      ↑
 //!  `RuntimeTy` <- `CodegenTy`
-//!      ↑              ↑
-//! `ConcreteTy`    `RealizedTy`
-//!      ↑              ↑
-//!      `ConcreteRealizedTy`
+//!                     ↑
+//!                `RealizedTy`
 //! ```
 
 use std::fmt;

@@ -26,11 +26,14 @@ pub(crate) fn emit(family: &Family) -> TokenStream {
     let mut out = TokenStream::new();
     for member in &family.members {
         match &member.child {
-            Child::Member(child_idx) => {
-                out.extend(gen_member_enum(family, member, *child_idx));
+            Child::Own => {
+                out.extend(gen_member_enum(family, member));
                 out.extend(gen_head_visitors(family, member));
                 out.extend(gen_head_mappers(family, member));
-                out.extend(gen_child_walkers(family, member, *child_idx));
+                out.extend(gen_child_walkers(family, member));
+                for sat in &family.satellites {
+                    out.extend(gen_satellite(family, member, sat));
+                }
             }
             Child::Interned(handle) => {
                 out.extend(crate::interned_member::gen_interned_member(
@@ -39,21 +42,10 @@ pub(crate) fn emit(family: &Family) -> TokenStream {
             }
         }
     }
-    // Satellites are generated only for deep members; shallow members reuse
-    // their child's satellite (e.g. `ConcreteTy::Function` holds
-    // `RuntimeFunctionParamTy`, never a `ConcreteFunctionParamTy`).
-    for member in &family.members {
-        if member.deep {
-            for sat in &family.satellites {
-                out.extend(gen_satellite(family, member, sat));
-            }
-        }
-    }
     out
 }
 
-fn gen_member_enum(family: &Family, member: &Member, child_idx: usize) -> TokenStream {
-    let child = &family.members[child_idx];
+fn gen_member_enum(family: &Family, member: &Member) -> TokenStream {
     // Each variant carries its explicit stable discriminant from the master
     // declaration — not its position within this member. Members
     // that omit variants therefore leave gaps in their discriminant sequence
@@ -67,14 +59,7 @@ fn gen_member_enum(family: &Family, member: &Member, child_idx: usize) -> TokenS
     // (overridden by the member's own `head:` when it declares one), so a bare
     // member name in type position denotes the head its layer works in.
     let alias_generics = member.declaration_generics(&family.generics);
-    crate::node::gen_member_node(
-        family,
-        &member.name,
-        &child.name,
-        &variants,
-        &docs,
-        &alias_generics,
-    )
+    crate::node::gen_member_node(family, &member.name, &variants, &docs, &alias_generics)
 }
 
 pub(crate) fn member_variants<'a>(
@@ -607,19 +592,17 @@ fn map_expr(family: &Family, param: &Ident, ty: &syn::Type, place: TokenStream) 
     crate::convert::unsupported(ty)
 }
 
-fn gen_child_walkers(family: &Family, member: &Member, child_idx: usize) -> TokenStream {
+fn gen_child_walkers(family: &Family, member: &Member) -> TokenStream {
     let name = &member.name;
-    let child = &family.members[child_idx].name;
     let (impl_g, ty_g, where_c) = family.generics.split_for_impl();
     let (read_impl_g, read_ty) = crate::node::readable(family, &family.generics, name);
-    let (_, read_child) = crate::node::readable(family, &family.generics, child);
     let visits = member_variants(family, member).map(|v| child_visit_arm(family, v));
     let maps = member_variants(family, member).map(|v| child_map_arm(family, name, v));
-    let (visit_doc, map_doc) = child_docs(child);
+    let (visit_doc, map_doc) = child_docs(name);
     quote! {
         impl #read_impl_g #read_ty #where_c {
             #[doc = #visit_doc]
-            pub fn visit_children<F: ::core::ops::FnMut(&#read_child)>(&self, f: &mut F) {
+            pub fn visit_children<F: ::core::ops::FnMut(&#read_ty)>(&self, f: &mut F) {
                 match self {
                     #(#visits)*
                 }
@@ -628,7 +611,7 @@ fn gen_child_walkers(family: &Family, member: &Member, child_idx: usize) -> Toke
 
         impl #impl_g #name #ty_g #where_c {
             #[doc = #map_doc]
-            pub fn map_children<F: ::core::ops::FnMut(&#child #ty_g) -> #child #ty_g>(
+            pub fn map_children<F: ::core::ops::FnMut(&#name #ty_g) -> #name #ty_g>(
                 &self,
                 f: &mut F,
             ) -> Self {

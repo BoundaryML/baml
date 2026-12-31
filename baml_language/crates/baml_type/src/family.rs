@@ -2,13 +2,11 @@
 //!
 //! [`ty_family!`](baml_type_macros::ty_family) expands the master `Ty` enum
 //! below into the whole family — `Ty`, [`RuntimeTy`], [`CodegenTy`],
-//! [`RealizedTy`], [`ConcreteTy`], [`ConcreteRealizedTy`], [`TyTemplate`] —
-//! plus the per-member `FunctionParamTy` companion structs. Membership is by
+//! [`RealizedTy`], [`TyTemplate`] — plus the per-member `FunctionParamTy` companion structs. Membership is by
 //! axis: each variant is tagged with exactly one `#[axis(..)]`, and each
 //! member includes a set of axes (a variant is present iff its axis is
 //! included). Nested positions are
-//! retargeted per member: deep members (`child: Self`) recurse into themselves;
-//! the shallow `Concrete*` members nest their declared `child`.
+//! retargeted per member: a plain member (`child: Self`) recurses into itself.
 //!
 //! Every member is parameterized by `N`, the representation of a *nominal type
 //! head* — the name a `Class`, `Enum`, `Interface`, or `TypeAlias` refers to.
@@ -68,8 +66,6 @@ ty_family! {
     // `baml.media` class. Recorded bytes keep that form, so old recordings
     // decode and new ones are written the same.
     type RecordedTy         { includes: [concrete, abstract, literal, never, special, media],                    child: Self }
-    type ConcreteTy         { includes: [concrete, never],                                                       child: RuntimeTy }
-    type ConcreteRealizedTy { includes: [concrete, never],                                                       child: RealizedTy }
     // A *complete* `Ty`-shaped template: every leaf is either realized or a
     // positional `frame`-axis reference (`TypeArgRef`), so `substitute` always
     // has a single concrete answer per position. It swaps the `typevar` axis's
@@ -284,8 +280,8 @@ mod tests {
     use borsh::BorshDeserialize;
 
     use crate::{
-        CodegenTy, ConcreteRealizedTy, ConcreteTy, FunctionParamTy, LoweringTy, MediaKind, Name,
-        NotRealizedTy, NotRuntimeTy, NotTy, RealizedTy, RuntimeTy, Ty, TyTemplate, TypeName,
+        CodegenTy, FunctionParamTy, LoweringTy, MediaKind, Name, NotRealizedTy, NotRuntimeTy,
+        NotTy, RealizedTy, RuntimeTy, Ty, TyTemplate, TypeName,
     };
 
     fn qtn(s: &str) -> TypeName {
@@ -332,10 +328,6 @@ mod tests {
         assert_eq!(rt.as_ty(), &t);
         assert_eq!(rz.as_runtime_ty(), &rt);
         assert_eq!(<&RealizedTy<Branded<'_>>>::try_from(&t), Ok(&rz));
-
-        let ct = ConcreteTy::<Branded<'_>>::try_from(&rt).unwrap();
-        assert_eq!(RuntimeTy::from(&ct), rt);
-        assert_eq!(Ty::from(&ct), t);
     }
 
     type Interned = Ty<u32>;
@@ -362,10 +354,6 @@ mod tests {
         assert_eq!(rt.as_ty(), &t);
         assert_eq!(rz.as_runtime_ty(), &rt);
         assert_eq!(<&RealizedTy<u32>>::try_from(&t), Ok(&rz));
-
-        let ct = ConcreteTy::<u32>::try_from(&rt).unwrap();
-        assert_eq!(RuntimeTy::from(&ct), rt);
-        assert_eq!(Ty::from(&ct), t);
 
         let bad: Interned = Ty::List(Box::new(Ty::Error));
         assert_eq!(
@@ -507,8 +495,6 @@ mod tests {
         let rt = RuntimeTy::try_from(&t).unwrap();
         let cg = CodegenTy::from(&RealizedTy::try_from(&t).unwrap());
         let rz = RealizedTy::try_from(&t).unwrap();
-        let ct = ConcreteTy::try_from(&rt).unwrap();
-        let crz = ConcreteRealizedTy::try_from(&rz).unwrap();
 
         assert_eq!(Ty::from(&rt), t);
         assert_eq!(Ty::from(rt.clone()), t);
@@ -516,21 +502,6 @@ mod tests {
         assert_eq!(Ty::from(&rz), t);
         assert_eq!(RuntimeTy::from(&rz), rt);
         assert_eq!(RuntimeTy::from(rz.clone()), rt);
-
-        assert_eq!(RuntimeTy::from(&ct), rt);
-        assert_eq!(RuntimeTy::from(ct.clone()), rt);
-        assert_eq!(Ty::from(&ct), t);
-
-        assert_eq!(RealizedTy::from(&crz), rz);
-        assert_eq!(ConcreteTy::from(&crz), ct);
-        assert_eq!(ConcreteTy::from(crz.clone()), ct);
-        assert_eq!(RuntimeTy::from(&crz), rt);
-        assert_eq!(Ty::from(&crz), t);
-
-        assert_eq!(ConcreteTy::try_from(&t).unwrap(), ct);
-        assert_eq!(ConcreteRealizedTy::try_from(&rt).unwrap(), crz);
-        assert_eq!(ConcreteRealizedTy::try_from(&ct).unwrap(), crz);
-        assert_eq!(ConcreteRealizedTy::try_from(&t).unwrap(), crz);
     }
 
     #[test]
@@ -562,8 +533,6 @@ mod tests {
         let rt = RuntimeTy::try_from(&t).unwrap();
         let cg = CodegenTy::from(&RealizedTy::try_from(&t).unwrap());
         let rz = RealizedTy::try_from(&t).unwrap();
-        let ct = ConcreteTy::try_from(&rt).unwrap();
-        let crz = ConcreteRealizedTy::try_from(&rz).unwrap();
 
         assert_eq!(Ty::try_from_slice(&borsh::to_vec(&t).unwrap()).unwrap(), t);
         assert_eq!(
@@ -577,14 +546,6 @@ mod tests {
         assert_eq!(
             RealizedTy::try_from_slice(&borsh::to_vec(&rz).unwrap()).unwrap(),
             rz
-        );
-        assert_eq!(
-            ConcreteTy::try_from_slice(&borsh::to_vec(&ct).unwrap()).unwrap(),
-            ct
-        );
-        assert_eq!(
-            ConcreteRealizedTy::try_from_slice(&borsh::to_vec(&crz).unwrap()).unwrap(),
-            crz
         );
     }
 
@@ -619,7 +580,7 @@ mod tests {
             24
         );
         assert_eq!(tag::<TyTemplate<TypeName>>(TyTemplate::TypeArgRef(0)), 34);
-        assert_eq!(tag::<ConcreteTy<TypeName>>(ConcreteTy::Never), 28);
+        assert_eq!(tag::<RealizedTy<TypeName>>(RealizedTy::Never), 28);
     }
 
     #[test]
@@ -674,11 +635,6 @@ mod tests {
         );
         assert_eq!(in_memory_tag::<Ty<TypeName>>(&Ty::Int), 0);
         assert_eq!(in_memory_tag::<CodegenTy<TypeName>>(&CodegenTy::Int), 0);
-        assert_eq!(in_memory_tag::<ConcreteTy<TypeName>>(&ConcreteTy::Int), 0);
-        assert_eq!(
-            in_memory_tag::<ConcreteRealizedTy<TypeName>>(&ConcreteRealizedTy::Int),
-            0
-        );
         assert_eq!(
             in_memory_tag::<TyTemplate<TypeName>>(&TyTemplate::TypeArgRef(0)),
             34

@@ -608,14 +608,13 @@ impl<'a> Shape<'a> {
 pub(crate) fn gen_member_node(
     family: &Family,
     name: &Ident,
-    child: &Ident,
     variants: &[&MVariant],
     docs: &[TokenStream],
     alias_generics: &Generics,
 ) -> TokenStream {
     let cx = Cx {
         family,
-        target: child,
+        target: name,
     };
     let node = node_ident(name);
     let generics = NodeGenerics {
@@ -763,7 +762,7 @@ pub(crate) fn check(family: &Family) -> syn::Result<()> {
         let nests = member_variants(family, member)
             .flat_map(|variant| &variant.fields)
             .any(|field| takes_ptr(family, field));
-        if member.child_member().is_some() && !nests {
+        if !member.is_interned() && !nests {
             return Err(syn::Error::new_spanned(
                 &member.name,
                 format!(

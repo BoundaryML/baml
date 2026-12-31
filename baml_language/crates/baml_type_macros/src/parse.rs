@@ -6,8 +6,8 @@
 //!    `CloneRef`, `SameRepr` and `Boxed` (see `baml_type::refs`).
 //! 1. `axes { a, b, c, ... }` — the membership categories.
 //! 2. one or more `type Name { includes: [..axes..], child: C }` where `C`
-//!    is `Self` (deep), another member's name (shallow), or
-//!    `interned(path::to::Handle)` (an interned member; see below).
+//!    is `Self` or `interned(path::to::Handle)` (an interned member; see
+//!    below).
 //! 3. zero or more `satellite Name<..> { fields } methods { ... }`.
 //! 4. the master `enum`, each variant tagged with exactly one `#[axis(..)]`.
 //!
@@ -29,7 +29,7 @@
 //! satellite always is.
 //!
 //! [`FamilyInput`] is the raw parse; [`Family`] is the resolved form with axis
-//! and child names turned into indices and validated.
+//! names turned into indices and validated.
 
 use proc_macro2::TokenStream;
 use syn::{
@@ -68,8 +68,7 @@ struct MemberInput {
 
 enum ChildRef {
     SelfRef,
-    Named(Ident),
-    Interned(syn::Type),
+    Interned(Box<syn::Type>),
 }
 
 struct SatelliteInput {
@@ -135,16 +134,14 @@ fn parse_member(input: ParseStream) -> syn::Result<MemberInput> {
 
     content.parse::<kw::child>()?;
     content.parse::<Token![:]>()?;
-    let child = if content.peek(Token![Self]) {
-        content.parse::<Token![Self]>()?;
-        ChildRef::SelfRef
-    } else if content.peek(kw::interned) && content.peek2(syn::token::Paren) {
+    let child = if content.peek(kw::interned) {
         content.parse::<kw::interned>()?;
         let handle;
         parenthesized!(handle in content);
-        ChildRef::Interned(handle.parse::<syn::Type>()?)
+        ChildRef::Interned(Box::new(handle.parse::<syn::Type>()?))
     } else {
-        ChildRef::Named(content.parse::<Ident>()?)
+        content.parse::<Token![Self]>()?;
+        ChildRef::SelfRef
     };
     let mut head = None;
     if content.peek(Token![,]) && content.peek2(kw::head) {
@@ -205,7 +202,6 @@ pub(crate) struct Member {
     pub(crate) includes: Vec<usize>,
     pub(crate) child: Child,
     pub(crate) is_master: bool,
-    pub(crate) deep: bool,
     /// This member's default for the head parameter, when it overrides the
     /// master's (`head: DeclName`). A bare `Ty` in type position means
     /// `Ty<DeclName>` while a bare `RuntimeTy` keeps meaning
@@ -216,7 +212,8 @@ pub(crate) struct Member {
 }
 
 pub(crate) enum Child {
-    Member(usize),
+    /// Nested positions hold the member itself.
+    Own,
     /// An interned member: nested positions hold this hash-cons handle type
     /// (boxed: a `syn::Type` outweighs the index variant considerably).
     /// The member is the pool's *kind* — the one-level-deep structural layer a
@@ -245,11 +242,8 @@ impl Member {
         out
     }
 
-    pub(crate) fn child_member(&self) -> Option<usize> {
-        match &self.child {
-            Child::Member(idx) => Some(*idx),
-            Child::Interned(_) => None,
-        }
+    pub(crate) fn is_interned(&self) -> bool {
+        matches!(self.child, Child::Interned(_))
     }
 }
 
@@ -284,41 +278,18 @@ impl Family {
                 .position(|a| a == name)
                 .ok_or_else(|| syn::Error::new(name.span(), format!("unknown axis `{name}`")))
         };
-        let member_index = |name: &Ident| -> syn::Result<usize> {
-            members.iter().position(|m| &m.name == name).ok_or_else(|| {
-                syn::Error::new(name.span(), format!("unknown family member `{name}`"))
-            })
-        };
-
         let master_ident = master.ident.clone();
 
         let resolved_members = members
             .iter()
-            .enumerate()
-            .map(|(i, m)| {
+            .map(|m| {
                 let includes = m
                     .includes
                     .iter()
                     .map(&axis_index)
                     .collect::<syn::Result<Vec<_>>>()?;
                 let child = match &m.child {
-                    ChildRef::SelfRef => Child::Member(i),
-                    ChildRef::Named(name) => {
-                        let idx = member_index(name)?;
-                        // A plain member cannot nest an interned member: the
-                        // structural conversion walkers would have to convert
-                        // through a handle, which only the hand-written
-                        // boundary conversions can do.
-                        if matches!(members[idx].child, ChildRef::Interned(_)) {
-                            return Err(syn::Error::new(
-                                name.span(),
-                                format!(
-                                    "interned member `{name}` cannot be another member's child"
-                                ),
-                            ));
-                        }
-                        Child::Member(idx)
-                    }
+                    ChildRef::SelfRef => Child::Own,
                     ChildRef::Interned(handle) => {
                         if m.name == master_ident {
                             return Err(syn::Error::new(
@@ -327,16 +298,14 @@ impl Family {
                                  plain tree every other member converts through",
                             ));
                         }
-                        Child::Interned(Box::new(handle.clone()))
+                        Child::Interned(handle.clone())
                     }
                 };
-                let deep = matches!(child, Child::Member(idx) if idx == i);
                 Ok(Member {
                     name: m.name.clone(),
                     includes,
                     child,
                     is_master: m.name == master_ident,
-                    deep,
                     head: m.head.clone(),
                 })
             })
@@ -359,10 +328,7 @@ impl Family {
             .collect::<syn::Result<Vec<_>>>()?;
         // An interned member has no discriminants and is ordered as declared,
         // a plain one by its discriminants: the two have to agree.
-        let interned = resolved_members
-            .iter()
-            .any(|member| matches!(member.child, Child::Interned(_)));
-        if interned
+        if resolved_members.iter().any(Member::is_interned)
             && let Some(pair) = variants
                 .windows(2)
                 .find(|pair| pair[1].discriminant <= pair[0].discriminant)

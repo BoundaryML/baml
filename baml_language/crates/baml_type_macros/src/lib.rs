@@ -2,13 +2,11 @@
 //!
 //! [`ty_family!`](ty_family) takes a single tagged definition of the master
 //! `Ty` enum plus a declaration of the family members (`RuntimeTy`,
-//! `RealizedTy`, `ConcreteTy`, `ConcreteRealizedTy`) and generates, from that
-//! one source of truth:
+//! `RealizedTy`) and generates, from that one source of truth:
 //!
-//! - each member enum (deep self-recursive, or shallow over a designated child
-//!   type), with only the variants whose axis is in the member's include-set,
-//!   as a node generic over its indirections plus an alias at `Boxed` (see
-//!   `node`);
+//! - each member enum, with only the variants whose axis is in the member's
+//!   include-set, as a node generic over its indirections plus an alias at
+//!   `Boxed` (see `node`);
 //! - the companion ("satellite") structs threaded per member (e.g.
 //!   `RuntimeFunctionParamTy`);
 //! - the mechanical `attr`/`with_attr` accessors;
@@ -62,7 +60,6 @@ mod tests {
             axes { core, extra }
             type Ty { includes: [core, extra], child: Self }
             type CoreTy { includes: [core], child: Self }
-            type ShallowTy { includes: [core], child: CoreTy }
             #[derive(Debug, Clone, PartialEq, Eq)]
             pub enum Ty<N: Clone = u32> {
                 #[axis(core)]
@@ -89,7 +86,7 @@ mod tests {
                 pointers refs;
                 axes { core, leaf }
                 type Ty { includes: [core, leaf], child: Self }
-                type LeafTy { includes: [leaf], child: Ty }
+                type LeafTy { includes: [leaf], child: Self }
                 #declared
                 #[derive(Debug)]
                 pub enum Ty<N: Clone = u32> {

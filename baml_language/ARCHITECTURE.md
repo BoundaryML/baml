@@ -202,7 +202,7 @@ A database whose macros were not run (the editor's queries other than diagnostic
 ### Type System (`baml_type` + `baml_compiler2_hir_ty`)
 
 **Crates:**
-- `baml_type` — Core type representations (`Ty`, `LoweringTy`, `RuntimeTy`, `CodegenTy`, `ConcreteTy`, `RealizedTy`, `ConcreteRealizedTy`), canonical normalization and μ-automaton minimization (`normalize`, `normalize/mu.rs`), equirecursive subtyping, unification (`unify`), call-layout matching (`call_layout`), and declaration cycle checking (`decl_cycles`).
+- `baml_type` — Core type representations (`Ty`, `LoweringTy`, `RuntimeTy`, `CodegenTy`, `RealizedTy`), canonical normalization and μ-automaton minimization (`normalize`, `normalize/mu.rs`), equirecursive subtyping, unification (`unify`), call-layout matching (`call_layout`), and declaration cycle checking (`decl_cycles`).
 - `baml_compiler2_hir_ty` — Salsa-tracked type checking, inference, interface resolution, coherence, `throws` inference, `inline` analysis, globals ordering, and package interface export.
 
 **Responsibility:** Types, interfaces, `throws` sets, and semantic validation. Answers *"what is the type and thrown error set of every declaration and expression, and is the program well-typed?"*
@@ -387,7 +387,7 @@ A top-level `const` declares a **global variable**: `const NAME = value;` or `co
 - `LoweringTy<N>` — Output of type-expression lowering (admits syntactic `_` holes as `Infer`, no live inference-table variables).
 - `RuntimeTy<N>` — Checked runtime-facing deep subset: statically excludes `Ty::Error`, `Ty::Infer`, and live inference variables. Used by MIR and `CheckedInferenceResult`.
 - `CodegenTy` — Public API / SDK codegen subset preserving aliases, generic type variables, and associated-type projections (`T.Item`), while excluding compiler-only inference states.
-- `ConcreteTy`, `RealizedTy`, `ConcreteRealizedTy` — Narrower views excluding abstract types and/or type variables.
+- `RealizedTy` — Narrower view of `RuntimeTy` excluding type variables.
 - Canonical normalized forms (`baml_type::normalize` + `normalize/mu.rs`) — Automaton-minimized, equirecursive canonical representation used for structural subtyping and disjointness.
 
 ### Freshness and Widening
