@@ -2080,7 +2080,7 @@ impl BexScheduler {
             let t = unsafe { &mut *task };
 
             if !matches!(t.active_wait, ActiveWait::None) {
-                match self.drive_wait(slot, worker, task) {
+                match self.resume_wait(slot, worker, task) {
                     StepNext::ContinueSameTask => {}
                     StepNext::YieldToScheduler => return,
                 }
@@ -2428,6 +2428,24 @@ impl BexScheduler {
         *worker.ext.current_task = ptr::null_mut();
         worker.set_task_stack_limit(ptr::null_mut());
         step
+    }
+
+    /// [`Self::drive_wait`] for a task that was woken. Its wait has mostly ended, so
+    /// this looks before it makes the task ready to park again.
+    fn resume_wait(
+        &self,
+        slot: Option<usize>,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+    ) -> StepNext {
+        // SAFETY: Exclusive ownership of `task`.
+        if !matches!(unsafe { &(*task).active_wait }, ActiveWait::AsyncOp { .. })
+            && let Some(end) = self.poll_wait(slot, worker, task, 1)
+        {
+            self.end_wait(worker, task, end);
+            return StepNext::ContinueSameTask;
+        }
+        self.drive_wait(slot, worker, task)
     }
 
     fn poll_until_parked(
