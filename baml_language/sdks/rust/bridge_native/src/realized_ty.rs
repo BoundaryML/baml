@@ -225,11 +225,11 @@ impl RealizedTy {
                             let c = other.canonicalize();
                             if let RealizedTy::Union(inner) = c {
                                 for m in inner {
-                                    if !out.contains(&m) {
+                                    if !out.iter().any(|existing| existing.exact_eq(&m)) {
                                         out.push(m);
                                     }
                                 }
-                            } else if !out.contains(&c) {
+                            } else if !out.iter().any(|existing| existing.exact_eq(&c)) {
                                 out.push(c);
                             }
                         }
@@ -240,11 +240,10 @@ impl RealizedTy {
                     push_flat(m, &mut flat);
                 }
                 flat.sort();
-                flat.dedup();
-                if flat.len() == 1 {
-                    flat.pop().unwrap()
-                } else {
-                    RealizedTy::Union(flat.into_boxed_slice())
+                match flat.len() {
+                    0 => RealizedTy::Never,
+                    1 => flat.pop().unwrap(),
+                    _ => RealizedTy::Union(flat.into_boxed_slice()),
                 }
             }
             RealizedTy::Function {
@@ -278,8 +277,10 @@ impl RealizedTy {
     ///
     /// - Nominal heads are matched symmetrically via [`WireHead::matches`].
     /// - `Literal` freshness is ignored.
-    /// - `Function` parameter names are ignored, and `Function` / `Future`
-    ///   compare `throws` symmetrically WITHOUT the `Unknown` wildcard.
+    /// - `Function` required parameter names are ignored (matched positionally),
+    ///   optional parameters are matched by name independently of declaration
+    ///   order, and `Function` / `Future` compare `throws` symmetrically WITHOUT
+    ///   the `Unknown` wildcard.
     /// - `Union` members are compared as flattened deduplicated sets using
     ///   order-independent bipartite matching.
     #[must_use]
@@ -334,15 +335,7 @@ impl RealizedTy {
                     ret: rb,
                     throws: tb,
                 },
-            ) => {
-                pa.len() == pb.len()
-                    && pa
-                        .iter()
-                        .zip(pb.iter())
-                        .all(|(a, b)| a.mode == b.mode && a.ty.exact_eq(&b.ty))
-                    && ra.exact_eq(rb)
-                    && ta.exact_eq(tb)
-            }
+            ) => match_function_params(pa, pb, false) && ra.exact_eq(rb) && ta.exact_eq(tb),
             (RealizedTy::Future(va, ta), RealizedTy::Future(vb, tb)) => {
                 va.exact_eq(vb) && ta.exact_eq(tb)
             }
@@ -422,11 +415,7 @@ impl RealizedTy {
                     throws: tb,
                 },
             ) => {
-                pa.len() == pb.len()
-                    && pa
-                        .iter()
-                        .zip(pb.iter())
-                        .all(|(a, b)| a.mode == b.mode && a.ty.matches_expected(&b.ty))
+                match_function_params(pa, pb, true)
                     && ra.matches_expected(rb)
                     && (matches!(tb.as_ref(), RealizedTy::Unknown) || ta.matches_expected(tb))
             }
@@ -468,6 +457,58 @@ impl RealizedTy {
             _ => false,
         }
     }
+}
+
+/// Compare function parameters: required parameters are matched positionally
+/// (ignoring their names), while optional parameters are matched by name
+/// independently of declaration order. When `directional` is true, an expected
+/// optional parameter with `name: None` acts as a host-erased name wildcard and
+/// parameter types use `matches_expected`; otherwise exact symmetric equality
+/// is used.
+fn match_function_params(
+    pa: &[FunctionParamTy],
+    pb: &[FunctionParamTy],
+    directional: bool,
+) -> bool {
+    if pa.len() != pb.len() {
+        return false;
+    }
+    let req_a: Vec<&FunctionParamTy> = pa
+        .iter()
+        .filter(|p| p.mode == FunctionParamMode::Required)
+        .collect();
+    let req_b: Vec<&FunctionParamTy> = pb
+        .iter()
+        .filter(|p| p.mode == FunctionParamMode::Required)
+        .collect();
+    if req_a.len() != req_b.len() {
+        return false;
+    }
+    let req_ok = req_a.iter().zip(req_b.iter()).all(|(a, b)| {
+        if directional {
+            a.ty.matches_expected(&b.ty)
+        } else {
+            a.ty.exact_eq(&b.ty)
+        }
+    });
+    if !req_ok {
+        return false;
+    }
+    let opt_a: Vec<&FunctionParamTy> = pa
+        .iter()
+        .filter(|p| p.mode == FunctionParamMode::Optional)
+        .collect();
+    let opt_b: Vec<&FunctionParamTy> = pb
+        .iter()
+        .filter(|p| p.mode == FunctionParamMode::Optional)
+        .collect();
+    bipartite_perfect_match(&opt_a, &opt_b, |a, b| {
+        if directional {
+            (b.name.is_none() || a.name == b.name) && a.ty.matches_expected(&b.ty)
+        } else {
+            a.name == b.name && a.ty.exact_eq(&b.ty)
+        }
+    })
 }
 
 fn is_string_key_ty(ty: &RealizedTy) -> bool {
@@ -2046,5 +2087,88 @@ mod tests {
             decode_realized_ty_pb(split_bigint_literal_bytes).unwrap(),
             RealizedTy::Literal(Literal::Bigint(BigInt::from(-42)), Freshness::Fresh)
         );
+    }
+
+    #[test]
+    fn canonicalize_empty_union_is_never_and_dedups_by_exact_eq() {
+        // Empty union canonicalizes to Never (matching Go and core).
+        let empty_union = decode_realized_ty_pb(&[0x82, 0x01, 0x00]).unwrap();
+        assert_eq!(empty_union.canonicalize(), RealizedTy::Never);
+        assert!(empty_union.canonicalize().exact_eq(&RealizedTy::Never));
+
+        // Two functions differing only in required parameter names deduplicate in canonicalize.
+        let fn_a = RealizedTy::Function {
+            params: Box::new([FunctionParamTy {
+                name: Some("x".to_string()),
+                ty: RealizedTy::Int,
+                mode: FunctionParamMode::Required,
+            }]),
+            ret: Box::new(RealizedTy::String),
+            throws: Box::new(RealizedTy::Never),
+        };
+        let fn_b = RealizedTy::Function {
+            params: Box::new([FunctionParamTy {
+                name: Some("y".to_string()),
+                ty: RealizedTy::Int,
+                mode: FunctionParamMode::Required,
+            }]),
+            ret: Box::new(RealizedTy::String),
+            throws: Box::new(RealizedTy::Never),
+        };
+        let u = RealizedTy::Union(Box::new([fn_a.clone(), fn_b]));
+        assert!(u.canonicalize().exact_eq(&fn_a));
+        assert!(matches!(u.canonicalize(), RealizedTy::Function { .. }));
+    }
+
+    #[test]
+    fn function_optional_params_check_names_order_independently() {
+        let opt = |name: Option<&str>, ty: RealizedTy| FunctionParamTy {
+            name: name.map(str::to_string),
+            ty,
+            mode: FunctionParamMode::Optional,
+        };
+        let fn_limit = RealizedTy::Function {
+            params: Box::new([opt(Some("limit"), RealizedTy::Int)]),
+            ret: Box::new(RealizedTy::String),
+            throws: Box::new(RealizedTy::Never),
+        };
+        let fn_offset = RealizedTy::Function {
+            params: Box::new([opt(Some("offset"), RealizedTy::Int)]),
+            ret: Box::new(RealizedTy::String),
+            throws: Box::new(RealizedTy::Never),
+        };
+        let fn_erased = RealizedTy::Function {
+            params: Box::new([opt(None, RealizedTy::Int)]),
+            ret: Box::new(RealizedTy::String),
+            throws: Box::new(RealizedTy::Never),
+        };
+        assert!(!fn_limit.exact_eq(&fn_offset));
+        assert!(!fn_limit.matches_expected(&fn_offset));
+        // Erased optional name matches directionally only, not symmetrically.
+        assert!(!fn_limit.exact_eq(&fn_erased));
+        assert!(fn_limit.matches_expected(&fn_erased));
+        assert!(!fn_erased.matches_expected(&fn_limit));
+
+        // Optional params with same names in swapped order are equivalent.
+        let fn_ab = RealizedTy::Function {
+            params: Box::new([
+                opt(Some("limit"), RealizedTy::Int),
+                opt(Some("label"), RealizedTy::String),
+            ]),
+            ret: Box::new(RealizedTy::Null),
+            throws: Box::new(RealizedTy::Never),
+        };
+        let fn_ba = RealizedTy::Function {
+            params: Box::new([
+                opt(Some("label"), RealizedTy::String),
+                opt(Some("limit"), RealizedTy::Int),
+            ]),
+            ret: Box::new(RealizedTy::Null),
+            throws: Box::new(RealizedTy::Never),
+        };
+        assert!(fn_ab.exact_eq(&fn_ba));
+        assert!(fn_ba.exact_eq(&fn_ab));
+        assert!(fn_ab.matches_expected(&fn_ba));
+        assert!(fn_ba.matches_expected(&fn_ab));
     }
 }

@@ -552,7 +552,7 @@ func (t *RealizedTy) canonicalKey() string {
 // bipartiteMatch reports whether two equal-length slices `a` and `b` admit a
 // bijection (perfect matching) under predicate `edge(a[i], b[j])`, using
 // Kuhn's augmenting-path algorithm in O(n^3) worst-case time.
-func bipartiteMatch(a, b []*RealizedTy, edge func(x, y *RealizedTy) bool) bool {
+func bipartiteMatch[T any](a, b []T, edge func(x, y T) bool) bool {
 	n := len(a)
 	if n != len(b) {
 		return false
@@ -684,24 +684,9 @@ func (t *RealizedTy) Equal(other *RealizedTy) bool {
 				return false
 			}
 		}
-		aAssoc := t.AssociatedTypes
-		bAssoc := other.AssociatedTypes
-		for _, a := range aAssoc {
-			found := false
-			for _, b := range bAssoc {
-				if a.Name == b.Name {
-					if !a.Ty.Equal(b.Ty) {
-						return false
-					}
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		}
-		return true
+		return bipartiteMatch(t.AssociatedTypes, other.AssociatedTypes, func(a, b AssociatedTypeBinding) bool {
+			return a.Name == b.Name && a.Ty.Equal(b.Ty)
+		})
 	case RealizedTyEnum, RealizedTyTypeAlias:
 		return t.Head.Equal(other.Head)
 	case RealizedTyEnumVariant:
@@ -728,17 +713,8 @@ func (t *RealizedTy) Equal(other *RealizedTy) bool {
 		}
 		return bipartiteMatch(a.Members, b.Members, (*RealizedTy).Equal)
 	case RealizedTyFunction:
-		if len(t.Params) != len(other.Params) {
+		if !matchFunctionParams(t.Params, other.Params, false) {
 			return false
-		}
-		for i := range t.Params {
-			ap, bp := t.Params[i], other.Params[i]
-			if ap.Mode != bp.Mode || !ap.Ty.Equal(bp.Ty) {
-				return false
-			}
-			if ap.Mode == FunctionParamOptional && !optStrEqual(ap.Name, bp.Name) {
-				return false
-			}
 		}
 		return t.Ret.Equal(other.Ret) && t.Throws.Equal(other.Throws)
 	case RealizedTyFuture:
@@ -756,6 +732,49 @@ func optStrEqual(a, b *string) bool {
 		return false
 	}
 	return *a == *b
+}
+
+// matchFunctionParams compares required parameters positionally (ignoring their
+// names) and optional parameters by name independently of declaration order.
+// When directional is true, expected optional params with Name == nil act as
+// host-erased name wildcards and parameter types use equalWithErasedThrows.
+func matchFunctionParams(pa, pb []FunctionParamTy, directional bool) bool {
+	if len(pa) != len(pb) {
+		return false
+	}
+	var reqA, reqB, optA, optB []FunctionParamTy
+	for _, p := range pa {
+		if p.Mode == FunctionParamOptional {
+			optA = append(optA, p)
+		} else {
+			reqA = append(reqA, p)
+		}
+	}
+	for _, p := range pb {
+		if p.Mode == FunctionParamOptional {
+			optB = append(optB, p)
+		} else {
+			reqB = append(reqB, p)
+		}
+	}
+	if len(reqA) != len(reqB) {
+		return false
+	}
+	for i := range reqA {
+		if directional {
+			if !reqA[i].Ty.equalWithErasedThrows(reqB[i].Ty) {
+				return false
+			}
+		} else if !reqA[i].Ty.Equal(reqB[i].Ty) {
+			return false
+		}
+	}
+	return bipartiteMatch(optA, optB, func(a, b FunctionParamTy) bool {
+		if directional {
+			return (b.Name == nil || optStrEqual(a.Name, b.Name)) && a.Ty.equalWithErasedThrows(b.Ty)
+		}
+		return optStrEqual(a.Name, b.Name) && a.Ty.Equal(b.Ty)
+	})
 }
 
 // MatchesExpected reports whether a handle with concrete runtime type `t`
@@ -851,22 +870,9 @@ func (t *RealizedTy) equalWithErasedThrows(expected *RealizedTy) bool {
 				return false
 			}
 		}
-		for _, ea := range expected.AssociatedTypes {
-			found := false
-			for _, ta := range t.AssociatedTypes {
-				if ta.Name == ea.Name {
-					if !ta.Ty.equalWithErasedThrows(ea.Ty) {
-						return false
-					}
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		}
-		return true
+		return bipartiteMatch(t.AssociatedTypes, expected.AssociatedTypes, func(ta, ea AssociatedTypeBinding) bool {
+			return ta.Name == ea.Name && ta.Ty.equalWithErasedThrows(ea.Ty)
+		})
 	case RealizedTyUnion:
 		a := t.Canonicalize()
 		b := expected.Canonicalize()
@@ -880,17 +886,8 @@ func (t *RealizedTy) equalWithErasedThrows(expected *RealizedTy) bool {
 		}
 		return expected.Throws == nil || expected.Throws.Kind == RealizedTyUnknown || t.Throws.equalWithErasedThrows(expected.Throws)
 	case RealizedTyFunction:
-		if len(t.Params) != len(expected.Params) {
+		if !matchFunctionParams(t.Params, expected.Params, true) {
 			return false
-		}
-		for i := range expected.Params {
-			ap, ep := t.Params[i], expected.Params[i]
-			if ap.Mode != ep.Mode || !ap.Ty.equalWithErasedThrows(ep.Ty) {
-				return false
-			}
-			if ep.Mode == FunctionParamOptional && ep.Name != nil && !optStrEqual(ap.Name, ep.Name) {
-				return false
-			}
 		}
 		if !t.Ret.equalWithErasedThrows(expected.Ret) {
 			return false

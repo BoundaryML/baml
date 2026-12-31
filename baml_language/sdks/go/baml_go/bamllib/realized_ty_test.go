@@ -790,3 +790,58 @@ func TestDecodeProto3MessageMergingAndOneofReplacement(t *testing.T) {
 		t.Fatalf("expected fresh single-member Union(string) after oneof reset, got %+v", gotReset)
 	}
 }
+
+func TestInterfaceAssociatedTypesOneToOneMatching(t *testing.T) {
+	head := WireHead{QualifiedName: "user.Iter"}
+	dup := RTInterface(head, nil, []AssociatedTypeBinding{
+		{Name: "Item", Ty: RTInt()},
+		{Name: "Item", Ty: RTInt()},
+	})
+	distinct := RTInterface(head, nil, []AssociatedTypeBinding{
+		{Name: "Item", Ty: RTInt()},
+		{Name: "Error", Ty: RTString()},
+	})
+	if dup.Equal(distinct) || distinct.Equal(dup) {
+		t.Fatal("duplicate associated-type bindings must not equal distinct bindings")
+	}
+	if dup.MatchesExpected(distinct) || distinct.MatchesExpected(dup) {
+		t.Fatal("duplicate associated-type bindings must not match distinct bindings")
+	}
+}
+
+func TestFunctionOptionalParamsOrderIndependent(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	fnAB := RTFunction(
+		[]FunctionParamTy{
+			{Name: strPtr("limit"), Ty: RTInt(), Mode: FunctionParamOptional},
+			{Name: strPtr("label"), Ty: RTString(), Mode: FunctionParamOptional},
+		},
+		RTNull(),
+		RTNever(),
+	)
+	fnBA := RTFunction(
+		[]FunctionParamTy{
+			{Name: strPtr("label"), Ty: RTString(), Mode: FunctionParamOptional},
+			{Name: strPtr("limit"), Ty: RTInt(), Mode: FunctionParamOptional},
+		},
+		RTNull(),
+		RTNever(),
+	)
+	fnDiffName := RTFunction(
+		[]FunctionParamTy{
+			{Name: strPtr("offset"), Ty: RTInt(), Mode: FunctionParamOptional},
+			{Name: strPtr("label"), Ty: RTString(), Mode: FunctionParamOptional},
+		},
+		RTNull(),
+		RTNever(),
+	)
+	if !fnAB.Equal(fnBA) || !fnBA.Equal(fnAB) {
+		t.Fatal("optional params in swapped declaration order must compare Equal")
+	}
+	if !fnAB.MatchesExpected(fnBA) || !fnBA.MatchesExpected(fnAB) {
+		t.Fatal("optional params in swapped declaration order must match MatchesExpected")
+	}
+	if fnAB.Equal(fnDiffName) || fnAB.MatchesExpected(fnDiffName) {
+		t.Fatal("optional params with different names must not match")
+	}
+}
