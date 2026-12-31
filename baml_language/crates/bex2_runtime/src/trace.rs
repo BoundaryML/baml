@@ -25,6 +25,7 @@ use bex2_heap_types::{
 use crate::{
     ops::{map_set, read_str, snapshot_map_entries_rooted},
     reflect::{alloc_instance_with_fields, arg_at, program_of, throw_user_panic},
+    thread_stack::on_thread_stack,
 };
 
 static NEXT_SPAN_ID: AtomicU64 = AtomicU64::new(1);
@@ -351,6 +352,7 @@ pub unsafe extern "C" fn trace_options_span(
 
 /// `trace.Options.inspect(self) -> Settings throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_7_Options_7_inspect")]
+#[on_thread_stack]
 pub unsafe extern "C" fn trace_options_inspect(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -401,6 +403,7 @@ pub unsafe extern "C" fn trace_reserved_span_id(
 
 /// `trace.ReservedSpan.inspect(self) -> Settings throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_12_ReservedSpan_7_inspect")]
+#[on_thread_stack]
 pub unsafe extern "C" fn trace_reserved_span_inspect(
     worker: *mut OSWorker,
     argv: *const Value,

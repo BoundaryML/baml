@@ -74,6 +74,7 @@ use crate::{
         snapshot_map_entries_rooted, splitmix64, unlock_container, unwrap_cells,
         value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
     },
+    thread_stack::{is_flat_parts, on_thread_stack},
 };
 
 /// Maximum epoch-mismatch retries after custom `Equals` hooks during a mutating
@@ -4803,6 +4804,7 @@ unsafe fn init_step_out<'a>(step: *mut HookStepOut) -> &'a mut HookStepOut {
 /// Shared C-ABI resume entrypoint invoked by compiled `emit_resumable_op_loop`
 /// (and `cli_entry::run_driver_in_cli`) after each `HOOK_STEP_CALL` returns.
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_driver_resume(
     worker: *mut OSWorker,
     state_hdr: u64,
@@ -4874,6 +4876,7 @@ pub unsafe extern "C" fn baml_rt_driver_resume(
 // ============================================================================
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(lhs_hdr, lhs_pay) || is_flat_parts(rhs_hdr, rhs_pay)))]
 pub unsafe extern "C" fn baml_rt_value_eq_start(
     worker: *mut OSWorker,
     lhs_hdr: u64,
@@ -4928,6 +4931,7 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(val_hdr, val_pay)))]
 pub unsafe extern "C" fn baml_rt_value_to_string_start(
     worker: *mut OSWorker,
     val_hdr: u64,
@@ -4971,6 +4975,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(val_hdr, val_pay)))]
 pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
     worker: *mut OSWorker,
     val_hdr: u64,
@@ -5002,6 +5007,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
     worker: *mut OSWorker,
     hdr: u64,
@@ -5041,6 +5047,7 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_array_join_start(
     worker: *mut OSWorker,
     arr_hdr: u64,
@@ -5124,6 +5131,7 @@ fn write_baml_log_line(level: u8, message: &str) {
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_log_emit_start(
     worker: *mut OSWorker,
     argv_ptr: *const Value,
@@ -5215,6 +5223,7 @@ fn start_map_op_driver(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(key_hdr, key_pay)))]
 pub unsafe extern "C" fn baml_rt_map_has_start(
     worker: *mut OSWorker,
     map_hdr: u64,
@@ -5241,6 +5250,7 @@ pub unsafe extern "C" fn baml_rt_map_has_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(key_hdr, key_pay)))]
 pub unsafe extern "C" fn baml_rt_map_get_or_null_start(
     worker: *mut OSWorker,
     map_hdr: u64,
@@ -5267,6 +5277,7 @@ pub unsafe extern "C" fn baml_rt_map_get_or_null_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(key_hdr, key_pay)))]
 pub unsafe extern "C" fn baml_rt_map_get_start(
     worker: *mut OSWorker,
     map_hdr: u64,
@@ -5294,6 +5305,7 @@ pub unsafe extern "C" fn baml_rt_map_get_start(
 
 /// Single-lookup `Map.set` returning the previous value (or `NULL` if absent) (`NB-34`).
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(key_hdr, key_pay)))]
 pub unsafe extern "C" fn baml_rt_map_set_start(
     worker: *mut OSWorker,
     map_hdr: u64,
@@ -5325,6 +5337,7 @@ pub unsafe extern "C" fn baml_rt_map_set_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(key_hdr, key_pay)))]
 pub unsafe extern "C" fn baml_rt_map_remove_start(
     worker: *mut OSWorker,
     map_hdr: u64,
@@ -5351,6 +5364,7 @@ pub unsafe extern "C" fn baml_rt_map_remove_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(key_hdr, key_pay)))]
 pub unsafe extern "C" fn baml_rt_map_get_or_insert_start(
     worker: *mut OSWorker,
     map_hdr: u64,
@@ -5382,6 +5396,7 @@ pub unsafe extern "C" fn baml_rt_map_get_or_insert_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(lhs_hdr, lhs_pay) && is_flat_parts(rhs_hdr, rhs_pay)))]
 pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
     worker: *mut OSWorker,
     ordering_enum: *const u8,
@@ -5426,6 +5441,7 @@ pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(val_hdr, val_pay)))]
 pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
     worker: *mut OSWorker,
     hasher_iface: *const u8,
@@ -5477,6 +5493,7 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(lhs_hdr, lhs_pay) && is_flat_parts(rhs_hdr, rhs_pay)))]
 pub unsafe extern "C" fn baml_rt_dispatch_binary_op_start(
     worker: *mut OSWorker,
     op_ifaces: *const Option<ThinPtr<InterfaceObject>>,
@@ -5570,6 +5587,7 @@ pub(crate) unsafe fn start_json_parse_from_str(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_json_parse_start(
     worker: *mut OSWorker,
     json_hdr: u64,
@@ -5613,6 +5631,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_json_to_start(
     worker: *mut OSWorker,
     val_hdr: u64,
@@ -5706,6 +5725,7 @@ fn start_json_encode(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_json_stringify_start(
     worker: *mut OSWorker,
     val_hdr: u64,
@@ -5737,6 +5757,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify_start(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_json_from_start(
     worker: *mut OSWorker,
     val_hdr: u64,

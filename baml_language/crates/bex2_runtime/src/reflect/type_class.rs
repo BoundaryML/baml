@@ -14,11 +14,14 @@ use baml_type::{
 use bex2_abi::{OSWorker, write_out};
 use bex2_heap_types::{ClassKind, TypeHead, Value};
 
-use crate::reflect::{
-    alloc_kind_view, alloc_type_val, classify_native_type, read_string_arg, read_type_ty,
-    throw_compilation_error,
-    type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
-    value_concrete_ty,
+use crate::{
+    reflect::{
+        alloc_kind_view, alloc_type_val, classify_native_type, read_string_arg, read_type_ty,
+        throw_compilation_error,
+        type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
+        value_concrete_ty,
+    },
+    thread_stack::on_thread_stack,
 };
 
 #[inline]
@@ -32,6 +35,7 @@ unsafe fn arg_at(argv: *const Value, idx: usize) -> Value {
 
 /// `reflect.Type.of_value(value: unknown) -> reflect.Type throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_9_of_uvalue")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_of_value(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -47,6 +51,7 @@ pub unsafe extern "C" fn reflect_type_of_value(
 
 /// `reflect.Type.array(self) -> reflect.Array throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_5_array")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_array(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -66,6 +71,7 @@ pub unsafe extern "C" fn reflect_type_array(
 
 /// `reflect.Type.optional(self) -> reflect.Union throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_8_optional")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_optional(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -92,6 +98,7 @@ pub unsafe extern "C" fn reflect_type_optional(
 
 /// `reflect.Type.kind(self) -> reflect.TypeKind throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_4_kind")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_kind(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -111,6 +118,7 @@ pub unsafe extern "C" fn reflect_type_kind(
 
 /// `reflect.Type._to_string_impl(self) -> string throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_18__uto_ustring_uimpl")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_to_string_impl(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -126,6 +134,7 @@ pub unsafe extern "C" fn reflect_type_to_string_impl(
 
 /// `reflect.Type._implements(self, other: reflect.Type) -> bool throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_12__uimplements")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_implements(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -149,6 +158,7 @@ pub unsafe extern "C" fn reflect_type_implements(
 
 /// `reflect.Type._associated_type(self, iface: reflect.Type, name: string) -> reflect.Type? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_18__uassociated_utype")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_associated_type(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -179,6 +189,7 @@ pub unsafe extern "C" fn reflect_type_associated_type(
 
 /// `reflect.Type.to_baml(self) -> string throws reflect.errors.CompilationError`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_8_to_ubaml")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_to_baml(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -205,6 +216,7 @@ pub unsafe extern "C" fn reflect_type_to_baml(
 
 /// `reflect.Type._validate_renderable(self) -> void throws reflect.errors.CompilationError`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_22__uvalidate_urenderable")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_validate_renderable(
     worker: *mut OSWorker,
     argv: *const Value,

@@ -18,7 +18,10 @@ use super::{
     program_of, read_string_arg, read_type_ty, throw_compilation_error, throw_user_panic,
     type_context::RuntimeTypeContext, value_concrete_ty, value_fits_ty,
 };
-use crate::ops::{format_value_to_string, map_set};
+use crate::{
+    ops::{format_value_to_string, map_set},
+    thread_stack::on_thread_stack,
+};
 
 // ============================================================================
 // Package helpers
@@ -168,6 +171,7 @@ fn reflect_class_union_type_obj(
 /// Allocates a `reflect.Package` wrapper for static or grafted package `pkg_idx`
 /// (powers `reflect.Package.current()` via `Rvalue::PackageConst`).
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_current_package(
     worker: *mut OSWorker,
     pkg_idx: usize,
@@ -196,6 +200,7 @@ pub unsafe extern "C" fn baml_rt_current_package(
 
 /// `reflect.Package.root() -> reflect.Package throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_4_root")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_root(
     worker: *mut OSWorker,
     _argv: *const Value,
@@ -215,6 +220,7 @@ pub unsafe extern "C" fn reflect_package_root(
 
 /// `reflect.Package.find_class(self, name: string) -> reflect.Class? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_find_uclass")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_find_class(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -261,6 +267,7 @@ pub unsafe extern "C" fn reflect_package_find_class(
 
 /// `reflect.Package.find_enum(self, name: string) -> reflect.Enum? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_10_find_uenum")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_find_enum(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -302,6 +309,7 @@ pub unsafe extern "C" fn reflect_package_find_enum(
 
 /// `reflect.Package.find_interface(self, name: string) -> reflect.Interface? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_15_find_uinterface")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_find_interface(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -348,6 +356,7 @@ pub unsafe extern "C" fn reflect_package_find_interface(
 
 /// `reflect.Package.find_function<F>(self, name: string) -> F? throws reflect.errors.CompilationError`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_14_find_ufunction")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_find_function(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -434,6 +443,7 @@ pub unsafe extern "C" fn reflect_package_find_function(
 
 /// `reflect.Package.classes(self) -> map<string, reflect.Class> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_7_classes")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_classes(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -492,6 +502,7 @@ pub unsafe extern "C" fn reflect_package_classes(
 
 /// `reflect.Package.enums(self) -> map<string, reflect.Enum> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_5_enums")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_enums(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -543,6 +554,7 @@ pub unsafe extern "C" fn reflect_package_enums(
 
 /// `reflect.Package.interfaces(self) -> map<string, reflect.Interface> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_10_interfaces")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_interfaces(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -601,6 +613,7 @@ pub unsafe extern "C" fn reflect_package_interfaces(
 
 /// `reflect.Package.functions(self) -> map<string, reflect.Function> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_9_functions")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_functions(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -650,6 +663,7 @@ pub unsafe extern "C" fn reflect_package_functions(
 
 /// `reflect.Package.globals(self) -> map<string, unknown> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_7_globals")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_globals(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -737,6 +751,7 @@ fn find_global_impl(
 
 /// `reflect.Package.get_global<T>(self, name: string) -> T throws NotFound | TypeMismatch`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_get_uglobal")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_get_global(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -756,6 +771,7 @@ pub unsafe extern "C" fn reflect_package_get_global(
 
 /// `reflect.Package.find_global<T>(self, name: string) -> T? throws TypeMismatch`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_12_find_uglobal")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_find_global(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -775,6 +791,7 @@ pub unsafe extern "C" fn reflect_package_find_global(
 
 /// `reflect.Package.diagnostics(self) -> reflect.Diagnostic[] throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_diagnostics")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_diagnostics(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -795,6 +812,7 @@ pub unsafe extern "C" fn reflect_package_diagnostics(
 
 /// `reflect.Package._with_types` — dynamic package view synthesis (not supported in static reflection).
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_13__uwith_utypes")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_package_with_types(
     worker: *mut OSWorker,
     _argv: *const Value,
@@ -817,6 +835,7 @@ pub unsafe extern "C" fn reflect_package_with_types(
 /// Exported with the `Bep092CallAbi::Async` start-shim ABI (`fn(worker, argv) -> *mut c_void`):
 /// completes synchronously on the optimistic fast path (`async_fast_result` + null op ptr).
 #[unsafe(export_name = "__baml_rust_F_7_reflect_0_15__urender_ucause")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_render_cause(
     worker: *mut OSWorker,
     argv: *const Value,

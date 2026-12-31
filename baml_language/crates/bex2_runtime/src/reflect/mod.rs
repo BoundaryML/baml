@@ -31,6 +31,7 @@ use crate::{
     },
     reflect::type_context::RuntimeTypeContext,
     static_materialize::MaterializedProgram,
+    thread_stack::on_thread_stack,
 };
 
 #[inline]
@@ -797,6 +798,7 @@ pub(crate) fn value_singleton_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<
 
 /// Exact canonical membership test using `baml_type::normalize::TypeContext::is_subtype`
 /// (zero re-implemented subtyping!).
+#[on_thread_stack(unless(matches!(expected, RealizedTy::Unknown)))]
 pub(crate) fn value_fits_ty(w: &OSWorker, val: Value, expected: &RealizedTy<TypeHead>) -> bool {
     if matches!(expected, RealizedTy::Unknown) {
         return true;

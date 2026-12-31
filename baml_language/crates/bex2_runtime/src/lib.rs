@@ -42,6 +42,7 @@ pub mod runtime_builtins;
 pub mod runtime_compile;
 pub mod runtime_symbols;
 pub mod static_materialize;
+pub(crate) mod thread_stack;
 pub mod trace;
 
 pub use bex2_abi::{OSWorker, Runtime};

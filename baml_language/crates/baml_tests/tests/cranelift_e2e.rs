@@ -1586,6 +1586,125 @@ function main_test() -> string throws never {
     assert_single_worker_yields("single_worker_preempt_calls", src);
 }
 
+/// The Rust helpers that compiled code calls directly must not run on a nearly
+/// full task stack either, if they recurse into a value or a type.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn e2e_recursive_runtime_helpers_leave_a_nearly_full_task_stack() {
+    use std::fmt::Write as _;
+
+    // What each helper does in the last frame that fits, where `T` is `int` in
+    // 120 arrays, and `node` and `same` are 120 nodes deep.
+    let on_values = [
+        ("format", "`${node}`.length() > 120"),
+        ("join", "[node].join(\",\").length() > 120"),
+        ("equal", "node == same"),
+        (
+            "map_key",
+            "let m: map<Node, int> = {}; m[node] = 1; m[same] == 1",
+        ),
+        (
+            "hash",
+            "let h = baml.hash.DefaultHasher.new(); node.hash(h); h.finish() != 0",
+        ),
+        ("deep_copy", "baml.deep_copy(node) == node"),
+        ("json", "baml.json.to<Node>(baml.json.from(node)) == node"),
+        (
+            "decode",
+            "baml.json.stringify(baml.json.decode<baml.json.json>(text)) == text",
+        ),
+    ];
+    let on_types = [
+        ("is_array", "let v: unknown = new_array<T>(); v is T[]"),
+        (
+            "is_interface",
+            "let v: unknown = Box<T> { v: null }; v is Named",
+        ),
+        (
+            "dispatch",
+            "let v: Named = Box<T> { v: null }; v.name() == \"box\"",
+        ),
+        ("type_name", "`${reflect.Type.of<T>()}`.length() > 120"),
+        (
+            "type_of_value",
+            "reflect.Type.of_value(new_array<T>()) == reflect.Type.of<T[]>()",
+        ),
+    ];
+    let mut src = r#"
+class Node { next: Node? }
+interface Named { function name(self) -> string throws never }
+class Box<X> { v: X?, implements Named { function name(self) -> string { "box" } } }
+function new_array<X>() -> X[] { let xs: X[] = []; xs }
+function nodes(n: int) -> Node {
+    let node = Node { next: null };
+    for (let i = 0; i < n; i += 1) { node = Node { next: node }; }
+    node
+}
+"#
+    .to_owned();
+    let mut calls = String::new();
+    for (name, body) in on_values {
+        write!(
+            src,
+            "
+function {name}(node: Node, same: Node, text: string) -> bool {{
+    {{ let r = {name}(node, same, text); r && true }} catch (_) {{
+        baml.panics.StackOverflow => {{ {body} }}
+    }}
+}}
+"
+        )
+        .unwrap();
+        writeln!(
+            calls,
+            "    if (!(await spawn {{ {name}(node, same, text) }})) {{ failed.push(\"{name}\"); }}"
+        )
+        .unwrap();
+    }
+    for (name, body) in on_types {
+        write!(
+            src,
+            "
+function {name}<T>() -> bool {{
+    {{ let r = {name}<T>(); r && true }} catch (_) {{
+        baml.panics.StackOverflow => {{ {body} }}
+    }}
+}}
+function {name}_nested<T>(depth: int) -> bool {{
+    if (depth == 0) {{ {name}<T>() }} else {{ {name}_nested<T[]>(depth - 1) }}
+}}
+"
+        )
+        .unwrap();
+        writeln!(
+            calls,
+            "    if (!(await spawn {{ {name}_nested<int>(120) }})) {{ failed.push(\"{name}\"); }}"
+        )
+        .unwrap();
+    }
+    write!(
+        src,
+        "
+function main_test() -> string {{
+    let node = nodes(120);
+    let same = nodes(120);
+    let text = \"[\".repeat(120) + \"1\" + \"]\".repeat(120);
+    let failed: string[] = [];
+{calls}    `failed: [${{failed.join(\" \")}}]`
+}}
+"
+    )
+    .unwrap();
+    // With guard pages, leaving the stack is a crash, not silent corruption.
+    let envs = [("BAML_STACK_GUARD_PAGES", "1")];
+    for options in [O0_CHECKED, O2] {
+        assert_eq!(
+            compile_and_run_single(&src, "main_test", &[], &envs, options),
+            "failed: []"
+        );
+    }
+}
+
 /// Runs `main_test` of `src` on one worker, where a task that never yields stops
 /// all others.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
