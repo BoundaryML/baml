@@ -1892,6 +1892,7 @@ mod tests {
                 display_name: Name::new("dep"),
                 kind: PackageKind::Ordinary,
                 meta: &dep_meta,
+                stub: None,
                 edges: Vec::new(),
             }],
             Name::new("app"),

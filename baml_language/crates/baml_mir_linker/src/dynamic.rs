@@ -7,6 +7,8 @@
 //! newly compiled root package's [`BcuModule`] through the standard
 //! [`crate::link`] pipeline, which adds the functions the root imports.
 
+use std::borrow::Cow;
+
 use baml_base::{LangPackage, Name};
 use baml_bcu::{
     BcuMeta, BcuModule, BcuModuleTables, COMPILER_VERSION, ExportedClassBody, ExportedFunction,
@@ -44,6 +46,8 @@ pub struct MountedPackageInput<'a> {
     pub kind: PackageKind,
     pub edges: Vec<PackageEdge>,
     pub meta: &'a BcuMeta,
+    /// What [`stub_bcu_from_meta`] makes of `meta`, if the caller has it already.
+    pub stub: Option<&'a BcuModule>,
 }
 
 /// Output of [`link_dynamic`]: a [`LinkedMirProgram`] where `root_package`
@@ -60,9 +64,12 @@ pub fn link_dynamic(
     root_meta: &BcuMeta,
     root_bcu: &BcuModule,
 ) -> Result<LinkedDynamicProgram, MirLinkError> {
-    let stub_modules: Vec<BcuModule> = mounted
+    let stub_modules: Vec<Cow<'_, BcuModule>> = mounted
         .iter()
-        .map(|pkg| stub_bcu_from_meta(pkg.meta, pkg.kind))
+        .map(|pkg| match pkg.stub {
+            Some(stub) => Cow::Borrowed(stub),
+            None => Cow::Owned(stub_bcu_from_meta(pkg.meta, pkg.kind)),
+        })
         .collect();
 
     let mut inputs: Vec<MirPackageInput<'_>> = Vec::with_capacity(mounted.len() + 1);
@@ -97,8 +104,8 @@ pub fn link_dynamic(
 /// Synthesizes a stub [`BcuModule`] from a [`BcuMeta`]: the package's types and
 /// globals, and the default methods of its interfaces, which dispatch can reach
 /// without the consumer importing them. Every other function a consumer uses is
-/// added by [`extern_func`].
-fn stub_bcu_from_meta(meta: &BcuMeta, kind: PackageKind) -> BcuModule {
+/// added by `extern_func`.
+pub fn stub_bcu_from_meta(meta: &BcuMeta, kind: PackageKind) -> BcuModule {
     type IfaceDefaultWork<'a> = (
         TypeDefId,
         &'a [ExportedFunction<WireName>],
@@ -605,6 +612,7 @@ mod tests {
                 kind: PackageKind::Ordinary,
                 edges: Vec::new(),
                 meta: &dep_meta,
+                stub: None,
             }],
             Name::new("app"),
             vec![PackageEdge {

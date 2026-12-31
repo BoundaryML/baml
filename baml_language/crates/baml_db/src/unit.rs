@@ -21,12 +21,17 @@
 //! taken from the full graph: two packages with one interface are two
 //! packages, and only the graph says whether two edges meet at one.
 
-use std::{collections::BTreeMap, fmt::Display, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fmt::Display,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+};
 
 use baml_base::{
     Dependency, LangPackage, Name, PackageClaim, SourcePath, SourceRoot, SourceRootKind,
 };
-use baml_bcu::{BcuMeta, mir::OptLevel};
+use baml_bcu::{BcuMeta, BcuModule, mir::OptLevel};
 pub use baml_type::dynamic_compile::UnitDiagnostic;
 use baml_type::{
     dynamic_compile::{
@@ -510,7 +515,65 @@ pub struct UnitOutput {
 pub(crate) struct LoadedUnit {
     pub(crate) db: ProjectDatabase,
     pub(crate) root: SourceRoot,
-    pub(crate) language: BTreeMap<LangPackage, BcuMeta>,
+    pub(crate) language: Arc<Language>,
+}
+
+/// The decoded interfaces of the language's packages. A pure function of their bytes,
+/// so the last one made is kept.
+pub(crate) struct Language {
+    bytes: BTreeMap<LangPackage, Vec<u8>>,
+    pub(crate) metas: BTreeMap<LangPackage, BcuMeta>,
+    raw: BTreeMap<String, Vec<u8>>,
+    stubs: OnceLock<BTreeMap<LangPackage, BcuModule>>,
+}
+
+impl Language {
+    /// Made at the first link: a stub is only of an interface that binds.
+    pub(crate) fn stubs(&self) -> &BTreeMap<LangPackage, BcuModule> {
+        self.stubs.get_or_init(|| {
+            self.metas
+                .iter()
+                .map(|(&lang, meta)| {
+                    let kind = baml_mir_linker::PackageKind::Language(lang);
+                    (
+                        lang,
+                        baml_mir_linker::dynamic::stub_bcu_from_meta(meta, kind),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    fn of(bytes: &BTreeMap<LangPackage, Vec<u8>>) -> Result<Arc<Self>, Vec<UnitDiagnostic>> {
+        static LAST: Mutex<Option<Arc<Language>>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(last) = &*last
+            && last.bytes == *bytes
+        {
+            return Ok(last.clone());
+        }
+        let mut new = Self {
+            bytes: bytes.clone(),
+            metas: BTreeMap::new(),
+            raw: BTreeMap::new(),
+            stubs: OnceLock::new(),
+        };
+        for (&lang, bytes) in bytes {
+            let name = lang.manifest_name();
+            let meta = BcuMeta::decode_artifact(bytes).map_err(|err| {
+                vec![mount_error(format!(
+                    "invalid interface for `{name}`: {err}"
+                ))]
+            })?;
+            new.raw.insert(
+                name.to_owned(),
+                borsh::to_vec(&meta)
+                    .unwrap_or_else(|err| unreachable!("a Vec takes every write: {err}")),
+            );
+            new.metas.insert(lang, meta);
+        }
+        Ok(last.insert(Arc::new(new)).clone())
+    }
 }
 
 impl LoadedUnit {
@@ -519,28 +582,13 @@ impl LoadedUnit {
     /// that goes on to optimize what it loaded.
     pub(crate) fn new(input: &UnitInput, hot_swap: bool) -> Result<Self, Vec<UnitDiagnostic>> {
         let wire = &input.0;
-        let mut language = BTreeMap::new();
-        let mut raw = BTreeMap::new();
-        for (&lang, bytes) in &wire.language {
-            let name = lang.manifest_name();
-            let meta = BcuMeta::decode_artifact(bytes).map_err(|err| {
-                vec![mount_error(format!(
-                    "invalid interface for `{name}`: {err}"
-                ))]
-            })?;
-            raw.insert(
-                name.to_owned(),
-                borsh::to_vec(&meta)
-                    .unwrap_or_else(|err| unreachable!("a Vec takes every write: {err}")),
-            );
-            language.insert(lang, meta);
-        }
+        let language = Language::of(&wire.language)?;
         let mut db = ProjectDatabase::new();
         db.set_compiler_flags(baml_compiler2_mir::CompilerFlags {
             hot_swap,
             unsafe_compilation: wire.flags.unsafe_compilation,
         });
-        db.try_ensure_precompiled_stdlib(&raw)
+        db.try_ensure_precompiled_stdlib(&language.raw)
             .map_err(|error| vec![mount_error(error)])?;
         let language_root = |db: &ProjectDatabase, lang: LangPackage| {
             db.source_roots()
@@ -787,7 +835,7 @@ pub fn compile_unit(input: &UnitInput) -> Result<UnitOutput, Vec<UnitDiagnostic>
 
 #[cfg(test)]
 mod tests {
-    use std::sync::OnceLock;
+    use OnceLock;
 
     use super::*;
 
