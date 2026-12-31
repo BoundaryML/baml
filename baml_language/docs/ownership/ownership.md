@@ -960,6 +960,28 @@ print("working");                 // then: closed 3, almost done, closed 1
 
 If you gave the object away, it ends with its new owner instead. In a `global` it never runs ([section 9](#9-global-variables)).
 
+**You want to call it yourself.** Call it like any function that takes `own self`. It uses the object up, so it does the same as `drop log`.
+
+```baml
+class Log {
+  lines: int[]
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("writing", self.lines);
+    }
+  }
+}
+
+function peek(log: Log) -> void {
+  log.drop();                     // error: `log` is borrowed, not owned
+}
+
+own log = Log { lines: [1, 2] };
+log.drop();                       // its `drop` runs here, once
+print(log.lines);                 // error: `log` was given away
+```
+
 **You want to know what happens to the objects inside it.** The object's own `drop` runs first, because it may still need its fields. Then the fields end, in the order the class declares them.
 
 ```baml
@@ -2365,6 +2387,7 @@ What was tried, what was found, and what isn't covered is in `verification/READM
 - **Taking apart needs the whole thing.** `own` with a pattern uses the value up, and a class with a `drop` can't be taken apart.
 - **A class with a `drop` owns all its parts.** It can't be built from borrows, not even when its `drop` only looks.
 - **When cleanup throws while an error is on its way,** the new error wins and the old one is its `cause`, as today.
+- **`x.drop()` is an ordinary call.** It takes `last self`, so it uses `x` up, and the `drop` still runs once.
 - **An object's own `drop` runs first,** then its fields end, in the order the class declares them.
 - **A spread is its pieces, written out.**
 - **Calling a function known only while running** looks like any other call, on `SharedFunction`, `MutFunction` and `OnceFunction`. `AnyFunction` is any of the three, and has to be matched before it can be called. `reflect.call_any` goes away, and `call_dynamic` takes a map it uses up.

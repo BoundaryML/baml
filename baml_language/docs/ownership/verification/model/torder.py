@@ -14,6 +14,9 @@ CASES = {
     'inside each other': (f'own d = Deep {{ two: {A(4)}, one: Out {{ second: {A(3)}, id: 1, first: {A(2)} }} }};\ndrop d;', [1, 2, 3, 4]),
     'a field given a new value': (f'own d = Deep {{ two: {A(4)}, one: Out {{ id: 1, first: {A(2)}, second: {A(3)} }} }};\n'
                                   f'd.one = Out {{ id: 5, first: {A(6)}, second: {A(7)} }};\ndrop d;', [1, 2, 3, 5, 6, 7, 4]),
+    'called as a method': (f'own o = Out {{ id: 0, first: {A(1)}, second: {A(2)} }};\no.drop();\nown p = {A(3)};\ndrop p;', [0, 1, 2, 3]),
+    'called on one path': (f'own o = {A(1)};\nif (true) {{ o.drop(); }}\nown p = {A(2)};\ndrop p;', [1, 2]),
+    'called on something new': (f'{A(1)}.drop();\nown p = {A(2)};\ndrop p;', [1, 2]),
     'under borrow': (f'borrow o = Two {{ second: {A(2)}, first: {A(1)} }};\ndrop o;', [1, 2]),
 }
 

@@ -641,6 +641,7 @@ class Checker:
             return r
         c = self.cls.get(rt[0])
         if c and e.name in c.methods:
+            if c.methods[e.name].drops: self.owned(e.r, 'a call'); self.exitpoint(e.line); return Val(('void',))   # the call is its new, last owner
             r = self.call(e, c.methods[e.name], e.r)
             return r
         b = self.BUILTIN.get((rt[0], e.name))

@@ -601,6 +601,8 @@ class Interp:
             if any(h.live and h.name == 'lock' and h.targets[0][0] is v.slot for h in self.holds): raise Stop   # defined panic
             h = self.hold([(v.slot, True)], [p[1]], 'lock'); return Ref(v.slot, True, [h])
         if isinstance(v, Obj) and n in self.cls[v.c].methods:
+            if self.cls[v.c].methods[n].drops:        # a value nobody named already has its slot
+                self.kill(self.newslot(self.val(e.r, True), 'dropped') if self.place(e.r) else p[0], 'was dropped'); return None
             if pk: recv.park = pk[:]; pk.clear()
             return self.call(self.cls[v.c].methods[n], e.args, recv, e.line)
         if not isinstance(v, Arr): raise Stop

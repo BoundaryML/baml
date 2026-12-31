@@ -6,17 +6,17 @@ The rules in `../ownership.md` hold up in a model of the language. There is no c
 
 | Check | Result |
 | --- | --- |
-| Every snippet in the doc, through a checker written from the rules | 160 snippets. All 96 error lines are rejected, and nothing else is. |
+| Every snippet in the doc, through a checker written from the rules | 161 snippets. All 98 error lines are rejected, and nothing else is. |
 | Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
 | Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 222,675 accepted. None went wrong when run. |
 | Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
 | Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
 | Each rule switched off in turn | For 27 of 29 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
-| Every program of up to 3 statements, from 106 kinds built around classes with a `drop` | 1,659,854 tried and 132,918 accepted. None went wrong when run. Repeated with the rule that `mut` needs the exact type, with the same result. |
+| Every program of up to 3 statements, from 106 kinds built around classes with a `drop` | 1,659,854 tried and 132,918 accepted. None went wrong when run. Repeated with the rule that `mut` needs the exact type, with the same result. `x.drop()` was added later: with it, every program of up to 2 statements was tried (14,112, of which 2,469 accepted), and none went wrong. |
 | Every program of up to 3 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 927,080 tried and 225,028 accepted. None went wrong when run. With programs of up to 2 statements, some do go wrong without the check at run time, or if `match` ignores the kind. |
 | `binding_lifetime`, asked after 159,104 accepted programs | It always said what the checker then allowed. |
-| 468 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
-| Every snippet rewritten in Rust | All 160 compile once the error lines are taken out or fixed. Rust rejects 83 of the 96 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
+| 483 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
+| Every snippet rewritten in Rust | All 161 compile once the error lines are taken out or fixed. Rust rejects 85 of the 98 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
 "Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
