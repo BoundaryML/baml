@@ -90,7 +90,6 @@ baml build
   --wasm-embed [default: false]
   --wasm-opt [default: false]
   -F, --features <FEATURES>
-  -e, --expression <EXPR> (hidden)
   -f, --function <NAME>
   -o, --output <OUTPUT>
   -p, --package <NAME>
@@ -225,8 +224,6 @@ baml ide install
   -d, --output <PATH>
 baml skill
 baml skill add
-baml agent (hidden)
-baml agent install
 baml telemetry
 baml telemetry status
 baml telemetry enable
