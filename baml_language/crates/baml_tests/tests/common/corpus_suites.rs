@@ -896,6 +896,7 @@ macro_rules! for_each_corpus_suite {
                 files = [
                     "compiler/assertions.baml",
                     "compiler/generics/alias_cycles.baml",
+                    "clone/compiler_checks.baml",
                     "compiler/match_reachability/match_reachability.baml",
                     "global_variables/syntax_calls/syntax_calls.baml",
                     "impl_matching/type_heads.baml",
