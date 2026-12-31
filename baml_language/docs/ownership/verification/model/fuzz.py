@@ -1,4 +1,4 @@
-"""usage: fuzz.py seed seconds [rule to switch off]"""
+"""usage: fuzz.py seed seconds [rule to switch off]      fails if it found something"""
 import random, sys, time, json
 from gen import *
 from checker import Checker
@@ -92,6 +92,6 @@ def main():
         if b:
             try: lines = shrink(head, lines, off); b = bad(head + '\n'.join(lines))
             except Exception: pass
-            print(json.dumps(dict(found=str(b), src=head + '\n'.join(lines), n=n, secs=round(time.time() - t0, 1)))); return
+            print(json.dumps(dict(found=str(b), src=head + '\n'.join(lines), n=n, secs=round(time.time() - t0, 1)))); return 1
     print(json.dumps(dict(found=None, n=n, statements=st, feats=feats)))
-if __name__ == '__main__': main()
+if __name__ == '__main__': sys.exit(main())
