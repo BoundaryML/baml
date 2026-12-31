@@ -130,10 +130,10 @@ class TimeZoneOffset {
     ///
     /// # Throws
     ///
-    /// - `baml.time.UnknownTimezoneError` if the system timezone is not in BAML's
-    ///   timezone data.
     /// - `baml.errors.Io` if the host cannot tell which timezone it is configured
-    ///   for.
+    ///   for, or if that timezone is not in BAML's timezone data.
+    /// - `baml.time.UnknownTimezoneError` is part of the signature because
+    ///   `from_timezone` can throw it.
     ///
     /// # Panics
     ///

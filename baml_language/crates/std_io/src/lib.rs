@@ -193,8 +193,8 @@ mod os {
         }
 
         fn reader_loop(&self) {
-            // A line whose reader was cancelled, kept for the next one.
-            let mut unclaimed = Vec::new();
+            // What was read for a reader that was cancelled, kept for the next one.
+            let mut unclaimed = None;
             loop {
                 let waiter = {
                     let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
@@ -209,23 +209,20 @@ mod os {
                     }
                 };
 
-                let mut line = std::mem::take(&mut unclaimed);
-                let read = if line.is_empty() {
-                    std::io::stdin().lock().read_until(b'\n', &mut line)
-                } else {
-                    Ok(line.len())
-                };
-                let res = match read {
-                    Ok(_) => super::decode_line(line.clone()),
-                    Err(e) => Err(format!("Failed to read line from stdin: {e}")),
-                };
+                let res = unclaimed.take().unwrap_or_else(|| {
+                    let mut line = Vec::new();
+                    match std::io::stdin().lock().read_until(b'\n', &mut line) {
+                        Ok(_) => super::decode_line(line),
+                        Err(e) => Err(format!("Failed to read line from stdin: {e}")),
+                    }
+                });
                 if waiter.complete(res.clone()) {
                     continue;
                 }
                 let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
                 let claimed = std::iter::from_fn(|| q.pop_front()).any(|w| w.complete(res.clone()));
                 if !claimed {
-                    unclaimed = line;
+                    unclaimed = Some(res);
                 }
             }
         }

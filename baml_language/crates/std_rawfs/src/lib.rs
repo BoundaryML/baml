@@ -36,7 +36,7 @@ pub enum ErrorKind {
     Other,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Error {
     Io {
         kind: ErrorKind,
@@ -220,6 +220,16 @@ impl Fs {
 
     pub async fn remove_file(&self, path: &Path) -> Result<()> {
         dispatch!(self, remove_file(path))
+    }
+
+    /// Removes a file that is no longer wanted, without waiting for the host or
+    /// saying whether it worked. For destructors.
+    pub fn discard_file(&self, path: &Path) {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Os(_) => os::discard_file(path),
+            Self::Host => host::discard_file(path),
+        }
     }
 
     /// Removes an empty folder, or with `recursive` a folder and its contents.

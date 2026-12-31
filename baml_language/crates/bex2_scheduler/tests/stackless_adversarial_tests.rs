@@ -1164,7 +1164,18 @@ fn recurse(depth: u64, in_child: bool) -> Option<i64> {
     RECURSE_DEPTH.store(depth, Ordering::Relaxed);
     let id = e.root(usize::from(in_child));
     e.run();
-    (!e.threw(id)).then(|| e.returned_int(id))
+    let RootTaskOutcome::Threw { value, .. } = e.outcome(id) else {
+        return Some(e.returned_int(id));
+    };
+    let overflow = e
+        .worker
+        .runtime()
+        .resolve_or_synth_well_known(bex2_abi::WellKnownClass::StackOverflow);
+    let thrown = value.as_ptr().expect("a thrown instance");
+    // SAFETY: a panic is an instance, and nothing collected since it was thrown.
+    let thrown = unsafe { thrown.cast::<bex2_heap_types::InstanceObject>().as_ref() };
+    assert!(*thrown.class() == overflow, "not a StackOverflow");
+    None
 }
 
 #[test]

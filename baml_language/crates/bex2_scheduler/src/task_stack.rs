@@ -47,7 +47,7 @@ pub const MAX_POOLED_STACKS: usize = 64;
 /// The size given to [`set_task_stack_size`], or 0.
 static TASK_STACK_SIZE: AtomicUsize = AtomicUsize::new(0);
 
-/// Sets the size task stacks may grow to. The size is rounded up to a multiple
+/// Sets the size of task stacks, which then do not grow. The size is rounded up to a multiple
 /// of 16 and to at least [`MIN_TASK_STACK_USABLE`], and applies to root tasks
 /// too; `None` restores the default sizes. Stacks already pooled keep their size
 /// and are freed instead of reused once released.
@@ -60,10 +60,14 @@ pub fn set_task_stack_size(bytes: Option<usize>) {
     TASK_STACK_SIZE.store(size, Ordering::Relaxed);
 }
 
-/// The size of new task stacks.
+/// The size of new task stacks. An explicit size is allocated at once, so that
+/// any frame that fits it can run as a task's first.
 #[inline]
 pub fn task_stack_usable_bytes() -> usize {
-    INITIAL_STACK_USABLE.min(max_stack_usable_bytes(false))
+    match TASK_STACK_SIZE.load(Ordering::Relaxed) {
+        0 => INITIAL_STACK_USABLE,
+        size => size,
+    }
 }
 
 /// The size a task's stack may grow to (see [`set_task_stack_size`]).

@@ -503,6 +503,7 @@ fn run(program: &[PathBuf], row: &Row) -> Ran {
         .arg(row.function)
         .args(row.args)
         .env_remove("TZ")
+        .env_remove("BAML_CLI_OUTPUT_FORMAT")
         .envs(row.env.iter().copied())
         .envs(parity::network::servers())
         .env("BAML_TELEMETRY", "off")

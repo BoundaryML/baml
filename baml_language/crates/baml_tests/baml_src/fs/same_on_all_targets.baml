@@ -132,9 +132,11 @@ testset "fs_same_unix" {
 
         test "fs_same_byte_order_mark_in_a_name" {
             let names = same_dir("bom", (dir) -> {
-                baml.fs.write("\u{feff}x", "") catch (e) { _ => 0 };
-                defer { baml.fs.remove("\u{feff}x") catch (e) { _ => null } }
-                `${baml.fs.exists("\u{feff}x")} ${baml.fs.exists("x")}`
+                // A relative path, so that the mark comes first.
+                let name = `baml_same_bom_${baml.sys.pid()}`;
+                baml.fs.write(`\u{feff}${name}`, "") catch (e) { _ => 0 };
+                defer { baml.fs.remove(`\u{feff}${name}`) catch (e) { _ => null } }
+                `${baml.fs.exists(`\u{feff}${name}`)} ${baml.fs.exists(name)}`
             });
             assert.equal(names, "true false")
         }

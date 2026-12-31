@@ -1361,7 +1361,12 @@ export class BamlRuntime {
           self.#ops.delete(id);
           self.complete(id, status, data);
         };
-        (async () => stdin.readLine({ signal: controller.signal }))().then(
+        const read = async () => {
+          // After the prompt, which the program writes once this call returns.
+          await null;
+          return stdin.readLine({ signal: controller.signal });
+        };
+        read().then(
           (line) => finish(Status.End, line ?? new Uint8Array(0)),
           (e) => finish(Status.Error, encoder.encode(e?.message ?? String(e))),
         );

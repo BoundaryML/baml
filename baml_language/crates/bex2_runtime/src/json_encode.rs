@@ -851,6 +851,9 @@ struct Task {
 /// collects garbage.
 pub(crate) struct Encoder<S> {
     sink: S,
+    /// A hook may change the containers being written, whose values were taken
+    /// before, so what they hold no longer says how long the text will be.
+    hook_ran: bool,
     hooks: HookLookup,
     frames: Vec<Frame>,
     active: ActiveContainers,
@@ -864,6 +867,7 @@ impl<S: JsonSink> Encoder<S> {
     pub(crate) fn new(sink: S, hooks: HookLookup) -> Self {
         Self {
             sink,
+            hook_ran: false,
             hooks,
             frames: Vec::new(),
             active: ActiveContainers::new(),
@@ -910,6 +914,7 @@ impl<S: JsonSink> Encoder<S> {
         if let Some((root, _)) = self.waiting.take() {
             roots.truncate(w, root);
         }
+        self.hook_ran = true;
         let opts = JsonWriteOpts::default();
         self.run(
             w,
@@ -969,6 +974,7 @@ impl<S: JsonSink> Encoder<S> {
             }
             self.written += 1;
             if self.written == LONG_WALK
+                && !self.hook_ran
                 && let Some(outer) = self.frames.first()
                 && least_text(w, roots.get(w, outer.root), self.hooks, outer.opts)
                     > MAX_OUTPUT_BYTES

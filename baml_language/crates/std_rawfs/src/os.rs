@@ -122,6 +122,10 @@ pub(crate) fn remove_file(path: &Path) -> Result<()> {
     Ok(std::fs::remove_file(path)?)
 }
 
+pub(crate) fn discard_file(path: &Path) {
+    drop(std::fs::remove_file(path));
+}
+
 pub(crate) fn remove_dir(path: &Path, recursive: bool) -> Result<()> {
     if recursive {
         std::fs::remove_dir_all(path)?;

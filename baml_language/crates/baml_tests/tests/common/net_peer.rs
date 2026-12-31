@@ -34,11 +34,18 @@ impl NetPeer {
 /// - `/header`: `x-text` holds UTF-8
 /// - anything else: the request's method, path and body
 fn serve(mut stream: TcpStream) {
+    // Only a look, because the WebSocket handshake reads the request itself. The
+    // request line may arrive in parts.
     let mut peeked = [0; 512];
-    let Ok(n) = stream.peek(&mut peeked) else {
-        return;
+    let line = loop {
+        match stream.peek(&mut peeked) {
+            Ok(n) if n == peeked.len() || peeked[..n].contains(&b'\n') => {
+                break String::from_utf8_lossy(&peeked[..n]).into_owned();
+            }
+            Ok(1..) => std::thread::sleep(std::time::Duration::from_millis(1)),
+            _ => return,
+        }
     };
-    let line = String::from_utf8_lossy(&peeked[..n]).into_owned();
     let path = line.split(' ').nth(1).unwrap_or("/").to_string();
     if path.starts_with("/ws/") {
         serve_websocket(stream, &path);

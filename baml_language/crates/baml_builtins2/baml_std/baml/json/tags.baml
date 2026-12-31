@@ -1,7 +1,7 @@
 /// Rename a class field or enum variant on the JSON wire (`@baml.json.Rename(key = "wire_key")`).
 ///
-/// Fields that share a key all read its value. Writing JSON fails if two of them
-/// are written.
+/// Fields that share a key all read its value, except in a `Fallback` class, which
+/// reads none. Writing JSON fails if two of them are written.
 class Rename {
     key: string,
 

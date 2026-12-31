@@ -658,6 +658,9 @@ impl Machine {
     // ------------------------------------------------------------------
 
     async fn render(&self, value: Value, format: ResultFormat) -> Result<CallResult, String> {
+        if !format.json && !format.display {
+            return Ok(CallResult::default());
+        }
         if value.is_null() {
             return Ok(CallResult {
                 json: format.json.then(|| "null".to_owned()),

@@ -633,6 +633,11 @@ fn sse_parser_rejects_unbounded_line_and_event_overflow() {
     // 6. Invalid low surrogate in JSON response head fails without panic.
     let bad = br#"{"status":200,"url":"https://example.test/\uD800\u0041","headers":[]}"#;
     assert!(decode_response_head(bad).is_none());
+
+    // 7. Only whitespace may follow the response head.
+    let head = r#"{"status":200,"url":"","headers":[]}"#;
+    assert!(decode_response_head(format!("{head} \n").as_bytes()).is_some());
+    assert!(decode_response_head(format!("{head}{{}}").as_bytes()).is_none());
 }
 
 #[test]

@@ -622,13 +622,13 @@ impl SseReader {
     /// returns. `None` once the stream ended or was closed.
     pub(crate) async fn next(&self) -> Result<Option<String>, HttpRequestError> {
         poll_fn(|cx| {
-            // Before reading, so what arrives in between is not missed.
-            self.waiters.add(cx.waker());
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if !matches!(inner.source, SseSource::Done) {
+                // Before reading, so what arrives in between is not missed.
+                self.waiters.add(cx.waker());
+            }
             let waker = Waker::from(Arc::clone(&self.waiters));
-            self.inner
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .poll_batch(&mut Context::from_waker(&waker))
+            inner.poll_batch(&mut Context::from_waker(&waker))
         })
         .await
     }

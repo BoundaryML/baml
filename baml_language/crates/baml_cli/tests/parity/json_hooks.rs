@@ -50,6 +50,23 @@ function grows() -> string {
     while (i < 6) { v = [v]; i += 1; }
     `${baml.json.stringify(v)} ${string.from(v)}`
 }
+class Swap {
+    owner: Swapped?
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json {
+            let huge: unknown = 0;
+            for (let i = 0; i < 30; i += 1) { huge = [huge, huge]; }
+            match (self.owner) { null => null, let o: Swapped => { o.list = huge; } };
+            "s"
+        }
+    }
+}
+class Swapped { first: Swap, list: unknown }
+function swapped_for_huge() -> int {
+    let s = Swapped { first: Swap { owner: null }, list: baml.Array.filled(1100000, 0) };
+    s.first.owner = s;
+    baml.json.stringify(s).length()
+}
 function one() -> Id { Id { v: 1 } }
 function two() -> Id[] { [Id { v: 1 }, Id { v: 2 }] }
 function nested() -> Holder { Holder { id: Id { v: 3 }, n: 4 } }
@@ -71,6 +88,8 @@ function throw_two() -> int { throw [Shown { v: 1 }, Shown { v: 2 }] }
         json!("nested", "{}", prints(r#"{"id":"id-3","n":4}"#)),
         // A list is read when the walk reaches it, a class when it is entered.
         json!("changed", "{}", prints(r#"{"c":"hook","after":"before","list":[1,9]}"#)),
+        // The size limit goes by the list being written, not by its replacement.
+        json!("swapped_for_huge", "{}", prints("2200022")),
         json!("refused", "{}", throws(r#"path: "[\"a\"][1]", reason: "unserializable""#)),
         json!("thrown", "{}", throws(r#"{"k": [$1, $2], "j": ($3,)}"#)),
         // The walk outgrows its first store of values after a hook ran.

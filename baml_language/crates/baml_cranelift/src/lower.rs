@@ -5722,7 +5722,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     &type_arg_vals,
                     &eval_args,
                     receiver,
-                    None,
+                    Some(destination),
                     eff_unwind,
                 )?;
                 self.write_place(destination, result, eff_unwind)?;

@@ -12,6 +12,7 @@ function read(path: string) -> string { baml.fs.read(path) }
 
 function open_parent() -> string { let f = baml.fs.open("n/a", "w"); f.close(); "ok" }
 function atomic_parent() -> string { baml.fs.write_atomic("n/a", b"x"); "ok" }
+function atomic_folder_name() -> string { baml.fs.write("f", "x"); baml.fs.write_atomic("f/", b"y"); "ok" }
 function csv_parent() -> string { let w = baml.csv.create("n/o.csv"); w.close(); "ok" }
 function atomic_keeps_mode() -> bool {
     baml.fs.write("f", "x");
@@ -61,6 +62,7 @@ function hole() -> int { let f = baml.fs.open("f", "w"); f.seek_from("start", 10
         // Every function that creates a file creates its folders.
         json!("open_parent", r#"{}"#, prints("ok")),
         json!("atomic_parent", r#"{}"#, prints("ok")),
+        json!("atomic_folder_name", r#"{}"#, throws("'f/' names a folder, not a file")),
         json!("csv_parent", r#"{}"#, prints("ok")),
         json!("atomic_keeps_mode", r#"{}"#, prints("true"))
             .on_unix(),

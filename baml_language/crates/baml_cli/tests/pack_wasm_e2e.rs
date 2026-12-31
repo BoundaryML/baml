@@ -4474,6 +4474,23 @@ function info() -> string {
     `${baml.sys.platform()} ${i.platform} ${i.architecture} ${i.cpu_count} ${i.stderr_is_terminal}`
 }
 function ask() -> string { baml.io.input(null) }
+function ask_name() -> string { baml.io.input("name? ") }
+function close_twice() -> string {
+    let f = baml.fs.open("/closed", "w");
+    let first = spawn { f.close() };
+    let second = spawn { f.close(); baml.time.Instant.now() };
+    let start = baml.time.Instant.now();
+    let end = await second;
+    await first;
+    (end - start).to_milliseconds().to_string()
+}
+function cancel_atomic() -> int {
+    let write = spawn { baml.fs.write_atomic("/dir/f", b"x") };
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+    write.cancel();
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+    baml.fs.read_dir("/dir").length()
+}
 function ask_after_cancel() -> string {
     let first = spawn { baml.io.input(null) };
     baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
@@ -4503,6 +4520,9 @@ function chatter() -> null {
         "exe",
         "info",
         "ask",
+        "ask_name",
+        "close_twice",
+        "cancel_atomic",
         "ask_after_cancel",
         "chatter",
     ] {
@@ -4636,21 +4656,43 @@ assert.equal(await bare.call("home", {{}}), "unset");
 assert.equal(await bare.call("info", {{}}), "wasm wasm wasm32 1 false");
 bare.close();
 
-const lines = ["from the page\r\n", "last"].map((line) => new TextEncoder().encode(line));
+const lines = ["from the page\r\n", "last", "Ada"].map((line) => new TextEncoder().encode(line));
+let printed = "";
+const promptsSeen = [];
 const full = await mod.instantiate({{
   env: {{ HOME: "/home/x", LONE: "\ud800" }},
   timeZone: "Asia/Tokyo",
-  stdin: {{ readLine: async () => lines.shift() }},
+  stdout: (bytes) => {{ printed += new TextDecoder().decode(bytes); }},
+  // The prompt is there before the page is asked.
+  stdin: {{ readLine: () => {{ promptsSeen.push(printed); return lines.shift(); }} }},
   fs: mod.createMemoryFs({{}}),
 }});
 assert.equal(await full.call("home", {{}}), "/home/x");
 assert.equal(await full.call("zone", {{}}), "Asia/Tokyo");
 assert.equal(await full.call("ask", {{}}), "from the page");
 assert.equal(await full.call("ask", {{}}), "last");
+assert.equal(await full.call("ask_name", {{}}), "Ada");
+assert.equal(promptsSeen[2], "name? ");
 assert.equal(await full.call("ask", {{}}), "");
 await assert.rejects(() => full.call("env", {{ name: "LONE" }}), /ParseError|UTF-8/i);
 assert.match(await full.call("absolute", {{ path: "rel" }}), /^\/(.*\/)?rel$/);
 full.close();
+
+// A filesystem that takes 200 ms to write to an open file (15) and to close it (22).
+const memory = mod.createMemoryFs({{}});
+const slowFs = {{
+  exec: async (kind, ...rest) => {{
+    if (kind === 15 || kind === 22) await new Promise((done) => setTimeout(done, 200));
+    return memory.exec(kind, ...rest);
+  }},
+  closeHandle: (handle) => memory.closeHandle(handle),
+}};
+const slow = await mod.instantiate({{ fs: slowFs }});
+// The second `close` waits for the first.
+assert.ok(Number(await slow.call("close_twice", {{}})) >= 150);
+// A cancelled write leaves no temporary file.
+assert.equal(await slow.call("cancel_atomic", {{}}), 0);
+slow.close();
 
 // A provider that fails, or gives the wrong type, fails that call alone.
 const failing = await mod.instantiate({{

@@ -27,8 +27,8 @@ rust "std_archive" function _extract(
 ) -> void throws root.errors.Io
 
 /// Reads a named file without writing to disk; validates paths throughout the archive to reject ambiguity.
-/// Throws `Io` if all files in the archive, not only this one, expand to more than `max_expanded_bytes`
-/// (4 GiB by default), or if this file does not fit in memory.
+/// Throws `Io` if all files in the archive expand to more than `max_expanded_bytes` (4 GiB by default), going
+/// by the sizes a ZIP states for its other files, or if this file does not fit in memory.
 function read_file(
     data: uint8array,
     format: "tar.gz" | "zip",
@@ -49,7 +49,7 @@ rust "std_archive" function _read_file(
 
 /// Validate a complete release archive before writing files. Links are rejected.
 /// Returns normalized relative file names separated by `/` on every platform.
-/// Throws `Io` if the files expand to more than `max_expanded_bytes` (4 GiB by default).
+/// Throws `Io` if the files expand to more than `max_expanded_bytes` (4 GiB by default), by a ZIP's stated sizes.
 function entries(
     data: uint8array,
     format: "tar.gz" | "zip",

@@ -25,6 +25,11 @@ function alias_and_body() -> string { check(reflect.Type.of<A>(), reflect.Type.o
 function different() -> string { check(reflect.Type.of<int[]>(), reflect.Type.of<string[]>()) }
 function hash_number() -> int { hash_of(reflect.Type.of<int[]>()) }
 function bigint_hash_number() -> int { hash_of(reflect.Type.of<5n>()) }
+function filled<T>(v: T) -> T[] { baml.Array.filled(2, v) }
+function filled_types() -> string {
+    let a: int[] = baml.Array.filled(3, 0);
+    `${reflect.Type.of_value(a)} ${reflect.Type.of_value(filled("x"))}`
+}
 function names() -> string { `${reflect.Type.of<string | int>()}, ${reflect.Type.of<A>()}` }
 "#,
     rows: &[
@@ -37,6 +42,7 @@ function names() -> string { `${reflect.Type.of<string | int>()}, ${reflect.Type
         // The number itself is arbitrary, but every target must agree on it.
         argv("hash_number", &[], prints("-8613074145708461765")),
         argv("bigint_hash_number", &[], prints("1940518864407010442")),
+        argv("filled_types", &[], prints("int[] string[]")),
         // A type prints as it was written.
         argv("names", &[], prints("string | int, type_values.A")),
     ],

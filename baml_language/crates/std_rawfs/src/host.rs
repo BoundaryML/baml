@@ -4,7 +4,7 @@ use std::{
     future::poll_fn,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU32, Ordering},
     },
     task::{Context, Poll, Waker},
@@ -169,6 +169,15 @@ pub(crate) async fn remove_file(path: &Path) -> Result<()> {
     remove(path, fs_proto::REMOVE_FILE).await
 }
 
+/// Starts removing a file, for a caller that cannot wait. The host begins at
+/// once, so dropping the operation only gives up its answer.
+pub(crate) fn discard_file(path: &Path) {
+    drop(
+        Request::path(path)
+            .and_then(|request| start(fs_proto::REMOVE, &request.and(&[fs_proto::REMOVE_FILE]))),
+    );
+}
+
 pub(crate) async fn remove_dir(path: &Path, recursive: bool) -> Result<()> {
     let what = if recursive {
         fs_proto::REMOVE_DIR_ALL
@@ -231,7 +240,10 @@ pub(crate) async fn open(path: &Path, how: Open) -> Result<File> {
     .sum::<u32>();
     let request = Request::path(path)?.and(&flags.to_le_bytes());
     let handle = call_for_handle(fs_proto::OPEN, request).await?;
-    Ok(File(Arc::new(handle)))
+    Ok(File(Arc::new(OpenFile {
+        handle,
+        closing: Mutex::default(),
+    })))
 }
 
 pub(crate) async fn lock(path: &Path, timeout_ms: i64) -> Result<Handle> {
@@ -340,15 +352,61 @@ impl Drop for Handle {
 }
 
 #[derive(Clone)]
-pub struct File(Arc<Handle>);
+pub struct File(Arc<OpenFile>);
+
+struct OpenFile {
+    handle: Handle,
+    closing: Mutex<Closing>,
+}
+
+/// How far `File::close` is.
+#[derive(Default)]
+enum Closing {
+    #[default]
+    NotStarted,
+    /// The host has not answered. Other calls to `close` wait for it too.
+    Pending(Vec<Waker>),
+    Done,
+    /// The host's error, for the calls that waited.
+    Failed(Error),
+}
+
+impl OpenFile {
+    fn closing(&self) -> MutexGuard<'_, Closing> {
+        self.closing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn finish_closing(&self, how: Closing) {
+        if let Closing::Pending(waiting) = std::mem::replace(&mut *self.closing(), how) {
+            waiting.into_iter().for_each(Waker::wake);
+        }
+    }
+
+    /// Waits for a call to `close` that is still running.
+    async fn closed(&self) -> Result<()> {
+        let mut waited = false;
+        poll_fn(|cx| match &mut *self.closing() {
+            Closing::Pending(waiting) => {
+                waited = true;
+                if !waiting.iter().any(|w| w.will_wake(cx.waker())) {
+                    waiting.push(cx.waker().clone());
+                }
+                Poll::Pending
+            }
+            Closing::Failed(e) if waited => Poll::Ready(Err(e.clone())),
+            _ => Poll::Ready(Ok(())),
+        })
+        .await
+    }
+}
 
 impl File {
     pub(crate) fn is_closed(&self) -> bool {
-        self.0.0.load(Ordering::Acquire) == 0
+        self.0.handle.0.load(Ordering::Acquire) == 0
     }
 
     fn request(&self) -> Result<Request> {
-        match self.0.0.load(Ordering::Acquire) {
+        match self.0.handle.0.load(Ordering::Acquire) {
             0 => Err(closed()),
             handle => Ok(Request::handle(handle)),
         }
@@ -402,9 +460,26 @@ impl File {
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
-        let Some(handle) = self.0.take() else {
-            return Ok(());
+        /// Also ends the wait of the other calls if this one is cancelled.
+        struct Finish<'a>(&'a OpenFile, Closing);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                self.0.finish_closing(std::mem::take(&mut self.1));
+            }
+        }
+
+        let handle = {
+            let mut closing = self.0.closing();
+            let handle = self.0.handle.take();
+            if handle.is_some() {
+                *closing = Closing::Pending(Vec::new());
+            }
+            handle
         };
+        let Some(handle) = handle else {
+            return self.0.closed().await;
+        };
+        let mut finish = Finish(&self.0, Closing::Done);
         // Releases the handle if the host has no `FILE_CLOSE`, or if this is
         // cancelled. Releasing a handle twice does nothing.
         let release = Handle(AtomicU32::new(handle));
@@ -412,6 +487,9 @@ impl File {
             Err(Error::Unavailable(_)) => Ok(()),
             result => {
                 release.take();
+                if let Err(e) = &result {
+                    finish.1 = Closing::Failed(e.clone());
+                }
                 result.map(drop)
             }
         }

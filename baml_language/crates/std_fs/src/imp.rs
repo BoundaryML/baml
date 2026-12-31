@@ -372,6 +372,10 @@ async fn stat(what: &str, path: String) -> std_rawfs::Result<std_rawfs::Stat> {
 /// Writes a new file beside `path` and renames it over `path`, so that readers
 /// see the old content or the new. Keeps the permissions of the old file.
 async fn write_atomic(fs: &Fs, path: &str, content: &[u8]) -> std_rawfs::Result<()> {
+    // `clean` would drop the separator, and with it that this names a folder.
+    if path.ends_with('/') || path.ends_with('\\') && fs.is_windows(path).await? {
+        return Err(Error::other(format!("'{path}' names a folder, not a file")));
+    }
     let destination = fs.clean(path).await?;
     let mode = match fs.stat(&destination, true).await {
         Ok(stat) if stat.mode.is_none() && stat.is_executable && stat.kind == FileKind::File => {
@@ -387,6 +391,16 @@ async fn write_atomic(fs: &Fs, path: &str, content: &[u8]) -> std_rawfs::Result<
     baml_native_rt::host::random_fill(&mut random);
     let temporary =
         destination.with_file_name(format!(".baml_tmp_{:016x}", u64::from_ne_bytes(random)));
+    /// Removes the file if the write fails or is cancelled.
+    struct Temporary<'a>(&'a Fs, Option<&'a Path>);
+    impl Drop for Temporary<'_> {
+        fn drop(&mut self) {
+            if let Some(path) = self.1 {
+                self.0.discard_file(path);
+            }
+        }
+    }
+    let mut unfinished = Temporary(fs, None);
     let file = fs
         .open(
             &temporary,
@@ -397,6 +411,7 @@ async fn write_atomic(fs: &Fs, path: &str, content: &[u8]) -> std_rawfs::Result<
             },
         )
         .await?;
+    unfinished.1 = Some(&temporary);
     let result = async {
         // Before the content, which the old file may have kept private.
         if mode.is_some() {
@@ -415,6 +430,7 @@ async fn write_atomic(fs: &Fs, path: &str, content: &[u8]) -> std_rawfs::Result<
         drop(file.close().await);
         drop(fs.remove_file(&temporary).await);
     }
+    unfinished.1 = None;
     result
 }
 

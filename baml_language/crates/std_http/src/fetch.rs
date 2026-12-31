@@ -110,6 +110,9 @@ fn decode_response_head(head: &[u8]) -> Option<ResponseHead> {
         }
         Some(())
     })?;
+    if json.peek().is_some() {
+        return None;
+    }
     Some(ResponseHead {
         status: status.filter(|status| (100..=999).contains(status))?,
         url: url.filter(|url: &String| !url.is_empty()),
