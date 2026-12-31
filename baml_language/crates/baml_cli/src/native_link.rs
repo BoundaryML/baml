@@ -719,6 +719,22 @@ fn fetch_release_target_libs(
     install_target_lib_files(toolchain_root, target_triple, &files)
 }
 
+/// Empties `dir`, except for a sysroot, which the user may have put there.
+fn remove_all_but_sysroot(dir: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == "sysroot" {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn install_target_lib_files(
     toolchain_root: &Path,
     target_triple: &str,
@@ -762,19 +778,18 @@ fn install_target_lib_files(
         .map(|(relative, _)| relative)
         .filter(|relative| !destination.join(relative).is_file())
         .collect();
-    if missing.len() == files.len() {
-        if destination.exists() {
-            fs::remove_dir_all(&destination)
-                .with_context(|| format!("failed to replace {}", destination.display()))?;
-        }
+    if !destination.exists() {
         fs::rename(staging.path(), &destination)
             .with_context(|| format!("failed to install libraries at {}", destination.display()))?;
         // The directory is no longer where `TempDir` would delete it.
         let _ = staging.keep();
         return Ok(destination);
     }
-    // Only adds files: another build may be linking with the ones that are there,
-    // and the user may have put a sysroot beside them.
+    if missing.len() == files.len() {
+        remove_all_but_sysroot(&destination)
+            .with_context(|| format!("failed to replace {}", destination.display()))?;
+    }
+    // Only adds files: another build may be linking with the ones that are there.
     for relative in missing {
         let path = destination.join(relative);
         if let Some(parent) = path.parent() {
@@ -3171,6 +3186,8 @@ mod tests {
 
         fs::create_dir_all(&dest).unwrap();
         fs::write(dest.join("stale.tmp"), b"stale").unwrap();
+        fs::create_dir_all(dest.join("sysroot")).unwrap();
+        fs::write(dest.join("sysroot/libm.so"), b"mine").unwrap();
         let installed = install_target_lib_files(
             tmp.path(),
             target,
@@ -3186,10 +3203,10 @@ mod tests {
             b"runtime-v1"
         );
         assert!(!dest.join("stale.tmp").exists());
+        assert_eq!(fs::read(dest.join("sysroot/libm.so")).unwrap(), b"mine");
 
         // An installation that lacks one library of the release is completed, and
         // keeps what else is there.
-        fs::write(dest.join("sysroot/libm.so"), b"mine").unwrap();
         install_target_lib_files(
             tmp.path(),
             target,

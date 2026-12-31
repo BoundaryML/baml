@@ -944,9 +944,10 @@ fn a_requested_function_that_cannot_be_exported_is_an_error() {
     assert!(!path.exists());
 }
 
-/// The reason is given for a function of a dependency too.
+/// A function of a dependency can be asked for by name. It comes with the
+/// methods of the handles it returns, and the reason if it cannot be exported.
 #[test]
-fn a_requested_dependency_function_that_cannot_be_exported_gives_the_reason() {
+fn dependency_functions_can_be_requested() {
     let dir = tmpdirs::run_dir(
         &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("library_e2e"),
         "",
@@ -964,19 +965,51 @@ fn a_requested_dependency_function_that_cannot_be_exported_gives_the_reason() {
         ("dep/baml.toml", "[package]\nname = \"dep\"\n"),
         (
             "dep/baml_src/main.baml",
-            "function made() -> bool {\n    let _ = reflect.Class.builder(\"Made\");\n    true\n}\n",
+            "function made() -> bool {\n    let _ = reflect.Class.builder(\"Made\");\n    true\n}\n\nfunction open() -> baml.fs.File {\n    baml.fs.open(\"x\", \"r\")\n}\n",
         ),
     ] {
         let path = dir.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let out = Command::new(env_path("BAML_CLI", workspace_target().join("baml-cli")))
-        .args(["build", "--shared", "-f", "dep.made"])
-        .args(["--export-packages", "all", "-o", "app.so"])
-        .current_dir(dir.join("app"))
-        .output()
-        .unwrap();
+    let target = workspace_target();
+    let plan = dir.join("plan.json");
+    let build = |function: &str| {
+        Command::new(env_path("BAML_CLI", target.join("baml-cli")))
+            .args(["build", "--shared", "-f", function, "-o", "app.so"])
+            .arg("--boundary-lib")
+            .arg(env_path(
+                "BAML_BOUNDARY_LIB",
+                target.join("libbex2_boundary.a"),
+            ))
+            .env(
+                "BAML_NATIVE_STD_LIB_DIR",
+                env_path("BAML_NATIVE_STD_LIB_DIR", target.clone()),
+            )
+            .env("BAML_BOUNDARY_PLAN_OUT", &plan)
+            .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("CI", "true")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .env("DO_NOT_TRACK", "1")
+            .env("BAML_TELEMETRY", "off")
+            .current_dir(dir.join("app"))
+            .output()
+            .unwrap()
+    };
+
+    let out = build("dep.open");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(&plan).unwrap()).unwrap();
+    let exported = plan["exported"].as_array().unwrap();
+    for name in ["dep.open", "baml.fs.File.close"] {
+        assert!(exported.iter().any(|e| e == name), "{name}: {exported:?}");
+    }
+
+    let out = build("dep.made");
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{text}");
     assert!(

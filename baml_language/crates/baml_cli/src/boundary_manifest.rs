@@ -441,19 +441,15 @@ pub(crate) fn plan_exports_for_targets(
     let export_others = !matches!(select, OtherPackages::None);
     let root = linked.root_package;
     let reachable_handles: HashSet<String> = if export_others {
-        let root_pkg = linked.package(root);
-        let root_fids: Vec<FuncId> = root_pkg
-            .func_range
-            .clone()
-            .map(FuncId::new)
-            .filter(|fid| {
-                selected_roots
-                    .as_ref()
-                    .is_none_or(|roots| roots.contains(fid))
-            })
-            .filter(|fid| matches!(linked.func(*fid).1.body.origin, FunctionOrigin::UserDefined))
-            .collect();
-        reachable_handle_classes(linked, &root_fids)
+        let mut from: Vec<FuncId> = match selected_root_funcs {
+            Some(selected) => selected.to_vec(),
+            None => {
+                let range = linked.package(root).func_range.clone();
+                range.map(FuncId::new).collect()
+            }
+        };
+        from.retain(|fid| matches!(linked.func(*fid).1.body.origin, FunctionOrigin::UserDefined));
+        reachable_handle_classes(linked, &from)
     } else {
         HashSet::new()
     };
