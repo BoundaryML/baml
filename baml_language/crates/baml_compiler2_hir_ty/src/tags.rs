@@ -17,10 +17,9 @@ use baml_compiler2_ast::{
 };
 use baml_compiler2_hir::{
     body::{self, BodyOwnerId},
-    file_package::file_package,
     item_data::{class_data, class_tags, enum_data, enum_tags, function_tags},
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, LetLoc},
-    package::{lang_roots, path_head},
+    package::lang_roots,
 };
 use baml_type::{
     DeclName, FunctionParamTy, LoweringTy, Ty,
@@ -445,7 +444,6 @@ pub fn mounted_tag_classes(
 
 fn resolve_tag_class<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    owner: BodyOwnerId<'db>,
     ctx: &LowerCtx<'_>,
     tag: &TagAttr,
 ) -> Result<DeclName, Box<TirTypeError>> {
@@ -453,19 +451,19 @@ fn resolve_tag_class<'db>(
     if tag.path.is_empty() {
         return Err(Box::new(TirTypeError::UnknownTag { path }));
     }
-    let pkg = file_package(db, owner.file(db));
-    let head = path_head(db, pkg.root, &pkg.namespace_path, &tag.path);
-    Err(Box::new(match ctx.lower_type_path(head, &tag.path) {
-        LoweringTy::Class(class, _) if class_is_generic(db, &class) => {
-            TirTypeError::TagGenericClassNotAllowed { tag: class }
-        }
-        LoweringTy::Class(class, _) => return Ok(class),
-        // The type `unknown` is one of the types that are no class.
-        LoweringTy::Error | LoweringTy::Unknown if path != "unknown" => {
-            TirTypeError::UnknownTag { path }
-        }
-        _ => TirTypeError::TagNotAClass { path },
-    }))
+    Err(Box::new(
+        match ctx.lower_type_path(ctx.path_head(&tag.path), &tag.path) {
+            LoweringTy::Class(class, _) if class_is_generic(db, &class) => {
+                TirTypeError::TagGenericClassNotAllowed { tag: class }
+            }
+            LoweringTy::Class(class, _) => return Ok(class),
+            // The type `unknown` is one of the types that are no class.
+            LoweringTy::Error | LoweringTy::Unknown if path != "unknown" => {
+                TirTypeError::UnknownTag { path }
+            }
+            _ => TirTypeError::TagNotAClass { path },
+        },
+    ))
 }
 
 /// Checks the tag lists of one declaration, whose argument expressions share
@@ -510,7 +508,7 @@ impl<'a, 'db> TagChecker<'a, 'db> {
         let mut seen: FxHashSet<DeclName> = FxHashSet::default();
 
         for tag in raw_tags {
-            let tag_class = match resolve_tag_class(db, self.owner, &ctx, tag) {
+            let tag_class = match resolve_tag_class(db, &ctx, tag) {
                 Ok(class) => class,
                 Err(error) => {
                     self.diagnostics.push((tag.path_span, *error));
