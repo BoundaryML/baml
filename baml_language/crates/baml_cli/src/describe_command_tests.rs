@@ -1,10 +1,16 @@
+//! Snapshot tests for `describe_command` rendering output.
+//!
+//! These tests exercise the real `write_description_with_options` and `write_listing`
+//! functions to verify the exact CLI output format agents will see.
+
 use std::path::Path;
 
 use baml_db::{ProjectDatabase, baml_compiler2_hir};
 use baml_ide::ResolvedTarget;
 
 use crate::describe_command::{
-    definition_line_range, dispatch, write_description, write_keyword, write_listing,
+    DescribeOptions, Lookup, Reach, Viewer, definition_line_range, dispatch,
+    write_description_with_options, write_keyword, write_listing,
 };
 
 fn plain() -> crate::paint::Painter {
@@ -34,13 +40,25 @@ fn package(db: &ProjectDatabase) -> baml_db::SourceRoot {
         .unwrap_or_else(|| unreachable!("`make_db` adds the workspace root"))
 }
 
+/// Capture `write_description_with_options` output as a String.
 fn capture_description(
     db: &ProjectDatabase,
     desc: &baml_ide::SymbolDescription,
     budget: usize,
 ) -> String {
+    capture_with(&plain(), db, desc, budget, DescribeOptions::default())
+}
+
+fn capture_with(
+    painter: &crate::paint::Painter,
+    db: &ProjectDatabase,
+    desc: &baml_ide::SymbolDescription,
+    budget: usize,
+    options: DescribeOptions,
+) -> String {
     let mut buf = Vec::new();
-    write_description(&mut buf, &plain(), db, desc, budget, Path::new("/test")).unwrap();
+    let root = Path::new("/test");
+    write_description_with_options(&mut buf, painter, db, desc, budget, root, options).unwrap();
     String::from_utf8(buf).unwrap()
 }
 
@@ -150,7 +168,7 @@ class Baz {
 
 fn describe_via_dispatch(db: &ProjectDatabase, name: &str) -> String {
     let files = baml_compiler2_hir::compiler2_all_files(db);
-    match dispatch(db, package(db), name) {
+    match dispatch(db, package(db), &files, name) {
         Some(ResolvedTarget::Keyword(ref kw)) => capture_keyword(kw),
         Some(ResolvedTarget::Package(pkg)) => {
             let entries =
@@ -1019,7 +1037,27 @@ fn control_describe_shallow_namespace_item_works() {
     insta::assert_snapshot!(output);
 }
 
-use crate::describe_command::suggest_similar;
+fn suggest_similar(
+    db: &ProjectDatabase,
+    root: baml_db::SourceRoot,
+    name: &str,
+    limit: usize,
+) -> Vec<String> {
+    let files = baml_compiler2_hir::compiler2_all_files(db);
+    let viewers = [Viewer {
+        root,
+        name: String::new(),
+    }];
+    let lookup = Lookup {
+        db,
+        files: &files,
+        members: &viewers,
+        viewers: &viewers,
+        reach: Reach::Package,
+    };
+    let suggestions = lookup.suggestions(name, limit);
+    suggestions.into_iter().map(|(path, _)| path).collect()
+}
 
 #[test]
 fn suggest_typo_in_item_name() {
@@ -1182,10 +1220,11 @@ fn render_describe_alias_string() {
 #[test]
 fn dispatch_lowercase_aliases_resolve_to_items() {
     let db = simple_project();
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
     for alias in ["string", "int", "bigint", "float", "bool", "image", "json"] {
         assert!(
             matches!(
-                dispatch(&db, package(&db), alias),
+                dispatch(&db, package(&db), &files, alias),
                 Some(ResolvedTarget::Item(_))
             ),
             "alias `{alias}` should resolve to a builtin class item"
@@ -1544,10 +1583,11 @@ fn render_keyword_patterns() {
 #[test]
 fn dispatch_defer_and_cleanup_resolve_to_keyword() {
     let db = simple_project();
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
     for name in ["defer", "cleanup"] {
         assert!(
             matches!(
-                dispatch(&db, package(&db), name),
+                dispatch(&db, package(&db), &files, name),
                 Some(ResolvedTarget::Keyword(_))
             ),
             "`{name}` should resolve to a keyword topic, not fall through to 'No symbol found'"
@@ -1558,10 +1598,11 @@ fn dispatch_defer_and_cleanup_resolve_to_keyword() {
 #[test]
 fn dispatch_language_topic_resolves_to_keyword() {
     let db = simple_project();
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
     for name in ["python", "typescript", "baml_sdk", "patterns", "pattern"] {
         assert!(
             matches!(
-                dispatch(&db, package(&db), name),
+                dispatch(&db, package(&db), &files, name),
                 Some(ResolvedTarget::Keyword(_))
             ),
             "`{name}` should resolve to a keyword topic"
@@ -1572,10 +1613,11 @@ fn dispatch_language_topic_resolves_to_keyword() {
 #[test]
 fn dispatch_schema_attributes_and_intrinsic_types_resolve_to_topics() {
     let db = simple_project();
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
     for name in ["alias", "description", "skip", "void", "never", "unknown"] {
         assert!(
             matches!(
-                dispatch(&db, package(&db), name),
+                dispatch(&db, package(&db), &files, name),
                 Some(ResolvedTarget::Keyword(_))
             ),
             "`baml describe {name}` should resolve to a shared language topic"
@@ -1833,21 +1875,11 @@ function use_counter() -> int {
     let with_refs = capture_description(&db, desc, 60);
     assert!(with_refs.contains("references ("), "{with_refs}");
 
-    let mut buf = Vec::new();
-    crate::describe_command::write_description_with_options(
-        &mut buf,
-        &plain(),
-        &db,
-        desc,
-        60,
-        Path::new("/test"),
-        crate::describe_command::DescribeOptions {
-            include_refs: false,
-            full_body: false,
-        },
-    )
-    .unwrap();
-    let without_refs = String::from_utf8(buf).unwrap();
+    let options = DescribeOptions {
+        include_refs: false,
+        full_body: false,
+    };
+    let without_refs = capture_with(&plain(), &db, desc, 60, options);
     assert!(
         !without_refs.contains("references ("),
         "expected --no-refs to omit references section:\n{without_refs}"
@@ -1875,21 +1907,11 @@ fn full_body_flag_shows_entire_body_without_truncation() {
         "expected default tight budget to truncate long function:\n{default_out}"
     );
 
-    let mut buf = Vec::new();
-    crate::describe_command::write_description_with_options(
-        &mut buf,
-        &plain(),
-        &db,
-        desc,
-        20,
-        Path::new("/test"),
-        crate::describe_command::DescribeOptions {
-            include_refs: false,
-            full_body: true,
-        },
-    )
-    .unwrap();
-    let full_out = String::from_utf8(buf).unwrap();
+    let options = DescribeOptions {
+        include_refs: false,
+        full_body: true,
+    };
+    let full_out = capture_with(&plain(), &db, desc, 20, options);
     assert!(
         !full_out.contains("skipped") && !full_out.contains("[INFO] showing"),
         "expected --body to render full function without truncation:\n{full_out}"

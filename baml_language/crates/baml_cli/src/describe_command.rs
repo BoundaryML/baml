@@ -1,14 +1,21 @@
 #![allow(clippy::print_stderr)]
 
 use std::{
+    collections::HashSet,
     io::{self, Write},
     path::PathBuf,
 };
 
 use anyhow::Result;
-use baml_db::{ProjectDatabase, SourceFile, SourceRoot, baml_compiler2_hir};
+use baml_db::{
+    Name, ProjectDatabase, SourceFile, SourceRoot, SourceRootKind,
+    baml_compiler2_hir::{
+        self,
+        package::{ROOT_SEGMENT, dependency_named, package_items, path_package},
+    },
+};
 use baml_ide::{
-    ResolvedTarget, SymbolDescription, describe,
+    Internals, ListingEntry, ResolvedTarget, SymbolDescription, SymbolKind, describe,
     metrics::{declaration_source, written_place},
 };
 use clap::Args;
@@ -106,7 +113,7 @@ pub struct DescribeArgs {
     pub limit: Option<u16>,
 }
 
-const DEFAULT_LIMIT: u16 = 30;
+const DEFAULT_LIMIT: usize = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DescribeOptions {
@@ -135,10 +142,13 @@ enum Found {
     Nothing,
     Search(Vec<baml_ide::SearchHit>),
     Keyword(String),
-    Listing(Vec<baml_ide::ListingEntry>),
+    Listing(Vec<ListingEntry>),
     Export(serde_json::Value),
-    One(Box<SymbolDescription>),
-    Many(Vec<SymbolDescription>),
+    Symbols {
+        descs: Vec<SymbolDescription>,
+        /// In JSON, a list even of one: what a bare name matched.
+        list: bool,
+    },
 }
 
 impl Serialize for DescribeReport {
@@ -158,8 +168,10 @@ impl Serialize for DescribeReport {
             Found::Keyword(name) => render_keyword_json(name).serialize(serializer),
             Found::Listing(entries) => listing_to_json(entries, &self.root).serialize(serializer),
             Found::Export(export) => export.serialize(serializer),
-            Found::One(desc) => describe(desc).serialize(serializer),
-            Found::Many(descs) => serializer.collect_seq(descs.iter().map(describe)),
+            Found::Symbols { descs, list: false } if descs.len() == 1 => {
+                describe(&descs[0]).serialize(serializer)
+            }
+            Found::Symbols { descs, .. } => serializer.collect_seq(descs.iter().map(describe)),
         }
     }
 }
@@ -171,7 +183,7 @@ impl Report for DescribeReport {
     }
 
     fn text(&self, mut out: &mut dyn Write, style: &Style) -> io::Result<()> {
-        let limit = self.limit.unwrap_or(usize::from(DEFAULT_LIMIT));
+        let limit = self.limit.unwrap_or(DEFAULT_LIMIT);
         match &self.found {
             Found::Nothing | Found::Export(_) => Ok(()),
             Found::Search(hits) => {
@@ -199,16 +211,7 @@ impl Report for DescribeReport {
                 }
                 Ok(())
             }
-            Found::One(desc) => write_description_with_options(
-                &mut out,
-                style,
-                &self.db,
-                desc,
-                limit,
-                &self.root,
-                self.options,
-            ),
-            Found::Many(descs) => {
+            Found::Symbols { descs, .. } => {
                 for (i, desc) in descs.iter().enumerate() {
                     if i > 0 {
                         writeln!(out)?;
@@ -229,402 +232,498 @@ impl Report for DescribeReport {
     }
 }
 
-pub fn suggest_similar(
-    db: &ProjectDatabase,
-    viewer: SourceRoot,
-    name: &str,
-    limit: usize,
-) -> Vec<String> {
-    suggest_similar_kinded(db, viewer, name, limit)
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect()
+/// A package that names are looked up from.
+pub(crate) struct Viewer {
+    pub(crate) root: SourceRoot,
+    /// What `--workspace` calls the package: the first segment of its paths.
+    /// Empty in a plain `describe`, whose paths start inside the package.
+    pub(crate) name: String,
 }
 
-pub fn suggest_similar_kinded(
-    db: &ProjectDatabase,
-    viewer: SourceRoot,
-    name: &str,
-    limit: usize,
-) -> Vec<(String, Option<baml_ide::DefinitionKind>)> {
-    use baml_compiler2_hir::package::package_items;
-
-    type Kind = Option<baml_ide::DefinitionKind>;
-    let mut all_paths: Vec<(String, Kind)> = Vec::new();
-
-    // A suggestion is a suggestion, so the stdlib's internal helpers stay
-    // out of it — unless the name that failed to resolve reached for one,
-    // which is exactly when suggesting its neighbours helps.
-    let internals = baml_ide::Internals::for_query(name);
-
-    for entry in baml_ide::list_package_items(db, viewer, viewer, internals) {
-        all_paths.push((entry.fqn(), Some(entry.kind)));
-    }
-    let own_items = package_items(db, viewer);
-    for ns_path in own_items.namespaces.keys() {
-        if !ns_path.is_empty() {
-            all_paths.push((
-                ns_path
-                    .iter()
-                    .map(baml_db::Name::as_str)
-                    .collect::<Vec<_>>()
-                    .join("."),
-                None,
-            ));
-        }
-    }
-
-    for dependency in viewer.dependencies(db) {
-        let (pkg_name, pkg) = (&dependency.name, dependency.root);
-        all_paths.push((pkg_name.as_str().to_string(), None));
-        for entry in baml_ide::list_package_items(db, viewer, pkg, internals) {
-            all_paths.push((entry.fqn(), Some(entry.kind)));
-        }
-        let pkg_info = package_items(db, pkg);
-        for ns_path in pkg_info.namespaces.keys() {
-            if !ns_path.is_empty() {
-                let dotted = ns_path
-                    .iter()
-                    .map(baml_db::Name::as_str)
-                    .collect::<Vec<_>>()
-                    .join(".");
-                all_paths.push((format!("{}.{dotted}", pkg_name.as_str()), None));
-            }
-        }
-    }
-
-    // Match case-insensitively: agents shouldn't need to remember casing to
-    // get a useful "did you mean?" hint. `strsim::jaro_winkler` is case-
-    // sensitive, so we lowercase both sides before scoring.
-    let needle_lower = name.to_ascii_lowercase();
-    let mut scored: Vec<(f64, String, Kind)> = all_paths
-        .into_iter()
-        .map(|(p, kind)| {
-            let p_lower = p.to_ascii_lowercase();
-            let leaf_lower = p_lower.rsplit('.').next().unwrap_or(&p_lower);
-            let mut score = strsim::jaro_winkler(&p_lower, &needle_lower)
-                .max(strsim::jaro_winkler(leaf_lower, &needle_lower));
-            if p_lower.contains(&needle_lower) {
-                score += 0.15;
-            }
-            (score, p, kind)
-        })
-        .filter(|(s, _, _)| *s > 0.7)
-        .collect();
-
-    scored.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.1.cmp(&b.1))
-    });
-    scored.dedup_by(|a, b| a.1 == b.1);
-    scored
-        .into_iter()
-        .take(limit)
-        .map(|(_, p, kind)| (p, kind))
-        .collect()
+/// How far a name is looked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// One package and everything it can name.
+    Package,
+    /// Every member of the workspace and everything they can name.
+    Workspace,
+    /// The member that the name started with, and nothing outside its paths.
+    Member,
 }
 
-fn print_did_you_mean(db: &ProjectDatabase, viewer: SourceRoot, name: &str) {
-    let suggestions = suggest_similar_kinded(db, viewer, name, 5);
-    if !suggestions.is_empty() {
-        eprintln!();
-        eprintln!("did you mean:");
-        let painter = crate::paint::Painter::stderr();
-        for (s, kind) in suggestions {
-            eprintln!("  {}", painter.fqn_opt(&s, kind));
-        }
-    }
+/// Finds what a name means to `viewers`, and spells every path it returns so
+/// that the same command finds it again.
+#[derive(Clone, Copy)]
+pub(crate) struct Lookup<'a> {
+    pub(crate) db: &'a ProjectDatabase,
+    pub(crate) files: &'a [SourceFile],
+    /// Every package that has a name of its own in paths.
+    pub(crate) members: &'a [Viewer],
+    /// The members to look from. Never empty.
+    pub(crate) viewers: &'a [Viewer],
+    pub(crate) reach: Reach,
 }
 
-/// Returns `true` when `name` resolves to a real keyword topic or existing
-/// built-in type / built-in member (excluding non-existent dotted members like
-/// `string.custom_str` so a workspace member named `string` is not shadowed).
-fn builtin_target_exists(
-    db: &ProjectDatabase,
-    viewer: SourceRoot,
-    all_files: &[baml_db::SourceFile],
-    name: &str,
-) -> bool {
-    baml_builtins2::has_describe_topic(name)
-        || match baml_ide::resolve_builtin_type_target(db, name) {
-            Some(ResolvedTarget::Member {
-                parent,
-                member_name,
-            }) => {
-                !describe::describe_item_member(db, viewer, all_files, parent, member_name.as_str())
-                    .is_empty()
-            }
-            Some(_) => true,
-            None => false,
-        }
-}
-
-/// Returns the workspace-addressable prefix (`<member>` or `<member>.root`)
-/// for a local item path inside `member_root`, inserting `.root` whenever the
-/// leading segment is shadowed by a dependency edge on `member_root`, is
-/// `"root"`, or `<member>.<local_path>` would be hijacked by an existing
-/// built-in topic/member (e.g. member `string` defining `length` →
-/// `string.root.length`).
-fn workspace_local_prefix(
-    db: &ProjectDatabase,
-    member_root: SourceRoot,
-    all_files: &[baml_db::SourceFile],
-    member_name: &str,
-    local_path: &str,
-) -> String {
-    let first_seg = local_path.split('.').next().unwrap_or(local_path);
-    let names_package =
-        baml_compiler2_hir::package::path_package(db, member_root, &baml_db::Name::new(first_seg))
-            .is_some();
-    let candidate = format!("{member_name}.{local_path}");
-    if names_package || builtin_target_exists(db, member_root, all_files, &candidate) {
-        format!(
-            "{member_name}.{}",
-            baml_compiler2_hir::package::ROOT_SEGMENT
-        )
-    } else {
-        member_name.to_string()
-    }
-}
-
-fn qualify_workspace_local_path(
-    db: &ProjectDatabase,
-    member_root: SourceRoot,
-    all_files: &[baml_db::SourceFile],
-    member_name: &str,
-    local_path: &str,
-) -> String {
-    let prefix = workspace_local_prefix(db, member_root, all_files, member_name, local_path);
-    format!("{prefix}.{local_path}")
-}
-
-#[allow(clippy::too_many_arguments)]
-fn qualify_workspace_listing_entry(
-    db: &ProjectDatabase,
-    viewer_root: SourceRoot,
-    viewer_name: &str,
-    listed_root: SourceRoot,
-    member_roots: &[SourceRoot],
-    member_names: &[String],
-    all_files: &[baml_db::SourceFile],
-    entry: &mut baml_ide::ListingEntry,
-) {
-    if let Some(owner_idx) = member_roots.iter().position(|&r| r == listed_root) {
-        let owner_name = &member_names[owner_idx];
-        let local_path = if entry.ns_path.is_empty() {
-            entry.item_name.as_str().to_string()
-        } else {
-            let parts: Vec<&str> = entry.ns_path.iter().map(baml_db::Name::as_str).collect();
-            format!("{}.{}", parts.join("."), entry.item_name.as_str())
+impl<'a> Lookup<'a> {
+    fn describe(&self, name: &str, json: bool) -> Result<Found> {
+        let internals = Internals::for_query(name);
+        let db = self.db;
+        let items = |viewer: &Viewer, package| {
+            let entries = baml_ide::list_package_items(db, viewer.root, package, internals);
+            self.addressed(viewer, package, entries)
         };
-        let prefix = workspace_local_prefix(db, listed_root, all_files, owner_name, &local_path);
-        entry.package_name = baml_db::Name::new(prefix);
-        entry.is_own = false;
-    } else if listed_root.kind(db) != baml_db::SourceRootKind::Stdlib {
-        // Use the manifest dependency edge name on `viewer_root` rather than
-        // `Viewpoint`'s display label so shadowed aliases still resolve.
-        let edge_name = viewer_root
-            .dependencies(db)
-            .iter()
-            .find(|d| d.root == listed_root)
-            .map(|d| d.name.as_str())
-            .unwrap_or_else(|| entry.package_name.as_str());
-        entry.package_name = baml_db::Name::new(format!("{viewer_name}.{edge_name}"));
-        entry.is_own = false;
-    }
-}
+        if name.is_empty() && self.reach == Reach::Workspace {
+            let entries = self.viewers.iter().flat_map(|one| items(one, one.root));
+            return Ok(listing(entries.collect(), "no symbols found"));
+        }
 
-fn print_did_you_mean_workspace(
-    db: &ProjectDatabase,
-    viewers: &[SourceRoot],
-    member_names: &[String],
-    name: &str,
-) {
-    use baml_compiler2_hir::package::package_items;
-
-    type Kind = Option<baml_ide::DefinitionKind>;
-    let all_files = baml_compiler2_hir::compiler2_all_files(db);
-    let internals = baml_ide::Internals::for_query(name);
-    let member_set: std::collections::HashSet<SourceRoot> = viewers.iter().copied().collect();
-    let mut seen_deps: std::collections::HashSet<SourceRoot> = member_set.clone();
-    let mut all_paths: Vec<(String, Kind)> = Vec::new();
-
-    for (&viewer, member_name) in viewers.iter().zip(member_names.iter()) {
-        // Suggest `<member>.root` when a builtin owns the bare package spelling
-        // (e.g. a member named `string`) so pasting the hint back opens the
-        // member package rather than the builtin type.
-        let pkg_suggestion = if builtin_target_exists(db, viewer, &all_files, member_name) {
-            format!(
-                "{member_name}.{}",
-                baml_compiler2_hir::package::ROOT_SEGMENT
-            )
+        // Builtins come before members, so that a member called `string` does
+        // not take `string.length`, and members before what they contain.
+        let primary = &self.viewers[0];
+        let mut targets: Vec<(&Viewer, ResolvedTarget<'_>)> = Vec::new();
+        if self.reach != Reach::Member
+            && let Some(target) = builtin_target(db, primary.root, self.files, name)
+        {
+            targets.push((primary, target));
         } else {
-            member_name.clone()
-        };
-        all_paths.push((pkg_suggestion, None));
-        for entry in baml_ide::list_package_items(db, viewer, viewer, internals) {
-            let local_path = entry.fqn();
-            all_paths.push((
-                qualify_workspace_local_path(db, viewer, &all_files, member_name, &local_path),
-                Some(entry.kind),
-            ));
-        }
-        let own_items = package_items(db, viewer);
-        for ns_path in own_items.namespaces.keys() {
-            if !ns_path.is_empty() {
-                let dotted = ns_path
-                    .iter()
-                    .map(baml_db::Name::as_str)
-                    .collect::<Vec<_>>()
-                    .join(".");
-                all_paths.push((
-                    qualify_workspace_local_path(db, viewer, &all_files, member_name, &dotted),
-                    None,
-                ));
+            let (first, rest) = name.split_once('.').unwrap_or((name, ""));
+            if self.reach == Reach::Workspace
+                && let Some(member) = self.viewers.iter().find(|one| one.name == first)
+            {
+                let member = Lookup {
+                    viewers: std::slice::from_ref(member),
+                    reach: Reach::Member,
+                    ..*self
+                };
+                return member.describe(rest, json);
+            }
+            for viewer in self.viewers {
+                targets.extend(resolve_path(db, viewer.root, name).map(|found| (viewer, found)));
+            }
+            if targets.is_empty() && self.reach != Reach::Member {
+                targets
+                    .extend(resolve_unqualified_builtin_member(db, name).map(|it| (primary, it)));
             }
         }
-        for dependency in viewer.dependencies(db) {
-            if !seen_deps.insert(dependency.root) {
-                continue;
-            }
-            let is_stdlib = dependency.root.kind(db) == baml_db::SourceRootKind::Stdlib;
-            let pkg_prefix = if is_stdlib {
-                dependency.name.as_str().to_string()
-            } else {
-                format!("{member_name}.{}", dependency.name.as_str())
-            };
-            all_paths.push((pkg_prefix.clone(), None));
-            for mut entry in baml_ide::list_package_items(db, viewer, dependency.root, internals) {
-                if !is_stdlib {
-                    entry.package_name = baml_db::Name::new(&pkg_prefix);
-                    entry.is_own = false;
-                }
-                all_paths.push((entry.fqn(), Some(entry.kind)));
-            }
-            let pkg_info = package_items(db, dependency.root);
-            for ns_path in pkg_info.namespaces.keys() {
-                if !ns_path.is_empty() {
-                    let dotted = ns_path
+
+        let mut descs: Vec<SymbolDescription> = Vec::new();
+        let mut packages: Vec<(&Viewer, SourceRoot)> = Vec::new();
+        let mut namespaces: Vec<(&Viewer, SourceRoot, Vec<Name>)> = Vec::new();
+        for (viewer, target) in targets {
+            match target {
+                ResolvedTarget::Keyword(keyword) => return Ok(Found::Keyword(keyword)),
+                ResolvedTarget::Package(package) => packages.push((viewer, package)),
+                ResolvedTarget::Namespace { package, ns_path } => {
+                    if !namespaces
                         .iter()
-                        .map(baml_db::Name::as_str)
-                        .collect::<Vec<_>>()
-                        .join(".");
-                    all_paths.push((format!("{pkg_prefix}.{dotted}"), None));
+                        .any(|(_, other, path)| *other == package && *path == ns_path)
+                    {
+                        namespaces.push((viewer, package, ns_path));
+                    }
+                }
+                ResolvedTarget::Item(def) => descs.extend(describe::describe_by_definition(
+                    db,
+                    viewer.root,
+                    self.files,
+                    def,
+                )),
+                // Several impls of the class can provide a method of this
+                // name; each description carries its block's head.
+                ResolvedTarget::Member {
+                    parent,
+                    member_name,
+                } => descs.extend(describe::describe_item_member(
+                    db,
+                    viewer.root,
+                    self.files,
+                    parent,
+                    member_name.as_str(),
+                )),
+            }
+        }
+
+        if !descs.is_empty() {
+            // Two members can reach one item.
+            let mut seen = HashSet::new();
+            descs.retain(|desc| seen.insert((desc.file, desc.item_range)));
+            return Ok(Found::Symbols { descs, list: false });
+        }
+        if let Some(&(viewer, package)) = packages.first() {
+            if packages.iter().any(|(_, other)| *other != package) {
+                let paths: Vec<String> = packages
+                    .iter()
+                    .map(|(viewer, _)| format!("`{}.{name}`", viewer.name))
+                    .collect();
+                eprintln!(
+                    "ambiguous package alias `{name}` refers to multiple packages; \
+                     specify one of: {}",
+                    paths.join(", ")
+                );
+                return Ok(Found::Nothing);
+            }
+            if json {
+                let export = baml_ide::export_package(db, viewer.root, package);
+                return Ok(Found::Export(serde_json::to_value(&export)?));
+            }
+            // The package took the name from an item of the viewer's own.
+            if package != viewer.root && baml_ide::resolve_target(db, viewer.root, name).is_some() {
+                let flag = match self.reach {
+                    Reach::Package => "",
+                    Reach::Workspace | Reach::Member => "--workspace ",
+                };
+                eprintln!(
+                    "note: your project also defines `{name}`. \
+                     Use `baml describe {flag}{}` to see your definition.",
+                    self.address(self.members, viewer, viewer.root, name)
+                );
+            }
+            return Ok(listing(items(viewer, package), "no symbols found"));
+        }
+        if !namespaces.is_empty() {
+            let entries = namespaces.iter().flat_map(|(viewer, package, ns_path)| {
+                let entries =
+                    baml_ide::list_namespace_items(db, viewer.root, *package, ns_path, internals);
+                self.addressed(viewer, *package, entries.unwrap_or_default())
+            });
+            return Ok(listing(entries.collect(), "no symbols found in namespace"));
+        }
+
+        let descs = self.exact_name(name);
+        if descs.is_empty() {
+            eprintln!("no symbol found: {name}");
+            self.print_did_you_mean(name);
+            return Ok(Found::Nothing);
+        }
+        Ok(Found::Symbols {
+            descs,
+            list: self.reach != Reach::Workspace,
+        })
+    }
+
+    /// Every symbol called `name`, wherever it is: an unqualified name may live
+    /// in any namespace of any package (`Point` declared under `shapes/`), or
+    /// be a local (parameter, let binding).
+    fn exact_name(&self, name: &str) -> Vec<SymbolDescription> {
+        let mut descs = Vec::new();
+        if self.reach != Reach::Package {
+            // Each member describes its own, which keeps the bodies.
+            for viewer in self.viewers {
+                let files = viewer.root.files(self.db);
+                descs.extend(describe::describe(self.db, viewer.root, files, name));
+            }
+            // `describe` prefers items to members and members to locals within
+            // one package; this does so across packages.
+            let tier = |desc: &SymbolDescription| match desc.kind {
+                SymbolKind::Local { .. } => 2,
+                SymbolKind::Member { .. } => 1,
+                _ => 0,
+            };
+            let best = descs.iter().map(tier).min();
+            descs.retain(|desc| Some(tier(desc)) == best);
+        }
+        if descs.is_empty() && self.reach != Reach::Member {
+            descs = describe::describe(self.db, self.viewers[0].root, self.files, name);
+        }
+        descs
+    }
+
+    /// Search names and docstrings, best match first.
+    fn search(&self, query: &str, limit: usize) -> Vec<baml_ide::SearchHit> {
+        let mut hits = Vec::new();
+        let mut seen = HashSet::new();
+        for (viewer, package) in self.packages() {
+            let found =
+                baml_ide::search_ranked(self.db, viewer.root, &[package], query, usize::MAX);
+            for mut hit in found {
+                self.address_hit(viewer, package, &mut hit);
+                // One type can have several impls with the same method.
+                if seen.insert((hit.kind, hit.path.clone(), hit.summary.clone())) {
+                    hits.push(hit);
                 }
             }
         }
+        hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
+        hits.truncate(limit);
+        if hits.is_empty() {
+            // Not an error: "nothing does this" is a real answer about the
+            // standard library, and the caller asked a question rather than
+            // named something that should exist. Fall back to the name
+            // suggestions, which are fuzzy where this is literal: a query
+            // for `iterate` matches no docstring, because they all say
+            // "iterator", but it is close enough to a name to be offered.
+            eprintln!("no symbol matches: {query}");
+            self.print_did_you_mean(query);
+        }
+        hits
     }
 
-    let needle_lower = name.to_ascii_lowercase();
-    let mut scored: Vec<(f64, String, Kind)> = all_paths
-        .into_iter()
-        .map(|(p, kind)| {
-            let p_lower = p.to_ascii_lowercase();
-            let leaf_lower = p_lower.rsplit('.').next().unwrap_or(&p_lower);
-            let mut score = strsim::jaro_winkler(&p_lower, &needle_lower)
-                .max(strsim::jaro_winkler(leaf_lower, &needle_lower));
-            if p_lower.contains(&needle_lower) {
-                score += 0.15;
+    fn print_did_you_mean(&self, name: &str) {
+        let suggestions = self.suggestions(name, 5);
+        if !suggestions.is_empty() {
+            eprintln!();
+            eprintln!("did you mean:");
+            let painter = crate::paint::Painter::stderr();
+            for (path, kind) in suggestions {
+                eprintln!("  {}", painter.fqn_opt(&path, kind));
             }
-            (score, p, kind)
-        })
-        .filter(|(s, _, _)| *s > 0.7)
-        .collect();
-
-    scored.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.1.cmp(&b.1))
-    });
-    scored.dedup_by(|a, b| a.1 == b.1);
-    scored.truncate(5);
-
-    if !scored.is_empty() {
-        eprintln!();
-        eprintln!("did you mean:");
-        let painter = crate::paint::Painter::stderr();
-        for (_, s, kind) in scored {
-            eprintln!("  {}", painter.fqn_opt(&s, kind));
         }
     }
+
+    /// Up to `limit` paths that look like `name`, the closest first. A
+    /// namespace or package has no kind.
+    pub(crate) fn suggestions(
+        &self,
+        name: &str,
+        limit: usize,
+    ) -> Vec<(String, Option<baml_ide::DefinitionKind>)> {
+        // A suggestion is a suggestion, so the stdlib's internal helpers stay
+        // out of it — unless the name that failed to resolve reached for one,
+        // which is exactly when suggesting its neighbours helps.
+        let internals = Internals::for_query(name);
+        let mut paths = Vec::new();
+        for (viewer, package) in self.packages() {
+            let address = |local: &str| self.address(self.viewers, viewer, package, local);
+            paths.push((address(""), None));
+            for entry in baml_ide::list_package_items(self.db, viewer.root, package, internals) {
+                paths.push((address(&local_path(&entry)), Some(entry.kind)));
+            }
+            for ns_path in package_items(self.db, package).namespaces.keys() {
+                if !ns_path.is_empty() {
+                    paths.push((address(&dotted(ns_path)), None));
+                }
+            }
+        }
+
+        // Match case-insensitively: agents shouldn't need to remember casing to
+        // get a useful "did you mean?" hint. `strsim::jaro_winkler` is case-
+        // sensitive, so we lowercase both sides before scoring.
+        let needle = name.to_ascii_lowercase();
+        let mut scored: Vec<_> = paths
+            .into_iter()
+            .filter(|(path, _)| !path.is_empty())
+            .map(|(path, kind)| {
+                let lower = path.to_ascii_lowercase();
+                let leaf = lower.rsplit('.').next().unwrap_or(&lower);
+                // The leaf is what a reader who does not know the namespace
+                // types. Substring presence is an extra boost for a name that
+                // is only the start of one.
+                let mut score =
+                    strsim::jaro_winkler(&lower, &needle).max(strsim::jaro_winkler(leaf, &needle));
+                if lower.contains(&needle) {
+                    score += 0.15;
+                }
+                (score, path, kind)
+            })
+            .filter(|(score, _, _)| *score > 0.7)
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.dedup_by(|a, b| a.1 == b.1);
+        scored.truncate(limit);
+        scored
+            .into_iter()
+            .map(|(_, path, kind)| (path, kind))
+            .collect()
+    }
+
+    /// Each package that the viewers reach by name, once, with the first viewer
+    /// that reaches it. A viewer's own package is always reached by itself.
+    fn packages(&self) -> Vec<(&'a Viewer, SourceRoot)> {
+        let mut packages: Vec<_> = self.viewers.iter().map(|one| (one, one.root)).collect();
+        for viewer in self.viewers {
+            for dependency in viewer.root.dependencies(self.db) {
+                if packages.iter().all(|(_, seen)| *seen != dependency.root) {
+                    packages.push((viewer, dependency.root));
+                }
+            }
+        }
+        packages
+    }
+
+    /// The path that finds `local`, a path inside `package`, when `viewer` is
+    /// the one that reached it. With no `local`, the path of the package.
+    fn address(
+        &self,
+        owners: &[Viewer],
+        viewer: &Viewer,
+        package: SourceRoot,
+        local: &str,
+    ) -> String {
+        join(&self.prefix(owners, viewer, package, local), local)
+    }
+
+    /// What [`Self::address`] puts before `local`: the name of the package if it
+    /// is one of `owners`, else the name `viewer` reaches it by. `root` follows
+    /// the name of an owner when the path would mean something else without it:
+    /// a dependency (`desk.root.identity`), or a builtin (`string.root.length`).
+    fn prefix(
+        &self,
+        owners: &[Viewer],
+        viewer: &Viewer,
+        package: SourceRoot,
+        local: &str,
+    ) -> String {
+        if let Some(owner) = owners.iter().find(|one| one.root == package) {
+            let first = Name::new(local.split('.').next().unwrap_or(local));
+            let captured = path_package(self.db, package, &first).is_some()
+                || builtin_target(self.db, package, self.files, &join(&owner.name, local))
+                    .is_some();
+            return join(&owner.name, if captured { ROOT_SEGMENT } else { "" });
+        }
+        // The edge, since the label of a package is not always a name that
+        // reaches it.
+        let edge = viewer
+            .root
+            .dependencies(self.db)
+            .iter()
+            .find(|dependency| dependency.root == package)
+            .map_or_else(
+                || baml_ide::render::package_address(self.db, viewer.root, package),
+                |dependency| dependency.name.clone(),
+            );
+        if package.kind(self.db) == SourceRootKind::Stdlib {
+            edge.to_string()
+        } else {
+            join(&viewer.name, edge.as_str())
+        }
+    }
+
+    fn addressed(
+        &self,
+        viewer: &Viewer,
+        package: SourceRoot,
+        mut entries: Vec<ListingEntry>,
+    ) -> Vec<ListingEntry> {
+        for entry in &mut entries {
+            let prefix = self.prefix(self.members, viewer, package, &local_path(entry));
+            entry.is_own = prefix.is_empty();
+            entry.package_name = Name::new(prefix);
+        }
+        entries
+    }
+
+    /// Search spells the viewer's own items `root.<item>`, and the ones of a
+    /// dependency `<edge>.<item>`. Neither has the member that `--workspace`
+    /// needs.
+    fn address_hit(&self, viewer: &Viewer, package: SourceRoot, hit: &mut baml_ide::SearchHit) {
+        let own = package == viewer.root;
+        if package.kind(self.db) == SourceRootKind::Stdlib || (own && viewer.name.is_empty()) {
+            return;
+        }
+        let shown = if own {
+            Name::new(ROOT_SEGMENT)
+        } else {
+            baml_ide::render::package_address(self.db, viewer.root, package)
+        };
+        // A method of a free `implement` block is `<Receiver>.<method>`, with no
+        // package, even when the receiver is called what the package is.
+        let local = hit
+            .path
+            .strip_prefix(shown.as_str())
+            .and_then(|path| path.strip_prefix('.'))
+            .filter(|path| hit.kind != "method" || path.contains('.'));
+        // `T[].sort` is no path.
+        if let Some(local) = local.or((!hit.path.contains('[')).then_some(&hit.path)) {
+            hit.path = self.address(self.viewers, viewer, package, local);
+        }
+    }
+}
+
+fn listing(entries: Vec<ListingEntry>, none: &str) -> Found {
+    if entries.is_empty() {
+        eprintln!("{none}");
+        return Found::Nothing;
+    }
+    Found::Listing(entries)
+}
+
+/// `left.right`, or the one that is not empty.
+fn join(left: &str, right: &str) -> String {
+    let dot = if left.is_empty() || right.is_empty() {
+        ""
+    } else {
+        "."
+    };
+    format!("{left}{dot}{right}")
+}
+
+fn dotted(names: &[Name]) -> String {
+    names.iter().map(Name::as_str).collect::<Vec<_>>().join(".")
+}
+
+/// The path of `entry` inside its package.
+fn local_path(entry: &ListingEntry) -> String {
+    join(&dotted(&entry.ns_path), entry.item_name.as_str())
 }
 
 /// Dispatch a name string to a `ResolvedTarget`, resolving from `viewer` —
 /// the user's package.
 ///
-/// Handles the package-name prefix routing (the viewer's own package vs. the
-/// packages it reaches by name) and delegates within-package path resolution
-/// to `baml_ide::resolve_target`.
-///
 /// - Empty string or `"root"` → `Package(viewer)`
 /// - `"baml"` → `Package(baml)`
 /// - `"baml.env"` → `resolve_target(baml_pkg, "env")` → `Namespace`
 /// - `"foo.bar.Baz"` → `resolve_target(viewer, "foo.bar.Baz")` → `Item`
-pub fn dispatch<'db>(
+pub(crate) fn dispatch<'db>(
     db: &'db ProjectDatabase,
     viewer: SourceRoot,
+    files: &[SourceFile],
     name: &str,
 ) -> Option<ResolvedTarget<'db>> {
-    dispatch_with_options(db, viewer, name, true)
+    builtin_target(db, viewer, files, name)
+        .or_else(|| resolve_path(db, viewer, name))
+        .or_else(|| resolve_unqualified_builtin_member(db, name))
 }
 
-fn dispatch_with_options<'db>(
+/// What `name` means before any package is asked: a lowercase type, a member of
+/// one, or a language topic.
+fn builtin_target<'db>(
+    db: &'db ProjectDatabase,
+    viewer: SourceRoot,
+    files: &[SourceFile],
+    name: &str,
+) -> Option<ResolvedTarget<'db>> {
+    // Lowercase primitive/keyword aliases resolve to their builtin `baml`
+    // companion class — `string` → `baml.String`, `image` → `baml.media.Image`,
+    // `json` → `baml.json.json`. Also handles drilling into a member,
+    // `string.length` → `baml.String.length`. Checked before the keyword
+    // crosswalk so `baml describe string` shows the class (with its methods),
+    // not keyword docs.
+    baml_ide::resolve_builtin_type_target(db, name)
+        // A member that the type does not have leaves the name to a package or
+        // namespace called `string`.
+        .filter(|target| match target {
+            ResolvedTarget::Member {
+                parent,
+                member_name,
+            } => !describe::describe_item_member(db, viewer, files, *parent, member_name.as_str())
+                .is_empty(),
+            _ => true,
+        })
+        .or_else(|| {
+            baml_builtins2::has_describe_topic(name)
+                .then(|| ResolvedTarget::Keyword(name.to_string()))
+        })
+}
+
+/// What `name` means as a path from `viewer`, like one in its source: through
+/// `root`, a package it reaches by name, or its own namespaces.
+fn resolve_path<'db>(
     db: &'db ProjectDatabase,
     viewer: SourceRoot,
     name: &str,
-    allow_builtins: bool,
 ) -> Option<ResolvedTarget<'db>> {
-    if name.is_empty() {
+    if name.is_empty() || name == ROOT_SEGMENT {
         return Some(ResolvedTarget::Package(viewer));
     }
-
-    if allow_builtins {
-        // Lowercase primitive/keyword aliases resolve to their builtin `baml`
-        // companion class — `string` → `baml.String`, `image` → `baml.media.Image`,
-        // `json` → `baml.json.json`. Also handles drilling into a member,
-        // `string.length` → `baml.String.length`. Checked before the keyword
-        // crosswalk so `baml describe string` shows the class (with its methods),
-        // not keyword docs.
-        if let Some(target) = baml_ide::resolve_builtin_type_target(db, name) {
-            return Some(target);
-        }
-
-        if baml_builtins2::has_describe_topic(name) {
-            return Some(ResolvedTarget::Keyword(name.to_string()));
-        }
-    }
-
-    if name == baml_compiler2_hir::package::ROOT_SEGMENT {
-        return Some(ResolvedTarget::Package(viewer));
-    }
-
-    if let Some(rest) = name.strip_prefix("root.") {
+    let (first, rest) = name.split_once('.').unwrap_or((name, ""));
+    if first == ROOT_SEGMENT {
         return baml_ide::resolve_target(db, viewer, rest);
     }
-
-    let (first, rest) = name.split_once('.').unwrap_or((name, ""));
-
     // A package the viewer reaches by name shadows a namespace of its own
     // spelled the same.
-    if let Some(pkg) =
-        baml_compiler2_hir::package::dependency_named(db, viewer, &baml_db::Name::new(first))
-    {
-        return if rest.is_empty() {
-            Some(ResolvedTarget::Package(pkg))
-        } else {
-            baml_ide::resolve_target(db, pkg, rest)
-        };
-    }
-
-    if let Some(target) = baml_ide::resolve_target(db, viewer, name) {
-        return Some(target);
-    }
-
-    if allow_builtins {
-        resolve_unqualified_builtin_member(db, name)
-    } else {
-        None
+    match dependency_named(db, viewer, &Name::new(first)) {
+        Some(package) if rest.is_empty() => Some(ResolvedTarget::Package(package)),
+        Some(package) => baml_ide::resolve_target(db, package, rest),
+        None => baml_ide::resolve_target(db, viewer, name),
     }
 }
 
@@ -658,13 +757,8 @@ impl Command for DescribeArgs {
         // baml.String` works anywhere. An empty user-file set is therefore
         // expected, not an error; unresolved names still surface through
         // the per-target "No symbol found" + did-you-mean paths below.
-        let json = cx.format != OutputFormat::Text;
-        let options = DescribeOptions {
-            include_refs: !self.no_refs,
-            full_body: self.body,
-        };
         if self.workspace {
-            return self.in_workspace(cx, json, options);
+            return self.in_workspace(cx);
         }
         let session = match ProjectSession::open_lenient(
             cx.project_dir.as_deref(),
@@ -673,37 +767,21 @@ impl Command for DescribeArgs {
         ) {
             Ok(session) => session,
             Err(error) if self.package.package.is_none() => {
-                return self.in_stdlib(cx, json, options)?.ok_or(error);
+                self.stdlib_session(cx)?.ok_or(error)?
             }
             Err(error) => return Err(error),
         };
-        // Parallel index prime: describe queries the whole-package aggregates,
-        // which otherwise derive serially.
-        session.prime();
-        let (db, package, root) = (session.db, session.package, session.resolved.package.root);
-        let name = self.name.as_deref().unwrap_or("");
-        let (found, status) = self.find(&db, package, name, json)?;
-        Ok(Outcome::new(
-            DescribeReport {
-                db,
-                root,
-                limit: self.limit.map(usize::from),
-                options,
-                found,
-            },
-            status,
-        ))
+        let viewer = Viewer {
+            root: session.package,
+            name: String::new(),
+        };
+        let root = session.resolved.package.root;
+        self.look_up(cx, session.db, root, &[viewer], Reach::Package)
     }
 }
 
 impl DescribeArgs {
-    fn in_workspace(
-        &self,
-        cx: &CommandContext,
-        json: bool,
-        options: DescribeOptions,
-    ) -> Result<Outcome<DescribeReport>> {
-        let name = self.name.as_deref().unwrap_or("");
+    fn in_workspace(&self, cx: &CommandContext) -> Result<Outcome<DescribeReport>> {
         let scope = crate::project_load::Scope::open_lenient(cx.project_dir.as_deref())?;
         let display_root = scope
             .workspace
@@ -716,549 +794,99 @@ impl DescribeArgs {
             workspace: true,
         })?;
         let resolved = crate::project_load::read_packages_lenient(&selected)?;
-        let mut member_names = Vec::with_capacity(selected.len());
-        for pkg in &selected {
-            // Only admit a standalone package's name into the workspace selector
-            // namespace when it came from a validated manifest `[package].name`.
-            // A folder-derived fallback name (e.g. a manifestless or broken-manifest
-            // directory named `baml` or `team.demo`) stays scoped as `root` so it
-            // cannot capture `baml` or break dot-splitting.
-            let has_validated_name = pkg.text.is_some()
-                && pkg
-                    .manifest
-                    .package
-                    .as_ref()
-                    .and_then(|p| p.name.as_deref())
-                    .is_some()
-                && pkg.problems.is_empty();
-            let display_name = if is_standalone && !has_validated_name {
-                baml_compiler2_hir::package::ROOT_SEGMENT.to_string()
-            } else {
-                pkg.name.clone()
-            };
-            member_names.push(display_name);
-        }
-        let (db, member_roots) = crate::project_load::build_db_from_packages(&resolved)?;
-        let all_files = baml_compiler2_hir::compiler2_all_files(&db);
-        baml_db::prime_file_indexes_parallel(&db);
-
-        let primary = *member_roots
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("workspace has no packages"))?;
-
-        let (found, status) = if self.search {
-            let limit = match self.limit {
-                Some(limit) => usize::from(limit),
-                None if json => usize::MAX,
-                None => usize::from(DEFAULT_LIMIT),
-            };
-            let member_set: std::collections::HashSet<SourceRoot> =
-                member_roots.iter().copied().collect();
-            let mut seen_pkgs: std::collections::HashSet<SourceRoot> = member_set.clone();
-            let mut hits: Vec<baml_ide::SearchHit> = Vec::new();
-            let mut seen_hits: std::collections::HashSet<(&'static str, String)> =
-                std::collections::HashSet::new();
-
-            for (&root, member_name) in member_roots.iter().zip(member_names.iter()) {
-                for mut hit in baml_ide::search_ranked(&db, root, &[root], name, usize::MAX) {
-                    if let Some(rest) = hit.path.strip_prefix("root.") {
-                        hit.path =
-                            qualify_workspace_local_path(&db, root, &all_files, member_name, rest);
-                    } else if !hit.path.contains('[') {
-                        hit.path = qualify_workspace_local_path(
-                            &db,
-                            root,
-                            &all_files,
-                            member_name,
-                            &hit.path,
-                        );
-                    }
-                    if seen_hits.insert((hit.kind, hit.path.clone())) {
-                        hits.push(hit);
-                    }
-                }
-            }
-
-            for (&root, member_name) in member_roots.iter().zip(member_names.iter()) {
-                for dep in root.dependencies(&db) {
-                    if !seen_pkgs.insert(dep.root) {
-                        continue;
-                    }
-                    let is_stdlib = dep.root.kind(&db) == baml_db::SourceRootKind::Stdlib;
-                    let vp_prefix = baml_ide::render::package_address(&db, root, dep.root);
-                    for mut hit in baml_ide::search_ranked(&db, root, &[dep.root], name, usize::MAX)
-                    {
-                        if !is_stdlib {
-                            let rest_after_prefix = hit
-                                .path
-                                .strip_prefix(vp_prefix.as_str())
-                                .and_then(|s| s.strip_prefix('.'));
-                            // Ordinary dependency hits start with `<vp_prefix>.<item>`
-                            // (and member hits have >= 3 segments: `<vp_prefix>.<type>.<member>`).
-                            // Free `implement` methods emit `<Receiver>.<method>` without a
-                            // package prefix, so keep the receiver segment intact.
-                            if let Some(suffix) = rest_after_prefix
-                                .filter(|rest| hit.kind != "method" || rest.contains('.'))
-                            {
-                                hit.path = format!("{member_name}.{}.{suffix}", dep.name.as_str());
-                            } else if !hit.path.contains('[') {
-                                hit.path =
-                                    format!("{member_name}.{}.{}", dep.name.as_str(), hit.path);
-                            }
-                        }
-                        if seen_hits.insert((hit.kind, hit.path.clone())) {
-                            hits.push(hit);
-                        }
-                    }
-                }
-            }
-
-            hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
-            hits.truncate(limit);
-            if hits.is_empty() {
-                eprintln!("no symbol matches: {name}");
-                print_did_you_mean_workspace(&db, &member_roots, &member_names, name);
-            }
-            (Found::Search(hits), ExitCode::Success)
-        } else if name.is_empty() {
-            let internals = baml_ide::Internals::for_query("");
-            let mut entries = Vec::new();
-            for (&root, member_name) in member_roots.iter().zip(member_names.iter()) {
-                for mut entry in baml_ide::list_package_items(&db, root, root, internals) {
-                    qualify_workspace_listing_entry(
-                        &db,
-                        root,
-                        member_name,
-                        root,
-                        &member_roots,
-                        &member_names,
-                        &all_files,
-                        &mut entry,
-                    );
-                    entries.push(entry);
-                }
-            }
-            if entries.is_empty() {
-                eprintln!("no symbols found");
-                (Found::Nothing, ExitCode::Failure)
-            } else {
-                (Found::Listing(entries), ExitCode::Success)
-            }
-        } else {
-            let (first, rest) = name.split_once('.').unwrap_or((name, ""));
-            // Check keyword / built-in type topics before workspace member
-            // names so a member named e.g. `string` does not shadow
-            // `string.length` or `string`. For dotted builtin members like
-            // `string.custom_str`, only give builtin precedence when the
-            // builtin member actually exists; otherwise fall through to the
-            // `string` workspace member.
-            if builtin_target_exists(&db, primary, &all_files, name) {
-                self.find(&db, primary, name, json)?
-            } else if let Some(idx) = member_names.iter().position(|m| m == first) {
-                let target_root = member_roots[idx];
-                let member_name = &member_names[idx];
-                let (mut found, status) = self.find_scoped(
-                    &db,
-                    target_root,
-                    rest,
-                    json,
-                    Some(target_root.files(&db)),
-                    false,
-                    Some(member_name.as_str()),
-                )?;
-                if let Found::Listing(ref mut entries) = found {
-                    let listed_root = match dispatch_with_options(&db, target_root, rest, false) {
-                        Some(
-                            ResolvedTarget::Package(pkg)
-                            | ResolvedTarget::Namespace { package: pkg, .. },
-                        ) => pkg,
-                        _ => target_root,
-                    };
-                    for entry in entries.iter_mut() {
-                        qualify_workspace_listing_entry(
-                            &db,
-                            target_root,
-                            member_name,
-                            listed_root,
-                            &member_roots,
-                            &member_names,
-                            &all_files,
-                            entry,
-                        );
-                    }
-                }
-                (found, status)
-            } else {
-                let mut descs: Vec<SymbolDescription> = Vec::new();
-                let mut seen_spans: std::collections::HashSet<(
-                    baml_db::SourceFile,
-                    text_size::TextRange,
-                )> = std::collections::HashSet::new();
-                let mut ns_entries: Vec<baml_ide::ListingEntry> = Vec::new();
-                let mut seen_ns_entries: std::collections::HashSet<(
-                    baml_compiler2_hir::contributions::DefinitionKind,
-                    baml_db::SourceFile,
-                    Vec<baml_db::Name>,
-                    baml_db::Name,
-                )> = std::collections::HashSet::new();
-                let mut pkg_matches: Vec<(SourceRoot, &str, SourceRoot)> = Vec::new();
-                let mut seen_pkg_targets: Vec<SourceRoot> = Vec::new();
-                for (&member_root, member_name) in member_roots.iter().zip(member_names.iter()) {
-                    // Existing builtin targets were already handled above via
-                    // `builtin_target_exists`, so disable builtin dispatch here
-                    // to avoid hijacking a dependency alias like `string.custom_str`.
-                    match dispatch_with_options(&db, member_root, name, false) {
-                        Some(ResolvedTarget::Item(def)) => {
-                            if let Some(desc) =
-                                describe::describe_by_definition(&db, member_root, &all_files, def)
-                                && seen_spans.insert((desc.file, desc.item_range))
-                            {
-                                descs.push(desc);
-                            }
-                        }
-                        Some(ResolvedTarget::Member {
-                            parent,
-                            member_name,
-                        }) => {
-                            for desc in describe::describe_item_member(
-                                &db,
-                                member_root,
-                                &all_files,
-                                parent,
-                                member_name.as_str(),
-                            ) {
-                                if seen_spans.insert((desc.file, desc.item_range)) {
-                                    descs.push(desc);
-                                }
-                            }
-                        }
-                        Some(ResolvedTarget::Package(listed)) => {
-                            pkg_matches.push((member_root, member_name.as_str(), listed));
-                            if !seen_pkg_targets.contains(&listed) {
-                                seen_pkg_targets.push(listed);
-                            }
-                        }
-                        Some(ResolvedTarget::Namespace {
-                            package: listed,
-                            ns_path,
-                        }) => {
-                            let internals = baml_ide::Internals::for_query(name);
-                            let entries = baml_ide::list_namespace_items(
-                                &db,
-                                member_root,
-                                listed,
-                                &ns_path,
-                                internals,
-                            )
-                            .unwrap_or_default();
-                            for mut entry in entries {
-                                qualify_workspace_listing_entry(
-                                    &db,
-                                    member_root,
-                                    member_name,
-                                    listed,
-                                    &member_roots,
-                                    &member_names,
-                                    &all_files,
-                                    &mut entry,
-                                );
-                                if seen_ns_entries.insert((
-                                    entry.kind,
-                                    entry.file,
-                                    entry.ns_path.clone(),
-                                    entry.item_name.clone(),
-                                )) {
-                                    ns_entries.push(entry);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if descs.is_empty() && seen_pkg_targets.len() == 1 {
-                    let (viewer_root, viewer_name, listed) = pkg_matches[0];
-                    if json {
-                        let export = baml_ide::export_package(&db, viewer_root, listed);
-                        (
-                            Found::Export(serde_json::to_value(&export)?),
-                            ExitCode::Success,
-                        )
-                    } else {
-                        let internals = baml_ide::Internals::for_query(name);
-                        let mut entries =
-                            baml_ide::list_package_items(&db, viewer_root, listed, internals);
-                        for entry in &mut entries {
-                            qualify_workspace_listing_entry(
-                                &db,
-                                viewer_root,
-                                viewer_name,
-                                listed,
-                                &member_roots,
-                                &member_names,
-                                &all_files,
-                                entry,
-                            );
-                        }
-                        if entries.is_empty() {
-                            eprintln!("no symbols found");
-                            (Found::Nothing, ExitCode::Failure)
-                        } else {
-                            (Found::Listing(entries), ExitCode::Success)
-                        }
-                    }
-                } else if descs.is_empty() && seen_pkg_targets.len() > 1 {
-                    let qualified: Vec<String> = pkg_matches
-                        .iter()
-                        .map(|(_, m, _)| format!("`{m}.{name}`"))
-                        .collect();
-                    eprintln!(
-                        "ambiguous package alias `{name}` refers to multiple packages; \
-                         specify one of: {}",
-                        qualified.join(", ")
-                    );
-                    (Found::Nothing, ExitCode::Failure)
-                } else if descs.is_empty() && !ns_entries.is_empty() {
-                    (Found::Listing(ns_entries), ExitCode::Success)
+        let (db, roots) = crate::project_load::build_db_from_packages(&resolved)?;
+        let viewers: Vec<Viewer> = selected
+            .iter()
+            .zip(roots)
+            .map(|(package, root)| {
+                // Only admit a standalone package's name into the workspace selector
+                // namespace when it came from a validated manifest `[package].name`.
+                // A folder-derived fallback name (e.g. a manifestless or broken-manifest
+                // directory named `baml` or `team.demo`) stays scoped as `root` so it
+                // cannot capture `baml` or break dot-splitting.
+                let manifest = package.manifest.package.as_ref();
+                let has_validated_name = package.text.is_some()
+                    && manifest.is_some_and(|manifest| manifest.name.is_some())
+                    && package.problems.is_empty();
+                let name = if is_standalone && !has_validated_name {
+                    ROOT_SEGMENT.to_string()
                 } else {
-                    if descs.is_empty() {
-                        // Exact-name fallback: describe each workspace member's
-                        // own files with that member as viewer so local symbols
-                        // retain their bodies rather than appearing as foreign
-                        // dependencies, then apply global exact-name tier
-                        // precedence (top-level items > members > locals).
-                        for &member_root in &member_roots {
-                            for desc in
-                                describe::describe(&db, member_root, member_root.files(&db), name)
-                            {
-                                if seen_spans.insert((desc.file, desc.item_range)) {
-                                    descs.push(desc);
-                                }
-                            }
-                        }
-                        let exact_tier = |desc: &SymbolDescription| -> u8 {
-                            match desc.kind {
-                                describe::SymbolKind::Local { .. } => 2,
-                                describe::SymbolKind::Member { .. } => 1,
-                                _ => 0,
-                            }
-                        };
-                        if let Some(best_tier) = descs.iter().map(exact_tier).min() {
-                            descs.retain(|d| exact_tier(d) == best_tier);
-                        }
-                        if descs.is_empty() {
-                            for desc in describe::describe(&db, primary, &all_files, name) {
-                                if seen_spans.insert((desc.file, desc.item_range)) {
-                                    descs.push(desc);
-                                }
-                            }
-                        }
-                    }
-                    match descs.len() {
-                        0 => {
-                            eprintln!("no symbol found: {name}");
-                            print_did_you_mean_workspace(&db, &member_roots, &member_names, name);
-                            (Found::Nothing, ExitCode::Failure)
-                        }
-                        1 => (Found::One(Box::new(descs.remove(0))), ExitCode::Success),
-                        _ => (Found::Many(descs), ExitCode::Success),
-                    }
-                }
-            }
-        };
-
-        Ok(Outcome::new(
-            DescribeReport {
-                db,
-                root: display_root,
-                limit: self.limit.map(usize::from),
-                options,
-                found,
-            },
-            status,
-        ))
+                    package.name.clone()
+                };
+                Viewer { root, name }
+            })
+            .collect();
+        anyhow::ensure!(!viewers.is_empty(), "workspace has no packages");
+        self.look_up(cx, db, display_root, &viewers, Reach::Workspace)
     }
 
-    fn in_stdlib(
-        &self,
-        cx: &CommandContext,
-        json: bool,
-        options: DescribeOptions,
-    ) -> Result<Option<Outcome<DescribeReport>>> {
+    /// The standard library alone, if the name means anything there.
+    fn stdlib_session(&self, cx: &CommandContext) -> Result<Option<ProjectSession>> {
         let name = self.name.as_deref().unwrap_or("");
-        if self.search || name.is_empty() || name == baml_compiler2_hir::package::ROOT_SEGMENT {
+        if self.search || name.is_empty() || name == ROOT_SEGMENT {
             return Ok(None);
         }
         let session = ProjectSession::projectless(cx.project_dir.as_deref())?;
         session.prime();
-        let (db, package, root) = (session.db, session.package, session.resolved.package.root);
-        if dispatch(&db, package, name).is_none() {
-            let files = baml_compiler2_hir::compiler2_all_files(&db);
-            let is_item = |found: &SymbolDescription| {
-                !matches!(
-                    found.kind,
-                    describe::SymbolKind::Member { .. } | describe::SymbolKind::Local { .. }
-                )
-            };
-            let matches = describe::describe(&db, package, &files, name);
-            if !matches.iter().any(is_item) {
-                return Ok(None);
-            }
-        }
-        let (found, status) = self.find(&db, package, name, json)?;
-        Ok(Some(Outcome::new(
-            DescribeReport {
-                db,
-                root,
-                limit: self.limit.map(usize::from),
-                options,
-                found,
-            },
-            status,
-        )))
-    }
-
-    fn find(
-        &self,
-        db: &ProjectDatabase,
-        package: SourceRoot,
-        name: &str,
-        json: bool,
-    ) -> Result<(Found, ExitCode)> {
-        self.find_scoped(db, package, name, json, None, true, None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn find_scoped(
-        &self,
-        db: &ProjectDatabase,
-        package: SourceRoot,
-        name: &str,
-        json: bool,
-        fallback_files: Option<&[baml_db::SourceFile]>,
-        allow_builtins: bool,
-        workspace_member: Option<&str>,
-    ) -> Result<(Found, ExitCode)> {
-        let not_found = || {
-            eprintln!("no symbol found: {name}");
-            if let Some(member_name) = workspace_member {
-                print_did_you_mean_workspace(db, &[package], &[member_name.to_string()], name);
-            } else {
-                print_did_you_mean(db, package, name);
-            }
-            Ok((Found::Nothing, ExitCode::Failure))
+        let (db, package) = (&session.db, session.package);
+        let files = baml_compiler2_hir::compiler2_all_files(db);
+        // A parameter or a field may share its name with anything.
+        let is_item = |found: &SymbolDescription| {
+            !matches!(
+                found.kind,
+                SymbolKind::Member { .. } | SymbolKind::Local { .. }
+            )
         };
-        let found = |found| Ok((found, ExitCode::Success));
-        let listed_internals = baml_ide::Internals::for_query(name);
+        let known = dispatch(db, package, &files, name).is_some()
+            || describe::describe(db, package, &files, name)
+                .iter()
+                .any(is_item);
+        Ok(known.then_some(session))
+    }
 
-        if self.search {
-            let packages: Vec<SourceRoot> = std::iter::once(package)
-                .chain(
-                    package
-                        .dependencies(db)
-                        .iter()
-                        .map(|dependency| dependency.root),
-                )
-                .collect();
-            let limit = match self.limit {
-                Some(limit) => usize::from(limit),
-                None if json => usize::MAX,
-                None => usize::from(DEFAULT_LIMIT),
-            };
-            let hits = baml_ide::search_ranked(db, package, &packages, name, limit);
-            if hits.is_empty() {
-                // Not an error: "nothing does this" is a real answer about the
-                // standard library, and the caller asked a question rather than
-                // named something that should exist. Fall back to the name
-                // suggestions, which are fuzzy where this is literal: a query
-                // for `iterate` matches no docstring, because they all say
-                // "iterator", but it is close enough to a name to be offered.
-                eprintln!("no symbol matches: {name}");
-                print_did_you_mean(db, package, name);
-            }
-            return found(Found::Search(hits));
-        }
-
-        match dispatch_with_options(db, package, name, allow_builtins) {
-            Some(ResolvedTarget::Keyword(keyword)) => found(Found::Keyword(keyword.to_string())),
-            Some(ResolvedTarget::Package(listed)) if json => {
-                let export = baml_ide::export_package(db, package, listed);
-                found(Found::Export(serde_json::to_value(&export)?))
-            }
-            Some(ResolvedTarget::Package(listed)) => {
-                let entries = baml_ide::list_package_items(db, package, listed, listed_internals);
-                if entries.is_empty() {
-                    eprintln!("no symbols found");
-                    return Ok((Found::Nothing, ExitCode::Failure));
-                }
-                let pkg_name = name.split('.').next().unwrap_or(name);
-                let names_dependency = baml_compiler2_hir::package::dependency_named(
-                    db,
-                    package,
-                    &baml_db::Name::new(pkg_name),
-                )
-                .is_some();
-                if names_dependency && baml_ide::resolve_target(db, package, pkg_name).is_some() {
-                    eprintln!(
-                        "note: your project also defines `{pkg_name}`. \
-                         Use `baml describe root.{pkg_name}` to see your definition."
-                    );
-                }
-                found(Found::Listing(entries))
-            }
-            Some(ResolvedTarget::Namespace {
-                package: listed,
-                ns_path,
-            }) => {
-                let entries =
-                    baml_ide::list_namespace_items(db, package, listed, &ns_path, listed_internals)
-                        .unwrap_or_default();
-                if entries.is_empty() {
-                    eprintln!("no symbols found in namespace");
-                    return Ok((Found::Nothing, ExitCode::Failure));
-                }
-                found(Found::Listing(entries))
-            }
-            Some(ResolvedTarget::Item(def)) => {
-                let files = baml_compiler2_hir::compiler2_all_files(db);
-                match describe::describe_by_definition(db, package, &files, def) {
-                    Some(desc) => found(Found::One(Box::new(desc))),
-                    None => not_found(),
-                }
-            }
-            Some(ResolvedTarget::Member {
-                parent,
-                member_name,
-            }) => {
-                let files = baml_compiler2_hir::compiler2_all_files(db);
-                let mut descs = describe::describe_item_member(
-                    db,
-                    package,
-                    &files,
-                    parent,
-                    member_name.as_str(),
-                );
-                match descs.len() {
-                    0 => not_found(),
-                    1 => found(Found::One(Box::new(descs.remove(0)))),
-                    _ => found(Found::Many(descs)),
-                }
-            }
-            None => {
-                let owned_files;
-                let files = match fallback_files {
-                    Some(files) => files,
-                    None => {
-                        owned_files = baml_compiler2_hir::compiler2_all_files(db);
-                        &owned_files
-                    }
-                };
-                let matches = describe::describe(db, package, files, name);
-                if matches.is_empty() {
-                    return not_found();
-                }
-                found(Found::Many(matches))
-            }
-        }
+    fn look_up(
+        &self,
+        cx: &CommandContext,
+        db: ProjectDatabase,
+        root: PathBuf,
+        viewers: &[Viewer],
+        reach: Reach,
+    ) -> Result<Outcome<DescribeReport>> {
+        // Describe queries the whole-package aggregates, which otherwise derive
+        // serially.
+        baml_db::prime_file_indexes_parallel(&db);
+        let name = self.name.as_deref().unwrap_or("");
+        let json = cx.format != OutputFormat::Text;
+        let limit = self.limit.map(usize::from);
+        let files = baml_compiler2_hir::compiler2_all_files(&db);
+        let lookup = Lookup {
+            db: &db,
+            files: &files,
+            members: viewers,
+            viewers,
+            reach,
+        };
+        let found = if self.search {
+            let all = if json { usize::MAX } else { DEFAULT_LIMIT };
+            Found::Search(lookup.search(name, limit.unwrap_or(all)))
+        } else {
+            lookup.describe(name, json)?
+        };
+        let status = match found {
+            Found::Nothing => ExitCode::Failure,
+            _ => ExitCode::Success,
+        };
+        let report = DescribeReport {
+            db,
+            root,
+            limit,
+            options: DescribeOptions {
+                include_refs: !self.no_refs,
+                full_body: self.body,
+            },
+            found,
+        };
+        Ok(Outcome::new(report, status))
     }
 }
 
@@ -1317,25 +945,6 @@ const ITEM_HEADER_COST: usize = 1;
 const SECTION_HEADER_COST: usize = 2;
 const CONTAINER_SECTION_COST: usize = 3;
 const LIST_ENTRY_COST: usize = 1;
-
-pub fn write_description(
-    w: &mut impl std::io::Write,
-    painter: &crate::paint::Painter,
-    db: &ProjectDatabase,
-    desc: &SymbolDescription,
-    budget: usize,
-    project_root: &std::path::Path,
-) -> std::io::Result<()> {
-    write_description_with_options(
-        w,
-        painter,
-        db,
-        desc,
-        budget,
-        project_root,
-        DescribeOptions::default(),
-    )
-}
 
 pub fn write_description_with_options(
     w: &mut impl std::io::Write,
