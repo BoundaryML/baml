@@ -1022,91 +1022,119 @@ pub(crate) fn run_cloudflare_workers_recipe(
     }
 }
 
-/// Convert `baml run --recipe cloudflare-workers <target> -- ...` arguments into
-/// a JSON request body object matching the target BAML function's parameters.
+/// Converts the arguments after `baml run --recipe cloudflare-workers <target> --`
+/// to the JSON body of the request. The rules are those of `cli_nodes` in
+/// `bex2_runtime`, which other runs use. A parameter may also be spelled with
+/// `-` for `_`.
 fn parse_worker_cli_args(
     linked: &LinkedMirProgram,
     func_id: baml_bcu::FuncId,
     args: &[String],
 ) -> Result<serde_json::Value> {
-    if args.is_empty() {
-        return Ok(serde_json::Value::Object(serde_json::Map::new()));
-    }
-
     let (_, lf) = linked.func(func_id);
-    let sig = lf.body.signature.as_ref();
-    let mut map = serde_json::Map::new();
-    let mut i = 0;
-
-    while i < args.len() {
-        let token = args[i].as_str();
-        if token == "--json-args" {
-            let raw = args
-                .get(i + 1)
-                .ok_or_else(|| crate::UsageError::new("`--json-args` requires a JSON value"))?;
-            let parsed: serde_json::Value = serde_json::from_str(raw)
-                .with_context(|| format!("invalid JSON for `--json-args`: {raw}"))?;
-            match parsed {
-                serde_json::Value::Object(obj) => {
-                    for (k, v) in obj {
-                        map.insert(k, v);
-                    }
-                }
-                other => return Ok(other),
-            }
-            i += 2;
-            continue;
-        }
-        if let Some(rest) = token.strip_prefix("--") {
-            let (raw_key, raw_val) = if let Some((k, v)) = rest.split_once('=') {
-                (k, Some(v.to_string()))
-            } else {
-                let next = args.get(i + 1).cloned();
-                i += 1;
-                (rest, next)
-            };
-            let param_name = match sig {
-                Some(s) => s
-                    .param_names
-                    .iter()
-                    .find(|p| p.as_str() == raw_key || p.replace('_', "-") == raw_key)
-                    .cloned()
-                    .unwrap_or_else(|| raw_key.replace('-', "_")),
-                None => raw_key.replace('-', "_"),
-            };
-            let param_ty = sig.and_then(|s| {
-                s.param_names
-                    .iter()
-                    .position(|p| p == &param_name)
-                    .and_then(|idx| s.param_types.get(idx))
-            });
-            let val = match raw_val {
-                Some(v) => coerce_cli_value(&v, param_ty)?,
-                None => serde_json::Value::Bool(true),
-            };
-            map.insert(param_name, val);
-            i += 1;
-            continue;
-        }
-        crate::usage_bail!(
-            "unexpected argument `{token}` for `--recipe cloudflare-workers`; \
-             pass named flags like `--param value` or `--json-args '{{...}}'`"
-        );
-    }
-
-    Ok(serde_json::Value::Object(map))
+    let params: Vec<(&str, &TyTemplate)> = lf
+        .body
+        .signature
+        .iter()
+        .flat_map(|sig| sig.param_names.iter().zip(&sig.param_types))
+        .map(|(name, ty)| (name.as_str(), ty))
+        .collect();
+    worker_args(&params, args)
 }
 
-fn coerce_cli_value(raw: &str, ty: Option<&TyTemplate>) -> Result<serde_json::Value> {
-    match ty {
-        Some(TyTemplate::String) => Ok(serde_json::Value::String(raw.to_string())),
-        Some(TyTemplate::Int) => {
+fn worker_args(params: &[(&str, &TyTemplate)], args: &[String]) -> Result<serde_json::Value> {
+    let mut flags = serde_json::Map::new();
+    let mut json_args = None;
+    // A function without parameters reads its arguments itself.
+    let mut args = if params.is_empty() { &[] } else { args }.iter().peekable();
+    while let Some(arg) = args.next() {
+        let Some(body) = arg.strip_prefix("--") else {
+            crate::usage_bail!(
+                "unexpected argument `{arg}` for `--recipe cloudflare-workers`; \
+                 pass named flags like `--param value` or `--json-args '{{...}}'`"
+            );
+        };
+        let (flag, inline) = match body.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (body, None),
+        };
+        let param = params
+            .iter()
+            .find(|(name, _)| *name == flag || name.replace('_', "-") == flag);
+        if param.is_none() && flag != "json-args" {
+            crate::usage_bail!("unknown argument `--{flag}`");
+        }
+        let value = match inline.or_else(|| {
+            args.next_if(|next| !next.starts_with("--"))
+                .map(String::as_str)
+        }) {
+            Some(value) => value,
+            None if param.is_some_and(|(_, ty)| matches!(without_null(ty), TyTemplate::Bool)) => {
+                "true"
+            }
+            None => crate::usage_bail!("missing value for `--{flag}`"),
+        };
+        let duplicate = if flag == "json-args" {
+            let parsed = serde_json::from_str(value)
+                .with_context(|| format!("invalid JSON for `--json-args`: {value}"))?;
+            let serde_json::Value::Object(object) = parsed else {
+                crate::usage_bail!("`--json-args` must be a JSON object");
+            };
+            if let Some(name) = object
+                .keys()
+                .find(|key| params.iter().all(|(name, _)| name != key))
+            {
+                crate::usage_bail!("unknown parameter `{name}` in `--json-args`");
+            }
+            json_args.replace(object).is_some()
+        } else if let Some((name, ty)) = param {
+            let value = coerce_cli_value(value, ty)
+                .map_err(|error| crate::UsageError::new(format!("`--{flag}`: {error}")))?;
+            flags.insert((*name).to_string(), value).is_some()
+        } else {
+            false
+        };
+        if duplicate {
+            crate::usage_bail!("duplicate argument `--{flag}`");
+        }
+    }
+    let mut body = json_args.unwrap_or_default();
+    body.extend(flags);
+    Ok(serde_json::Value::Object(body))
+}
+
+/// The type that `ty` is when it is not `null`, if that is one type.
+fn without_null(ty: &TyTemplate) -> &TyTemplate {
+    let TyTemplate::Union(members) = ty else {
+        return ty;
+    };
+    let mut others = members.iter().filter(|ty| !matches!(ty, TyTemplate::Null));
+    match (others.next(), others.next()) {
+        (Some(only), None) => without_null(only),
+        _ => ty,
+    }
+}
+
+fn coerce_cli_value(raw: &str, ty: &TyTemplate) -> Result<serde_json::Value> {
+    if raw == "null"
+        && let TyTemplate::Union(members) = ty
+        && members.iter().any(|ty| matches!(ty, TyTemplate::Null))
+    {
+        return Ok(serde_json::Value::Null);
+    }
+    match without_null(ty) {
+        TyTemplate::String
+        | TyTemplate::Enum(_)
+        | TyTemplate::Literal(baml_db::Literal::String(_), _) => {
+            Ok(serde_json::Value::String(raw.to_string()))
+        }
+        TyTemplate::Int => {
             let n: i64 = raw
                 .parse()
                 .map_err(|_| crate::UsageError::new(format!("expected integer, got `{raw}`")))?;
             Ok(serde_json::Value::Number(n.into()))
         }
-        Some(TyTemplate::Float) => {
+        TyTemplate::Float => {
             let n: f64 = raw
                 .parse()
                 .map_err(|_| crate::UsageError::new(format!("expected float, got `{raw}`")))?;
@@ -1114,7 +1142,7 @@ fn coerce_cli_value(raw: &str, ty: Option<&TyTemplate>) -> Result<serde_json::Va
                 .map(serde_json::Value::Number)
                 .ok_or_else(|| anyhow!("non-finite float `{raw}`"))
         }
-        Some(TyTemplate::Bool) => match raw {
+        TyTemplate::Bool => match raw {
             "true" | "1" => Ok(serde_json::Value::Bool(true)),
             "false" | "0" => Ok(serde_json::Value::Bool(false)),
             _ => crate::usage_bail!("expected boolean (`true` or `false`), got `{raw}`"),
@@ -1141,6 +1169,57 @@ mod tests {
         assert_eq!(sanitize_worker_stem("My App!"), "my-app");
         assert_eq!(sanitize_worker_stem("hello_worker"), "hello_worker");
         assert_eq!(sanitize_worker_stem("///"), "baml-worker");
+    }
+
+    #[test]
+    fn worker_arguments_follow_the_rules_of_other_runs() {
+        let nullable = |ty| TyTemplate::Union(Box::new([ty, TyTemplate::Null]));
+        let (name, count) = (nullable(TyTemplate::String), nullable(TyTemplate::Int));
+        let params = [
+            ("verbose", &TyTemplate::Bool),
+            ("user_name", &name),
+            ("count", &count),
+        ];
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            worker_args(&params, &args).map_err(|error| error.to_string())
+        };
+
+        assert_eq!(
+            parse(&["--verbose", "--user_name", "123", "--count=4"]).unwrap(),
+            serde_json::json!({ "verbose": true, "user_name": "123", "count": 4 })
+        );
+        assert_eq!(
+            parse(&["--user-name", "null", "--json-args", r#"{"count": 1}"#]).unwrap(),
+            serde_json::json!({ "user_name": null, "count": 1 })
+        );
+        for (args, message) in [
+            (&["--nme", "x"][..], "unknown argument `--nme`"),
+            (
+                &["--user_name", "--verbose"],
+                "missing value for `--user_name`",
+            ),
+            (
+                &["--count", "1", "--count", "2"],
+                "duplicate argument `--count`",
+            ),
+            (
+                &["--count", "many"],
+                "`--count`: expected integer, got `many`",
+            ),
+            (
+                &["--json-args", "[1]"],
+                "`--json-args` must be a JSON object",
+            ),
+            (
+                &["--json-args", r#"{"nme": 1}"#],
+                "unknown parameter `nme` in `--json-args`",
+            ),
+        ] {
+            assert_eq!(parse(args).unwrap_err(), message);
+        }
+        let args = ["anything".to_string(), "--at-all".to_string()];
+        assert_eq!(worker_args(&[], &args).unwrap(), serde_json::json!({}));
     }
 
     #[test]
