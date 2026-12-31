@@ -7,12 +7,10 @@ pub enum CredentialSource {
     ApiKey,
     SavedLogin,
     Configured,
-    Embedded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
-    Ingest,
     Query,
     Authentication,
     Management,
@@ -20,7 +18,6 @@ pub enum Operation {
 impl Operation {
     fn description(self) -> &'static str {
         match self {
-            Self::Ingest => "cloud telemetry ingestion",
             Self::Query => "the cloud query",
             Self::Authentication => "the authentication request",
             Self::Management => "the cloud request",
@@ -30,20 +27,16 @@ impl Operation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    ExecutionCancelled,
     QueryFailed,
     AuthenticationFailed,
     CloudCommandFailed,
-    TelemetryDisabled,
 }
 impl fmt::Display for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::ExecutionCancelled => "Execution cancelled.",
             Self::QueryFailed => "Query failed.",
             Self::AuthenticationFailed => "Authentication command failed.",
             Self::CloudCommandFailed => "Cloud command failed.",
-            Self::TelemetryDisabled => "Cloud telemetry disabled. Program execution continues.",
         })
     }
 }
@@ -74,7 +67,7 @@ pub enum FailureKind {
     LoginDenied,
 }
 impl FailureKind {
-    pub fn from_status(status: u16) -> Self {
+    fn from_status(status: u16) -> Self {
         match status {
             401 => Self::AuthenticationRejected,
             403 => Self::PermissionDenied,
@@ -140,22 +133,6 @@ enum SavedLogin {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RecordingOverride {
-    Fixed,
-    EnvVar(String),
-    Artifact {
-        level: Option<String>,
-        project: Option<String>,
-        api_key: Option<String>,
-    },
-}
-impl Default for RecordingOverride {
-    fn default() -> Self {
-        Self::EnvVar("BAML_TELEMETRY".to_owned())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub kind: FailureKind,
     pub context: Context,
@@ -163,13 +140,9 @@ pub struct Diagnostic {
     saved_login: SavedLogin,
     api_error: Option<Arc<crate::ApiErrorBody>>,
     credential_store: Option<crate::auth::CredentialStoreLocation>,
-    recording_override: RecordingOverride,
 }
 
 impl Context {
-    pub fn rejected(&self, status: u16, outcome: Outcome) -> Diagnostic {
-        self.diagnostic(FailureKind::from_status(status), outcome)
-    }
     pub fn report(&self, source: Error, outcome: Outcome) -> ReportedError {
         let mut diagnostic = self.diagnostic(FailureKind::from_error(&source), outcome);
         diagnostic.api_error = source
@@ -179,11 +152,6 @@ impl Context {
             diagnostic.credential_store = Some(location.clone());
         }
         ReportedError { diagnostic, source }
-    }
-    pub fn rejected_failure(&self, failure: &crate::HttpFailure, outcome: Outcome) -> Diagnostic {
-        let mut diagnostic = self.rejected(failure.status.as_u16(), outcome);
-        diagnostic.api_error.clone_from(&failure.body);
-        diagnostic
     }
     fn diagnostic(&self, kind: FailureKind, outcome: Outcome) -> Diagnostic {
         // Recovery discovery runs only on failure, never on an API-key startup path.
@@ -209,7 +177,6 @@ impl Context {
             saved_login,
             api_error: None,
             credential_store: None,
-            recording_override: RecordingOverride::default(),
         }
     }
 }
@@ -224,40 +191,10 @@ pub struct ReportedError {
 }
 
 impl Diagnostic {
-    #[must_use]
-    pub fn with_recording_override(mut self, policy: RecordingOverride) -> Self {
-        self.recording_override = policy;
-        self
-    }
-
-    fn api_key_name(&self) -> Option<&str> {
-        if self.context.operation == Operation::Management {
-            return None;
-        }
-        match &self.recording_override {
-            RecordingOverride::Artifact { api_key, .. } => api_key.as_deref(),
-            _ => Some("BOUNDARY_API_KEY"),
-        }
+    fn api_key_name(&self) -> Option<&'static str> {
+        (self.context.operation != Operation::Management).then_some("BOUNDARY_API_KEY")
     }
     fn authentication_choices(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.context.source == CredentialSource::Embedded {
-            writeln!(
-                f,
-                "    • Ask the publisher to set an active key in the environment variable named in baml.toml and rebuild with `--embed-telemetry`."
-            )?;
-            if let RecordingOverride::Artifact {
-                project: Some(project),
-                api_key: Some(key),
-                ..
-            } = &self.recording_override
-            {
-                writeln!(
-                    f,
-                    "    • Set {key} to your own Boundary API key, or run `baml cloud auth login` and set {project}=org_handle/project_name."
-                )?;
-            }
-            return Ok(());
-        }
         let key = self.api_key_name();
         match self.context.source {
             CredentialSource::ApiKey => {
@@ -283,7 +220,6 @@ impl Diagnostic {
                 }
                 Ok(())
             }
-            CredentialSource::Embedded => unreachable!(),
             CredentialSource::Configured => writeln!(
                 f,
                 "    • Replace the configured credential with a valid credential for this endpoint."
@@ -302,7 +238,6 @@ impl fmt::Display for Diagnostic {
                         self.api_key_name().unwrap_or("the configured API key")
                     }
                     CredentialSource::SavedLogin => "your saved login",
-                    CredentialSource::Embedded => "the embedded telemetry credential",
                     CredentialSource::Configured if operation == Operation::Authentication => {
                         "the authentication request"
                     }
@@ -395,28 +330,6 @@ impl fmt::Display for Diagnostic {
                         f,
                         "    • Select an environment with --env <name> and, when needed, --project <org/project>."
                     ),
-                    Operation::Ingest => {
-                        if let RecordingOverride::Artifact {
-                            project, api_key, ..
-                        } = &self.recording_override
-                        {
-                            match (project, api_key) {
-                                (Some(project), Some(key)) => writeln!(
-                                    f,
-                                    "    • Set {project}=org_handle/project_name for user authentication, or set {key} to an API key bound to an ingestion environment."
-                                ),
-                                _ => writeln!(
-                                    f,
-                                    "    • Ask the publisher to rebuild with a valid telemetry destination."
-                                ),
-                            }
-                        } else {
-                            writeln!(
-                                f,
-                                "    • Set BOUNDARY_PROJECT=org_handle/project_name for user authentication, or use an API key bound to an ingestion environment."
-                            )
-                        }
-                    }
                     Operation::Authentication | Operation::Management => {
                         writeln!(f, "    • Check the requested project and environment.")
                     }
@@ -435,9 +348,7 @@ impl fmt::Display for Diagnostic {
                 "    • Run `baml cloud auth login` again and approve the new code in your browser."
             )?,
             FailureKind::PermissionDenied => {
-                if self.context.source == CredentialSource::Embedded {
-                    self.authentication_choices(f)?;
-                } else if operation == Operation::Authentication {
+                if operation == Operation::Authentication {
                     writeln!(
                         f,
                         "    • Ask your Boundary administrator to check authentication access for this deployment."
@@ -448,13 +359,9 @@ impl fmt::Display for Diagnostic {
                         "    • Ask an administrator of the organization for access, or select another organization with --org."
                     )?;
                 } else {
-                    let permission = match operation {
-                        Operation::Ingest => "ingestion",
-                        _ => "query",
-                    };
                     writeln!(
                         f,
-                        "    • Use a credential with {permission} permission for the selected project and environment."
+                        "    • Use a credential with query permission for the selected project and environment."
                     )?;
                 }
             }
@@ -526,27 +433,6 @@ impl fmt::Display for Diagnostic {
             )?,
         }
         match operation {
-            Operation::Ingest => {
-                if let Some(key) = self.api_key_name() {
-                    writeln!(f, "    • Record locally: rerun with {key}=local.")?;
-                }
-                let level = match &self.recording_override {
-                    RecordingOverride::EnvVar(name)
-                        if !name.eq_ignore_ascii_case("BAML_TELEMETRY") =>
-                    {
-                        Some(name.as_str())
-                    }
-                    RecordingOverride::Artifact {
-                        level: Some(name), ..
-                    } if !name.eq_ignore_ascii_case("BAML_TELEMETRY") => Some(name.as_str()),
-                    RecordingOverride::EnvVar(_)
-                    | RecordingOverride::Artifact { .. }
-                    | RecordingOverride::Fixed => None,
-                };
-                if let Some(name) = level {
-                    writeln!(f, "    • Disable recording: rerun with {name}=off.")?;
-                }
-            }
             Operation::Query => writeln!(
                 f,
                 "    • Query local recordings: run `baml local recordings query`."
@@ -570,6 +456,15 @@ mod tests {
         }
     }
 
+    fn rejected(context: &Context, status: u16) -> ReportedError {
+        context.report(
+            Error::Http(HttpFailure::new(
+                reqwest::StatusCode::from_u16(status).unwrap(),
+            )),
+            Outcome::QueryFailed,
+        )
+    }
+
     #[test]
     fn normalized_default_endpoint_is_omitted() {
         for endpoint in [
@@ -580,7 +475,7 @@ mod tests {
             let mut context = context(Operation::Query, CredentialSource::SavedLogin);
             context.endpoint = Some(crate::Endpoint::parse(endpoint).unwrap());
             assert_eq!(
-                context.rejected(401, Outcome::QueryFailed).to_string(),
+                rejected(&context, 401).to_string(),
                 r#"Boundary rejected your saved login (401).
 
   To continue, choose one:
@@ -599,7 +494,7 @@ mod tests {
         context.endpoint =
             Some(crate::Endpoint::parse("https://proxy.example.test/boundary").unwrap());
         assert_eq!(
-            context.rejected(401, Outcome::QueryFailed).to_string(),
+            rejected(&context, 401).to_string(),
             r#"Boundary rejected your saved login (401).
   Endpoint: https://proxy.example.test/boundary
 
@@ -613,43 +508,6 @@ mod tests {
     }
 
     #[test]
-    fn ingestion_recovery_respects_the_artifacts_recording_override() {
-        for (policy, expected) in [
-            (
-                RecordingOverride::Fixed,
-                r#"Boundary rejected your saved login (401).
-
-  To continue, choose one:
-    • Run `baml cloud auth login` again.
-    • Set BOUNDARY_API_KEY to a valid API key.
-    • Record locally: rerun with BOUNDARY_API_KEY=local.
-
-  Execution cancelled."#,
-            ),
-            (
-                RecordingOverride::EnvVar("ACME_TELEMETRY".into()),
-                r#"Boundary rejected your saved login (401).
-
-  To continue, choose one:
-    • Run `baml cloud auth login` again.
-    • Set BOUNDARY_API_KEY to a valid API key.
-    • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with ACME_TELEMETRY=off.
-
-  Execution cancelled."#,
-            ),
-        ] {
-            assert_eq!(
-                context(Operation::Ingest, CredentialSource::SavedLogin)
-                    .rejected(401, Outcome::ExecutionCancelled)
-                    .with_recording_override(policy)
-                    .to_string(),
-                expected,
-            );
-        }
-    }
-
-    #[test]
     fn rejected_key_suggests_the_correct_login_recovery() {
         for (saved_login, expected) in [
             (
@@ -659,9 +517,9 @@ mod tests {
   To continue, choose one:
     • Replace BOUNDARY_API_KEY with a valid API key.
     • Unset BOUNDARY_API_KEY to use your saved Boundary login.
-    • Record locally: rerun with BOUNDARY_API_KEY=local.
+    • Query local recordings: run `baml local recordings query`.
 
-  Execution cancelled."#,
+  Query failed."#,
             ),
             (
                 SavedLogin::Missing,
@@ -670,9 +528,9 @@ mod tests {
   To continue, choose one:
     • Replace BOUNDARY_API_KEY with a valid API key.
     • Unset BOUNDARY_API_KEY, then run `baml cloud auth login`.
-    • Record locally: rerun with BOUNDARY_API_KEY=local.
+    • Query local recordings: run `baml local recordings query`.
 
-  Execution cancelled."#,
+  Query failed."#,
             ),
             (
                 SavedLogin::Unreadable,
@@ -681,41 +539,22 @@ mod tests {
   To continue, choose one:
     • Replace BOUNDARY_API_KEY with a valid API key.
     • Your saved login could not be read. Unset BOUNDARY_API_KEY, then run `baml cloud auth login` to restore user authentication.
-    • Record locally: rerun with BOUNDARY_API_KEY=local.
+    • Query local recordings: run `baml local recordings query`.
 
-  Execution cancelled."#,
+  Query failed."#,
             ),
         ] {
             let message = Diagnostic {
                 kind: FailureKind::AuthenticationRejected,
-                context: context(Operation::Ingest, CredentialSource::ApiKey),
-                outcome: Outcome::ExecutionCancelled,
+                context: context(Operation::Query, CredentialSource::ApiKey),
+                outcome: Outcome::QueryFailed,
                 saved_login,
                 api_error: None,
                 credential_store: None,
-                recording_override: RecordingOverride::default(),
             }
             .to_string();
             assert_eq!(message, expected, "saved login: {saved_login:?}");
         }
-    }
-
-    #[test]
-    fn saved_login_failure_preserves_the_agreed_message() {
-        let message = context(Operation::Ingest, CredentialSource::SavedLogin)
-            .rejected(401, Outcome::ExecutionCancelled)
-            .to_string();
-        assert_eq!(
-            message,
-            r#"Boundary rejected your saved login (401).
-
-  To continue, choose one:
-    • Run `baml cloud auth login` again.
-    • Set BOUNDARY_API_KEY to a valid API key.
-    • Record locally: rerun with BOUNDARY_API_KEY=local.
-
-  Execution cancelled."#
-        );
     }
 
     #[test]
@@ -772,39 +611,42 @@ mod tests {
     }
 
     #[test]
-    fn telemetry_rejection_retains_the_public_explanation() {
-        let failure = HttpFailure {
-            status: reqwest::StatusCode::FORBIDDEN,
-            retry_after: None,
-            body: Some(Arc::new(crate::ApiErrorBody {
-                code: "ACCESS_REQUIRED".into(),
-                retryable: false,
-                message: Some(
-                    "User authentication can ingest only into your personal environment.".into(),
-                ),
-            })),
-        };
-        let diagnostic = context(Operation::Ingest, CredentialSource::SavedLogin)
-            .rejected_failure(&failure, Outcome::ExecutionCancelled);
+    fn a_denied_query_retains_the_public_explanation() {
+        let report = context(Operation::Query, CredentialSource::SavedLogin).report(
+            Error::Http(HttpFailure {
+                status: reqwest::StatusCode::FORBIDDEN,
+                retry_after: None,
+                body: Some(Arc::new(crate::ApiErrorBody {
+                    code: "ACCESS_REQUIRED".into(),
+                    retryable: false,
+                    message: Some(
+                        "User authentication can query only your personal environment.".into(),
+                    ),
+                })),
+            }),
+            Outcome::QueryFailed,
+        );
         assert_eq!(
-            diagnostic.to_string(),
-            r#"Boundary denied cloud telemetry ingestion (HTTP 403).
+            report.to_string(),
+            r#"Boundary denied the cloud query (HTTP 403).
   Code: ACCESS_REQUIRED
-  User authentication can ingest only into your personal environment.
+  User authentication can query only your personal environment.
 
   To continue, choose one:
-    • Use a credential with ingestion permission for the selected project and environment.
-    • Record locally: rerun with BOUNDARY_API_KEY=local.
+    • Use a credential with query permission for the selected project and environment.
+    • Query local recordings: run `baml local recordings query`.
 
-  Execution cancelled."#
+  Query failed."#
         );
     }
 
     #[test]
     fn query_failures_have_query_specific_recovery_and_outcomes() {
-        let message = context(Operation::Query, CredentialSource::SavedLogin)
-            .rejected(401, Outcome::QueryFailed)
-            .to_string();
+        let message = rejected(
+            &context(Operation::Query, CredentialSource::SavedLogin),
+            401,
+        )
+        .to_string();
         assert_eq!(
             message,
             r#"Boundary rejected your saved login (401).
@@ -816,9 +658,8 @@ mod tests {
 
   Query failed."#
         );
-        let message = context(Operation::Query, CredentialSource::ApiKey)
-            .rejected(403, Outcome::QueryFailed)
-            .to_string();
+        let message =
+            rejected(&context(Operation::Query, CredentialSource::ApiKey), 403).to_string();
         assert_eq!(
             message,
             r#"Boundary denied the cloud query (HTTP 403).
@@ -1026,61 +867,5 @@ mod tests {
             let message = report.to_string();
             assert_eq!(message, expected);
         }
-    }
-}
-
-#[cfg(test)]
-mod artifact_diagnostics_tests {
-    use super::*;
-    #[test]
-    fn fixed_embedded_rejection_guides_the_publisher_without_ambient_override_suggestions() {
-        let context = Context {
-            endpoint: None,
-            source: CredentialSource::Embedded,
-            operation: Operation::Ingest,
-        };
-        assert_eq!(
-            context
-                .rejected(401, Outcome::ExecutionCancelled)
-                .with_recording_override(RecordingOverride::Artifact {
-                    level: None,
-                    project: None,
-                    api_key: None
-                })
-                .to_string(),
-            r#"Boundary rejected the embedded telemetry credential (401).
-
-  To continue, choose one:
-    • Ask the publisher to set an active key in the environment variable named in baml.toml and rebuild with `--embed-telemetry`.
-
-  Execution cancelled."#
-        );
-    }
-    #[test]
-    fn embedded_recovery_names_only_publisher_permitted_variables() {
-        let context = Context {
-            endpoint: None,
-            source: CredentialSource::Embedded,
-            operation: Operation::Ingest,
-        };
-        assert_eq!(
-            context
-                .rejected(403, Outcome::ExecutionCancelled)
-                .with_recording_override(RecordingOverride::Artifact {
-                    level: Some("ACME_TELEMETRY".into()),
-                    project: Some("ACME_PROJECT".into()),
-                    api_key: Some("ACME_KEY".into())
-                })
-                .to_string(),
-            r#"Boundary denied cloud telemetry ingestion (HTTP 403).
-
-  To continue, choose one:
-    • Ask the publisher to set an active key in the environment variable named in baml.toml and rebuild with `--embed-telemetry`.
-    • Set ACME_KEY to your own Boundary API key, or run `baml cloud auth login` and set ACME_PROJECT=org_handle/project_name.
-    • Record locally: rerun with ACME_KEY=local.
-    • Disable recording: rerun with ACME_TELEMETRY=off.
-
-  Execution cancelled."#
-        );
     }
 }
