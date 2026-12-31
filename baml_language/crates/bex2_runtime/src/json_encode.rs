@@ -10,6 +10,7 @@
 //! programs without such hooks do not link that driver.
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fmt::Write as _,
 };
@@ -57,7 +58,7 @@ const LONG_WALK: usize = 1 << 20;
 pub(crate) struct SerializeErr {
     pub(crate) message: String,
     pub(crate) path: String,
-    pub(crate) reason: &'static str,
+    pub(crate) reason: Cow<'static, str>,
 }
 
 impl SerializeErr {
@@ -65,7 +66,7 @@ impl SerializeErr {
         Self {
             message: message.into(),
             path: String::new(),
-            reason,
+            reason: Cow::Borrowed(reason),
         }
     }
 }
@@ -74,7 +75,7 @@ pub(crate) fn throw_json_serialization_error(w: &mut OSWorker, err: &SerializeEr
     w.throw_error(RtError::JsonSerializationError {
         message: &err.message,
         path: &err.path,
-        reason: err.reason,
+        reason: &err.reason,
     });
 }
 
@@ -940,14 +941,14 @@ impl<S: JsonSink> Encoder<S> {
         )
     }
 
-    /// The error for a hook that threw, `message` being what it threw.
+    /// `err`, which a hook threw, with the path of the hooked value before its own.
     pub(crate) fn hook_failed(
         &self,
         w: &OSWorker,
         roots: &impl Roots,
-        message: String,
+        err: SerializeErr,
     ) -> SerializeErr {
-        self.at_path(w, roots, SerializeErr::new("unserializable", message))
+        self.at_path(w, roots, err)
     }
 
     fn run(
@@ -1248,7 +1249,8 @@ impl<S: JsonSink> Encoder<S> {
         });
     }
 
-    /// Adds the path (`.field`, `[0]`, `["key"]`) of the child being visited.
+    /// Puts the path (`.field`, `[0]`, `["key"]`) of the child being visited
+    /// before the one in `err`.
     fn at_path(&self, w: &OSWorker, roots: &impl Roots, mut err: SerializeErr) -> SerializeErr {
         let mut path = String::new();
         for frame in &self.frames {
@@ -1282,7 +1284,7 @@ impl<S: JsonSink> Encoder<S> {
             write_escaped_str(&mut path, key);
             path.push(']');
         }
-        err.path = path;
+        err.path = path + &err.path;
         err
     }
 }

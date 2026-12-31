@@ -47,8 +47,8 @@ use bex2_heap_types::{
 use crate::{
     display::{Formatted, Formatter, format_error_in_context},
     json::{
-        JsonNode, JsonReadOpts, extract_decode_error_instance, throw_json_decode_error,
-        throw_json_parse_error,
+        JsonNode, JsonReadOpts, extract_decode_error_instance, extract_serialize_error_instance,
+        throw_json_decode_error, throw_json_parse_error,
     },
     json_decode::{
         DecodeErr, Deferred, DeferredCall, Hole, Override, PooledHole, decode_node, decode_text,
@@ -2785,6 +2785,10 @@ impl<S: JsonSink> JsonEncodeDriver<S> {
                 let resumed = if let Some(fmt) = &mut self.thrown {
                     fmt.resume(w, pool, ret)
                 } else if let Some((exc, ctx)) = w.take_exception() {
+                    if let Some(err) = unsafe { extract_serialize_error_instance(w, exc) } {
+                        let err = self.walk.hook_failed(w, pool, err);
+                        return self.advance(w, pool, Err(err));
+                    }
                     let fallback = "to_json threw an exception";
                     match HookExceptionFormatter::start_caught(w, pool, exc, ctx, fallback) {
                         HookFormatStart::Ready(msg) => HookFormatResume::Ready(msg),
@@ -2801,7 +2805,10 @@ impl<S: JsonSink> JsonEncodeDriver<S> {
                 match resumed {
                     HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
                     HookFormatResume::Rethrown => return DriverStep::Done(Value::NULL),
-                    HookFormatResume::Ready(msg) => Err(self.walk.hook_failed(w, pool, msg)),
+                    HookFormatResume::Ready(msg) => {
+                        let err = SerializeErr::new("unserializable", msg);
+                        Err(self.walk.hook_failed(w, pool, err))
+                    }
                 }
             }
         };

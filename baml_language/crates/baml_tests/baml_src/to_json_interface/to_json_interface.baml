@@ -274,3 +274,28 @@ function to_json_hook_panic() -> string {
 test "to_json_hook_panic_stays_a_panic" {
     assert.equal(to_json_hook_panic(), "panic")
 }
+
+class ToJsonHoldsFunction {
+    callback: () -> int throws never,
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json throws baml.json.SerializationError {
+            baml._to_json_default(self)
+        }
+    }
+}
+
+function to_json_hook_serialization_error() -> string {
+    let bad = ToJsonHoldsFunction {
+        callback: () -> int throws never { 1 },
+    };
+    baml.json.stringify([bad]) catch (e) {
+        baml.json.SerializationError => `${e.reason} at ${e.path}`,
+    }
+}
+
+test "to_json_hook_serialization_error_keeps_its_reason_and_path" {
+    assert.equal(
+        to_json_hook_serialization_error(),
+        "function at [0].callback",
+    )
+}
