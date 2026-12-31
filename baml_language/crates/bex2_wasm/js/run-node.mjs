@@ -14,9 +14,10 @@ import { BamlRuntime, FsErr, FsKind, FsOp, fsCodec } from "./loader.mjs";
 
 const nodeModules = { fs, constants, os, path, crypto };
 
-// SHARED: `baml build --wasm` copies everything below this line into the `.mjs`
-// it writes, where these modules are arguments because that file must not
-// import them.
+// `baml build --wasm` copies everything below the next line into the `.mjs` it
+// writes, where these modules are arguments because that file must not import
+// them.
+// --- shared with packed programs ---
 
 const encoder = new TextEncoder();
 

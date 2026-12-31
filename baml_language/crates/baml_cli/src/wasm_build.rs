@@ -556,8 +556,7 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
 "#,
     );
     let (_, shared) = RUN_NODE_MJS
-        .split_once("// SHARED:")
-        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .split_once("// --- shared with packed programs ---")
         .expect("run-node.mjs marks its shared part");
     out.push_str(&shared.replace("\nexport ", "\n"));
     out.push_str(
