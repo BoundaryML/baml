@@ -20,7 +20,6 @@ architecture share a binary.
 """
 
 import argparse
-import ctypes
 import hashlib
 import os
 import platform
@@ -484,6 +483,9 @@ SMOKE_LINKS: Dict[str, List[str]] = {
 
 
 def smoke(root: Path, target: str) -> None:
+    # Not every release container has the libffi that this needs, and only smoke uses it.
+    import ctypes
+
     lld = str((root / "bin" / exe_name(target)).resolve())
     with tempfile.TemporaryDirectory(prefix="baml-lld-smoke-", ignore_cleanup_errors=True) as tmp:
         source = Path(tmp) / "smoke.rs"
