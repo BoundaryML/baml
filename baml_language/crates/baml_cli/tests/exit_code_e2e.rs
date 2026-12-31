@@ -3204,6 +3204,11 @@ fn run_with_the_programs_own_exit_code_still_sends_telemetry() {
     let output = Command::new(common::baml_cli())
         .arg("run")
         .current_dir(tmp.path())
+        // On Windows this removes `HTTPS_PROXY` too, so it comes first.
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("https_proxy")
+        .env_remove("DO_NOT_TRACK")
         .env("BAML_HOME", &home)
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
@@ -3211,10 +3216,6 @@ fn run_with_the_programs_own_exit_code_still_sends_telemetry() {
             "HTTPS_PROXY",
             format!("http://{}", proxy.local_addr().unwrap()),
         )
-        .env_remove("NO_PROXY")
-        .env_remove("no_proxy")
-        .env_remove("https_proxy")
-        .env_remove("DO_NOT_TRACK")
         .output()
         .unwrap();
     assert_eq!(
