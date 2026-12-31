@@ -21,6 +21,7 @@ fn run_native_binary(bin: &Path, args: &[&str]) -> Output {
     Command::new(bin)
         .args(args)
         .env("BAML_TELEMETRY", "off")
+        .env_remove("BAML_CLI_OUTPUT_FORMAT")
         .output()
         .expect("spawn native packed binary")
 }

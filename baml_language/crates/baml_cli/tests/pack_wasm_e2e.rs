@@ -269,6 +269,7 @@ fn json_args_match_native() {
         Command::new("node")
             .arg(&mjs)
             .args([function, "--json-args", json])
+            .env_remove("BAML_CLI_OUTPUT_FORMAT")
             .output()
             .expect("run app.mjs")
     };
@@ -299,6 +300,7 @@ fn json_args_hooks_match_native() {
         Command::new("node")
             .arg(&mjs)
             .args([function, "--json-args", json])
+            .env_remove("BAML_CLI_OUTPUT_FORMAT")
             .output()
             .expect("run app.mjs")
     });
@@ -3019,6 +3021,7 @@ function show(page: Page<Users>) -> string {
                 .arg(out_base.with_extension("mjs"))
                 .args(["show", "--page"])
                 .arg(format!(r#"{{"first":{open}{item}{close}}}"#))
+                .env_remove("BAML_CLI_OUTPUT_FORMAT")
                 .output()
                 .expect("run node")
         };
@@ -4415,7 +4418,7 @@ function close_twice() -> string {
     await first;
     (end - start).to_milliseconds().to_string()
 }
-function write_share() -> string { baml.fs.write_atomic("//server/share/f", b"x"); "ok" }
+function write_at(path: string) -> string { baml.fs.write_atomic(path, b"x"); "ok" }
 function cancel_atomic() -> int {
     let write = spawn { baml.fs.write_atomic("/dir/f", b"x") };
     baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
@@ -4428,6 +4431,13 @@ function ask_after_cancel() -> string {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
     first.cancel();
     baml.io.println("cancelled");
+    baml.io.input(null)
+}
+function ask_after_quick_cancel() -> string {
+    let first = spawn { baml.io.input(null) };
+    // Runs right after the read starts, before the host has a turn.
+    let cancel = spawn { first.cancel(); };
+    await cancel;
     baml.io.input(null)
 }
 function chatter() -> null {
@@ -4455,8 +4465,9 @@ function chatter() -> null {
         "ask_name",
         "close_twice",
         "cancel_atomic",
-        "write_share",
+        "write_at",
         "ask_after_cancel",
+        "ask_after_quick_cancel",
         "chatter",
     ] {
         build.args(["-f", function]);
@@ -4638,8 +4649,14 @@ assert.ok(Number(await slow.call("close_twice", {{}})) >= 150);
 assert.equal(await slow.call("cancel_atomic", {{}}), 0);
 slow.close();
 
-// On a Windows host, `//` starts a network path. Elsewhere it is `/`.
-for (const [cwd, target] of [["C:\\w", "//server/share/f"], ["/w", "/server/share/f"]]) {{
+// On a Windows host, `//` starts a network path and `D:f` is on drive D.
+// Elsewhere they are `/` and a name. The temporary file is beside the target.
+for (const [cwd, path, target, temporary] of [
+  ["C:\\w", "//server/share/f", "//server/share/f", "//server/share/.baml_tmp_"],
+  ["/w", "//server/share/f", "/server/share/f", "/server/share/.baml_tmp_"],
+  ["C:\\w", "D:f", "D:f", "D:.baml_tmp_"],
+  ["/w", "D:f", "D:f", ".baml_tmp_"],
+]) {{
   const renamed = [];
   const host = await mod.instantiate({{ fs: {{
     exec: async (kind, request, signal) => {{
@@ -4649,12 +4666,20 @@ for (const [cwd, target] of [["C:\\w", "//server/share/f"], ["/w", "/server/shar
     }},
     closeHandle: (handle) => memory.closeHandle(handle),
   }} }});
-  assert.equal(await host.call("write_share", {{}}), "ok");
+  assert.equal(await host.call("write_at", {{ path }}), "ok");
   host.close();
   assert.equal(renamed.length, 1);
   // The second path of the request, after its length.
   assert.equal(renamed[0].slice(-target.length - 1), "\0" + target);
+  // The first, after its length of four bytes.
+  assert.equal(renamed[0].slice(4, 4 + temporary.length), temporary);
 }}
+
+// A read cancelled before the host was asked takes no line.
+const typed = ["first", "second"].map((line) => new TextEncoder().encode(line));
+const quick = await mod.instantiate({{ stdin: {{ readLine: async () => typed.shift() }} }});
+assert.equal(await quick.call("ask_after_quick_cancel", {{}}), "first");
+quick.close();
 
 // A provider that fails, or gives the wrong type, fails that call alone.
 const failing = await mod.instantiate({{

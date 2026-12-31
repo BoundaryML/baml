@@ -116,6 +116,7 @@ export function createNodeStdin(stream) {
   return {
     readLine({ signal } = {}) {
       return new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason);
         const waiter = { resolve, reject };
         signal?.addEventListener("abort", () => {
           const at = waiters.indexOf(waiter);

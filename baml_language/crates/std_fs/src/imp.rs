@@ -399,8 +399,8 @@ async fn write_atomic(fs: &Fs, path: &str, content: &[u8]) -> std_rawfs::Result<
     };
     let mut random = [0; 8];
     baml_native_rt::host::random_fill(&mut random);
-    let temporary =
-        destination.with_file_name(format!(".baml_tmp_{:016x}", u64::from_ne_bytes(random)));
+    let name = format!(".baml_tmp_{:016x}", u64::from_ne_bytes(random));
+    let temporary = fs.sibling(&destination, &name).await?;
     let mut unfinished = Temporary(fs, None);
     let file = fs
         .open(

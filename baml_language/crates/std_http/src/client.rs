@@ -172,11 +172,11 @@ pub(crate) async fn execute(
     };
     let mut redirects = 0;
     loop {
+        let (headers, proxy_authorization) = next.wire_headers(proxy.is_some())?;
         let started = Instant::now();
         if deadline.is_some_and(|deadline| deadline <= started) {
             return Err(timed_out());
         }
-        let (headers, proxy_authorization) = next.wire_headers(proxy.is_some())?;
         let response = transport
             .send(Hop {
                 method: &next.method,

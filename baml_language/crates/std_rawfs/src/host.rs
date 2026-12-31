@@ -297,6 +297,19 @@ fn clean_windows(path: &str) -> String {
     format!("{root}{names}{}", if drive_root { "/" } else { "" })
 }
 
+pub(crate) async fn sibling(path: &Path, name: &str) -> Result<PathBuf> {
+    // `std::path` takes `C:x`, a file in the working directory of drive C, for
+    // a name.
+    if let Some(text) = path.to_str()
+        && has_windows_root(text)
+        && !text.contains('/')
+        && is_windows(text).await?
+    {
+        return Ok(format!("{}{name}", &text[..2]).into());
+    }
+    Ok(path.with_file_name(name))
+}
+
 pub(crate) async fn absolute(path: &str) -> Result<PathBuf> {
     let cwd = cwd().await?;
     Ok(if has_windows_root(&cwd) {

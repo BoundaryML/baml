@@ -1980,10 +1980,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         if !self.external_bytes_fit(len) {
             return None;
         }
-        let mut buf = Vec::new();
-        buf.try_reserve_exact(len).ok()?;
-        buf.resize(len, 0u8);
-        Some(self.alloc_bytes(&buf))
+        let zeroes = ThinArc::<[u8]>::try_zeroed(len)?;
+        Some(self.alloc_bytes_from_arc(zeroes))
     }
 
     pub fn alloc_string_from_shared(&mut self, s: SharedStr) -> ThinPtr<StringObject> {

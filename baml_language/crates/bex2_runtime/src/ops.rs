@@ -2819,7 +2819,7 @@ pub(crate) fn has_custom_hash(w: &OSWorker, val: Value) -> bool {
 }
 
 /// The hash [`hash_value_fast`] gives a key that JSON can spell.
-fn hash_json_key(val: Value) -> u32 {
+pub(crate) fn hash_json_key(val: Value) -> u32 {
     if val.is_null() {
         return fold_hash_u32(0x517c_c1b7_2722_0a95);
     }

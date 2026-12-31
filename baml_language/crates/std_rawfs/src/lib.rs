@@ -295,6 +295,11 @@ impl Fs {
         dispatch!(self, absolute(path))
     }
 
+    /// The path of a file called `name` in the folder of the file at `path`.
+    pub async fn sibling(&self, path: &Path, name: &str) -> Result<PathBuf> {
+        dispatch!(self, sibling(path, name))
+    }
+
     /// True if paths use `\` and drive letters. `hint` is the text the answer
     /// matters for: without either in it there is nothing to ask the host.
     pub async fn is_windows(&self, hint: &str) -> Result<bool> {

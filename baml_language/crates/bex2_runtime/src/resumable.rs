@@ -65,7 +65,7 @@ use crate::{
         DispatchBinaryFast, FastHashErr, HookKind, MAX_RECURSION_DEPTH, NeedsResumable,
         array_join_fast, array_push, array_truncate, compare_structural_depth_fast,
         compare_structural_fast, dispatch_binary_op_fast, eq_json_key, find_equals_hash_method_idx,
-        finish_default_hasher_via_class, fold_hash_u32, format_stack_trace_value,
+        finish_default_hasher_via_class, fold_hash_u32, format_stack_trace_value, hash_json_key,
         hash_structural_depth_fast, hash_structural_fast, hash_value_depth_fast, hash_value_fast,
         instance_class_ref, is_default_hasher, lock_container_rooted, lookup_class_hook,
         lookup_structural_iface, map_capacity_locked, map_collect_locked_candidates,
@@ -2906,17 +2906,28 @@ pub(crate) fn place_deferred(
     deferred: &mut Deferred,
     w: &mut OSWorker,
     index: usize,
-    r_container: usize,
+    r_holder: usize,
     hole: Hole,
 ) {
     let pool = deferred_pool(w, deferred);
-    let container = w.get_root(r_container);
+    let container = w.get_root(r_holder);
     let known = index
         .checked_sub(1)
         .and_then(|before| deferred.calls[before].hole.as_ref())
         .map(|(r, _)| *r)
         .filter(|&r| value_raw_payload(pool.get(w, r)) == value_raw_payload(container));
     let r_container = known.unwrap_or_else(|| pool.push(w, container));
+    if let Hole::Entry(r_key) = hole {
+        let key = (r_holder, hash_json_key(w.get_root(r_key)));
+        let map = value_raw_payload(w.get_root(r_holder));
+        let calls = &deferred.calls;
+        let keyed = deferred.keyed.entry(key).or_default();
+        keyed.retain(|&i| match calls[i].hole {
+            Some((r, PooledHole::Entry(_))) => value_raw_payload(pool.get(w, r)) == map,
+            _ => false,
+        });
+        keyed.push(index);
+    }
     let hole = match hole {
         Hole::Slot(i) => PooledHole::Slot(i),
         Hole::Element(i) => PooledHole::Element(i),
@@ -2935,7 +2946,12 @@ pub(crate) fn replace_deferred(
 ) {
     let pool = deferred_pool(w, deferred);
     let map = value_raw_payload(w.get_root(r_map));
-    for call in &mut deferred.calls {
+    let key = (r_map, hash_json_key(w.get_root(r_key)));
+    let Some(keyed) = deferred.keyed.get(&key) else {
+        return;
+    };
+    for &i in keyed {
+        let call = &mut deferred.calls[i];
         if let Some((r_container, hole)) = &mut call.hole
             && let PooledHole::Entry(r) = *hole
             && value_raw_payload(pool.get(w, *r_container)) == map

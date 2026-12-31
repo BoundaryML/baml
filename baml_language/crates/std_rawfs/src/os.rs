@@ -232,6 +232,11 @@ pub(crate) fn absolute(path: &str) -> Result<PathBuf> {
     Ok(std::path::absolute(path)?.components().collect())
 }
 
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn sibling(path: &Path, name: &str) -> Result<PathBuf> {
+    Ok(path.with_file_name(name))
+}
+
 pub(crate) fn is_windows(_hint: &str) -> Result<bool> {
     Ok(cfg!(windows))
 }

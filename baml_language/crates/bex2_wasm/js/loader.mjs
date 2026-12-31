@@ -1351,6 +1351,8 @@ export class BamlRuntime {
         const read = async () => {
           // After the prompt, which the program writes once this call returns.
           await null;
+          // A cancelled read must not take a line.
+          if (controller.signal.aborted) return;
           return stdin.readLine({ signal: controller.signal });
         };
         read().then(

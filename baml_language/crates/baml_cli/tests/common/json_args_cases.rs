@@ -287,10 +287,11 @@ class Hook {
 class All { a: Hook, l: Hook[], m: map<string, Hook>, t: (int, Hook), n: Hook?, last: int }
 function all(v: All) -> string { baml.json.stringify(v) }
 function int_keys(v: map<int, Hook>) -> string { baml.json.stringify(v) }
+function int_key_maps(v: map<int, Hook>[]) -> string { baml.json.stringify(v) }
 function union(v: Hook[] | Hook | string) -> string { baml.json.stringify(v) }
 "#;
 
-pub(crate) const HOOKS_FUNCTIONS: &[&str] = &["all", "int_keys", "union"];
+pub(crate) const HOOKS_FUNCTIONS: &[&str] = &["all", "int_keys", "int_key_maps", "union"];
 
 /// `(function, JSON for v, ids the hook saw in order, output or error text)`.
 type HookCase = (
@@ -333,6 +334,12 @@ const HOOK_CASES: &[HookCase] = &[
         r#"{"1":{"id":1},"1":{"id":2}}"#,
         &[2],
         Ok(r#"{"1":{"id":102}}"#),
+    ),
+    (
+        "int_key_maps",
+        r#"[{"1":{"id":1},"01":{"id":2},"001":{"id":3},"2":{"id":4}},{"2":{"id":5},"1":{"id":6},"02":{"id":7}}]"#,
+        &[1, 2, 3, 4, 5, 6, 7],
+        Ok(r#"[{"1":{"id":103},"2":{"id":104}},{"2":{"id":107},"1":{"id":106}}]"#),
     ),
     // A hook runs once, after its union member is chosen.
     (

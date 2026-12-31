@@ -10,7 +10,13 @@
 //! leaves a hole where an overridden type stands, and lists the calls that fill
 //! the holes in document order ([`Deferred`]). `resumable` then makes the calls.
 
-use std::{borrow::Cow, collections::BTreeSet, ffi::c_void, fmt, ptr::NonNull};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    ffi::c_void,
+    fmt,
+    ptr::NonNull,
+};
 
 use baml_type::{HeadDisplay, Literal, MAX_BIGINT_DECIMAL_DIGITS, RealizedTy, TyTemplate};
 use bex2_abi::{
@@ -206,6 +212,9 @@ pub(crate) enum Hole {
 #[derive(Default)]
 pub(crate) struct Deferred {
     pub(crate) calls: Vec<DeferredCall>,
+    /// The calls whose results are map entries, by the root slot of the map and
+    /// the hash of the key. May name calls of an earlier map in the same slot.
+    pub(crate) keyed: BTreeMap<(usize, u32), Vec<usize>>,
     /// The root slot of the pool that keeps `calls`' values alive, reserved
     /// before the decode starts.
     pub(crate) r_pool: usize,
@@ -1446,6 +1455,7 @@ pub(crate) fn decode_node(
         explained: 0,
         hole: false,
         deferred: Deferred {
+            keyed: BTreeMap::new(),
             calls: Vec::new(),
             r_pool,
         },
