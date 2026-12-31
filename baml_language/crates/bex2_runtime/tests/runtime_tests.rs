@@ -1194,7 +1194,7 @@ fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
     let before_non_null = CLEANUP_NON_NULL_WORKER.load(Ordering::SeqCst);
     {
         let mut w = OSWorker::with_initial_heap_size(1, StackMaps::empty(), ptr::null(), 4096);
-        let sched = bex2_runtime::BexScheduler::with_worker_count(Arc::clone(w.runtime()), 1);
+        let sched = bex2_scheduler::BexScheduler::with_worker_count(Arc::clone(w.runtime()), 1);
         let live = unsafe { w.alloc_instance_val(m.cleanup_class) };
         w.set_global(0, live);
         let _dead = unsafe { w.alloc_instance_val(m.cleanup_class) };
