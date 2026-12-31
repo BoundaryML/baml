@@ -233,15 +233,26 @@ impl InferenceContext<'_> {
     /// The type of a clause's second binding (`catch (e, ctx)`):
     /// `baml.errors.Context`, or `Error` where it does not resolve.
     fn error_context_ty(&self) -> Ty {
-        self.lang_decl(baml_base::LangPackage::Baml, &["errors"], "Context")
-            .filter(|context| {
+        self.lang_class_ty(baml_base::LangPackage::Baml, &["errors"], "Context")
+    }
+
+    /// The type of the stdlib class `name`, or `Error` where it does not
+    /// resolve.
+    pub(super) fn lang_class_ty(
+        &self,
+        package: baml_base::LangPackage,
+        namespace: &[&str],
+        name: &str,
+    ) -> Ty {
+        self.lang_decl(package, namespace, name)
+            .filter(|class| {
                 matches!(
-                    self.facts.definition_of(context),
+                    self.facts.definition_of(class),
                     Some(baml_compiler2_hir::contributions::Definition::Class(_))
-                ) || mounted_class_loc(self.db, context).is_some()
+                ) || mounted_class_loc(self.db, class).is_some()
             })
-            .map_or_else(Ty::error, |context| {
-                crate::lower::class_ty(self.lang(), context, Vec::new())
+            .map_or_else(Ty::error, |class| {
+                crate::lower::class_ty(self.lang(), class, Vec::new())
             })
     }
 

@@ -243,11 +243,14 @@ impl fmt::Display for TypeRefDisplay<'_> {
             } => {
                 write!(f, "{call}(")?;
                 write_separated(f, ", ", params, |f, param| {
-                    param.hold.fmt(f)?;
+                    let ty = show(&param.ty);
                     if let Some(name) = &param.name {
-                        write!(f, "{name}{}: ", if param.optional { "?" } else { "" })?;
+                        let optional = if param.optional { "?" } else { "" };
+                        return write!(f, "{}{name}{optional}: {ty}", param.hold);
                     }
-                    show(&param.ty).fmt(f)
+                    let is_function =
+                        matches!(self.store[param.ty].kind, TypeRefKind::Function { .. });
+                    f.write_str(&param.hold.unnamed(&ty.to_string(), is_function))
                 })?;
                 f.write_str(") -> ")?;
                 write_nested(f, ret, false)?;
@@ -570,6 +573,34 @@ mod tests {
                 Some(Box::new(path("MyError"))),
             ),
             func(vec![], func(vec![], prim(TypeExprKind::Null), None), None),
+            TypeExprKind::Function {
+                call: baml_base::CallKind::Mut,
+                params: vec![
+                    FunctionTypeParam {
+                        hold: baml_base::Hold::Mut,
+                        name: Some(Name::new("a")),
+                        optional: false,
+                        ty: path("User"),
+                    },
+                    FunctionTypeParam {
+                        hold: baml_base::Hold::Own,
+                        name: None,
+                        optional: false,
+                        ty: func(vec![], prim(TypeExprKind::Null), None),
+                    },
+                ],
+                ret: Box::new(path("User")),
+                lends: Some(baml_base::ownership::Lends {
+                    mutable: true,
+                    places: vec![baml_base::ownership::LentPlace {
+                        mutable: true,
+                        root: Name::new("a"),
+                        fields: vec![Name::new("friend")],
+                    }],
+                }),
+                throws: None,
+            }
+            .at(sp),
             TypeExprKind::AssociatedTypeProjection {
                 base: Box::new(path("T")),
                 interface: None,

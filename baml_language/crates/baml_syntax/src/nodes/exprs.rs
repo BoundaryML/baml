@@ -1,6 +1,6 @@
 use super::{
-    AnyPattern, AnyStmt, AnyType, BacktickString, DottedName, FileTree, GenericArgs, ParamList,
-    QualifiedPath, ThrowsClause, TypeAscription, WithClause,
+    AnyPattern, AnyStmt, AnyType, BacktickString, CaptureList, DottedName, FileTree, GenericArgs,
+    LendsClause, ParamList, QualifiedPath, ThrowsClause, TypeAscription, WithClause,
 };
 use crate::{
     AnyNode, Node, Walk,
@@ -31,10 +31,13 @@ pub enum AnyExpr {
     Is(Id<IsExpr>),
     Unary(Id<UnaryExpr>),
     Await(Id<AwaitExpr>),
+    Held(Id<HeldExpr>),
+    BindingLifetime(Id<BindingLifetimeExpr>),
     Spawn(Id<SpawnExpr>),
     Catch(Id<CatchExpr>),
     Throw(Id<ThrowExpr>),
     Return(Id<ReturnExpr>),
+    Lend(Id<LendExpr>),
     Break(Id<BreakExpr>),
     Continue(Id<ContinueExpr>),
     Paren(Id<ParenExpr>),
@@ -207,6 +210,7 @@ pub struct SpawnExpr {
     pub kw: Token!["spawn"],
     pub name: Option<AnyExpr>,
     pub with: Option<Id<WithClause>>,
+    pub captures: Option<Id<CaptureList>>,
     pub body: Result<Id<Block>, Missing>,
 }
 
@@ -246,6 +250,28 @@ pub struct CatchArm {
 pub struct ThrowExpr {
     pub kw: Token!["throw"],
     pub payload: Result<AnyExpr, Missing>,
+}
+
+/// `own item`, `mut prices`: a value that a call or a literal takes or changes.
+/// Only an argument, or a value in an object, a list or a map.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HeldExpr {
+    pub word: Token![HoldWord],
+    pub value: Result<AnyExpr, Missing>,
+}
+
+/// `binding_lifetime cart.items`
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BindingLifetimeExpr {
+    pub kw: Token![BindingLifetime],
+    pub place: Result<AnyExpr, Missing>,
+}
+
+/// `lend cart.items[0]`: ends the function, like `return`.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LendExpr {
+    pub kw: Token![Lend],
+    pub value: Result<AnyExpr, Missing>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -301,13 +327,21 @@ pub enum AnyElse {
     Bogus(Id<Bogus>),
 }
 
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct IfBindingExpr {
-    pub kw: Token!["if"],
+/// `own [a] = xs` or `(own [a] = xs)`, after an `if` or a `while`.
+#[derive(Walk, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BindingCond {
+    pub l: Option<Token!["("]>,
     pub introducer: Token![BindingWord],
     pub pattern: Result<AnyPattern, Missing>,
     pub eq: Result<Token!["="], Missing>,
     pub scrutinee: Result<AnyExpr, Missing>,
+    pub r: Option<Result<Token![")"], Missing>>,
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IfBindingExpr {
+    pub kw: Token!["if"],
+    pub cond: BindingCond,
     pub then_branch: Result<Id<Block>, Missing>,
     pub else_branch: Option<ElseBranch>,
 }
@@ -357,7 +391,9 @@ pub struct LambdaExpr {
     pub params: Id<ParamList>,
     pub arrow: Result<Token![AnyArrow], Missing>,
     pub ret: Option<AnyType>,
+    pub lends: Option<Id<LendsClause>>,
     pub throws: Option<Id<ThrowsClause>>,
+    pub captures: Option<Id<CaptureList>>,
     pub body: Result<Id<Block>, Missing>,
 }
 

@@ -6,28 +6,32 @@ use baml_syntax::{
         Attribute, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine, DottedName,
         EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
         GenericParamList, GlobalItem, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, MacroAttribute, MethodSig, Name, Param, ParamList, PathSegment,
-        RequiresClause, ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef,
-        TypeAscription,
+        InterfaceFieldLink, LendsClause, MacroAttribute, MethodSig, Name, Param, ParamList,
+        PathSegment, RequiresClause, ReturnType, SourceFile, StringLit, TestDef, ThrowsClause,
+        TypeAliasDef, TypeAscription,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, punct,
         sets::{
-            BindingWord, FunctionModifier, ImplementsKw, MemberSep, NameToken, StringToken, TestKw,
+            BindingWord, FunctionModifier, ImplementsKw, MemberSep, NameToken, ParamWord,
+            StringToken, TestKw,
         },
     },
     tree::{AnyNodeId, Bogus, Id, List, Missing, TokenRange},
 };
-use baml_words::GLOBAL;
+use baml_words::{GLOBAL, LAST};
 
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
     expr::{EXPR_NAME, Restrictions, at_expression_start, expr, with_clause},
-    lookahead::{at_binding, at_implements_head},
+    lookahead::{at_binding, at_implements_head, at_word_before_name},
     parser::{Parse, Parser},
     stmts::{Semi, binding_stmt, block, body_block},
-    types::{MEMBER_NAME, any_type, eat_throws, is_at_type_start, reject_unmatched_greater},
+    types::{
+        MEMBER_NAME, any_type, eat_throws, is_at_type_start, lends_clause, reject_late_lends,
+        reject_unmatched_greater,
+    },
 };
 
 pub(crate) const TOP_LEVEL_KEYWORD: KindSet = KindSet::new(&[
@@ -814,7 +818,19 @@ pub(crate) fn param_list(
 
 fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     let mark = p.cur.mark();
+    let word = at_word_before_name(p.cur, ParamWord::KINDS)
+        .then(|| p.cur.eat_in::<ParamWord>())
+        .flatten();
     let is_self = p.cur.at(TokenKind::SelfValue);
+    if let Some(word) = word
+        && !is_self
+        && p.cur.tokens().kind(word.idx) == TokenKind::Last
+    {
+        p.error(
+            format!("`{LAST}` is only for `self`"),
+            p.cur.token_range(word.idx),
+        );
+    }
     let Some(name) = eat_parameter_name(p) else {
         p.unexpected("parameter name");
         return None;
@@ -840,6 +856,7 @@ fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     Some(p.alloc(
         mark,
         Param {
+            word,
             name,
             ascription,
             default,
@@ -864,6 +881,7 @@ struct Signature {
     generics: Option<Id<GenericParamList>>,
     params: Result<Id<ParamList>, Missing>,
     ret: Result<Id<ReturnType>, Missing>,
+    lends: Option<Id<LendsClause>>,
     throws: Option<Id<ThrowsClause>>,
 }
 
@@ -907,7 +925,9 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
         Err(p.missing("return type (->)"))
     };
 
+    let lends = lends_clause(p);
     let throws = eat_throws(p).map(|kw| ThrowsClause::parse(p, kw));
+    reject_late_lends(p);
 
     Signature {
         kw,
@@ -915,6 +935,7 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
         generics,
         params,
         ret,
+        lends,
         throws,
     }
 }
@@ -954,6 +975,7 @@ fn function_def(
             generics: sig.generics,
             params: sig.params,
             ret: sig.ret,
+            lends: sig.lends,
             throws: sig.throws,
             body,
         },
@@ -988,6 +1010,7 @@ fn interface_method(
                 generics: sig.generics,
                 params: sig.params,
                 ret: sig.ret,
+                lends: sig.lends,
                 throws: sig.throws,
                 body,
             },
@@ -1007,6 +1030,7 @@ fn interface_method(
             generics: sig.generics,
             params: sig.params,
             ret: sig.ret,
+            lends: sig.lends,
             throws: sig.throws,
             semi,
         },
@@ -1178,8 +1202,11 @@ fn class_def(
                     p,
                     (docs, kw),
                 )));
-            } else if let Some(name) = p.cur.eat_set::<NameToken>(MEMBER_NAME) {
-                members.push(AnyClassMember::Field(Field::parse(p, (docs, name))));
+            } else if let (mutable, Some(name)) = field_name(p, MEMBER_NAME) {
+                members.push(AnyClassMember::Field(Field::parse(
+                    p,
+                    (docs, mutable, name),
+                )));
             } else {
                 members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
                 if p.cur.at(TokenKind::RBrace) || p.cur.at_end() {
@@ -1209,10 +1236,27 @@ fn class_def(
     }
 }
 
+/// The name of a field, and the `mut` in front of it.
+fn field_name(
+    p: &mut Parser<'_, '_>,
+    names: KindSet,
+) -> (Option<Token![Mut]>, Option<Token![NameToken]>) {
+    let mutable = p
+        .cur
+        .kind(1)
+        .is_some_and(|next| names.contains(next))
+        .then(|| p.cur.eat::<ctx::Mut>())
+        .flatten();
+    (mutable, p.cur.eat_set::<NameToken>(names))
+}
+
 impl Parse for Field {
-    type Head = (Vec<DocPart>, Token![NameToken]);
-    fn parse(p: &mut Parser<'_, '_>, (docs, name): Self::Head) -> Id<Self> {
-        let mark = prefixed_mark(&docs, name);
+    type Head = (Vec<DocPart>, Option<Token![Mut]>, Token![NameToken]);
+    fn parse(p: &mut Parser<'_, '_>, (docs, mutable, name): Self::Head) -> Id<Self> {
+        let mark = mutable.map_or_else(
+            || prefixed_mark(&docs, name),
+            |word| prefixed_mark(&docs, word),
+        );
         let docs = alloc_docs(p, docs, DocOwner::Data);
         let docs = p.out.alloc_list(docs);
         let name = p.name(name);
@@ -1223,6 +1267,7 @@ impl Parse for Field {
             mark,
             Field {
                 docs,
+                mutable,
                 name,
                 colon,
                 ty,
@@ -1285,8 +1330,11 @@ fn interface_def(
                     p,
                     (docs, kw),
                 )));
-            } else if let Some(name) = p.cur.eat_set::<NameToken>(Ident::KINDS) {
-                members.push(AnyInterfaceMember::Field(Field::parse(p, (docs, name))));
+            } else if let (mutable, Some(name)) = field_name(p, Ident::KINDS) {
+                members.push(AnyInterfaceMember::Field(Field::parse(
+                    p,
+                    (docs, mutable, name),
+                )));
             } else {
                 members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
                 // After trailing docs the body may be over: nothing to skip.
@@ -1482,7 +1530,8 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
                     Some(as_kw) => {
                         AnyImplMember::FieldLink(InterfaceFieldLink::parse(p, (docs, name, as_kw)))
                     }
-                    None => AnyImplMember::Field(Field::parse(p, (docs, name))),
+                    // Rejected later: a field belongs to the class.
+                    None => AnyImplMember::Field(Field::parse(p, (docs, None, name))),
                 })
             } else if let Some(bogus) = reject_docs(p, &docs) {
                 Ok(AnyImplMember::Bogus(bogus))

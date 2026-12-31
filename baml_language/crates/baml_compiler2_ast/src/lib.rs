@@ -2238,3 +2238,198 @@ mod lambda_arena_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ownership_syntax_tests {
+    use baml_base::ownership::Hold;
+
+    use super::tests::{parse_and_lower, parse_and_lower_with_diagnostics};
+    use crate::ast::{Expr, ExprBody, FunctionBodyDef, Item, PatId, Pattern, Stmt};
+
+    /// The type `T` is an alias of, printed.
+    fn printed(ty: &str) -> String {
+        match &parse_and_lower(&format!("type T = {ty};"))[..] {
+            [Item::TypeAlias(alias)] => alias.type_expr.as_ref().expect("a type").to_string(),
+            items => panic!("expected one alias: {items:#?}"),
+        }
+    }
+
+    #[test]
+    fn a_function_type_prints_as_it_is_written() {
+        for ty in [
+            "mut (int) -> null",
+            "once (a: int, mut b?: C, own C) -> C throws E",
+            "(a: C, mut b: C) -> C lends mut { mut b.x.y, a } throws E",
+            "() -> C lends {}",
+            // The word in front of an unnamed function is of the parameter.
+            "(mut ((int) -> null), own (mut (int) -> null), mut (int) -> null) -> null",
+            "(int | (once () -> null))[]",
+        ] {
+            assert_eq!(printed(ty), ty);
+        }
+    }
+
+    #[test]
+    fn a_declaration_keeps_how_each_value_is_held() {
+        let items = parse_and_lower(
+            "class C { mut a: int, b: int, function f(mut self, own x: C, y: C) -> C lends { self.a.b, mut y } { x } function g(last self) -> int { 1 } }",
+        );
+        let [Item::Class(class)] = &items[..] else {
+            panic!("expected one class: {items:#?}")
+        };
+        assert_eq!(
+            class.fields.iter().map(|f| f.mutable).collect::<Vec<_>>(),
+            [true, false]
+        );
+        let [f, g] = &class.methods[..] else {
+            panic!("expected two methods")
+        };
+        let holds: Vec<Hold> = f.params.iter().map(|param| param.hold).collect();
+        assert_eq!(holds, [Hold::Mut, Hold::Own, Hold::Look]);
+        assert_eq!(
+            f.lends.as_ref().unwrap().to_string(),
+            "lends { self.a.b, mut y }"
+        );
+        assert_eq!((g.params[0].hold, g.params[0].is_last), (Hold::Own, true));
+        assert!(f.params.iter().all(|param| !param.is_last));
+    }
+
+    #[test]
+    fn a_closure_keeps_its_list() {
+        let items = parse_and_lower(
+            "function f() -> int { g((own c: C) -> C lends { c } |mut x, own y.z.w| { c }); spawn |own c| { 1 }; 1 }",
+        );
+        let lists: Vec<String> = body(&items)
+            .exprs
+            .iter()
+            .filter_map(|(_, expr)| match expr {
+                Expr::Lambda(lambda) => Some(lambda),
+                _ => None,
+            })
+            .map(|lambda| {
+                let lends = lambda.lends.as_ref().map(ToString::to_string);
+                let captures = lambda.captures.iter().map(|capture| {
+                    let place: Vec<&str> = std::iter::once(&capture.name)
+                        .chain(&capture.fields)
+                        .map(|name| name.as_str())
+                        .collect();
+                    format!("{}{}", capture.hold, place.join("."))
+                });
+                lends
+                    .into_iter()
+                    .chain(captures)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .collect();
+        assert_eq!(lists, ["lends { c }; mut x; own y.z.w", "own c"]);
+    }
+
+    #[test]
+    fn each_name_in_a_pattern_has_its_own_hold() {
+        let items = parse_and_lower(
+            "function f(c: C) -> int {
+                own a = c;
+                borrow b = c;
+                borrow mut d = c;
+                borrow C { e, mut f, g: [mut h, ..i] } = c;
+                for (borrow mut j in c.xs) { }
+                if (own [k] = c.xs) { }
+                match (c) { borrow C { l } | D { l } => 1, own m: D => 2, (own n, borrow o) => 3 }
+            }",
+        );
+        let body = body(&items);
+        let mut names: Vec<(PatId, String)> = body
+            .patterns
+            .iter()
+            .filter_map(|(id, pattern)| match pattern {
+                Pattern::Bind { name, .. } => {
+                    Some((id, format!("{}{name}", body.pattern_holds[&id])))
+                }
+                _ => None,
+            })
+            .collect();
+        names.sort_by(|(_, a), (_, b)| a.rsplit(' ').next().cmp(&b.rsplit(' ').next()));
+        let names: Vec<&str> = names.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "own a", "b", "mut d", "e", "mut f", "mut h", "i", "mut j", "own k", "l", "l",
+                "own m", "own n", "o",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_marked_value_is_the_value_with_a_mark() {
+        let items = parse_and_lower(
+            "function f(a: C) -> int { g(mut a.x, [own a, a], C { x: own a.y }, { \"k\": mut a.z }); 1 }",
+        );
+        let body = body(&items);
+        let mut marks: Vec<String> = body
+            .marks
+            .iter()
+            .map(|(id, hold)| match &body.exprs[*id] {
+                Expr::Path(path) => format!("{hold}{path}"),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        marks.sort();
+        assert_eq!(marks, ["mut a.x", "mut a.z", "own a", "own a.y"]);
+    }
+
+    #[test]
+    fn a_lend_ends_the_function_wherever_it_is() {
+        for source in [
+            "function f(a: C) -> C { lend a }",
+            "function f(a: C) -> C { lend a; }",
+            "function f(a: C) -> C { match (a) { D => lend a } }",
+        ] {
+            let items = parse_and_lower(source);
+            let lends = body(&items)
+                .stmts
+                .iter()
+                .filter(|(_, stmt)| matches!(stmt, Stmt::Lend(_)));
+            assert_eq!(lends.count(), 1, "{source}");
+        }
+    }
+
+    fn body(items: &[Item]) -> &ExprBody {
+        let [Item::Function(function)] = items else {
+            panic!("expected one function: {items:#?}")
+        };
+        let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
+            panic!("expected a body")
+        };
+        body
+    }
+
+    #[test]
+    fn a_function_lends_only_from_its_parameters() {
+        for (source, places) in [
+            (
+                "function f(a: C) -> C lends { a, b, c.d } { a }",
+                vec!["b", "c.d"],
+            ),
+            ("type T = (C) -> C lends { c };", vec!["c"]),
+            (
+                "function f(a: C) -> C { g((b: C) -> C lends { a } { a }) }",
+                vec!["a"],
+            ),
+            (
+                "interface I { function f(self) -> C lends { self.x, x } }",
+                vec!["x"],
+            ),
+        ] {
+            let (_, diags) = parse_and_lower_with_diagnostics(source);
+            let found: Vec<&str> = diags
+                .iter()
+                .map(|diag| match diag {
+                    crate::LoweringDiagnostic::LendsFromNoParameter { span, .. } => &source[*span],
+                    other => panic!("{source}\n{other:?}"),
+                })
+                .collect();
+            assert_eq!(found, places, "{source}");
+        }
+    }
+}

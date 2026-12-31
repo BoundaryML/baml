@@ -44,6 +44,17 @@ impl InferenceContext<'_> {
                 );
                 self.set_diverges(Diverges::Always);
             }
+            Stmt::Lend(value) => {
+                self.infer_return(
+                    body,
+                    Some(*value),
+                    crate::diagnostics::DiagnosticLocation::Stmt(stmt),
+                );
+                self.set_diverges(Diverges::Always);
+            }
+            Stmt::Drop(value) => {
+                self.infer_expr(body, *value, &Expectation::None);
+            }
             Stmt::Throw { value } => {
                 self.infer_throw(body, *value);
                 self.set_diverges(Diverges::Always);

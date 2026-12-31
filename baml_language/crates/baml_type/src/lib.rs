@@ -825,7 +825,9 @@ impl<N: Clone> LoweringTy<N> {
                             (Some(name), FunctionParamMode::Required) => {
                                 format!("{hold}{name}: {ty}")
                             }
-                            (None, _) => format!("{hold}{ty}"),
+                            (None, _) => {
+                                hold.unnamed(&ty, matches!(param.ty, LoweringTy::Function { .. }))
+                            }
                         }
                     })
                     .collect();
@@ -1031,7 +1033,10 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
             } => {
                 let param_strs: Vec<std::string::String> = params
                     .iter()
-                    .map(|p| format!("{}{}", p.hold, p.ty))
+                    .map(|p| {
+                        let is_function = matches!(p.ty, LoweringTy::Function { .. });
+                        p.hold.unnamed(&p.ty.to_string(), is_function)
+                    })
                     .collect();
                 write!(f, "{call}({}) -> ", param_strs.join(", "))?;
                 ret.fmt_as_function_result(f)?;

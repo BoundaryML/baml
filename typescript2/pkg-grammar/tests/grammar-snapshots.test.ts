@@ -312,6 +312,118 @@ describe('BAML TextMate grammar', () => {
     }
   });
 
+  it('reads the ownership words only where they say something', () => {
+    const WORD =
+      /^(?:keyword\.declaration\.binding|storage\.modifier\.ownership|keyword\..*\.(?:drop|lend|lends|binding-lifetime))\.baml$/;
+    const words = (source: string) => {
+      const { tokens } = highlighter.codeToTokens(source, {
+        includeExplanation: 'scopeName',
+        lang: 'baml',
+        theme: THEME,
+      });
+      return tokens
+        .flat()
+        .flatMap(explanationParts)
+        .filter((part) => WORD.test(part.scopes?.at(-1)?.scopeName ?? ''))
+        .map((part) => part.content.trim());
+    };
+    const inBody = (body: string) =>
+      words(`function F() -> int {\n  ${body}\n}`);
+
+    for (const [body, expected] of [
+      ['borrow x = 1;', ['borrow']],
+      ['borrow mut x: int = 1;', ['borrow mut']],
+      ['borrow mut = c;', ['borrow']],
+      ['borrow mut mut = c;', ['borrow mut']],
+      ['borrow as = c;', ['borrow']],
+      [
+        'borrow [mut a, .., mut b] = xs else { return 0 };',
+        ['borrow', 'mut', 'mut'],
+      ],
+      ['borrow n.C<int> { a, mut b, c: mut d } = c;', ['borrow', 'mut', 'mut']],
+      ['borrow (a, (mut b, _: int)) = p;', ['borrow', 'mut']],
+      ['if (borrow [mut a] = c.xs) { a } else { 0 }', ['borrow', 'mut']],
+      ['if borrow mut a = c.xs { a }', ['borrow mut']],
+      ['while (own x: Item = xs.pop()) { }', ['own']],
+      ['for (borrow mut item in xs) { }', ['borrow mut']],
+      ['match (c) { borrow mut d: D => 1 }', ['borrow mut']],
+      ['match (c) { borrow C { a } | D { a } => a }', ['borrow']],
+      ['f(mut a, own b.c, name = own d);', ['mut', 'own', 'own']],
+      ['[own a, mut b.c, d]', ['own', 'mut']],
+      ['C { a: own b, c: mut d.e }', ['own', 'mut']],
+      ['f({ "a": own b, "c": mut d.e })', ['own', 'mut']],
+      ['drop x;', ['drop']],
+      ['lend x.y', ['lend']],
+      ['match (c) { _ => lend x }', ['lend']],
+      ['(binding_lifetime cart).level', ['binding_lifetime']],
+      [
+        'f((mut x, own y: int) -> int |mut a, own b.c| { x })',
+        ['mut', 'own', 'mut', 'own'],
+      ],
+      ['f((x) -> |mut a| { x }, own b)', ['mut', 'own']],
+      [
+        'f((c) -> C lends { c } throws E |own d| { c }, own e)',
+        ['lends', 'own', 'own'],
+      ],
+      ['f((c) -> lends { c } { c })', ['lends']],
+      ['spawn |own a| { a }', ['own']],
+      ['spawn "sum" with limit(3) |mut a, own b| { a }', ['mut', 'own']],
+    ] as const) {
+      expect(inBody(body), body).toEqual(expected);
+    }
+    for (const [source, expected] of [
+      ['class C { mut a: int, b: int }', ['mut']],
+      ['interface I {\n  mut a: int\n}', ['mut']],
+      [
+        'class C {\n  function f(last self, own a: A) -> int { 1 }\n}',
+        ['last', 'own'],
+      ],
+      [
+        'function f(mut a: C) -> C lends mut { mut a.b, a.c } { a }',
+        ['mut', 'lends', 'mut', 'mut'],
+      ],
+      [
+        'interface I {\n  function f(self) -> C lends { self } throws E\n  mut a: int\n}',
+        ['lends', 'mut'],
+      ],
+      [
+        'type T = (mut a?: A, own B) -> C lends { a } throws E',
+        ['mut', 'own', 'lends'],
+      ],
+      [
+        'type T = (mut ((int) -> void), own (mut (int) -> void)) -> once () -> int',
+        ['mut', 'own', 'mut', 'once'],
+      ],
+    ] as const) {
+      expect(words(source), source).toEqual(expected);
+    }
+
+    for (const body of [
+      'borrow + borrow * borrow.x + borrow(1)',
+      'borrow = 2; borrow[0] == borrow',
+      'borrow as B',
+      'mut + mut.x + mut(1); f(mut, own, mut = 1)',
+      'once(1); last(self); a.last',
+      'drop(x); drop = drop + 1; file.drop()',
+      'lend[0]; lend(1) + lend; lend as B',
+      'binding_lifetime(x).level',
+      'match (c) { borrow => 1, borrow[] => 2, mut => 3, mut[] => 4 }',
+      'C { own, mut: mut, lends: lends }',
+      'a | mut',
+      'if c is lends { 1 }',
+    ]) {
+      expect(inBody(body), body).toEqual([]);
+    }
+    for (const source of [
+      'function f(mut: int, own: int, last: int) -> lends { lends }',
+      'class C { mut: int, own: int, last: once, lends: int, drop: int }',
+      'type T = (mut: int, own?: int) -> void',
+      'type T = mut | own | once | lends',
+    ]) {
+      expect(words(source), source).toEqual([]);
+    }
+  });
+
   it('scopes the words under one `own` as names and the types as types', () => {
     const scopeOf = (body: string, content: string) => {
       const { tokens } = highlighter.codeToTokens(

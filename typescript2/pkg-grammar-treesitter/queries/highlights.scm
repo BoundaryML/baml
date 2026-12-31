@@ -45,6 +45,11 @@
   "testset"
   "type"
   "own"
+  "borrow"
+  "mut"
+  "last"
+  "once"
+  "binding_lifetime"
   "global"
   "as"
   "upcast"
@@ -62,6 +67,9 @@
   "return"
   "throw"
   "throws"
+  "lends"
+  "drop"
+  "lend"
   "match"
   "catch"
   "catch_all"
@@ -172,12 +180,36 @@
 
 ; Words that are keywords elsewhere and names here. The word is a node inside the
 ; name, so it needs its own capture.
-(identifier ["own" "type" "quote" "scope"] @variable)
-(property_identifier ["own" "type" "upcast"] @property)
-(type_path (identifier "own" @type))
-(parameter name: (identifier ["own" "type"] @variable.parameter))
-(named_argument name: (identifier ["own" "type"] @property))
-(call_expression function: (identifier ["own" "type" "quote" "scope"] @function))
+(identifier
+  ["own" "borrow" "mut" "last" "once" "lends" "drop" "lend" "binding_lifetime"
+   "type" "quote" "scope"] @variable)
+(property_identifier
+  ["own" "borrow" "mut" "last" "once" "lends" "drop" "lend" "binding_lifetime"
+   "type" "upcast"] @property)
+(type_path
+  (identifier
+    ["own" "borrow" "mut" "last" "once" "lends" "drop" "lend" "binding_lifetime"
+     "type"] @type))
+(field_declaration
+  name: (identifier
+    ["own" "borrow" "mut" "last" "once" "lends" "drop" "lend" "binding_lifetime"
+     "type"] @property))
+(parameter
+  name: (identifier
+    ["own" "borrow" "mut" "last" "once" "lends" "drop" "lend" "binding_lifetime"
+     "type"] @variable.parameter))
+(function_type_parameter
+  name: (identifier
+    ["own" "borrow" "mut" "last" "once" "lends" "drop" "lend" "binding_lifetime"
+     "type"] @variable.parameter))
+(named_argument
+  name: (identifier
+    ["own" "borrow" "mut" "last" "once" "lends" "drop" "lend" "binding_lifetime"
+     "type"] @property))
+(call_expression
+  function: (identifier
+    ["own" "borrow" "mut" "last" "once" "lends" "drop" "lend" "binding_lifetime"
+     "type" "quote" "scope"] @function))
 
 (class_declaration name: (identifier) @type)
 (enum_declaration name: (identifier) @type)

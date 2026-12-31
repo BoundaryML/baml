@@ -1,6 +1,6 @@
-use baml_base::{FileId, Span};
+use baml_base::{FileId, Name, Span};
 use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity};
-use baml_words::{GLOBAL, OWN, SCOPE};
+use baml_words::{GLOBAL, LENDS, OWN, SCOPE};
 use text_size::TextRange;
 
 pub const DESTRUCTURING_DOCS_URL: &str = "https://developer.boundaryml.com/baml/book/patterns";
@@ -40,6 +40,10 @@ pub enum LoweringDiagnostic {
     },
     RustDirectiveWithoutRustFunction {
         directive: String,
+        span: TextRange,
+    },
+    LendsFromNoParameter {
+        name: Name,
         span: TextRange,
     },
     OpenThrowsOnBodilessFunction {
@@ -168,6 +172,13 @@ impl LoweringDiagnostic {
                 format!("`{directive}` applies only to a `rust function`"),
                 *span,
                 "this function is not a `rust function`",
+            ),
+            LoweringDiagnostic::LendsFromNoParameter { name, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!("`{LENDS}` lists `{name}`, which is not a parameter here"),
+                *span,
+                "list the parameters that the result borrows from, or fields in them",
             ),
             LoweringDiagnostic::OpenThrowsOnBodilessFunction { keyword, span } => (
                 DiagnosticId::InvalidSyntax,

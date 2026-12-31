@@ -21,6 +21,8 @@ pub enum AnyPattern {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BindingPattern {
     pub introducer: Option<Token![BindingWord]>,
+    /// Under a `borrow`: this name may change what it borrows.
+    pub mutable: Option<Token![Mut]>,
     pub name: Id<Name>,
     pub ascription: Option<PatternAscription>,
 }
@@ -49,6 +51,8 @@ pub struct DestructurePattern {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FieldPattern {
+    /// As in [`BindingPattern`], when the field's name is the new name.
+    pub mutable: Option<Token![Mut]>,
     pub name: Id<Name>,
     pub sub: Option<PatternAscription>,
 }

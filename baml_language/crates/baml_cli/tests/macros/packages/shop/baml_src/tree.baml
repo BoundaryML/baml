@@ -351,3 +351,47 @@ test "macros go on methods and types of every kind" {
     assert.equal(listed_entries()[0].name, "listed");
     assert.equal(Books { names: ["a"] }.first(), "a");
 }
+
+/// Runs the body between code of its own that borrows, changes and takes.
+macro function borrows(f: ast.Function) -> ast.Item[] {
+    own body = f.body.map((n) -> {
+        if (n.kind == "HeldExpr" && n.get("word")?.to_string() == "own") {
+            n.with("word", quote { mut })
+        } else {
+            n
+        }
+    });
+    [
+        f.with_body(quote {
+            own bag = Bag { items: [1, 2], size: 3 };
+            borrow Bag { mut items, size: mut other } = bag;
+            borrow [mut first, .., last] = items else {
+                return 0;
+            };
+            own add = (own by: int) -> int |mut other, own last| {
+                other + last + by
+            };
+            own total = add(own first);
+            drop add;
+            for (borrow item in items) {
+                total += item;
+            }
+            total + $body
+        }),
+    ]
+}
+
+class Bag {
+    mut items: int[],
+    mut size: int,
+}
+
+#[borrows]
+function borrowed(first: int) -> int {
+    own items = [first, own first];
+    items.length() + items[1]
+}
+
+test "quoted code keeps its own names under borrow, mut and own" {
+    assert.equal(borrowed(10), 6 + 3 + 12);
+}

@@ -5,8 +5,8 @@ use baml_syntax::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyId, AnyImplMember,
         AnyInterfaceMember, AnyPattern, AnyType, AssocTypeDecl, AssocTypeDef, ClassDef,
         DefaultValue, EnumDef, Field, FileTree, FunctionDef, GenericParamList, ImplementsBlock,
-        ImplementsFor, InterfaceDef, MacroAttribute, MethodSig, Name, ParamList, ReturnType,
-        ThrowsClause,
+        ImplementsFor, InterfaceDef, LendsClause, MacroAttribute, MethodSig, Name, ParamList,
+        ReturnType, ThrowsClause,
     },
     token::TokenIdx,
     tree::{AnyNodeId, Id, List, Missing, NodeKindOf, NodeUnion, TokenRange, TreeWalk, Visitor},
@@ -60,6 +60,7 @@ struct Signature {
     generics: Option<Id<GenericParamList>>,
     params: Result<Id<ParamList>, Missing>,
     ret: Result<Id<ReturnType>, Missing>,
+    lends: Option<Id<LendsClause>>,
     throws: Option<Id<ThrowsClause>>,
     body: Option<TextRange>,
 }
@@ -233,9 +234,20 @@ impl<'t> Reader<'t> {
             generics: node.generics,
             params: node.params,
             ret: node.ret,
+            lends: node.lends,
             throws: node.throws,
             body,
         })
+    }
+
+    /// The word in front of `name` and the space after it, if there is one.
+    fn before(&self, word: Option<TokenIdx>, name: Id<Name>) -> Vec<Value> {
+        let end = self.range_of(name).start();
+        self.pieces(word.map(|word| TextRange::new(self.token(word).start(), end)))
+    }
+
+    fn pieces(&self, range: Option<TextRange>) -> Vec<Value> {
+        range.iter().map(|range| self.piece(*range)).collect()
     }
 
     /// A method of an interface without a body.
@@ -248,6 +260,7 @@ impl<'t> Reader<'t> {
             generics: node.generics,
             params: node.params,
             ret: node.ret,
+            lends: node.lends,
             throws: node.throws,
             body: None,
         })
@@ -265,6 +278,7 @@ impl<'t> Reader<'t> {
                     "name": self.part(Ok(param.name))?,
                     "type": self.optional(param.ascription, |ty| tree.get(ty).ty)?,
                     "default": self.optional(param.default, default)?,
+                    "_head": source(&self.before(param.word.map(|word| word.idx), param.name)),
                 }))
             })
             .collect::<Read<Vec<Value>>>()?;
@@ -286,14 +300,14 @@ impl<'t> Reader<'t> {
             }
             _ => class,
         };
-        let body: Vec<Value> = one.body.iter().map(|body| self.piece(*body)).collect();
         let parts = json!({
             "class_name": self.optional(class, Ok)?,
             "generics": self.generics(one.generics)?,
             "params": params,
             "returns": self.part(tree.get(present(one.ret)?).ty)?,
+            "_lends": { "_source": source(&self.pieces(one.lends.map(|lends| self.range_of(lends)))) },
             "throws": self.optional(one.throws, |throws| tree.get(throws).ty)?,
-            "body": { "_source": source(&body) },
+            "body": { "_source": source(&self.pieces(one.body)) },
         });
         self.named(one.docs, one.first, Ok(one.name), parts)
     }
@@ -344,12 +358,14 @@ impl<'t> Reader<'t> {
 
     fn field(&self, id: Id<Field>) -> Read<Value> {
         let field = self.tree.get(id);
+        let mut head = self.other_lines(field.docs, false);
+        head.extend(self.before(field.mutable.map(|word| word.idx), field.name));
         Ok(json!({
             "name": self.part(Ok(field.name))?,
             "type": self.part(field.ty)?,
             "docs": self.docs(field.docs),
             "tags": self.tags(field.docs)?,
-            "_head": source(&self.other_lines(field.docs, false)),
+            "_head": source(&head),
         }))
     }
 

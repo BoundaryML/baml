@@ -1,11 +1,11 @@
 use baml_syntax::{
     Token,
     nodes::{
-        AnyDoc, AnyFunctionBody, AnyType, AssocTypeDecl, AssocTypeDef, ClassDef, DefaultValue,
-        Directive, DocLine, EnumDef, EnumVariant, Field, FunctionDef, GenericParamList, GlobalItem,
-        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, MethodSig, Name, Param,
-        ParamList, RequiresClause, ReturnType, StringLit, TestDef, ThrowsClause, TypeAliasDef,
-        TypeAscription, WithClause,
+        AnyDoc, AnyFunctionBody, AnyType, AssocTypeDecl, AssocTypeDef, CaptureList, ClassDef,
+        DefaultValue, Directive, DocLine, EnumDef, EnumVariant, Field, FunctionDef,
+        GenericParamList, GlobalItem, HeldPlace, ImplementsBlock, ImplementsFor, InterfaceDef,
+        InterfaceFieldLink, LendsClause, MethodSig, Name, Param, ParamList, RequiresClause,
+        ReturnType, StringLit, TestDef, ThrowsClause, TypeAliasDef, TypeAscription, WithClause,
     },
     token::{Token, TokenIdx, TokenSet},
     tree::{AnyNodeId, Id, List, NodeUnion},
@@ -51,6 +51,7 @@ struct Signature {
     generics: Option<Id<GenericParamList>>,
     params: Id<ParamList>,
     ret: Id<ReturnType>,
+    lends: Option<Id<LendsClause>>,
     throws: Option<Id<ThrowsClause>>,
 }
 
@@ -65,6 +66,7 @@ impl Signature {
             f.trailing_of(params),
             d.concat([f.leading_of(ret), f.bare(ret)]),
             f.trailing_of(ret),
+            self.lends,
             self.throws,
         );
         let head = self
@@ -103,29 +105,26 @@ pub(super) fn signature<'a>(
     params_trailing: Doc<'a>,
     ret: Doc<'a>,
     ret_trailing: Doc<'a>,
+    lends: Option<Id<LendsClause>>,
     throws: Option<Id<ThrowsClause>>,
 ) -> (Doc<'a>, GroupId<'a>) {
     let d = f.docs;
-    let throws = match throws {
-        None => Doc::NIL,
-        Some(throws) => {
-            let id = AnyNodeId::of(throws);
-            d.concat([
-                d.group(d.indent(d.concat([
-                    Doc::SOFT_LINE_OR_SPACE,
-                    f.leading_of(id),
-                    f.bare(id),
-                ]))),
-                f.trailing_of(id),
-            ])
-        }
+    let clause = |id: AnyNodeId| {
+        d.concat([
+            d.group(d.indent(d.concat([Doc::SOFT_LINE_OR_SPACE, f.leading_of(id), f.bare(id)]))),
+            f.trailing_of(id),
+        ])
     };
+    let clauses = d.concat([
+        lends.map_or(Doc::NIL, |lends| clause(AnyNodeId::of(lends))),
+        throws.map_or(Doc::NIL, |throws| clause(AnyNodeId::of(throws))),
+    ]);
     let ret = d.concat([Doc::SPACE, ret]);
     let doc = if params_trailing.will_break() {
         d.concat([
             d.group(params),
             params_trailing,
-            d.indent(d.concat([ret, ret_trailing, throws])),
+            d.indent(d.concat([ret, ret_trailing, clauses])),
         ])
     } else if ret.will_break() {
         // A comment inside the return type ends a line: grouped with it,
@@ -134,13 +133,13 @@ pub(super) fn signature<'a>(
             d.group(d.concat([params, params_trailing])),
             ret,
             ret_trailing,
-            throws,
+            clauses,
         ])
     } else {
         d.concat([
             d.group(d.concat([params, params_trailing, ret])),
             ret_trailing,
-            throws,
+            clauses,
         ])
     };
     d.group_with_id(doc)
@@ -160,6 +159,7 @@ impl FormatNode for FunctionDef {
             generics: node.generics,
             params: f.tree.present(node.params),
             ret: f.tree.present(node.ret),
+            lends: node.lends,
             throws: node.throws,
         };
         let Some(body) = node.body else {
@@ -187,6 +187,7 @@ impl FormatNode for MethodSig {
             generics: node.generics,
             params: f.tree.present(node.params),
             ret: f.tree.present(node.ret),
+            lends: node.lends,
             throws: node.throws,
         };
         f.docs
@@ -202,6 +203,63 @@ impl FormatNode for ReturnType {
             f.after_operator([node.arrow.idx], f.tree.present(node.ty)),
         ])
     }
+}
+
+impl FormatNode for LendsClause {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        let places: Vec<_> = f
+            .tree
+            .list(node.places)
+            .iter()
+            .enumerate()
+            .map(|(i, place)| {
+                f.list_item(
+                    AnyNodeId::of(place.item),
+                    place.sep.map(|comma| comma.idx),
+                    i == 0,
+                )
+            })
+            .collect();
+        f.docs.concat([
+            word(f, Some(node.kw)),
+            word(f, node.mutable),
+            f.docs.group(f.list_parts(
+                AnyNodeId::of(id),
+                node.l.idx,
+                &places,
+                f.tree.present(node.r).idx,
+                true,
+                f.heuristics.call_args,
+            )),
+        ])
+    }
+}
+
+impl FormatNode for CaptureList {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.delimited(
+            node.l,
+            f.tree.list(node.places),
+            f.tree.present(node.r),
+            None,
+            AnyNodeId::of,
+            |place| f.node(place),
+        )
+    }
+}
+
+impl FormatNode for HeldPlace {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.docs.concat([word(f, node.word), f.node(node.place)])
+    }
+}
+
+/// A word and the space after it, if it is there.
+pub(super) fn word<'a, S: TokenSet>(f: &Formatter<'a>, word: Option<Token<S>>) -> Doc<'a> {
+    word.map_or(Doc::NIL, |word| f.docs.concat([f.token(word), Doc::SPACE]))
 }
 
 impl FormatNode for ThrowsClause {
@@ -240,6 +298,7 @@ impl FormatNode for Param {
             f.continuation(before_default, f.node(default))
         });
         f.docs.concat([
+            word(f, node.word),
             f.node(name),
             f.continuation(
                 AnyNodeId::of(name),
@@ -309,11 +368,14 @@ impl FormatNode for Field {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         let d = f.docs;
-        let name = f.tree.get(node.name).token.idx;
+        let head = node
+            .mutable
+            .map_or(f.tree.get(node.name).token.idx, |word| word.idx);
         let colon = f.tree.present(node.colon);
         d.concat([
-            f.docs(node.docs, name),
+            f.docs(node.docs, head),
             d.group(d.concat([
+                word(f, node.mutable),
                 f.node(node.name),
                 f.continuation(
                     AnyNodeId::of(node.name),

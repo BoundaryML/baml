@@ -2,11 +2,12 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyExpr, AnyId, AnyMapMember, AnyObjectKey, AnyObjectMember, Arg, ArgList, ArrayLiteral,
-        AwaitExpr, BinaryExpr, BreakExpr, CallExpr, ContinueExpr, EnvAccessExpr, FieldAccessExpr,
-        FileTree, GenericApplyExpr, IndexExpr, IsExpr, LiteralExpr, MapEntry, MapLiteral,
-        ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, QuoteExpr, ReturnExpr, SiteTokenExpr, SpreadElement, StringLit,
-        TaggedTemplateExpr, ThrowExpr, TupleExpr, TupleFieldExpr, UnaryExpr, UpcastExpr,
+        AwaitExpr, BinaryExpr, BindingLifetimeExpr, BreakExpr, CallExpr, ContinueExpr,
+        EnvAccessExpr, FieldAccessExpr, FileTree, GenericApplyExpr, HeldExpr, IndexExpr, IsExpr,
+        LendExpr, LiteralExpr, MapEntry, MapLiteral, ObjectField, ObjectLiteral, OptionalCallExpr,
+        OptionalFieldAccessExpr, OptionalIndexExpr, ParenExpr, PathExpr, QuoteExpr, ReturnExpr,
+        SiteTokenExpr, SpreadElement, StringLit, TaggedTemplateExpr, ThrowExpr, TupleExpr,
+        TupleFieldExpr, UnaryExpr, UpcastExpr,
     },
     ops::{BinaryOp, BinaryOpTok},
     token::{Token, TokenIdx, TokenKind, punct},
@@ -426,7 +427,7 @@ fn rightmost_operand(f: &Formatter<'_>, id: Id<BinaryExpr>) -> AnyExpr {
 }
 
 /// Whether an expression, written bare before `op`, would take the
-/// operator and what follows it as its own: a `return` or `throw` with a
+/// operator and what follows it as its own: a `return`, `lend` or `throw` with a
 /// payload takes the rest of the expression, whatever operator follows; an
 /// `is` pattern takes a `|` as another alternative and a `??` as two `?`
 /// suffixes on its type. A prefix operator or an `await` binds above every
@@ -436,12 +437,15 @@ fn rightmost_operand(f: &Formatter<'_>, id: Id<BinaryExpr>) -> AnyExpr {
 fn takes_the_operator(f: &Formatter<'_>, expr: AnyExpr, op: BinaryOp) -> bool {
     match expr {
         AnyExpr::Return(ret) => f.tree.get(ret).value.is_some(),
-        AnyExpr::Throw(_) => true,
+        AnyExpr::Throw(_) | AnyExpr::Lend(_) => true,
         AnyExpr::Unary(unary) => {
             takes_the_operator(f, f.tree.present(f.tree.get(unary).operand), op)
         }
         AnyExpr::Await(awaited) => {
             takes_the_operator(f, f.tree.present(f.tree.get(awaited).operand), op)
+        }
+        AnyExpr::BindingLifetime(lifetime) => {
+            takes_the_operator(f, f.tree.present(f.tree.get(lifetime).place), op)
         }
         AnyExpr::Is(_) => matches!(op, BinaryOp::BitOr | BinaryOp::NullCoalesce),
         _ => false,
@@ -607,6 +611,27 @@ impl FormatNode for AwaitExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         keyword_operand(f, node.kw, Some(f.tree.present(node.operand)))
+    }
+}
+
+impl FormatNode for HeldExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        keyword_operand(f, node.word, Some(f.tree.present(node.value)))
+    }
+}
+
+impl FormatNode for BindingLifetimeExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        keyword_operand(f, node.kw, Some(f.tree.present(node.place)))
+    }
+}
+
+impl FormatNode for LendExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        keyword_operand(f, node.kw, Some(f.tree.present(node.value)))
     }
 }
 

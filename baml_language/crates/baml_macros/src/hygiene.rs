@@ -56,12 +56,12 @@ pub(crate) fn mark_variables(text: &mut FileText) {
     let mut edits = Vec::new();
     for node in nodes_under(&tree, tree.root_id()) {
         let is_type = matches!(node, AnyId::TypeBindingStmt(_));
-        // `Order { total }` as a pattern is `Order { total: total }`.
-        let mut is_field = false;
+        // `Order { mut total }` as a pattern is `Order { total: mut total }`.
+        let mut field = None;
         let names: Vec<Id<syntax::Name>> = match node {
             AnyId::BindingPattern(id) => vec![tree.get(id).name],
             AnyId::FieldPattern(id) if tree.get(id).sub.is_none() => {
-                is_field = true;
+                field = Some(tree.get(id));
                 vec![tree.get(id).name]
             }
             AnyId::LambdaExpr(id) => tree
@@ -79,17 +79,22 @@ pub(crate) fn mark_variables(text: &mut FileText) {
         };
         for name in names {
             let token = tree.get(name).token.idx;
-            let range = tree.tokens().range(token);
+            let mut range = tree.tokens().range(token);
             let name = tree.token_text(token);
             let Some(quoted) = text.quoted_at(range.start()).filter(|_| name != "_") else {
                 continue;
             };
             *declared.entry((quoted.run, name)).or_default() |= is_type;
             let new = marked_variable(name, quoted.run);
-            let new = if is_field {
-                format!("{name}: {new}")
-            } else {
-                new
+            let new = match field {
+                Some(field) => {
+                    let mutable = field.mutable.map(|word| {
+                        range = tree.tokens().range(word.idx).cover(range);
+                        format!("{} ", tree.token_text(word.idx))
+                    });
+                    format!("{name}: {}{new}", mutable.unwrap_or_default())
+                }
+                None => new,
             };
             edits.push((range, new, Some(quoted)));
         }
@@ -99,6 +104,17 @@ pub(crate) fn mark_variables(text: &mut FileText) {
         let is_type = declared.get(&(used.quoted.run, name));
         if is_type.is_some_and(|is_type| *is_type || !used.is_type) {
             edits.push(used.replaced_by(&marked_variable(name, used.quoted.run)));
+        }
+    }
+    // `|mut total|`, or `lends { order }` of a closure.
+    for place in tree.arenas().ids::<syntax::HeldPlace>() {
+        let head = tree.get(tree.get(tree.get(place).place).head).token.idx;
+        let range = tree.tokens().range(head);
+        let name = tree.token_text(head);
+        if let Some(quoted) = text.quoted_at(range.start())
+            && declared.contains_key(&(quoted.run, name))
+        {
+            edits.push((range, marked_variable(name, quoted.run), Some(quoted)));
         }
     }
     edits.extend(self_types(text, &tree));

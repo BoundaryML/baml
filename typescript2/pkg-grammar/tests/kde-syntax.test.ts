@@ -287,7 +287,7 @@ describe('BAML KDE syntax definition', () => {
     }
   });
 
-  it('reads `own`, `global` and `type` as keywords only where they bind', () => {
+  it('reads words as keywords only where they can not be names', () => {
     // `parseXml` keeps the entities of an attribute as they are written.
     const rules = find(language, 'RegExpr')
       .filter((rule) => rule.attributes.attribute === 'Keyword')
@@ -310,6 +310,23 @@ describe('BAML KDE syntax definition', () => {
       'for (own (a, b) in xs) { }',
       'own (a, 1) => a,',
       '(x: (own a)) => a,',
+      'borrow x = 1;',
+      'borrow mut x = 1;',
+      'borrow [mut a, .., mut b] = xs;',
+      'if (borrow [mut a] = xs) {',
+      'mut items: Item[]',
+      '(last self)',
+      'mut (int) -> void',
+      'once () -> int',
+      '(mut ((int) -> void)) -> int',
+      '-> Item lends { a.b }',
+      '-> Item lends mut { a }',
+      '(c) -> lends { c } { c }',
+      'f(mut a)',
+      '|mut a| { a }',
+      'drop x;',
+      'lend x.y',
+      '(binding_lifetime x).level',
       'global x = 1;',
       'type T = t;',
     ]) {
@@ -326,6 +343,25 @@ describe('BAML KDE syntax definition', () => {
       'own => 1,',
       'own[] => 1,',
       'own-price',
+      'borrow + 1',
+      'borrow(1)',
+      'borrow = 2',
+      'borrow as T',
+      'borrow[] => 1,',
+      'mut: int',
+      'mut + 1',
+      'mut(1)',
+      'f(mut, last)',
+      'a | mut',
+      'once(1)',
+      'last(self)',
+      'lends: int',
+      '-> lends { lends }',
+      'drop(x)',
+      'x.drop()',
+      'drop = drop + 1',
+      'lend[0]',
+      'binding_lifetime(x).level',
       'global = 2',
       'type.x',
       'type is T',

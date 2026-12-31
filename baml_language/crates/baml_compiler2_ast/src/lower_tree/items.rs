@@ -9,14 +9,15 @@
 
 use std::path::Path;
 
-use baml_base::{Name, Path as BamlPath};
+use baml_base::{Name, Path as BamlPath, ownership::Lends};
 use baml_syntax::{
     nodes::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyImplMember,
         AnyInterfaceMember, AnyItem, AnyPattern, AnyType, ArgList, AssocTypeDecl, AssocTypeDef,
         Attribute, Block, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree,
         FunctionDef, GenericParamList, GlobalItem, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, MacroAttribute, MethodSig, TestDef, TypeAliasDef, WithClause,
+        InterfaceFieldLink, LendsClause, MacroAttribute, MethodSig, TestDef, TypeAliasDef,
+        WithClause,
     },
     token::{TokenIdx, TokenKind},
     tree::{Id, List, Missing},
@@ -445,6 +446,7 @@ impl<'t> Items<'t> {
             Err(_) => (Vec::new(), FunctionDefaults::empty()),
         };
         let return_type = self.return_type(func.ret, &name);
+        let lends = self.lends(func.lends, &params);
         let throws = func
             .throws
             .and_then(|throws| v.node(throws).ty.ok())
@@ -543,7 +545,7 @@ impl<'t> Items<'t> {
             params,
             defaults,
             return_type,
-            lends: None,
+            lends,
             throws,
             body,
             metadata: FunctionMetadata {
@@ -572,6 +574,21 @@ impl<'t> Items<'t> {
             span,
             name_span,
         })
+    }
+
+    fn lends(
+        &mut self,
+        clause: Option<Id<LendsClause>>,
+        params: &[ast::Param],
+    ) -> Option<Lends<Name>> {
+        let clause = clause?;
+        Some(types::lower_lends(
+            self.v,
+            &mut self.diags,
+            clause,
+            params,
+            |param| Some(&param.name),
+        ))
     }
 
     /// A required interface method: a function with no body.
@@ -610,6 +627,7 @@ impl<'t> Items<'t> {
             param.default = None;
         }
         let return_type = self.return_type(sig.ret, &name);
+        let lends = self.lends(sig.lends, &params);
         let throws = sig
             .throws
             .and_then(|throws| v.node(throws).ty.ok())
@@ -635,7 +653,7 @@ impl<'t> Items<'t> {
             params,
             defaults: FunctionDefaults::empty(),
             return_type,
-            lends: None,
+            lends,
             throws,
             body: None,
             attributes: Vec::new(),
@@ -732,7 +750,12 @@ impl<'t> Items<'t> {
         let field = *v.node(id);
         let name = v.name(field.name);
         let span = self.member_span(
-            self.declaration_start(field.docs, v.name_range(field.name)),
+            self.declaration_start(
+                field.docs,
+                field
+                    .mutable
+                    .map_or_else(|| v.name_range(field.name), |word| v.token_range(word.idx)),
+            ),
             v.range_of(id),
             field.sep.map(|sep| sep.idx),
         );
@@ -746,7 +769,7 @@ impl<'t> Items<'t> {
             attributes: self.attributes(field.docs, tag_ctx),
             docstring: self.docstring(field.docs),
             name,
-            mutable: false,
+            mutable: field.mutable.is_some(),
             type_expr,
             span,
             name_span: v.name_range(field.name),

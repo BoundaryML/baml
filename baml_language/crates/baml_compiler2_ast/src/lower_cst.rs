@@ -314,6 +314,7 @@ fn synthesize_register_call<R: TestRegistration>(
         captures: Vec::new(),
         defaults: FunctionDefaults::empty(),
         return_type: Some(crate::ast::TypeExprKind::Null.at(span)),
+        lends: None,
         throws: None,
         body: Some(lambda_body),
         span,

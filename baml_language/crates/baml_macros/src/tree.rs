@@ -198,6 +198,7 @@ const INLINE: &[NodeKind] = &[
     NodeKind::GenericParamBounds,
     NodeKind::TypeAscription,
     NodeKind::ThrowsClause,
+    NodeKind::CaptureList,
     NodeKind::DefaultValue,
     NodeKind::WithClause,
     NodeKind::ParenForInHeader,
@@ -310,8 +311,11 @@ impl Visitor for Parts<'_> {
         let part = self.part(field);
         let is_between = matches!(field, "pipe" | "and" | "semi")
             || matches!((field, part), ("comma", "elements") | ("dot", "segments"));
-        let says_something = matches!(field, "op" | "introducer" | "slot" | "question" | "parts")
-            || field == "kw" && matches!(self.node, NodeKind::CatchClause | NodeKind::TestDef);
+        let says_something = matches!(
+            field,
+            "op" | "introducer" | "word" | "mutable" | "slot" | "question" | "parts"
+        ) || field == "kw"
+            && matches!(self.node, NodeKind::CatchClause | NodeKind::TestDef);
         if is_between {
             self.add("Text", part, range, None);
         } else if says_something {

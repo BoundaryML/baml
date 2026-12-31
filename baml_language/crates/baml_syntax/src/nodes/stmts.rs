@@ -1,4 +1,4 @@
-use super::{AnyExpr, AnyPattern, Block, GenericParamBounds, Name, TestDef};
+use super::{AnyExpr, AnyPattern, BindingCond, Block, GenericParamBounds, Name, TestDef};
 use crate::{
     AnyNode, Node, Walk,
     ops::AssignOpTok,
@@ -13,6 +13,7 @@ pub enum AnyStmt {
     Assign(Id<AssignStmt>),
     Empty(Id<EmptyStmt>),
     Defer(Id<DeferStmt>),
+    Drop(Id<DropStmt>),
     While(Id<WhileStmt>),
     WhileBinding(Id<WhileBindingStmt>),
     For(Id<ForStmt>),
@@ -37,6 +38,14 @@ pub struct AssignStmt {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EmptyStmt {
     pub semi: Token![";"],
+}
+
+/// `drop x;`
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DropStmt {
+    pub kw: Token![Drop],
+    pub place: Result<AnyExpr, Missing>,
+    pub semi: Option<Token![";"]>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -82,10 +91,7 @@ pub struct WhileStmt {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WhileBindingStmt {
     pub kw: Token!["while"],
-    pub introducer: Token![BindingWord],
-    pub pattern: Result<AnyPattern, Missing>,
-    pub eq: Result<Token!["="], Missing>,
-    pub scrutinee: Result<AnyExpr, Missing>,
+    pub cond: BindingCond,
     pub body: Result<Id<Block>, Missing>,
 }
 

@@ -14,38 +14,46 @@ use baml_syntax::{
     nodes::{
         AnyArrayElement, AnyElse, AnyExpr, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor,
         AnyObjectKey, AnyObjectMember, Arg, ArgList, ArrayElement, ArrayLiteral, AwaitExpr,
-        BacktickString, BinaryExpr, BreakExpr, CallExpr, CatchArm, CatchClause, CatchExpr,
-        ContinueExpr, ElseBranch, EnvAccessExpr, FieldAccessExpr, FieldValue, GenericApplyExpr,
-        GenericArgs, GenericParamList, IfBindingExpr, IfExpr, IndexExpr, IsExpr, LambdaExpr,
-        LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
-        ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, PathSegment, QuoteExpr, ReturnExpr, ScopeExpr, SiteTokenExpr,
-        SpawnExpr, SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding,
-        TupleExpr, TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
+        BacktickString, BinaryExpr, BindingCond, BindingLifetimeExpr, BreakExpr, CallExpr,
+        CatchArm, CatchClause, CatchExpr, ContinueExpr, ElseBranch, EnvAccessExpr, FieldAccessExpr,
+        FieldValue, GenericApplyExpr, GenericArgs, GenericParamList, HeldExpr, IfBindingExpr,
+        IfExpr, IndexExpr, IsExpr, LambdaExpr, LendExpr, LiteralExpr, MapEntry, MapLiteral,
+        MatchArm, MatchExpr, MatchGuard, MatchParen, ObjectField, ObjectLiteral, OptionalCallExpr,
+        OptionalFieldAccessExpr, OptionalIndexExpr, ParenExpr, PathExpr, PathSegment, QuoteExpr,
+        ReturnExpr, ScopeExpr, SiteTokenExpr, SpawnExpr, SpreadElement, TaggedTemplateExpr,
+        ThrowExpr, ThrowsClause, TraceBinding, TupleExpr, TupleFieldExpr, TypeAscription,
+        UnaryExpr, UpcastExpr, WithClause,
     },
     ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
-        sets::{AnyArrow, CatchKw, LiteralExprToken, MemberDot, NameToken, SiteToken, StringToken},
+        sets::{
+            AnyArrow, CatchKw, HoldWord, LiteralExprToken, MemberDot, NameToken, SiteToken,
+            StringToken,
+        },
     },
     tree::{AnyNodeId, Bogus, Id, Missing, SepItem},
 };
-use baml_words::OWN;
+use baml_words::{MUT, OWN};
 
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
     items::{Annotation, StringSite, at_macro_attribute, dotted_name, param_list, string_lit},
     lookahead::{
-        PATH_SEGMENT, PLAIN_WORD, at_binding, at_catch_clause_start, at_implements_head,
-        at_throws_clause, at_type_binding, brace_literal_before_body, brace_looks_like_fields,
+        PATH_SEGMENT, PLAIN_WORD, at_binding, at_captures, at_catch_clause_start,
+        at_implements_head, at_lends_clause, at_throws_clause, at_type_binding,
+        at_word_with_operand, brace_literal_before_body, brace_looks_like_fields,
         looks_like_generic_args, looks_like_generic_lambda, looks_like_lambda, looks_like_map,
         looks_like_qualified_projection, looks_like_upcast,
     },
     parser::{Parse, Parser},
     patterns::{pattern, pattern_after_introducer},
     stmts::{binding_word, block, body_block},
-    types::{MEMBER_NAME, any_type, eat_throws, qualified_path_expr},
+    types::{
+        MEMBER_NAME, any_type, captures, eat_throws, lends_clause, qualified_path_expr,
+        reject_late_lends,
+    },
 };
 
 bitflags::bitflags! {
@@ -205,6 +213,27 @@ fn operand(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     }
 }
 
+/// At `own item` or `mut prices`, and not at `own x = …` or `own x: T = …` after
+/// a forgotten value.
+fn at_held(cur: Cursor<'_>) -> bool {
+    at_word_with_operand(cur, HoldWord::KINDS)
+        && !cur.nth_is(2, TokenKind::Equals)
+        && !cur.nth_is(2, TokenKind::Colon)
+}
+
+/// An argument, or a value in an object, a list or a map.
+fn held_operand(p: &mut Parser<'_, '_>) -> Result<AnyExpr, Missing> {
+    if at_held(p.cur)
+        && let Some(word) = p.cur.eat_in::<HoldWord>()
+    {
+        let value = operand(p, Restrictions::empty());
+        return Ok(AnyExpr::Held(
+            p.alloc(Mark::of(word), HeldExpr { word, value }),
+        ));
+    }
+    operand(p, Restrictions::empty())
+}
+
 fn upcast_expr(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -264,7 +293,7 @@ fn upcast_expr(
 
 fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) -> AnyExpr {
     loop {
-        if p.cur.at_end() || line_break_ends_expr(p.cur, r) {
+        if p.cur.at_end() || line_break_ends_expr(p.cur, r) || at_captures(p.cur) {
             break;
         }
         let mark = p.mark_of_any(&lhs);
@@ -473,6 +502,13 @@ fn line_break_ends_expr(cur: Cursor<'_>, r: Restrictions) -> bool {
 }
 
 fn prefix(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
+    if at_held(p.cur) {
+        p.error_here(format!(
+            "`{OWN}` and `{MUT}` go in front of an argument, or of a value in an object, a list \
+             or a map"
+        ));
+        p.cur.skip();
+    }
     if let Some(op) = p.cur.eat_in::<UnaryOpToken>() {
         p.enter_nesting("an expression")?;
         let operand = expr_bp(p, PREFIX_BINDING_POWER, r);
@@ -489,6 +525,14 @@ fn prefix(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
         p.leave_nesting();
         return Ok(AnyExpr::Await(
             p.alloc(Mark::of(kw), AwaitExpr { kw, operand }),
+        ));
+    }
+    if at_word_with_operand(p.cur, KindSet::single(TokenKind::BindingLifetime))
+        && let Some(kw) = p.cur.eat::<ctx::BindingLifetime>()
+    {
+        let place = expr_bp(p, PREFIX_BINDING_POWER, r | Restrictions::NO_CATCH);
+        return Ok(AnyExpr::BindingLifetime(
+            p.alloc(Mark::of(kw), BindingLifetimeExpr { kw, place }),
         ));
     }
     if let Some(kw) = p.cur.eat::<kw::Spawn>() {
@@ -543,6 +587,12 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
         return Ok(AnyExpr::Return(
             p.alloc(Mark::of(kw), ReturnExpr { kw, value }),
         ));
+    }
+    if at_word_with_operand(p.cur, KindSet::single(TokenKind::Lend))
+        && let Some(kw) = p.cur.eat::<ctx::Lend>()
+    {
+        let value = expr(p, r);
+        return Ok(AnyExpr::Lend(p.alloc(Mark::of(kw), LendExpr { kw, value })));
     }
     if let Some(kw) = p.cur.eat::<kw::Break>() {
         return Ok(AnyExpr::Break(p.alloc(Mark::of(kw), BreakExpr { kw })));
@@ -742,7 +792,7 @@ fn arg(p: &mut Parser<'_, '_>) -> Option<Id<Arg>> {
         p.unexpected("expression");
         return None;
     }
-    let value = operand(p, Restrictions::empty());
+    let value = held_operand(p);
     Some(p.alloc(mark, Arg { label, value }))
 }
 
@@ -772,7 +822,7 @@ impl Parse for ArrayLiteral {
                     },
                 ))
             } else {
-                let Ok(value) = operand(p, Restrictions::empty()) else {
+                let Ok(value) = held_operand(p) else {
                     p.cur.skip();
                     continue;
                 };
@@ -784,6 +834,16 @@ impl Parse for ArrayLiteral {
         let elements = p.out.alloc_list(elements);
         let r = p.expect::<punct::RBracket>();
         p.alloc(Mark::of(l), ArrayLiteral { l, elements, r })
+    }
+}
+
+/// The value after a `:` in a literal. A statement there means that the value
+/// and the `}` were forgotten.
+fn literal_value(p: &mut Parser<'_, '_>, expected: &str) -> Result<AnyExpr, Missing> {
+    if at_held(p.cur) || (at_expression_start(p.cur) && !at_statement_start(p.cur)) {
+        held_operand(p)
+    } else {
+        Err(p.missing(expected))
     }
 }
 
@@ -815,9 +875,7 @@ impl Parse for MapLiteral {
                 let key = expr(p, Restrictions::empty()).ok()?;
                 let colon = p.expect::<punct::Colon>();
                 let value = match colon {
-                    Ok(_) if at_statement_start(p.cur) => Err(p.missing("map value")),
-                    Ok(_) if at_expression_start(p.cur) => expr(p, Restrictions::empty()),
-                    Ok(_) => Err(p.missing("map value")),
+                    Ok(_) => literal_value(p, "map value"),
                     Err(missing) => Err(missing),
                 };
                 let comma = p.cur.eat::<punct::Comma>();
@@ -906,11 +964,7 @@ fn object_literal(
                 None
             } else {
                 p.cur.eat::<punct::Colon>().map(|colon| {
-                    let value = if at_statement_start(p.cur) || !at_expression_start(p.cur) {
-                        Err(p.missing("field value"))
-                    } else {
-                        expr(p, Restrictions::empty())
-                    };
+                    let value = literal_value(p, "field value");
                     FieldValue { colon, value }
                 })
             };
@@ -944,12 +998,19 @@ impl Parse for LambdaExpr {
         let mark = rejected_generics.map_or(Mark::of(l), |bogus| p.mark_of(AnyNodeId::of(bogus)));
         let params = param_list(p, l, Annotation::Optional);
         let arrow = p.expect_in::<AnyArrow>("'->' after lambda parameters");
-        let ret = if p.cur.at(TokenKind::LBrace) || at_throws_clause(p.cur) {
+        let ret = if p.cur.at(TokenKind::LBrace)
+            || p.cur.at(TokenKind::Pipe)
+            || at_lends_clause(p.cur)
+            || at_throws_clause(p.cur)
+        {
             None
         } else {
             any_type(p).ok()
         };
+        let lends = lends_clause(p);
         let throws = eat_throws(p).map(|kw| ThrowsClause::parse(p, kw));
+        reject_late_lends(p);
+        let captures = captures(p);
         let body = body_block(p, "lambda body '{'");
         p.alloc(
             mark,
@@ -958,7 +1019,9 @@ impl Parse for LambdaExpr {
                 params,
                 arrow,
                 ret,
+                lends,
                 throws,
+                captures,
                 body,
             },
         )
@@ -988,25 +1051,50 @@ impl From<IfLike> for AnyElse {
     }
 }
 
+/// The binding that an `if` or a `while` starts with, if it does.
+pub(crate) fn binding_cond(
+    p: &mut Parser<'_, '_>,
+    keyword: &str,
+    r: Restrictions,
+) -> Option<BindingCond> {
+    let mut inside = p.cur;
+    let l = inside.eat::<punct::LParen>().filter(|_| at_binding(inside));
+    if l.is_some() {
+        p.cur = inside;
+    }
+    let introducer = binding_word(p)?;
+    // The pattern ends at `=`, so a destructure's `{` is never the body's.
+    let pattern = pattern_after_introducer(p, introducer, Restrictions::empty());
+    let eq = p.expect_as::<punct::Equals>(&format!("'=' after the pattern of this `{keyword}`"));
+    let r = if l.is_some() {
+        Restrictions::empty()
+    } else {
+        r
+    };
+    let scrutinee = match eq {
+        Ok(_) => expr(p, r),
+        Err(missing) => Err(missing),
+    };
+    Some(BindingCond {
+        l,
+        introducer,
+        pattern,
+        eq,
+        scrutinee,
+        r: l.map(|_| p.expect::<punct::RParen>()),
+    })
+}
+
 fn if_expr(p: &mut Parser<'_, '_>, kw: Token!["if"], r: Restrictions) -> IfLike {
     let mark = Mark::of(kw);
-    if let Some(introducer) = binding_word(p) {
-        let pattern = pattern_after_introducer(p, Restrictions::empty());
-        let eq = p.expect_as::<punct::Equals>("'=' after the pattern of this `if`");
-        let scrutinee = match eq {
-            Ok(_) => expr(p, r.before_body()),
-            Err(missing) => Err(missing),
-        };
+    if let Some(cond) = binding_cond(p, "if", r.before_body()) {
         let then_branch = body_block(p, "block after if condition");
         let else_branch = else_branch(p, r);
         return IfLike::IfBinding(p.alloc(
             mark,
             IfBindingExpr {
                 kw,
-                introducer,
-                pattern,
-                eq,
-                scrutinee,
+                cond,
                 then_branch,
                 else_branch,
             },
@@ -1300,6 +1388,7 @@ fn spawn_expr(p: &mut Parser<'_, '_>, kw: Token!["spawn"], r: Restrictions) -> I
         .cur
         .eat::<ctx::With>()
         .map(|kw| with_clause(p, kw, r.before_body()));
+    let captures = captures(p);
     let body = body_block(p, "'{' after spawn");
     p.alloc(
         Mark::of(kw),
@@ -1307,6 +1396,7 @@ fn spawn_expr(p: &mut Parser<'_, '_>, kw: Token!["spawn"], r: Restrictions) -> I
             kw,
             name,
             with,
+            captures,
             body,
         },
     )

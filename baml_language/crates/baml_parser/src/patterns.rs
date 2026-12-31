@@ -1,5 +1,5 @@
 //! Patterns: bindings, wildcards, class and array destructures, types as
-//! patterns, and `|` alternatives. The `own` of a binding statement is the
+//! patterns, and `|` alternatives. The word of a binding statement is the
 //! statement's; a pattern carries one only where it introduces the binding
 //! itself (`match x { own y => … }`).
 
@@ -14,9 +14,9 @@ use baml_syntax::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, punct,
         sets::{LiteralExprToken, NameToken, StringToken},
     },
-    tree::{AnyNodeId, Id, Missing, SepItem},
+    tree::{Id, Missing, SepItem},
 };
-use baml_words::OWN;
+use baml_words::{BORROW, MUT, OWN};
 
 use crate::{
     cursor::{Cursor, Mark},
@@ -52,10 +52,19 @@ pub(crate) fn at_pattern_start(cur: Cursor<'_>) -> bool {
 enum BareWord {
     /// A type to check: `Circle => …`.
     Type,
-    /// A name to bind, because `own` is in front of the whole pattern:
-    /// `own (a, b)`, `own C { a, b: c }`. A type is written after a colon there:
-    /// `own (a, _: int)`.
-    Name,
+    /// A name to bind, because this word is in front of the whole pattern:
+    /// `own (a, b)`, `borrow C { a, mut b }`. A type is written after a colon
+    /// there: `own (a, _: int)`.
+    Name(&'static str),
+}
+
+impl BareWord {
+    fn after(introducer: Token![BindingWord], p: &Parser<'_, '_>) -> Self {
+        Self::Name(match p.cur.tokens().kind(introducer.idx) {
+            TokenKind::Borrow => BORROW,
+            _ => OWN,
+        })
+    }
 }
 
 pub(crate) fn pattern(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyPattern, Missing> {
@@ -68,21 +77,54 @@ fn alternatives(
     word: BareWord,
 ) -> Result<AnyPattern, Missing> {
     p.enter_nesting("a pattern")?;
-    let introduced = at_binding_pattern(p.cur);
-    let first = atom(p, r, word);
-    // The word in front covers the other alternatives too.
-    let word = if introduced { BareWord::Name } else { word };
+    // The word in front covers every alternative.
+    let (first, word) = alternative(p, r, word);
     let result = first.map(|first| union_rest(p, first, r, word));
     p.leave_nesting();
     result
 }
 
-pub(crate) fn pattern_after_introducer(
+/// One alternative, and what a bare word means in the ones after it.
+fn alternative(
     p: &mut Parser<'_, '_>,
     r: Restrictions,
+    word: BareWord,
+) -> (Result<AnyPattern, Missing>, BareWord) {
+    let Some(introducer) = binding_word_in_pattern(p, word) else {
+        let word = if word == BareWord::Type && at_mut(p.cur, word) {
+            let _reported = eat_mut(p, word);
+            BareWord::Name(BORROW)
+        } else {
+            word
+        };
+        return (atom(p, r, word), word);
+    };
+    let word = BareWord::after(introducer, p);
+    (introduced(p, Some(introducer), r, word), word)
+}
+
+pub(crate) fn pattern_after_introducer(
+    p: &mut Parser<'_, '_>,
+    introducer: Token![BindingWord],
+    r: Restrictions,
 ) -> Result<AnyPattern, Missing> {
-    let first = introduced(p, None, r)?;
-    Ok(union_rest(p, first, r, BareWord::Name))
+    let word = BareWord::after(introducer, p);
+    let first = introduced(p, None, r, word)?;
+    Ok(union_rest(p, first, r, word))
+}
+
+/// The word of a binding inside a pattern, if one starts at the cursor. Under
+/// another one it is an error.
+fn binding_word_in_pattern(p: &mut Parser<'_, '_>, outer: BareWord) -> Option<Token![BindingWord]> {
+    if !at_binding_pattern(p.cur) {
+        return None;
+    }
+    if let BareWord::Name(outer) = outer {
+        p.error_here(format!(
+            "the `{outer}` in front of the whole pattern already covers this name"
+        ));
+    }
+    eat_binding_word(p)
 }
 
 fn union_rest(
@@ -93,7 +135,7 @@ fn union_rest(
 ) -> AnyPattern {
     let mut arms = Vec::new();
     while let Some(pipe) = p.cur.eat::<punct::Pipe>() {
-        let pattern = atom(p, r, word);
+        let (pattern, _) = alternative(p, r, word);
         let ended = pattern.is_err();
         arms.push(PatternArm { pipe, pattern });
         if ended {
@@ -111,16 +153,7 @@ fn union_rest(
 
 fn atom(p: &mut Parser<'_, '_>, r: Restrictions, word: BareWord) -> Result<AnyPattern, Missing> {
     let mark = p.cur.mark();
-    if at_binding_pattern(p.cur) {
-        if word == BareWord::Name {
-            p.error_here(format!(
-                "the `{OWN}` in front of the whole pattern already covers this name"
-            ));
-        }
-        if let Some(introducer) = eat_binding_word(p) {
-            return introduced(p, Some(introducer), r);
-        }
-    }
+    let mutable = eat_mut(p, word);
     if p.cur.at(TokenKind::LParen) {
         if looks_like_qualified_projection(p.cur) || looks_like_function_type_paren(p.cur) {
             let ty = type_operand(p)?;
@@ -147,14 +180,14 @@ fn atom(p: &mut Parser<'_, '_>, r: Restrictions, word: BareWord) -> Result<AnyPa
     {
         return Ok(destructure(p, mark, None, head, word));
     }
-    if word == BareWord::Name
+    if let BareWord::Name(_) = word
         && p.cur.at_ident()
         && !p.cur.at_set(LiteralExprToken::KINDS)
         && !p.cur.nth_is(1, TokenKind::Dot)
         && !p.cur.nth_is(1, TokenKind::Less)
         && let Some(name) = p.cur.eat_set::<NameToken>(Ident::KINDS)
     {
-        return Ok(binding(p, mark, None, name, r));
+        return Ok(binding(p, mark, None, mutable, name, r));
     }
     if p.cur.at_set(PATTERN_START) {
         let ty = type_operand(p)?;
@@ -223,46 +256,79 @@ fn brace_allowed(cur: Cursor<'_>, open: usize, r: Restrictions) -> bool {
         || crate::lookahead::brace_literal_before_body(cur, open)
 }
 
-/// What `own` binds, after it: of a statement (`introducer` is the
+/// What a word binds, after it: of a statement (`introducer` is the
 /// statement's, so `None`) or of a pattern.
 fn introduced(
     p: &mut Parser<'_, '_>,
     introducer: Option<Token![BindingWord]>,
     r: Restrictions,
+    word: BareWord,
 ) -> Result<AnyPattern, Missing> {
     let mark = introducer.map_or_else(|| p.cur.mark(), Mark::of);
+    let mutable = eat_mut(p, word);
     if let Some(l) = p.cur.eat::<punct::LParen>() {
-        return Ok(paren_or_tuple(p, introducer, l, BareWord::Name));
+        return Ok(paren_or_tuple(p, introducer, l, word));
     }
     if let Some(l) = p.cur.eat::<punct::LBracket>() {
-        return Ok(AnyPattern::Array(array_pattern(
-            p,
-            introducer,
-            l,
-            BareWord::Name,
-        )));
+        return Ok(AnyPattern::Array(array_pattern(p, introducer, l, word)));
     }
     if let Some(underscore) = p.cur.eat::<ctx::Underscore>() {
-        return Ok(wildcard(p, introducer, underscore, r, BareWord::Name));
+        return Ok(wildcard(p, introducer, underscore, r, word));
     }
     let destructures = p.cur.at_ident()
         && destructure_brace(p.cur).is_some_and(|open| brace_allowed(p.cur, open, r));
     if p.cur.at_set(LiteralExprToken::KINDS) {
         p.error_here("a value cannot be a binding's name");
     }
+    // `borrow mut [a]`, reported above.
+    if !p.cur.at_ident() && p.cur.at_set(PATTERN_START) && word == BareWord::Name(BORROW) {}
     let Some(head) = p.cur.eat_set::<NameToken>(Ident::KINDS) else {
-        return Err(p.missing(format!("identifier after '{OWN}'")));
+        let BareWord::Name(word) = word else {
+            unreachable!("a word is in front of the pattern")
+        };
+        return Err(p.missing(format!("identifier after '{word}'")));
     };
     if destructures {
-        return Ok(destructure(p, mark, introducer, head, BareWord::Name));
+        return Ok(destructure(p, mark, introducer, head, word));
     }
-    Ok(binding(p, mark, introducer, head, r))
+    Ok(binding(p, mark, introducer, mutable, head, r))
+}
+
+/// At a `mut` in front of a name or of a pattern. `mut[]` and
+/// `mut (int) -> void` are types.
+fn at_mut(cur: Cursor<'_>, word: BareWord) -> bool {
+    cur.at(TokenKind::Mut)
+        && (cur.nth_is_ident(1)
+            || cur.nth_is(1, TokenKind::LParen) && word != BareWord::Type
+            || cur.nth_is(1, TokenKind::LBracket) && !cur.nth_is(2, TokenKind::RBracket))
+}
+
+/// The `mut` in front of a name under a `borrow`. Anywhere else it is an error.
+fn eat_mut(p: &mut Parser<'_, '_>, word: BareWord) -> Option<Token![Mut]> {
+    if !at_mut(p.cur, word) {
+        return None;
+    }
+    let takes_apart = !p.cur.nth_is_ident(1)
+        || crate::lookahead::destructure_brace_after(p.cur, p.cur.pos() + 1).is_some();
+    match word {
+        BareWord::Name(BORROW) if takes_apart => p.error_here(format!(
+            "write `{MUT}` in front of each name that changes something, not of the whole pattern"
+        )),
+        BareWord::Name(BORROW) => return p.cur.eat::<ctx::Mut>(),
+        BareWord::Name(_) => p.error_here(format!(
+            "an owner can always change its value; write only `{OWN}`"
+        )),
+        BareWord::Type => p.error_here(format!("write `{BORROW} {MUT}`")),
+    }
+    p.cur.skip();
+    None
 }
 
 fn binding(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     introducer: Option<Token![BindingWord]>,
+    mutable: Option<Token![Mut]>,
     name: Token![NameToken],
     r: Restrictions,
 ) -> AnyPattern {
@@ -272,13 +338,14 @@ fn binding(
         mark,
         BindingPattern {
             introducer,
+            mutable,
             name,
             ascription,
         },
     ))
 }
 
-/// `_`, and the type to check after it under an `own`.
+/// `_`, and the type to check after it under a word.
 fn wildcard(
     p: &mut Parser<'_, '_>,
     introducer: Option<Token![BindingWord]>,
@@ -286,7 +353,9 @@ fn wildcard(
     r: Restrictions,
     word: BareWord,
 ) -> AnyPattern {
-    let ascription = (word == BareWord::Name).then(|| ascription(p, r)).flatten();
+    let ascription = matches!(word, BareWord::Name(_))
+        .then(|| ascription(p, r))
+        .flatten();
     AnyPattern::Wildcard(p.alloc(
         introducer.map_or(Mark::of(underscore), Mark::of),
         WildcardPattern {
@@ -316,6 +385,8 @@ fn destructure(
         return AnyPattern::Type(p.alloc(mark, TypePattern { ty }));
     };
     let fields = p.members(TokenKind::RBrace, at_statement_start, Ident::KINDS, |p| {
+        let mark = p.cur.mark();
+        let mutable = eat_mut(p, word);
         let range = p.cur.error_range();
         let Some(name) = p.eat_name(Ident::KINDS) else {
             p.unexpected("field name");
@@ -325,15 +396,21 @@ fn destructure(
             let pattern = alternatives(p, Restrictions::empty(), word);
             PatternAscription { colon, pattern }
         });
+        if let (Some(mutable), Some(_)) = (mutable, &sub) {
+            p.error(
+                format!("write `{MUT}` after the colon, in front of the new name"),
+                p.cur.token_range(mutable.idx),
+            );
+        }
         if sub.is_none() && word == BareWord::Type {
             p.error(
                 format!(
-                    "this names a new variable, so it needs an `{OWN}`: write it in front of the class"
+                    "this names a new variable: write `{OWN}` or `{BORROW}` in front of the class"
                 ),
                 range,
             );
         }
-        let item = p.alloc(p.mark_of(AnyNodeId::of(name)), FieldPattern { name, sub });
+        let item = p.alloc(mark, FieldPattern { mutable, name, sub });
         let sep = p.cur.eat::<punct::Comma>();
         let missing_sep = sep.is_none().then_some("',' or '}' after field pattern");
         Some((SepItem { item, sep }, missing_sep))

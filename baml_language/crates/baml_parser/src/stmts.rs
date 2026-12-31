@@ -2,8 +2,9 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, BindingElse,
-        BindingStmt, Block, CForHeader, DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt,
-        GenericParamBounds, ParenForInHeader, TypeBindingStmt, WhileBindingStmt, WhileStmt,
+        BindingStmt, Block, CForHeader, DeferStmt, DropStmt, EmptyStmt, ExprStmt, ForInHeader,
+        ForStmt, GenericParamBounds, ParenForInHeader, TypeBindingStmt, WhileBindingStmt,
+        WhileStmt,
     },
     ops::AssignOp,
     token::{
@@ -12,14 +13,14 @@ use baml_syntax::{
     },
     tree::{Id, Missing},
 };
-use baml_words::{GLOBAL, OWN};
+use baml_words::{BORROW, DROP, GLOBAL, OWN};
 
 use crate::{
     cursor::Mark,
     error::ParseError,
-    expr::{Restrictions, at_expression_start, at_item_keyword, expr, stmt_expr},
+    expr::{Restrictions, at_expression_start, at_item_keyword, binding_cond, expr, stmt_expr},
     items::{TestPosition, test_def},
-    lookahead::{at_binding, at_type_binding, looks_like_for_in},
+    lookahead::{at_binding, at_type_binding, at_word_with_operand, looks_like_for_in},
     parser::{Parse, Parser},
     patterns::pattern_after_introducer,
 };
@@ -88,6 +89,18 @@ fn stmt(p: &mut Parser<'_, '_>) -> Line {
         AnyStmt::For(ForStmt::parse(p, kw))
     } else if let Some(kw) = p.cur.eat::<kw::Defer>() {
         AnyStmt::Defer(DeferStmt::parse(p, kw))
+    } else if at_word_with_operand(p.cur, KindSet::single(TokenKind::Drop))
+        && let Some(kw) = p.cur.eat::<ctx::Drop>()
+    {
+        let place = expr(p, Restrictions::STATEMENT);
+        if let Ok(place) = place
+            && !matches!(place, AnyExpr::Path(path) if p.out.get(path).segments.is_empty())
+        {
+            let range = p.cur.text_range(p.cur.range_from(p.mark_of_any(&place)));
+            p.error(format!("`{DROP}` ends one name: `{DROP} x;`"), range);
+        }
+        let semi = p.cur.eat::<punct::Semicolon>();
+        AnyStmt::Drop(p.alloc(Mark::of(kw), DropStmt { kw, place, semi }))
     } else if let Some(kw) = p.cur.eat_in::<TestKw>() {
         AnyStmt::Test(test_def(p, Vec::new(), kw, TestPosition::Stmt))
     } else if p.cur.at_in::<DocToken>() {
@@ -156,7 +169,7 @@ pub(crate) fn binding_word(p: &mut Parser<'_, '_>) -> Option<Token![BindingWord]
 }
 
 /// Takes the word that starts a binding inside a body, and reports it if it
-/// isn't `own`.
+/// can't be there.
 pub(crate) fn eat_binding_word(p: &mut Parser<'_, '_>) -> Option<Token![BindingWord]> {
     if p.cur.at(TokenKind::Let) {
         p.error_here(format!("write `{OWN}` instead of `let`"));
@@ -179,7 +192,7 @@ pub(crate) fn binding_stmt(
     introducer: Token![BindingWord],
     semi: Semi,
 ) -> Id<BindingStmt> {
-    let pattern = pattern_after_introducer(p, Restrictions::empty());
+    let pattern = pattern_after_introducer(p, introducer, Restrictions::empty());
     let eq = p.expect_as::<punct::Equals>("initializer (=)");
     let init = match eq {
         Ok(_) => expr(p, Restrictions::STATEMENT),
@@ -255,26 +268,9 @@ impl Parse for TypeBindingStmt {
 
 fn while_stmt(p: &mut Parser<'_, '_>, kw: Token!["while"]) -> AnyStmt {
     let r = Restrictions::STATEMENT.before_body();
-    if let Some(introducer) = binding_word(p) {
-        // The pattern ends at `=`, so a destructure's `{` is never the body's.
-        let pattern = pattern_after_introducer(p, Restrictions::empty());
-        let eq = p.expect_as::<punct::Equals>("'=' after the pattern of this `while`");
-        let scrutinee = match eq {
-            Ok(_) => expr(p, r),
-            Err(missing) => Err(missing),
-        };
+    if let Some(cond) = binding_cond(p, "while", r) {
         let body = body_block(p, "block after while condition");
-        return AnyStmt::WhileBinding(p.alloc(
-            Mark::of(kw),
-            WhileBindingStmt {
-                kw,
-                introducer,
-                pattern,
-                eq,
-                scrutinee,
-                body,
-            },
-        ));
+        return AnyStmt::WhileBinding(p.alloc(Mark::of(kw), WhileBindingStmt { kw, cond, body }));
     }
     let cond = if at_expression_start(p.cur) {
         expr(p, r)
@@ -321,7 +317,7 @@ pub(crate) fn for_header(p: &mut Parser<'_, '_>, bare: Restrictions) -> AnyForHe
         return AnyForHeader::In(for_in_header(p, introducer, bare));
     }
     if p.cur.at_ident() && p.cur.nth_is(1, TokenKind::In) {
-        let error = p.unexpected_error(format!("'{OWN}'"));
+        let error = p.unexpected_error(format!("'{OWN}' or '{BORROW}'"));
         p.cur.skip_until_in(
             KindSet::new(&[TokenKind::LBrace, TokenKind::RBrace, TokenKind::RParen]),
             false,
@@ -337,7 +333,7 @@ fn for_in_header(
     introducer: Token![BindingWord],
     r: Restrictions,
 ) -> Id<ForInHeader> {
-    let pattern = pattern_after_introducer(p, Restrictions::empty());
+    let pattern = pattern_after_introducer(p, introducer, Restrictions::empty());
     let in_kw = p.expect::<kw::In>();
     let iter = if at_expression_start(p.cur) {
         expr(p, r)

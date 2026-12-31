@@ -5350,21 +5350,7 @@ impl LoweringContext<'_, '_> {
                 self.enter_dead_block();
             }
 
-            AstExpr::Return { value } => {
-                let ret = Local(0);
-                match value {
-                    Some(e) => self.lower_expr(e, Place::local(ret))?,
-                    // A bare `return` in a void function returns null. Write
-                    // it: the return place is defined by the IR, never by the
-                    // frame's zeroed slots.
-                    None => self.assign_constant(Place::local(ret), Constant::Null),
-                }
-                self.emit_temp_keep_alives_to_depth(0);
-                self.replay_defers_to_depth(0)?;
-                self.emit_keep_alives_to_depth(0);
-                self.builder.goto(self.state.exit_block);
-                self.enter_dead_block();
-            }
+            AstExpr::Return { value } => self.lower_return(value)?,
 
             AstExpr::Lambda(func_def) => {
                 self.lower_lambda(&func_def, expr_id, dest)?;
@@ -5389,6 +5375,10 @@ impl LoweringContext<'_, '_> {
                     self.lower_expr(elaborated, dest)?;
                 }
             },
+
+            AstExpr::BindingLifetime { .. } => {
+                return Err(self.internal_error("a binding's lifetime has no answer", expr_id));
+            }
 
             AstExpr::Await { future } => {
                 self.lower_await(expr_id, future, dest)?;
@@ -8223,6 +8213,24 @@ impl<'db> LoweringContext<'_, 'db> {
         self.lower_to_operand(expr_id)
     }
 
+    /// Leave the enclosing function with `value`, running its pending defers.
+    fn lower_return(&mut self, value: Option<AstExprId>) -> Result<(), MirInternalError> {
+        let ret = Local(0);
+        match value {
+            Some(value) => self.lower_expr(value, Place::local(ret))?,
+            // A bare `return` in a void function returns null. Write it: the
+            // return place is defined by the IR, never by the frame's zeroed
+            // slots.
+            None => self.assign_constant(Place::local(ret), Constant::Null),
+        }
+        self.emit_temp_keep_alives_to_depth(0);
+        self.replay_defers_to_depth(0)?;
+        self.emit_keep_alives_to_depth(0);
+        self.builder.goto(self.state.exit_block);
+        self.enter_dead_block();
+        Ok(())
+    }
+
     fn internal_error(&self, message: &str, expr_id: AstExprId) -> MirInternalError {
         MirInternalError {
             message: message.to_string(),
@@ -10252,18 +10260,11 @@ impl LoweringContext<'_, '_> {
                 self.lower_iterable_for_loop(stmt_id, binding, collection, body)?;
             }
 
-            AstStmt::Return(expr) => {
-                let ret = Local(0);
-                match expr {
-                    Some(e) => self.lower_expr(e, Place::local(ret))?,
-                    None => self.assign_constant(Place::local(ret), Constant::Null),
-                }
-                self.emit_temp_keep_alives_to_depth(0);
-                self.replay_defers_to_depth(0)?;
-                self.emit_keep_alives_to_depth(0);
-                self.builder.goto(self.state.exit_block);
-                self.enter_dead_block();
-            }
+            AstStmt::Return(expr) => self.lower_return(expr)?,
+            AstStmt::Lend(expr) => self.lower_return(Some(expr))?,
+
+            // Ends a name; there is no value to compute.
+            AstStmt::Drop(_) => {}
 
             AstStmt::Throw { value } => {
                 let val_op = self.lower_throw_operand(value)?;

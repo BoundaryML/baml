@@ -225,7 +225,7 @@ impl<'db> Reachability<'_, 'db> {
 
     fn stmt_exits(&self, stmt: StmtId) -> bool {
         match &self.body.stmts[stmt] {
-            Stmt::Return(_) | Stmt::Throw { .. } => true,
+            Stmt::Return(_) | Stmt::Lend(_) | Stmt::Throw { .. } => true,
             Stmt::Break | Stmt::Continue => !self.cx.loop_verdicts.rejected_jumps.contains(&stmt),
             Stmt::Binding { initializer, .. } => {
                 initializer.is_some_and(|expr| self.expr_exits(expr))

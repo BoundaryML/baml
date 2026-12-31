@@ -935,6 +935,14 @@ impl InferenceContext<'_> {
             Expr::Path(segments) => self.resolve_value_path(body, expr, segments, expected),
             Expr::Index { base, index } => self.infer_index(body, expr, *base, *index, false),
             Expr::Await { future } => self.infer_await(body, expr, *future),
+            Expr::BindingLifetime { place } => {
+                self.infer_expr(body, *place, &Expectation::None);
+                self.lang_class_ty(
+                    baml_base::LangPackage::Reflect,
+                    &[],
+                    baml_words::BINDING_LIFETIME_CLASS,
+                )
+            }
             Expr::OptionalIndex { base, index } => {
                 self.infer_index(body, expr, *base, *index, true)
             }

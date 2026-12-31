@@ -10,9 +10,9 @@ use baml_syntax::{
     nodes::{
         AnyObjectCtor, Arg, AssocTypeBinding, AssocTypeDecl, AssocTypeDef, Attribute,
         BindingPattern, CatchClause, ClassDef, DottedName, EnumDef, EnumVariant, Field, FileTree,
-        FunctionDef, GenericApplyExpr, GenericParam, GlobalItem, ImplementsBlock, ImplementsFor,
-        InterfaceDef, InterfaceFieldLink, MethodSig, Name as NameNode, ObjectField, ObjectLiteral,
-        Param, PathExpr, PathType, QualifiedPath, TypeAliasDef, TypeBindingStmt,
+        FunctionDef, GenericApplyExpr, GenericParam, GlobalItem, HeldPlace, ImplementsBlock,
+        ImplementsFor, InterfaceDef, InterfaceFieldLink, MethodSig, Name as NameNode, ObjectField,
+        ObjectLiteral, Param, PathExpr, PathType, QualifiedPath, TypeAliasDef, TypeBindingStmt,
     },
     ops::{AnyOperator, OpTok, Operator as _},
     token::{TokenIdx, TokenKind, TokenSet as _, sets::CommentToken},
@@ -610,6 +610,12 @@ impl Walk<'_> {
                 Some(plain(SemanticTokenType::Decorator))
             } else if grandparent.cast::<ObjectField>().is_some() {
                 Some(plain(SemanticTokenType::Property))
+            } else if grandparent.cast::<HeldPlace>().is_some() {
+                Some(plain(if self.tree.get(dotted).head == name {
+                    SemanticTokenType::Variable
+                } else {
+                    SemanticTokenType::Property
+                }))
             } else {
                 None
             }

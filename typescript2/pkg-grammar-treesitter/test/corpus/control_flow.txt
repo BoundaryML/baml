@@ -165,7 +165,7 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (number))
@@ -249,7 +249,7 @@ function f(items: int[], rows: string[][]) -> int {
       (identifier))
     (function_body
       (for_statement
-        (own_declaration
+        (binding_declaration
           (binding_pattern
             (identifier))
           (number))
@@ -323,7 +323,7 @@ function f(value: int | string) -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier)
           (type_pattern
@@ -337,13 +337,13 @@ function f(value: int | string) -> int {
                 (number))))))
       (defer_statement
         (block
-          (own_declaration
+          (binding_declaration
             (binding_pattern
               (identifier))
             (identifier))
           (expression_statement
             (identifier))))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (identifier))
