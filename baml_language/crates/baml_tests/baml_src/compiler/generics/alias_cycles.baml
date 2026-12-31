@@ -18,6 +18,11 @@ test "an alias that has to be read to find out what it is is an error" {
     root.compiler.AssertHasMessage({ "main.baml": lib + "implement<T> I<T> for Y { type Out = T[] }\n" + alias }, message)
 }
 
+// No value of either class can be made, which is not an error.
+test "classes that require each other are allowed" {
+    root.compiler.AssertCompiles({ "main.baml": "class A { b: B }\nclass B { a: A }" })
+}
+
 // Each default is known only through another type.
 interface Shelf {
     type Row = Self.Item[]

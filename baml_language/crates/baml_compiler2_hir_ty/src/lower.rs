@@ -31,7 +31,7 @@ use baml_compiler2_hir::{
         let_source_map, method_owner, type_alias_data, type_alias_source_map,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
-    package::{PathHead, is_served_from_interface, lang_roots, package_items},
+    package::{PathHead, is_served_from_interface, lang_roots},
     type_ref::{TypeRefId, TypeRefKind, TypeRefSourceMap, TypeRefStore},
 };
 use baml_type::{
@@ -3190,28 +3190,6 @@ pub fn package_invalid_aliases(
     invalid
 }
 
-/// The cycles of `root`'s classes through required fields alone, which no
-/// value could inhabit. Nothing reports them to a user yet.
-#[salsa::tracked(returns(ref))]
-pub fn package_class_cycles(
-    db: &dyn baml_compiler2_hir::Db,
-    root: baml_base::SourceRoot,
-) -> Vec<Vec<DeclName>> {
-    let mut fields = HashMap::new();
-    for items in package_items(db, root).namespaces.values() {
-        for (name, def) in &items.types {
-            if let Definition::Class(class) = def {
-                let resolved = resolve_class_fields(db, *class).clone();
-                fields.insert(qualify_def(db, *def, name), resolved);
-            }
-        }
-    }
-    baml_type::decl_cycles::find_invalid_class_cycles(&fields, &own_alias_values(db, root))
-        .into_iter()
-        .map(|cycle| cycle.members)
-        .collect()
-}
-
 // -- Aliases ------------------------------------------------------------------
 
 /// What the alias `name` is written as, with projections on concrete types
@@ -3626,7 +3604,6 @@ function generic_ok<T>(x: P<T>) -> int { 1 }
             &db,
             "\
 type Bad = app.Id<Bad>
-class Node { next: app.Id<Node> }
 type Ok = app.Wrap<Ok>
 "
             .to_string(),
@@ -3648,13 +3625,6 @@ type Ok = app.Wrap<Ok>
         assert!(
             !cycles.iter().any(|n| n.name().as_str() == "Ok"),
             "expected `Ok = app.Wrap<Ok>` to remain valid, got {cycles:?}"
-        );
-        let cycles = package_class_cycles(&db, user_root);
-        assert!(
-            cycles
-                .iter()
-                .any(|members| members.iter().any(|n| n.name().as_str() == "Node")),
-            "expected `class Node {{ next: app.Id<Node> }}` to be flagged as cyclic, got {cycles:?}"
         );
     }
 }

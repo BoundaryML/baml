@@ -997,15 +997,6 @@ pub(crate) mod support {
         // Pre-compute throw sets for the package
         let throw_sets = baml_compiler2_hir_ty::package_interface::function_throw_sets(db, pkg_id);
 
-        let mut class_cycle_map = std::collections::HashMap::new();
-        for members in baml_compiler2_hir_ty::lower::package_class_cycles(db, pkg_id) {
-            let cycle = baml_type::decl_cycles::ClassCycleInfo {
-                members: members.clone(),
-            };
-            for member in members {
-                class_cycle_map.insert(member.clone(), cycle.cycle_path(|decl| vp.path(decl)));
-            }
-        }
         for (i, scope) in index.scopes.iter().enumerate() {
             let scope_id = index.scope_ids[i];
             let kind_str = match &scope.kind {
@@ -1082,21 +1073,6 @@ pub(crate) mod support {
                                     }
                                 }
                                 writeln!(output, "}}").ok();
-                                // Render class cycle diagnostic if applicable
-                                let qn = baml_type::DeclName::in_root(
-                                    pkg_info.root,
-                                    pkg_info.namespace_path.clone(),
-                                    name.clone(),
-                                );
-                                if let Some(cycle_path) = class_cycle_map.get(&qn) {
-                                    let start = u32::from(scope.range.start());
-                                    let end = u32::from(scope.range.end());
-                                    writeln!(
-                                        output,
-                                        "  !! {start}..{end}: class cycle: {cycle_path}"
-                                    )
-                                    .ok();
-                                }
                                 break;
                             }
                         }

@@ -135,9 +135,8 @@ pub enum DiagnosticId {
     // Reserved prefix diagnostics
     ReservedStreamPrefix,
 
-    // Cycle detection diagnostics (E0068-E0069)
+    // Cycle detection diagnostics (E0068)
     AliasCycle,
-    ClassCycle,
 
     // Catch binding errors (E0093)
     InvalidCatchBindingType,
@@ -592,7 +591,6 @@ impl DiagnosticId {
 
             // Cycle detection diagnostics
             DiagnosticId::AliasCycle => "E0068",
-            DiagnosticId::ClassCycle => "E0069",
 
             // Reserved prefix errors
             DiagnosticId::ReservedStreamPrefix => "E0100",
