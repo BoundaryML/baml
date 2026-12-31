@@ -1,9 +1,8 @@
 //! Relating types: `sub`, `eq_piece`, unions and joins.
 
 use super::{
-    ClosedTy, ExprId, Freshness, InferInterface, InferTy, InferenceContext,
-    PROJECTION_FINALIZE_FUEL, ScopedTypeEscapeKind, Ty, function_param_pairs, obligations, unify,
-    union_of_tys, widen_fresh_literal,
+    ClosedTy, ExprId, Freshness, InferInterface, InferTy, InferenceContext, ScopedTypeEscapeKind,
+    Ty, function_param_pairs, obligations, unify, union_of_tys, widen_fresh_literal,
 };
 
 fn is_infer_var(ty: &Ty) -> bool {
@@ -251,9 +250,7 @@ impl InferenceContext<'_> {
         if ty.has_projection()
             && let Ok(closed) = ClosedTy::try_from(&ty)
         {
-            return self
-                .reduce_projections(&closed, PROJECTION_FINALIZE_FUEL)
-                .into_ty();
+            return self.reduce_projections(&closed).into_ty();
         }
         ty
     }

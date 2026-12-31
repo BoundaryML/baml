@@ -2001,8 +2001,9 @@ pub(crate) fn reduce_alias_value(
     name: &DeclName,
     value: &baml_type::Ty,
 ) -> baml_type::Ty {
-    let (reduced, _) =
-        reduce_closed_projections_inner(facts, &interned_ty(value), 8, &mut vec![name.clone()]);
+    let mut reducer = ProjectionReducer::new(facts, AliasValues::Reduce);
+    reducer.active_aliases.push(name.clone());
+    let (reduced, _) = reducer.reduce(&interned_ty(value), 8);
     ClosedTy::try_from(&reduced)
         .unwrap_or_else(|_| unreachable!("reduction of a closed type is closed"))
         .to_plain()
@@ -2062,91 +2063,121 @@ fn may_reach_projection(
     found
 }
 
-/// [`reduce_ground_projections`] against the caller's facts, node by node:
-/// each projection with no inference variable of its own reduces, whatever
-/// the rest of the type carries — including projections revealed by expanding
-/// a `TypeAlias` whose body mentions a projection.
-/// An alias expansion is committed only when reducing it actually simplifies a
-/// projection, so non-projection aliases and unreduced/var-carrying aliases
-/// stay in their written spelling.
+/// `ty` with each projection that has no inference variable of its own reduced
+/// by `facts`, whatever the rest of the type carries, down into the aliases it
+/// names. An alias gives way to its value only where that reduces a projection;
+/// any other stays as written.
 pub(crate) fn reduce_closed_projections(facts: &crate::facts::Facts<'_>, ty: &Ty, fuel: u32) -> Ty {
-    reduce_closed_projections_inner(facts, ty, fuel, &mut Vec::new()).0
+    ProjectionReducer::new(facts, AliasValues::Reduce)
+        .reduce(ty, fuel)
+        .0
 }
 
-fn reduce_closed_projections_inner(
+/// [`reduce_closed_projections`] with every alias kept as written.
+pub(crate) fn reduce_written_projections(
     facts: &crate::facts::Facts<'_>,
-    ty: &Ty,
+    ty: &ClosedTy,
     fuel: u32,
-    active_aliases: &mut Vec<DeclName>,
-) -> (Ty, bool) {
-    if fuel == 0 || (!ty.has_projection() && !ty_contains_alias(ty)) {
-        return (ty.clone(), false);
-    }
-    let mut children_changed = false;
-    let mapped = ty.kind().map_children(|child| {
-        let (reduced, changed) =
-            reduce_closed_projections_inner(facts, child, fuel, active_aliases);
-        children_changed |= changed;
-        reduced
-    });
-    let rebuilt = if children_changed {
-        Ty::intern(mapped)
-    } else {
-        ty.clone()
-    };
-    let expanded_alias = match rebuilt.kind() {
-        InferTy::TypeAlias(name) if !active_aliases.contains(name) => facts
-            .alias_def(name)
-            .filter(|body| may_reach_projection(facts, body, &mut vec![name.clone()]))
-            .map(|body| (name, Ty::from_plain(&body))),
-        _ => None,
-    };
-    if let Some((name, expanded)) = expanded_alias {
-        active_aliases.push(name.clone());
-        let (reduced, expanded_changed) =
-            reduce_closed_projections_inner(facts, &expanded, fuel, active_aliases);
-        active_aliases.pop();
-        return if expanded_changed {
-            (reduced, true)
-        } else {
-            (rebuilt, children_changed)
-        };
-    }
-    if !rebuilt.has_infer()
-        && let InferTy::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-            ..
-        } = rebuilt.kind()
-    {
-        let (Ok(plain_base), Ok(plain_interface)) = (
-            ClosedTy::try_from(base).map(|base| base.to_plain()),
-            baml_type::Interface::try_from(interface),
-        ) else {
-            unreachable!("gated ground: no inference variables")
-        };
-        if let baml_type::normalize::ProjectionStep::Reduced(step) =
-            baml_type::normalize::TypeContext::project(
-                facts,
-                &plain_base,
-                &plain_interface,
-                member,
-                fuel,
-            )
-        {
-            // The step left the aliases being read behind, so the next type
-            // starts with none of them active; `fuel - 1` bounds the chain.
-            let (further, _) = reduce_closed_projections_inner(
-                facts,
-                &Ty::from_plain(&step),
-                fuel - 1,
-                &mut Vec::new(),
-            );
-            return (further, true);
+) -> ClosedTy {
+    let (reduced, _) = ProjectionReducer::new(facts, AliasValues::Keep).reduce(ty, fuel);
+    ClosedTy::try_from(&reduced)
+        .unwrap_or_else(|_| unreachable!("reduction of a closed type is closed"))
+}
+
+/// What a [`ProjectionReducer`] does with the projections in an alias's value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AliasValues {
+    Reduce,
+    Keep,
+}
+
+struct ProjectionReducer<'a, 'db> {
+    facts: &'a crate::facts::Facts<'db>,
+    alias_values: AliasValues,
+    /// The aliases whose values are being read. A mention of one stays a
+    /// mention.
+    active_aliases: Vec<DeclName>,
+}
+
+impl<'a, 'db> ProjectionReducer<'a, 'db> {
+    fn new(facts: &'a crate::facts::Facts<'db>, alias_values: AliasValues) -> Self {
+        Self {
+            facts,
+            alias_values,
+            active_aliases: Vec::new(),
         }
     }
-    (rebuilt, children_changed)
+
+    /// `ty` reduced, and whether that changed it.
+    fn reduce(&mut self, ty: &Ty, fuel: u32) -> (Ty, bool) {
+        let reads_aliases = self.alias_values == AliasValues::Reduce;
+        if fuel == 0 || (!ty.has_projection() && !(reads_aliases && ty_contains_alias(ty))) {
+            return (ty.clone(), false);
+        }
+        let mut children_changed = false;
+        let mapped = ty.kind().map_children(|child| {
+            let (reduced, changed) = self.reduce(child, fuel);
+            children_changed |= changed;
+            reduced
+        });
+        let rebuilt = if children_changed {
+            Ty::intern(mapped)
+        } else {
+            ty.clone()
+        };
+        if let InferTy::TypeAlias(name) = rebuilt.kind() {
+            let reduced = reads_aliases
+                .then(|| self.reduce_alias(name, fuel))
+                .flatten();
+            return reduced.map_or((rebuilt, children_changed), |reduced| (reduced, true));
+        }
+        if !rebuilt.has_infer()
+            && let InferTy::AssociatedTypeProjection {
+                base,
+                interface,
+                member,
+                ..
+            } = rebuilt.kind()
+        {
+            let (Ok(plain_base), Ok(plain_interface)) = (
+                ClosedTy::try_from(base).map(|base| base.to_plain()),
+                baml_type::Interface::try_from(interface),
+            ) else {
+                unreachable!("gated ground: no inference variables")
+            };
+            if let baml_type::normalize::ProjectionStep::Reduced(step) =
+                baml_type::normalize::TypeContext::project(
+                    self.facts,
+                    &plain_base,
+                    &plain_interface,
+                    member,
+                    fuel,
+                )
+            {
+                // The step left the aliases being read behind, so the next type
+                // starts with none of them active; `fuel - 1` bounds the chain.
+                let (further, _) = Self::new(self.facts, self.alias_values)
+                    .reduce(&Ty::from_plain(&step), fuel - 1);
+                return (further, true);
+            }
+        }
+        (rebuilt, children_changed)
+    }
+
+    /// The value of the alias `name`, where a projection in it reduces.
+    fn reduce_alias(&mut self, name: &DeclName, fuel: u32) -> Option<Ty> {
+        if self.active_aliases.contains(name) {
+            return None;
+        }
+        let value = self
+            .facts
+            .alias_def(name)
+            .filter(|value| may_reach_projection(self.facts, value, &mut vec![name.clone()]))?;
+        self.active_aliases.push(name.clone());
+        let (reduced, changed) = self.reduce(&Ty::from_plain(&value), fuel);
+        self.active_aliases.pop();
+        changed.then_some(reduced)
+    }
 }
 
 /// The one-directional pattern matcher: impl params bind, ground positions
