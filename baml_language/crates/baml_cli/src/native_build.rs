@@ -57,12 +57,12 @@ pub(crate) fn optimize_for_roots(
     }
     let reach = analyze_closed(linked, roots);
     if reach.has_runtime_compile() {
-        baml_mir_linker::optimize_with_active(linked, opt, baml_env::hotswap_enabled(), None);
+        baml_mir_linker::optimize(linked, opt, baml_env::hotswap_enabled(), None);
         return;
     }
     let active = reach.active_func_mask(linked.funcs.len());
     baml_mir_linker::prune_inactive_function_bodies(linked, &active);
-    baml_mir_linker::optimize_with_active(linked, opt, baml_env::hotswap_enabled(), Some(&active));
+    baml_mir_linker::optimize(linked, opt, baml_env::hotswap_enabled(), Some(&active));
 }
 
 pub(crate) fn check_native_readonly(linked: &LinkedMirProgram) -> Result<()> {

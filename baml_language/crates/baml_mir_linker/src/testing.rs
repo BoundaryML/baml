@@ -563,7 +563,7 @@ pub fn link_ordinary(
 
 pub fn link_and_optimize(meta: &BcuMeta, module: &BcuModule, opt: OptLevel) -> LinkedMirProgram {
     let mut program = link_ordinary(&[("pkg", &[], meta, module)], 0).expect("link");
-    optimize(&mut program, opt);
+    optimize(&mut program, opt, false, None);
     program.validate().expect("validated");
     program
 }

@@ -486,10 +486,10 @@ fn cleaning_up_a_cleaned_up_body_adds_nothing() {
     };
     let once = size(&program);
     assert_eq!(once.0, 2, "the loop is rotated");
-    optimize(&mut program, OptLevel::Two);
+    optimize(&mut program, OptLevel::Two, false, None);
     assert_eq!(size(&program), once);
     let twice = format!("{:?}", func_body(&program, 0));
-    optimize(&mut program, OptLevel::Two);
+    optimize(&mut program, OptLevel::Two, false, None);
     assert_eq!(twice, format!("{:?}", func_body(&program, 0)));
 }
 
@@ -1325,7 +1325,7 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         ordinary("pkg", &[], &pkg_meta, &pkg_mod),
     ];
     let mut program = link(&inputs, PackageIdx::new(1)).expect("link");
-    optimize(&mut program, OptLevel::Two);
+    optimize(&mut program, OptLevel::Two, false, None);
     program.validate().expect("validated");
 
     let lens_in = |name: &str| -> usize {
@@ -1418,7 +1418,7 @@ fn prune_inactive_function_bodies_and_optimize_with_active() {
         "FuncId table indices must stay intact"
     );
 
-    crate::optimize_with_active(&mut program, OptLevel::Two, false, Some(&active));
+    optimize(&mut program, OptLevel::Two, false, Some(&active));
     program.validate().expect("validated after active-only O2");
 
     let main_body = func_body(&program, 1);
@@ -1442,7 +1442,7 @@ fn prune_inactive_function_bodies_and_optimize_with_active() {
     );
     assert!(
         func_body(&program, 2).blocks.is_empty(),
-        "pruned function remains empty after optimize_with_active"
+        "pruned function remains empty after optimize"
     );
 }
 

@@ -259,7 +259,7 @@ pub type SerializedProgram = ProgramPackages<SerializedArtifacts>;
 impl<A> ProgramPackages<A> {
     /// Links the packages, `artifacts` giving each one's `.bmeta`, the digest
     /// of it if that is known already, and `.bcu`, in order, and optimizes the program in place at `opt`
-    /// ([`baml_mir_linker::optimize_with_options`] with `hotswap`).
+    /// ([`baml_mir_linker::optimize`] with `hotswap`).
     fn link<'a>(
         &'a self,
         artifacts: impl IntoIterator<Item = (&'a BcuMeta, Option<Digest>, &'a BcuModule)>,
@@ -282,7 +282,7 @@ impl<A> ProgramPackages<A> {
             })
             .collect();
         let mut linked = baml_mir_linker::link(&inputs, self.root)?;
-        baml_mir_linker::optimize_with_options(&mut linked, opt, hotswap);
+        baml_mir_linker::optimize(&mut linked, opt, hotswap, None);
         Ok(linked)
     }
 }

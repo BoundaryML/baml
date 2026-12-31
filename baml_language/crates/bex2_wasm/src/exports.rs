@@ -31,8 +31,8 @@ use bex2_abi::{
     ExportTable, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS, PD_EXPORT_TABLE_ADDR, PD_FN_PTRS_ADDR,
     PD_FN_PTRS_COUNT, PD_GLOBAL_COUNT, PD_INIT_TRAMPOLINE, PD_PACK_DISPATCH_ADDR, PD_SITE_BASE,
     PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR, PD_STATIC_META_LEN, PD_STATIC_TABLES_ADDR, PD_VERSION,
-    PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_VERSION_2, PROGRAM_DESCRIPTOR_WORDS,
-    PackDispatch, ProgramDescriptor, StaticRuntimeTables, TrampolineFn,
+    PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_WORDS, PackDispatch, StaticRuntimeTables,
+    TrampolineFn,
 };
 use bex2_runtime::embed::{
     self, CallId, CallOutcome, EmbedConfig, EmbedError, Embedding, Failure, FailureKind,
@@ -109,8 +109,8 @@ fn complete_foreign_trampoline(op: u32, status: u32, data: &[u8]) {
 
 /// Optional link-time hook called by `program.o`'s `baml_wasm_register_hooks`
 /// only when the program uses `reflect.Package.compile`. Not exported, so
-/// `--gc-sections` strips `runtime_compile`, `StaticLinkKeys`, and the sidecar
-/// compiler bridge when unused.
+/// `--gc-sections` strips `runtime_compile` and the sidecar compiler bridge
+/// when unused.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_enable_runtime_compile(descriptor: *const u32) -> i32 {
     if descriptor.is_null() {
@@ -445,10 +445,10 @@ unsafe fn program_desc(desc: *const u32) -> Result<ProgramDesc, String> {
     }
     // SAFETY: the caller guarantees `PROGRAM_DESCRIPTOR_WORDS` readable words.
     let w = unsafe { std::slice::from_raw_parts(desc, PROGRAM_DESCRIPTOR_WORDS) };
-    if ProgramDescriptor::words_for(w[PD_VERSION]).is_none() {
+    if w[PD_VERSION] != PROGRAM_DESCRIPTOR_VERSION {
         return Err(format!(
-            "unsupported program descriptor version {} (expected {} or {})",
-            w[PD_VERSION], PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_VERSION_2
+            "unsupported program descriptor version {} (expected {})",
+            w[PD_VERSION], PROGRAM_DESCRIPTOR_VERSION
         ));
     }
     let addr = |i: usize| w[i] as usize;

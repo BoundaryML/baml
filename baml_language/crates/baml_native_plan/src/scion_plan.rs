@@ -1,7 +1,7 @@
 //! Shared dynamic-package (`Scion`) planning and declaration baking for both
 //! WebAssembly (`baml_wasm`) and Native Cranelift (`baml_cranelift`).
 //!
-//! Given a [`LinkedDynamicProgram`] (one newly compiled package linked against
+//! Given a [`LinkedMirProgram`] (one newly compiled package linked against
 //! zero-body `PackageInterface` stubs) and each mounted package's dependency
 //! origin ([`DynamicPackageOrigin`]), this module:
 //!
@@ -25,9 +25,7 @@ use baml_bcu::{
     LocalTypeDef, TypeDefId,
     mir::{FunctionOrigin, TyTemplate},
 };
-use baml_mir_linker::{
-    DynamicPackageOrigin, LinkedDynamicProgram, LinkedMirProgram, PackageIdx, PackageKind,
-};
+use baml_mir_linker::{DynamicPackageOrigin, LinkedMirProgram, PackageIdx, PackageKind};
 use bex2_abi::{
     ArenaDefinition, DataContents, DependencyItemKind, HostSymbol, ImageDependency,
     ImageDependencyId,
@@ -62,16 +60,16 @@ pub struct DynamicPackagePlan<'a> {
 impl<'a> DynamicPackagePlan<'a> {
     /// Builds the [`ImageDependency`] table from `linked` and `origins`.
     ///
-    /// `origins` must have one entry per mounted package (`0..linked.program.root_package`),
+    /// `origins` must have one entry per mounted package (`0..linked.root_package`),
     /// in topological order so any `Transitive { parent, .. }` satisfies `parent < idx`.
     ///
     /// # Panics
     ///
     /// Panics if `origins.len()` does not match the number of mounted packages
-    /// preceding `linked.program.root_package`, or if a `Transitive` parent index
+    /// preceding `linked.root_package`, or if a `Transitive` parent index
     /// is out of order.
-    pub fn new(linked: &'a LinkedDynamicProgram, origins: &[DynamicPackageOrigin]) -> Self {
-        let root_raw = linked.program.root_package.raw() as usize;
+    pub fn new(linked: &'a LinkedMirProgram, origins: &[DynamicPackageOrigin]) -> Self {
+        let root_raw = linked.root_package.raw() as usize;
         assert_eq!(
             origins.len(),
             root_raw,
@@ -116,7 +114,7 @@ impl<'a> DynamicPackagePlan<'a> {
         }
 
         Self {
-            program: &linked.program,
+            program: linked,
             dependencies,
             pkg_to_dep,
         }
@@ -1902,9 +1900,9 @@ mod tests {
         )
         .expect("link_dynamic succeeds");
 
-        let roots = CompileRoots::root_package(&linked.program);
+        let roots = CompileRoots::root_package(&linked);
         let reach = crate::reach::analyze_with(
-            &linked.program,
+            &linked,
             &roots,
             ReachOptions {
                 open_world: true,
@@ -1931,7 +1929,7 @@ mod tests {
         let dep_item_tid = TypeDefId::new(0);
         let dep_make_fid = FuncId::new(0);
         assert_eq!(
-            linked.program.func(dep_make_fid).1.key,
+            linked.func(dep_make_fid).1.key,
             FuncKey::Free(WireName::own(vec![Name::new("sub")], Name::new("make")))
         );
         let item_sym = plan.foreign_type_symbol(&mut arena, dep_item_tid);
@@ -2034,9 +2032,9 @@ mod tests {
 
         let linked = link_dynamic(&[], Name::new("app"), Vec::new(), &app_meta, &root_module)
             .expect("link_dynamic succeeds");
-        let roots = CompileRoots::root_package(&linked.program);
+        let roots = CompileRoots::root_package(&linked);
         let reach = crate::reach::analyze_with(
-            &linked.program,
+            &linked,
             &roots,
             ReachOptions {
                 open_world: true,

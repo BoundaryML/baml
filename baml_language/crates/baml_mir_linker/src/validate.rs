@@ -13,9 +13,10 @@ use rustc_hash::FxHashSet;
 
 use crate::types::{LinkedMirProgram, MirLinkError, PackageIdx, PackageKind};
 
-pub(crate) fn validate_program(program: &LinkedMirProgram) -> Result<(), MirLinkError> {
-    let validator = Validator { program };
-    validator.validate()
+impl LinkedMirProgram {
+    pub fn validate(&self) -> Result<(), MirLinkError> {
+        Validator { program: self }.validate()
+    }
 }
 
 fn fail(msg: impl Into<String>) -> MirLinkError {
