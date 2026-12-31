@@ -388,8 +388,7 @@ impl Embedding {
     /// Whether the program has deadlocked, for a host that has no operation of
     /// the program pending and makes no other call to end the wait.
     pub fn is_deadlocked(&mut self) -> bool {
-        // SAFETY: the worker lives for the process.
-        let worker = unsafe { &mut *self.worker };
+        let worker = self.machine.worker();
         self.scheduler.is_deadlocked(worker)
     }
 
