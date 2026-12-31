@@ -2183,7 +2183,10 @@ fn run_wasm_uncaught_error_prints_one_element_tuple_comma() {
         let (before, _) = stderr
             .split_once("\nTraceback (most recent call last):\n")
             .unwrap_or_else(|| panic!("{name}: no traceback in stderr:\n{stderr}"));
-        before.lines().last().unwrap_or_default().to_owned()
+        let line = before.lines().last().unwrap_or_default();
+        line.strip_prefix("error (uncaught exception): ")
+            .unwrap_or_else(|| panic!("{name}: no error prefix in stderr:\n{stderr}"))
+            .to_owned()
     };
 
     assert_eq!(
