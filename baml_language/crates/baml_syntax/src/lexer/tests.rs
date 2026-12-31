@@ -40,6 +40,30 @@ fn every_fixed_spelling_lexes_to_its_kind() {
 }
 
 #[test]
+fn a_keyword_spelled_by_a_constant_is_a_whole_word_and_a_name() {
+    for &kind in TokenKind::WORDS {
+        let word = kind.describe();
+        assert!(kind.is_contextual_keyword(), "{word}");
+        assert!(super::is_identifier(word), "{word}");
+        // In code and in a template's interpolation.
+        assert_eq!(sig(&format!("a.{word}(")).get(2), Some(&(kind, word)));
+        assert_eq!(sig(&format!("`${{{word}}}`")).get(2), Some(&(kind, word)));
+        // Not a part of a longer name, in another case, or in a string.
+        for text in [
+            format!("{word}s_"),
+            format!("_{word}"),
+            format!("${word}"),
+            format!("{word}$x"),
+            word.to_uppercase(),
+        ] {
+            assert_eq!(toks(&text), vec![(K::Word, &*text)]);
+        }
+        let quoted = format!("\"{word}\"");
+        assert_eq!(toks(&quoted), vec![(K::String, &*quoted)]);
+    }
+}
+
+#[test]
 fn composites_that_are_not_tokens_split() {
     assert_eq!(
         sig("a ?? b"),

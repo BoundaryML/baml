@@ -282,6 +282,7 @@ name = "baml_base"
 version = "0.0.0-beta"
 dependencies = [
  "baml_project_root",
+ "baml_words",
  "borsh",
  "num-bigint",
  "salsa",
@@ -396,6 +397,7 @@ dependencies = [
  "baml_parser",
  "baml_syntax",
  "baml_type",
+ "baml_words",
  "borsh",
  "divan",
  "la-arena",
@@ -432,6 +434,7 @@ dependencies = [
  "baml_compiler_diagnostics",
  "baml_type",
  "baml_type_runtime",
+ "baml_words",
  "borsh",
  "ena",
  "indexmap",
@@ -596,6 +599,7 @@ dependencies = [
  "baml_parser",
  "baml_syntax",
  "baml_type",
+ "baml_words",
  "bitflags 2.11.1",
  "insta",
  "salsa",
@@ -837,6 +841,7 @@ name = "baml_syntax"
 version = "0.0.0-beta"
 dependencies = [
  "baml_syntax_macros",
+ "baml_words",
  "logos 0.15.1",
  "text-size",
  "walkdir",
@@ -977,6 +982,14 @@ dependencies = [
  "baml_wasm",
  "bex2_abi",
  "borsh",
+]
+
+[[package]]
+name = "baml_words"
+version = "0.0.0-beta"
+dependencies = [
+ "proc-macro2",
+ "walkdir",
 ]
 
 [[package]]
@@ -1186,6 +1199,7 @@ dependencies = [
 name = "bex2_scheduler"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_words",
  "bex2_abi",
  "bex2_heap",
  "bex2_heap_types",

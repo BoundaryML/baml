@@ -24,7 +24,7 @@
 //!
 //! - [`TokenTable`](derive@TokenTable) — on the token kind enum, which also
 //!   derives `Logos`: reads the same `#[token]`/`#[regex]` attributes plus
-//!   `#[group(…)]`/`#[describe]`/`#[spelling]` and emits `ALL`, the group predicates,
+//!   `#[group(…)]`/`#[describe]`/`#[spelling]`/`#[word(…)]` and emits `ALL`, the group predicates,
 //!   `describe()`, the `Token<K>` marker types and the `Token!`/`TokenKind!`
 //!   macros — so the token vocabulary is written exactly once.
 //!
@@ -77,7 +77,7 @@ pub fn derive_any_node(input: TokenStream) -> TokenStream {
         .into()
 }
 
-#[proc_macro_derive(TokenTable, attributes(group, describe, spelling))]
+#[proc_macro_derive(TokenTable, attributes(group, describe, spelling, word))]
 pub fn derive_token_table(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     token_table::token_table(&input)

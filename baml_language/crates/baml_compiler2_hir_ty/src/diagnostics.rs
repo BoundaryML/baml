@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use baml_base::{FileId, Name, SourceFile};
+use baml_base::{DROP_INTERFACE, FileId, Name, SourceFile};
 use baml_compiler_diagnostics::{DiagnosticIdentifierKind, DiagnosticText, runtime_type};
 use baml_compiler2_ast::{AstSourceMap, ExprId, PatId, StmtId};
 use baml_compiler2_hir::{
@@ -15,6 +15,7 @@ use baml_compiler2_hir::{
     loc::FunctionLoc,
 };
 use baml_type::{DeclName, Ty};
+use baml_words::DROP_METHOD;
 use text_size::TextRange;
 
 use crate::render::{Spell, Viewpoint};
@@ -1211,11 +1212,10 @@ impl TirTypeError {
                     .text("cannot iterate over type ")
                     .type_expr(t(ty));
             }
-            Self::ExplicitDropCall => {
-                "cannot explicitly call or reference `baml.Drop.drop`; drop finalizers \
-                 are invoked automatically by the garbage collector"
-                    .to_string()
-            }
+            Self::ExplicitDropCall => format!(
+                "cannot explicitly call or reference `{DROP_INTERFACE}.{DROP_METHOD}`; \
+                 {DROP_METHOD} finalizers are invoked automatically by the garbage collector"
+            ),
             Self::InvalidSpreadOperand { ty, container } => {
                 let noun = container.noun();
                 format!(
@@ -1927,7 +1927,7 @@ impl TirTypeError {
                 )
             }
             Self::RustClassImplementsDrop { class_name } => format!(
-                "rust class `{class_name}` cannot implement `baml.Drop`; use Rust `Drop` \
+                "rust class `{class_name}` cannot implement `{DROP_INTERFACE}`; use Rust `Drop` \
                  for GC teardown and a regular `close(self)` method for `defer`, or wrap it \
                  in an ordinary `class` for an async finalizer"
             ),

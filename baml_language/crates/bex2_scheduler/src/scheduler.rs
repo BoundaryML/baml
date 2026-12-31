@@ -3344,7 +3344,10 @@ impl BexScheduler {
                 // Best-effort diagnostic after state cleanup & epoch completion so a
                 // panicking writer can never abort finalizer progress or starve GC.
                 let _ = catch_unwind_swallow(|| {
-                    write_diagnostic("baml: uncaught exception inside baml.Drop hook (swallowed)");
+                    write_diagnostic(&format!(
+                        "baml: uncaught exception inside baml.{} hook (swallowed)",
+                        baml_words::DROP_INTERFACE
+                    ));
                 });
             }
         }

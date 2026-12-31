@@ -1,5 +1,6 @@
 use baml_base::SourceFile;
 use baml_compiler2_hir::resolve::{ScopeName, ScopeNameKind, names_in_scope_at};
+use baml_words::SCOPE;
 use text_size::TextSize;
 
 use super::completions::Completions;
@@ -7,7 +8,7 @@ use crate::symbols;
 
 const EXPRESSION_KEYWORDS: &[&str] = &[
     "let", "const", "if", "else", "match", "for", "while", "return", "throw", "catch", "spawn",
-    "await", "scope", "defer", "break", "continue", "true", "false", "null",
+    "await", SCOPE, "defer", "break", "continue", "true", "false", "null",
 ];
 
 pub(crate) fn complete(

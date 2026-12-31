@@ -377,7 +377,7 @@ pub fn class_drop_method<'db>(
 }
 
 fn is_named_drop<'db>(db: &'db dyn baml_compiler2_hir::Db, function: FunctionLoc<'db>) -> bool {
-    item_data::function_data(db, function).name.as_str() == baml_base::DROP_METHOD
+    item_data::function_data(db, function).name.as_str() == baml_words::DROP_METHOD
 }
 
 pub fn is_drop_finalizer<'db>(
