@@ -179,7 +179,7 @@ impl<N: Clone + crate::HeadDisplay + std::fmt::Debug> std::fmt::Display
 
 #[cfg(test)]
 mod tests {
-    use crate::{Interface, LoweringTy, Name, NotRealizedTy, RealizedTy, Ty, TypeName};
+    use crate::{Interface, Name, NotRealizedTy, RealizedTy, Ty, TypeName};
 
     fn qtn(name: &str) -> TypeName {
         TypeName::local(Name::new(name))
@@ -292,16 +292,6 @@ mod tests {
     }
 
     #[test]
-    fn nested_infer_in_list_blocks_conversion() {
-        let ty: LoweringTy<TypeName> =
-            LoweringTy::<TypeName>::List(Box::new(LoweringTy::<TypeName>::Infer {}));
-        assert_eq!(
-            RealizedTy::try_from(&ty),
-            Err(NotRealizedTy { variant: "Infer" })
-        );
-    }
-
-    #[test]
     fn nested_error_in_map_value_blocks_conversion() {
         let ty: Ty<TypeName> = Ty::<TypeName>::Map {
             key: Box::new(Ty::<TypeName>::String {}),
@@ -320,19 +310,6 @@ mod tests {
         assert_eq!(
             RealizedTy::try_from(&ty),
             Err(NotRealizedTy { variant: "Error" })
-        );
-    }
-
-    #[test]
-    fn nested_infer_in_function_ret_blocks_conversion() {
-        let ty: LoweringTy<TypeName> = LoweringTy::<TypeName>::Function {
-            params: Box::new([]),
-            ret: Box::new(LoweringTy::<TypeName>::Infer {}),
-            throws: Box::new(LoweringTy::<TypeName>::Never {}),
-        };
-        assert_eq!(
-            RealizedTy::try_from(&ty),
-            Err(NotRealizedTy { variant: "Infer" })
         );
     }
 }

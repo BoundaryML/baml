@@ -27,10 +27,9 @@
 //! [`ty_family!`](crate::Ty) (the `child: interned(..)` member in
 //! `family.rs`): the finalized axes plus `infer`, children as handles, one
 //! source of truth with the plain members. The spec-driven delta lives in the
-//! axes: [`InferTy::InferVar`] carries an [`InferVar`], ALWAYS — the
-//! syntactic `_` hole is unrepresentable interned (it lives on the `lower`
-//! axis, in [`crate::LoweringTy`], and lowering never interns), so the
-//! inference world is vars-only by construction.
+//! axes: [`InferTy::InferVar`] carries an [`InferVar`], ALWAYS — a written `_`
+//! is one too, numbered by the lowering that read it until inference replaces
+//! it with a variable of its table.
 //!
 //! Sugar (Clang's `QualType`, Swift's sugared types): a node may record how
 //! source spelled it ([`Spelling`]), directly or in a child. Such a node links
@@ -81,9 +80,9 @@ bitflags::bitflags! {
 
 // -- Handle -------------------------------------------------------------------
 
-/// An inference-table variable index. Only ever allocated by the hir_ty
-/// inference table and carried by [`InferTy::InferVar`] (the syntactic `_`
-/// hole is unrepresentable interned: it lives in [`crate::LoweringTy`]).
+/// A variable index, carried by [`InferTy::InferVar`]. The hir_ty inference
+/// table allocates them; type lowering numbers each written `_` with one of its
+/// own, which inference replaces before anything else reads the type.
 ///
 /// Deliberately a bare index: the representation carries variable IDENTITY,
 /// the inference table carries variable KIND. Distinctions like effect vars

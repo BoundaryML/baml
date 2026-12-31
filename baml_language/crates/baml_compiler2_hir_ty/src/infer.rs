@@ -49,7 +49,7 @@ use baml_compiler2_hir::{
     body::BodyOwnerId,
     body_type_refs::{BodyTypeRefId, BodyTypeRefs},
     contributions::Definition,
-    loc::{DeclRef, FunctionLoc},
+    loc::DeclRef,
     package::PathHead,
     scope::FileScopeId,
     semantic_index::{
@@ -95,9 +95,7 @@ use crate::{
     },
     facts::Facts,
     infer::unify::InferenceTable,
-    lower::{
-        LowerCtx, function_generic_frame, function_signature, lower_ctx_for_file, substitute_params,
-    },
+    lower::{LowerCtx, function_generic_frame, lower_ctx_for_file, substitute_params},
     package_interface::ResolvedValue,
     render::Spell,
 };
@@ -838,32 +836,6 @@ fn checked_body_impl<'db>(
         .unwrap_or_else(|_| unreachable!("no recorded type carries the error sentinel")))
 }
 
-fn param_tys_as_written<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: FunctionLoc<'db>,
-) -> Vec<Ty> {
-    let data = baml_compiler2_hir::item_data::elaborated_function_data(db, function);
-    data.params
-        .iter()
-        .zip(&function_signature(db, function).params)
-        .map(|(written, param)| {
-            crate::lower::as_written(&data.type_refs, written.type_ref, &param.ty)
-        })
-        .collect()
-}
-
-fn return_ty_as_written<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: FunctionLoc<'db>,
-) -> Ty {
-    let data = baml_compiler2_hir::item_data::elaborated_function_data(db, function);
-    let ret = &function_signature(db, function).ret;
-    match data.return_type {
-        Some(id) => crate::lower::as_written(&data.type_refs, id, ret),
-        None => Ty::from_plain(ret),
-    }
-}
-
 fn infer_body_impl<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
@@ -874,17 +846,26 @@ fn infer_body_impl<'db>(
     let mut param_tys = Vec::new();
     // A function's body and its parameter defaults share one environment.
     if let Some(function) = environment_function(owner) {
-        param_tys = param_tys_as_written(db, function);
+        param_tys = crate::lower::written_signature(db, function)
+            .params
+            .iter()
+            .map(|ty| ty.as_ty().clone())
+            .collect();
         let frame = function_generic_frame(db, function);
         lower = lower
             .with_frame(frame)
             .with_bounds(owner_declared_bounds(db, owner))
-            .with_self_ty(body_self_ty(db, function))
+            .with_self_ty(body_self_ty(db, function).as_ref())
             .with_impl_target(crate::lower::owner_impl_target(db, function));
     }
     let (return_ty, clause) = match owner {
         BodyOwnerId::Function(function) => (
-            Some(return_ty_as_written(db, function)),
+            Some(
+                crate::lower::written_signature(db, function)
+                    .ret
+                    .as_ty()
+                    .clone(),
+            ),
             // The owner checks its throw sites against the WRITTEN clause (a
             // partial clause opens the contract), never the caller-facing
             // surface, which for a partial clause is derived FROM those sites.
@@ -1508,7 +1489,7 @@ fn replace_infer_vars(ty: &Ty, fill: &impl Fn(baml_type::interned::InferVar) -> 
     match ty.kind() {
         InferTy::InferVar { var } => fill(*var),
         _ if !ty.has_infer() => ty.clone(),
-        kind => Ty::intern(kind.map_children(|child| replace_infer_vars(child, fill))),
+        _ => ty.map_children(|child| replace_infer_vars(child, fill)),
     }
 }
 
@@ -2061,7 +2042,7 @@ fn is_cleanup_method_resolution<'db, T>(
 /// error that was. `Error` therefore keeps its meaning - "a hard error was
 /// reported, do not cascade" - and a program without diagnostics never
 /// carries one past this point.
-fn erase_infer(ty: &Ty) -> ClosedTy {
+pub(crate) fn erase_infer(ty: &Ty) -> ClosedTy {
     close_with(ty, &Ty::error())
 }
 

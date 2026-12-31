@@ -172,7 +172,6 @@ fn lower_ref_with_bindings<'db>(
 }
 
 /// Lower a written type, keeping the type variables of `generic_params` rigid.
-#[allow(clippy::too_many_arguments)]
 fn lower_expr_in_scope<'db>(
     db: &'db dyn crate::Db,
     expr: &baml_compiler2_ast::TypeExpr,
@@ -180,7 +179,6 @@ fn lower_expr_in_scope<'db>(
     namespace_path: &[Name],
     generic_params: &[ParamTy],
     bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-    self_ty: Option<Tir2Ty>,
 ) -> Tir2Ty {
     let mut builder = baml_compiler2_hir::type_ref::TypeRefBuilder::new();
     let id = builder.lower(expr);
@@ -188,8 +186,7 @@ fn lower_expr_in_scope<'db>(
     let ctx =
         baml_compiler2_hir_ty::lower::lower_ctx_for_package(db, pkg_items, namespace_path.to_vec())
             .with_frame(generic_params.to_vec())
-            .with_bounds(bounds.clone())
-            .with_self_ty(self_ty);
+            .with_bounds(bounds.clone());
     baml_compiler2_hir_ty::lower::reject_holes(&ctx.lower_type_ref(&store, id))
 }
 
@@ -4677,7 +4674,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             &pkg_info.namespace_path,
             &generic_params,
             &generic_param_bounds,
-            None,
         );
         self.interface_dispatch_target_for_member(&target_ty, member)
     }

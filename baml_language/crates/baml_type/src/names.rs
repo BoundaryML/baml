@@ -141,7 +141,7 @@ pub struct QualifiedTypeName<P = Package> {
 pub type DeclName = QualifiedTypeName<SourceRoot>;
 
 /// Default head type parameter for compiler-facing type families (`Ty`,
-/// `LoweringTy`, `InferTy`, `TypeContext`, `ResolvedAliases`).
+/// `InferTy`, `TypeContext`, `ResolvedAliases`).
 ///
 /// With the default `salsa` feature enabled, this is [`DeclName`]
 /// (`QualifiedTypeName<SourceRoot>`). Without `salsa` (e.g. pure wire

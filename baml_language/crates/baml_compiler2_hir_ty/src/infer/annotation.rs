@@ -41,7 +41,7 @@ impl InferenceContext<'_> {
     pub(super) fn queue_judged_body_type(
         &mut self,
         type_ref: BodyTypeRefId,
-        lowered: &baml_type::LoweringTy,
+        lowered: &Ty,
         diagnostics: Vec<crate::lower::LoweringDiag>,
     ) {
         let errors = self.body_bound_errors(lowered, &diagnostics);
@@ -55,7 +55,7 @@ impl InferenceContext<'_> {
     /// not already report.
     pub(super) fn body_bound_errors(
         &self,
-        lowered: &baml_type::LoweringTy,
+        lowered: &Ty,
         reported: &[crate::lower::LoweringDiag],
     ) -> Vec<TirTypeError> {
         crate::lower::unreported_bound_errors(self.db, self.facts.bounds(), lowered, reported)
@@ -85,7 +85,7 @@ impl InferenceContext<'_> {
         type_ref: BodyTypeRefId,
         position: crate::lower::TypePosition,
         holes: crate::lower::HolePolicy,
-    ) -> (baml_type::LoweringTy, Vec<crate::lower::LoweringDiag>) {
+    ) -> (Ty, Vec<crate::lower::LoweringDiag>) {
         self.lower.lower_type_ref_with_overlay_and_diagnostics(
             &self.type_refs.store,
             self.type_refs.raw_id(type_ref),
@@ -99,7 +99,7 @@ impl InferenceContext<'_> {
         &self,
         head: PathHead,
         segments: &[baml_type::Name],
-    ) -> baml_type::LoweringTy {
+    ) -> Ty {
         self.lower
             .lower_type_path_with_overlay(head, segments, &self.scoped_type_params())
     }
@@ -127,10 +127,9 @@ impl InferenceContext<'_> {
         // declared bounds. Hole-carrying annotations defer to `finish`
         // so their holes solve first and then every head (classes,
         // interfaces) has its declared bounds checked.
-        let instantiated = if lowered.contains_hole() {
+        let instantiated = if lowered.has_infer() {
             self.queue_body_lowering_diagnostics(diagnostics.clone());
-            let instantiated =
-                self.instantiate_holes(type_ref, &lowered, IngestHoles::Anchored(type_ref));
+            let instantiated = self.instantiate_holes(&lowered, IngestHoles::Anchored(type_ref));
             let completed = self.complete_interface_existentials(&instantiated, type_ref);
             self.deferred_annotation_wf.push(DeferredAnnotationWf {
                 type_ref,
@@ -140,7 +139,7 @@ impl InferenceContext<'_> {
             completed
         } else {
             self.queue_judged_body_type(type_ref, &lowered, diagnostics);
-            self.instantiate_holes(type_ref, &lowered, IngestHoles::Anchored(type_ref))
+            self.instantiate_holes(&lowered, IngestHoles::Anchored(type_ref))
         };
         let cached = CachedAnnotation {
             ty: instantiated.clone(),
@@ -206,7 +205,9 @@ impl InferenceContext<'_> {
             reported,
         } in std::mem::take(&mut self.deferred_annotation_wf)
         {
-            let written = unsolved_as_holes(&self.table.resolve_completely(&ty));
+            // An argument still open was reported as `CannotInferType`, and
+            // the check skips it.
+            let written = self.table.resolve_completely(&ty);
             let errors = self.body_bound_errors(&written, &reported);
             for error in errors {
                 self.report_error(type_ref, error);
@@ -214,37 +215,19 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// Bring a written type into inference, spelled as `type_ref` spells it:
-    /// lowering is pure and leaves a variable-less hole node for each `_`, and
-    /// this turns each one into a fresh table variable, in written order.
-    /// `policy` decides whether the hole is legal there or a report of its own.
-    fn instantiate_holes(
-        &mut self,
-        type_ref: BodyTypeRefId,
-        lowered: &baml_type::LoweringTy,
-        policy: IngestHoles,
-    ) -> Ty {
-        let ty = self.fill_holes(lowered, policy);
-        crate::lower::respell(&self.type_refs.store, self.type_refs.raw_id(type_ref), &ty)
-    }
-
-    fn fill_holes(&mut self, ty: &baml_type::LoweringTy, policy: IngestHoles) -> Ty {
-        if let Ok(closed) = <&baml_type::Ty>::try_from(ty) {
-            return Ty::from_plain(closed);
+    /// Bring a written type into inference: lowering is pure and numbers each
+    /// `_` on its own, and this turns each one into a fresh table variable, in
+    /// written order. `policy` decides whether the hole is legal there or a
+    /// report of its own.
+    fn instantiate_holes(&mut self, lowered: &Ty, policy: IngestHoles) -> Ty {
+        let mut holes = Vec::new();
+        collect_infer_vars(lowered, &mut holes);
+        let mut vars = FxHashMap::default();
+        for hole in holes {
+            vars.entry(hole)
+                .or_insert_with(|| self.new_hole_var(policy));
         }
-        let mut vars: FxHashMap<baml_type::ParamTy, Ty> = FxHashMap::default();
-        let filled = replace_nodes(ty, &mut |node| {
-            if !matches!(node, baml_type::LoweringTy::Infer) {
-                return None;
-            }
-            let var = self.new_hole_var(policy);
-            let placeholder = hole_placeholder(&var);
-            vars.insert(placeholder.clone(), var);
-            Some(baml_type::LoweringTy::TypeVar(placeholder))
-        });
-        let closed = <&baml_type::Ty>::try_from(&filled)
-            .unwrap_or_else(|_| unreachable!("every hole was replaced by a placeholder"));
-        Ty::from_plain(closed).substitute_bindings(&vars)
+        replace_infer_vars(lowered, &|hole| vars[&hole].clone())
     }
 
     fn new_hole_var(&mut self, policy: IngestHoles) -> Ty {
@@ -271,54 +254,7 @@ impl InferenceContext<'_> {
     /// to fill (`.upcast<Show<_>>()` is an ascription with no local source).
     /// The hole still becomes a fresh variable so inference can recover, but
     /// the report never depends on whether that variable happens to solve.
-    pub(super) fn reject_expr_position_holes(
-        &mut self,
-        type_ref: BodyTypeRefId,
-        lowered: &baml_type::LoweringTy,
-        at: ExprId,
-    ) -> Ty {
-        self.instantiate_holes(type_ref, lowered, IngestHoles::ExprPosition(at))
+    pub(super) fn reject_expr_position_holes(&mut self, lowered: &Ty, at: ExprId) -> Ty {
+        self.instantiate_holes(lowered, IngestHoles::ExprPosition(at))
     }
-}
-
-/// `ty` with each node `replace` answers for swapped for the answer.
-fn replace_nodes(
-    ty: &baml_type::LoweringTy,
-    replace: &mut impl FnMut(&baml_type::LoweringTy) -> Option<baml_type::LoweringTy>,
-) -> baml_type::LoweringTy {
-    match replace(ty) {
-        Some(replaced) => replaced,
-        None => ty.map_children(&mut |child| replace_nodes(child, replace)),
-    }
-}
-
-/// The rigid parameter that stands for the inference variable `var` while a
-/// type crosses between the lowered and the interned vocabulary, which share
-/// every node but the hole. No written parameter can equal it.
-fn hole_placeholder(var: &Ty) -> baml_type::ParamTy {
-    match skolemize_infer(var).kind() {
-        InferTy::TypeVar(placeholder) => placeholder.clone(),
-        _ => unreachable!("an inference variable skolemizes to a type variable"),
-    }
-}
-
-/// The reverse of [`InferenceContext::instantiate_holes`]: `ty` with each
-/// variable that stayed unsolved back as a `_`. The bound check skips an
-/// argument holding one, already reported as `CannotInferType`.
-fn unsolved_as_holes(ty: &Ty) -> baml_type::LoweringTy {
-    let mut unsolved = Vec::new();
-    collect_infer_vars(ty, &mut unsolved);
-    let placeholders: FxHashSet<baml_type::ParamTy> = unsolved
-        .into_iter()
-        .map(|var| hole_placeholder(&Ty::infer_var(var)))
-        .collect();
-    let closed = ClosedTy::try_from(skolemize_infer(ty))
-        .unwrap_or_else(|_| unreachable!("skolemize_infer replaced every variable"))
-        .to_plain();
-    replace_nodes(closed.as_lowering_ty(), &mut |node| match node {
-        baml_type::LoweringTy::TypeVar(param) if placeholders.contains(param) => {
-            Some(baml_type::LoweringTy::Infer)
-        }
-        _ => None,
-    })
 }

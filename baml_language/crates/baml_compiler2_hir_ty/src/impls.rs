@@ -67,7 +67,7 @@ pub fn interned_ty(ty: &baml_type::Ty) -> Ty {
 /// "undecidable" (`None`; the callers' Opaque/Poisoned/no-views
 /// dispositions), never a laundered verdict.
 pub fn try_interned_ty(ty: &baml_type::Ty) -> Option<Ty> {
-    (!ty.as_lowering_ty().contains_error()).then(|| Ty::from_plain(ty))
+    (!ty.contains_error()).then(|| Ty::from_plain(ty))
 }
 
 /// Whether a lowered for-target is a valid implementor — the E0138 rule, and

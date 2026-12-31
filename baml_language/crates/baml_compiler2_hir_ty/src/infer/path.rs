@@ -314,11 +314,11 @@ impl<'db> InferenceContext<'db> {
     fn commit_written_type(
         &mut self,
         type_ref: BodyTypeRefId,
-        (lowered, diagnostics): (baml_type::LoweringTy, Vec<crate::lower::LoweringDiag>),
+        (lowered, diagnostics): (Ty, Vec<crate::lower::LoweringDiag>),
         anchor: ExprId,
     ) -> Ty {
         self.queue_judged_body_type(type_ref, &lowered, diagnostics);
-        self.reject_expr_position_holes(type_ref, &lowered, anchor)
+        self.reject_expr_position_holes(&lowered, anchor)
     }
 
     /// TIER: an ITEM PROJECTION - the `(Self type, interface, item)` triple,
@@ -868,12 +868,11 @@ impl<'db> InferenceContext<'db> {
         if segments.len() < 2 {
             return None;
         }
-        let baml_type::LoweringTy::EnumVariant(name, variant) =
-            self.lower_scoped_type_path(head, segments)
-        else {
+        let named = self.lower_scoped_type_path(head, segments);
+        let InferTy::EnumVariant(name, variant) = named.kind() else {
             return None;
         };
-        Some((crate::layout::enum_ref_of(self.db, &name)?, variant))
+        Some((crate::layout::enum_ref_of(self.db, name)?, variant.clone()))
     }
 
     /// The type of one variant's value as a path writes it: fresh, so it
@@ -998,9 +997,7 @@ impl<'db> InferenceContext<'db> {
 
     /// The type a static path's prefix names.
     fn static_path_ty(&self, head: PathHead, prefix: &[baml_type::Name]) -> Ty {
-        crate::impls::interned_ty(&crate::lower::reject_holes(
-            &self.lower_scoped_type_path(head, prefix),
-        ))
+        erase_infer(&self.lower_scoped_type_path(head, prefix)).into_ty()
     }
 
     /// The parameters, bounds and body of `def` if it is a type alias,
@@ -1083,7 +1080,7 @@ impl<'db> InferenceContext<'db> {
             .collect();
         let probe_args = lowered
             .iter()
-            .map(|(lowered, _)| crate::impls::interned_ty(&crate::lower::reject_holes(lowered)))
+            .map(|(lowered, _)| erase_infer(lowered).into_ty())
             .chain(std::iter::repeat_with(Ty::error))
             .take(arity)
             .collect();

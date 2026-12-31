@@ -584,7 +584,7 @@ impl InferenceContext<'_> {
             crate::lower::HolePolicy::Allowed,
         );
         self.queue_judged_body_type(target_ref, &lowered, diagnostics);
-        let target = self.reject_expr_position_holes(target_ref, &lowered, expr);
+        let target = self.reject_expr_position_holes(&lowered, expr);
         // An alias naming an interface answers as the interface.
         let target = self.expand_alias_ty(&target);
         if target.has_error() {

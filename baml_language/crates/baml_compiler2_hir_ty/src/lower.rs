@@ -1,5 +1,7 @@
-//! Declaration lowering: type syntax -> [`LoweringTy`], with name
-//! resolution.
+//! Type lowering: type syntax -> [`Ty`], spelled as written, with name
+//! resolution. A query keeps the spelled type for inference to read
+//! (`class_fields_as_written`, [`written_signature`]) and a plain one derived
+//! from it for everyone else, which an edit to the spelling leaves unchanged.
 //!
 //! ONE syntax surface: everything lowers through span-free `TypeRef`s -
 //! signatures, fields, and aliases from HIR's per-item stores, body
@@ -35,9 +37,11 @@ use baml_compiler2_hir::{
     type_ref::{TypeRefId, TypeRefKind, TypeRefSourceMap, TypeRefStore},
 };
 use baml_type::{
-    DeclName, Freshness, LoweringFunctionParamTy, LoweringInterface, LoweringTy, Name, ParamTy,
-    compiler_aliases::{self, AliasTarget},
-    interned::{InferTy, SpelledTy, Spelling, Ty, TypeFlags, for_each_child},
+    DeclName, Freshness, Name, ParamTy, compiler_aliases,
+    interned::{
+        ClosedTy, InferFunctionParamTy, InferInterface, InferTy, InferVar, SpelledTy, Spelling, Ty,
+        TypeFlags,
+    },
     normalize::TypeContext,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -45,6 +49,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     alias::{AliasPlace, AliasStanding},
     diagnostics::{ShadowedParamOwner, TirTypeError},
+    infer::erase_infer,
     layout::{
         InterfaceAssocDecls, interface_arity, interface_assoc_decls, interface_assoc_names,
         interface_ref_of,
@@ -157,7 +162,7 @@ pub struct LowerCtx<'db> {
     /// The concrete `Self` an enclosing class or impl provides; `None` for
     /// interface owners, where `Self` is the frame's universal slot 0 and is
     /// found as a parameter first.
-    self_ty: Option<LoweringTy>,
+    self_ty: Option<Ty>,
     /// The impl's written interface target when this scope is an
     /// implements-block (or free-impl) method: the qualifier `Self.Member`
     /// projects through (rustc resolves `Self::Assoc` in an impl via the
@@ -232,8 +237,8 @@ impl<'db> LowerCtx<'db> {
 
     /// See `LowerCtx::self_ty`.
     #[must_use]
-    pub fn with_self_ty(mut self, self_ty: Option<baml_type::Ty>) -> Self {
-        self.self_ty = self_ty.map(Into::into);
+    pub fn with_self_ty(mut self, self_ty: Option<&baml_type::Ty>) -> Self {
+        self.self_ty = self_ty.map(Ty::from_plain);
         self
     }
 
@@ -285,13 +290,14 @@ impl<'db> LowerCtx<'db> {
             env: self,
             overlay,
             holes,
+            holes_made: 0,
             defer_hole_defaults: false,
             at: None,
             diags: None,
         }
     }
 
-    pub fn lower_type_ref(&self, store: &TypeRefStore, id: TypeRefId) -> LoweringTy {
+    pub fn lower_type_ref(&self, store: &TypeRefStore, id: TypeRefId) -> Ty {
         self.lower_type_ref_at(store, id, TypePosition::Existential)
     }
 
@@ -301,7 +307,7 @@ impl<'db> LowerCtx<'db> {
         store: &TypeRefStore,
         id: TypeRefId,
         position: TypePosition,
-    ) -> LoweringTy {
+    ) -> Ty {
         self.lowering(&[], HolePolicy::Allowed)
             .lower_at(store, id, position)
     }
@@ -313,7 +319,7 @@ impl<'db> LowerCtx<'db> {
         store: &TypeRefStore,
         id: TypeRefId,
         position: TypePosition,
-    ) -> (LoweringTy, Vec<LoweringDiag>) {
+    ) -> (Ty, Vec<LoweringDiag>) {
         self.lower_type_ref_with_overlay_and_diagnostics(
             store,
             id,
@@ -332,7 +338,7 @@ impl<'db> LowerCtx<'db> {
         position: TypePosition,
         overlay: &[ParamTy],
         holes: HolePolicy,
-    ) -> (LoweringTy, Vec<LoweringDiag>) {
+    ) -> (Ty, Vec<LoweringDiag>) {
         self.lowering(overlay, holes)
             .lower_reporting(store, id, position)
     }
@@ -345,7 +351,7 @@ impl<'db> LowerCtx<'db> {
         store: &TypeRefStore,
         id: TypeRefId,
         overlay: &[ParamTy],
-    ) -> (LoweringTy, Vec<LoweringDiag>) {
+    ) -> (Ty, Vec<LoweringDiag>) {
         Lowering {
             defer_hole_defaults: true,
             ..self.lowering(overlay, HolePolicy::Allowed)
@@ -388,7 +394,7 @@ impl<'db> LowerCtx<'db> {
     /// `Type.from_json`), resolved exactly as a written annotation path -
     /// classes, enums, aliases, and in-scope generic params - with no
     /// written args or bindings.
-    pub fn lower_type_path(&self, head: PathHead, segments: &[Name]) -> LoweringTy {
+    pub fn lower_type_path(&self, head: PathHead, segments: &[Name]) -> Ty {
         self.lower_type_path_with_overlay(head, segments, &[])
     }
 
@@ -399,7 +405,7 @@ impl<'db> LowerCtx<'db> {
         head: PathHead,
         segments: &[Name],
         overlay: &[ParamTy],
-    ) -> LoweringTy {
+    ) -> Ty {
         self.lowering(overlay, HolePolicy::Allowed).lower_path(
             head,
             segments,
@@ -682,7 +688,7 @@ impl<'db> ResolvedTypeDefinition<'db> {
         db: &'db dyn baml_compiler2_hir::Db,
         short: &Name,
         variant: &Name,
-    ) -> Option<LoweringTy> {
+    ) -> Option<Ty> {
         let qtn = match self {
             Self::Source(def @ Definition::Enum(enum_loc)) => enum_data(db, *enum_loc)
                 .variants
@@ -694,7 +700,7 @@ impl<'db> ResolvedTypeDefinition<'db> {
             }
             _ => None,
         }?;
-        Some(LoweringTy::EnumVariant(qtn, variant.clone()))
+        Some(Ty::intern(InferTy::EnumVariant(qtn, variant.clone())))
     }
 }
 
@@ -705,6 +711,8 @@ struct Lowering<'a, 'db> {
     /// Body-local rigid parameters, innermost of the frame.
     overlay: &'a [ParamTy],
     holes: HolePolicy,
+    /// How many `_` this call has lowered.
+    holes_made: u32,
     /// Whether an interface existential with a `_` in it is left without its
     /// defaulted associated types, for inference to fill in once each hole is
     /// a variable: a default may mention an argument that is still a hole.
@@ -724,7 +732,7 @@ impl Lowering<'_, '_> {
         store: &TypeRefStore,
         id: TypeRefId,
         position: TypePosition,
-    ) -> (LoweringTy, Vec<LoweringDiag>) {
+    ) -> (Ty, Vec<LoweringDiag>) {
         self.diags = Some(Vec::new());
         let ty = self.lower_at(store, id, position);
         (ty, self.diags.unwrap_or_default())
@@ -754,77 +762,78 @@ impl Lowering<'_, '_> {
 
     /// Generic-arity recovery: a wrong count is reported, extras are
     /// truncated and missing arguments padded with `Error`.
-    fn fit_arity(&mut self, name: &Name, args: &mut Vec<LoweringTy>, expected: usize) {
+    fn fit_arity(&mut self, name: &Name, args: &mut Vec<Ty>, expected: usize) {
         self.report_arity(name, args.len(), expected);
-        args.resize_with(expected, LoweringTy::error);
+        args.resize_with(expected, Ty::error);
     }
 
-    fn lower(&mut self, store: &TypeRefStore, id: TypeRefId) -> LoweringTy {
+    fn lower(&mut self, store: &TypeRefStore, id: TypeRefId) -> Ty {
         self.lower_at(store, id, TypePosition::Existential)
     }
 
-    fn lower_boxed(&mut self, store: &TypeRefStore, id: TypeRefId) -> Box<LoweringTy> {
-        Box::new(self.lower(store, id))
+    /// A `_` of this call: a variable no inference table owns, numbered in
+    /// written order.
+    fn new_hole(&mut self) -> Ty {
+        let hole = InferVar::new(self.holes_made);
+        self.holes_made += 1;
+        Ty::infer_var(hole)
     }
 
-    fn lower_all<C: FromIterator<LoweringTy>>(
-        &mut self,
-        store: &TypeRefStore,
-        ids: &[TypeRefId],
-    ) -> C {
+    fn lower_all<C: FromIterator<Ty>>(&mut self, store: &TypeRefStore, ids: &[TypeRefId]) -> C {
         ids.iter().map(|&id| self.lower(store, id)).collect()
     }
 
-    fn lower_at(
-        &mut self,
-        store: &TypeRefStore,
-        id: TypeRefId,
-        position: TypePosition,
-    ) -> LoweringTy {
+    fn lower_at(&mut self, store: &TypeRefStore, id: TypeRefId, position: TypePosition) -> Ty {
         let enclosing = self.at.replace(id);
         let ty = self.lower_kind(store, id, position);
         self.at = enclosing;
         ty
     }
 
-    fn lower_kind(
-        &mut self,
-        store: &TypeRefStore,
-        id: TypeRefId,
-        position: TypePosition,
-    ) -> LoweringTy {
+    fn lower_kind(&mut self, store: &TypeRefStore, id: TypeRefId, position: TypePosition) -> Ty {
         match &store[id].kind {
-            TypeRefKind::Int => LoweringTy::int(),
-            TypeRefKind::Bigint => LoweringTy::Bigint,
-            TypeRefKind::Float => LoweringTy::float(),
-            TypeRefKind::String => LoweringTy::string(),
-            TypeRefKind::Bool => LoweringTy::bool(),
-            TypeRefKind::Null(_) => LoweringTy::null(),
-            TypeRefKind::Never => LoweringTy::never(),
-            TypeRefKind::Uint8Array => LoweringTy::Uint8Array,
-            TypeRefKind::Unknown => LoweringTy::Unknown,
-            TypeRefKind::Type => LoweringTy::Type,
-            TypeRefKind::Optional { inner } => LoweringTy::optional(self.lower(store, *inner)),
-            TypeRefKind::List { inner } => LoweringTy::list(self.lower(store, *inner)),
-            TypeRefKind::Map { key, value } => LoweringTy::Map {
-                key: self.lower_boxed(store, *key),
-                value: self.lower_boxed(store, *value),
-            },
-            TypeRefKind::Union { variants } => {
-                LoweringTy::union(variants.iter().map(|&variant| self.lower(store, variant)))
+            TypeRefKind::Int => Ty::int(),
+            TypeRefKind::Bigint => Ty::intern(InferTy::Bigint),
+            TypeRefKind::Float => Ty::intern(InferTy::Float),
+            TypeRefKind::String => Ty::string(),
+            TypeRefKind::Bool => Ty::bool(),
+            TypeRefKind::Null(spelling) => Ty::null_spelled(*spelling),
+            TypeRefKind::Never => Ty::never(),
+            TypeRefKind::Uint8Array => Ty::intern(InferTy::Uint8Array),
+            TypeRefKind::Unknown => Ty::intern(InferTy::Unknown),
+            TypeRefKind::Type => Ty::intern(InferTy::Type),
+            TypeRefKind::Optional { inner } => {
+                let inner = self.lower(store, *inner);
+                let optional = Ty::optional(inner.clone());
+                // `T` that already admits `null` is what it was written as.
+                if optional == inner {
+                    inner
+                } else {
+                    optional.spelled(Spelling::Optional)
+                }
             }
-            TypeRefKind::Tuple { elements } => LoweringTy::Tuple(self.lower_all(store, elements)),
+            TypeRefKind::List { inner } => Ty::list(self.lower(store, *inner)),
+            TypeRefKind::Map { key, value } => Ty::intern(InferTy::Map {
+                key: self.lower(store, *key),
+                value: self.lower(store, *value),
+            }),
+            TypeRefKind::Union { variants } => {
+                Ty::union(variants.iter().map(|&variant| self.lower(store, variant)))
+            }
+            TypeRefKind::Tuple { elements } => {
+                Ty::intern(InferTy::Tuple(self.lower_all(store, elements)))
+            }
             TypeRefKind::Literal { value } => {
-                LoweringTy::Literal(value.clone(), Freshness::Regular)
+                Ty::intern(InferTy::Literal(value.clone(), Freshness::Regular))
             }
             TypeRefKind::Function {
                 params,
                 ret,
                 throws,
-            } => LoweringTy::Function {
+            } => Ty::intern(InferTy::Function {
                 params: params
                     .iter()
-                    .map(|param| LoweringFunctionParamTy {
+                    .map(|param| InferFunctionParamTy {
                         name: param.name.clone(),
                         ty: self.lower(store, param.ty),
                         mode: if param.optional {
@@ -834,21 +843,21 @@ impl Lowering<'_, '_> {
                         },
                     })
                     .collect(),
-                ret: self.lower_boxed(store, *ret),
+                ret: self.lower(store, *ret),
                 throws: match throws {
-                    Some(throws) => self.lower_boxed(store, *throws),
+                    Some(throws) => self.lower(store, *throws),
                     None if position == TypePosition::ExtractionContract => {
-                        Box::new(LoweringTy::Unknown)
+                        Ty::intern(InferTy::Unknown)
                     }
                     // Elaboration rewrites every legal omitted throws into a
                     // synthetic effect param; a survivor here is the ILLEGAL
                     // position - it recovers as `never` (E0151).
                     None => {
                         self.report(TirTypeError::FunctionTypeMissingThrows);
-                        Box::new(LoweringTy::never())
+                        Ty::never()
                     }
                 },
-            },
+            }),
             TypeRefKind::Path {
                 path,
                 generic_args,
@@ -879,21 +888,21 @@ impl Lowering<'_, '_> {
                 let qualifier = self.lower_at(store, *interface, TypePosition::ConstraintHead);
                 self.determine_projection(&base, Some(&qualifier), member)
             }
-            // `_` lowers to the hole node WHERE THE POSITION CAN FILL IT
-            // (inference instantiates a fresh table variable; a partial
+            // `_` lowers to a hole WHERE THE POSITION CAN FILL IT (inference
+            // instantiates a fresh table variable for each; a partial
             // `throws` clause opens to its body's effect).
             TypeRefKind::Infer => {
                 let refused = match self.holes {
-                    HolePolicy::Allowed => return LoweringTy::infer(),
+                    HolePolicy::Allowed => return self.new_hole(),
                     HolePolicy::Forbidden => TirTypeError::CannotInferType,
                     HolePolicy::ForbiddenInAliasArgument => TirTypeError::WildcardInAliasArgument,
                 };
                 self.report(refused);
-                LoweringTy::error()
+                Ty::error()
             }
             // `Missing` is an omitted annotation and `Error` an unparsable
             // one: the parse reported both.
-            TypeRefKind::Error | TypeRefKind::Missing => LoweringTy::error(),
+            TypeRefKind::Error | TypeRefKind::Missing => Ty::error(),
         }
     }
 
@@ -923,7 +932,7 @@ impl Lowering<'_, '_> {
         head: PathHead,
         segments: &[Name],
         args: &[TypeRefId],
-    ) -> Vec<LoweringTy> {
+    ) -> Vec<Ty> {
         let outer = self.holes;
         // Where a `_` is refused already, it is for the reason the enclosing
         // position gives.
@@ -958,7 +967,7 @@ impl Lowering<'_, '_> {
             } => {
                 let lowered = self.lower(store, id);
                 if generic_args.is_empty() {
-                    if matches!(lowered, LoweringTy::TypeAlias(..)) {
+                    if matches!(lowered.kind(), InferTy::TypeAlias(..)) {
                         out.named.push(reject_holes(&lowered));
                     }
                     return;
@@ -966,8 +975,8 @@ impl Lowering<'_, '_> {
                 let head = self.env.type_path_head(path.origin(), path);
                 if self.path_generic_param(head, path).is_none()
                     && self.env.names_generic_alias(head, path)
-                    && !lowered.contains_error()
-                    && !lowered.contains_hole()
+                    && !lowered.has_error()
+                    && !lowered.has_infer()
                 {
                     out.uses.push(ThrowsAliasUse {
                         written: store.display(id).to_string(),
@@ -983,22 +992,22 @@ impl Lowering<'_, '_> {
 
     /// `base.member` with no written qualifier. Reduction stays with the fact
     /// oracle; lowering just builds the node.
-    fn project(&mut self, base: LoweringTy, member: &Name) -> LoweringTy {
+    fn project(&mut self, base: Ty, member: &Name) -> Ty {
         match self.scope_projection_interface(&base, member) {
-            Some(interface) => LoweringTy::AssociatedTypeProjection {
-                base: Box::new(base),
-                interface: Box::new(interface),
+            Some(interface) => Ty::intern(InferTy::AssociatedTypeProjection {
+                base,
+                interface,
                 member: member.clone(),
-            },
+            }),
             None => self.determine_projection(&base, None, member),
         }
     }
 
     /// Project a dotted path's trailing `members` off `base`, one by one.
-    fn project_path(&mut self, mut base: LoweringTy, members: &[Name]) -> LoweringTy {
+    fn project_path(&mut self, mut base: Ty, members: &[Name]) -> Ty {
         for member in members {
             base = self.project(base, member);
-            if matches!(base, LoweringTy::Error) {
+            if matches!(base.kind(), InferTy::Error) {
                 break;
             }
         }
@@ -1008,30 +1017,25 @@ impl Lowering<'_, '_> {
     /// `(base as qualifier).member` through the full determination: bound
     /// conjunctions, `requires` closures, impls. It judges closed shapes, so
     /// a hole in the base or the qualifier cannot name an interface.
-    fn determine_projection(
-        &mut self,
-        base: &LoweringTy,
-        qualifier: Option<&LoweringTy>,
-        member: &Name,
-    ) -> LoweringTy {
+    fn determine_projection(&mut self, base: &Ty, qualifier: Option<&Ty>, member: &Name) -> Ty {
         let (Ok(base), Ok(qualifier)) = (
-            baml_type::Ty::try_from(base),
-            qualifier.map(baml_type::Ty::try_from).transpose(),
+            ClosedTy::try_from(base),
+            qualifier.map(ClosedTy::try_from).transpose(),
         ) else {
             self.report(TirTypeError::WildcardInProjectionSubject);
-            return LoweringTy::error();
+            return Ty::error();
         };
         let viewer = self.env.package_items.root;
         let lowered = crate::interfaces::lower_projection(
             viewer,
             &self.env.facts(),
-            base,
-            qualifier.as_ref(),
+            base.to_plain(),
+            qualifier.map(|qualifier| qualifier.to_plain()).as_ref(),
             member.clone(),
             self.env.concrete_projections,
         );
         self.report_type_errors(lowered.diagnostics);
-        lowered.ty.into()
+        Ty::from_plain(&lowered.ty)
     }
 
     /// The interface the scope itself says `base.member` projects through,
@@ -1041,11 +1045,7 @@ impl Lowering<'_, '_> {
     /// itself; for the concrete `Self` of an implements block, the block's
     /// WRITTEN interface target. `None` leaves it to
     /// [`Self::determine_projection`].
-    fn scope_projection_interface(
-        &self,
-        base: &LoweringTy,
-        member: &Name,
-    ) -> Option<LoweringInterface> {
+    fn scope_projection_interface(&self, base: &Ty, member: &Name) -> Option<InferInterface> {
         let db = self.env.db;
         let declares = |name: &DeclName| {
             crate::interfaces::interface_declares_member(
@@ -1058,23 +1058,23 @@ impl Lowering<'_, '_> {
         // The pins of a bound or an impl target stay behind: they are facts
         // about the base, not part of which member this is.
         let at_arguments = |interface: &baml_type::Interface| {
-            LoweringInterface::new(
+            InferInterface::new(
                 interface.name.clone(),
-                interface.generics.iter().map(Into::into).collect(),
+                interface.generics.iter().map(Ty::from_plain).collect(),
                 Box::new([]),
             )
         };
-        match base {
+        match base.kind() {
             // Without the associated types its bound states: reading one member
             // would otherwise mean reading them all.
-            LoweringTy::TypeVar(param)
+            InferTy::TypeVar(param)
                 if let Some(own) = &self.env.self_block
                     && own.self_param == *param
                     && declares(&own.interface.name) =>
             {
                 Some(at_arguments(&own.interface))
             }
-            LoweringTy::TypeVar(param) => {
+            InferTy::TypeVar(param) => {
                 let bounds = self.env.bounds.get(param)?;
                 let mut declaring = bounds.iter().filter(|bound| declares(&bound.name));
                 let only = declaring.next()?;
@@ -1088,19 +1088,19 @@ impl Lowering<'_, '_> {
                         .any(|required| required != only.name && declares(&required));
                 (!contested).then(|| at_arguments(only))
             }
-            LoweringTy::Interface(name, args, pins) => declares(name)
-                .then(|| LoweringInterface::new(name.clone(), args.clone(), pins.clone())),
+            InferTy::Interface(name, args, pins) => declares(name)
+                .then(|| InferInterface::new(name.clone(), args.clone(), pins.clone())),
             // A chained step (`T.Item.Sub`): the previous member's declared
             // bound (`type Item extends J`), realized at its qualifier, is
             // what declares the next member. A hole anywhere in the chain
             // fails to determine.
-            LoweringTy::AssociatedTypeProjection {
+            InferTy::AssociatedTypeProjection {
                 base,
                 interface,
                 member: previous,
             } => {
-                let interface = baml_type::Interface::try_from(interface.as_ref().clone()).ok()?;
-                let base = baml_type::Ty::try_from(base.as_ref()).ok()?;
+                let interface = baml_type::Interface::try_from(interface).ok()?;
+                let base = ClosedTy::try_from(base).ok()?.to_plain();
                 crate::impls::realized_assoc_bound_plain(db, &interface, &base, previous)?
                     .as_interface()
                     .filter(|bound| declares(&bound.name))
@@ -1137,10 +1137,10 @@ impl Lowering<'_, '_> {
         &mut self,
         head: PathHead,
         segments: &[Name],
-        args: Vec<LoweringTy>,
-        bindings: Vec<(Name, LoweringTy)>,
+        args: Vec<Ty>,
+        bindings: Vec<(Name, Ty)>,
         position: TypePosition,
-    ) -> LoweringTy {
+    ) -> Ty {
         let (short, prefix) = segments.split_last().expect("type paths are never empty");
         let members = &segments[1..];
         let applied = !args.is_empty() || !bindings.is_empty();
@@ -1154,7 +1154,7 @@ impl Lowering<'_, '_> {
         // written `Self.X`, so a bare associated-type name falls through to
         // ordinary resolution and diagnoses unresolved.
         if let Some(param) = self.path_generic_param(head, segments) {
-            let param = LoweringTy::TypeVar(param.clone());
+            let param = Ty::intern(InferTy::TypeVar(param.clone()));
             if !members.is_empty() {
                 self.report_arity(short, args.len() + bindings.len(), 0);
             } else {
@@ -1204,9 +1204,9 @@ impl Lowering<'_, '_> {
                     interface,
                     member: short.clone(),
                 }]);
-                return LoweringTy::error();
+                return Ty::error();
             }
-            return self.determine_projection(&base.into(), None, short);
+            return self.determine_projection(&Ty::from_plain(&base), None, short);
         }
 
         self.report(TirTypeError::UnresolvedType {
@@ -1216,7 +1216,7 @@ impl Lowering<'_, '_> {
         if let Some(name) = self.env.package_shadowed_by_item(head, segments) {
             self.report_type_errors([TirTypeError::ItemShadowsPackage { name }]);
         }
-        LoweringTy::error()
+        Ty::error()
     }
 
     /// A projection's PREFIX read as a type path of its own, silently: `None`
@@ -1226,7 +1226,7 @@ impl Lowering<'_, '_> {
     /// lowers as a constraint head, so an interface-named prefix reaches the
     /// caller's projection-base rejection instead of tripping the existential
     /// completeness check.
-    fn probe_projection_prefix(&self, head: PathHead, prefix: &[Name]) -> Option<LoweringTy> {
+    fn probe_projection_prefix(&self, head: PathHead, prefix: &[Name]) -> Option<Ty> {
         let mut probe = Lowering {
             diags: self.diags.as_ref().map(|_| Vec::new()),
             ..*self
@@ -1239,7 +1239,7 @@ impl Lowering<'_, '_> {
             TypePosition::ConstraintHead,
         );
         let clean = probe.diags.is_none_or(|diags| diags.is_empty());
-        (clean && !ty.contains_error()).then_some(ty)
+        (clean && !ty.has_error()).then_some(ty)
     }
 
     // -- Declarations ----------------------------------------------------------
@@ -1248,10 +1248,10 @@ impl Lowering<'_, '_> {
         &mut self,
         definition: &ResolvedTypeDefinition<'_>,
         short: &Name,
-        args: Vec<LoweringTy>,
-        bindings: Vec<(Name, LoweringTy)>,
+        args: Vec<Ty>,
+        bindings: Vec<(Name, Ty)>,
         position: TypePosition,
-    ) -> LoweringTy {
+    ) -> Ty {
         let db = self.env.db;
         match *definition {
             ResolvedTypeDefinition::Source(def) => {
@@ -1270,7 +1270,7 @@ impl Lowering<'_, '_> {
                         self.lower_type_alias_use(qtn, short, &params, args, bindings, position)
                     }
                     // Value-namespace definitions are not types.
-                    Definition::Function(_) | Definition::Let(_) => LoweringTy::error(),
+                    Definition::Function(_) | Definition::Let(_) => Ty::error(),
                 }
             }
             ResolvedTypeDefinition::Exported(row) => match row {
@@ -1309,12 +1309,12 @@ impl Lowering<'_, '_> {
         qtn: DeclName,
         short: &Name,
         arity: usize,
-        mut args: Vec<LoweringTy>,
-        bindings: &[(Name, LoweringTy)],
-    ) -> LoweringTy {
+        mut args: Vec<Ty>,
+        bindings: &[(Name, Ty)],
+    ) -> Ty {
         self.fit_arity(short, &mut args, arity);
         self.reject_non_interface_bindings(bindings);
-        class_lowering_ty(lang_roots(self.env.db), qtn, args)
+        class_ty(lang_roots(self.env.db), qtn, args)
     }
 
     /// An enum declares no parameters and no associated types.
@@ -1322,12 +1322,12 @@ impl Lowering<'_, '_> {
         &mut self,
         qtn: DeclName,
         short: &Name,
-        args: &[LoweringTy],
-        bindings: &[(Name, LoweringTy)],
-    ) -> LoweringTy {
+        args: &[Ty],
+        bindings: &[(Name, Ty)],
+    ) -> Ty {
         self.report_arity(short, args.len(), 0);
         self.reject_non_interface_bindings(bindings);
-        LoweringTy::Enum(qtn)
+        Ty::intern(InferTy::Enum(qtn))
     }
 
     /// An interface applied to its arguments and written associated-type pins.
@@ -1337,17 +1337,17 @@ impl Lowering<'_, '_> {
         &mut self,
         qtn: DeclName,
         short: &Name,
-        mut args: Vec<LoweringTy>,
-        bindings: Vec<(Name, LoweringTy)>,
+        mut args: Vec<Ty>,
+        bindings: Vec<(Name, Ty)>,
         position: TypePosition,
-    ) -> LoweringTy {
+    ) -> Ty {
         let db = self.env.db;
         let Some((arity, declared)) = interface_shape(db, &qtn) else {
             // An alias of a served package, unfolded to an interface whose
             // own package no longer declares it.
             let mut pins = bindings;
             pins.sort_by(|(a, _), (b, _)| a.cmp(b));
-            return LoweringTy::Interface(qtn, args.into(), pins.into());
+            return Ty::intern(InferTy::Interface(qtn, args.into(), pins.into()));
         };
         self.fit_arity(short, &mut args, arity);
         let mut errors = Vec::new();
@@ -1356,7 +1356,7 @@ impl Lowering<'_, '_> {
         if self.diags.is_some() && position != TypePosition::ConstraintHead {
             let judged: Box<[(Name, baml_type::Ty)]> = pins
                 .iter()
-                .filter(|(_, ty)| !ty.contains_hole() && !ty.contains_error())
+                .filter(|(_, ty)| !ty.has_infer() && !ty.has_error())
                 .map(|(name, ty)| (name.clone(), reject_holes(ty)))
                 .collect();
             if !judged.is_empty() {
@@ -1370,7 +1370,7 @@ impl Lowering<'_, '_> {
             && args
                 .iter()
                 .chain(pins.iter().map(|(_, ty)| ty))
-                .any(LoweringTy::contains_hole);
+                .any(Ty::has_infer);
         if position.is_existential()
             && !deferred
             && declared
@@ -1383,7 +1383,7 @@ impl Lowering<'_, '_> {
                 &qtn,
                 &meta.members,
                 &mut pins,
-                LoweringTy::error,
+                Ty::error,
                 |default, so_far| {
                     let self_ty = baml_type::Ty::Interface(
                         qtn.clone(),
@@ -1393,21 +1393,20 @@ impl Lowering<'_, '_> {
                             .map(|(name, ty)| (name.clone(), reject_holes(ty)))
                             .collect(),
                     );
-                    crate::interfaces::realize_associated_default(
+                    Ty::from_plain(&crate::interfaces::realize_associated_default(
                         default,
                         &meta.params,
                         &plain_args,
                         &meta.self_param,
                         &self_ty,
-                    )
-                    .into()
+                    ))
                 },
                 &mut errors,
             );
         }
         pins.sort_by(|(a, _), (b, _)| a.cmp(b));
         self.report_type_errors(errors);
-        LoweringTy::Interface(qtn, args.into(), pins.into())
+        Ty::intern(InferTy::Interface(qtn, args.into(), pins.into()))
     }
 
     /// A use of the alias `qtn`, replaced by what the alias denotes where it
@@ -1428,10 +1427,10 @@ impl Lowering<'_, '_> {
         qtn: DeclName,
         short: &Name,
         alias_params: &[ParamTy],
-        mut args: Vec<LoweringTy>,
-        bindings: Vec<(Name, LoweringTy)>,
+        mut args: Vec<Ty>,
+        bindings: Vec<(Name, Ty)>,
         position: TypePosition,
-    ) -> LoweringTy {
+    ) -> Ty {
         let db = self.env.db;
         self.fit_arity(short, &mut args, alias_params.len());
 
@@ -1441,11 +1440,11 @@ impl Lowering<'_, '_> {
             AliasPlace::Head
         };
         match crate::alias::alias_standing(db, &qtn, place) {
-            AliasStanding::Rejected => return LoweringTy::error(),
+            AliasStanding::Rejected => return Ty::error(),
             AliasStanding::RecursiveHead if position == TypePosition::ConstraintHead => {}
             AliasStanding::Recursive | AliasStanding::RecursiveHead => {
                 self.reject_non_interface_bindings(&bindings);
-                return LoweringTy::TypeAlias(qtn);
+                return Ty::intern(InferTy::TypeAlias(qtn));
             }
             AliasStanding::Acyclic => {}
         }
@@ -1453,7 +1452,7 @@ impl Lowering<'_, '_> {
             crate::alias::alias_template(db, alias, self.env.concrete_projections)
         };
         let Some(template) = template_of(&qtn) else {
-            return LoweringTy::error();
+            return Ty::error();
         };
         if let Some(diags) = &self.diags {
             // An argument that is itself a use of an alias was judged when it
@@ -1463,15 +1462,15 @@ impl Lowering<'_, '_> {
             errors.retain(|error| !is_reported(diags, error));
             self.report_type_errors(errors);
         }
+        let args: Vec<baml_type::Ty> = args.iter().map(reject_holes).collect();
         let arg_sizes: Vec<u64> = args.iter().map(crate::alias::node_count).collect();
         if template.instantiated_size(&arg_sizes) > crate::alias::MAX_ALIAS_EXPANSION_NODES {
             self.report(TirTypeError::TypeAliasUseTooLarge {
                 alias: short.clone(),
                 limit: crate::alias::MAX_ALIAS_EXPANSION_NODES,
             });
-            return LoweringTy::error();
+            return Ty::error();
         }
-        let args: Vec<baml_type::Ty> = args.iter().map(reject_holes).collect();
         let mut replaced = template.instantiate(&args);
         // A header has to be an interface, so one that is an alias of a
         // recursive alias, which the right-hand side kept by name, is read
@@ -1492,9 +1491,9 @@ impl Lowering<'_, '_> {
         let baml_type::Ty::Interface(interface, interface_args, written) = replaced else {
             self.reject_non_interface_bindings(&bindings);
             return if alias_params.is_empty() {
-                LoweringTy::TypeAlias(qtn)
+                Ty::intern(InferTy::TypeAlias(qtn))
             } else {
-                replaced.into()
+                Ty::from_plain(&replaced)
             };
         };
         if bindings.is_empty() {
@@ -1504,23 +1503,29 @@ impl Lowering<'_, '_> {
                 && position.is_existential()
                 && interface_shape(db, &interface).is_none_or(|(_, assocs)| assocs.is_empty())
             {
-                return LoweringTy::TypeAlias(qtn);
+                return Ty::intern(InferTy::TypeAlias(qtn));
             }
             // An alias that is just one of its parameters (`type Id<T> = T`)
             // passes its argument through. The argument was lowered where it
             // was written, so its own position already shaped it.
             if matches!(template.body, baml_type::Ty::TypeVar(_)) {
-                return baml_type::Ty::Interface(interface, interface_args, written).into();
+                return Ty::from_plain(&baml_type::Ty::Interface(
+                    interface,
+                    interface_args,
+                    written,
+                ));
             }
         }
-        let pins = written.into_iter().map(|(name, ty)| (name, ty.into()));
+        let pins = written
+            .into_iter()
+            .map(|(name, ty)| (name, Ty::from_plain(&ty)));
         let pins = pins.chain(bindings).collect();
-        let interface_args = interface_args.into_iter().map(Into::into).collect();
+        let interface_args = interface_args.iter().map(Ty::from_plain).collect();
         let short = interface.name().clone();
         self.lower_interface_use(interface, &short, interface_args, pins, position)
     }
 
-    fn reject_non_interface_bindings(&mut self, bindings: &[(Name, LoweringTy)]) {
+    fn reject_non_interface_bindings(&mut self, bindings: &[(Name, Ty)]) {
         self.report_type_errors(
             bindings
                 .iter()
@@ -1581,16 +1586,8 @@ pub(crate) fn substitute_params_through_arm(ty: &Ty, args: &[Ty], arm_args: &[Ty
 /// Narrows a lowered type to one with no inference hole: every hole becomes
 /// the `Error` sentinel, with the closed spine around it preserved. Its
 /// rejection diagnostic is the position's own (E0147), not this fold's.
-pub fn reject_holes(ty: &LoweringTy) -> baml_type::Ty {
-    fn holes_as_errors(ty: &LoweringTy) -> LoweringTy {
-        match ty {
-            LoweringTy::Infer => LoweringTy::Error,
-            other => other.map_children(&mut holes_as_errors),
-        }
-    }
-    baml_type::Ty::try_from(ty)
-        .or_else(|_| baml_type::Ty::try_from(holes_as_errors(ty)))
-        .unwrap_or_else(|_| unreachable!("every hole was replaced"))
+pub fn reject_holes(ty: &Ty) -> baml_type::Ty {
+    erase_infer(ty).to_plain()
 }
 
 // -- Nominal types ------------------------------------------------------------
@@ -1627,9 +1624,8 @@ pub fn interface_qualified_name<'db>(
     )
 }
 
-/// The type a class reference denotes in the lowering vocabulary. The single
-/// constructor for class types in the lowering chain, shared by annotation
-/// lowering and [`class_self_ty`].
+/// The type a class reference denotes. The single constructor for class types,
+/// shared by annotation lowering, [`class_self_ty`] and inference.
 ///
 /// A builtin's carrier class denotes the builtin: `baml.Array<T>` IS `T[]`,
 /// `class baml.media.Image` IS `image` - a value of the carrier class is the
@@ -1639,31 +1635,6 @@ pub fn interface_qualified_name<'db>(
 /// The compiler alias registry decides ([`baml_type::compiler_aliases`]),
 /// keyed on the installed language root and the full definition path, so a
 /// user-defined `class Array<T>` stays nominal.
-pub fn class_lowering_ty(lang: LangRoots, qtn: DeclName, args: Vec<LoweringTy>) -> LoweringTy {
-    let carried = compiler_aliases::by_definition(lang, &qtn)
-        .and_then(|alias| alias.class_carrier(args.len()));
-    match (carried, args.as_slice()) {
-        (Some(AliasTarget::Future), [value, error]) => {
-            LoweringTy::Future(Box::new(value.clone()), Box::new(error.clone()))
-        }
-        (Some(AliasTarget::List), [element]) => LoweringTy::list(element.clone()),
-        (Some(AliasTarget::Map), [key, value]) => LoweringTy::Map {
-            key: Box::new(key.clone()),
-            value: Box::new(value.clone()),
-        },
-        (Some(AliasTarget::Primitive(primitive)), []) => {
-            baml_type::Ty::from_primitive(primitive).into()
-        }
-        (Some(AliasTarget::Type), []) => LoweringTy::Type,
-        // Json expands through the alias resolver; intrinsics have no class;
-        // media classes and `baml.Set` stay nominal classes.
-        _ => LoweringTy::Class(qtn, args.into()),
-    }
-}
-
-/// [`class_lowering_ty`]'s interned-vocabulary twin, for types minted inside
-/// inference (instantiated class heads, pattern heads): same bridge decision,
-/// handle children.
 pub fn class_ty(lang: LangRoots, qtn: DeclName, args: Vec<Ty>) -> Ty {
     if let Some(ty) =
         compiler_aliases::by_definition(lang, &qtn).and_then(|alias| alias.lower_class(&args))
@@ -1683,9 +1654,9 @@ pub fn class_self_ty<'db>(
 ) -> baml_type::Ty {
     let args = class_generic_frame(db, class)
         .into_iter()
-        .map(LoweringTy::TypeVar)
+        .map(|param| Ty::intern(InferTy::TypeVar(param)))
         .collect();
-    reject_holes(&class_lowering_ty(
+    reject_holes(&class_ty(
         lang_roots(db),
         class_qualified_name(db, class),
         args,
@@ -2020,7 +1991,7 @@ fn function_scope<'db>(
         lower_ctx_for_file(db, function.file(db))
             .with_frame(frame.clone())
             .with_bounds(owner_bounds)
-            .with_self_ty(self_ty.clone())
+            .with_self_ty(self_ty.as_ref())
             .with_impl_target(impl_target.clone()),
         &frame[owner_frame.len()..],
         &data.generic_params,
@@ -2155,12 +2126,12 @@ pub fn declared_throws<'db>(
     let lowered = signature_lower_ctx(db, function).lower_type_ref(&data.type_refs, throws);
     // The hole is only meaningful as a top-level member; nested ones are
     // rejected like any signature hole.
-    let is_hole = |member: &LoweringTy| matches!(member, LoweringTy::Infer);
-    match &lowered {
-        LoweringTy::Infer => DeclaredThrows::Partial {
+    let is_hole = |member: &Ty| matches!(member.kind(), InferTy::InferVar { .. });
+    match lowered.kind() {
+        InferTy::InferVar { .. } => DeclaredThrows::Partial {
             named: baml_type::Ty::Never,
         },
-        LoweringTy::Union(members) if members.iter().any(is_hole) => {
+        InferTy::Union(members) if members.iter().any(is_hole) => {
             let mut named: Vec<_> = members
                 .iter()
                 .filter(|member| !is_hole(member))
@@ -2230,8 +2201,66 @@ fn signature_lower_ctx<'db>(
     lower_ctx_for_file(db, function.file(db))
         .with_frame(scope.frame.clone())
         .with_bounds(scope.bounds.clone())
-        .with_self_ty(scope.self_ty.clone())
+        .with_self_ty(scope.self_ty.as_ref())
         .with_impl_target(scope.impl_target.clone())
+}
+
+/// The types a function's signature writes, as the source spells them, for
+/// inference to read. [`function_signature`] holds the same types without
+/// their spelling, so rewriting `void` as `()` leaves it unchanged.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrittenSignature {
+    pub params: Vec<SpelledTy>,
+    pub ret: SpelledTy,
+    /// An interface contract's clause, which never reads the body: that also
+    /// keeps an interface signature out of the `callable_throws` fixpoint,
+    /// whose seed cannot represent its generic frame.
+    contract_throws: Option<baml_type::Ty>,
+}
+
+#[salsa::tracked(returns(ref))]
+pub fn written_signature<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+) -> WrittenSignature {
+    let data = elaborated_function_data(db, function);
+    let scope = function_scope(db, function);
+    let ctx = signature_lower_ctx(db, function);
+    // An interface method's signature is a dispatch contract, so NO part of
+    // it may be inferred - there is no body to infer from that binds any
+    // implementor - and each hole in it poisons.
+    let is_contract = signature_is_interface_contract(db, function);
+    let holes = if is_contract {
+        HolePolicy::Forbidden
+    } else {
+        HolePolicy::Allowed
+    };
+    let lower = |type_ref| -> SpelledTy {
+        erase_infer(&ctx.lowering(&[], holes).lower(&data.type_refs, type_ref)).into()
+    };
+    let error = || SpelledTy::from(&baml_type::Ty::error());
+    // An unannotated `self` receiver is the owner's concrete `Self`, or an
+    // interface frame's slot 0.
+    let receiver_ty = || match method_owner(db, function) {
+        Some(MethodOwner::Interface(_)) => Some(SpelledTy::from(&baml_type::Ty::TypeVar(
+            scope.frame[0].clone(),
+        ))),
+        _ => scope.self_ty.as_ref().map(SpelledTy::from),
+    };
+    WrittenSignature {
+        params: data
+            .params
+            .iter()
+            .map(|param| {
+                is_unannotated_self(data, param)
+                    .then(receiver_ty)
+                    .flatten()
+                    .unwrap_or_else(|| lower(param.type_ref))
+            })
+            .collect(),
+        ret: data.return_type.map_or_else(error, &lower),
+        contract_throws: is_contract.then(|| data.throws.map_or_else(error, &lower).to_plain()),
+    }
 }
 
 /// The signature firewall: a body edit that leaves the signature unchanged
@@ -2282,53 +2311,29 @@ fn lower_function_signature<'db>(
     function: FunctionLoc<'db>,
     body_throws: impl FnOnce() -> baml_type::Ty,
 ) -> FunctionSignature {
-    let data = elaborated_function_data(db, function);
-    let scope = function_scope(db, function);
-    let ctx = signature_lower_ctx(db, function);
-    // An interface method's signature is a dispatch contract, so NO part of
-    // it may be inferred - there is no body to infer from that binds any
-    // implementor - and each hole in it poisons.
-    let is_contract = signature_is_interface_contract(db, function);
-    let holes = if is_contract {
-        HolePolicy::Forbidden
-    } else {
-        HolePolicy::Allowed
-    };
-    let lower = |type_ref| reject_holes(&ctx.lowering(&[], holes).lower(&data.type_refs, type_ref));
-    // An unannotated `self` receiver is the owner's concrete `Self`, or an
-    // interface frame's slot 0.
-    let receiver_ty = || match method_owner(db, function) {
-        Some(MethodOwner::Interface(_)) => Some(baml_type::Ty::TypeVar(scope.frame[0].clone())),
-        _ => scope.self_ty.clone(),
-    };
-    let params = data
+    let written = written_signature(db, function);
+    let params = elaborated_function_data(db, function)
         .params
         .iter()
-        .map(|param| SignatureParam {
+        .zip(&written.params)
+        .map(|(param, ty)| SignatureParam {
             name: param.name.clone(),
-            ty: is_unannotated_self(data, param)
-                .then(receiver_ty)
-                .flatten()
-                .unwrap_or_else(|| lower(param.type_ref)),
+            ty: ty.to_plain(),
             has_default: param.has_default,
         })
         .collect();
-    let ret = data.return_type.map_or_else(baml_type::Ty::error, &lower);
-    // A contract's clause never reads the body, which is also what keeps an
-    // interface signature out of the `callable_throws` fixpoint, whose seed
-    // cannot represent its generic frame.
-    let throws = if is_contract {
-        data.throws.map_or_else(baml_type::Ty::error, &lower)
-    } else {
-        match declared_throws(db, function) {
-            DeclaredThrows::Closed(declared) => declared.clone(),
-            DeclaredThrows::Partial { .. } | DeclaredThrows::Omitted => body_throws(),
-        }
-    };
+    let throws =
+        written
+            .contract_throws
+            .clone()
+            .unwrap_or_else(|| match declared_throws(db, function) {
+                DeclaredThrows::Closed(declared) => declared.clone(),
+                DeclaredThrows::Partial { .. } | DeclaredThrows::Omitted => body_throws(),
+            });
     FunctionSignature {
-        generic_params: scope.frame.clone(),
+        generic_params: function_scope(db, function).frame.clone(),
         params,
-        ret,
+        ret: written.ret.to_plain(),
         throws,
     }
 }
@@ -2377,7 +2382,7 @@ fn class_field_ctx<'db>(
     lower_ctx_for_file(db, class.file(db))
         .with_frame(class_generic_frame(db, class))
         .with_bounds(class_generic_bounds(db, class))
-        .with_self_ty(Some(class_self_ty(db, class)))
+        .with_self_ty(Some(&class_self_ty(db, class)))
 }
 
 /// A class's fields resolved to plain types, lowered in the class's frame AND
@@ -2389,162 +2394,25 @@ pub fn resolve_class_fields<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
 ) -> Vec<(Name, baml_type::Ty)> {
-    let data = class_data(db, class);
-    let ctx = class_field_ctx(db, class);
-    data.fields
+    class_fields_as_written(db, class)
         .iter()
-        .map(|field| {
-            (
-                field.name.clone(),
-                reject_holes(&ctx.lower_type_ref(&data.type_refs, field.type_ref)),
-            )
-        })
+        .map(|(name, ty)| (name.clone(), ty.to_plain()))
         .collect()
 }
 
-/// `ty`, the semantic type `id` lowered to, as `id` spells it: how a written
-/// type enters inference. Lowering and every query over it stay plain, so an
-/// edit from `void` to `()` changes none of them.
-pub fn as_written(store: &TypeRefStore, id: TypeRefId, ty: &baml_type::Ty) -> Ty {
-    respell(store, id, &Ty::from_plain(ty))
-}
-
-/// `ty`, which `id` lowered to, with the spellings `id` was written with
-/// ([`Spelling`]). Always the same type as `ty`.
-///
-/// Walks the two trees side by side. A written node whose lowered form has
-/// another shape (an expanded alias, a reduced projection) has nothing to
-/// attach a spelling to and keeps its canonical one.
-pub fn respell(store: &TypeRefStore, id: TypeRefId, ty: &Ty) -> Ty {
-    let all =
-        |ids: &[TypeRefId]| -> Vec<Option<TypeRefId>> { ids.iter().copied().map(Some).collect() };
-    let mut optional = false;
-    // What was written for each child, in the order `for_each_child` visits
-    // them. Children past the last one have nothing written.
-    let written: Vec<Option<TypeRefId>> = match (&store[id].kind, ty.kind()) {
-        (TypeRefKind::Null(spelling), InferTy::Null) => return Ty::null_spelled(*spelling),
-        // `T?` appends `null` to `T`'s members, unless `T` had one.
-        (TypeRefKind::Optional { inner }, InferTy::Union(members))
-            if members.len() > 1 && matches!(members.last().map(Ty::kind), Some(InferTy::Null)) =>
-        {
-            optional = true;
-            match &store[*inner].kind {
-                // `T` had a `null` of its own: the union is all `T`'s.
-                TypeRefKind::Optional { .. } => return respell(store, *inner, ty),
-                TypeRefKind::Union { variants } if variants.len() == members.len() => all(variants),
-                TypeRefKind::Union { variants } if variants.len() + 1 == members.len() => {
-                    all(variants)
-                }
-                _ if members.len() == 2 => all(&[*inner]),
-                // An alias of a union, whose members were written elsewhere.
-                _ => Vec::new(),
-            }
-        }
-        (TypeRefKind::List { inner }, InferTy::List(_)) => all(&[*inner]),
-        // `baml.Array<T>` and `baml.Map<K, V>`.
-        (
-            TypeRefKind::Path {
-                path, generic_args, ..
-            },
-            InferTy::List(_),
-        ) if path.leaf() == "Array" && generic_args.len() == 1 => all(generic_args),
-        (
-            TypeRefKind::Path {
-                path, generic_args, ..
-            },
-            InferTy::Map { .. },
-        ) if path.leaf() == "Map" && generic_args.len() == 2 => all(generic_args),
-        (TypeRefKind::Map { key, value }, InferTy::Map { .. }) => all(&[*key, *value]),
-        (TypeRefKind::Union { variants: ids }, InferTy::Union(tys))
-        | (TypeRefKind::Tuple { elements: ids }, InferTy::Tuple(tys))
-            if ids.len() == tys.len() =>
-        {
-            all(ids)
-        }
-        // A path that is not the head's own name is an alias of it, which writes
-        // the head's arguments elsewhere.
-        (
-            TypeRefKind::Path {
-                path, generic_args, ..
-            },
-            InferTy::Class(name, tys),
-        ) if path.leaf() == name.name() && generic_args.len() == tys.len() => all(generic_args),
-        (
-            TypeRefKind::Path {
-                path,
-                generic_args,
-                associated_type_bindings,
-            },
-            InferTy::Interface(name, tys, pins),
-        ) if path.leaf() == name.name() && generic_args.len() == tys.len() => {
-            let pin = |(name, _): &(Name, Ty)| {
-                associated_type_bindings
-                    .iter()
-                    .find(|binding| binding.name == *name)
-                    .map(|binding| binding.ty)
-            };
-            all(generic_args)
-                .into_iter()
-                .chain(pins.iter().map(pin))
-                .collect()
-        }
-        (TypeRefKind::Path { generic_args, .. }, InferTy::Future(..))
-            if generic_args.len() == 2 =>
-        {
-            all(generic_args)
-        }
-        (
-            TypeRefKind::Function {
-                params,
-                ret,
-                throws,
-            },
-            InferTy::Function { params: tys, .. },
-        ) if params.len() == tys.len() => params
-            .iter()
-            .map(|param| param.ty)
-            .chain([*ret])
-            .chain(*throws)
-            .map(Some)
-            .collect(),
-        _ => return ty.clone(),
-    };
-    let mut written = written.into_iter();
-    let mut children = Vec::new();
-    for_each_child(ty.kind(), |child| {
-        children.push(match written.next().flatten() {
-            Some(id) => respell(store, id, child),
-            None => child.clone(),
-        });
-    });
-    let spelled = if children.iter().any(Ty::is_sugared) {
-        let mut children = children.into_iter();
-        ty.map_children(|_| children.next().expect("one per child"))
-    } else {
-        ty.clone()
-    };
-    if optional {
-        spelled.spelled(Spelling::Optional)
-    } else {
-        spelled
-    }
-}
-
 /// [`resolve_class_fields`] as the source spells them, for inference to read.
-/// A query of its own: `class_data` also changes with a doc comment or a
-/// method, and this result does not.
 #[salsa::tracked(returns(ref))]
 pub fn class_fields_as_written<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
 ) -> Vec<(Name, SpelledTy)> {
-    let data = baml_compiler2_hir::item_data::class_data(db, class);
+    let data = class_data(db, class);
+    let ctx = class_field_ctx(db, class);
     data.fields
         .iter()
-        .zip(resolve_class_fields(db, class))
-        .map(|(field, (name, ty))| {
-            let written = as_written(&data.type_refs, field.type_ref, ty);
-            (name.clone(), SpelledTy::closed(&written))
+        .map(|field| {
+            let lowered = ctx.lower_type_ref(&data.type_refs, field.type_ref);
+            (field.name.clone(), erase_infer(&lowered).into())
         })
         .collect()
 }
@@ -2555,10 +2423,11 @@ pub fn let_type_as_written<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: baml_compiler2_hir::loc::LetLoc<'db>,
 ) -> Option<SpelledTy> {
-    let data = baml_compiler2_hir::item_data::let_data(db, binding);
-    let ty = let_declared_type(db, binding).as_ref()?;
-    let written = as_written(&data.type_refs, data.annotation?, ty);
-    Some(SpelledTy::closed(&written))
+    let data = let_data(db, binding);
+    let annotation = data.annotation?;
+    let ctx = lower_ctx_for_file(db, binding.file(db));
+    let lowered = ctx.lower_type_ref(&data.type_refs, annotation);
+    Some(erase_infer(&lowered).into())
 }
 
 /// The declared type of a top-level `let`: its written `: T`, or `None` for
@@ -2574,12 +2443,7 @@ pub fn let_declared_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,
 ) -> Option<baml_type::Ty> {
-    let data = let_data(db, binding);
-    let annotation = data.annotation?;
-    let ctx = lower_ctx_for_file(db, binding.file(db));
-    Some(reject_holes(
-        &ctx.lower_type_ref(&data.type_refs, annotation),
-    ))
+    Some(let_type_as_written(db, binding).as_ref()?.to_plain())
 }
 
 /// What a type written in an interface's own declaration lowers against: the
@@ -2765,7 +2629,7 @@ impl DeclCheck<'_, '_> {
 
     /// Lowers, and judges the lowered type for generic-argument
     /// well-formedness: `Box<int>` under `class Box<T extends Named>`.
-    fn lower_judged(&mut self, type_ref: TypeRefId, position: TypePosition) -> LoweringTy {
+    fn lower_judged(&mut self, type_ref: TypeRefId, position: TypePosition) -> Ty {
         let (lowered, diagnostics) = self
             .ctx
             .lower_type_ref_at_with_diagnostics(self.store, type_ref, position);
@@ -2781,7 +2645,7 @@ impl DeclCheck<'_, '_> {
     }
 
     /// An annotation: lowered, and judged for well-formedness.
-    fn annotation(&mut self, type_ref: TypeRefId) -> LoweringTy {
+    fn annotation(&mut self, type_ref: TypeRefId) -> Ty {
         self.lower_judged(type_ref, TypePosition::Existential)
     }
 
@@ -2812,7 +2676,7 @@ impl DeclCheck<'_, '_> {
 pub(crate) fn unreported_bound_errors(
     db: &dyn baml_compiler2_hir::Db,
     scope_bounds: &ParamBounds,
-    lowered: &LoweringTy,
+    lowered: &Ty,
     reported: &[LoweringDiag],
 ) -> Vec<TirTypeError> {
     let mut errors = crate::interfaces::type_generic_bound_errors(db, scope_bounds, lowered);
@@ -2832,7 +2696,7 @@ pub(crate) fn unreported_bound_errors(
 /// judge here.
 pub(crate) fn judge_lowered_constraint_head(
     db: &dyn baml_compiler2_hir::Db,
-    lowered: &LoweringTy,
+    lowered: &Ty,
 ) -> (Option<baml_type::Interface>, Vec<TirTypeError>) {
     let plain = reject_holes(lowered);
     match plain.as_interface() {
@@ -2851,7 +2715,7 @@ pub(crate) fn judge_lowered_constraint_head(
         Some(bound) => (Some(bound), bound_binding_violations(db, &plain)),
         // The lowering already reported why the head is an error; a shape
         // complaint on top would name the same mistake twice.
-        None if lowered.contains_error() => (None, Vec::new()),
+        None if lowered.has_error() => (None, Vec::new()),
         None => (
             None,
             vec![TirTypeError::GenericBoundNotInterface { bound: plain }],
@@ -2928,7 +2792,7 @@ fn panics_in_bodyless_throws<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
     bounds: &ParamBounds,
-    throws: &LoweringTy,
+    throws: &Ty,
 ) -> Option<Vec<String>> {
     let body_is_judged = matches!(function_body(db, function).as_ref(), FunctionBody::Expr(_))
         && !matches!(method_owner(db, function), Some(MethodOwner::Interface(_)))
@@ -3073,7 +2937,7 @@ pub fn interface_lowering_diagnostics<'db>(
         let errors = crate::interfaces::type_generic_bound_errors(
             db,
             &function_generic_bounds(db, method),
-            crate::callable::callable_ty(db, DeclRef::Source(method)).as_lowering_ty(),
+            &Ty::from_plain(&crate::callable::callable_ty(db, DeclRef::Source(method))),
         );
         check
             .out
@@ -3130,11 +2994,11 @@ pub fn interface_lowering_diagnostics<'db>(
             }
         }
         let lowered = check.lower_judged(target, TypePosition::ConstraintHead);
-        if matches!(lowered, LoweringTy::Interface(..)) {
+        if matches!(lowered.kind(), InferTy::Interface(..)) {
             for error in bound_binding_violations(db, &reject_holes(&lowered)) {
                 check.report(target, error);
             }
-        } else if !lowered.contains_error() {
+        } else if !lowered.has_error() {
             check.report(
                 target,
                 TirTypeError::InterfaceRequiresNonInterface {
@@ -3261,11 +3125,13 @@ pub fn type_alias_lowering_diagnostics<'db>(
         let lowered = check.lower_judged(value, type_alias_value_position(db, alias));
         // Every declared type parameter must appear in the RHS (a phantom
         // parameter would silently vanish on substitution).
-        if !lowered.contains_error() {
+        if !lowered.has_error() {
+            let plain = reject_holes(&lowered);
             for param in &frame {
-                if !lowered
-                    .any_node(&mut |node| matches!(node, LoweringTy::TypeVar(p) if p == param))
-                {
+                if !baml_type::contains_ty_where(
+                    &plain,
+                    &|node| matches!(node, baml_type::Ty::TypeVar(p) if p == param),
+                ) {
                     out.push((
                         source_map.name_span,
                         TirTypeError::UnusedTypeAliasGenericParam {
@@ -3503,6 +3369,8 @@ pub(crate) fn test_find_function<'db>(
 
 #[cfg(test)]
 mod compiler_alias_tests {
+    use baml_type::compiler_aliases::AliasTarget;
+
     use super::*;
     use crate::test_heads;
 
@@ -3513,14 +3381,7 @@ mod compiler_alias_tests {
             let alias = compiler_aliases::by_target(AliasTarget::Primitive(primitive));
             let name = alias.definition.unwrap().decl_name(lang).unwrap();
             let expected = baml_type::Ty::from_primitive(primitive);
-            assert_eq!(
-                class_ty(lang, name.clone(), vec![]),
-                Ty::from_plain(&expected)
-            );
-            assert_eq!(
-                class_lowering_ty(lang, name, vec![]),
-                LoweringTy::from(&expected)
-            );
+            assert_eq!(class_ty(lang, name, vec![]), Ty::from_plain(&expected));
         }
     }
 
@@ -3541,9 +3402,6 @@ mod compiler_alias_tests {
             );
             assert!(
                 matches!(class_ty(lang, name.clone(), vec![]).kind(), InferTy::Class(actual, _) if actual == &name)
-            );
-            assert!(
-                matches!(class_lowering_ty(lang, name.clone(), vec![]), LoweringTy::Class(actual, _) if actual == name)
             );
         }
     }
@@ -3779,54 +3637,51 @@ type Ok = app.Wrap<Ok>
 
 #[cfg(test)]
 mod reject_holes_tests {
-    use baml_type::{FunctionParamTy, Interface, Ty as PlainTy};
+    use baml_type::{FunctionParamTy, Interface, Ty as PlainTy, interned::TyVocabulary as _};
 
     use super::*;
 
-    /// `$leaf` in every position of a type, beside a type that is kept. The
+    /// `leaf` in every position of a type, beside a type that is kept. The
     /// union repeats it: members stay as written.
-    macro_rules! everywhere {
-        ($ty:ident, $param:ident, $interface:ident, $leaf:expr) => {{
-            let head = || crate::test_heads::local(Name::new("Head"));
-            let some = || Box::new([$leaf, $ty::Int]);
-            let one = || Box::new($leaf);
-            let pin = || Box::new([(Name::new("Item"), $leaf)]);
-            $ty::Union(Box::new([
-                $leaf,
-                $leaf,
-                $ty::Tuple(some()),
-                $ty::Class(head(), some()),
-                $ty::Interface(head(), some(), pin()),
-                $ty::List(one()),
-                $ty::Map {
-                    key: one(),
-                    value: one(),
-                },
-                $ty::Future(one(), one()),
-                $ty::Function {
-                    params: Box::new([$param::optional(Some(Name::new("x")), $leaf)]),
-                    ret: one(),
-                    throws: one(),
-                },
-                $ty::AssociatedTypeProjection {
-                    base: one(),
-                    interface: Box::new($interface::new(head(), some(), pin())),
-                    member: Name::new("Out"),
-                },
-            ]))
-        }};
+    fn everywhere(leaf: &PlainTy) -> PlainTy {
+        let head = || crate::test_heads::local(Name::new("Head"));
+        let some = || Box::new([leaf.clone(), PlainTy::Int]);
+        let one = || Box::new(leaf.clone());
+        let pin = || Box::new([(Name::new("Item"), leaf.clone())]);
+        PlainTy::Union(Box::new([
+            leaf.clone(),
+            leaf.clone(),
+            PlainTy::Tuple(some()),
+            PlainTy::Class(head(), some()),
+            PlainTy::Interface(head(), some(), pin()),
+            PlainTy::List(one()),
+            PlainTy::Map {
+                key: one(),
+                value: one(),
+            },
+            PlainTy::Future(one(), one()),
+            PlainTy::Function {
+                params: Box::new([FunctionParamTy::optional(
+                    Some(Name::new("x")),
+                    leaf.clone(),
+                )]),
+                ret: one(),
+                throws: one(),
+            },
+            PlainTy::AssociatedTypeProjection {
+                base: one(),
+                interface: Box::new(Interface::new(head(), some(), pin())),
+                member: Name::new("Out"),
+            },
+        ]))
     }
 
     #[test]
     fn every_hole_becomes_an_error_and_the_rest_is_kept() {
-        assert_eq!(
-            reject_holes(&everywhere!(
-                LoweringTy,
-                LoweringFunctionParamTy,
-                LoweringInterface,
-                LoweringTy::Infer
-            )),
-            everywhere!(PlainTy, FunctionParamTy, Interface, PlainTy::Error)
-        );
+        let slot = ParamTy::new(0, Name::new("Slot"));
+        let hole = Ty::infer_var(InferVar::new(0));
+        let written = Ty::from_plain(&everywhere(&PlainTy::TypeVar(slot.clone())))
+            .substitute_bindings(&FxHashMap::from_iter([(slot, hole)]));
+        assert_eq!(reject_holes(&written), everywhere(&PlainTy::Error));
     }
 }

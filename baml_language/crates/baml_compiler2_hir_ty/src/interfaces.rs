@@ -13,7 +13,9 @@ use baml_compiler2_hir::{
     contributions::Definition,
     loc::{DeclRef, ImplLoc, InterfaceLoc},
 };
-use baml_type::{DeclName, ParamTy, Ty, pattern_overlap::TypeVarBoundsMap, unify::TypeBindings};
+use baml_type::{
+    DeclName, ParamTy, Ty, interned, pattern_overlap::TypeVarBoundsMap, unify::TypeBindings,
+};
 pub use impl_rules::*;
 use rustc_hash::FxHashSet;
 pub use self_reference::{CyclicSelfReferences, cyclic_self_references};
@@ -247,7 +249,7 @@ pub(crate) fn lower_impl_associated_binding<'db>(
     } else {
         ctx.with_frame(frame)
             .with_bounds(bounds)
-            .with_self_ty(Some(for_ty.clone()))
+            .with_self_ty(Some(&for_ty))
             .with_impl_target(Some(header))
     };
     let lowered = lower_reporting(
@@ -300,7 +302,7 @@ fn blanket_self_ctx<'db>(
     );
     ctx.with_frame(frame)
         .with_bounds(bounds)
-        .with_self_ty(Some(self_var))
+        .with_self_ty(Some(&self_var))
         .with_self_block(self_block)
 }
 
@@ -595,7 +597,7 @@ pub fn interface_requires_cycle<'db>(
 pub fn type_generic_bound_errors(
     db: &dyn baml_compiler2_hir::Db,
     scope_bounds: &rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-    ty: &baml_type::LoweringTy,
+    ty: &interned::Ty,
 ) -> Vec<TirTypeError> {
     let facts = crate::facts::Facts::judging(db, scope_bounds.clone());
     let mut walk = GenericBoundWalk::new(facts);
@@ -609,7 +611,7 @@ pub fn type_generic_bound_errors(
 pub(crate) fn alias_use_bound_errors(
     facts: crate::facts::Facts<'_>,
     alias: &DeclName,
-    args: &[baml_type::LoweringTy],
+    args: &[interned::Ty],
 ) -> Vec<TirTypeError> {
     let mut walk = GenericBoundWalk::new(facts);
     walk.check_head_args(alias, args, None);
@@ -631,10 +633,7 @@ pub(crate) fn implemented_interface_bound_errors(
 ) -> Vec<TirTypeError> {
     let facts = crate::facts::Facts::judging(db, scope_bounds.clone());
     let mut walk = GenericBoundWalk::new(facts);
-    let args: Vec<baml_type::LoweringTy> = args
-        .iter()
-        .map(|arg| arg.as_lowering_ty().clone())
-        .collect();
+    let args: Vec<interned::Ty> = args.iter().map(interned::Ty::from_plain).collect();
     walk.visit_all(&args);
     walk.check_head_args(interface, &args, Some(self_binding));
     walk.errors
@@ -656,34 +655,34 @@ impl<'db> GenericBoundWalk<'db> {
         }
     }
 
-    fn visit(&mut self, ty: &baml_type::LoweringTy) {
-        use baml_type::{LoweringTy, normalize::TypeContext as _};
-        match ty {
-            LoweringTy::Class(name, args) => {
+    fn visit(&mut self, ty: &interned::Ty) {
+        use baml_type::{interned::InferTy, normalize::TypeContext as _};
+        match ty.kind() {
+            InferTy::Class(name, args) => {
                 self.visit_all(args);
                 self.check_head_args(name, args, None);
             }
-            LoweringTy::Interface(name, args, pins) => {
+            InferTy::Interface(name, args, pins) => {
                 self.visit_all(args);
                 self.visit_all(pins.iter().map(|(_, pin)| pin));
                 self.check_head_args(name, args, None);
             }
-            LoweringTy::List(inner) => self.visit(inner),
-            LoweringTy::Map { key, value, .. } => self.visit_all([&**key, &**value]),
-            LoweringTy::Union(members) | LoweringTy::Tuple(members) => self.visit_all(members),
-            LoweringTy::Function {
+            InferTy::List(inner) => self.visit(inner),
+            InferTy::Map { key, value, .. } => self.visit_all([key, value]),
+            InferTy::Union(members) | InferTy::Tuple(members) => self.visit_all(members),
+            InferTy::Function {
                 params,
                 ret,
                 throws,
                 ..
             } => {
                 self.visit_all(params.iter().map(|param| &param.ty));
-                self.visit_all([&**ret, &**throws]);
+                self.visit_all([ret, throws]);
             }
-            LoweringTy::Future(value, error) => self.visit_all([&**value, &**error]),
-            LoweringTy::TypeAlias(name) if self.open_aliases.insert(name.clone()) => {
+            InferTy::Future(value, error) => self.visit_all([value, error]),
+            InferTy::TypeAlias(name) if self.open_aliases.insert(name.clone()) => {
                 if let Some(expanded) = self.facts.alias_def(name) {
-                    self.visit(expanded.as_lowering_ty());
+                    self.visit(&interned::Ty::from_plain(&expanded));
                 }
                 self.open_aliases.remove(name);
             }
@@ -691,7 +690,7 @@ impl<'db> GenericBoundWalk<'db> {
         }
     }
 
-    fn visit_all<'t>(&mut self, types: impl IntoIterator<Item = &'t baml_type::LoweringTy>) {
+    fn visit_all<'t>(&mut self, types: impl IntoIterator<Item = &'t interned::Ty>) {
         for ty in types {
             self.visit(ty);
         }
@@ -704,7 +703,7 @@ impl<'db> GenericBoundWalk<'db> {
     fn check_head_args(
         &mut self,
         head: &DeclName,
-        args: &[baml_type::LoweringTy],
+        args: &[interned::Ty],
         self_binding: Option<(ParamTy, Ty)>,
     ) {
         use baml_type::normalize::TypeContext as _;
@@ -721,7 +720,8 @@ impl<'db> GenericBoundWalk<'db> {
             .iter()
             .zip(args)
             .filter_map(|((param, bounds), arg)| {
-                Some((param, bounds.as_slice(), Ty::try_from(arg).ok()?))
+                let arg = interned::ClosedTy::try_from(arg).ok()?.to_plain();
+                Some((param, bounds.as_slice(), arg))
             })
             .collect();
         let names_self = |bound: &Ty| {

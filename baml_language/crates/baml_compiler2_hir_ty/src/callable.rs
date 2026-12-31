@@ -12,7 +12,6 @@ use baml_compiler2_hir::{
     item_data::{MethodOwner, elaborated_function_data, function_data, method_owner},
     loc::{DeclRef, FunctionLoc},
     package::{is_served_from_interface, lang_roots, package_items},
-    type_ref::TypeRefId,
 };
 use baml_type::{
     DeclName, FunctionParamMode, FunctionParamTy, ParamTy,
@@ -70,7 +69,7 @@ pub(crate) fn settle_throws(
     const MAX_NODES: u64 = 1 << 14;
     if matches!(last, baml_type::Ty::Unknown)
         || cycle.iteration() >= MAX_ITERATIONS
-        || crate::alias::node_count(throws.as_lowering_ty()) > MAX_NODES
+        || crate::alias::node_count(&throws) > MAX_NODES
     {
         return baml_type::Ty::Unknown;
     }
@@ -391,37 +390,24 @@ pub(crate) fn callable_type_as_written<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
 ) -> Ty {
-    let signature = callable_signature(db, callable);
     // An exported row keeps types, not how its source spelled them.
-    let source = match callable {
-        DeclRef::Source(function) => Some(baml_compiler2_hir::item_data::elaborated_function_data(
-            db, function,
-        )),
-        DeclRef::External(_) => None,
+    let DeclRef::Source(function) = callable else {
+        return Ty::from_plain(&callable_ty(db, callable));
     };
-    let as_written = |written: Option<TypeRefId>, ty: &baml_type::Ty| match (source, written) {
-        (Some(source), Some(id)) => crate::lower::as_written(&source.type_refs, id, ty),
-        _ => Ty::from_plain(ty),
-    };
-    let params = signature
+    let written = crate::lower::written_signature(db, function);
+    let params = callable_signature(db, callable)
         .params
         .iter()
-        .enumerate()
-        .map(|(index, param)| InferFunctionParamTy {
+        .zip(&written.params)
+        .map(|(param, ty)| InferFunctionParamTy {
             name: param.name.clone(),
-            ty: as_written(
-                source.and_then(|source| Some(source.params.get(index)?.type_ref)),
-                &param.ty,
-            ),
+            ty: ty.as_ty().clone(),
             mode: param.mode,
         })
         .collect();
     Ty::intern(InferTy::Function {
         params,
-        ret: as_written(
-            source.and_then(|source| source.return_type),
-            &signature.return_type,
-        ),
+        ret: written.ret.as_ty().clone(),
         throws: Ty::from_plain(callable_throws_of(db, callable)),
     })
 }

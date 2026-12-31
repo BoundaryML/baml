@@ -575,7 +575,7 @@ pub fn collect_panic_members(
             continue;
         }
         if (in_alias && from_aliases == MAX_ALIAS_PANICS)
-            || crate::alias::node_count(ty.as_lowering_ty()) > MAX_PANIC_WITNESS_NODES
+            || crate::alias::node_count(&ty) > MAX_PANIC_WITNESS_NODES
         {
             truncated = true;
             continue;

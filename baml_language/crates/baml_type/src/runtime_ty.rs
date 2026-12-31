@@ -586,7 +586,6 @@ fn ty_has_cycle<N: Head>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LoweringTy;
 
     #[test]
     fn is_unit_admits_exactly_the_unit_value() {
@@ -715,15 +714,6 @@ mod tests {
     }
 
     #[test]
-    fn nested_infer_in_list_blocks_conversion() {
-        let ty: LoweringTy<TypeName> = LoweringTy::List(Box::new(LoweringTy::Infer));
-        assert_eq!(
-            RuntimeTy::try_from(&ty),
-            Err(NotRuntimeTy { variant: "Infer" })
-        );
-    }
-
-    #[test]
     fn nested_error_in_map_value_blocks_conversion() {
         let ty: Ty<TypeName> = Ty::Map {
             key: Box::new(Ty::String),
@@ -741,19 +731,6 @@ mod tests {
         assert_eq!(
             RuntimeTy::try_from(&ty),
             Err(NotRuntimeTy { variant: "Error" })
-        );
-    }
-
-    #[test]
-    fn nested_infer_in_function_ret_blocks_conversion() {
-        let ty: LoweringTy<TypeName> = LoweringTy::Function {
-            params: Box::new([]),
-            ret: Box::new(LoweringTy::Infer),
-            throws: Box::new(LoweringTy::Never),
-        };
-        assert_eq!(
-            RuntimeTy::try_from(&ty),
-            Err(NotRuntimeTy { variant: "Infer" })
         );
     }
 }

@@ -230,7 +230,7 @@ impl<'db> InferenceContext<'db> {
         } else {
             self.queue_judged_body_type(type_ref, &lowered, diagnostics);
         }
-        self.reject_expr_position_holes(type_ref, &lowered, site)
+        self.reject_expr_position_holes(&lowered, site)
     }
 
     /// The name of the value a type argument names where it names no type

@@ -18,8 +18,8 @@ use std::borrow::Cow;
 use baml_base::{SourceFile, SourceRoot};
 use baml_compiler2_hir::package::{ROOT_SEGMENT, edge_table};
 use baml_type::{
-    DeclName, Interface, LoweringTy, Name, Package, RESERVED_USER_PACKAGE, Ty, TyRenderStrategy,
-    TypeName, interned::SpelledTy,
+    DeclName, Interface, Name, Package, RESERVED_USER_PACKAGE, Ty, TyRenderStrategy, TypeName,
+    interned::SpelledTy,
 };
 
 /// A viewpoint: the root looking (when there is one), the namespace in it
@@ -387,12 +387,6 @@ impl Spell for Ty {
 }
 
 impl Spell for SpelledTy {
-    fn spell(&self, viewpoint: &Viewpoint<'_>) -> String {
-        self.render_with(viewpoint)
-    }
-}
-
-impl Spell for LoweringTy {
     fn spell(&self, viewpoint: &Viewpoint<'_>) -> String {
         self.render_with(viewpoint)
     }

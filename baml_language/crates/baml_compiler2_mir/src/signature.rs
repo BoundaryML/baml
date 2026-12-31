@@ -363,7 +363,7 @@ fn compute_function_metadata<'db>(
             ctx.with_frame(interface_binding_params.clone())
         } else {
             ctx.with_frame(enclosing_generics.clone())
-                .with_self_ty(receiver_ty.clone())
+                .with_self_ty(receiver_ty.as_ref())
                 .with_impl_target(baml_compiler2_hir_ty::lower::owner_impl_target(
                     db, func_loc,
                 ))

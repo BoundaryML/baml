@@ -13,7 +13,7 @@
 //! Every member is parameterized by `N`, the representation of a *nominal type
 //! head* — the name a `Class`, `Enum`, `Interface`, or `TypeAlias` refers to.
 //! Each member declares the default its layer works in: the compile-time
-//! members (`Ty`, `LoweringTy`, `InferTy`, and the master's satellites) default
+//! members (`Ty`, `InferTy`, and the master's satellites) default
 //! to [`DeclName`], whose package is the declaring source root, so a bare `Ty`
 //! in the compiler is root-headed and cannot be spelled without a viewpoint;
 //! the wire members default to [`TypeName`], the name-based head an artifact
@@ -42,21 +42,14 @@ use crate::{
 ty_family! {
     pointers crate::refs;
 
-    axes { concrete, abstract, literal, never, typevar, projection, lower, infer, error, special, frame, media }
+    axes { concrete, abstract, literal, never, typevar, projection, infer, error, special, frame, media }
 
     // The FINALIZED compiler type: what type checking hands downstream (TIR
     // facts, throw-facts persistence, the normalize oracle, MIR input). It can
     // carry the `Error` sentinel — a diagnosed failure is a legitimate final
     // answer — but not an inference hole: a `_` is a question, and finalized
-    // types are answers. Holes live in `LoweringTy` only.
+    // types are answers. Only `InferTy` holds one, as a variable.
     type Ty                 { includes: [concrete, abstract, literal, never, typevar, projection, error, special],        child: Self, head: DefaultCompilerHead }
-    // The pre-inference lowering type: `Ty` plus the `_` hole (`Infer`). The
-    // output vocabulary of pure type-expression lowering, consumed by the two
-    // policy folds — signatures reject holes (`reject_holes`), inference
-    // instantiates them as fresh table variables (`instantiate_holes`). The
-    // widest plain member, so the hand-written renderer lives here and every
-    // narrower member renders through its upcast.
-    type LoweringTy         { includes: [concrete, abstract, literal, never, typevar, projection, lower, error, special], child: Self, head: DefaultCompilerHead }
     type RuntimeTy          { includes: [concrete, abstract, literal, never, typevar, projection, special],               child: Self }
     // A deep, generator-independent public API type. Unlike `RealizedTy`, it
     // retains named type variables for generic declarations. It carries an
@@ -313,7 +306,7 @@ ty_family! {
         // at the runtime boundary (`lower_to_runtime`). Each sits on its own axis
         // because the pipeline's stages admit them differently: `error` is
         // carried by every compiler-side member (a diagnosed failure is a
-        // legitimate final answer), while `lower` exists only in `LoweringTy`
+        // legitimate final answer), while `infer` exists only in `InferTy`
         // (a finalized type is an answer, never a question).
         // reserved: 29 was `Unknown`, the TIR-era second error-recovery
         // sentinel. The inference engine has exactly one (`Error`); TIR's other
@@ -325,15 +318,8 @@ ty_family! {
         // reserved: 31 and 32 were `EvolvingList`/`EvolvingMap`, the TIR-era
         // empty-container refinement helpers. The inference engine expresses the
         // same thing honestly as `List`/`Map` over inference variables.
-        /// Inference hole — the wildcard `_` written in a type-argument or
-        /// `throws`-clause position. A leaf placeholder that asks the checker to
-        /// infer the type at this slot from surrounding context (the initializer
-        /// of a `let`, or the inferred effective throw set). Lowering mints it;
-        /// the policy folds consume it — signatures reject survivors, inference
-        /// instantiates each hole as a fresh table variable. It must never
-        /// survive to a finalized `Ty` (the narrowing conversion rejects it).
-        #[axis(lower)]
-        Infer = 33,
+        // reserved: 33 was `Infer`, the written `_`. Lowering builds `InferTy`,
+        // where a `_` is an `InferVar`.
 
         // --- Template-only: a positional reference into an enclosing frame's
         // type arguments, present only in `TyTemplate` (the `frame` axis). It
@@ -376,8 +362,8 @@ mod tests {
     use borsh::BorshDeserialize;
 
     use crate::{
-        CodegenTy, ConcreteRealizedTy, ConcreteTy, FunctionParamTy, LoweringTy, MediaKind, Name,
-        NotRealizedTy, NotRuntimeTy, NotTy, RealizedTy, RuntimeTy, Ty, TyTemplate, TypeName,
+        CodegenTy, ConcreteRealizedTy, ConcreteTy, FunctionParamTy, MediaKind, Name, NotRealizedTy,
+        NotRuntimeTy, RealizedTy, RuntimeTy, Ty, TyTemplate, TypeName,
     };
 
     fn qtn(s: &str) -> TypeName {
@@ -695,24 +681,6 @@ mod tests {
         assert_eq!(ConcreteRealizedTy::try_from(&t).unwrap(), crz);
     }
 
-    /// The finalized `Ty<TypeName>` ⊂ `LoweringTy<TypeName>` pair: widening is the zero-cost
-    /// reinterpretation (every answer is a valid question-stage value), and
-    /// narrowing rejects a hole at any depth — the type-level form of "a
-    /// finalized type is an answer, never a question".
-    #[test]
-    fn finalized_ty_rejects_holes() {
-        let t = deep_concrete();
-        let lt = LoweringTy::from(&t);
-        assert_eq!(t.as_lowering_ty(), &lt);
-        assert_eq!(Ty::try_from(&lt).unwrap(), t);
-
-        let open: LoweringTy<TypeName> = LoweringTy::List(Box::new(LoweringTy::Infer));
-        assert_eq!(Ty::try_from(&open), Err(NotTy { variant: "Infer" }));
-        // An `Error` is a finalized answer, so it narrows fine.
-        let errored: LoweringTy<TypeName> = LoweringTy::List(Box::new(LoweringTy::Error));
-        assert!(Ty::try_from(&errored).is_ok());
-    }
-
     /// `RealizedTy<TypeName>` deeply rejects type variables (by name); `RuntimeTy<TypeName>` keeps
     /// them.
     #[test]
@@ -783,7 +751,6 @@ mod tests {
         assert!(RuntimeTy::<TypeName>::try_from_slice(&media).is_err());
         assert_eq!(tag::<Ty<TypeName>>(Ty::List(Box::new(Ty::Bool))), 13);
         assert_eq!(tag::<Ty<TypeName>>(Ty::Type), 19);
-        assert_eq!(tag::<LoweringTy<TypeName>>(LoweringTy::Infer), 33);
         assert_eq!(
             tag::<RuntimeTy<TypeName>>(RuntimeTy::TypeAlias(qtn("Alias"))),
             24

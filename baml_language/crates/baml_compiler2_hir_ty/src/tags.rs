@@ -23,8 +23,8 @@ use baml_compiler2_hir::{
     package::{lang_roots, path_head},
 };
 use baml_type::{
-    DeclName, FunctionParamTy, LoweringTy, Ty,
-    interned::{InferInterface, Ty as InternedTy},
+    DeclName, FunctionParamTy, Ty,
+    interned::{InferInterface, InferTy, Ty as InternedTy},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use text_size::TextRange;
@@ -455,17 +455,19 @@ fn resolve_tag_class<'db>(
     }
     let pkg = file_package(db, owner.file(db));
     let head = path_head(db, pkg.root, &pkg.namespace_path, &tag.path);
-    Err(Box::new(match ctx.lower_type_path(head, &tag.path) {
-        LoweringTy::Class(class, _) if class_is_generic(db, &class) => {
-            TirTypeError::TagGenericClassNotAllowed { tag: class }
-        }
-        LoweringTy::Class(class, _) => return Ok(class),
-        // The type `unknown` is one of the types that are no class.
-        LoweringTy::Error | LoweringTy::Unknown if path != "unknown" => {
-            TirTypeError::UnknownTag { path }
-        }
-        _ => TirTypeError::TagNotAClass { path },
-    }))
+    Err(Box::new(
+        match ctx.lower_type_path(head, &tag.path).kind() {
+            InferTy::Class(class, _) if class_is_generic(db, class) => {
+                TirTypeError::TagGenericClassNotAllowed { tag: class.clone() }
+            }
+            InferTy::Class(class, _) => return Ok(class.clone()),
+            // The type `unknown` is one of the types that are no class.
+            InferTy::Error | InferTy::Unknown if path != "unknown" => {
+                TirTypeError::UnknownTag { path }
+            }
+            _ => TirTypeError::TagNotAClass { path },
+        },
+    ))
 }
 
 /// Checks the tag lists of one declaration, whose argument expressions share

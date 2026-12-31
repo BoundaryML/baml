@@ -117,7 +117,7 @@ fn checked_declaration<'db>(
     let lower = lower_ctx_for_file(db, function.file(db))
         .with_frame(function_generic_frame(db, function))
         .with_bounds(owner_declared_bounds(db, owner))
-        .with_self_ty(crate::lower::owner_self_ty(db, function));
+        .with_self_ty(crate::lower::owner_self_ty(db, function).as_ref());
     // The compiler names `trace.Options` and `trace.Settings` by identity —
     // the `trace` package's own declarations under a `PathHead::Lang` head,
     // which nothing the target's scope calls `trace` shadows. Without the

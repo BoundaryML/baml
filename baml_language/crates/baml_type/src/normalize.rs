@@ -1558,7 +1558,7 @@ impl<H: Head> NormalTy<H, Named> {
             Ty::Unknown => NormalTy::Unknown,
             Ty::Never => NormalTy::Never,
             // No `Infer` arm: the finalized `Ty` this oracle ingests cannot
-            // represent a `_` hole (holes live in `LoweringTy` only), so the
+            // represent a `_` hole (a hole is an `InferVar`), so the
             // old "hole reached normalization" unreachable! is now enforced by
             // the type system. Normalizing a hole would be unsound — a
             // "matches-anything" sentinel falsely equates `Box<int>` with
