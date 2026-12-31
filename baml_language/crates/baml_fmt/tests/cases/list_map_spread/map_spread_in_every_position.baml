@@ -15,7 +15,7 @@ function only(m: map<string, int>) -> map<string, int> {
 }
 
 function several(a: map<string, int>, b: map<string, int>) -> map<string, int> {
-    map { ...a, ...b, "k": 1, ...a }
+    { ...a, ...b, "k": 1, ...a }
 }
 
 function nested(a: map<string, int>) -> map<string, map<string, int>> {

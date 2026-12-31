@@ -90,7 +90,7 @@ test "map shorthand is rejected while class field shorthand remains valid" {
         "shorthand.baml": `
             function bad() -> map<string, int> {
                 let key = 1;
-                map { key }
+                { key, "other": 2 }
             }
         `,
     }, "E0010")

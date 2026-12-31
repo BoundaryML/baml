@@ -313,7 +313,7 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         /// The type of a token field, by spelling or by name, like `syn::Token!`:
         ///
-        /// - `Token!["{"]`, `Token!["function"]`, `Token!["map"]` — a fixed
+        /// - `Token!["{"]`, `Token!["function"]`, `Token!["quote"]` — a fixed
         ///   token (punctuation, keyword or contextual keyword), by its spelling;
         /// - `Token![Word]`, `Token![TemplateChunk]` — a token whose text varies,
         ///   by kind name;

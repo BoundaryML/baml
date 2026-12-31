@@ -603,13 +603,6 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
             p.alloc(Mark::of(kw), ContinueExpr { kw }),
         ));
     }
-    if p.cur.at(TokenKind::Map)
-        && p.cur.nth_is(1, TokenKind::LBrace)
-        && let Some(map_kw) = p.cur.eat::<ctx::Map>()
-        && let Some(l) = p.cur.eat::<punct::LBrace>()
-    {
-        return Ok(AnyExpr::Map(MapLiteral::parse(p, (Some(map_kw), l))));
-    }
     // `env.NAME` sugar; `env.get(…)` is an ordinary path.
     if p.cur.at(TokenKind::Env)
         && p.cur.nth_is(1, TokenKind::Dot)
@@ -651,7 +644,7 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     let map = p.cur.at(TokenKind::LBrace) && looks_like_map(p.cur);
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
         return Ok(if map {
-            AnyExpr::Map(MapLiteral::parse(p, (None, l)))
+            AnyExpr::Map(MapLiteral::parse(p, l))
         } else {
             AnyExpr::Block(block(p, l))
         });
@@ -843,14 +836,13 @@ impl Parse for ArrayLiteral {
 /// What may begin a map-literal member, for recovery.
 const MAP_MEMBER_START: KindSet = EXPR_START.union(KindSet::new(&[TokenKind::DotDotDot]));
 
-/// `{ k: v }` / `map { k: v }`: keys and values are expressions, colons
+/// `{ k: v }`: keys and values are expressions, colons
 /// required, commas canonical but omissible before an unambiguous next key.
 /// A member led by `...` is a spread: the entries of the map after it are
 /// copied in.
 impl Parse for MapLiteral {
-    type Head = (Option<Token!["map"]>, Token!["{"]);
-    fn parse(p: &mut Parser<'_, '_>, (map_kw, l): Self::Head) -> Id<Self> {
-        let mark = map_kw.map_or(Mark::of(l), Mark::of);
+    type Head = Token!["{"];
+    fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
         let entries = p.members(
             TokenKind::RBrace,
             STATEMENT_KEYWORD,
@@ -896,15 +888,7 @@ impl Parse for MapLiteral {
         );
         let entries = p.out.alloc_list(entries);
         let r = p.expect::<punct::RBrace>();
-        p.alloc(
-            mark,
-            MapLiteral {
-                map_kw,
-                l,
-                entries,
-                r,
-            },
-        )
+        p.alloc(Mark::of(l), MapLiteral { l, entries, r })
     }
 }
 

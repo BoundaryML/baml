@@ -116,10 +116,6 @@ fn a_comment_never_crosses_a_token_of_the_enclosing_node() {
         ["// c -> Trailing DocLine [OwnLine]"]
     );
     assert_eq!(
-        attachments("function f() -> map<string, int> {\n    map /* c */ { \"a\": 1 }\n}\n"),
-        ["/* c */ -> Dangling(after \"map\") MapLiteral [SameLine]"]
-    );
-    assert_eq!(
         attachments("function f() -> int {\n    return // c\n        5\n}\n"),
         ["// c -> Dangling(after \"return\") ReturnExpr [EndOfLine]"]
     );

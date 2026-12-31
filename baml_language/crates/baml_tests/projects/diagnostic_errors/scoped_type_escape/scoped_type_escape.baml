@@ -186,7 +186,7 @@ function outer_list_through_an_inner_variable(t: reflect.Type) -> unknown {
 }
 
 function outer_map_through_an_inner_variable(t: reflect.Type) -> unknown {
-    let m = map {}
+    let m = {}
     {
         let type T = t;
         let ys = []
@@ -196,12 +196,12 @@ function outer_map_through_an_inner_variable(t: reflect.Type) -> unknown {
     m
 }
 
-// A `map { … }` literal with entries carries the binding in its value type,
+// A `{ … }` literal with entries carries the binding in its value type,
 // so the block's value publishes it exactly as any other container would.
 function block_value_is_a_map_literal(t: reflect.Type) -> unknown {
     let escaped = {
         let type T = t;
-        map { "key": as_t<T>(1) }
+        { "key": as_t<T>(1) }
     }
     escaped
 }

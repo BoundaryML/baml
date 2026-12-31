@@ -300,7 +300,6 @@ fn token_macro_resolves_spellings_kinds_and_sets() {
         PhantomData::<Token!["function"]>,
         PhantomData::<Token<kw::Function>>,
     );
-    same(PhantomData::<Token!["map"]>, PhantomData::<Token<ctx::Map>>);
     same(
         PhantomData::<Token!["_"]>,
         PhantomData::<Token<ctx::Underscore>>,

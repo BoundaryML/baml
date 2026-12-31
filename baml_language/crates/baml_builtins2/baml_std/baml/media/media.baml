@@ -281,7 +281,7 @@ function _held_bytes(m: Media) -> uint8array? throws never {
 /// `source` is `url` when it has a URL, whose text is `value`; else `base64`,
 /// with the content as base64 text (empty when it holds none).
 function _to_json(m: Media, kind: string) -> root.json.json throws never {
-    let out: map<string, root.json.json> = map {};
+    let out: map<string, root.json.json> = {};
     out["kind"] = kind;
     if let url: string = m._url {
         out["source"] = "url";

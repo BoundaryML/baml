@@ -29,10 +29,6 @@ function isolatedLambda() -> void throws int[] {
     throw [1];
 }
 
-function wrongExplicitMapValue() -> void throws map<string, int> {
-    throw map {"value": "wrong"};
-}
-
-function wrongImplicitMapValue() -> void throws map<string, int> {
+function wrongMapValue() -> void throws map<string, int> {
     throw {"value": "wrong"};
 }

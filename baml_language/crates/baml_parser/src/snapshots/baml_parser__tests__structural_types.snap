@@ -31,7 +31,7 @@ SourceFile@0..116
       ret: UnionType@33..88
         first: PathType@33..52
           head: Name@33..36
-            token: Map "map" @33..36
+            token: Word "map" @33..36
           args: TypeArgs@36..52
             l: Less "<" @36..37
             args: PathType@37..43
