@@ -390,7 +390,7 @@ impl InferenceContext<'_> {
         !ty.has_infer() && !ty.has_error() && self.cached_equivalent(&ty, &Ty::null())
     }
 
-    /// The branches of an `if` / `if let`, after its condition, each under
+    /// The branches of an `if` / `if own`, after its condition, each under
     /// what the condition proves on its side.
     pub(super) fn infer_if_branches(
         &mut self,
@@ -441,7 +441,7 @@ impl InferenceContext<'_> {
         )
     }
 
-    /// The type of an `if` / `if let` with no `else`, given its branch.
+    /// The type of an `if` / `if own` with no `else`, given its branch.
     /// Where the `if` is observed it is an implicit unit, so its branch must
     /// be unit too. A branch that produces a value anyway is the author
     /// reading the `if` as one: that is the mistake reported, and the `if`
@@ -566,7 +566,7 @@ impl InferenceContext<'_> {
             self.carry_units(expr, units);
             ty
         };
-        // Before the block's `let type`s close: a task's error may name one.
+        // Before the block's `type`s close: a task's error may name one.
         if self
             .open_scopes
             .last()
@@ -961,9 +961,9 @@ impl InferenceContext<'_> {
                 let (_, facts) = self.check_condition(body, *condition);
                 self.infer_if_branches(body, expr, *then_branch, *else_branch, expected, &facts)
             }
-            // `if let PAT = scrut`: the branches follow the `If` arm under
+            // `if own PAT = scrut`: the branches follow the `If` arm under
             // what the match proves.
-            Expr::IfLet {
+            Expr::IfBinding {
                 pattern,
                 scrutinee,
                 then_branch,
@@ -980,7 +980,7 @@ impl InferenceContext<'_> {
             }
             Expr::Upcast { base, .. } => self.infer_upcast(body, expr, *base),
             Expr::GenericApply { base, .. } => {
-                // Value-position turbofish (`let f = identity<int>`): resolves
+                // Value-position turbofish (`own f = identity<int>`): resolves
                 // as a call's callee does, reading the type args written at
                 // THIS expression, minus the call. A resolved METHOD binds its
                 // receiver like any instance-accessed method value.

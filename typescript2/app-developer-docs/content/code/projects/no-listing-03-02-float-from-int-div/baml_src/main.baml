@@ -6,8 +6,8 @@
 // docs:endmeta
 // docs:start all
 function main() -> float {
-    let cents = 285;
-    let dollars: float = cents / 100;
+    own cents = 285;
+    own dollars: float = cents / 100;
     dollars
 }
 // docs:end all

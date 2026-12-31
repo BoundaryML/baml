@@ -466,14 +466,11 @@ fn item_name(tree: &FileTree, item: AnyItem) -> Option<Name> {
         AnyItem::Enum(id) => tree.get(id).name.ok()?,
         AnyItem::Interface(id) => tree.get(id).name.ok()?,
         AnyItem::TypeAlias(id) => tree.get(id).name.ok()?,
-        AnyItem::Let(id) => match tree.get(tree.get(id).stmt).pattern.ok()? {
+        AnyItem::Global(id) => match tree.get(tree.get(id).stmt).pattern.ok()? {
             baml_syntax::nodes::AnyPattern::Binding(pattern) => tree.get(pattern).name,
             _ => return None,
         },
-        AnyItem::ImplementsFor(_)
-        | AnyItem::TypeBinding(_)
-        | AnyItem::Test(_)
-        | AnyItem::Bogus(_) => return None,
+        AnyItem::ImplementsFor(_) | AnyItem::Test(_) | AnyItem::Bogus(_) => return None,
     };
     Some(Name::new(tree.token_text(tree.get(name).token.idx)))
 }

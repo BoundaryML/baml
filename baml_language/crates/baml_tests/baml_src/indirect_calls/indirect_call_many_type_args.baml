@@ -13,12 +13,12 @@ class IcHolder {
 function ic_invoke(cb: () -> string throws never) -> string throws never { cb() }
 
 test "function_value_with_eighteen_bound_type_args" {
-    let f = ic_pick18<int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, float, string>;
+    own f = ic_pick18<int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, float, string>;
     assert.equal(ic_invoke(f), "int|float|string")
 }
 
 test "bound_method_with_eighteen_bound_type_args" {
-    let h = IcHolder {};
-    let bm = h.pick18<int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool, string>;
+    own h = IcHolder {};
+    own bm = h.pick18<int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool, string>;
     assert.equal(ic_invoke(bm), "bool|string")
 }

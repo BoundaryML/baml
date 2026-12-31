@@ -9,7 +9,7 @@ test 42 {
 }
 
 testset "int_name" {
-  for (let i in [1, 2, 3]) {
+  for (own i in [1, 2, 3]) {
     test (5 + i) {
       null
     }

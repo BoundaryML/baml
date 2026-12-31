@@ -1986,10 +1986,10 @@ fn semantic_tokens_range_covers_a_subset() {
 }
 
 #[test]
-fn inlay_hints_appear_for_inferred_let_types() {
+fn inlay_hints_appear_for_inferred_variable_types() {
     let mut harness = Harness::new();
     harness.fs.add_project(&harness.ws);
-    let fixture = "function make_greeting() -> string { \"hi\" }\nfunction main() -> string {\n    let obvious = \"hi\"\n    let greeting = make_greeting()\n    greeting\n}\n";
+    let fixture = "function make_greeting() -> string { \"hi\" }\nfunction main() -> string {\n    own obvious = \"hi\"\n    own greeting = make_greeting()\n    greeting\n}\n";
     harness.fs.write(harness.ws.join("main.baml"), fixture);
     harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
     harness.settle();
@@ -2012,7 +2012,7 @@ fn inlay_hints_appear_for_inferred_let_types() {
     let type_hint = hints
         .iter()
         .find(|hint| hint["label"][0]["value"] == ": string")
-        .expect("clickable let-binding type hint");
+        .expect("clickable binding type hint");
     assert!(type_hint["label"][0]["location"].is_object());
     assert_eq!(
         hints.len(),
@@ -2025,7 +2025,7 @@ fn inlay_hints_appear_for_inferred_let_types() {
 fn inlay_hint_labels_link_to_type_and_parameter_definitions() {
     let mut harness = Harness::new();
     harness.fs.add_project(&harness.ws);
-    let fixture = "class File { name: string }\nfunction make_file() -> File { File { name: \"x\" } }\nfunction consume(file: File) -> string { file.name }\nfunction main() -> string { let chosen = make_file(); consume(chosen) }\n";
+    let fixture = "class File { name: string }\nfunction make_file() -> File { File { name: \"x\" } }\nfunction consume(file: File) -> string { file.name }\nfunction main() -> string { own chosen = make_file(); consume(chosen) }\n";
     harness.fs.write(harness.ws.join("main.baml"), fixture);
     harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
     harness.settle();

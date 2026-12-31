@@ -32,7 +32,7 @@ test "from writes declared names by default" {
 }
 
 test "from with aliased names uses aliases and leaves out skip fields" {
-    let j = baml.json.from(named(), naming = baml.json.Naming.Aliased);
+    own j = baml.json.from(named(), naming = baml.json.Naming.Aliased);
     assert.equal(baml.json.stringify(j), `{"headline":"Hi","tone":"calm"}`)
 }
 
@@ -49,7 +49,7 @@ test "stringify with aliased names uses aliases and leaves out skip fields" {
 
 function stringify_skipped_variant() -> string {
     baml.json.stringify(ApiTone.Hidden, naming = baml.json.Naming.Aliased) catch (e) {
-        let err: baml.json.SerializationError => err.message,
+        own err: baml.json.SerializationError => err.message,
     }
 }
 
@@ -59,7 +59,7 @@ test "stringify with aliased names rejects a skip enum variant" {
 }
 
 function to_named(j: json, naming: baml.json.Naming) -> string {
-    let n = baml.json.to<ApiNamed>(j, naming = naming);
+    own n = baml.json.to<ApiNamed>(j, naming = naming);
     `${n.title}|${n.tone}|[${n.note}]`
 }
 
@@ -72,7 +72,7 @@ test "to with aliased names reads aliases and holds empty values for skip fields
 }
 
 function decode_named(text: string) -> string {
-    let n = baml.json.decode<ApiNamed>(text, naming = baml.json.Naming.Aliased);
+    own n = baml.json.decode<ApiNamed>(text, naming = baml.json.Naming.Aliased);
     `${n.title}|${n.tone}|[${n.note}]`
 }
 
@@ -81,12 +81,12 @@ test "decode with aliased names reads aliases and holds empty values for skip fi
 }
 
 function to_error_path() -> string {
-    let j: json = { "headline": 5, "tone": "calm" };
+    own j: json = { "headline": 5, "tone": "calm" };
     {
         baml.json.to<ApiNamed>(j, naming = baml.json.Naming.Aliased);
         "decoded"
     } catch (e) {
-        let err: baml.json.DecodeError => err.path,
+        own err: baml.json.DecodeError => err.path,
     }
 }
 
@@ -95,8 +95,8 @@ function decode_error_path() -> string {
         baml.json.decode<ApiBox>(`{"items": [{"headline": "Hi", "tone": "Loud"}, {"headline": 5, "tone": "calm"}]}`, naming = baml.json.Naming.Aliased);
         "decoded"
     } catch (e) {
-        let err: baml.json.DecodeError => err.path,
-        let err: baml.json.ParseError => err.message,
+        own err: baml.json.DecodeError => err.path,
+        own err: baml.json.ParseError => err.message,
     }
 }
 
@@ -106,8 +106,8 @@ test "a decode error path names the JSON key" {
 }
 
 function round_trip_aliased() -> string {
-    let text = baml.json.stringify(named(), naming = baml.json.Naming.Aliased);
-    let back = baml.json.decode<ApiNamed>(text, naming = baml.json.Naming.Aliased);
+    own text = baml.json.stringify(named(), naming = baml.json.Naming.Aliased);
+    own back = baml.json.decode<ApiNamed>(text, naming = baml.json.Naming.Aliased);
     `${back.title}|${back.tone}|[${back.note}]`
 }
 
@@ -138,7 +138,7 @@ test "stringify keeps empty containers on one line when indenting" {
 
 function bad_indent(indent: int | string) -> string {
     baml.json.stringify([1], indent = indent) catch (e) {
-        let err: baml.json.SerializationError => err.reason,
+        own err: baml.json.SerializationError => err.reason,
     }
 }
 
@@ -191,7 +191,7 @@ test "stringify with omit_nulls leaves out null class fields only" {
 }
 
 test "from with omit_nulls leaves out null class fields at any depth" {
-    let j = baml.json.from({ "row": [optional_value()] }, omit_nulls = true);
+    own j = baml.json.from({ "row": [optional_value()] }, omit_nulls = true);
     assert.equal(
         baml.json.stringify(j),
         `{"row":[{"name":"Ada","tags":{"a":null},"items":[1,null],"data":{"x":null,"y":[null]}}]}`,
@@ -220,7 +220,7 @@ class ApiOuter {
 }
 
 test "an override owns its output under aliased names and omit_nulls" {
-    let outer = ApiOuter { outer_name: "o", custom: ApiCustom { inner_value: 1 }, gone: null };
+    own outer = ApiOuter { outer_name: "o", custom: ApiCustom { inner_value: 1 }, gone: null };
     assert.equal(
         baml.json.stringify(outer, naming = baml.json.Naming.Aliased, omit_nulls = true),
         `{"outerName":"o","customValue":{"inner_value":1,"missing":null}}`,
@@ -238,7 +238,7 @@ class ApiTwoCustom {
 }
 
 test "a skip field holding an override does not shift the overrides after it" {
-    let two = ApiTwoCustom { hidden: ApiCustom { inner_value: 1 }, shown: ApiCustom { inner_value: 2 } };
+    own two = ApiTwoCustom { hidden: ApiCustom { inner_value: 1 }, shown: ApiCustom { inner_value: 2 } };
     assert.equal(
         baml.json.stringify(two, naming = baml.json.Naming.Aliased),
         `{"shown":{"inner_value":2,"missing":null}}`,
@@ -270,7 +270,7 @@ class ApiEvent {
 }
 
 function decode_event() -> string {
-    let event = baml.json.decode<ApiEvent>(
+    own event = baml.json.decode<ApiEvent>(
         `{"at": "2024-01-02T03:04:05Z", "eventLabel": "launch"}`,
         naming = baml.json.Naming.Aliased,
     );
@@ -282,7 +282,7 @@ test "decode builds a field through its FromJson override" {
 }
 
 test "to builds a root through its FromJson override" {
-    let at = baml.json.to<baml.time.Instant>("2024-01-02T03:04:05Z");
+    own at = baml.json.to<baml.time.Instant>("2024-01-02T03:04:05Z");
     assert.equal(baml.json.stringify(at), `"2024-01-02T03:04:05Z"`)
 }
 
@@ -312,6 +312,6 @@ test "stringify writes an alias with aliased names" {
 // ─── B-1816: indent by a tab, as JSON.stringify(v, null, "\t") does ───────────
 
 test "stringify with a tab indent matches JavaScript" {
-    let doc: json = { "share": 1.5, "count": 3 };
+    own doc: json = { "share": 1.5, "count": 3 };
     assert.equal(baml.json.stringify(doc, indent = "\t"), "{\n\t\"share\": 1.5,\n\t\"count\": 3\n}")
 }

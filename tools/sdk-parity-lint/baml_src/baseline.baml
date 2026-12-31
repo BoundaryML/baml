@@ -4,12 +4,12 @@ function split_markdown_row(line: string, source: string) -> string[] {
             message: `invalid parity table row in ${source}: ${line}`,
         };
     }
-    let cells: string[] = [];
-    let current = "";
-    let escaped = false;
-    let index = 1;
+    own cells: string[] = [];
+    own current = "";
+    own escaped = false;
+    own index = 1;
     while (index < line.length() - 1) {
-        let char = line.slice(index, index + 1);
+        own char = line.slice(index, index + 1);
         if (escaped) {
             current += char;
             escaped = false;
@@ -41,9 +41,9 @@ function required_environments_from_cell(
     if (cell == "all") {
         return sdk_envs;
     }
-    let requested: map<string, bool> = {};
-    for (let value in cell.split(",")) {
-        let sdk_env = value.trim();
+    own requested: map<string, bool> = {};
+    for (own value in cell.split(",")) {
+        own sdk_env = value.trim();
         if (sdk_env.length() == 0) {
             throw baml.errors.ParseError {
                 message: `empty required environment set for ${sdk_test_id} in ${source}`,
@@ -54,10 +54,10 @@ function required_environments_from_cell(
                 message: `unknown required environment ${sdk_env} for ${sdk_test_id} in ${source}`,
             };
         }
-        let _ = requested.set(sdk_env, true);
+        own _ = requested.set(sdk_env, true);
     }
-    let ordered: string[] = [];
-    for (let sdk_env in sdk_envs) {
+    own ordered: string[] = [];
+    for (own sdk_env in sdk_envs) {
         if (requested.has(sdk_env)) {
             ordered.push(sdk_env);
         }
@@ -71,9 +71,9 @@ function required_environments_from_cell(
 }
 
 function parse_baseline(contents: string, source: string, sdk_envs: string[]) -> ParityReport {
-    let lines = contents.lines();
-    let header_index = -1;
-    let index = 0;
+    own lines = contents.lines();
+    own header_index = -1;
+    own index = 0;
     while (index < lines.length()) {
         if (lines[index].starts_with("| Test case |")) {
             header_index = index;
@@ -86,13 +86,13 @@ function parse_baseline(contents: string, source: string, sdk_envs: string[]) ->
             message: `baseline has no parity table: ${source}`,
         };
     }
-    let expected_header: string[] = ["Test case"];
-    for (let sdk_env in sdk_envs) {
+    own expected_header: string[] = ["Test case"];
+    for (own sdk_env in sdk_envs) {
         expected_header.push(sdk_env);
     }
     expected_header.push("Required in");
     expected_header.push("Reason");
-    let header = split_markdown_row(lines[header_index], source);
+    own header = split_markdown_row(lines[header_index], source);
     if (header != expected_header) {
         throw baml.errors.ParseError {
             message: `baseline environment columns do not match the configured matrix: ${source}`,
@@ -103,32 +103,32 @@ function parse_baseline(contents: string, source: string, sdk_envs: string[]) ->
             message: `baseline parity table has no separator row: ${source}`,
         };
     }
-    let separator = split_markdown_row(lines[header_index + 1], source);
+    own separator = split_markdown_row(lines[header_index + 1], source);
     if (separator.length() != expected_header.length()) {
         throw baml.errors.ParseError {
             message: `invalid baseline parity table separator: ${source}`,
         };
     }
-    for (let cell in separator) {
+    for (own cell in separator) {
         if (cell != "---") {
             throw baml.errors.ParseError {
                 message: `invalid baseline parity table separator: ${source}`,
             };
         }
     }
-    let rows: ParityRow[] = [];
-    let seen: map<string, bool> = {};
-    let required_gap_count = 0;
+    own rows: ParityRow[] = [];
+    own seen: map<string, bool> = {};
+    own required_gap_count = 0;
     index = header_index + 2;
     while (index < lines.length() && lines[index].starts_with("|")) {
-        let cells = split_markdown_row(lines[index], source);
+        own cells = split_markdown_row(lines[index], source);
         if (cells.length() != expected_header.length()) {
             throw baml.errors.ParseError {
                 message: `invalid baseline parity table width in ${source}: ${lines[index]}`,
             };
         }
-        let sdk_test_id = cells[0];
-        if let _separator: int = sdk_test_id.index_of("/") {} else {
+        own sdk_test_id = cells[0];
+        if own _separator: int = sdk_test_id.index_of("/") {} else {
             throw baml.errors.ParseError {
                 message: `invalid test ID in baseline ${source}: ${sdk_test_id}`,
             };
@@ -138,25 +138,25 @@ function parse_baseline(contents: string, source: string, sdk_envs: string[]) ->
                 message: `duplicate test ID in baseline ${source}: ${sdk_test_id}`,
             };
         }
-        let _ = seen.set(sdk_test_id, true);
-        let required_envs = required_environments_from_cell(
+        own _ = seen.set(sdk_test_id, true);
+        own required_envs = required_environments_from_cell(
             cells[cells.length() - 2],
             sdk_envs,
             sdk_test_id,
             source,
         );
-        let parity_cells: ParityCell[] = [];
-        let has_required_gap = false;
-        let env_index = 0;
+        own parity_cells: ParityCell[] = [];
+        own has_required_gap = false;
+        own env_index = 0;
         while (env_index < sdk_envs.length()) {
-            let marker = cells[env_index + 1];
+            own marker = cells[env_index + 1];
             if (marker != "y" && marker != "-") {
                 throw baml.errors.ParseError {
                     message: `invalid coverage cell for ${sdk_test_id} in baseline ${source}`,
                 };
             }
-            let present = marker == "y";
-            let required = array_contains(required_envs, sdk_envs[env_index]);
+            own present = marker == "y";
+            own required = array_contains(required_envs, sdk_envs[env_index]);
             if (required && !present) {
                 has_required_gap = true;
                 required_gap_count += 1;
@@ -194,15 +194,15 @@ function parity_pair_key(sdk_test_id: string, sdk_env: string) -> string {
 }
 
 function missing_pair_map(report: ParityReport) -> map<string, ParityPair> {
-    let pairs: map<string, ParityPair> = {};
-    for (let row in report.rows) {
-        for (let cell in row.cells) {
+    own pairs: map<string, ParityPair> = {};
+    for (own row in report.rows) {
+        for (own cell in row.cells) {
             if (cell.required && !cell.present) {
-                let pair = ParityPair {
+                own pair = ParityPair {
                     sdk_test_id: row.sdk_test_id,
                     sdk_env: cell.sdk_env,
                 };
-                let _ = pairs.set(parity_pair_key(pair.sdk_test_id, pair.sdk_env), pair);
+                own _ = pairs.set(parity_pair_key(pair.sdk_test_id, pair.sdk_env), pair);
             }
         }
     }
@@ -210,9 +210,9 @@ function missing_pair_map(report: ParityReport) -> map<string, ParityPair> {
 }
 
 function present_declaration_count(report: ParityReport) -> int {
-    let count = 0;
-    for (let row in report.rows) {
-        for (let cell in row.cells) {
+    own count = 0;
+    for (own row in report.rows) {
+        for (own cell in row.cells) {
             if (cell.present) {
                 count += 1;
             }
@@ -229,33 +229,33 @@ function sorted_pairs(pairs: ParityPair[]) -> ParityPair[] {
 }
 
 function compare_to_baseline(baseline: ParityReport, current: ParityReport) -> ParityComparison {
-    let baseline_missing = missing_pair_map(baseline);
-    let current_missing = missing_pair_map(current);
-    let regressions: ParityPair[] = [];
-    for (let key in current_missing.keys()) {
+    own baseline_missing = missing_pair_map(baseline);
+    own current_missing = missing_pair_map(current);
+    own regressions: ParityPair[] = [];
+    for (own key in current_missing.keys()) {
         if (!baseline_missing.has(key)) {
-            if let pair: ParityPair = current_missing.get(key) {
+            if own pair: ParityPair = current_missing.get(key) {
                 regressions.push(pair);
             }
         }
     }
-    let resolved: ParityPair[] = [];
-    for (let key in baseline_missing.keys()) {
+    own resolved: ParityPair[] = [];
+    for (own key in baseline_missing.keys()) {
         if (!current_missing.has(key)) {
-            if let pair: ParityPair = baseline_missing.get(key) {
+            if own pair: ParityPair = baseline_missing.get(key) {
                 resolved.push(pair);
             }
         }
     }
-    let current_by_id: map<string, ParityRow> = {};
-    for (let row in current.rows) {
-        let _ = current_by_id.set(row.sdk_test_id, row);
+    own current_by_id: map<string, ParityRow> = {};
+    for (own row in current.rows) {
+        own _ = current_by_id.set(row.sdk_test_id, row);
     }
-    let weakened: ParityPair[] = [];
-    for (let baseline_row in baseline.rows) {
+    own weakened: ParityPair[] = [];
+    for (own baseline_row in baseline.rows) {
         if (baseline_row.reason.length() > 0) {
-            if let current_row: ParityRow = current_by_id.get(baseline_row.sdk_test_id) {
-                for (let sdk_env in baseline_row.required_envs) {
+            if own current_row: ParityRow = current_by_id.get(baseline_row.sdk_test_id) {
+                for (own sdk_env in baseline_row.required_envs) {
                     if (!array_contains(current_row.required_envs, sdk_env)) {
                         weakened.push(ParityPair {
                             sdk_test_id: baseline_row.sdk_test_id,
@@ -269,9 +269,9 @@ function compare_to_baseline(baseline: ParityReport, current: ParityReport) -> P
     regressions = sorted_pairs(regressions);
     resolved = sorted_pairs(resolved);
     weakened = sorted_pairs(weakened);
-    let baseline_present_count = present_declaration_count(baseline);
-    let current_present_count = present_declaration_count(current);
-    let outcome = if (
+    own baseline_present_count = present_declaration_count(baseline);
+    own current_present_count = present_declaration_count(current);
+    own outcome = if (
         current.required_gap_count > baseline.required_gap_count
             || current_present_count < baseline_present_count
             || weakened.length() > 0

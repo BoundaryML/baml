@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type annotations needed: the type of this value must be known before accessing `abs`
     ╭─[receiver_type_must_be_known.baml:11:22]
- 11 │     let g = (a) -> { a.abs() };
+ 11 │     own g = (a) -> { a.abs() };
     ·                      ─────
     ╰────
 
@@ -14,7 +14,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type annotations needed: the type of this value must be known before accessing `x`
     ╭─[receiver_type_must_be_known.baml:17:22]
- 17 │     let g = (a) -> { a.x };
+ 17 │     own g = (a) -> { a.x };
     ·                      ───
     ╰────
 
@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type annotations needed: the type of this value must be known before accessing `abs`
     ╭─[receiver_type_must_be_known.baml:23:13]
- 23 │     let r = xs[0].abs();
+ 23 │     own r = xs[0].abs();
     ·             ─────────
     ╰────
 

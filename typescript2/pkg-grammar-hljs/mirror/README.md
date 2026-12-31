@@ -2,7 +2,7 @@
 
 A [highlight.js](https://highlightjs.org) third-party language definition for [BAML](https://github.com/BoundaryML/baml), published as [`@boundaryml/baml-highlightjs`](https://www.npmjs.com/package/@boundaryml/baml-highlightjs).
 
-It highlights the full BAML surface: declaration blocks (`class`, `enum`, `interface`, `function`, `test`, `testset`), expression bodies (`let` / `const` / `if` / `match` / `for` / `while` / `spawn` / `defer`), attributes (`@alias(...)`), `env.VAR` references, and all BAML string forms — including `${ ... }` interpolation inside backtick strings.
+It highlights the full BAML surface: declaration blocks (`class`, `enum`, `interface`, `function`, `test`, `testset`), expression bodies (`own` / `if` / `match` / `for` / `while` / `spawn` / `defer`), attributes (`@alias(...)`), `env.VAR` references, and all BAML string forms — including `${ ... }` interpolation inside backtick strings.
 
 ## Install
 

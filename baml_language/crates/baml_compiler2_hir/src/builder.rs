@@ -25,7 +25,7 @@ use crate::{
     ids::LocalItemId,
     item_data::ScopeOwner,
     item_tree::{ItemEntry, ItemSource, impl_head_name},
-    loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    loc::{ClassLoc, EnumLoc, FunctionLoc, GlobalLoc, ImplLoc, InterfaceLoc, TypeAliasLoc},
     scope::{FileScopeId, Scope, ScopeId, ScopeKind},
     semantic_index::{
         BindingId, DefinitionSite, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex,
@@ -233,7 +233,7 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.reject_root_name(name, name_span);
         let contributions = &mut self.index.symbol_contributions;
         let namespace = match definition {
-            Definition::Function(_) | Definition::Let(_) => &mut contributions.values,
+            Definition::Function(_) | Definition::Global(_) => &mut contributions.values,
             _ => &mut contributions.types,
         };
         namespace.push((
@@ -254,7 +254,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             ast::Item::Class(c) => self.lower_class(c, index),
             ast::Item::Enum(e) => self.lower_enum(e, index),
             ast::Item::TypeAlias(ta) => self.lower_type_alias(ta, index),
-            ast::Item::Let(l) => self.lower_let(l, index),
+            ast::Item::Global(l) => self.lower_global(l, index),
             ast::Item::Interface(i) => self.lower_interface(i, index),
             ast::Item::ImplementsFor(imp) => self.lower_implements_for(imp, index),
         }
@@ -443,10 +443,10 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.pop_scope();
     }
 
-    fn lower_let(&mut self, l: &ast::LetDef, index: usize) {
-        let loc = self.alloc(&l.name, LetLoc::new, ItemSource::Item(index), None);
-        self.contribute(&l.name, l.name_span, Definition::Let(loc));
-        self.push_item_scope(loc, ScopeKind::Let, Some(l.name.clone()), l.span);
+    fn lower_global(&mut self, l: &ast::GlobalDef, index: usize) {
+        let loc = self.alloc(&l.name, GlobalLoc::new, ItemSource::Item(index), None);
+        self.contribute(&l.name, l.name_span, Definition::Global(loc));
+        self.push_item_scope(loc, ScopeKind::Global, Some(l.name.clone()), l.span);
         if let Some((ref body, ref source_map)) = l.initializer {
             self.walk_expr_body(body, source_map);
         }

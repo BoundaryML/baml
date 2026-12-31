@@ -210,7 +210,7 @@ fn part_name(node: NodeKind, field: &'static str) -> &'static str {
         (K::UnionType | K::UnionPattern, "first" | "ty" | "pattern" | "pipe") => "members",
         (K::PathExpr | K::PathType | K::DottedName, "name" | "dot") => "segments",
         (K::ArrayLiteral, "value" | "comma") => "elements",
-        (K::IfExpr | K::IfLetExpr, "body") | (K::LetStmt | K::TypeBindingStmt, "block") => {
+        (K::IfExpr | K::IfBindingExpr, "body") | (K::BindingStmt | K::TypeBindingStmt, "block") => {
             "else_branch"
         }
         (K::Arg, "name") => "label",

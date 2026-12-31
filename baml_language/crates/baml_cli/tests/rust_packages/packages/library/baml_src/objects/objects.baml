@@ -115,35 +115,35 @@ testset "reading objects" {
         assert.equal(friend_name(user("Ada", friend = user("Bob"))), "Bob")
     }
     test "gives back the same object, not a copy" {
-        let ada = user("Ada", age = 30);
-        let bob = user("Bob", age = 40);
-        let result = older(ada, bob);
+        own ada = user("Ada", age = 30);
+        own bob = user("Bob", age = 40);
+        own result = older(ada, bob);
         result.name = "changed";
         assert.equal(bob.name, "changed")
     }
     test "lists and maps of objects" {
-        let ada = user("Ada", age = 30);
-        let kid = user("Kid", age = 3);
-        let adults = grown_up([ada, kid, user("Unknown")]);
+        own ada = user("Ada", age = 30);
+        own kid = user("Kid", age = 3);
+        own adults = grown_up([ada, kid, user("Unknown")]);
         assert.equal(adults.length(), 1);
         adults[0].tags.push("same object");
         assert.equal(ada.tags, ["same object"]);
         assert.equal(by_name([ada, kid]).get("Kid")?.age, 3);
-        let team = Team {
+        own team = Team {
             name: "t",
             members: [ada, kid],
         };
         assert.equal(total({ "a": team, "b": team }), 4)
     }
     test "new objects inside new objects" {
-        let team = new_team("new", 2);
+        own team = new_team("new", 2);
         assert.equal(team.name, "new");
         assert.equal(team.members.length(), 2);
         assert.equal(team.members[1].name, "member 1");
         assert.equal(team.members[1].friend?.name, "member 0")
     }
     test "fields named like Rust methods" {
-        let result = odd(Odd {
+        own result = odd(Odd {
             type: "t",
             read: 1,
             clone: 2,
@@ -167,7 +167,7 @@ testset "reading objects" {
         assert.equal(type_of(1.5), "something else")
     }
     test "a function with an optional parameter" {
-        let same = same_function(add);
+        own same = same_function(add);
         assert.equal(same(1), 11);
         assert.equal(same(1, more = 2), 3)
     }
@@ -175,7 +175,7 @@ testset "reading objects" {
         assert.equal(json_size({ "errors": [1, 2, 3] }), 3);
         assert.equal(json_size([1]), 1);
         assert.equal(json_size(null), 0);
-        let wrapped: json = { "n": 1, "list": [true, null, 2.5, "x"] };
+        own wrapped: json = { "n": 1, "list": [true, null, 2.5, "x"] };
         assert.equal(json_wrap(wrapped), { "wrapped": wrapped, "size": 2 })
     }
 }
@@ -184,9 +184,9 @@ testset "generics" {
     test "returns the caller's type" {
         assert.equal(first([1, 2]), 1);
         assert.equal(first(["a"]), "a");
-        let ada = user("Ada");
+        own ada = user("Ada");
         assert.equal(first([ada])?.name, "Ada");
-        let empty: int[] = [];
+        own empty: int[] = [];
         assert.equal(first(empty), null)
     }
     test "as a function value" {
@@ -204,7 +204,7 @@ testset "generics" {
 
 testset "writing objects" {
     test "fields" {
-        let ada = user("Ada");
+        own ada = user("Ada");
         assert.equal(rename(ada, "Grace"), "Ada");
         assert.equal(ada.name, "Grace");
         set_friend(ada, ada);
@@ -213,20 +213,20 @@ testset "writing objects" {
         assert.equal(ada.friend, null)
     }
     test "lists" {
-        let numbers = [1, 2, 3];
+        own numbers = [1, 2, 3];
         assert.equal(edit_list(numbers), 3);
         assert.equal(numbers, [0, 10, 2]);
-        let empty: int[] = [];
+        own empty: int[] = [];
         assert.equal(edit_list(empty), null);
         assert.equal(empty, [0])
     }
     test "maps" {
-        let counts = { "a": 1, "b": 2 };
+        own counts = { "a": 1, "b": 2 };
         assert.equal(edit_map(counts), 1);
         assert.equal(counts, { "b": 2, "new": 3 })
     }
     test "many new objects, so that the collector runs" {
-        let users = make_users(5000);
+        own users = make_users(5000);
         assert.equal(users.length(), 5000);
         assert.equal(users[4999].name, "user 4999");
         assert.equal(users[4999].friend?.name, "user 4998")
@@ -235,18 +235,18 @@ testset "writing objects" {
 
 testset "panics" {
     test "for a map key that Rust cannot compare" {
-        let counts: map<Key, int> = {};
+        own counts: map<Key, int> = {};
         counts.set(Key { id: 1 }, 1);
-        let message = { remove_key(counts, Key { id: 1 }).to_string() } catch_all_panics (e) {
-            let p: baml.panics.UserPanic => p.message,
+        own message = { remove_key(counts, Key { id: 1 }).to_string() } catch_all_panics (e) {
+            own p: baml.panics.UserPanic => p.message,
             _ => "another error",
         };
         assert.is_true(message.includes("as a key of a BAML map"));
         assert.equal(counts.length(), 1)
     }
     test "for a value of another type" {
-        let message = { replace([1, 2], "text").to_string() } catch_all_panics (e) {
-            let p: baml.panics.UserPanic => p.message,
+        own message = { replace([1, 2], "text").to_string() } catch_all_panics (e) {
+            own p: baml.panics.UserPanic => p.message,
             _ => "another error",
         };
         assert.is_true(message.includes("int"));

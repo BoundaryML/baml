@@ -3,18 +3,18 @@ function diagnostics(source: string) -> reflect.Diagnostic[] throws never {
 }
 
 function unreachable_branch(source: string, condition: string) -> void throws never {
-    let warnings = diagnostics(source);
+    own warnings = diagnostics(source);
     assert.equal(warnings.length(), 1);
-    let warning = warnings[0];
+    own warning = warnings[0];
     assert.equal(warning.code, "E0167");
     assert.equal(warning.severity, "warning");
     assert.equal(warning.phase, "type");
-    let primary = warning.annotations.find((annotation) -> {
+    own primary = warning.annotations.find((annotation) -> {
         annotation.is_primary
     })
         ?? baml.sys.panic("missing condition annotation");
     assert.equal(source.slice(primary.span.start, primary.span.end), condition);
-    let branch = warning.annotations.find((annotation) -> {
+    own branch = warning.annotations.find((annotation) -> {
         !annotation.is_primary
     })
         ?? baml.sys.panic("missing unreachable branch annotation");
@@ -23,12 +23,12 @@ function unreachable_branch(source: string, condition: string) -> void throws ne
 }
 
 function unreachable_statement(source: string) -> void throws never {
-    let warnings = diagnostics(source).filter((warning) -> {
+    own warnings = diagnostics(source).filter((warning) -> {
         warning.code == "E0146"
     });
     assert.equal(warnings.length(), 1);
     assert.equal(warnings[0].severity, "warning");
-    let primary = warnings[0].annotations.find((annotation) -> {
+    own primary = warnings[0].annotations.find((annotation) -> {
         annotation.is_primary
     })
         ?? baml.sys.panic("missing unreachable statement annotation");
@@ -36,7 +36,7 @@ function unreachable_statement(source: string) -> void throws never {
 }
 
 test "truthy literals identify the unreachable else branch" {
-    for (let condition in ["true", "1", "\"nonempty\""]) {
+    for (own condition in ["true", "1", "\"nonempty\""]) {
         unreachable_branch(
             `function main() -> string { if (${condition}) { "taken" } else { "unreachable" } }`,
             condition,
@@ -45,7 +45,7 @@ test "truthy literals identify the unreachable else branch" {
 }
 
 test "falsy literals identify the unreachable then branch" {
-    for (let condition in ["false", "null", "0", "\"\""]) {
+    for (own condition in ["false", "null", "0", "\"\""]) {
         unreachable_branch(
             `function main() -> string { if (${condition}) { "unreachable" } else { "taken" } }`,
             condition,
@@ -85,11 +85,11 @@ test "narrowed local types identify unreachable branches" {
 test "an always truthy loop condition is a finding only when the loop never ends" {
     assert.equal(diagnostics(`function main(flag: bool) -> int { while (flag || true) { break; } 0 }`).length(), 0);
     assert.equal(diagnostics(`function main() -> int { while (true) { break; } 0 }`).length(), 0);
-    let source = `function main(flag: bool) -> int { while (flag || true) {} 0 }`;
-    let warnings = diagnostics(source);
+    own source = `function main(flag: bool) -> int { while (flag || true) {} 0 }`;
+    own warnings = diagnostics(source);
     assert.equal(warnings.length(), 1);
     assert.equal(warnings[0].code, "E0146");
-    let reason = warnings[0].annotations.find((annotation) -> {
+    own reason = warnings[0].annotations.find((annotation) -> {
         !annotation.is_primary
     })
         ?? baml.sys.panic("missing never-ending loop annotation");
@@ -98,11 +98,11 @@ test "an always truthy loop condition is a finding only when the loop never ends
 }
 
 test "an always falsy loop condition leaves the body unreachable" {
-    let source = `function main() -> int { while (false) { 1; } 0 }`;
-    let warnings = diagnostics(source);
+    own source = `function main() -> int { while (false) { 1; } 0 }`;
+    own warnings = diagnostics(source);
     assert.equal(warnings.length(), 1);
     assert.equal(warnings[0].code, "E0167");
-    let body = warnings[0].annotations.find((annotation) -> {
+    own body = warnings[0].annotations.find((annotation) -> {
         !annotation.is_primary
     })
         ?? baml.sys.panic("missing loop body annotation");
@@ -110,12 +110,12 @@ test "an always falsy loop condition leaves the body unreachable" {
 }
 
 test "always truthy conditions warn even without an else branch" {
-    let source = `function main() -> void { if (true) {} }`;
-    let warnings = diagnostics(source);
+    own source = `function main() -> void { if (true) {} }`;
+    own warnings = diagnostics(source);
     assert.equal(warnings.length(), 1);
     assert.equal(warnings[0].code, "E0167");
     assert.equal(warnings[0].severity, "warning");
-    let primary = warnings[0].annotations.find((annotation) -> {
+    own primary = warnings[0].annotations.find((annotation) -> {
         annotation.is_primary
     })
         ?? baml.sys.panic("missing condition annotation");
@@ -123,24 +123,24 @@ test "always truthy conditions warn even without an else branch" {
 }
 
 test "constant match guards warn and label impossible arms" {
-    let source = `
+    own source = `
         function main(value: int) -> string {
-            match (value) { let n if false => "unreachable", _ => "taken" }
+            match (value) { own n if false => "unreachable", _ => "taken" }
         }
     `;
-    let warnings = diagnostics(source);
+    own warnings = diagnostics(source);
     assert.equal(warnings.length(), 1);
     assert.equal(warnings[0].code, "E0167");
-    let arm = warnings[0].annotations.find((annotation) -> {
+    own arm = warnings[0].annotations.find((annotation) -> {
         !annotation.is_primary
     })
         ?? baml.sys.panic("missing unreachable match arm annotation");
     assert.equal(arm.message, "this match arm is unreachable");
     assert.is_true(source.slice(arm.span.start, arm.span.end).includes("unreachable"));
-    let truthy = diagnostics(
+    own truthy = diagnostics(
         `
             function main(value: int) -> string {
-                match (value) { let n if true => "taken", _ => "fallback" }
+                match (value) { own n if true => "taken", _ => "fallback" }
             }
         `,
     );
@@ -152,10 +152,10 @@ test "constant match guards warn and label impossible arms" {
 }
 
 test "compound boolean conditions identify unreachable branches" {
-    for (let condition in ["!true", "flag && false", "!(flag || true)"]) {
-        let source = `function main(flag: bool) -> string { if (${condition}) { "unreachable" } else { "taken" } }`;
-        let warnings = diagnostics(source);
-        let warning = warnings.find((warning) -> {
+    for (own condition in ["!true", "flag && false", "!(flag || true)"]) {
+        own source = `function main(flag: bool) -> string { if (${condition}) { "unreachable" } else { "taken" } }`;
+        own warnings = diagnostics(source);
+        own warning = warnings.find((warning) -> {
             warning.annotations.some((annotation) -> {
                 annotation.message == "this branch is unreachable"
             })
@@ -168,7 +168,7 @@ test "compound boolean conditions identify unreachable branches" {
 
 test "constant comparisons identify unreachable branches" {
     for (
-        let condition in [
+        own condition in [
             "1 == 1",
             "1 < 2",
             "2 >= 1",
@@ -183,7 +183,7 @@ test "constant comparisons identify unreachable branches" {
             condition,
         );
     }
-    for (let condition in ["1 != 1", "true == false"]) {
+    for (own condition in ["1 != 1", "true == false"]) {
         unreachable_branch(
             `function main() -> string { if (${condition}) { "unreachable" } else { "taken" } }`,
             condition,
@@ -192,11 +192,11 @@ test "constant comparisons identify unreachable branches" {
 }
 
 test "false while conditions identify the unreachable loop body" {
-    let source = `function main() -> int { while (false) { let unreachable = 1; } 0 }`;
-    let warnings = diagnostics(source);
+    own source = `function main() -> int { while (false) { own unreachable = 1; } 0 }`;
+    own warnings = diagnostics(source);
     assert.equal(warnings.length(), 1);
     assert.equal(warnings[0].code, "E0167");
-    let body = warnings[0].annotations.find((annotation) -> {
+    own body = warnings[0].annotations.find((annotation) -> {
         !annotation.is_primary
     })
         ?? baml.sys.panic("missing unreachable loop annotation");
@@ -205,8 +205,8 @@ test "false while conditions identify the unreachable loop body" {
 }
 
 test "short circuiting identifies the unevaluated operand" {
-    for (let condition in ["true || predicate()", "false && predicate()"]) {
-        let warnings = diagnostics(
+    for (own condition in ["true || predicate()", "false && predicate()"]) {
+        own warnings = diagnostics(
             `
                 function predicate() -> bool { false }
                 function main() -> bool { ${condition} }
@@ -223,8 +223,8 @@ test "short circuiting identifies the unevaluated operand" {
 }
 
 test "return throw and never returning calls identify unreachable statements" {
-    for (let exit in ["return 1;", "throw \"boom\";", "baml.sys.panic(\"boom\");"]) {
-        unreachable_statement(`function main() -> int { ${exit} let unreachable = 2; unreachable }`);
+    for (own exit in ["return 1;", "throw \"boom\";", "baml.sys.panic(\"boom\");"]) {
+        unreachable_statement(`function main() -> int { ${exit} own unreachable = 2; unreachable }`);
     }
 }
 
@@ -233,7 +233,7 @@ test "exiting both branches makes subsequent code unreachable" {
         `
             function main(flag: bool) -> int {
                 if (flag) { return 1; } else { return 2; }
-                let unreachable = 3;
+                own unreachable = 3;
                 unreachable
             }
         `,
@@ -241,11 +241,11 @@ test "exiting both branches makes subsequent code unreachable" {
 }
 
 test "break and continue identify unreachable loop statements" {
-    for (let exit in ["break;", "continue;"]) {
+    for (own exit in ["break;", "continue;"]) {
         unreachable_statement(
             `
                 function main(flag: bool) -> int {
-                    while (flag) { ${exit} let unreachable = 3; }
+                    while (flag) { ${exit} own unreachable = 3; }
                     0
                 }
             `,
@@ -258,7 +258,7 @@ test "infinite loops make subsequent code unreachable" {
         `
             function main() -> int {
                 while (true) {}
-                let unreachable = 3;
+                own unreachable = 3;
                 unreachable
             }
         `,
@@ -288,8 +288,8 @@ test "creating closures and spawned work does not exit the enclosing function" {
         diagnostics(
             `
                 function main() -> int {
-                    let callback = () -> int { return 1; };
-                    let worker = spawn { throw "boom"; };
+                    own callback = () -> int { return 1; };
+                    own worker = spawn { throw "boom"; };
                     callback()
                 }
             `,
@@ -301,14 +301,14 @@ test "creating closures and spawned work does not exit the enclosing function" {
 
 test "loop mutation and shared field writes do not prove constant conditions" {
     for (
-        let source in [
-            `function main() -> int { let flag = true; while (flag) { flag = false; } 7 }`,
-            `function main() -> int { let flag = true; flag = true; while (flag) { flag = false; } 7 }`,
+        own source in [
+            `function main() -> int { own flag = true; while (flag) { flag = false; } 7 }`,
+            `function main() -> int { own flag = true; flag = true; while (flag) { flag = false; } 7 }`,
             `
                 class Holder { value: Holder? }
                 function main(holder: Holder) -> int {
                     holder.value = holder;
-                    let worker = spawn { holder.value = null; };
+                    own worker = spawn { holder.value = null; };
                     await worker;
                     if (holder.value) { 1 } else { 0 }
                 }

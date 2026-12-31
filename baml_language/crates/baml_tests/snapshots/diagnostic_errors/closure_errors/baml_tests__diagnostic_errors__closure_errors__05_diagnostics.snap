@@ -31,7 +31,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[closure_errors.baml:33:44]
- 33 │   let inc: (Counter) -> int throws never = c.increment;
+ 33 │   own inc: (Counter) -> int throws never = c.increment;
     ·                                            ─────┬─────
     ·                                                 ╰── expected `(Counter) -> int throws never`, found `() -> int throws never`
     ╰────
@@ -40,7 +40,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[closure_errors.baml:39:38]
- 39 │   let f: () -> string throws never = Employee.full_name;
+ 39 │   own f: () -> string throws never = Employee.full_name;
     ·                                      ─────────┬────────
     ·                                               ╰── expected `() -> string throws never`, found `(self: Employee) -> string throws never`
     ╰────

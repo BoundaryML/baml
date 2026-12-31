@@ -10,13 +10,13 @@ function must_url(s: string) -> baml.url.Url throws never {
 // ─── parsing and joining ──────────────────────────────────────────────────────
 
 test "parse_normalizes_scheme_host_and_default_port" {
-    let base = must_url("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
+    own base = must_url("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
     assert.equal(base.to_string(), "https://example.com/docs/v1/guide.html")
 }
 
 test "join_resolves_dot_dot_and_appends_query_pairs" {
-    let base = must_url("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
-    let api = (base.join("../v2/items") catch (_) {
+    own base = must_url("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
+    own api = (base.join("../v2/items") catch (_) {
         baml.url.Error => baml.sys.panic("join failed"),
     })
         .append_query_pair("tag", "a&b")
@@ -25,15 +25,15 @@ test "join_resolves_dot_dot_and_appends_query_pairs" {
 }
 
 test "parse_with_base_resolves_a_relative_reference" {
-    let base = must_url("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
-    let rel = baml.url.parse("../other", base = base) catch (_) {
+    own base = must_url("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
+    own rel = baml.url.parse("../other", base = base) catch (_) {
         baml.url.Error => baml.sys.panic("parse with base failed"),
     };
     assert.equal(rel.as_str(), "https://example.com/docs/other")
 }
 
 test "try_parse_and_is_valid" {
-    let base = must_url("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
+    own base = must_url("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
     assert.is_true(baml.url.try_parse("https://ok.test") != null);
     assert.is_true(baml.url.try_parse("not a url") == null);
     assert.equal(baml.url.try_parse("/x", base = base)?.as_str(), "https://example.com/x");
@@ -43,8 +43,8 @@ test "try_parse_and_is_valid" {
 }
 
 test "parse_error_carries_kind_message_and_input" {
-    let described = {
-        let _ = baml.url.parse("/no-base");
+    own described = {
+        own _ = baml.url.parse("/no-base");
         "none"
     } catch (e) {
         baml.url.Error => `${e.kind}|${e.to_string().length() > 0}|${e.input}`,
@@ -55,33 +55,33 @@ test "parse_error_carries_kind_message_and_input" {
 // ─── hosts ────────────────────────────────────────────────────────────────────
 
 test "internationalized_domain_is_punycoded" {
-    let idn = must_url("https://MÜNCHEN.de");
+    own idn = must_url("https://MÜNCHEN.de");
     assert.equal(idn.as_str(), "https://xn--mnchen-3ya.de/");
-    let name = match (idn.host()) {
-        let d: baml.url.Domain => d.name,
+    own name = match (idn.host()) {
+        own d: baml.url.Domain => d.name,
         _ => "bad",
     };
     assert.equal(name, "xn--mnchen-3ya.de")
 }
 
 test "short_ipv4_host_is_expanded" {
-    let v4 = must_url("http://127.1:80/a");
-    let text = match (v4.host()) {
-        let ip: baml.url.Ipv4 => ip.to_string(),
+    own v4 = must_url("http://127.1:80/a");
+    own text = match (v4.host()) {
+        own ip: baml.url.Ipv4 => ip.to_string(),
         _ => "bad",
     };
     assert.equal(text, "127.0.0.1")
 }
 
 test "ipv6_hosts_are_compressed_and_bracketed" {
-    let v6 = must_url("http://[2001:0db8:0000:0000::1]:8080/");
-    let v6_lo = must_url("http://[::1]/");
-    let long = match (v6.host()) {
-        let ip: baml.url.Ipv6 => `${ip.address()}/${ip.to_string()}`,
+    own v6 = must_url("http://[2001:0db8:0000:0000::1]:8080/");
+    own v6_lo = must_url("http://[::1]/");
+    own long = match (v6.host()) {
+        own ip: baml.url.Ipv6 => `${ip.address()}/${ip.to_string()}`,
         _ => "bad",
     };
-    let lo = match (v6_lo.host()) {
-        let ip: baml.url.Ipv6 => `${ip.address()}/${ip.to_string()}`,
+    own lo = match (v6_lo.host()) {
+        own ip: baml.url.Ipv6 => `${ip.address()}/${ip.to_string()}`,
         _ => "bad",
     };
     assert.equal(long, "2001:db8::1/[2001:db8::1]");
@@ -89,21 +89,21 @@ test "ipv6_hosts_are_compressed_and_bracketed" {
 }
 
 test "hosts_compare_and_equate" {
-    let d1 = baml.url.Domain { name: "a.com" };
-    let d2 = baml.url.Domain { name: "b.com" };
-    let ip1 = baml.url.Ipv4 { octets: (10, 0, 0, 1) };
-    let ip2 = baml.url.Ipv4 { octets: (127, 0, 0, 1) };
+    own d1 = baml.url.Domain { name: "a.com" };
+    own d2 = baml.url.Domain { name: "b.com" };
+    own ip1 = baml.url.Ipv4 { octets: (10, 0, 0, 1) };
+    own ip2 = baml.url.Ipv4 { octets: (127, 0, 0, 1) };
     assert.is_true(d1 < d2);
     assert.is_true(ip1 < ip2);
     assert.is_true(d1 == baml.url.Domain { name: "a.com" })
 }
 
 test "parse_host_reads_a_short_ipv4" {
-    let host = baml.url.parse_host("127.1") catch (_) {
+    own host = baml.url.parse_host("127.1") catch (_) {
         baml.url.Error => baml.sys.panic("parse_host failed"),
     };
-    let text = match (host) {
-        let ip: baml.url.Ipv4 => ip.to_string(),
+    own text = match (host) {
+        own ip: baml.url.Ipv4 => ip.to_string(),
         _ => "bad",
     };
     assert.equal(text, "127.0.0.1")
@@ -112,12 +112,12 @@ test "parse_host_reads_a_short_ipv4" {
 // ─── origins ──────────────────────────────────────────────────────────────────
 
 test "tuple_origins_ignore_path_query_and_default_port" {
-    let a = must_url("HTTPS://EXAMPLE.COM:443/a");
-    let b = must_url("https://example.com/b?x=1");
-    let c = must_url("https://example.com:8443/b");
-    let blob = must_url("blob:https://example.com/uuid-1");
-    let oa = a.origin();
-    let oc = c.origin();
+    own a = must_url("HTTPS://EXAMPLE.COM:443/a");
+    own b = must_url("https://example.com/b?x=1");
+    own c = must_url("https://example.com:8443/b");
+    own blob = must_url("blob:https://example.com/uuid-1");
+    own oa = a.origin();
+    own oc = c.origin();
     assert.is_true(oa.is_tuple());
     assert.is_true(!oa.is_opaque());
     assert.is_true(oa == b.origin());
@@ -131,10 +131,10 @@ test "tuple_origins_ignore_path_query_and_default_port" {
 }
 
 test "opaque_origins_are_only_equal_to_themselves" {
-    let of1 = must_url("file:///tmp/a").origin();
-    let of2 = must_url("file:///tmp/a").origin();
-    let od = must_url("data:text/plain,hi").origin();
-    let om = must_url("mailto:a@example.com").origin();
+    own of1 = must_url("file:///tmp/a").origin();
+    own of2 = must_url("file:///tmp/a").origin();
+    own od = must_url("data:text/plain,hi").origin();
+    own om = must_url("mailto:a@example.com").origin();
     assert.is_true(of1.is_opaque());
     assert.is_true(!of1.is_tuple());
     assert.equal(of1.scheme(), null);
@@ -149,11 +149,11 @@ test "opaque_origins_are_only_equal_to_themselves" {
 }
 
 test "origins_as_map_keys" {
-    let oa = must_url("HTTPS://EXAMPLE.COM:443/a").origin();
-    let ob = must_url("https://example.com/b?x=1").origin();
-    let of1 = must_url("file:///tmp/a").origin();
-    let of2 = must_url("file:///tmp/a").origin();
-    let omap: map<baml.url.Origin, string> = {};
+    own oa = must_url("HTTPS://EXAMPLE.COM:443/a").origin();
+    own ob = must_url("https://example.com/b?x=1").origin();
+    own of1 = must_url("file:///tmp/a").origin();
+    own of2 = must_url("file:///tmp/a").origin();
+    own omap: map<baml.url.Origin, string> = {};
     omap[oa] = "example";
     omap[of1] = "file1";
     assert.equal(omap.get(ob), "example");
@@ -168,8 +168,8 @@ function url_with_parts() -> baml.url.Url {
 }
 
 test "userinfo_fragment_and_path_segments" {
-    let u = url_with_parts();
-    let segs = u.path_segments() ?? [];
+    own u = url_with_parts();
+    own segs = u.path_segments() ?? [];
     assert.equal(u.username(), "user");
     assert.equal(u.password(), "pass");
     assert.equal(u.fragment(), "frag");
@@ -178,7 +178,7 @@ test "userinfo_fragment_and_path_segments" {
 }
 
 test "cannot_be_a_base_urls_have_no_path_segments" {
-    let mailto = must_url("mailto:a@example.com");
+    own mailto = must_url("mailto:a@example.com");
     assert.is_true(mailto.cannot_be_a_base());
     assert.equal(mailto.path_segments(), null)
 }
@@ -189,8 +189,8 @@ test "absent_and_empty_query_differ" {
 }
 
 test "query_pairs_decode_plus_and_keep_order" {
-    let u = url_with_parts();
-    let pairs = u.query_pairs();
+    own u = url_with_parts();
+    own pairs = u.query_pairs();
     assert.equal(pairs.length(), 3);
     assert.equal(pairs[0], ("tag", "x y"));
     assert.equal(pairs[1], ("tag", "z"));
@@ -202,7 +202,7 @@ test "query_pairs_decode_plus_and_keep_order" {
 test "percent_codecs" {
     assert.equal(baml.url.percent_encode("AZaz09-._~ /?&+#é"), "AZaz09-._~%20%2F%3F%26%2B%23%C3%A9");
     assert.equal(baml.url.percent_decode("b%2Fc%20%C3%A9"), "b/c é");
-    let pb = baml.url.percent_decode_bytes("%FF%00a");
+    own pb = baml.url.percent_decode_bytes("%FF%00a");
     assert.equal(pb.length(), 3);
     assert.equal(pb[0], 255);
     assert.equal(pb[1], 0);
@@ -210,9 +210,9 @@ test "percent_codecs" {
 }
 
 test "form_urlencoding_round_trips_repeated_keys" {
-    let fe = baml.url.form_urlencode([("a", "1 2"), ("tag", "a&b"), ("a", "3")]);
+    own fe = baml.url.form_urlencode([("a", "1 2"), ("tag", "a&b"), ("a", "3")]);
     assert.equal(fe, "a=1+2&tag=a%26b&a=3");
-    let fd = baml.url.form_urldecode(fe);
+    own fd = baml.url.form_urldecode(fe);
     assert.equal(fd.length(), 3);
     assert.equal(fd[0], ("a", "1 2"));
     assert.equal(fd[1], ("tag", "a&b"));
@@ -226,11 +226,11 @@ function url_orig() -> baml.url.Url {
 }
 
 function url_rebuilt() -> baml.url.Url throws never {
-    let u1 = (url_orig().with_scheme("http") catch (_) { _ => baml.sys.panic("ws") })
+    own u1 = (url_orig().with_scheme("http") catch (_) { _ => baml.sys.panic("ws") })
         .with_username("alice") catch (_) { _ => baml.sys.panic("wu") };
-    let u2 = (u1.with_password("s3cr3t") catch (_) { _ => baml.sys.panic("wp") })
+    own u2 = (u1.with_password("s3cr3t") catch (_) { _ => baml.sys.panic("wp") })
         .with_host("api.example.com") catch (_) { _ => baml.sys.panic("wh") };
-    let u3 = (u2.with_port(8080) catch (_) { _ => baml.sys.panic("wport") })
+    own u3 = (u2.with_port(8080) catch (_) { _ => baml.sys.panic("wport") })
         .with_path("/v2/users") catch (_) { _ => baml.sys.panic("wpath") };
     u3.with_query_pairs([("k", "v 1")]).with_fragment("top")
 }
@@ -241,23 +241,23 @@ test "setters_rebuild_a_url" {
 }
 
 test "clearing_query_and_fragment" {
-    let cleared = url_rebuilt().with_query_pairs([]).with_fragment(null);
+    own cleared = url_rebuilt().with_query_pairs([]).with_fragment(null);
     assert.equal(cleared.query(), null);
     assert.equal(cleared.fragment(), null)
 }
 
 test "default_port_is_dropped" {
-    let u = url_orig().with_port(443) catch (_) { _ => baml.sys.panic("defport") };
+    own u = url_orig().with_port(443) catch (_) { _ => baml.sys.panic("defport") };
     assert.equal(u.port(), null)
 }
 
 test "setter_errors_report_their_kind" {
-    let mailto = must_url("mailto:a@example.com");
-    let orig = url_orig();
-    let err_path = { let _ = mailto.with_path("/x"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
-    let err_port_neg = { let _ = orig.with_port(-1); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
-    let err_port_hi = { let _ = orig.with_port(65536); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
-    let err_scheme = { let _ = orig.with_scheme("mailto"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    own mailto = must_url("mailto:a@example.com");
+    own orig = url_orig();
+    own err_path = { own _ = mailto.with_path("/x"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    own err_port_neg = { own _ = orig.with_port(-1); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    own err_port_hi = { own _ = orig.with_port(65536); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    own err_scheme = { own _ = orig.with_scheme("mailto"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
     assert.equal(err_path, "CannotBeABase");
     assert.equal(err_port_neg, "InvalidPort");
     assert.equal(err_port_hi, "InvalidPort");
@@ -265,15 +265,15 @@ test "setter_errors_report_their_kind" {
 }
 
 test "file_paths_round_trip" {
-    let fp = baml.url.from_file_path("/tmp/hello world/test.txt") catch (_) { _ => baml.sys.panic("ffp") };
-    let back = fp.to_file_path() catch (_) { _ => baml.sys.panic("tfp") };
+    own fp = baml.url.from_file_path("/tmp/hello world/test.txt") catch (_) { _ => baml.sys.panic("ffp") };
+    own back = fp.to_file_path() catch (_) { _ => baml.sys.panic("tfp") };
     assert.equal(fp.as_str(), "file:///tmp/hello%20world/test.txt");
     assert.equal(back, "/tmp/hello world/test.txt")
 }
 
 test "file_path_errors_report_their_kind" {
-    let err_rel_fp = { let _ = baml.url.from_file_path("relative/a.txt"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
-    let err_http_fp = { let _ = url_orig().to_file_path(); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    own err_rel_fp = { own _ = baml.url.from_file_path("relative/a.txt"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    own err_http_fp = { own _ = url_orig().to_file_path(); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
     assert.equal(err_rel_fp, "InvalidFilePath");
     assert.equal(err_http_fp, "InvalidFilePath")
 }

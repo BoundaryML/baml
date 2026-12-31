@@ -8,13 +8,13 @@ class Endpoint {
     url: string
 }
 
-const RETRIES = 3;
-const ENDPOINT = Endpoint { url: "https://example.test" };
-const NOTHING: int? = null;
+global RETRIES = 3;
+global ENDPOINT = Endpoint { url: "https://example.test" };
+global NOTHING: int? = null;
 // Changed through reflection by one test only.
-const SHARED = Endpoint { url: "before" };
+global SHARED = Endpoint { url: "before" };
 
-const Model = openai.ResponsesClient.new(
+global Model = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -30,10 +30,10 @@ function lists(name: string) -> bool {
 
 /// The clients this namespace declares, found among the globals by value.
 function declared_clients() -> string[] {
-    let prefix = "root." + own("");
-    let globals = reflect.Package.current().globals();
-    let clients: string[] = [];
-    for (let name in globals.keys()) {
+    own prefix = "root." + own("");
+    own globals = reflect.Package.current().globals();
+    own clients: string[] = [];
+    for (own name in globals.keys()) {
         if (name.starts_with(prefix) && globals[name] is ai.Client) {
             clients.push(name);
         }
@@ -43,7 +43,7 @@ function declared_clients() -> string[] {
 
 function missing_global_message() -> string {
     reflect.Package.current().get_global<int>(own("MISSING")) catch (e) {
-        reflect.errors.NotFound { message } => {
+        own reflect.errors.NotFound { message } => {
             return message;
         }
     };
@@ -52,7 +52,7 @@ function missing_global_message() -> string {
 
 function mismatched_global_message() -> string {
     reflect.Package.current().get_global<string>(own("RETRIES")) catch (e) {
-        reflect.errors.TypeMismatch { message } => {
+        own reflect.errors.TypeMismatch { message } => {
             return message;
         }
     };
@@ -60,12 +60,12 @@ function mismatched_global_message() -> string {
 }
 
 function compiled_package_globals() -> int {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
-            "main.baml": "const BASE = 40;\nconst Local = openai.ResponsesClient.new(model = \"m\", api_key = \"k\", base_url = \"http://localhost:1\");",
+            "main.baml": "global BASE = 40;\nglobal Local = openai.ResponsesClient.new(model = \"m\", api_key = \"k\", base_url = \"http://localhost:1\");",
         },
     );
-    let globals = package.globals();
+    own globals = package.globals();
     if (!globals.has("root.BASE") || !(globals["root.Local"] is ai.Client)) {
         return -1;
     }
@@ -86,7 +86,7 @@ testset "global reflection" {
     }
 
     test "get_global reads a global as T" {
-        let package = reflect.Package.current();
+        own package = reflect.Package.current();
         assert.equal(package.get_global<int>(own("RETRIES")), 3);
         assert.equal(package.get_global<int>("root." + own("RETRIES")), 3);
         assert.equal(package.get_global<Endpoint>(own("ENDPOINT")).url, "https://example.test");

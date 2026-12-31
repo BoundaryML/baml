@@ -3,7 +3,7 @@
 // `baml.Array<T>` / `baml.Map<K, V>` written as annotations ARE the
 // structural types: lowering bridges them to List/Map, so every algebra
 // arm relates them everywhere (TIR bridges one direction on the
-// argument path only; let/return/field positions mismatch). A
+// argument path only; binding/return/field positions mismatch). A
 // user-defined `class Array<T>` stays nominal.
 function f(a: baml.Array<int>) -> int[] {
     a

@@ -8,11 +8,11 @@ use baml_compiler2_hir::{
     contributions::Definition,
     file_package::{artifact_source_path, file_package},
     item_data::{
-        MethodOwner, class_data, enum_data, file_classes, file_enums, file_interfaces, file_lets,
-        file_tagged_functions, file_type_aliases, function_data, interface_data,
-        is_required_interface_method, let_data, method_owner, type_alias_data,
+        MethodOwner, class_data, enum_data, file_classes, file_enums, file_globals,
+        file_interfaces, file_tagged_functions, file_type_aliases, function_data, global_data,
+        interface_data, is_required_interface_method, method_owner, type_alias_data,
     },
-    loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, GlobalLoc, InterfaceLoc, TypeAliasLoc},
     package::{DependencyTable, owns_no_slot, package_functions, visible_packages},
 };
 use baml_compiler2_hir_ty::{
@@ -53,7 +53,7 @@ pub(super) enum TagOwnerDecl<'db> {
 pub(super) enum LocalFuncSpec<'db> {
     Declared(FunctionLoc<'db>),
     GlobalInit {
-        binding: LetLoc<'db>,
+        binding: GlobalLoc<'db>,
         global_id: GlobalId,
     },
     PackageInit,
@@ -219,10 +219,10 @@ pub struct ModuleInterner<'db> {
     type_import_by_head: FxHashMap<DeclName, TypeDefId>,
     pub(super) type_imports: Vec<TypeDefRef>,
 
-    pub(super) local_lets: Vec<(LetLoc<'db>, DeclName)>,
+    pub(super) local_globals: Vec<(GlobalLoc<'db>, DeclName)>,
     pub(super) global_decls: Vec<DeclName>,
     global_refs: Vec<HirGlobalRef<'db>>,
-    local_global_by_let: FxHashMap<LetLoc<'db>, GlobalId>,
+    local_global_by_loc: FxHashMap<GlobalLoc<'db>, GlobalId>,
     local_global_by_head: FxHashMap<DeclName, GlobalId>,
     global_import_by_head: FxHashMap<DeclName, GlobalId>,
     pub(super) global_imports: Vec<baml_bcu::GlobalRef>,
@@ -230,7 +230,7 @@ pub struct ModuleInterner<'db> {
     pub(super) local_func_specs: Vec<LocalFuncSpec<'db>>,
     pub(super) func_targets: Vec<ResolvedFunc<'db>>,
     pub(super) local_func_by_loc: FxHashMap<FunctionLoc<'db>, FuncId>,
-    local_init_by_let: FxHashMap<LetLoc<'db>, FuncId>,
+    local_init_by_loc: FxHashMap<GlobalLoc<'db>, FuncId>,
     pub(super) init_func: Option<FuncId>,
     local_tag_thunk_ids: FxHashMap<(TypeDefId, Option<u32>, u32), FuncId>,
     local_function_tag_thunk_ids: FxHashMap<(FunctionLoc<'db>, u32), FuncId>,
@@ -347,20 +347,25 @@ impl<'db> ModuleInterner<'db> {
             }
         }
 
-        let mut local_lets = Vec::new();
+        let mut local_globals = Vec::new();
         let mut global_decls = Vec::new();
         let mut global_refs = Vec::new();
-        let mut local_global_by_let = FxHashMap::default();
+        let mut local_global_by_loc = FxHashMap::default();
         let mut local_global_by_head = FxHashMap::default();
         for &file in &root_files {
-            for &binding in file_lets(db, file) {
-                let head = qualify_def(db, Definition::Let(binding), &let_data(db, binding).name);
-                let id = GlobalId::new(u32::try_from(local_lets.len()).expect("globals fit u32"));
-                local_global_by_let.insert(binding, id);
+            for &binding in file_globals(db, file) {
+                let head = qualify_def(
+                    db,
+                    Definition::Global(binding),
+                    &global_data(db, binding).name,
+                );
+                let id =
+                    GlobalId::new(u32::try_from(local_globals.len()).expect("globals fit u32"));
+                local_global_by_loc.insert(binding, id);
                 local_global_by_head.insert(head.clone(), id);
                 global_decls.push(head.clone());
                 global_refs.push(DeclRef::Source(binding));
-                local_lets.push((binding, head));
+                local_globals.push((binding, head));
             }
         }
 
@@ -380,12 +385,12 @@ impl<'db> ModuleInterner<'db> {
         }
 
         let init_plan = baml_compiler2_hir_ty::globals::package_global_init_plan(db, root);
-        let mut local_init_by_let = FxHashMap::default();
+        let mut local_init_by_loc = FxHashMap::default();
         for &binding in &init_plan.order {
-            let global_id = local_global_by_let[&binding];
+            let global_id = local_global_by_loc[&binding];
             let init_fn_id =
                 FuncId::new(u32::try_from(local_func_specs.len()).expect("funcs fit u32"));
-            local_init_by_let.insert(binding, init_fn_id);
+            local_init_by_loc.insert(binding, init_fn_id);
             func_targets.push(ResolvedFunc::GlobalInit(DeclRef::Source(binding)));
             local_func_specs.push(LocalFuncSpec::GlobalInit { binding, global_id });
         }
@@ -539,17 +544,17 @@ impl<'db> ModuleInterner<'db> {
             local_type_by_head,
             type_import_by_head: FxHashMap::default(),
             type_imports: Vec::new(),
-            local_lets,
+            local_globals,
             global_decls,
             global_refs,
-            local_global_by_let,
+            local_global_by_loc,
             local_global_by_head,
             global_import_by_head: FxHashMap::default(),
             global_imports: Vec::new(),
             local_func_specs,
             func_targets,
             local_func_by_loc,
-            local_init_by_let,
+            local_init_by_loc,
             init_func,
             local_tag_thunk_ids,
             local_function_tag_thunk_ids,
@@ -620,7 +625,7 @@ impl<'db> ModuleInterner<'db> {
             interner.type_import_by_head.insert(decl, id);
         }
 
-        debug_assert_eq!(interner.local_lets.len(), module.globals.local_len());
+        debug_assert_eq!(interner.local_globals.len(), module.globals.local_len());
         for (id, import_ref) in module.globals.iter_imports() {
             let decl = resolver
                 .resolve_wire_name(import_ref.wire_name())
@@ -723,7 +728,7 @@ impl<'db> ModuleInterner<'db> {
 
         let mut global_imports = Vec::new();
         if self.global_decls.len() > cp.globals {
-            let import_start = cp.globals - self.local_lets.len();
+            let import_start = cp.globals - self.local_globals.len();
             self.global_imports.truncate(import_start);
             self.global_refs.truncate(cp.globals);
             global_imports.reserve(self.global_decls.len() - cp.globals);
@@ -1005,13 +1010,13 @@ impl<'db> ModuleInterner<'db> {
     pub(crate) fn intern_global(&mut self, global: HirGlobalRef<'db>) -> GlobalId {
         match global {
             DeclRef::Source(binding) => {
-                if let Some(&id) = self.local_global_by_let.get(&binding) {
+                if let Some(&id) = self.local_global_by_loc.get(&binding) {
                     return id;
                 }
                 let head = qualify_def(
                     self.db,
-                    Definition::Let(binding),
-                    &let_data(self.db, binding).name,
+                    Definition::Global(binding),
+                    &global_data(self.db, binding).name,
                 );
                 self.intern_global_by_head(&head, global)
             }
@@ -1036,7 +1041,7 @@ impl<'db> ModuleInterner<'db> {
         }
         let slot = self.deps.slot(self.db, head.root());
         let wire = WireName::qualified(slot, head.namespace().clone(), head.name().clone());
-        let raw = u32::try_from(self.local_lets.len() + self.global_imports.len())
+        let raw = u32::try_from(self.local_globals.len() + self.global_imports.len())
             .expect("globals fit u32");
         let id = GlobalId::new(raw);
         self.global_decls.push(head.clone());
@@ -1073,8 +1078,8 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    pub(crate) fn intern_global_init(&mut self, binding: LetLoc<'db>) -> FuncId {
-        if let Some(&id) = self.local_init_by_let.get(&binding) {
+    pub(crate) fn intern_global_init(&mut self, binding: GlobalLoc<'db>) -> FuncId {
+        if let Some(&id) = self.local_init_by_loc.get(&binding) {
             return id;
         }
         let global_id = self.intern_global(DeclRef::Source(binding));

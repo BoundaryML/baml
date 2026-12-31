@@ -174,7 +174,7 @@ function invoke_tool_checked(
 
 // docs:start excerpt-16
 function define_validator() -> string throws never {
-    let validate = (score: int) -> int {
+    own validate = (score: int) -> int {
         if (score < 0) {
             throw BadToolInput { tool: "rank", message: "score is negative" };
         }

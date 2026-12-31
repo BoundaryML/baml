@@ -101,30 +101,31 @@ pub fn file_annotations(
         );
     }
 
-    for &let_loc in item_data::file_lets(db, file) {
-        let Some(expr_body) = baml_compiler2_hir::body::let_body(db, let_loc) else {
+    for &global_loc in item_data::file_globals(db, file) {
+        let Some(expr_body) = baml_compiler2_hir::body::global_body(db, global_loc) else {
             continue;
         };
-        let Some(source_map) = baml_compiler2_hir::body::let_body_source_map(db, let_loc) else {
-            continue;
-        };
-        let Some(owner_scope) =
-            item_data::let_scope(db, let_loc).map(|scope| scope.file_scope_id(db))
+        let Some(source_map) = baml_compiler2_hir::body::global_body_source_map(db, global_loc)
         else {
             continue;
         };
-        let data = item_data::let_data(db, let_loc);
-        let annotatable = matches!(data.origin, baml_compiler2_ast::LetOrigin::Source);
+        let Some(owner_scope) =
+            item_data::global_scope(db, global_loc).map(|scope| scope.file_scope_id(db))
+        else {
+            continue;
+        };
+        let data = item_data::global_data(db, global_loc);
+        let annotatable = matches!(data.origin, baml_compiler2_ast::GlobalOrigin::Source);
         if annotatable
             && data.annotation.is_none()
             && !expr_body
                 .root_expr
                 .is_some_and(|root| initializer_makes_type_obvious(expr_body, root))
-            && let Some(ty) = baml_compiler2_hir_ty::globals::global_value_type(db, let_loc)
+            && let Some(ty) = baml_compiler2_hir_ty::globals::global_value_type(db, global_loc)
             && !should_suppress_type(&ty)
             && !type_repeats_binding_name(data.name.as_str(), &ty)
         {
-            let name_span = item_data::let_source_map(db, let_loc).name_span;
+            let name_span = item_data::global_source_map(db, global_loc).name_span;
             out.push(InlineAnnotation {
                 offset: name_span.end(),
                 label: format!(": {}", display_ty_for_file(db, file, &ty)),
@@ -159,7 +160,7 @@ fn process_body(
     out: &mut Vec<InlineAnnotation>,
 ) {
     for (stmt_id, stmt) in body.stmts.iter() {
-        let Stmt::Let {
+        let Stmt::Binding {
             pattern,
             initializer,
             ..
@@ -169,7 +170,7 @@ fn process_body(
         };
 
         // Skip compiler-synthesized bindings — e.g. the accumulator a `${…}`
-        // interpolation lowers to (`let " __m3_concat" = ""`). Their spans point
+        // interpolation lowers to (`own " __m3_concat" = ""`). Their spans point
         // inside the backtick template, so a `: T` hint there is noise the user
         // never wrote. Marked at lowering time (see `AstSourceMap::synthetic_stmts`).
         if source_map.is_synthetic_stmt(stmt_id) {
@@ -596,13 +597,13 @@ mod tests {
     fn lambda_type_hints_use_later_constraints_and_hide_unresolved_types() {
         const SOURCE: &str = r#"
 function resolved() -> int {
-    let resolved_lambda = (b) -> { 1 }
-    let constrained: (int) -> int throws never = resolved_lambda
+    own resolved_lambda = (b) -> { 1 }
+    own constrained: (int) -> int throws never = resolved_lambda
     constrained(0)
 }
 
 function unresolved() -> int {
-    let unresolved_lambda = (b) -> { 1 }
+    own unresolved_lambda = (b) -> { 1 }
     0
 }
 "#;
@@ -640,8 +641,8 @@ function any() -> unknown {
 }
 
 function main() -> int {
-    let anything = any()
-    let broken = missing_value
+    own anything = any()
+    own broken = missing_value
     0
 }
 "#;
@@ -677,7 +678,7 @@ function sql(body: (x: int) -> baml.TaggedString) -> string {
 }
 
 function demo(items: int[]) -> string {
-    let q = sql`SELECT ${1} ${for (let x in items)}c_${x}, ${endfor}done`
+    own q = sql`SELECT ${1} ${for (own x in items)}c_${x}, ${endfor}done`
     q
 }
 "##,
@@ -698,7 +699,7 @@ function demo(items: int[]) -> string {
         assert_eq!(
             type_hints,
             vec![": string"],
-            "only the user's `let q` should get a type hint"
+            "only the user's `own q` should get a type hint"
         );
     }
 
@@ -709,8 +710,8 @@ function demo(items: int[]) -> string {
             "main.baml",
             r##"
 function greet(name: string, items: int[]) -> string {
-    let greeting = `Hi ${name}! you have ${items.length()} items`
-    let counted = `count: ${ let n = items.length() }${n} done`
+    own greeting = `Hi ${name}! you have ${items.length()} items`
+    own counted = `count: ${ own n = items.length() }${n} done`
     greeting + counted
 }
 "##,
@@ -726,7 +727,7 @@ function greet(name: string, items: int[]) -> string {
         );
         assert!(
             labels.iter().any(|label| label.starts_with(": ")),
-            "real let bindings should still get type hints, got {labels:?}"
+            "real bindings should still get type hints, got {labels:?}"
         );
     }
 
@@ -741,7 +742,7 @@ function greet(name: string) -> string {
 }
 
 test "greets" {
-    let g = greet("x")
+    own g = greet("x")
     assert.equal(g, "x")
 }
 "##,
@@ -757,7 +758,7 @@ test "greets" {
         );
         assert!(
             labels.iter().any(|label| label.starts_with(": ")),
-            "expected a let type hint inside the test body, got {labels:?}"
+            "expected a type hint inside the test body, got {labels:?}"
         );
     }
 
@@ -775,7 +776,7 @@ class Greeter {
     prefix: string,
 
     function run(self, name: string) -> string {
-        let g = greet("hello")
+        own g = greet("hello")
         g
     }
 }
@@ -792,7 +793,7 @@ class Greeter {
         );
         assert!(
             labels.iter().any(|label| label.starts_with(": ")),
-            "expected a let type hint inside the method body, got {labels:?}"
+            "expected a type hint inside the method body, got {labels:?}"
         );
     }
 
@@ -877,17 +878,17 @@ function load_file() -> File { File { name: "a" } }
 function start_run(analysis_dir: string, count: int) -> int { count }
 
 function demo(analysis_dir: string) -> int {
-    let retained = Conversation { text: "hi" }
-    let total = 0
-    let ratio = 1.5
-    let enabled = true
-    let message = "hello"
-    let loss = -1
-    let copies = [File { name: "a" }, File { name: "b" }]
-    let greetings = [Hello { text: "hi" }, Hello { text: "bye" }]
-    let values = [1, 2]
-    let files = load_files()
-    let result = load_file()
+    own retained = Conversation { text: "hi" }
+    own total = 0
+    own ratio = 1.5
+    own enabled = true
+    own message = "hello"
+    own loss = -1
+    own copies = [File { name: "a" }, File { name: "b" }]
+    own greetings = [Hello { text: "hi" }, Hello { text: "bye" }]
+    own values = [1, 2]
+    own files = load_files()
+    own result = load_file()
     assert.equal(1, 1)
     assert.is_true(enabled)
     start_run(analysis_dir, 2)

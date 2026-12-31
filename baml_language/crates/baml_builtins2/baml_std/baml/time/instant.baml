@@ -55,9 +55,9 @@ class Instant {
     /// # Examples
     ///
     /// ```baml
-    /// let start = baml.time.Instant.now();
-    /// let response = baml.http.fetch("https://example.com");
-    /// let duration = start.elapsed();
+    /// own start = baml.time.Instant.now();
+    /// own response = baml.http.fetch("https://example.com");
+    /// own duration = start.elapsed();
     /// ```
     function elapsed(self) -> Duration throws never {
         Duration {
@@ -85,7 +85,7 @@ class Instant {
     /// # Examples
     ///
     /// ```baml
-    /// let t = baml.time.Instant.parse("2026-05-27T12:00:00Z");
+    /// own t = baml.time.Instant.parse("2026-05-27T12:00:00Z");
     /// ```
     //rust:allow_object_writes
     rust "std_time" function parse(s: string) -> Instant throws root.errors.ParseError
@@ -111,12 +111,12 @@ class Instant {
         /// # Examples
         ///
         /// ```baml
-        /// let t = baml.time.Instant.epoch();
+        /// own t = baml.time.Instant.epoch();
         /// assert.equal(t.to_string(), "1970-01-01T00:00:00Z")
         /// ```
         function to_string(self) -> string throws never {
             self._to_string_impl() catch (_) {
-                root.errors.InvalidArgument { message } => {
+                own root.errors.InvalidArgument { message } => {
                     root.sys.panic("Instant.to_string: " + message)
                 },
             }
@@ -124,10 +124,7 @@ class Instant {
     }
 
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        let (let days, let time_ns) = _split_civil_nanos(
-            self._nanoseconds,
-            "Instant.to_string",
-        ) catch (_) {
+        own (days, time_ns) = _split_civil_nanos(self._nanoseconds, "Instant.to_string") catch (_) {
             root.errors.InvalidArgument => {
                 throw root.errors.InvalidArgument {
                     message: "Could not serialize Instant with year out of Rfc3339 timestamp range.",
@@ -153,7 +150,7 @@ class Instant {
             match (j) {
                 string => {
                     Instant.parse(j) catch (_) {
-                        root.errors.ParseError { message } => {
+                        own root.errors.ParseError { message } => {
                             throw root.json.DecodeError {
                                 message: message,
                                 path: "",
@@ -181,7 +178,7 @@ class Instant {
         ///   gets the error channel.
         function to_json(self) -> root.json.json throws root.json.SerializationError {
             self._to_string_impl() catch (_) {
-                root.errors.InvalidArgument { message } => {
+                own root.errors.InvalidArgument { message } => {
                     throw root.json.SerializationError {
                         message: message,
                         path: "",

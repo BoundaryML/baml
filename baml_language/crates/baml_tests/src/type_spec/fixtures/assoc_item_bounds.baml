@@ -32,20 +32,20 @@ class AibWidgetHolder {
     }
 }
 function aib_label<H extends AibHolder>(holder: H) -> string throws never {
-    let item = holder.get()
-    let text = item.label()
+    own item = holder.get()
+    own text = item.label()
      // ^^^^ string
     text
 }
 function aib_same<H extends AibHolder>(holder: H) -> bool throws never {
-    let item = holder.get()
-    let same = item.same_label(item)
+    own item = holder.get()
+    own same = item.same_label(item)
      // ^^^^ bool
     same
 }
 function aib_main() -> string throws never {
-    let holder = AibWidgetHolder { item: AibWidget { name: "alpha" } }
-    let text = aib_label(holder)
+    own holder = AibWidgetHolder { item: AibWidget { name: "alpha" } }
+    own text = aib_label(holder)
      // ^^^^ string
     if aib_same(holder) { text } else { "no" }
 }

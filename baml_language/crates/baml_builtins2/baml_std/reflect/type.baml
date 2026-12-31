@@ -54,7 +54,7 @@ class Type {
     /// a concrete class.
     function as_class(self) -> root.Class? throws never {
         match (self.kind()) {
-            let view: root.Class => view,
+            own view: root.Class => view,
             _ => null,
         }
     }
@@ -62,7 +62,7 @@ class Type {
     /// describe an uninstantiated generic class declaration.
     function as_generic_class(self) -> root.GenericClass? throws never {
         match (self.kind()) {
-            let view: root.GenericClass => view,
+            own view: root.GenericClass => view,
             _ => null,
         }
     }
@@ -70,7 +70,7 @@ class Type {
     /// an enum.
     function as_enum(self) -> root.Enum? throws never {
         match (self.kind()) {
-            let view: root.Enum => view,
+            own view: root.Enum => view,
             _ => null,
         }
     }
@@ -78,7 +78,7 @@ class Type {
     /// describe a single enum variant type (such as `Color.Red`).
     function as_enum_variant(self) -> root.EnumVariant? throws never {
         match (self.kind()) {
-            let view: root.EnumVariant => view,
+            own view: root.EnumVariant => view,
             _ => null,
         }
     }
@@ -86,7 +86,7 @@ class Type {
     /// a union.
     function as_union(self) -> root.Union? throws never {
         match (self.kind()) {
-            let view: root.Union => view,
+            own view: root.Union => view,
             _ => null,
         }
     }
@@ -94,7 +94,7 @@ class Type {
     /// a literal.
     function as_literal(self) -> root.Literal? throws never {
         match (self.kind()) {
-            let view: root.Literal => view,
+            own view: root.Literal => view,
             _ => null,
         }
     }
@@ -102,7 +102,7 @@ class Type {
     /// an array.
     function as_array(self) -> root.Array? throws never {
         match (self.kind()) {
-            let view: root.Array => view,
+            own view: root.Array => view,
             _ => null,
         }
     }
@@ -110,7 +110,7 @@ class Type {
     /// a map.
     function as_map(self) -> root.Map? throws never {
         match (self.kind()) {
-            let view: root.Map => view,
+            own view: root.Map => view,
             _ => null,
         }
     }
@@ -118,7 +118,7 @@ class Type {
     /// a concrete interface.
     function as_interface(self) -> root.Interface? throws never {
         match (self.kind()) {
-            let view: root.Interface => view,
+            own view: root.Interface => view,
             _ => null,
         }
     }
@@ -126,7 +126,7 @@ class Type {
     /// describe an uninstantiated or unpinned generic interface declaration.
     function as_generic_interface(self) -> root.GenericInterface? throws never {
         match (self.kind()) {
-            let view: root.GenericInterface => view,
+            own view: root.GenericInterface => view,
             _ => null,
         }
     }
@@ -134,7 +134,7 @@ class Type {
     /// a primitive.
     function as_primitive(self) -> root.Primitive? throws never {
         match (self.kind()) {
-            let view: root.Primitive => view,
+            own view: root.Primitive => view,
             _ => null,
         }
     }
@@ -142,13 +142,13 @@ class Type {
     /// a function.
     function as_function(self) -> root.Function? throws never {
         match (self.kind()) {
-            let view: root.Function => view,
+            own view: root.Function => view,
             _ => null,
         }
     }
     function as_tuple(self) -> root.Tuple? throws never {
         match (self.kind()) {
-            let view: root.Tuple => view,
+            own view: root.Tuple => view,
             _ => null,
         }
     }
@@ -156,7 +156,7 @@ class Type {
     /// a type alias.
     function as_type_alias(self) -> root.TypeAlias? throws never {
         match (self.kind()) {
-            let view: root.TypeAlias => view,
+            own view: root.TypeAlias => view,
             _ => null,
         }
     }

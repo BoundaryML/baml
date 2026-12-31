@@ -13,14 +13,14 @@ test "exhaustive handlers and wildcards return their declared fallbacks" {
 }
 
 test "an unhandled error propagates through the checked wrapper" {
-    let result = invoke_tool_checked("") catch (e) {
+    own result = invoke_tool_checked("") catch (e) {
         BadToolInput => `propagated: ${e.message}`,
     };
     assert.equal(result, "propagated: tool name is empty");
 }
 
 test "panics cross catch_all and stop at a panic boundary" {
-    let escaped = panic_escapes_catch_all("search") catch_all_panics (e) {
+    own escaped = panic_escapes_catch_all("search") catch_all_panics (e) {
         _ => "panic reached outer boundary",
     };
     assert.equal(escaped, "panic reached outer boundary");
@@ -32,7 +32,7 @@ test "panics cross catch_all and stop at a panic boundary" {
 test "creating a lambda has no effect and calling it propagates its effect" {
     assert.equal(define_validator(), "validator ready");
     assert.equal(validate_score(7), 7);
-    let failed = validate_score(-1) catch (e) {
+    own failed = validate_score(-1) catch (e) {
         BadToolInput => e.message,
     };
     assert.equal(failed, "score is negative");
@@ -42,7 +42,7 @@ test "creating a lambda has no effect and calling it propagates its effect" {
 test "ordinary calls return success and propagate typed errors" {
     assert.equal(checked_tool_name("search"), "Tool: search");
     assert.equal(display_tool_name("search"), "Tool: search");
-    let message = checked_tool_name("") catch (e) {
+    own message = checked_tool_name("") catch (e) {
         BadToolInput => e.message,
     };
     assert.equal(message, "tool name is empty");

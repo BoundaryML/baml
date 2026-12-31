@@ -236,7 +236,7 @@ impl SymbolId {
             | Definition::Enum(_)
             | Definition::Interface(_)
             | Definition::TypeAlias(_) => IdKind::Type,
-            Definition::Function(_) | Definition::Let(_) => IdKind::Value,
+            Definition::Function(_) | Definition::Global(_) => IdKind::Value,
         };
         let name = definition_name(db, def);
         let pkg = baml_compiler2_hir::file_package::file_package(db, definition_file(db, def));
@@ -492,7 +492,7 @@ fn item_kind(def: Definition<'_>) -> ExportItemKind {
         Definition::Interface(_) => ExportItemKind::Interface,
         Definition::TypeAlias(_) => ExportItemKind::TypeAlias,
         Definition::Function(_) => ExportItemKind::Function,
-        Definition::Let(_) => ExportItemKind::Global,
+        Definition::Global(_) => ExportItemKind::Global,
     }
 }
 
@@ -614,7 +614,7 @@ fn definition_name(db: &Db, def: Definition<'_>) -> Name {
         Definition::Interface(loc) => item_data::interface_data(db, loc).name.clone(),
         Definition::TypeAlias(loc) => item_data::type_alias_data(db, loc).name.clone(),
         Definition::Function(loc) => item_data::function_data(db, loc).name.clone(),
-        Definition::Let(loc) => item_data::let_data(db, loc).name.clone(),
+        Definition::Global(loc) => item_data::global_data(db, loc).name.clone(),
     }
 }
 
@@ -625,7 +625,7 @@ fn definition_file(db: &Db, def: Definition<'_>) -> SourceFile {
         Definition::Interface(loc) => loc.file(db),
         Definition::TypeAlias(loc) => loc.file(db),
         Definition::Function(loc) => loc.file(db),
-        Definition::Let(loc) => loc.file(db),
+        Definition::Global(loc) => loc.file(db),
     }
 }
 
@@ -636,7 +636,7 @@ fn definition_span(db: &Db, def: Definition<'_>) -> TextRange {
         Definition::Interface(loc) => item_data::interface_source_map(db, loc).span,
         Definition::TypeAlias(loc) => item_data::type_alias_source_map(db, loc).span,
         Definition::Function(loc) => item_data::function_source_map(db, loc).span,
-        Definition::Let(loc) => item_data::let_source_map(db, loc).span,
+        Definition::Global(loc) => item_data::global_source_map(db, loc).span,
     }
 }
 
@@ -647,7 +647,7 @@ fn definition_docstring<'db>(db: &'db Db, def: Definition<'db>) -> Option<&'db s
         Definition::Interface(loc) => item_data::interface_data(db, loc).docstring.as_deref(),
         Definition::TypeAlias(loc) => item_data::type_alias_data(db, loc).docstring.as_deref(),
         Definition::Function(loc) => item_data::function_data(db, loc).docstring.as_deref(),
-        Definition::Let(_) => None,
+        Definition::Global(_) => None,
     }
 }
 
@@ -1192,7 +1192,7 @@ fn export_item<'db>(
         Definition::Function(function) => ItemDetail::Function {
             signature: function_export(db, viewer, function, false, None).signature,
         },
-        Definition::Let(_) => ItemDetail::Plain {},
+        Definition::Global(_) => ItemDetail::Plain {},
     };
 
     Some(ItemExport {
@@ -1209,7 +1209,7 @@ fn export_item<'db>(
             | Definition::Enum(_)
             | Definition::Interface(_)
             | Definition::TypeAlias(_)
-            | Definition::Let(_) => false,
+            | Definition::Global(_) => false,
         },
         source: source_export(db, definition_file(db, def), definition_span(db, def)),
         detail,

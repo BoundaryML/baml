@@ -1,5 +1,5 @@
 test "interface conditions can contain falsy primitive values" {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "main.baml": `
                 interface Marker {}
@@ -11,24 +11,24 @@ test "interface conditions can contain falsy primitive values" {
         },
     );
     assert.equal(package.diagnostics().length(), 0);
-    let check = package.get_function<(int) -> bool>("root.check");
+    own check = package.get_function<(int) -> bool>("root.check");
     assert.is_true(!check(0));
     assert.is_true(check(1));
 }
 
 test "captured nullable locals remain runtime conditions" {
     for (
-        let mutation in [
-            "let worker = spawn { value = null; }; await worker;",
-            "let change = () -> void { value = null; }; change();",
+        own mutation in [
+            "own worker = spawn { value = null; }; await worker;",
+            "own change = () -> void { value = null; }; change();",
         ]
     ) {
-        let diagnostics = root.compiler.CompileSuccessDiagnostics(
+        own diagnostics = root.compiler.CompileSuccessDiagnostics(
             {
                 "main.baml": `
                     function predicate() -> bool { true }
                     function main() -> int {
-                        let value: (() -> bool throws never)? = predicate;
+                        own value: (() -> bool throws never)? = predicate;
                         ${mutation}
                         if (value) { 1 } else { 0 }
                     }
@@ -41,12 +41,12 @@ test "captured nullable locals remain runtime conditions" {
 
 test "shared collection entries remain runtime conditions after writes" {
     for (
-        let source in [
+        own source in [
             `
                 function predicate() -> bool { true }
                 function main(values: ((() -> bool throws never)?)[]) -> int {
                     values[0] = predicate;
-                    let worker = spawn { values[0] = null; };
+                    own worker = spawn { values[0] = null; };
                     await worker;
                     if (values[0]) { 1 } else { 0 }
                 }
@@ -55,7 +55,7 @@ test "shared collection entries remain runtime conditions after writes" {
                 function predicate() -> bool { true }
                 function main(values: map<string, (() -> bool throws never)?>) -> int {
                     values["key"] = predicate;
-                    let worker = spawn { values["key"] = null; };
+                    own worker = spawn { values["key"] = null; };
                     await worker;
                     if (values["key"]) { 1 } else { 0 }
                 }

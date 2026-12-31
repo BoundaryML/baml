@@ -17,16 +17,16 @@ type VertexCredentials = (string?, string);
 /// silently cascading to the next one. A source whose `env.NAME` is unset or
 /// blank is not configured (see `ai.wire.resolve_credential`).
 function _vertex_credentials(c: root.VertexClient) -> VertexCredentials {
-    if let document: string = ai.wire.resolve_credential(c.credentials_json, null) {
+    if own document: string = ai.wire.resolve_credential(c.credentials_json, null) {
         return (document, "");
     }
-    let past_json = ai.wire.unset_credentials_note({ "credentials_json": c.credentials_json });
-    if let path: string = ai.wire.resolve_credential(c.credentials_file, null) {
-        let contents = baml.fs.read(path) catch_all (e) {
+    own past_json = ai.wire.unset_credentials_note({ "credentials_json": c.credentials_json });
+    if own path: string = ai.wire.resolve_credential(c.credentials_file, null) {
+        own contents = baml.fs.read(path) catch_all (e) {
             _ => {
-                let read_error = match (e) {
-                    let io: baml.errors.Io => io.message,
-                    let parse: baml.errors.ParseError => parse.message,
+                own read_error = match (e) {
+                    own io: baml.errors.Io => io.message,
+                    own parse: baml.errors.ParseError => parse.message,
                 };
                 throw ai.errors.InvalidRequest {
                     provider: "vertex",
@@ -38,11 +38,11 @@ function _vertex_credentials(c: root.VertexClient) -> VertexCredentials {
         };
         return (contents, past_json);
     }
-    let skipped = ai.wire.unset_credentials_note({
+    own skipped = ai.wire.unset_credentials_note({
         "credentials_json": c.credentials_json,
         "credentials_file": c.credentials_file,
     });
-    if let from_env: string = baml.env.get("GOOGLE_APPLICATION_CREDENTIALS_CONTENT") {
+    if own from_env: string = baml.env.get("GOOGLE_APPLICATION_CREDENTIALS_CONTENT") {
         if (from_env.trim() != "") {
             return (from_env, skipped);
         }
@@ -54,9 +54,9 @@ function _vertex_auth_failure(
     error: baml.errors.Io | baml.errors.AccessError,
     skipped: string,
 ) -> ai.errors.InvalidRequest {
-    let message = match (error) {
-        let io: baml.errors.Io => io.message,
-        let access: baml.errors.AccessError => access.message,
+    own message = match (error) {
+        own io: baml.errors.Io => io.message,
+        own access: baml.errors.AccessError => access.message,
     };
     ai.errors.InvalidRequest {
         provider: "vertex",
@@ -82,8 +82,8 @@ function _vertex_key_in_query(c: root.VertexClient) -> bool {
 /// secret; the live request still resolves it normally.
 function _vertex_has_configured_express_key(c: root.VertexClient) -> bool {
     match (c.api_key) {
-        let literal: string => true,
-        let named: baml.env.Ref => true,
+        own literal: string => true,
+        own named: baml.env.Ref => true,
         null => false,
     }
 }
@@ -104,15 +104,15 @@ function _vertex_is_express(c: root.VertexClient, preview: bool = false) -> bool
 /// URL, so a misconfigured deployment surfaces instead of silently reaching a
 /// different region.
 function vertex_location(c: root.VertexClient) -> string {
-    if let explicit: string = c.location {
+    if own explicit: string = c.location {
         return explicit;
     }
-    if let from_env: string = baml.env.get("GOOGLE_CLOUD_LOCATION") {
+    if own from_env: string = baml.env.get("GOOGLE_CLOUD_LOCATION") {
         if (from_env.trim() != "") {
             return from_env.trim();
         }
     }
-    if let from_region: string = baml.env.get("GOOGLE_CLOUD_REGION") {
+    if own from_region: string = baml.env.get("GOOGLE_CLOUD_REGION") {
         if (from_region.trim() != "") {
             return from_region.trim();
         }
@@ -133,19 +133,19 @@ function vertex_location(c: root.VertexClient) -> string {
 /// re-point a keyed client at a project-scoped URL the key cannot authorize.
 /// An explicit `project_id` option still wins, since that IS configuration.
 function vertex_project_id(c: root.VertexClient, preview: bool = false) -> string? {
-    let explicit = ai.wire.resolve_credential(c.project_id, null);
-    if let configured: string = explicit {
+    own explicit = ai.wire.resolve_credential(c.project_id, null);
+    if own configured: string = explicit {
         return configured;
     }
     if (_vertex_is_express(c, preview = preview)) {
         return null;
     }
-    if let from_env: string = baml.env.get("GOOGLE_CLOUD_PROJECT") {
+    if own from_env: string = baml.env.get("GOOGLE_CLOUD_PROJECT") {
         if (from_env.trim() != "") {
             return from_env.trim();
         }
     }
-    if let legacy: string = baml.env.get("GCLOUD_PROJECT") {
+    if own legacy: string = baml.env.get("GCLOUD_PROJECT") {
         if (legacy.trim() != "") {
             return legacy.trim();
         }
@@ -153,7 +153,7 @@ function vertex_project_id(c: root.VertexClient, preview: bool = false) -> strin
     if (preview) {
         "preview-project"
     } else {
-        let (let document, let skipped) = _vertex_credentials(c);
+        own (document, skipped) = _vertex_credentials(c);
         root.internal.gcp_project_id(document) catch_all (e) {
             _ => throw _vertex_auth_failure(e, skipped),
         }
@@ -176,20 +176,20 @@ function _vertex_is_multi_region(location: string) -> bool {
 }
 
 function _vertex_models_base(c: root.VertexClient, preview: bool = false) -> string {
-    if let explicit: string = c.resolved_base_url() {
+    if own explicit: string = c.resolved_base_url() {
         return explicit;
     }
-    let publisher = _vertex_publisher(c);
-    let location = vertex_location(c);
-    let host = if (location == "global") {
+    own publisher = _vertex_publisher(c);
+    own location = vertex_location(c);
+    own host = if (location == "global") {
         "aiplatform.googleapis.com"
     } else if (_vertex_is_multi_region(location)) {
         `aiplatform.${location}.rep.googleapis.com`
     } else {
         `${location}-aiplatform.googleapis.com`
     };
-    let project = vertex_project_id(c, preview = preview);
-    if let resolved: string = project {
+    own project = vertex_project_id(c, preview = preview);
+    if own resolved: string = project {
         `https://${host}/v1/projects/${resolved}/locations/${location}/publishers/${publisher}/models`
     } else if (_vertex_is_express(c, preview = preview)) {
         `https://aiplatform.googleapis.com/v1/publishers/${publisher}/models`
@@ -216,15 +216,15 @@ function _vertex_method(c: root.VertexClient, stream: bool) -> string {
 }
 
 function vertex_url(c: root.VertexClient, stream: bool, preview: bool = false) -> string {
-    let with_params = root.internal._gm_apply_query(
+    own with_params = root.internal._gm_apply_query(
         `${_vertex_models_base(c, preview = preview)}/${c.model}${_vertex_method(c, stream)}`,
         c.query_params,
     );
     if (preview && _vertex_has_configured_express_key(c)) {
-        let params: map<string, string> = { "key": "<PREVIEW>" };
+        own params: map<string, string> = { "key": "<PREVIEW>" };
         root.internal._gm_apply_query(with_params, params)
-    } else if let key: string = _vertex_express_key(c) {
-        let params: map<string, string> = { "key": key };
+    } else if own key: string = _vertex_express_key(c) {
+        own params: map<string, string> = { "key": key };
         root.internal._gm_apply_query(with_params, params)
     } else {
         with_params
@@ -246,8 +246,8 @@ function _vertex_anthropic_body(
     stream: bool,
     preview: bool = false,
 ) -> string {
-    let vertex_fields: baml.json.json = { "anthropic_version": "vertex-2023-10-16", "model": null };
-    let params = anthropic.internal.BodyParams {
+    own vertex_fields: baml.json.json = { "anthropic_version": "vertex-2023-10-16", "model": null };
+    own params = anthropic.internal.BodyParams {
         model: c.model,
         max_tokens: c.max_output_tokens ?? 8192,
         temperature: c.temperature,
@@ -279,7 +279,7 @@ function _vertex_request(
     stream: bool,
     preview: bool = false,
 ) -> baml.http.Request {
-    let body = if (_vertex_publisher(c) == "anthropic") {
+    own body = if (_vertex_publisher(c) == "anthropic") {
         _vertex_anthropic_body(c, input, stream, preview = preview)
     } else {
         root.internal.gemini_build_body(
@@ -300,25 +300,25 @@ function _vertex_request(
             preview = preview,
         )
     };
-    let url = vertex_url(c, stream, preview = preview);
-    let headers: map<string, string> = { "content-type": "application/json" };
-    let with_user = root.internal._gm_apply_headers(headers, c.headers);
+    own url = vertex_url(c, stream, preview = preview);
+    own headers: map<string, string> = { "content-type": "application/json" };
+    own with_user = root.internal._gm_apply_headers(headers, c.headers);
     if (_vertex_is_express(c, preview = preview)) {
         null
     } else {
         if (preview) {
             if (with_user.get("authorization") == null) {
-                let _ = with_user.set("authorization", "Bearer <PREVIEW>");
+                own _ = with_user.set("authorization", "Bearer <PREVIEW>");
             }
         } else {
-            let (let document, let skipped) = _vertex_credentials(c);
-            let token = root.internal.gcp_access_token(document, _vertex_scope()) catch_all (e) {
+            own (document, skipped) = _vertex_credentials(c);
+            own token = root.internal.gcp_access_token(document, _vertex_scope()) catch_all (e) {
                 _ => throw _vertex_auth_failure(e, skipped),
             };
-            let _ = with_user.set("authorization", `Bearer ${token}`);
+            own _ = with_user.set("authorization", `Bearer ${token}`);
             if (with_user.get("x-goog-user-project") == null) {
-                if let quota: string = root.internal.gcp_quota_project_id(document) {
-                    let _ = with_user.set("x-goog-user-project", quota);
+                if own quota: string = root.internal.gcp_quota_project_id(document) {
+                    own _ = with_user.set("x-goog-user-project", quota);
                 }
             }
         }
@@ -333,9 +333,9 @@ function _vertex_request(
 }
 
 function vertex_invoke(c: root.VertexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
-    let req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(vertex_render(c, input));
+    own req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(vertex_render(c, input));
     if (_vertex_publisher(c) == "anthropic") {
-        let sent = ai.wire.send_as_with_wire<anthropic.internal.Response>(
+        own sent = ai.wire.send_as_with_wire<anthropic.internal.Response>(
             req,
             ai.events.ModelKey {
                 provider: c.provider(),
@@ -351,8 +351,8 @@ function vertex_invoke(c: root.VertexClient, input: ai.ModelTurnInput) -> ai.Mod
             sent.value.model,
         );
     }
-    let seq = input.journal.entries().length();
-    let sent = ai.wire.send_as_with_wire<root.internal.GmResponse>(
+    own seq = input.journal.entries().length();
+    own sent = ai.wire.send_as_with_wire<root.internal.GmResponse>(
         req,
         ai.events.ModelKey {
             provider: c.provider(),
@@ -377,12 +377,12 @@ function vertex_invoke_stream(
     c: root.VertexClient,
     input: ai.ModelTurnInput,
 ) -> ai.stream.TurnStream {
-    let limits = ai.LlmTimeoutOptions._resolve(c.timeout);
-    let req = limits._apply(_vertex_request(c, input, true, preview = false));
-    let started = baml.time.Instant.now();
-    let sse = root.internal._gm_open_sse(req, "vertex");
-    let stream = if (_vertex_publisher(c) == "anthropic") {
-        let state = anthropic.internal.AnthStreamState.new();
+    own limits = ai.LlmTimeoutOptions._resolve(c.timeout);
+    own req = limits._apply(_vertex_request(c, input, true, preview = false));
+    own started = baml.time.Instant.now();
+    own sse = root.internal._gm_open_sse(req, "vertex");
+    own stream = if (_vertex_publisher(c) == "anthropic") {
+        own state = anthropic.internal.AnthStreamState.new();
         ai.stream.TurnStream.from_sse(
             sse,
             (batch: string) -> {
@@ -407,7 +407,7 @@ function vertex_invoke_stream(
             dispatched = started,
         )
     };
-    let call = ai.events.ModelCall {
+    own call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: c.provider(),
             model: c.model,

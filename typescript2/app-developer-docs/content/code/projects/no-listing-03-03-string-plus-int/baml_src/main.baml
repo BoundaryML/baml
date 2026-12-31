@@ -6,7 +6,7 @@
 // docs:endmeta
 // docs:start all
 function main() -> string {
-    let cents = 285;
+    own cents = 285;
     "cost in cents: " + cents
 }
 // docs:end all

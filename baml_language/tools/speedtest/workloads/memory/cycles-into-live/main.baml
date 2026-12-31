@@ -5,26 +5,26 @@ class Node {
 }
 
 function setup() -> Node[] {
-  let live: Node[] = [];
-  let i = 0;
+  own live: Node[] = [];
+  own i = 0;
   while (i < 500000) {
     live.push(Node { id: i, value: (i * 7) % 1000, edges: [] });
     i += 1;
   }
-  for (let node in live) { node.edges.push(live[(node.id + 1) % 500000]); }
+  for (own node in live) { node.edges.push(live[(node.id + 1) % 500000]); }
   live
 }
 
 function run(live: Node[]) -> string {
-  let n = live.length();
-  let checksum = 0;
-  for (let r = 0; r < 65536; r += 1) {
-    let a = Node { id: r, value: r % 1000, edges: [] };
-    let b = Node { id: r + 1, value: 0, edges: [a] };
+  own n = live.length();
+  own checksum = 0;
+  for (own r = 0; r < 65536; r += 1) {
+    own a = Node { id: r, value: r % 1000, edges: [] };
+    own b = Node { id: r + 1, value: 0, edges: [a] };
     b.edges.push(live[(r * 7919) % n]);
     a.edges.push(b);
-    let sum = 0;
-    for (let edge in b.edges) { sum += edge.value; }
+    own sum = 0;
+    for (own edge in b.edges) { sum += edge.value; }
     checksum = (checksum * 31 + sum) % 1000000007;
   }
   n.to_string() + "," + checksum.to_string()

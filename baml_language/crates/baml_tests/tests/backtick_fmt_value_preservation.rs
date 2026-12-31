@@ -56,7 +56,7 @@ fn formatting_preserves_backtick_values() {
     let cases = [
         (
             Reindented,
-            "function Demo(name: string) -> string {\n    let greeting = `\n            Hello ${name}\n            Goodbye\n    `;\n    greeting\n}\n",
+            "function Demo(name: string) -> string {\n    own greeting = `\n            Hello ${name}\n            Goodbye\n    `;\n    greeting\n}\n",
         ),
         (
             Reindented,
@@ -68,11 +68,11 @@ fn formatting_preserves_backtick_values() {
         ),
         (
             Reindented,
-            "function Demo() -> string {\n    let x = `\n            line one\n            line two\n    `;\n    x\n}\n",
+            "function Demo() -> string {\n    own x = `\n            line one\n            line two\n    `;\n    x\n}\n",
         ),
         (
             Reindented,
-            "function D() -> string {\n    let x = `first line\n      second line`;\n    x\n}\n",
+            "function D() -> string {\n    own x = `first line\n      second line`;\n    x\n}\n",
         ),
         (
             Reindented,
@@ -93,11 +93,11 @@ fn formatting_preserves_backtick_values() {
         ),
         (
             Verbatim,
-            "function F(xs: string[]) -> string {\n    `${for (let x in xs)}- ${x}\n${endfor}`\n}\n",
+            "function F(xs: string[]) -> string {\n    `${for (own x in xs)}- ${x}\n${endfor}`\n}\n",
         ),
         (
             Verbatim,
-            "function D() -> string {\n    let x = `\n        a ${\n            foo()\n        } b\n    `;\n    x\n}\n",
+            "function D() -> string {\n    own x = `\n        a ${\n            foo()\n        } b\n    `;\n    x\n}\n",
         ),
     ];
     let options = baml_fmt::FormatOptions::default();

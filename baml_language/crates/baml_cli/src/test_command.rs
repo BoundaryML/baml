@@ -2267,7 +2267,7 @@ fn render_workspace_native_harness(entries: &[(&str, &str, bool)]) -> String {
 
     let mut body = String::new();
     for (idx, &(edge_name, fn_name, stop_on_failure)) in entries.iter().enumerate() {
-        let _ = writeln!(body, "    let __r_{idx} = {edge_name}.{fn_name}();");
+        let _ = writeln!(body, "    own __r_{idx} = {edge_name}.{fn_name}();");
         let _ = writeln!(body, "    __parts.push(__r_{idx}.0);");
         if stop_on_failure {
             let _ = writeln!(
@@ -2279,7 +2279,7 @@ fn render_workspace_native_harness(entries: &[(&str, &str, bool)]) -> String {
     format!(
         "\
 function {WORKSPACE_NATIVE_TEST_DRIVER_FN}() -> string {{
-    let __parts: string[] = [];
+    own __parts: string[] = [];
 {body}    __parts.join(\"\\n\")
 }}
 "
@@ -2329,8 +2329,8 @@ fn render_native_test_driver_with_mode(
 
     let body = if invocation.list {
         "\
-    let __names = reg.list_filtered(__p_inc, __p_exc, __c_inc, __c_exc);
-    for (let __name in __names) {
+    own __names = reg.list_filtered(__p_inc, __p_exc, __c_inc, __c_exc);
+    for (own __name in __names) {
         __out.push(`L${__fsep}${__name}`);
     }\n"
         .to_string()
@@ -2344,10 +2344,10 @@ fn render_native_test_driver_with_mode(
             let _ = write!(
                 loops,
                 "\
-    let __i_{tag} = 0;
+    own __i_{tag} = 0;
     while (__i_{tag} < __flat.{names_field}.length()) {{
-        let __n = __flat.{names_field}[__i_{tag}];
-        let __ms = if (__i_{tag} < __flat.{ms_field}.length()) {{ `${{__flat.{ms_field}[__i_{tag}]}}` }} else {{ \"\" }};
+        own __n = __flat.{names_field}[__i_{tag}];
+        own __ms = if (__i_{tag} < __flat.{ms_field}.length()) {{ `${{__flat.{ms_field}[__i_{tag}]}}` }} else {{ \"\" }};
         __out.push(`{tag}${{__fsep}}${{__n}}${{__fsep}}${{__ms}}`);
         __i_{tag} = __i_{tag} + 1;
     }}\n"
@@ -2355,12 +2355,12 @@ fn render_native_test_driver_with_mode(
         }
         format!(
             "\
-    let __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, {});
+    own __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, {});
     __out.push(`S${{__fsep}}${{__flat.outcome}}${{__fsep}}${{__flat.passed}}${{__fsep}}${{__flat.failed}}${{__fsep}}${{__flat.tolerated}}${{__fsep}}${{__flat.total}}${{__fsep}}${{__flat.skipped_names_known}}`);
-{loops}    for (let __sk in __flat.skipped_names) {{
+{loops}    for (own __sk in __flat.skipped_names) {{
         __out.push(`K${{__fsep}}${{__sk}}`);
     }}
-    for (let __msg in __flat.messages) {{
+    for (own __msg in __flat.messages) {{
         __out.push(`M${{__fsep}}${{__msg}}`);
     }}\n",
             json_str(fail_fast.as_str()),
@@ -2390,14 +2390,14 @@ fn render_native_test_driver_with_mode(
     format!(
         "\
 function {driver_fn_name}() -> {ret_ty} {{
-    let reg = {reg_expr};
-    let __p_inc: string[] = {};
-    let __p_exc: string[] = {};
-    let __c_inc: string[] = {};
-    let __c_exc: string[] = {};
-    let __fsep: string = {};
-    let __rsep: string = {};
-    let __out: string[] = [];
+    own reg = {reg_expr};
+    own __p_inc: string[] = {};
+    own __p_exc: string[] = {};
+    own __c_inc: string[] = {};
+    own __c_exc: string[] = {};
+    own __fsep: string = {};
+    own __rsep: string = {};
+    own __out: string[] = [];
     __out.push({});
 {body}    __out.push({});
     {ret_expr}
@@ -2879,6 +2879,7 @@ args = ["--color", "never", "--log", "warn"]
             !src.contains("replace"),
             "native test driver must never pull in std_regex via string.replace:\n{src}"
         );
+        assert!(baml_parser::parse(&src).errors.is_empty(), "{src}");
     }
 
     #[test]
@@ -2975,37 +2976,40 @@ args = ["--color", "never", "--log", "warn"]
         assert!(src.contains("if (__r_0.1) { return __parts.join(\"\\n\"); }"));
         assert!(src.contains("__baml_ws_pkg_1.__baml_native_test_driver__()"));
         assert!(!src.contains("if (__r_1.1)"));
+        assert!(baml_parser::parse(&src).errors.is_empty(), "{src}");
     }
 
     #[test]
     fn reflection_api_detector_matches_compact_and_spaced_spellings() {
         assert!(source_mentions_reflection_api(
-            "let p = reflect.Package.root();"
+            "global p = reflect.Package.root();"
         ));
         assert!(source_mentions_reflection_api(
-            "let p = reflect.Package . \n root();"
+            "global p = reflect.Package . \n root();"
         ));
         assert!(source_mentions_reflection_api(
-            "let p = Package/*c*/.current();"
+            "global p = Package/*c*/.current();"
         ));
         assert!(source_mentions_reflection_api(
-            "let r = testing . registry();"
+            "global r = testing . registry();"
         ));
         assert!(source_mentions_reflection_api(
-            "let url = \"https://example.test\"; let p = reflect.Package.root();"
+            "global url = \"https://example.test\"; global p = reflect.Package.root();"
         ));
         assert!(source_mentions_reflection_api(
-            "let url = #\"https://example.test\"#; let p = reflect.Package.root();"
+            "global url = #\"https://example.test\"#; global p = reflect.Package.root();"
         ));
         assert!(source_mentions_reflection_api(
-            "let s = \"escaped \\\" //\"; let r = testing.registry();"
+            "global s = \"escaped \\\" //\"; global r = testing.registry();"
         ));
         assert!(!source_mentions_reflection_api(
-            "let s = \"reflect.Package.root()\";"
+            "global s = \"reflect.Package.root()\";"
         ));
         assert!(!source_mentions_reflection_api(
             "// Package.root()\nfunction f() -> int { 1 }"
         ));
-        assert!(!source_mentions_reflection_api("let x = my_package.foo();"));
+        assert!(!source_mentions_reflection_api(
+            "global x = my_package.foo();"
+        ));
     }
 }

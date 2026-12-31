@@ -3,9 +3,9 @@
 // It used to desugar to `baml.env.get_or_panic("X")` — an eager read. That was
 // wrong in two ways:
 //
-//   1. `const Foo = ...` declarations are evaluated during `$init`, which
+//   1. `global Foo = ...` declarations are evaluated during `$init`, which
 //      cannot perform io. An eager env read there died at runtime with an
-//      opaque `InitFailed`. The `const EnvRefDesugarClient = ...` declaration
+//      opaque `InitFailed`. The `global EnvRefDesugarClient = ...` declaration
 //      below is that exact repro; today it is a passing test.
 //   2. Hosts routinely load secrets *after* the runtime initializes, so a
 //      snapshot taken at declaration time is stale.
@@ -26,14 +26,14 @@
 // `baml.env.Ref`, not a string. If the desugar regressed to `get_or_panic`,
 // this would fail to compile with a string-vs-Ref mismatch.
 function EnvRefOf() -> baml.env.Ref {
-    let r = env.BAML_TEST_ENV_REF_SOME_VAR;
+    own r = env.BAML_TEST_ENV_REF_SOME_VAR;
     r
 }
 
 // The reference carries the NAME, never a value — reading it is io-free, so
 // this works whether or not the variable is set.
 function EnvRefName() -> string {
-    let r = env.BAML_TEST_ENV_REF_SOME_VAR;
+    own r = env.BAML_TEST_ENV_REF_SOME_VAR;
     r.name
 }
 
@@ -42,13 +42,13 @@ function EnvRefName() -> string {
 // `.get()` on an unset variable is null (no panic) — the difference from the
 // old eager desugar, which threw `baml.panics.UserPanic` on the `env.X` itself.
 function EnvRefUnsetGet() -> string? {
-    let r = env.BAML_TEST_ENV_REF_UNSET;
+    own r = env.BAML_TEST_ENV_REF_UNSET;
     r.get()
 }
 
 // `.or(fallback)` yields the fallback for an unset variable.
 function EnvRefUnsetOr() -> string {
-    let r = env.BAML_TEST_ENV_REF_UNSET;
+    own r = env.BAML_TEST_ENV_REF_UNSET;
     r.or("fallback-value")
 }
 
@@ -59,7 +59,7 @@ function EnvRefGetChain() -> string {
 
 // A reference built by name is the same thing the sugar produces.
 function EnvRefExplicit() -> string {
-    let r = baml.env.ref("BAML_TEST_ENV_REF_UNSET");
+    own r = baml.env.ref("BAML_TEST_ENV_REF_UNSET");
     r.or("explicit-fallback")
 }
 
@@ -69,7 +69,7 @@ function EnvRefExplicit() -> string {
 // do io. With the old eager desugar the `env.X` read here aborted startup with
 // `InitFailed`; with the late-bound `Ref` the field just holds the name, and
 // the credential is read when a request is built.
-const EnvRefDesugarClient = openai.ResponsesClient.new(
+global EnvRefDesugarClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = env.BAML_TEST_ENV_REF_UNSET,
     base_url = "http://localhost:1234",
@@ -80,7 +80,7 @@ const EnvRefDesugarClient = openai.ResponsesClient.new(
 // `EnvRefDesugarClient.requested_model()` reports `unresolved name: requested_model` — so bind it to an
 // `ai.Client` local first and dispatch through the interface.)
 function EnvRefClientId() -> string {
-    let c: ai.Client = EnvRefDesugarClient;
+    own c: ai.Client = EnvRefDesugarClient;
     c.requested_model()
 }
 

@@ -34,7 +34,7 @@ Key differences from Rust's `hir-ty`:
 - **Set-theoretic subtyping**: `never <: T <: unknown`, literals subtype their concrete types, and control-flow joins form canonicalized ACI unions (`1 | int == int`, `true | false == bool`).
 - **Literal freshness & widening**: Literal expressions track freshness and widen at binding/generic sites; there is no `int`/`float` numeric defaulting.
 - **Variance**: Generic type parameters are invariant; function parameters are contravariant; returns and `throws` are covariant.
-- **Structured flow narrowing (`infer/flow.rs`)**: Eager-forward `Flow` overlay (`BindingId -> Ty`, cloned at branches, capture-guarded) handling `is`, `if let`, `while let`, null checks, short-circuit `&&`/`||`, diverging branches/early returns, loop havoc/exit merges, narrow-on-assign, and match residuals.
+- **Structured flow narrowing (`infer/flow.rs`)**: Eager-forward `Flow` overlay (`BindingId -> Ty`, cloned at branches, capture-guarded) handling `is`, `if` and `while` with a pattern, null checks, short-circuit `&&`/`||`, diverging branches/early returns, loop havoc/exit merges, narrow-on-assign, and match residuals.
 - **Pattern usefulness & exhaustiveness (`exhaustiveness.rs`, `infer/pat.rs`)**: Rustc-style usefulness matrix checking coverage, unreachable arms, and union-member claiming.
 - **Throws inference (`callable.rs`, `throw_facts.rs`)**: `throws` is a slot on function types. Omitted `throws` and partial `throws T | _` lower to throws-channel (`VarPolicy::Effect`) variables; `throw` and calls contribute lower bounds; `catch` subtracts handled arms via pattern set-subtraction; cross-function propagation runs via on-demand Salsa fixpoint (`callable_throws`, `cycle_initial = never`).
 - **Operator dispatch (`ops.rs`)**: Arithmetic, bitwise, compound assignment, comparison, equality, unary negation, and indexing dispatch through `baml.ops.*` interfaces (`Add`, `Subtract`, `Multiply`, `Divide`, `Remainder`, `BitAnd`, `BitOr`, `BitXor`, `ShiftLeft`, `ShiftRight`, `Compare`, `Equals`, `Negate`, `Index`). Short-circuit `&&`/`||`, null coalescing `??`, and logical `!` are handled directly in type/flow algebra.
@@ -98,7 +98,7 @@ Inference is keyed by `baml_compiler2_hir::body::BodyOwnerId` (`Function(Functio
 | `ops.rs` | Operator-to-`baml.ops.*` interface dispatch mapping |
 | `exhaustiveness.rs` | Pattern usefulness matrix and witness rendering |
 | `throw_facts.rs` | File-level throw-fact extraction and export |
-| `globals.rs` | Global `let` initialization dependency graph, SCCs, cycle and throw diagnostics |
+| `globals.rs` | Initialization dependency graph, SCCs, cycle and throw diagnostics |
 | `inline_analysis.rs` | BEP-105 static analysis for `inline function`s (targets, recursion cycles, call-site sensitivity, captures) |
 | `tags.rs` | Typed declaration tag (`@Path(...)`) resolution, interface checks, and compile-time argument extraction |
 | `defaults.rs` | Parameter default ordering and validation diagnostics |

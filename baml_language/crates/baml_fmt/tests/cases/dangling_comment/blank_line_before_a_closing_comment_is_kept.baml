@@ -5,7 +5,7 @@ class A {
 }
 
 function h() -> int {
-    let y = 1
+    own y = 1
 
     // c
 }

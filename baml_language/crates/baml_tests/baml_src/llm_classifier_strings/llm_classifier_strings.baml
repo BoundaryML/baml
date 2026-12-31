@@ -44,11 +44,11 @@ function clsstr_unbalanced_brace() -> string {
     "a { client and a prompt"
 }
 
-// ---- let-bound literals (the documented workaround shape stays valid) ----
+// ---- bound literals (the documented workaround shape stays valid) ----
 
-function clsstr_let_bound() -> string {
-    let msg = "the client sent nothing";
-    let tmpl = `the prompt was empty`;
+function clsstr_own_bound() -> string {
+    own msg = "the client sent nothing";
+    own tmpl = `the prompt was empty`;
     `${msg}/${tmpl}`
 }
 
@@ -83,7 +83,7 @@ test "clsstr_string_contents_do_not_make_an_llm_function" {
 }
 
 test "clsstr_previously_safe_shapes_stay_safe" {
-    assert.equal(clsstr_let_bound(), "the client sent nothing/the prompt was empty");
+    assert.equal(clsstr_own_bound(), "the client sent nothing/the prompt was empty");
     assert.equal(clsstr_plural(), "clients here");
     assert.equal(clsstr_trailing_dot(), "a client.");
     assert.equal(clsstr_assignment_text(), "client = x");

@@ -1,11 +1,11 @@
 testset "toolchain management" {
-    let candidate = root.harness.Candidate.from_environment();
+    own candidate = root.harness.Candidate.from_environment();
 
     test "use updates project and preserves global default" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config(NEXT_VERSION);
-        let before = fixture.read(USER_CONFIG_FILE);
+        own before = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "use", BASE_VERSION]);
         root.harness.require(fixture.read(USER_CONFIG_FILE) == before, "project use changed user config");
         root.harness.require(fixture.read(PROJECT_MANIFEST_FILE).includes(BASE_VERSION), "project not selected");
@@ -15,9 +15,9 @@ testset "toolchain management" {
     }
 
     test "use nightly installs and records channel" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.write(CHANNEL_STATE_FILE, "");
         fixture.absent(NEXT_VERSION);
@@ -29,10 +29,10 @@ testset "toolchain management" {
     }
 
     test "global use resolves path from cwd" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let before = fixture.read(PROJECT_MANIFEST_FILE);
+        own before = fixture.read(PROJECT_MANIFEST_FILE);
         fixture.cwd = `${fixture.root}/project/nested/deep`;
         fixture.manage(
             candidate,
@@ -45,10 +45,10 @@ testset "toolchain management" {
     }
 
     test "global use preserves project selection" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let before = fixture.read(PROJECT_MANIFEST_FILE);
+        own before = fixture.read(PROJECT_MANIFEST_FILE);
         fixture.cwd = `${fixture.root}/project/nested/deep`;
         fixture.manage(candidate, ["toolchain", "use", "--global", NEXT_VERSION]);
         root.harness.require(fixture.read(PROJECT_MANIFEST_FILE) == before, "--global changed project");
@@ -58,11 +58,11 @@ testset "toolchain management" {
     }
 
     test "use installs absent project version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
-        let before = fixture.read(USER_CONFIG_FILE);
+        own before = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "use", BASE_VERSION]);
         root.harness.require(fixture.read(USER_CONFIG_FILE) == before, "project use changed user config");
         root.harness.require(fixture.read(PROJECT_MANIFEST_FILE).includes(BASE_VERSION), "project not selected");
@@ -72,9 +72,9 @@ testset "toolchain management" {
     }
 
     test "use canary installs and records channel" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.write(CHANNEL_STATE_FILE, "");
         fixture.absent(BASE_VERSION);
@@ -86,7 +86,7 @@ testset "toolchain management" {
     }
 
     test "project use resolves path from project root" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.cwd = `${fixture.root}/project/nested/deep`;
         fixture.manage(candidate, ["toolchain", "use", `./build/baml-cli${fixture.suffix}`]);
@@ -96,7 +96,7 @@ testset "toolchain management" {
     }
 
     test "use replaces version and preserves comments" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(
             PROJECT_MANIFEST_FILE,
@@ -112,7 +112,7 @@ testset "toolchain management" {
             `,
         );
         fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION]);
-        let updated = fixture.read(PROJECT_MANIFEST_FILE);
+        own updated = fixture.read(PROJECT_MANIFEST_FILE);
         root.harness.require(
             updated.includes("retain me")
                 && updated.includes("selector comment")
@@ -124,7 +124,7 @@ testset "toolchain management" {
     }
 
     test "use replaces channel and preserves comments" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(
             PROJECT_MANIFEST_FILE,
@@ -140,7 +140,7 @@ testset "toolchain management" {
             `,
         );
         fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION]);
-        let updated = fixture.read(PROJECT_MANIFEST_FILE);
+        own updated = fixture.read(PROJECT_MANIFEST_FILE);
         root.harness.require(
             updated.includes("retain me")
                 && updated.includes("selector comment")
@@ -152,7 +152,7 @@ testset "toolchain management" {
     }
 
     test "use replaces path and preserves comments" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(
             PROJECT_MANIFEST_FILE,
@@ -168,7 +168,7 @@ testset "toolchain management" {
             `,
         );
         fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION]);
-        let updated = fixture.read(PROJECT_MANIFEST_FILE);
+        own updated = fixture.read(PROJECT_MANIFEST_FILE);
         root.harness.require(
             updated.includes("retain me")
                 && updated.includes("selector comment")
@@ -180,9 +180,9 @@ testset "toolchain management" {
     }
 
     test "project use outside project requires global flag" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.cwd = `${fixture.root}/outside`;
         fixture.absent(LATEST_VERSION);
@@ -201,14 +201,14 @@ testset "toolchain management" {
     }
 
     test "failed project use download preserves selection" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.project(BASE_VERSION);
         fixture.absent(NEXT_VERSION);
-        let before = fixture.read(PROJECT_MANIFEST_FILE);
-        let args = ["toolchain", "use"];
+        own before = fixture.read(PROJECT_MANIFEST_FILE);
+        own args = ["toolchain", "use"];
         args.push(NEXT_VERSION);
         fixture.write(`server/version/${NEXT_VERSION}.json.status`, "500");
         fixture.manage(candidate, args, success = false);
@@ -221,14 +221,14 @@ testset "toolchain management" {
     }
 
     test "failed global use download preserves selection" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.project(BASE_VERSION);
         fixture.absent(NEXT_VERSION);
-        let before = fixture.read(PROJECT_MANIFEST_FILE);
-        let args = ["toolchain", "use"];
+        own before = fixture.read(PROJECT_MANIFEST_FILE);
+        own args = ["toolchain", "use"];
         args.push("--global");
         args.push(NEXT_VERSION);
         fixture.write(`server/version/${NEXT_VERSION}.json.status`, "500");
@@ -242,14 +242,14 @@ testset "toolchain management" {
     }
 
     test "failed project use path preserves selection" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.project(BASE_VERSION);
         fixture.absent(NEXT_VERSION);
-        let before = fixture.read(PROJECT_MANIFEST_FILE);
-        let args = ["toolchain", "use"];
+        own before = fixture.read(PROJECT_MANIFEST_FILE);
+        own args = ["toolchain", "use"];
         args.push("./missing/baml-cli");
         fixture.write(`server/version/${NEXT_VERSION}.json.status`, "500");
         fixture.manage(candidate, args, success = false);
@@ -262,14 +262,14 @@ testset "toolchain management" {
     }
 
     test "failed global use path preserves selection" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.project(BASE_VERSION);
         fixture.absent(NEXT_VERSION);
-        let before = fixture.read(PROJECT_MANIFEST_FILE);
-        let args = ["toolchain", "use"];
+        own before = fixture.read(PROJECT_MANIFEST_FILE);
+        own args = ["toolchain", "use"];
         args.push("--global");
         args.push("./missing/baml-cli");
         fixture.write(`server/version/${NEXT_VERSION}.json.status`, "500");
@@ -283,14 +283,14 @@ testset "toolchain management" {
     }
 
     test "update advances global channel" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
 
         fixture.channel("canary", NEXT_VERSION);
         fixture.absent(NEXT_VERSION);
-        let before_project = fixture.read(PROJECT_MANIFEST_FILE);
-        let before_config = fixture.read(USER_CONFIG_FILE);
+        own before_project = fixture.read(PROJECT_MANIFEST_FILE);
+        own before_config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "update"], success = true);
         root.harness.require(
             fixture.read(PROJECT_MANIFEST_FILE) == before_project
@@ -302,14 +302,14 @@ testset "toolchain management" {
     }
 
     test "failed update preserves usable toolchain" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
 
         fixture.channel("canary", LATEST_VERSION);
         fixture.absent(LATEST_VERSION);
-        let before_project = fixture.read(PROJECT_MANIFEST_FILE);
-        let before_config = fixture.read(USER_CONFIG_FILE);
+        own before_project = fixture.read(PROJECT_MANIFEST_FILE);
+        own before_config = fixture.read(USER_CONFIG_FILE);
         fixture.write(`server/canary.json.status`, "500");
         fixture.manage(candidate, ["toolchain", "update"], success = false);
         root.harness.require(
@@ -321,10 +321,10 @@ testset "toolchain management" {
     }
 
     test "update does not advance environment version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = BASE_VERSION;
-        let state = fixture.read(CHANNEL_STATE_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
         fixture.manage(
             candidate,
             ["toolchain", "update"],
@@ -338,11 +338,11 @@ testset "toolchain management" {
     }
 
     test "update does not advance environment path" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let selected = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
+        own selected = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
         fixture.env["BAML_TOOLCHAIN"] = selected;
-        let state = fixture.read(CHANNEL_STATE_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
         fixture.manage(
             candidate,
             ["toolchain", "update"],
@@ -356,10 +356,10 @@ testset "toolchain management" {
     }
 
     test "update does not advance project version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION, key = "version");
-        let state = fixture.read(CHANNEL_STATE_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
         fixture.manage(
             candidate,
             ["toolchain", "update"],
@@ -373,11 +373,11 @@ testset "toolchain management" {
     }
 
     test "update does not advance project path" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let selected = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
+        own selected = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
         fixture.project(selected, key = "path");
-        let state = fixture.read(CHANNEL_STATE_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
         fixture.manage(
             candidate,
             ["toolchain", "update"],
@@ -391,10 +391,10 @@ testset "toolchain management" {
     }
 
     test "update does not advance global version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config(BASE_VERSION);
-        let state = fixture.read(CHANNEL_STATE_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
         fixture.manage(
             candidate,
             ["toolchain", "update"],
@@ -408,11 +408,11 @@ testset "toolchain management" {
     }
 
     test "update does not advance global path" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let selected = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
+        own selected = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
         fixture.config(selected);
-        let state = fixture.read(CHANNEL_STATE_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
         fixture.manage(
             candidate,
             ["toolchain", "update"],
@@ -426,15 +426,15 @@ testset "toolchain management" {
     }
 
     test "update advances project channel only" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
 
         fixture.project("nightly", key = "channel");
         fixture.channel("nightly", LATEST_VERSION);
         fixture.absent(LATEST_VERSION);
-        let before_project = fixture.read(PROJECT_MANIFEST_FILE);
-        let before_config = fixture.read(USER_CONFIG_FILE);
+        own before_project = fixture.read(PROJECT_MANIFEST_FILE);
+        own before_config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "update"], success = true);
         root.harness.require(
             fixture.read(PROJECT_MANIFEST_FILE) == before_project
@@ -447,15 +447,15 @@ testset "toolchain management" {
     }
 
     test "update advances environment channel only" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
 
         fixture.env["BAML_TOOLCHAIN"] = "nightly";
         fixture.channel("nightly", LATEST_VERSION);
         fixture.absent(LATEST_VERSION);
-        let before_project = fixture.read(PROJECT_MANIFEST_FILE);
-        let before_config = fixture.read(USER_CONFIG_FILE);
+        own before_project = fixture.read(PROJECT_MANIFEST_FILE);
+        own before_config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "update"], success = true);
         root.harness.require(
             fixture.read(PROJECT_MANIFEST_FILE) == before_project
@@ -468,10 +468,10 @@ testset "toolchain management" {
     }
 
     test "uninstall removes unused version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let config = fixture.read(USER_CONFIG_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "uninstall", NEXT_VERSION], success = true);
         root.harness.require(
             fixture.read(CHANNEL_STATE_FILE) == state && fixture.read(USER_CONFIG_FILE) == config,
@@ -485,10 +485,10 @@ testset "toolchain management" {
     }
 
     test "uninstall rejects absent version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let config = fixture.read(USER_CONFIG_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "uninstall", "9.9.9"], success = false);
         root.harness.require(
             fixture.read(CHANNEL_STATE_FILE) == state && fixture.read(USER_CONFIG_FILE) == config,
@@ -498,11 +498,11 @@ testset "toolchain management" {
     }
 
     test "uninstall rejects local path" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let config = fixture.read(USER_CONFIG_FILE);
-        let selected = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
+        own selected = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
         fixture.manage(candidate, ["toolchain", "uninstall", selected], success = false);
         root.harness.require(
             fixture.read(CHANNEL_STATE_FILE) == state && fixture.read(USER_CONFIG_FILE) == config,
@@ -512,10 +512,10 @@ testset "toolchain management" {
     }
 
     test "uninstall rejects channel name" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let config = fixture.read(USER_CONFIG_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "uninstall", "canary"], success = false);
         root.harness.require(
             fixture.read(CHANNEL_STATE_FILE) == state && fixture.read(USER_CONFIG_FILE) == config,
@@ -525,10 +525,10 @@ testset "toolchain management" {
     }
 
     test "uninstalled selected version is reinstalled on launch" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let config = fixture.read(USER_CONFIG_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "uninstall", BASE_VERSION], success = true);
         root.harness.require(
             fixture.read(CHANNEL_STATE_FILE) == state && fixture.read(USER_CONFIG_FILE) == config,
@@ -542,12 +542,12 @@ testset "toolchain management" {
     }
 
     test "uninstalled channel version is reinstalled without advancing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
         fixture.channel("canary", NEXT_VERSION);
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let config = fixture.read(USER_CONFIG_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "uninstall", BASE_VERSION], success = true);
         root.harness.require(
             fixture.read(CHANNEL_STATE_FILE) == state && fixture.read(USER_CONFIG_FILE) == config,
@@ -561,13 +561,13 @@ testset "toolchain management" {
     }
 
     test "list reports empty installations without bootstrapping" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.remove("baml/toolchains");
-        let before = fixture.read(CHANNEL_STATE_FILE);
-        let listing = fixture.manage(candidate, ["toolchain", "list"]).stdout.to_string();
+        own before = fixture.read(CHANNEL_STATE_FILE);
+        own listing = fixture.manage(candidate, ["toolchain", "list"]).stdout.to_string();
         root.harness.require(listing.includes(`default selector: ${BASE_VERSION}`), "list omitted the user default");
         root.harness.require(listing.includes("installed toolchains: (none)"), "list did not report empty installations");
         root.harness.require(!fixture.requests(), "list bootstrapped the absent active toolchain");
@@ -580,12 +580,12 @@ testset "toolchain management" {
     }
 
     test "list reports installed toolchains" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
-        let before = fixture.read(CHANNEL_STATE_FILE);
-        let listing = fixture.manage(candidate, ["toolchain", "list"]).stdout.to_string();
+        own before = fixture.read(CHANNEL_STATE_FILE);
+        own listing = fixture.manage(candidate, ["toolchain", "list"]).stdout.to_string();
         root.harness.require(listing.includes(`default selector: ${BASE_VERSION}`), "list omitted the user default");
         root.harness.require(
             listing.includes(NEXT_VERSION) && listing.includes(LATEST_VERSION),
@@ -600,11 +600,11 @@ testset "toolchain management" {
     }
 
     test "list reports the inventory as json" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = NEXT_VERSION;
-        let output = fixture.manage(candidate, ["toolchain", "list", "--output-format", "json"]);
-        let inventory = baml.json.decode<root.harness.InventoryResult>(output.stdout.to_string());
+        own output = fixture.manage(candidate, ["toolchain", "list", "--output-format", "json"]);
+        own inventory = baml.json.decode<root.harness.InventoryResult>(output.stdout.to_string());
         root.harness.require(
             inventory.schema_version == 1
                 && inventory.default_selector == BASE_VERSION
@@ -620,13 +620,13 @@ testset "toolchain management" {
     }
 
     test "list reports environment override" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.env["BAML_TOOLCHAIN"] = NEXT_VERSION;
-        let before = fixture.read(CHANNEL_STATE_FILE);
-        let listing = fixture.manage(candidate, ["toolchain", "list"]).stdout.to_string();
+        own before = fixture.read(CHANNEL_STATE_FILE);
+        own listing = fixture.manage(candidate, ["toolchain", "list"]).stdout.to_string();
         root.harness.require(listing.includes(`default selector: ${BASE_VERSION}`), "list omitted the user default");
         root.harness.require(
             listing.includes(NEXT_VERSION) && listing.includes(LATEST_VERSION),
@@ -642,12 +642,12 @@ testset "toolchain management" {
     }
 
     test "status reports available update without advancing channel" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
         fixture.absent(NEXT_VERSION);
         fixture.channel("canary", NEXT_VERSION);
-        let before = fixture.read(CHANNEL_STATE_FILE);
+        own before = fixture.read(CHANNEL_STATE_FILE);
         fixture.manage(
             candidate,
             ["toolchain", "status"],
@@ -663,13 +663,13 @@ testset "toolchain management" {
     }
 
     test "failed status preserves selection" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
         fixture.absent(NEXT_VERSION);
         fixture.channel("canary", NEXT_VERSION);
         fixture.write("server/canary.json.status", "500");
-        let before = fixture.read(CHANNEL_STATE_FILE);
+        own before = fixture.read(CHANNEL_STATE_FILE);
         fixture.manage(candidate, ["toolchain", "status"], success = false, diagnostic = "");
         root.harness.require(
             fixture.read(CHANNEL_STATE_FILE) == before
@@ -680,7 +680,7 @@ testset "toolchain management" {
     }
 
     test "environment channel update preserves other channels" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
         fixture.config("nightly");
@@ -688,8 +688,8 @@ testset "toolchain management" {
         fixture.env["BAML_TOOLCHAIN"] = "canary";
         fixture.channel("canary", LATEST_VERSION);
         fixture.absent(LATEST_VERSION);
-        let before_project = fixture.read(PROJECT_MANIFEST_FILE);
-        let before_config = fixture.read(USER_CONFIG_FILE);
+        own before_project = fixture.read(PROJECT_MANIFEST_FILE);
+        own before_config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "update"], success = true);
         root.harness.require(
             fixture.read(PROJECT_MANIFEST_FILE) == before_project
@@ -702,7 +702,7 @@ testset "toolchain management" {
     }
 
     test "update uses canary when no default is configured" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
 
@@ -715,8 +715,8 @@ testset "toolchain management" {
         );
         fixture.channel("canary", LATEST_VERSION);
         fixture.absent(LATEST_VERSION);
-        let before_project = fixture.read(PROJECT_MANIFEST_FILE);
-        let before_config = fixture.read(USER_CONFIG_FILE);
+        own before_project = fixture.read(PROJECT_MANIFEST_FILE);
+        own before_config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "update"], success = true);
         root.harness.require(
             fixture.read(PROJECT_MANIFEST_FILE) == before_project
@@ -728,7 +728,7 @@ testset "toolchain management" {
     }
 
     test "update ignores parent of unpinned closest project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
 
@@ -743,8 +743,8 @@ testset "toolchain management" {
         fixture.cwd = `${fixture.root}/project/nested/deep`;
         fixture.channel("canary", LATEST_VERSION);
         fixture.absent(LATEST_VERSION);
-        let before_project = fixture.read(PROJECT_MANIFEST_FILE);
-        let before_config = fixture.read(USER_CONFIG_FILE);
+        own before_project = fixture.read(PROJECT_MANIFEST_FILE);
+        own before_config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "update"], success = true);
         root.harness.require(
             fixture.read(PROJECT_MANIFEST_FILE) == before_project
@@ -756,7 +756,7 @@ testset "toolchain management" {
     }
 
     test "channel update is shared across projects" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
 
@@ -770,8 +770,8 @@ testset "toolchain management" {
         );
         fixture.channel("nightly", LATEST_VERSION);
         fixture.absent(LATEST_VERSION);
-        let before_project = fixture.read(PROJECT_MANIFEST_FILE);
-        let before_config = fixture.read(USER_CONFIG_FILE);
+        own before_project = fixture.read(PROJECT_MANIFEST_FILE);
+        own before_config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(candidate, ["toolchain", "update"], success = true);
         root.harness.require(
             fixture.read(PROJECT_MANIFEST_FILE) == before_project
@@ -785,7 +785,7 @@ testset "toolchain management" {
     }
 
     test "global use bootstraps explicit baml home" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.cwd = `${fixture.root}/outside`;
         fixture.absent(NEXT_VERSION);
@@ -795,7 +795,7 @@ testset "toolchain management" {
     }
 
     test "global use bootstraps default baml home" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.cwd = `${fixture.root}/outside`;
         fixture.absent(NEXT_VERSION);
@@ -807,10 +807,10 @@ testset "toolchain management" {
     }
 
     test "use inside a package selects for the whole workspace" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.workspace(BASE_VERSION);
-        let manifest = "[package]\nname = \"auth\"\n\n[dependencies]\nio = { workspace = true }\n";
+        own manifest = "[package]\nname = \"auth\"\n\n[dependencies]\nio = { workspace = true }\n";
         fixture.write("project/desk/packages/auth/baml.toml", manifest);
         fixture.cwd = `${fixture.root}/project/desk/packages/auth`;
 
@@ -827,10 +827,10 @@ testset "toolchain management" {
     }
 
     test "use updates a package that has its own version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.workspace(BASE_VERSION);
-        let before = fixture.read("project/desk/baml.workspace.toml");
+        own before = fixture.read("project/desk/baml.workspace.toml");
         fixture.write(
             "project/desk/packages/auth/baml.toml",
             `
@@ -853,9 +853,9 @@ testset "toolchain management" {
     }
 
     test "use updates unpinned closest project only" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -865,7 +865,7 @@ testset "toolchain management" {
                 name = "nearest"\n
             `,
         );
-        let before = fixture.read(PROJECT_MANIFEST_FILE);
+        own before = fixture.read(PROJECT_MANIFEST_FILE);
         fixture.cwd = `${fixture.root}/project/nested/deep`;
         fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION]);
         root.harness.require(
@@ -877,13 +877,13 @@ testset "toolchain management" {
     }
 
     test "use reports previous and new versions" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let selector = NEXT_VERSION;
-        let result = fixture.manage(candidate, ["toolchain", "use", selector]);
+        own selector = NEXT_VERSION;
+        own result = fixture.manage(candidate, ["toolchain", "use", selector]);
         root.harness.require(result.stdout.to_string() == "", "selection report reached stdout");
-        let output = result.stderr.to_string();
+        own output = result.stderr.to_string();
         root.harness.require(
             output.includes("previous:")
                 && output.includes(BASE_VERSION)
@@ -894,12 +894,12 @@ testset "toolchain management" {
     }
 
     test "channel use reports previous and new versions" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project("canary", key = "channel");
-        let result = fixture.manage(candidate, ["toolchain", "use", "nightly"]);
+        own result = fixture.manage(candidate, ["toolchain", "use", "nightly"]);
         root.harness.require(result.stdout.to_string() == "", "selection report reached stdout");
-        let output = result.stderr.to_string();
+        own output = result.stderr.to_string();
         root.harness.require(
             output.includes("previous:")
                 && output.includes(BASE_VERSION)
@@ -910,7 +910,7 @@ testset "toolchain management" {
     }
 
     test "update command is delegated to selected cli" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.behavior(BASE_VERSION, "selected CLI guidance\n", args = ["update"]);
         fixture.check(
@@ -923,7 +923,7 @@ testset "toolchain management" {
     }
 
     test "upgrade command is delegated to selected cli" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.behavior(BASE_VERSION, "selected CLI guidance\n", args = ["upgrade"]);
         fixture.check(
@@ -936,14 +936,14 @@ testset "toolchain management" {
     }
 
     test "list observes absent active toolchain without acquisition" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.absent(BASE_VERSION);
-        let config = fixture.read(USER_CONFIG_FILE);
-        let project = fixture.read(PROJECT_MANIFEST_FILE);
-        let tree = fixture.tree("baml");
-        let output = fixture.manage(candidate, ["toolchain", "list"]);
+        own config = fixture.read(USER_CONFIG_FILE);
+        own project = fixture.read(PROJECT_MANIFEST_FILE);
+        own tree = fixture.tree("baml");
+        own output = fixture.manage(candidate, ["toolchain", "list"]);
         root.harness.require(
             output.stdout.to_string().includes(BASE_VERSION),
             "list omitted active selector",
@@ -958,13 +958,13 @@ testset "toolchain management" {
     }
 
     test "list preserves recorded channel without installing it" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project("canary", key = "channel");
         fixture.absent(BASE_VERSION);
         fixture.channel("canary", NEXT_VERSION);
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let output = fixture.manage(candidate, ["toolchain", "list"]);
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own output = fixture.manage(candidate, ["toolchain", "list"]);
         root.harness.require(
             output.stdout.to_string().includes(`canary: ${BASE_VERSION}`),
             "list omitted recorded channel",
@@ -981,13 +981,13 @@ testset "toolchain management" {
     }
 
     test "list leaves unrecorded channel unresolved" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project("canary", key = "channel");
         fixture.channel("canary", NEXT_VERSION);
         fixture.absent(NEXT_VERSION);
         fixture.remove(CHANNEL_STATE_FILE);
-        let output = fixture.manage(candidate, ["toolchain", "list"]);
+        own output = fixture.manage(candidate, ["toolchain", "list"]);
         root.harness.require(
             output.stdout.to_string().includes("canary"),
             "list omitted active selector",
@@ -1004,12 +1004,12 @@ testset "toolchain management" {
     }
 
     test "list does not attempt unavailable active release" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.absent(BASE_VERSION);
         fixture.write(`server/version/${BASE_VERSION}.json.status`, "500");
-        let result = fixture.manage(candidate, ["toolchain", "list"]);
+        own result = fixture.manage(candidate, ["toolchain", "list"]);
         root.harness.require(!fixture.requests(), "list contacted an unavailable release");
         root.harness.require(
             !result.stderr.to_string().includes("could not ensure"),
@@ -1018,11 +1018,11 @@ testset "toolchain management" {
     }
 
     test "explicit force install repairs damaged active toolchain" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let config = fixture.read(USER_CONFIG_FILE);
-        let project = fixture.read(PROJECT_MANIFEST_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
+        own project = fixture.read(PROJECT_MANIFEST_FILE);
         fixture.remove(`baml/toolchains/${BASE_VERSION}/VERSION`);
         fixture.manage(candidate, ["toolchain", "install", BASE_VERSION, "--force"]);
         root.harness.require(
@@ -1037,11 +1037,11 @@ testset "toolchain management" {
     }
 
     test "uninstall leaves active toolchain removed" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let config = fixture.read(USER_CONFIG_FILE);
-        let project = fixture.read(PROJECT_MANIFEST_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
+        own project = fixture.read(PROJECT_MANIFEST_FILE);
         fixture.manage(candidate, ["toolchain", "uninstall", BASE_VERSION]);
         root.harness.require(!fixture.requests(), "uninstall acquired an executable");
         root.harness.require(
@@ -1056,11 +1056,11 @@ testset "toolchain management" {
     }
 
     test "explicit install leaves unrelated active toolchain absent" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let config = fixture.read(USER_CONFIG_FILE);
-        let project = fixture.read(PROJECT_MANIFEST_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
+        own project = fixture.read(PROJECT_MANIFEST_FILE);
         fixture.absent(BASE_VERSION);
         fixture.absent(NEXT_VERSION);
         fixture.manage(candidate, ["toolchain", "install", NEXT_VERSION]);
@@ -1077,15 +1077,15 @@ testset "toolchain management" {
     }
 
     test "status install is strict while plain status fails open" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let config = fixture.read(USER_CONFIG_FILE);
-        let project = fixture.read(PROJECT_MANIFEST_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
+        own project = fixture.read(PROJECT_MANIFEST_FILE);
         fixture.absent(BASE_VERSION);
         fixture.write(`server/${BASE_VERSION}.tar.gz.status`, "404");
         fixture.write(`server/${BASE_VERSION}.zip.status`, "404");
-        let output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
+        own output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
         root.harness.require(
             !baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string()).installed,
             "plain status misreported failed installation",
@@ -1101,7 +1101,7 @@ testset "toolchain management" {
             "plain status did not attempt acquisition exactly once",
         );
         fixture.manage(candidate, ["toolchain", "status", "--install", "--output-format", "json"], success = false);
-        let extension = if (fixture.windows) {
+        own extension = if (fixture.windows) {
             ".zip"
         } else {
             ".tar.gz"
@@ -1125,11 +1125,11 @@ testset "toolchain management" {
     }
 
     test "status rejects damaged installation without repairing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let config = fixture.read(USER_CONFIG_FILE);
-        let project = fixture.read(PROJECT_MANIFEST_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
+        own project = fixture.read(PROJECT_MANIFEST_FILE);
         fixture.remove(`baml/toolchains/${BASE_VERSION}/VERSION`);
         fixture.manage(
             candidate,
@@ -1141,14 +1141,14 @@ testset "toolchain management" {
     }
 
     test "non-channel update and uninstall do not acquire active toolchain" {
-        for (let args in [["toolchain", "update"], ["toolchain", "uninstall", LATEST_VERSION]]) {
-            let fixture = root.harness.Fixture.start();
+        for (own args in [["toolchain", "update"], ["toolchain", "uninstall", LATEST_VERSION]]) {
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.project(BASE_VERSION);
             fixture.absent(BASE_VERSION);
-            let state = fixture.read(CHANNEL_STATE_FILE);
-            let project = fixture.read(PROJECT_MANIFEST_FILE);
-            let config = fixture.read(USER_CONFIG_FILE);
+            own state = fixture.read(CHANNEL_STATE_FILE);
+            own project = fixture.read(PROJECT_MANIFEST_FILE);
+            own config = fixture.read(USER_CONFIG_FILE);
             fixture.manage(candidate, args);
             root.harness.require(!fixture.requests(), `management acquired the active toolchain: ${args.join(" ")}`);
             root.harness.require(!baml.fs.exists(`${fixture.root}/baml/toolchains/${BASE_VERSION}`), "management installed absent active version");
@@ -1162,19 +1162,19 @@ testset "toolchain management" {
     }
 
     test "uninstall rejects absent active version without acquisition" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.absent(BASE_VERSION);
-        let tree = fixture.tree("baml");
+        own tree = fixture.tree("baml");
         fixture.manage(candidate, ["toolchain", "uninstall", BASE_VERSION], success = false, diagnostic = "not installed");
         root.harness.require(!fixture.requests(), "uninstall downloaded its absent target");
         root.harness.require(fixture.tree("baml") == tree, "uninstall modified absent target or selection");
     }
 
     test "uninstall does not resolve or validate active selection" {
-        for (let selection in ["unrecorded channel", "invalid environment", "damaged version"]) {
-            let fixture = root.harness.Fixture.start();
+        for (own selection in ["unrecorded channel", "invalid environment", "damaged version"]) {
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             if (selection == "unrecorded channel") {
                 fixture.project("canary", key = "channel");
@@ -1197,21 +1197,21 @@ testset "toolchain management" {
     }
 
     test "channel update acquires only its requested release" {
-        for (let recorded in [true, false]) {
-            for (let succeeds in [true, false]) {
-                let fixture = root.harness.Fixture.start();
+        for (own recorded in [true, false]) {
+            for (own succeeds in [true, false]) {
+                own fixture = root.harness.Fixture.start();
                 defer { fixture.close(); }
                 fixture.project("canary", key = "channel");
                 fixture.channel("canary", NEXT_VERSION);
                 fixture.absent(BASE_VERSION);
                 fixture.absent(NEXT_VERSION);
-                let state = fixture.read(CHANNEL_STATE_FILE);
-                let project = fixture.read(PROJECT_MANIFEST_FILE);
-                let config = fixture.read(USER_CONFIG_FILE);
+                own state = fixture.read(CHANNEL_STATE_FILE);
+                own project = fixture.read(PROJECT_MANIFEST_FILE);
+                own config = fixture.read(USER_CONFIG_FILE);
                 if (!recorded) {
                     fixture.remove(CHANNEL_STATE_FILE);
                 }
-                let extension = if (fixture.windows) { ".zip" } else { ".tar.gz" };
+                own extension = if (fixture.windows) { ".zip" } else { ".tar.gz" };
                 if (!succeeds) {
                     fixture.write(`server/${NEXT_VERSION}${extension}.status`, "404");
                 }
@@ -1241,15 +1241,15 @@ testset "toolchain management" {
     }
 
     test "explicit target acquisition skips absent old selection" {
-        for (let active in ["project version", "project channel", "environment"]) {
+        for (own active in ["project version", "project channel", "environment"]) {
             for (
-                let args in [
+                own args in [
                     ["install", NEXT_VERSION],
                     ["use", NEXT_VERSION],
                     ["use", "--global", NEXT_VERSION],
                 ]
             ) {
-                let fixture = root.harness.Fixture.start();
+                own fixture = root.harness.Fixture.start();
                 defer { fixture.close(); }
                 if (active == "project channel") {
                     fixture.project("canary", key = "channel");
@@ -1261,9 +1261,9 @@ testset "toolchain management" {
                 }
                 fixture.absent(BASE_VERSION);
                 fixture.absent(NEXT_VERSION);
-                let state = fixture.read(CHANNEL_STATE_FILE);
+                own state = fixture.read(CHANNEL_STATE_FILE);
                 fixture.manage(candidate, ["toolchain"].concat(args));
-                let extension = if (fixture.windows) {
+                own extension = if (fixture.windows) {
                     ".zip"
                 } else {
                     ".tar.gz"
@@ -1294,14 +1294,14 @@ testset "toolchain management" {
     }
 
     test "same target acquisition failure is attempted once" {
-        for (let selection in ["version", "recorded channel", "unrecorded channel"]) {
-            let selector = if (selection == "version") {
+        for (own selection in ["version", "recorded channel", "unrecorded channel"]) {
+            own selector = if (selection == "version") {
                 BASE_VERSION
             } else {
                 "canary"
             };
             for (
-                let args in [
+                own args in [
                     ["install", selector],
                     ["install", selector, "--force"],
                     ["install"],
@@ -1311,7 +1311,7 @@ testset "toolchain management" {
                     ["status", "--install", "--output-format", "json"],
                 ]
             ) {
-                let fixture = root.harness.Fixture.start();
+                own fixture = root.harness.Fixture.start();
                 defer { fixture.close(); }
                 fixture.project(
                     selector,
@@ -1325,9 +1325,9 @@ testset "toolchain management" {
                 if (selection == "unrecorded channel") {
                     fixture.remove(CHANNEL_STATE_FILE);
                 }
-                let config = fixture.read(USER_CONFIG_FILE);
-                let project = fixture.read(PROJECT_MANIFEST_FILE);
-                let extension = if (fixture.windows) {
+                own config = fixture.read(USER_CONFIG_FILE);
+                own project = fixture.read(PROJECT_MANIFEST_FILE);
+                own extension = if (fixture.windows) {
                     ".zip"
                 } else {
                     ".tar.gz"
@@ -1338,7 +1338,7 @@ testset "toolchain management" {
                     ["toolchain"].concat(args),
                     success = false,
                 );
-                let manifest = if (selection == "unrecorded channel") {
+                own manifest = if (selection == "unrecorded channel") {
                     "/canary.json"
                 } else {
                     `/version/${BASE_VERSION}.json`
@@ -1361,14 +1361,14 @@ testset "toolchain management" {
     }
 
     test "list inventories damaged installations without verifying or repairing them" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(`baml/toolchains/${BASE_VERSION}/VERSION`, "damaged-version");
-        let project = fixture.read(PROJECT_MANIFEST_FILE);
-        let config = fixture.read(USER_CONFIG_FILE);
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let output = fixture.manage(candidate, ["toolchain", "list"]);
+        own project = fixture.read(PROJECT_MANIFEST_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own output = fixture.manage(candidate, ["toolchain", "list"]);
         root.harness.require(
             [BASE_VERSION, NEXT_VERSION, LATEST_VERSION].every((version) -> bool {
                 output.stdout.to_string().includes(version)
@@ -1390,10 +1390,10 @@ testset "toolchain management" {
     }
 
     test "list continues after missing local executable without downloading it" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = `${fixture.root}/missing/baml-cli${fixture.suffix}`;
-        let output = fixture.manage(candidate, ["toolchain", "list"]);
+        own output = fixture.manage(candidate, ["toolchain", "list"]);
         root.harness.require(
             [BASE_VERSION, NEXT_VERSION, LATEST_VERSION].every((version) -> bool {
                 output.stdout.to_string().includes(version)
@@ -1415,11 +1415,11 @@ testset "toolchain management" {
     }
 
     test "explicit channel install preserves recorded version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.channel("nightly", LATEST_VERSION);
         fixture.absent(NEXT_VERSION);
-        let state = fixture.read(CHANNEL_STATE_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
         fixture.manage(candidate, ["toolchain", "install", "nightly"]);
         root.harness.require(
             baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}/VERSION`),
@@ -1429,10 +1429,10 @@ testset "toolchain management" {
     }
 
     test "short global flag after selector changes only the user default" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let project = fixture.read(PROJECT_MANIFEST_FILE);
+        own project = fixture.read(PROJECT_MANIFEST_FILE);
         fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION, "-g"]);
         root.harness.require(fixture.read(PROJECT_MANIFEST_FILE) == project, "-g changed the project manifest");
         root.harness.require(
@@ -1445,11 +1445,11 @@ testset "toolchain management" {
     }
 
     test "removed local flag is rejected without changing selections" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let project = fixture.read(PROJECT_MANIFEST_FILE);
-        let config = fixture.read(USER_CONFIG_FILE);
+        own project = fixture.read(PROJECT_MANIFEST_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
         fixture.manage(
             candidate,
             ["toolchain", "use", "--local", NEXT_VERSION],
@@ -1466,11 +1466,11 @@ testset "toolchain management" {
     }
 
     test "repeated global flags and aliases are rejected before side effects" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let project = fixture.read(PROJECT_MANIFEST_FILE);
-        let config = fixture.read(USER_CONFIG_FILE);
-        for (let flags in [["--global", "--global"], ["-g", "-g"], ["--global", "-g"]]) {
+        own project = fixture.read(PROJECT_MANIFEST_FILE);
+        own config = fixture.read(USER_CONFIG_FILE);
+        for (own flags in [["--global", "--global"], ["-g", "-g"], ["--global", "-g"]]) {
             fixture.manage(
                 candidate,
                 ["toolchain", "use", NEXT_VERSION].concat(flags),
@@ -1487,10 +1487,10 @@ testset "toolchain management" {
     }
 
     test "use help documents global scope and the short alias without resolving a toolchain" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = "not-a-version";
-        let output = fixture.manage(candidate, ["toolchain", "use", "--help"]).stdout.to_string();
+        own output = fixture.manage(candidate, ["toolchain", "use", "--help"]).stdout.to_string();
         root.harness.require(
             output.includes("--global") && output.includes("-g"),
             "use help omitted a global flag spelling",

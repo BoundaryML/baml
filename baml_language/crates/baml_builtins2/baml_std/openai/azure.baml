@@ -131,7 +131,7 @@ class AzureClient {
     /// per-key spans; a BAML constructor can only report at request time, so
     /// the error names every source that was checked.
     function resolved_base_url(self) -> string {
-        if let explicit: string = ai.wire.resolve_credential(self.base_url, null) {
+        if own explicit: string = ai.wire.resolve_credential(self.base_url, null) {
             if (self.resource_name != null || self.deployment_id != null) {
                 throw root.internal._azure_reject(
                     "openai.AzureClient takes base_url OR resource_name/deployment_id, not both",
@@ -139,18 +139,18 @@ class AzureClient {
             }
             return explicit;
         }
-        let deployment: string = self.deployment_id else {
+        own deployment: string = self.deployment_id else {
             throw root.internal._azure_reject(
                 "openai.AzureClient needs a deployment: set deployment_id to the deployment's name, or base_url to its full URL",
             );
         };
-        if let resource_name: string = self.resource_name {
+        if own resource_name: string = self.resource_name {
             return `https://${resource_name}.openai.azure.com/openai/deployments/${deployment}`;
         }
         // Azure prints the endpoint with a trailing slash in the portal, so
         // accept it either way rather than emitting a doubled separator.
-        if let endpoint: string = ai.wire.resolve_credential(null, "AZURE_OPENAI_ENDPOINT") {
-            let origin = if (endpoint.ends_with("/")) {
+        if own endpoint: string = ai.wire.resolve_credential(null, "AZURE_OPENAI_ENDPOINT") {
+            own origin = if (endpoint.ends_with("/")) {
                 endpoint.slice(0, endpoint.length() - 1)
             } else {
                 endpoint
@@ -165,9 +165,9 @@ class AzureClient {
     /// The provider record: everything the shared chat core needs to know
     /// about this endpoint.
     function compat(self) -> root.internal.ChatCompat {
-        let query: map<string, string> = {};
-        if let version: string = self.api_version {
-            let _ = query.set("api-version", version);
+        own query: map<string, string> = {};
+        if own version: string = self.api_version {
+            own _ = query.set("api-version", version);
         }
         root.internal.ChatCompat.new(
             provider = self.provider(),

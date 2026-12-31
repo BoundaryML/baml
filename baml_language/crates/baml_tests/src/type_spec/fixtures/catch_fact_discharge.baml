@@ -24,9 +24,9 @@ function cf_risky(x: int) -> int throws CfNet | CfParse {
 // Handles CfNet; the CfParse FACT survives subtraction and rethrows -
 // the declared clause accepts exactly the residual.
 function cf_partial(x: int) -> int throws CfParse {
-    let n = cf_risky(x) catch (e) {
+    own n = cf_risky(x) catch (e) {
      // ^ int
-        let net: CfNet => net.message.length()
+        own net: CfNet => net.message.length()
     };
     n
 }
@@ -34,14 +34,14 @@ function cf_partial(x: int) -> int throws CfParse {
 // `/` panics on a zero divisor but throws nothing: the channel is empty, yet
 // the panic arm types by its claim.
 function cf_shout(x: int) -> string throws never {
-    let y = 100 / x;
+    own y = 100 / x;
     if (y > 0) { "positive" } else { "non-positive" }
 }
 
 function cf_panic_catch(x: int) -> string throws never {
-    let r = cf_shout(x) catch (e) {
+    own r = cf_shout(x) catch (e) {
      // ^ string
-        let err: baml.panics.DivisionByZero => string.from(err.dividend)
+        own err: baml.panics.DivisionByZero => string.from(err.dividend)
     };
     r
 }
@@ -50,9 +50,9 @@ function cf_panic_catch(x: int) -> string throws never {
 // type - the arm's `x` must not poison the join (regression: a
 // throws-never base with `_ => x`).
 function cf_empty_wildcard() -> int throws never {
-    let n = {
+    own n = {
      // ^ int
-        let f = (x: int) -> int throws never { x };
+        own f = (x: int) -> int throws never { x };
         f(7)
     } catch (x) {
         _ => x

@@ -7,14 +7,14 @@ function long_map(defaults: map<string, string>, overrides: map<string, string>)
 }
 
 function commented(defaults: map<string, int>, extra: int[]) -> int {
-    let merged = {
+    own merged = {
         // start from the defaults
         ...defaults,
         "limit": 10, // then pin the limit
 
         /* callers may add more */ ...more(),
     };
-    let list = [
+    own list = [
         // keep the caller's order
         ...extra, // then the sentinel
         0,

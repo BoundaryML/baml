@@ -4,7 +4,7 @@
 
 use crate::{
     Db,
-    loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    loc::{ClassLoc, EnumLoc, FunctionLoc, GlobalLoc, ImplLoc, InterfaceLoc, TypeAliasLoc},
     scope::ScopeId,
 };
 
@@ -20,7 +20,7 @@ pub enum ScopeOwner<'db> {
     Enum(EnumLoc<'db>),
     Interface(InterfaceLoc<'db>),
     TypeAlias(TypeAliasLoc<'db>),
-    Let(LetLoc<'db>),
+    Global(GlobalLoc<'db>),
     Impl(ImplLoc<'db>),
 }
 
@@ -32,7 +32,7 @@ impl<'db> ScopeOwner<'db> {
             Self::Enum(loc) => loc.file(db),
             Self::Interface(loc) => loc.file(db),
             Self::TypeAlias(loc) => loc.file(db),
-            Self::Let(loc) => loc.file(db),
+            Self::Global(loc) => loc.file(db),
             Self::Impl(loc) => loc.file(db),
         }
     }
@@ -54,12 +54,12 @@ from_loc! {
     Enum(EnumLoc),
     Interface(InterfaceLoc),
     TypeAlias(TypeAliasLoc),
-    Let(LetLoc),
+    Global(GlobalLoc),
     Impl(ImplLoc),
 }
 
 /// The scope opened for `item`: a function's body, a class's or interface's
-/// members, an enum's variants, a `let`'s initializer. `None` for a required
+/// members, an enum's variants, a `global`'s initializer. `None` for a required
 /// interface method, which has no body, and for the tags of an untagged
 /// function.
 pub fn item_scope<'db>(db: &'db dyn Db, item: ScopeOwner<'db>) -> Option<ScopeId<'db>> {
@@ -89,6 +89,6 @@ pub fn function_scope<'db>(db: &'db dyn Db, function: FunctionLoc<'db>) -> Optio
     item_scope(db, function.into())
 }
 
-pub fn let_scope<'db>(db: &'db dyn Db, binding: LetLoc<'db>) -> Option<ScopeId<'db>> {
+pub fn global_scope<'db>(db: &'db dyn Db, binding: GlobalLoc<'db>) -> Option<ScopeId<'db>> {
     item_scope(db, binding.into())
 }

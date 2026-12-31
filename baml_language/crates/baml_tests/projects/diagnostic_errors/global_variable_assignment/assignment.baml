@@ -8,12 +8,12 @@ class Settings {
     retries: int
 }
 
-const LIMIT = 3;
-const SETTINGS = Settings { retries: 1 };
-const ITEMS: int[] = [1, 2];
-const LOOKUP: map<string, int> = { "a": 1 };
+global LIMIT = 3;
+global SETTINGS = Settings { retries: 1 };
+global ITEMS: int[] = [1, 2];
+global LOOKUP: map<string, int> = { "a": 1 };
 
-const Model = openai.ChatClient.new(model = "gpt-4o-mini");
+global Model = openai.ChatClient.new(model = "gpt-4o-mini");
 
 // ── Refused: reassigning the binding ─────────────────────────────────────────
 function reassigns() -> int {
@@ -44,7 +44,7 @@ function mutates_contents() -> int {
 
 // ── Clean: a local copy is a new binding ─────────────────────────────────────
 function copies() -> int {
-    let limit = LIMIT;
+    own limit = LIMIT;
     limit += 1;
     limit
 }

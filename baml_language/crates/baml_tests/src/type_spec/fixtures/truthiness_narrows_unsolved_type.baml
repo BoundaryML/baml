@@ -8,7 +8,7 @@ function first<T>(xs: T[]) -> T? throws never {
 }
 
 function in_branch() -> int {
-    let y = first([Item { a: 1 }]);
+    own y = first([Item { a: 1 }]);
     if (y) {
         return y.a;
             // ^^^ int
@@ -17,7 +17,7 @@ function in_branch() -> int {
 }
 
 function after_exit() -> int {
-    let y = first([Item { a: 1 }]);
+    own y = first([Item { a: 1 }]);
     if (!y) {
         return 0;
     }

@@ -3,7 +3,7 @@ function f(a: int) -> int {
 // c
 a//C2
 , 1);
-    let x = [-
+    own x = [-
 // c
 a //C2
 , 1];

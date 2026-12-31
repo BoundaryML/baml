@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
    ╭─[increment_operator.baml:5:13]
- 5 │     let b = ++x;
+ 5 │     own b = ++x;
    ·             ┬
    ·             ╰── expected `expression`, found `'+'`
    ╰────
@@ -15,7 +15,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
    ╭─[increment_operator.baml:5:14]
- 5 │     let b = ++x;
+ 5 │     own b = ++x;
    ·              ┬
    ·              ╰── expected `expression`, found `'+'`
    ╰────
@@ -24,7 +24,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
    ╭─[increment_operator.baml:6:15]
- 6 │     let c = x++;
+ 6 │     own c = x++;
    ·               ┬
    ·               ╰── expected `expression`, found `'+'`
    ╰────
@@ -33,7 +33,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
    ╭─[increment_operator.baml:6:16]
- 6 │     let c = x++;
+ 6 │     own c = x++;
    ·                ┬
    ·                ╰── expected `expression`, found `';'`
    ╰────

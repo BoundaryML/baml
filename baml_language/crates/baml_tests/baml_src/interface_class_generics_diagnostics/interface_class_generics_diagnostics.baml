@@ -8,9 +8,9 @@ function ErrorDiagnostics(files: map<string, string>) -> reflect.Diagnostic[] th
 }
 
 function AssertHasAnyMessage(files: map<string, string>, needles: string[]) -> void throws never {
-    let diagnostics = ErrorDiagnostics(files);
-    for (let needle in needles) {
-        for (let diagnostic in diagnostics) {
+    own diagnostics = ErrorDiagnostics(files);
+    for (own needle in needles) {
+        for (own diagnostic in diagnostics) {
             if (diagnostic.message.includes(needle)) {
                 return;
             }
@@ -53,7 +53,7 @@ test "class_generic_bound_violation_is_compile_error_for_inferred_arg" {
                 }
 
                 function main() -> int {
-                    let bad = Box { value: 1 }
+                    own bad = Box { value: 1 }
                     return 1
                 }
             `,
@@ -173,8 +173,8 @@ test "class_generic_bound_rejects_interface_implementors_inside_invariant_contai
                 }
 
                 function main() -> int {
-                    let xs = ListBox<Dog[]> { value: [Dog { name: "Rex" }] }
-                    let directory = MapBox<map<string, Dog>> { value: { "rex": Dog { name: "Rex" } } }
+                    own xs = ListBox<Dog[]> { value: [Dog { name: "Rex" }] }
+                    own directory = MapBox<map<string, Dog>> { value: { "rex": Dog { name: "Rex" } } }
                     return 1
                 }
             `,
@@ -428,7 +428,7 @@ test "class_generic_bound_is_enforced_in_lambda_annotations" {
                 }
 
                 function main() -> int {
-                    let f = () -> Box<int> {
+                    own f = () -> Box<int> {
                         return Box<int> { value: 1 }
                     }
                     return 1
@@ -452,7 +452,7 @@ test "class_generic_bound_is_enforced_in_lambda_throws_annotations" {
                 }
 
                 function main() -> int {
-                    let f = () -> int throws Box<int> {
+                    own f = () -> int throws Box<int> {
                         return 1
                     }
                     return 1
@@ -463,10 +463,10 @@ test "class_generic_bound_is_enforced_in_lambda_throws_annotations" {
     )
 }
 
-test "class_generic_bound_is_enforced_in_let_else_patterns" {
+test "class_generic_bound_is_enforced_in_own_else_patterns" {
     root.compiler.AssertHasMessage(
         {
-            "class_generic_bound_is_enforced_in_let_else_patterns.baml": `
+            "class_generic_bound_is_enforced_in_own_else_patterns.baml": `
                 interface Named {
                     name: string
                 }
@@ -476,7 +476,7 @@ test "class_generic_bound_is_enforced_in_let_else_patterns" {
                 }
 
                 function main(x: Box<Named>?) -> int {
-                    let b: Box<int> = x else {
+                    own b: Box<int> = x else {
                         return 0
                     }
                     return 1
@@ -501,7 +501,7 @@ test "class_generic_bound_is_enforced_in_match_patterns" {
 
                 function main(x: Box<Named> | int) -> int {
                     return match (x) {
-                        let b: Box<int> => 1,
+                        own b: Box<int> => 1,
                         _ => 0
                     }
                 }
@@ -566,7 +566,7 @@ test "method_generic_bound_referencing_class_param_is_enforced" {
                     implements Eq<string> { function equal(self, other: string) -> bool { return true } }
                 }
                 function main() -> bool {
-                    let w = Wrapper<int> { inner: 5 }
+                    own w = Wrapper<int> { inner: 5 }
                     return w.compare_with<StrEq>(StrEq {})
                 }
             `,

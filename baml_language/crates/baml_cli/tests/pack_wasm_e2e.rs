@@ -244,37 +244,37 @@ fn stress_wide_frame_recursion_300_strings_and_gc_stress() {
     let baml_src = format!(
         r#"
 function wide_recurse(depth: int, acc: int) -> int {{
-  let s0 = "a"; let s1 = "b"; let s2 = "c"; let s3 = "d";
-  let s4 = "e"; let s5 = "f"; let s6 = "g"; let s7 = "h";
-  let t0 = depth + 1; let t1 = depth + 2; let t2 = depth + 3; let t3 = depth + 4;
+  own s0 = "a"; own s1 = "b"; own s2 = "c"; own s3 = "d";
+  own s4 = "e"; own s5 = "f"; own s6 = "g"; own s7 = "h";
+  own t0 = depth + 1; own t1 = depth + 2; own t2 = depth + 3; own t3 = depth + 4;
   if (depth <= 0) {{
     return acc + s0.length() + s1.length() + s2.length() + s3.length()
       + s4.length() + s5.length() + s6.length() + s7.length();
   }}
-  let next = wide_recurse(depth - 1, acc + 1);
+  own next = wide_recurse(depth - 1, acc + 1);
   return next + (t0 - t0) + (t1 - t1) + (t2 - t2) + (t3 - t3);
 }}
 
 function concat_300(k: int) -> int {{
-  let big = `{parts}`;
+  own big = `{parts}`;
   return big.length();
 }}
 
 function main() -> string {{
-  let r = wide_recurse(250, 0);
-  let c = concat_300(10);
+  own r = wide_recurse(250, 0);
+  own c = concat_300(10);
   // Concurrent spawn/await + array + map under GC stress
-  let f1 = spawn {{
-    let xs = [1, 2, 3, 4, 5];
+  own f1 = spawn {{
+    own xs = [1, 2, 3, 4, 5];
     xs[2] = 99;
     return xs[2];
   }};
-  let f2 = spawn {{
-    let m = {{ "a": 10, "b": 20 }};
+  own f2 = spawn {{
+    own m = {{ "a": 10, "b": 20 }};
     return m["a"] + m["b"];
   }};
-  let v1 = await f1;
-  let v2 = await f2;
+  own v1 = await f1;
+  own v2 = await f2;
   return `r=${{r}},c=${{c}},v1=${{v1}},v2=${{v2}}`;
 }}
 "#
@@ -312,17 +312,17 @@ fn cloudflare_workers_workerd_isolate_and_optional_real_workerd() {
         &src,
         r#"
 function handle_request(name: string, fetch_url: string) -> string {
-  let secret = baml.env.get("WORKER_SECRET") ?? "missing";
-  let f1 = spawn {
+  own secret = baml.env.get("WORKER_SECRET") ?? "missing";
+  own f1 = spawn {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
     return baml.json.stringify({ "user": name, "secret": secret });
   };
-  let f2 = spawn {
-    let resp = baml.http.fetch(fetch_url);
+  own f2 = spawn {
+    own resp = baml.http.fetch(fetch_url);
     return resp.text();
   };
-  let j = await f1;
-  let body = await f2;
+  own j = await f1;
+  own body = await f2;
   return `${j}|${body}`;
 }
 
@@ -740,12 +740,12 @@ export default {{
             r#"
 using Workerd = import "/workerd/workerd.capnp";
 
-const config :Workerd.Config = (
+own config :Workerd.Config = (
   services = [ (name = "main", worker = .mainWorker) ],
   sockets = [ (name = "http", address = "127.0.0.1:{worker_port}", http = (), service = "main") ]
 );
 
-const mainWorker :Workerd.Worker = (
+own mainWorker :Workerd.Worker = (
   modules = [
     (name = "worker.mjs", esModule = embed "worker.mjs"),
     (name = "worker_app.mjs", esModule = embed "worker_app.mjs"),
@@ -834,19 +834,19 @@ fn build_wasm_detects_task_deadlock() {
         &src,
         r#"
 function self_deadlock() -> int {
-  let sem = baml.sync.Semaphore.new(1);
-  let p1 = sem.acquire();
-  let p2 = sem.acquire();
+  own sem = baml.sync.Semaphore.new(1);
+  own p1 = sem.acquire();
+  own p2 = sem.acquire();
   p2.release();
   p1.release();
   return 1;
 }
 
 function healthy_sem() -> int {
-  let sem = baml.sync.Semaphore.new(1);
-  let p1 = sem.acquire();
-  let t = spawn {
-    let p2 = sem.acquire();
+  own sem = baml.sync.Semaphore.new(1);
+  own p1 = sem.acquire();
+  own t = spawn {
+    own p2 = sem.acquire();
     p2.release();
     return 42;
   };
@@ -974,11 +974,11 @@ class WorkerResponse {
 }
 
 function proxy_transform(url: string, req_id: string, multiplier: float) -> WorkerResponse {
-  let resp = baml.http.fetch(url);
-  let raw = resp.text();
-  let parsed = baml.json.to<UpstreamItem[]>(baml.json.parse(raw));
-  let total = 0.0;
-  let i = 0;
+  own resp = baml.http.fetch(url);
+  own raw = resp.text();
+  own parsed = baml.json.to<UpstreamItem[]>(baml.json.parse(raw));
+  own total = 0.0;
+  own i = 0;
   while (i < parsed.length()) {
     total = total + parsed[i].score * multiplier;
     i += 1;
@@ -993,20 +993,20 @@ function proxy_transform(url: string, req_id: string, multiplier: float) -> Work
 }
 
 function fanout(urls: string[]) -> string[] {
-  let futs = [];
-  let i = 0;
+  own futs = [];
+  own i = 0;
   while (i < urls.length()) {
-    let u = urls[i];
+    own u = urls[i];
     futs.push(spawn {
-      let body = baml.http.fetch(u).text() catch (e) {
+      own body = baml.http.fetch(u).text() catch (e) {
         _ => `ERR:${u}`
       };
       return body;
     });
     i += 1;
   }
-  let out: string[] = [];
-  let j = 0;
+  own out: string[] = [];
+  own j = 0;
   while (j < futs.length()) {
     out.push(await futs[j]);
     j += 1;
@@ -1015,15 +1015,15 @@ function fanout(urls: string[]) -> string[] {
 }
 
 function fetch_status_only(url: string) -> int {
-  let resp = baml.http.fetch(url);
+  own resp = baml.http.fetch(url);
   return resp.status_code;
 }
 
 function fetch_status_only_loop(url: string, count: int) -> int {
-  let ok = 0;
-  let i = 0;
+  own ok = 0;
+  own i = 0;
   while (i < count) {
-    let resp = baml.http.fetch(`${url}?i=${i}`);
+    own resp = baml.http.fetch(`${url}?i=${i}`);
     if (resp.status_code == 200) {
       ok += 1;
     }
@@ -1033,14 +1033,14 @@ function fetch_status_only_loop(url: string, count: int) -> int {
 }
 
 function alloc_churn(n: int) -> int {
-  let xs: string[] = [];
-  let i = 0;
+  own xs: string[] = [];
+  own i = 0;
   while (i < n) {
     xs.push(`payload-item-${i}-0123456789abcdefghijklmnopqrstuvwxyz0123456789`);
     i += 1;
   }
-  let m: map<string, int> = {};
-  let j = 0;
+  own m: map<string, int> = {};
+  own j = 0;
   while (j < 50) {
     m[`key_${j}`] = j * n;
     j += 1;
@@ -1049,8 +1049,8 @@ function alloc_churn(n: int) -> int {
 }
 
 function oom_bomb() -> int {
-  let s = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-  let i = 0;
+  own s = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  own i = 0;
   while (i < 40) {
     s = s + s;
     i += 1;
@@ -1059,13 +1059,13 @@ function oom_bomb() -> int {
 }
 
 function recurse_forever(n: int) -> int {
-  let pad = `frame-${n}`;
+  own pad = `frame-${n}`;
   return recurse_forever(n + 1) + pad.length();
 }
 
 function cpu_spin(iters: int) -> int {
-  let acc = 0;
-  let i = 0;
+  own acc = 0;
+  own i = 0;
   while (i < iters) {
     acc = (acc * 31 + i) % 1000000007;
     i += 1;
@@ -1344,20 +1344,20 @@ function wait_long() -> int {
 }
 
 function self_deadlock() -> int {
-  let sem = baml.sync.Semaphore.new(1);
-  let p1 = sem.acquire();
-  let p2 = sem.acquire();
+  own sem = baml.sync.Semaphore.new(1);
+  own p1 = sem.acquire();
+  own p2 = sem.acquire();
   p2.release();
   p1.release();
   return 1;
 }
 
 function http_get_text(url: string, auth_header: string, connect_ms: int, total_ms: int) -> string {
-  let headers: map<string, string> = {};
+  own headers: map<string, string> = {};
   if (auth_header != "") {
     headers["Authorization"] = auth_header;
   }
-  let req = baml.http.Request {
+  own req = baml.http.Request {
     method: "GET",
     url: url,
     headers: headers,
@@ -1365,12 +1365,12 @@ function http_get_text(url: string, auth_header: string, connect_ms: int, total_
     timeout: baml.time.Duration.from_milliseconds(total_ms),
     connect_timeout: baml.time.Duration.from_milliseconds(connect_ms),
   };
-  let resp = baml.http.send(req);
+  own resp = baml.http.send(req);
   return resp.text();
 }
 
 function http_paused_body_timeout(url: string, total_ms: int) -> string {
-  let req = baml.http.Request {
+  own req = baml.http.Request {
     method: "GET",
     url: url,
     headers: {},
@@ -1378,7 +1378,7 @@ function http_paused_body_timeout(url: string, total_ms: int) -> string {
     timeout: baml.time.Duration.from_milliseconds(total_ms),
     connect_timeout: null,
   };
-  let resp = baml.http.send(req);
+  own resp = baml.http.send(req);
   // Hold headers without pulling the body until after total_ms expires.
   baml.sys.sleep(baml.time.Duration.from_milliseconds(total_ms + 60));
   return resp.text() catch (e) {
@@ -1387,27 +1387,27 @@ function http_paused_body_timeout(url: string, total_ms: int) -> string {
 }
 
 function try_lock_zero(path: string) -> string {
-  let lz = baml.fs.lock(path, 0);
+  own lz = baml.fs.lock(path, 0);
   lz.close();
   return "acquired";
 }
 
 function mem_lock_exclusion() -> string {
-  let l1 = baml.fs.lock("/lck", 500);
+  own l1 = baml.fs.lock("/lck", 500);
   // Try-once with timeout <= 0 must fail while lock is held.
-  let try_zero = try_lock_zero("/lck") catch (e) {
+  own try_zero = try_lock_zero("/lck") catch (e) {
     _ => "rejected"
   };
-  let f = spawn {
-    let l2 = baml.fs.lock("/lck", 2000);
-    let tag = "second_acquired";
+  own f = spawn {
+    own l2 = baml.fs.lock("/lck", 2000);
+    own tag = "second_acquired";
     l2.close();
     tag
   };
   baml.sys.sleep(baml.time.Duration.from_milliseconds(30));
-  let log = "first_releasing|" + try_zero;
+  own log = "first_releasing|" + try_zero;
   l1.close();
-  let s2 = await f;
+  own s2 = await f;
   return log + "|" + s2;
 }
 
@@ -1423,17 +1423,17 @@ function try_remove_dir_all(path: string) -> string {
 }
 
 function concurrent_file_reads(path: string) -> int[] {
-  let f = baml.fs.open(path, "r");
-  let f1 = spawn { f.read(1) };
-  let f2 = spawn { f.read(1) };
-  let a = await f1;
-  let b = await f2;
+  own f = baml.fs.open(path, "r");
+  own f1 = spawn { f.read(1) };
+  own f2 = spawn { f.read(1) };
+  own a = await f1;
+  own b = await f2;
   f.close();
-  let ba = -1;
+  own ba = -1;
   if (a != null) {
     ba = a[0];
   }
-  let bb = -1;
+  own bb = -1;
   if (b != null) {
     bb = b[0];
   }
@@ -1441,14 +1441,14 @@ function concurrent_file_reads(path: string) -> int[] {
 }
 
 function try_node_lock(path: string) -> string {
-  let lk = baml.fs.lock(path, 50);
+  own lk = baml.fs.lock(path, 50);
   lk.close();
   return "acquired";
 }
 
 function sleep_zero_loop(n: int) -> int {
-  let i = 0;
-  let z = baml.time.Duration.from_nanoseconds(0n);
+  own i = 0;
+  own z = baml.time.Duration.from_nanoseconds(0n);
   while (i < n) {
     baml.sys.sleep(z);
     i += 1;
@@ -1457,8 +1457,8 @@ function sleep_zero_loop(n: int) -> int {
 }
 
 function throw_dag_explosion() -> int {
-  let x: unknown = [1];
-  let i = 0;
+  own x: unknown = [1];
+  own i = 0;
   while (i < 35) {
     x = [x, x];
     i += 1;
@@ -1467,8 +1467,8 @@ function throw_dag_explosion() -> int {
 }
 
 function dag_explosion() -> unknown {
-  let x: unknown = [1];
-  let i = 0;
+  own x: unknown = [1];
+  own i = 0;
   while (i < 35) {
     x = [x, x];
     i += 1;
@@ -1477,7 +1477,7 @@ function dag_explosion() -> unknown {
 }
 
 function json_fallback_check(raw: string) -> string {
-  let _ = baml.json.to<int>(baml.json.parse(raw)) catch (e) {
+  own _ = baml.json.to<int>(baml.json.parse(raw)) catch (e) {
     _ => 0
   };
   return "ok";
@@ -1812,7 +1812,7 @@ function say_hello() -> string {
 }
 
 function entry_token() -> string {
-  let a = baml.sys.argv();
+  own a = baml.sys.argv();
   return a[1];
 }
 "#,
@@ -1896,7 +1896,7 @@ fn build_cloudflare_workers_recipe_bundle_and_preserve_edits_e2e() {
         tmp.path().join("baml_src/main.baml"),
         r#"
 function main() -> string {
-  let secret = baml.env.get("WORKER_SECRET") ?? "none";
+  own secret = baml.env.get("WORKER_SECRET") ?? "none";
   return `edge:${secret}`;
 }
 
@@ -1913,12 +1913,12 @@ function proto_int(__proto__: int) -> int {
 }
 
 function nested_lists(xs: (int[] | null)[]) -> int {
-  let sum = 0;
-  let i = 0;
+  own sum = 0;
+  own i = 0;
   while (i < xs.length()) {
-    let row = xs[i];
+    own row = xs[i];
     if (row != null) {
-      let j = 0;
+      own j = 0;
       while (j < row.length()) {
         sum += row[j];
         j += 1;
@@ -1930,10 +1930,10 @@ function nested_lists(xs: (int[] | null)[]) -> int {
 }
 
 function nullable_elems(xs: (int | null)[]) -> int {
-  let sum = 0;
-  let i = 0;
+  own sum = 0;
+  own i = 0;
   while (i < xs.length()) {
-    let v = xs[i];
+    own v = xs[i];
     if (v != null) {
       sum += v;
     }
@@ -1950,7 +1950,7 @@ function nullable_list(xs: int[]?) -> int {
 }
 
 function fetch_edge(url: string) -> string {
-  let resp = baml.http.fetch(url);
+  own resp = baml.http.fetch(url);
   return resp.text();
 }
 
@@ -2316,7 +2316,7 @@ fn build_and_run_cloudflare_workers_recipe_e2e() {
         &src,
         r#"
 function greet(name: string, count: int) -> string {
-  let tag = baml.env.get("CF_TAG") ?? "default";
+  own tag = baml.env.get("CF_TAG") ?? "default";
   return `${tag}:${name}:${count}`;
 }
 
@@ -2856,17 +2856,17 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
         std::fs::write(
             reflect_project.join("baml_src/main.baml"),
             r#"function main() -> string throws unknown {
-  let pkg = reflect.Package.compile({
+  own pkg = reflect.Package.compile({
     "dyn.baml": `
       macro function next(f: ast.Function) -> ast.Item[] {
-        let body = f.body;
+        own body = f.body;
         [f.with_body(quote { $body + 1 })]
       }
       #[next]
       function answer() -> int { 41 }
     `,
   });
-  let f = pkg.get_function<() -> int>("root.answer");
+  own f = pkg.get_function<() -> int>("root.answer");
   return `reflect:${f()}`;
 }
 "#,
@@ -3014,7 +3014,7 @@ fn test_recipe_node_wasm_and_cloudflare_workers_e2e() {
         format!(
             r#"
 function greet(name: string) -> string {{
-  let tag = baml.env.get("RECIPE_TAG") ?? "none";
+  own tag = baml.env.get("RECIPE_TAG") ?? "none";
   return `${{tag}}:${{name}}`;
 }}
 
@@ -3023,7 +3023,7 @@ test "pure and env" {{
 }}
 
 test "reads host filesystem" {{
-  let contents = baml.fs.read({probe_lit});
+  own contents = baml.fs.read({probe_lit});
   assert.equal(contents, "node-fs-ok");
 }}
 "#
@@ -3204,16 +3204,16 @@ rust function append_tags(xs: string[], prefix: string, count: int) -> null
 rust function apply_twice(seed: string, step: (string) -> string) -> string
 
 function run_demo(name: string) -> string {
-    let order = Order { customer: name, items: [10, 20, 12] };
-    let summary = summarize_order(order);
-    let tags: string[] = ["base"];
+    own order = Order { customer: name, items: [10, 20, 12] };
+    own summary = summarize_order(order);
+    own tags: string[] = ["base"];
     append_tags(tags, "t", 2);
-    let piped = apply_twice(summary, (s) -> { s + "!" });
+    own piped = apply_twice(summary, (s) -> { s + "!" });
     piped + "|" + tags.join(",")
 }
 
 test "external Rust functions read BAML objects in place, mutate GC arrays, and call back async" {
-    let out = run_demo("Ada");
+    own out = run_demo("Ada");
     assert.equal(out, "Ada:42!!|base,t-0,t-1");
 }
 "#,
@@ -3376,7 +3376,7 @@ class PlusOne {
   x: int,
   implements baml.FromJson {
     function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
-      let base: PlusOne = baml._from_json_structural_default<PlusOne>(j);
+      own base: PlusOne = baml._from_json_structural_default<PlusOne>(j);
       PlusOne { x: base.x + 1 }
     }
   }
@@ -3385,62 +3385,62 @@ class PlusOne {
 function check_all() -> string {
   // 1. Ordinary object whose key matches serde_json's arbitrary_precision token
   //    must NOT be parsed as a JSON number (`1`), while huge bigints still decode.
-  let sentinel_json = "{\"$serde_json::private::Number\":\"01\"}";
-  let parsed_sentinel = baml.json.parse(sentinel_json) catch (_) { _ => null };
-  let sentinel_ok = match (parsed_sentinel) {
-    let m: map<string, baml.json.json> => match (m["$serde_json::private::Number"]) {
-      let s: string => s == "01",
+  own sentinel_json = "{\"$serde_json::private::Number\":\"01\"}";
+  own parsed_sentinel = baml.json.parse(sentinel_json) catch (_) { _ => null };
+  own sentinel_ok = match (parsed_sentinel) {
+    own m: map<string, baml.json.json> => match (m["$serde_json::private::Number"]) {
+      own s: string => s == "01",
       _ => false,
     },
     _ => false,
   };
-  let sentinel_as_int_failed = baml.json.decode<int>(sentinel_json) catch (e) {
-    let err: baml.json.DecodeError => -999,
-    let err: baml.json.ParseError => -888,
+  own sentinel_as_int_failed = baml.json.decode<int>(sentinel_json) catch (e) {
+    own err: baml.json.DecodeError => -999,
+    own err: baml.json.ParseError => -888,
   };
-  let big_ok = baml.json.decode<bigint>("123456789012345678901234567890") catch (_) {
+  own big_ok = baml.json.decode<bigint>("123456789012345678901234567890") catch (_) {
     _ => 0n,
   };
 
   // 2. Duplicate keys resolve last-value-wins before number overflow errors,
   //    while an unreplaced overflowing number still throws ParseError.
-  let dup_parse = baml.json.parse("{\"x\":1e400,\"x\":0}") catch (_) { _ => null };
-  let dup_parse_ok = match (dup_parse) {
-    let m: map<string, baml.json.json> => match (m["x"]) {
-      let n: int => n == 0,
+  own dup_parse = baml.json.parse("{\"x\":1e400,\"x\":0}") catch (_) { _ => null };
+  own dup_parse_ok = match (dup_parse) {
+    own m: map<string, baml.json.json> => match (m["x"]) {
+      own n: int => n == 0,
       _ => false,
     },
     _ => false,
   };
-  let dup_decode_pt = baml.json.decode<Point>("{\"x\":1e400,\"x\":0}") catch (_) {
+  own dup_decode_pt = baml.json.decode<Point>("{\"x\":1e400,\"x\":0}") catch (_) {
     _ => Point { x: -1 },
   };
-  let unreplaced_parse_err = {
-    let _ = baml.json.parse("{\"x\":1e400}");
+  own unreplaced_parse_err = {
+    own _ = baml.json.parse("{\"x\":1e400}");
     "ok"
   } catch (e) {
-    let err: baml.json.ParseError => "parse_err",
+    own err: baml.json.ParseError => "parse_err",
   };
-  let unreplaced_decode_err = baml.json.decode<Point>("{\"x\":1e400}") catch (e) {
-    let err: baml.json.ParseError => Point { x: -777 },
-    let err: baml.json.DecodeError => Point { x: -666 },
+  own unreplaced_decode_err = baml.json.decode<Point>("{\"x\":1e400}") catch (e) {
+    own err: baml.json.ParseError => Point { x: -777 },
+    own err: baml.json.DecodeError => Point { x: -666 },
   };
 
   // 3. Duplicate raw JSON keys in non-string-keyed maps resolve in first-key order
   //    before key conversion (`"1"`->30 then `"01"`->20 => map[1] == 20), while
   //    unsupported key types like `float` still throw DecodeError.
-  let float_map_rejected = {
-    let _ = baml.json.decode<map<float, int>>("{}");
+  own float_map_rejected = {
+    own _ = baml.json.decode<map<float, int>>("{}");
     false
   } catch (e) {
-    let err: baml.json.DecodeError => true,
+    own err: baml.json.DecodeError => true,
     _ => false,
   };
-  let int_map_val = if (!float_map_rejected) {
+  own int_map_val = if (!float_map_rejected) {
     -2
   } else {
     {
-      let int_map = baml.json.decode<map<int, int>>("{\"1\":10,\"01\":20,\"1\":30}");
+      own int_map = baml.json.decode<map<int, int>>("{\"1\":10,\"01\":20,\"1\":30}");
       int_map[1]
     } catch (_) {
       _ => -1,
@@ -3449,87 +3449,87 @@ function check_all() -> string {
 
   // 4. Unknown class fields still validate numbers and lone surrogates, while
   //    valid extra fields are ignored.
-  let valid_extra = baml.json.decode<Point>("{\"x\":7,\"extra\":{\"a\":[1,2]}}") catch (_) {
+  own valid_extra = baml.json.decode<Point>("{\"x\":7,\"extra\":{\"a\":[1,2]}}") catch (_) {
     _ => Point { x: -1 },
   };
-  let bad_extra_num = baml.json.decode<Point>("{\"x\":1,\"extra\":1e400}") catch (e) {
-    let err: baml.json.ParseError => Point { x: -777 },
-    let err: baml.json.DecodeError => Point { x: -666 },
+  own bad_extra_num = baml.json.decode<Point>("{\"x\":1,\"extra\":1e400}") catch (e) {
+    own err: baml.json.ParseError => Point { x: -777 },
+    own err: baml.json.DecodeError => Point { x: -666 },
   };
-  let bad_extra_surr = baml.json.decode<Point>("{\"x\":1,\"extra\":\"\\ud800\"}") catch (e) {
-    let err: baml.json.ParseError => Point { x: -777 },
-    let err: baml.json.DecodeError => Point { x: -666 },
+  own bad_extra_surr = baml.json.decode<Point>("{\"x\":1,\"extra\":\"\\ud800\"}") catch (e) {
+    own err: baml.json.ParseError => Point { x: -777 },
+    own err: baml.json.DecodeError => Point { x: -666 },
   };
 
   // 5. Optional structural default (`PlusOne?`) runs `FromJson` hook on non-null
   //    and returns null on null.
-  let opt_src = baml.json.parse("{\"x\":1}") catch (_) { _ => null };
-  let opt_non_null = baml._from_json_structural_default<PlusOne?>(opt_src) catch (_) {
+  own opt_src = baml.json.parse("{\"x\":1}") catch (_) { _ => null };
+  own opt_non_null = baml._from_json_structural_default<PlusOne?>(opt_src) catch (_) {
     _ => null,
   };
-  let opt_non_null_x = match (opt_non_null) {
-    let p: PlusOne => p.x,
+  own opt_non_null_x = match (opt_non_null) {
+    own p: PlusOne => p.x,
     _ => -1,
   };
-  let opt_null = baml._from_json_structural_default<PlusOne?>(null) catch (_) {
+  own opt_null = baml._from_json_structural_default<PlusOne?>(null) catch (_) {
     _ => PlusOne { x: -1 },
   };
-  let opt_null_ok = opt_null == null;
+  own opt_null_ok = opt_null == null;
 
   // 6. Cycles inside unused JSON fields must still throw DecodeError in `baml.json.to<Point>`.
-  let cyclic: map<string, baml.json.json> = { "x": 1 };
+  own cyclic: map<string, baml.json.json> = { "x": 1 };
   cyclic["extra"] = cyclic;
-  let cycle_res = baml.json.to<Point>(cyclic) catch (e) {
-    let err: baml.json.DecodeError => Point { x: -555 },
+  own cycle_res = baml.json.to<Point>(cyclic) catch (e) {
+    own err: baml.json.DecodeError => Point { x: -555 },
   };
 
   // 7. Nested non-string value under `$serde_json::private::Number` must drain cleanly
   //    so duplicate-key fallback succeeds and unreplaced key throws DecodeError (not ParseError).
-  let nested_marker_dup = baml.json.decode<Point>("{\"x\":{\"$serde_json::private::Number\":[0]},\"x\":2}") catch (e) {
-    let err: baml.json.ParseError => Point { x: -777 },
-    let err: baml.json.DecodeError => Point { x: -666 },
+  own nested_marker_dup = baml.json.decode<Point>("{\"x\":{\"$serde_json::private::Number\":[0]},\"x\":2}") catch (e) {
+    own err: baml.json.ParseError => Point { x: -777 },
+    own err: baml.json.DecodeError => Point { x: -666 },
   };
-  let nested_marker_single = baml.json.decode<Point>("{\"x\":{\"$serde_json::private::Number\":[0]}}") catch (e) {
-    let err: baml.json.ParseError => Point { x: -777 },
-    let err: baml.json.DecodeError => Point { x: -666 },
+  own nested_marker_single = baml.json.decode<Point>("{\"x\":{\"$serde_json::private::Number\":[0]}}") catch (e) {
+    own err: baml.json.ParseError => Point { x: -777 },
+    own err: baml.json.DecodeError => Point { x: -666 },
   };
 
   // 8. Recursive type alias depth parity (`type Chain = Chain[] | null`):
   //    container-only depth counting lets 128 nested containers around null succeed
   //    in `baml.json.to<Chain>` while 129 hit MAX_RECURSION_DEPTH -> DecodeError.
-  let nested128: baml.json.json = null;
-  let depth_i = 0;
+  own nested128: baml.json.json = null;
+  own depth_i = 0;
   while (depth_i < 128) {
-    let arr: baml.json.json[] = [nested128];
+    own arr: baml.json.json[] = [nested128];
     nested128 = arr;
     depth_i += 1;
   }
-  let nested129: baml.json.json[] = [nested128];
-  let chain128_ok = {
-    let _ = baml.json.to<Chain>(nested128);
+  own nested129: baml.json.json[] = [nested128];
+  own chain128_ok = {
+    own _ = baml.json.to<Chain>(nested128);
     "ok"
   } catch (_) {
     _ => "err",
   };
-  let chain129_res = {
-    let _ = baml.json.to<Chain>(nested129);
+  own chain129_res = {
+    own _ = baml.json.to<Chain>(nested129);
     "ok"
   } catch (e) {
-    let err: baml.json.DecodeError => "decode_err",
+    own err: baml.json.DecodeError => "decode_err",
   };
 
   // 9. `baml.json.parse` tags runtime containers as `map<string, baml.json.json>` and
   //    `baml.json.json[]` (matching the VM) so `_entry_at` produces `(string, baml.json.json)`.
-  let typed_json = baml.json.parse("{\"k\":[1,2]}") catch (_) { _ => null };
-  let json_ty_info = match (typed_json) {
-    let m: map<string, baml.json.json> => {
-      let m_ty = reflect.Type.of_value(m).to_string();
-      let e0_ok = match (m._entry_at(0)) {
-        let p: (string, baml.json.json) => p.0 == "k",
+  own typed_json = baml.json.parse("{\"k\":[1,2]}") catch (_) { _ => null };
+  own json_ty_info = match (typed_json) {
+    own m: map<string, baml.json.json> => {
+      own m_ty = reflect.Type.of_value(m).to_string();
+      own e0_ok = match (m._entry_at(0)) {
+        own p: (string, baml.json.json) => p.0 == "k",
         null => false,
       };
-      let a_ty = match (m["k"]) {
-        let a: baml.json.json[] => reflect.Type.of_value(a).to_string(),
+      own a_ty = match (m["k"]) {
+        own a: baml.json.json[] => reflect.Type.of_value(a).to_string(),
         _ => "bad_arr",
       };
       `${m_ty}/${e0_ok}/${a_ty}`
@@ -3614,25 +3614,25 @@ function slow_double(n: int) -> int {
 }
 
 function compile_once() -> int throws unknown {
-  let pkg = reflect.Package.compile({
+  own pkg = reflect.Package.compile({
     "once.baml": "function f() -> int { return 7; }",
   });
-  let f = pkg.get_function<() -> int>("root.f");
+  own f = pkg.get_function<() -> int>("root.f");
   return f();
 }
 
 function run_sidecar_suite() -> string throws unknown {
   // 1. Standalone dynamic package.
-  let dep = reflect.Package.compile({
+  own dep = reflect.Package.compile({
     "dep.baml": "function answer() -> int { return 42; }",
   });
-  let dep_fn = dep.get_function<() -> int>("root.answer");
-  let a = dep_fn();
+  own dep_fn = dep.get_function<() -> int>("root.answer");
+  own a = dep_fn();
 
   // 2. Mount both the dynamic `dep` package and the host package (`Package.current()`),
   //    and return a host stdlib nominal class (`baml.json.DecodeError`) to verify
   //    host TypeDefId preservation across reflection contract checks.
-  let consumer = reflect.Package.compile(
+  own consumer = reflect.Package.compile(
     {
       "main.baml": `
 function combined(inp: app.HostInput) -> int {
@@ -3644,10 +3644,10 @@ function make_decode_err() -> baml.json.DecodeError {
 }
 
 function parse_dynamic_json() -> int {
-  let j = baml.json.parse("{\\"k\\":9}") catch (_) { _ => null };
+  own j = baml.json.parse("{\\"k\\":9}") catch (_) { _ => null };
   return match (j) {
-    let m: map<string, baml.json.json> => match (m["k"]) {
-      let n: int => n,
+    own m: map<string, baml.json.json> => match (m["k"]) {
+      own n: int => n,
       _ => -1,
     },
     _ => -2,
@@ -3657,33 +3657,33 @@ function parse_dynamic_json() -> int {
     },
     packages = { "dep": dep, "app": reflect.Package.current() },
   );
-  let combined_fn = consumer.get_function<(HostInput) -> int>("root.combined");
-  let b = combined_fn(HostInput { x: 4 });
-  let err_fn = consumer.get_function<() -> baml.json.DecodeError>("root.make_decode_err");
-  let err_val = err_fn();
-  let json_fn = consumer.get_function<() -> int>("root.parse_dynamic_json");
-  let jv = json_fn();
+  own combined_fn = consumer.get_function<(HostInput) -> int>("root.combined");
+  own b = combined_fn(HostInput { x: 4 });
+  own err_fn = consumer.get_function<() -> baml.json.DecodeError>("root.make_decode_err");
+  own err_val = err_fn();
+  own json_fn = consumer.get_function<() -> int>("root.parse_dynamic_json");
+  own jv = json_fn();
 
   // 3. Compile-time type error surfaces normalized `phase == "type"`, non-null
   //    source `span` pointing to `bad.baml`, and expected/found types in `message`.
-  let diag_info = {
-    let _ = reflect.Package.compile({
+  own diag_info = {
+    own _ = reflect.Package.compile({
       "bad.baml": "function bad() -> int { return \"not an int\"; }",
     });
     "unexpected_ok"
   } catch (e) {
-    let ce: reflect.errors.CompilationError => {
-      let d = ce.diagnostics[0];
-      let phase = d.phase ?? "none";
-      let span_file = match (d.span) {
-        let s: reflect.Span => s.file ?? "none",
+    own ce: reflect.errors.CompilationError => {
+      own d = ce.diagnostics[0];
+      own phase = d.phase ?? "none";
+      own span_file = match (d.span) {
+        own s: reflect.Span => s.file ?? "none",
         null => "null",
       };
-      let span_nonempty = match (d.span) {
-        let s: reflect.Span => s.end > s.start,
+      own span_nonempty = match (d.span) {
+        own s: reflect.Span => s.end > s.start,
         null => false,
       };
-      let has_types = d.message.includes("int") && d.message.includes("not an int") && d.primary_label != null;
+      own has_types = d.message.includes("int") && d.message.includes("not an int") && d.primary_label != null;
       `${phase}|${span_file}|${span_nonempty}|${has_types}`
     },
   };

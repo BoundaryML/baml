@@ -241,7 +241,7 @@ ty_family! {
         /// Inference hole — the wildcard `_` written in a type-argument or
         /// `throws`-clause position. A leaf placeholder that asks the checker to
         /// infer the type at this slot from surrounding context (the initializer
-        /// of a `let`, or the inferred effective throw set). Lowering mints it;
+        /// of an `own`, or the inferred effective throw set). Lowering mints it;
         /// the policy folds consume it — signatures reject survivors, inference
         /// instantiates each hole as a fresh table variable. It must never
         /// survive to a finalized `Ty` (the narrowing conversion rejects it).

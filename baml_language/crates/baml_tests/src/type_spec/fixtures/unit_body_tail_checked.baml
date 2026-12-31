@@ -13,14 +13,14 @@ function ub_tail(log: string[]) -> void throws never { log.push("body") }
 //                                                   ^^^^^^^^^^^^^^^^^^^^ mismatch: expected null, got int
 
 function ub_id(x: int) -> int throws never {
-    let y = x;
+    own y = x;
      // ^ int
     y
 }
 
 test "ub_probe" {
     {
-        let x = ub_id(2);
+        own x = ub_id(2);
         match (x) {
             1 => "one",
             _ => { throw "boom" },

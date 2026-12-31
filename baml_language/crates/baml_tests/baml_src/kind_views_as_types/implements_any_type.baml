@@ -78,7 +78,7 @@ class Flaky {
 }
 
 test "a class, an enum, a primitive, a list and a map implement an interface" {
-    let sided = reflect.Type.of<Sided>();
+    own sided = reflect.Type.of<Sided>();
     assert.is_true(Square.type().implements(sided));
     assert.is_true(Polygon.type().implements(sided));
     assert.is_true(int.type().implements(sided));
@@ -90,7 +90,7 @@ test "a class, an enum, a primitive, a list and a map implement an interface" {
 }
 
 test "implemented_by takes any concrete type" {
-    let sided = reflect.Type.of<Sided>().as_interface() ?? throw "Sided is an interface";
+    own sided = reflect.Type.of<Sided>().as_interface() ?? throw "Sided is an interface";
     assert.is_true(sided.implemented_by(Square.type()));
     assert.is_true(sided.implemented_by(Polygon.type()));
     assert.is_true(sided.implemented_by(int.type()));
@@ -101,11 +101,11 @@ test "implemented_by takes any concrete type" {
 }
 
 test "implements runs on the kind view of any concrete type" {
-    let sided = reflect.Type.of<Sided>();
-    let polygon = Polygon.type().as_enum() ?? throw "Polygon is an enum";
-    let number = int.type().as_primitive() ?? throw "int is a primitive";
-    let names = reflect.Type.of<string[]>().as_array() ?? throw "string[] is an array";
-    let counts = reflect.Type.of<map<string, int>>().as_map() ?? throw "a map";
+    own sided = reflect.Type.of<Sided>();
+    own polygon = Polygon.type().as_enum() ?? throw "Polygon is an enum";
+    own number = int.type().as_primitive() ?? throw "int is a primitive";
+    own names = reflect.Type.of<string[]>().as_array() ?? throw "string[] is an array";
+    own counts = reflect.Type.of<map<string, int>>().as_map() ?? throw "a map";
     assert.is_true(polygon.implements(sided));
     assert.is_true(number.implements(sided));
     assert.is_true(names.implements(sided));
@@ -115,9 +115,9 @@ test "implements runs on the kind view of any concrete type" {
 // The interface operand pins its associated types, and an omitted one takes
 // its default, so only an implementation with exactly those types matches.
 test "implements matches the interface's associated types exactly" {
-    let range = reflect.Type.of<baml.iter.Range>();
-    let flaky = Flaky.type();
-    let int_iterator = reflect.Type.of<baml.iter.Iterator<Item = int>>();
+    own range = reflect.Type.of<baml.iter.Range>();
+    own flaky = Flaky.type();
+    own int_iterator = reflect.Type.of<baml.iter.Iterator<Item = int>>();
     assert.is_true(range.implements(int_iterator));
     assert.is_true(
         range.implements(reflect.Type.of<baml.iter.Iterator<Item = int, Error = never>>()),

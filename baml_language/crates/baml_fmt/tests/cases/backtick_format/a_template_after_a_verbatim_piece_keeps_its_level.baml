@@ -1,19 +1,19 @@
 function f(c: bool, name: string) -> string {
-    let s = `
+    own s = `
         ${if c}yes${endif}
         a
     ` + `
         second
     `;
-    let t = /* multi
+    own t = /* multi
     line */ `
         tpl
     `;
-    let u = "multi
+    own u = "multi
 line" + `
     tpl
 `;
-    let v = f(`
+    own v = f(`
         ${if c}yes${endif}
     `) + f(`
         hugged

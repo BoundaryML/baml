@@ -171,12 +171,12 @@ function GatewayDrawSet(subject: string, client: ai.Client? = null, on_event: ((
 // One gpt-image-1 answer: base64 "hello", png, with usage. `revised_prompt` is
 // a dall-e-3 field but is harmless (and ignored) here.
 function images_one_png() -> string {
-    let body = `{"created":1713833628,"data":[{"b64_json":"aGVsbG8="}],"background":"opaque","output_format":"png","size":"1024x1024","quality":"low","usage":{"input_tokens":11,"output_tokens":22,"total_tokens":33,"input_tokens_details":{"text_tokens":11,"image_tokens":0}}}`;
+    own body = `{"created":1713833628,"data":[{"b64_json":"aGVsbG8="}],"background":"opaque","output_format":"png","size":"1024x1024","quality":"low","usage":{"input_tokens":11,"output_tokens":22,"total_tokens":33,"input_tokens_details":{"text_tokens":11,"image_tokens":0}}}`;
     body
 }
 
 function images_two_png() -> string {
-    let body = `{"created":1713833628,"data":[{"b64_json":"aGVsbG8="},{"b64_json":"d29ybGQ="}],"output_format":"png"}`;
+    own body = `{"created":1713833628,"data":[{"b64_json":"aGVsbG8="},{"b64_json":"d29ybGQ="}],"output_format":"png"}`;
     body
 }
 
@@ -186,11 +186,11 @@ function images_two_png() -> string {
 // the canned answer. `response_format` must be ABSENT for a GPT image model
 // (the API rejects it there), and unset options must not appear as nulls.
 function openai_images_request_shape() -> string {
-    let canned = images_one_png();
+    own canned = images_one_png();
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ImageClient.new(
+            own cl = openai.ImageClient.new(
                 model = "gpt-image-1",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -200,10 +200,10 @@ function openai_images_request_shape() -> string {
                 output_format = "png",
                 background = "opaque",
             );
-            let result = ai.Agent.new(client = cl).run(ImagesDraw_spec("a brass desk lamp"));
-            let sent = mock.last_request();
-            let body = sent.json();
-            let text = baml.json.path<string>(body, ".prompt");
+            own result = ai.Agent.new(client = cl).run(ImagesDraw_spec("a brass desk lamp"));
+            own sent = mock.last_request();
+            own body = sent.json();
+            own text = baml.json.path<string>(body, ".prompt");
             `${sent.method} ${sent.path()}`
                 + `|auth=${sent.header("authorization") ?? "?"}`
                 + `|ct=${sent.header("content-type") ?? "?"}`
@@ -240,26 +240,26 @@ test "openai_images_request_shape" {
 // dall-e models return URLs by default, which a media output type cannot use,
 // so the client asks for base64 explicitly. An explicit setting still wins.
 function openai_images_dalle_response_format() -> string {
-    let canned = `{"created":1,"data":[{"b64_json":"aGVsbG8=","revised_prompt":"a nicer prompt"}]}`;
+    own canned = `{"created":1,"data":[{"b64_json":"aGVsbG8=","revised_prompt":"a nicer prompt"}]}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let defaulted = openai.ImageClient.new(
+            own defaulted = openai.ImageClient.new(
                 model = "dall-e-3",
                 api_key = "test-key",
                 base_url = mock.base_url(),
                 style = "vivid",
             );
-            let first = ai.Agent.new(client = defaulted).run(ImagesDraw_spec("a lamp"));
-            let defaulted_body = mock.last_request().json();
-            let overridden = openai.ImageClient.new(
+            own first = ai.Agent.new(client = defaulted).run(ImagesDraw_spec("a lamp"));
+            own defaulted_body = mock.last_request().json();
+            own overridden = openai.ImageClient.new(
                 model = "dall-e-3",
                 api_key = "test-key",
                 base_url = mock.base_url(),
                 response_format = "url",
             );
-            let second = ai.Agent.new(client = overridden).run(ImagesDraw_spec("a lamp"));
-            let overridden_body = mock.last_request().json();
+            own second = ai.Agent.new(client = overridden).run(ImagesDraw_spec("a lamp"));
+            own overridden_body = mock.last_request().json();
             `${baml.json.path<string>(defaulted_body, ".response_format")}`
                 + `|${baml.json.path<string>(defaulted_body, ".style")}`
                 + `|${baml.json.path_or<string>(defaulted_body, ".output_format", "absent")}`
@@ -299,17 +299,17 @@ function openai_images_url_mode_inlines() -> string {
             ),
         ],
         (assets: root.llm_mock.MockJsonServer) -> {
-            let canned = `{"created":1,"data":[{"url":"${assets.base_url()}/img-1.png"}]}`;
+            own canned = `{"created":1,"data":[{"url":"${assets.base_url()}/img-1.png"}]}`;
             root.llm_mock.mock_json_serve(
                 [root.llm_mock.MockResponse.ok(canned)],
                 (mock: root.llm_mock.MockJsonServer) -> {
-                    let cl = openai.ImageClient.new(
+                    own cl = openai.ImageClient.new(
                         model = "dall-e-3",
                         api_key = "test-key",
                         base_url = mock.base_url(),
                         response_format = "url",
                     );
-                    let picture = ai.Agent.new(client = cl)
+                    own picture = ai.Agent.new(client = cl)
                         .run(ImagesDraw_spec("a lamp"))
                         .value;
                     `${picture.base64()}`
@@ -331,11 +331,11 @@ function openai_images_url_fetch_failure() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.error(404, `{"error":"expired"}`)],
         (assets: root.llm_mock.MockJsonServer) -> {
-            let canned = `{"created":1,"data":[{"url":"${assets.base_url()}/img-1.png"}]}`;
+            own canned = `{"created":1,"data":[{"url":"${assets.base_url()}/img-1.png"}]}`;
             root.llm_mock.mock_json_serve(
                 [root.llm_mock.MockResponse.ok(canned)],
                 (mock: root.llm_mock.MockJsonServer) -> {
-                    let cl = openai.ImageClient.new(
+                    own cl = openai.ImageClient.new(
                         model = "dall-e-3",
                         api_key = "test-key",
                         base_url = mock.base_url(),
@@ -345,7 +345,7 @@ function openai_images_url_fetch_failure() -> string {
                         .run(ImagesDraw_spec("a lamp"))
                         .value
                         .base64() catch_all (e) {
-                            let down: ai.errors.NetworkFailure => {
+                            own down: ai.errors.NetworkFailure => {
                                 `NetworkFailure ${down.provider}`
                                     + `|${down.detail.ends_with("returned HTTP 404")}`
                                     + `|${down.retry_safety()}`
@@ -368,11 +368,11 @@ test "openai_images_url_fetch_failure" {
 // `request_body` is merged last: it adds keys, overrides first-class params,
 // and a null value deletes one the client injected.
 function openai_images_passthrough() -> string {
-    let canned = images_one_png();
+    own canned = images_one_png();
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ImageClient.new(
+            own cl = openai.ImageClient.new(
                 model = "gpt-image-1",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -382,9 +382,9 @@ function openai_images_passthrough() -> string {
                 headers = { "X-Trace-Id": "abc", "Content-Type": "application/json" },
                 query_params = { "beta": "images v2" },
             );
-            let _ = ai.Agent.new(client = cl).run(ImagesDraw_spec("a lamp"));
-            let sent = mock.last_request();
-            let body = sent.json();
+            own _ = ai.Agent.new(client = cl).run(ImagesDraw_spec("a lamp"));
+            own sent = mock.last_request();
+            own body = sent.json();
             `n=${baml.json.path_or<int>(body, ".n", 0)}`
                 + `|quality=${baml.json.path_or<string>(body, ".quality", "absent")}`
                 + `|partial_images=${baml.json.path_or<int>(body, ".partial_images", 0)}`
@@ -406,20 +406,20 @@ test "openai_images_passthrough" {
 
 // `-> image[]`: every data[] entry becomes one media block, in order.
 function openai_images_list_output() -> string {
-    let canned = images_two_png();
+    own canned = images_two_png();
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ImageClient.new(
+            own cl = openai.ImageClient.new(
                 model = "gpt-image-1",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let pictures = ai.Agent.new(client = cl)
+            own pictures = ai.Agent.new(client = cl)
                 .run(ImagesDrawSet_spec("a brass desk lamp"))
                 .value;
-            let encoded: string[] = [];
-            for (let picture in pictures) {
+            own encoded: string[] = [];
+            for (own picture in pictures) {
                 encoded.push(picture.base64());
             }
             `${pictures.length()}|${encoded.join(",")}`
@@ -433,24 +433,24 @@ test "openai_images_list_output" {
 
 // `-> string | image`: a single image answer narrows to the image member.
 function openai_images_union_output() -> string {
-    let canned = images_one_png();
+    own canned = images_one_png();
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ImageClient.new(
+            own cl = openai.ImageClient.new(
                 model = "gpt-image-1",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let answer = ai.Agent.new(client = cl)
+            own answer = ai.Agent.new(client = cl)
                 .run(ImagesDrawOrSay_spec("a brass desk lamp"))
                 .value;
             // The image member narrows the ordinary way — `match` on the
             // primitive media type. (Kind-precise narrowing of the media
             // primitives is covered exhaustively in `media_union_narrowing`.)
             match (answer) {
-                let text: string => `text:${text}`,
-                let picture: image => `image:${picture.base64()}|${picture.mime_type() ?? "?"}`,
+                own text: string => `text:${text}`,
+                own picture: image => `image:${picture.base64()}|${picture.mime_type() ?? "?"}`,
             }
         },
     )
@@ -464,11 +464,11 @@ test "openai_images_union_output" {
 // which renders the DECLARED output type (sys_llm's `{target}`) rather than a
 // hardcoded spelling of it.
 function openai_images_mixed_shape_error() -> string {
-    let canned = images_two_png();
+    own canned = images_two_png();
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ImageClient.new(
+            own cl = openai.ImageClient.new(
                 model = "gpt-image-1",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -477,7 +477,7 @@ function openai_images_mixed_shape_error() -> string {
                 .run(ImagesDrawOrSay_spec("a lamp"))
                 .value
                 .to_string() catch_all (e) {
-                    let failed: ai.errors.ParseFailed => failed.raw_output,
+                    own failed: ai.errors.ParseFailed => failed.raw_output,
                     _ => `unexpected error class: ${e.to_string()}`,
                 }
         },
@@ -494,17 +494,17 @@ test "openai_images_mixed_shape_error" {
 
 // `-> image` with two images is the ported sys_llm error, verbatim.
 function openai_images_exactly_one_error() -> string {
-    let canned = images_two_png();
+    own canned = images_two_png();
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ImageClient.new(
+            own cl = openai.ImageClient.new(
                 model = "gpt-image-1",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
             ai.Agent.new(client = cl).run(ImagesDraw_spec("a lamp")).value.base64() catch_all (e) {
-                let failed: ai.errors.ParseFailed => failed.raw_output,
+                own failed: ai.errors.ParseFailed => failed.raw_output,
                 _ => `unexpected error class: ${e.to_string()}`,
             }
         },
@@ -520,17 +520,17 @@ test "openai_images_exactly_one_error" {
 
 // An empty data[] is an invalid response, not an empty turn.
 function openai_images_no_data_error() -> string {
-    let canned = `{"created":1,"data":[]}`;
+    own canned = `{"created":1,"data":[]}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ImageClient.new(
+            own cl = openai.ImageClient.new(
                 model = "gpt-image-1",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
             ai.Agent.new(client = cl).run(ImagesDraw_spec("a lamp")).value.base64() catch_all (e) {
-                let failed: ai.errors.InvalidResponse => failed.message,
+                own failed: ai.errors.InvalidResponse => failed.message,
                 _ => `unexpected error class: ${e.to_string()}`,
             }
         },
@@ -577,7 +577,7 @@ function ImagesMaybeDraw(subject: string, client: ai.Client? = null, on_event: (
 
 // A plain chat-completions answer with no media anywhere in it.
 function _images_text_answer() -> string {
-    let body = `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"I cannot draw that.","refusal":null},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14}}`;
+    own body = `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"I cannot draw that.","refusal":null},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14}}`;
     body
 }
 
@@ -586,13 +586,13 @@ function images_optional_accepts_absence() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_images_text_answer())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "test-key", base_url = mock.base_url());
-            let answer = ai.Agent.new(client = cl)
+            own cl = openai.ChatClient.new(api_key = "test-key", base_url = mock.base_url());
+            own answer = ai.Agent.new(client = cl)
                 .run(ImagesMaybeDraw_spec("a brass desk lamp"))
                 .value;
             match (answer) {
                 null => "null",
-                let picture: image => `image:${picture.base64()}`,
+                own picture: image => `image:${picture.base64()}`,
             } catch_all (e) {
                 _ => `unexpected: ${e.to_string()}`,
             }
@@ -609,8 +609,8 @@ function images_list_accepts_absence() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_images_text_answer())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "test-key", base_url = mock.base_url());
-            let pictures = ai.Agent.new(client = cl)
+            own cl = openai.ChatClient.new(api_key = "test-key", base_url = mock.base_url());
+            own pictures = ai.Agent.new(client = cl)
                 .run(ImagesDrawSet_spec("a brass desk lamp"))
                 .value;
             `count=${pictures.length()}` catch_all (e) {
@@ -631,9 +631,9 @@ function images_required_rejects_absence() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_images_text_answer())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "test-key", base_url = mock.base_url());
+            own cl = openai.ChatClient.new(api_key = "test-key", base_url = mock.base_url());
             ai.Agent.new(client = cl).run(ImagesDraw_spec("a lamp")).value.base64() catch_all (e) {
-                let failed: ai.errors.ParseFailed => `ParseFailed|${failed.raw_output}`,
+                own failed: ai.errors.ParseFailed => `ParseFailed|${failed.raw_output}`,
                 _ => `unexpected error class: ${e.to_string()}`,
             }
         },
@@ -647,21 +647,21 @@ test "images_required_rejects_absence" {
 // Media INPUT is rejected before anything is sent: /images/generations takes
 // text only (editing is a different, multipart endpoint).
 function openai_images_media_input_rejected() -> string {
-    let canned = images_one_png();
+    own canned = images_one_png();
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ImageClient.new(
+            own cl = openai.ImageClient.new(
                 model = "gpt-image-1",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let source = baml.media.Image.from_base64("aGVsbG8=", "image/png");
-            let detail = ai.Agent.new(client = cl)
+            own source = baml.media.Image.from_base64("aGVsbG8=", "image/png");
+            own detail = ai.Agent.new(client = cl)
                 .run(ImagesRedraw_spec(source, "a lamp"))
                 .value
                 .base64() catch_all (e) {
-                    let invalid: ai.errors.InvalidRequest => invalid.detail,
+                    own invalid: ai.errors.InvalidRequest => invalid.detail,
                     _ => `unexpected error class: ${e.to_string()}`,
                 };
             `${detail}|requests=${mock.request_count()}`
@@ -679,17 +679,17 @@ test "openai_images_media_input_rejected" {
 // A 401 must classify as an invalid request, never as a retry-safe transport
 // failure (replaying a 401 is pure waste; replaying a 400 is worse).
 function openai_images_http_error_taxonomy() -> string {
-    let canned = `{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}`;
+    own canned = `{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.error(401, canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ImageClient.new(
+            own cl = openai.ImageClient.new(
                 model = "gpt-image-1",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
             ai.Agent.new(client = cl).run(ImagesDraw_spec("a lamp")).value.base64() catch_all (e) {
-                let invalid: ai.errors.InvalidRequest => {
+                own invalid: ai.errors.InvalidRequest => {
                     `InvalidRequest ${invalid.status_code ?? 0} ${invalid.provider}`
                 },
                 _ => "wrong error class",
@@ -710,21 +710,21 @@ test "openai_images_http_error_taxonomy" {
 // The gateway protocol lives in headers: the model id is `ai-model-id`, not a
 // body field, and the two version headers are exact. `n` defaults to 1.
 function gateway_images_request_shape() -> string {
-    let canned = `{"images":["aGVsbG8="],"providerMetadata":{"gateway":{"routing":{"provider":"black-forest-labs"}}}}`;
+    own canned = `{"images":["aGVsbG8="],"providerMetadata":{"gateway":{"routing":{"provider":"black-forest-labs"}}}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = vercel.AiGatewayImageClient.new(
+            own cl = vercel.AiGatewayImageClient.new(
                 model = "bfl/flux-2-pro",
                 api_key = "test-key",
                 // trailing slash trimmed, "/image-model" appended
                 base_url = `${mock.base_url()}/v4/ai/`,
             );
-            let picture = ai.Agent.new(client = cl)
+            own picture = ai.Agent.new(client = cl)
                 .run(GatewayDraw_spec("a brass desk lamp"))
                 .value;
-            let sent = mock.last_request();
-            let body = sent.json();
+            own sent = mock.last_request();
+            own body = sent.json();
             `${sent.method} ${sent.path()}`
                 + `|protocol=${sent.header("ai-gateway-protocol-version") ?? "?"}`
                 + `|spec=${sent.header("ai-image-model-specification-version") ?? "?"}`
@@ -754,11 +754,11 @@ test "gateway_images_request_shape" {
 // `providerOptions` rides through `request_body`, and its `outputFormat` is
 // what the returned bytes actually are — sys_llm hardcoded image/png here.
 function gateway_images_output_format_mime() -> string {
-    let canned = `{"images":["aGVsbG8=","d29ybGQ="],"providerMetadata":{"gateway":{"routing":{"provider":"black-forest-labs"}}}}`;
+    own canned = `{"images":["aGVsbG8=","d29ybGQ="],"providerMetadata":{"gateway":{"routing":{"provider":"black-forest-labs"}}}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = vercel.AiGatewayImageClient.new(
+            own cl = vercel.AiGatewayImageClient.new(
                 model = "bfl/flux-2-pro",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -767,12 +767,12 @@ function gateway_images_output_format_mime() -> string {
                 seed = 7,
                 request_body = { "providerOptions": { "blackForestLabs": { "outputFormat": "jpeg" } } },
             );
-            let pictures = ai.Agent.new(client = cl)
+            own pictures = ai.Agent.new(client = cl)
                 .run(GatewayDrawSet_spec("a brass desk lamp"))
                 .value;
-            let body = mock.last_request().json();
-            let mimes: string[] = [];
-            for (let picture in pictures) {
+            own body = mock.last_request().json();
+            own mimes: string[] = [];
+            for (own picture in pictures) {
                 mimes.push(picture.mime_type() ?? "?");
             }
             `n=${baml.json.path_or<int>(body, ".n", 0)}`
@@ -794,16 +794,16 @@ test "gateway_images_output_format_mime" {
 
 // A `data:` payload carries its own MIME type and wins over every other source.
 function gateway_images_data_url_payload() -> string {
-    let canned = `{"images":["data:image/webp;base64,aGVsbG8="]}`;
+    own canned = `{"images":["data:image/webp;base64,aGVsbG8="]}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = vercel.AiGatewayImageClient.new(
+            own cl = vercel.AiGatewayImageClient.new(
                 model = "bfl/flux-2-pro",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let picture = ai.Agent.new(client = cl)
+            own picture = ai.Agent.new(client = cl)
                 .run(GatewayDraw_spec("a lamp"))
                 .value;
             `${picture.mime_type() ?? "?"}|${picture.base64()}`
@@ -818,17 +818,17 @@ test "gateway_images_data_url_payload" {
 // A `data:` payload that is NOT base64 is a parse failure: storing the URL text
 // as the image's payload would hand user code bytes that are not the image.
 function gateway_images_data_url_not_base64() -> string {
-    let canned = `{"images":["data:image/png,rawpixels"]}`;
+    own canned = `{"images":["data:image/png,rawpixels"]}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = vercel.AiGatewayImageClient.new(
+            own cl = vercel.AiGatewayImageClient.new(
                 model = "bfl/flux-2-pro",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
             ai.Agent.new(client = cl).run(GatewayDraw_spec("a lamp")).value.base64() catch_all (e) {
-                let failed: ai.errors.InvalidResponse => failed.message,
+                own failed: ai.errors.InvalidResponse => failed.message,
                 _ => `unexpected error class: ${e.to_string()}`,
             }
         },
@@ -850,21 +850,21 @@ function _images_usage(
     provider: string,
     model: string,
 ) -> string {
-    let u = ai.events.usage_for(usage, ai.events.ModelKey { provider: provider, model: model });
+    own u = ai.events.usage_for(usage, ai.events.ModelKey { provider: provider, model: model });
     `${u?.input_tokens ?? -1}/${u?.output_tokens ?? -1}`
 }
 
 function gateway_images_usage() -> string {
-    let canned = `{"images":["aGVsbG8="],"warnings":[{"type":"unsupported","feature":"seed","details":"the provider ignores seed"},{"type":"martian","hue":7}],"usage":{"inputTokens":12,"outputTokens":34,"totalTokens":46}}`;
+    own canned = `{"images":["aGVsbG8="],"warnings":[{"type":"unsupported","feature":"seed","details":"the provider ignores seed"},{"type":"martian","hue":7}],"usage":{"inputTokens":12,"outputTokens":34,"totalTokens":46}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = vercel.AiGatewayImageClient.new(
+            own cl = vercel.AiGatewayImageClient.new(
                 model = "bfl/flux-2-pro",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(GatewayDraw_spec("a lamp"));
+            own result = ai.Agent.new(client = cl).run(GatewayDraw_spec("a lamp"));
             `${result.value.base64()}`
                 + `|${_images_usage(result.usage, "ai-gateway-images", "bfl/flux-2-pro")}`
         },
@@ -880,7 +880,7 @@ test "gateway_images_usage" {
 // `log.warn`, which a test cannot observe); every variant of the protocol's
 // warning union names either a feature/setting or a free-text message.
 function gateway_images_warning_lines() -> string {
-    let rendered: string[] = [
+    own rendered: string[] = [
         vercel.internal.gateway_images_warning_text(
             vercel.internal.GwImagesWarning {
                 type: "unsupported",
@@ -926,28 +926,28 @@ test "gateway_images_warning_lines" {
 // `{type:"url", url}` for a link, which is NOT fetched. That is how the endpoint
 // does editing and variations (image-model protocol v4).
 function gateway_images_image_input_files() -> string {
-    let canned = `{"images":["d29ybGQ="]}`;
+    own canned = `{"images":["d29ybGQ="]}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = vercel.AiGatewayImageClient.new(
+            own cl = vercel.AiGatewayImageClient.new(
                 model = "openai/gpt-image-1",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let inline_source = baml.media.Image.from_base64("aGVsbG8=", "image/jpeg");
-            let edited = ai.Agent.new(client = cl)
+            own inline_source = baml.media.Image.from_base64("aGVsbG8=", "image/jpeg");
+            own edited = ai.Agent.new(client = cl)
                 .run(GatewayRedraw_spec(inline_source, "a lamp"))
                 .value;
-            let inline_body = mock.last_request().json();
-            let remote_source = baml.media.Image.from_url(
+            own inline_body = mock.last_request().json();
+            own remote_source = baml.media.Image.from_url(
                 "https://example.invalid/cat.png",
                 "image/png",
             );
-            let _ = ai.Agent.new(client = cl)
+            own _ = ai.Agent.new(client = cl)
                 .run(GatewayRedraw_spec(remote_source, "a lamp"))
                 .value;
-            let remote_body = mock.last_request().json();
+            own remote_body = mock.last_request().json();
             `type=${baml.json.path<string>(inline_body, ".files[0].type")}`
                 + `|mediaType=${baml.json.path<string>(inline_body, ".files[0].mediaType")}`
                 + `|data=${baml.json.path<string>(inline_body, ".files[0].data")}`
@@ -973,13 +973,13 @@ test "gateway_images_image_input_files" {
 
 // Audio/video/pdf inputs still have no representation in the protocol.
 function gateway_images_audio_input_rejected() -> string {
-    let cl = vercel.AiGatewayImageClient.new(model = "bfl/flux-2-pro", api_key = "test-key");
-    let clip = baml.media.Audio.from_base64("aGVsbG8=", "audio/mpeg");
+    own cl = vercel.AiGatewayImageClient.new(model = "bfl/flux-2-pro", api_key = "test-key");
+    own clip = baml.media.Audio.from_base64("aGVsbG8=", "audio/mpeg");
     vercel.internal.gateway_images_render(
         cl,
         _images_turn_input(GatewayRedrawAudio_spec(clip)),
     ).url catch_all (e) {
-        let invalid: ai.errors.InvalidRequest => invalid.detail,
+        own invalid: ai.errors.InvalidRequest => invalid.detail,
         _ => `unexpected error class: ${e.to_string()}`,
     }
 }
@@ -993,17 +993,17 @@ test "gateway_images_audio_input_rejected" {
 
 // The ported sys_llm NoContent condition.
 function gateway_images_no_images_error() -> string {
-    let canned = `{"images":[],"providerMetadata":{}}`;
+    own canned = `{"images":[],"providerMetadata":{}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = vercel.AiGatewayImageClient.new(
+            own cl = vercel.AiGatewayImageClient.new(
                 model = "bfl/flux-2-pro",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
             ai.Agent.new(client = cl).run(GatewayDraw_spec("a lamp")).value.base64() catch_all (e) {
-                let failed: ai.errors.InvalidResponse => failed.message,
+                own failed: ai.errors.InvalidResponse => failed.message,
                 _ => `unexpected error class: ${e.to_string()}`,
             }
         },
@@ -1019,17 +1019,17 @@ test "gateway_images_no_images_error" {
 
 // A 429 from the gateway is rate limiting, not a transport failure.
 function gateway_images_http_error_taxonomy() -> string {
-    let canned = `{"error":{"message":"rate limited"}}`;
+    own canned = `{"error":{"message":"rate limited"}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.error(429, canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = vercel.AiGatewayImageClient.new(
+            own cl = vercel.AiGatewayImageClient.new(
                 model = "bfl/flux-2-pro",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
             ai.Agent.new(client = cl).run(GatewayDraw_spec("a lamp")).value.base64() catch_all (e) {
-                let limited: ai.errors.RateLimited => `RateLimited ${limited.provider}`,
+                own limited: ai.errors.RateLimited => `RateLimited ${limited.provider}`,
                 _ => "wrong error class",
             }
         },
@@ -1051,7 +1051,7 @@ test "gateway_images_http_error_taxonomy" {
 // `defaults_gateway_image_count_to_one` unit tests.
 
 function _images_turn_input<Out>(spec: ai.FunctionSpec<Out>) -> ai.ModelTurnInput {
-    let input = ai.ModelTurnInput {
+    own input = ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),
         toolbox: spec.tools(),
@@ -1061,8 +1061,8 @@ function _images_turn_input<Out>(spec: ai.FunctionSpec<Out>) -> ai.ModelTurnInpu
 }
 
 function openai_images_default_endpoint() -> string {
-    let cl = openai.ImageClient.new(model = "gpt-image-1", api_key = "test-key");
-    let req = openai.internal.images_render(cl, _images_turn_input(ImagesDraw_spec("a lamp")));
+    own cl = openai.ImageClient.new(model = "gpt-image-1", api_key = "test-key");
+    own req = openai.internal.images_render(cl, _images_turn_input(ImagesDraw_spec("a lamp")));
     `${req.method} ${req.url}`
 }
 
@@ -1074,16 +1074,16 @@ test "openai_images_default_endpoint" {
 }
 
 function gateway_images_default_endpoint() -> string {
-    let cl = vercel.AiGatewayImageClient.new(
+    own cl = vercel.AiGatewayImageClient.new(
         model = "bfl/flux-2-pro",
         api_key = "test-key",
         request_body = { "n": 2, "providerOptions": { "blackForestLabs": { "outputFormat": "jpeg" } } },
     );
-    let req = vercel.internal.gateway_images_render(
+    own req = vercel.internal.gateway_images_render(
         cl,
         _images_turn_input(GatewayDraw_spec("a lamp")),
     );
-    let body = baml.json.parse(req.body);
+    own body = baml.json.parse(req.body);
     `${req.method} ${req.url}`
         + `|n=${baml.json.path_or<int>(body, ".n", 0)}`
         + `|outputFormat=${baml.json.path<string>(body, ".providerOptions.blackForestLabs.outputFormat")}`
@@ -1101,13 +1101,13 @@ test "gateway_images_default_endpoint" {
 // ─── streaming is unsupported, and says so ───────────────────────────────────
 
 function _stream_openai_images() -> string {
-    let final_value = ai.stream.from_spec<image>(ImagesDraw_spec("a lamp")).final();
+    own final_value = ai.stream.from_spec<image>(ImagesDraw_spec("a lamp")).final();
     `streamed:${final_value}`
 }
 
 function openai_images_streaming_unsupported() -> string {
     _stream_openai_images() catch_all (e) {
-        let unsupported: ai.errors.StreamingUnsupported => unsupported.requested_model,
+        own unsupported: ai.errors.StreamingUnsupported => unsupported.requested_model,
         _ => "wrong error class",
     }
 }
@@ -1117,13 +1117,13 @@ test "openai_images_streaming_unsupported" {
 }
 
 function _stream_gateway_images() -> string {
-    let final_value = ai.stream.from_spec<image>(GatewayDraw_spec("a lamp")).final();
+    own final_value = ai.stream.from_spec<image>(GatewayDraw_spec("a lamp")).final();
     `streamed:${final_value}`
 }
 
 function gateway_images_streaming_unsupported() -> string {
     _stream_gateway_images() catch_all (e) {
-        let unsupported: ai.errors.StreamingUnsupported => unsupported.requested_model,
+        own unsupported: ai.errors.StreamingUnsupported => unsupported.requested_model,
         _ => "wrong error class",
     }
 }
@@ -1149,25 +1149,25 @@ test "gateway_images_streaming_unsupported" {
 // its canonical variable, and the empty chain becomes a typed failure.
 
 function openai_images_missing_key() -> string {
-    let cl = openai.ImageClient.new(
+    own cl = openai.ImageClient.new(
         model = "gpt-image-1",
         api_key = env.BAML_TEST_NO_SUCH_OPENAI_IMAGES_KEY,
         base_url = "http://127.0.0.1:1/v1",
     );
     ai.Agent.new(client = cl).run(ImagesDraw_spec("a lamp")).value.base64() catch_all (e) {
-        let invalid: ai.errors.InvalidRequest => `InvalidRequest ${invalid.provider}`,
+        own invalid: ai.errors.InvalidRequest => `InvalidRequest ${invalid.provider}`,
         _ => `unexpected error class: ${e.to_string()}`,
     }
 }
 
 function gateway_images_missing_key() -> string {
-    let cl = vercel.AiGatewayImageClient.new(
+    own cl = vercel.AiGatewayImageClient.new(
         model = "bfl/flux-2-pro",
         api_key = env.BAML_TEST_NO_SUCH_GATEWAY_KEY,
         base_url = "http://127.0.0.1:1/v4/ai",
     );
     ai.Agent.new(client = cl).run(GatewayDraw_spec("a lamp")).value.base64() catch_all (e) {
-        let invalid: ai.errors.InvalidRequest => `InvalidRequest ${invalid.provider}`,
+        own invalid: ai.errors.InvalidRequest => `InvalidRequest ${invalid.provider}`,
         _ => `unexpected error class: ${e.to_string()}`,
     }
 }
@@ -1213,14 +1213,14 @@ function LiveDrawSquare(client: ai.Client? = null, on_event: ((ai.events.Event) 
 // supported size, lowest quality. Keep n = 1 and quality = "low" when touching
 // this.
 function live_openai_images_draws() -> string {
-    let cl = openai.ImageClient.new(
+    own cl = openai.ImageClient.new(
         model = "gpt-image-2.6-sunburst",
         n = 1,
         size = "1024x1024",
         quality = "low",
         output_format = "png",
     );
-    let picture = ai.Agent.new(client = cl).run(LiveDrawSquare_spec()).value;
+    own picture = ai.Agent.new(client = cl).run(LiveDrawSquare_spec()).value;
     `${picture.base64().length() > 1024}|${picture.mime_type() ?? "?"}`
 }
 
@@ -1257,9 +1257,9 @@ function _images_media_input(spec: ai.FunctionSpec<image>) -> ai.ModelTurnInput 
 }
 
 function openai_images_journal_image_rejected() -> string {
-    let cl = openai.ImageClient.new(model = "gpt-image-1", api_key = "test-key");
+    own cl = openai.ImageClient.new(model = "gpt-image-1", api_key = "test-key");
     openai.internal.images_render(cl, _images_media_input(ImagesDraw_spec("a lamp"))).url catch_all (e) {
-        let invalid: ai.errors.InvalidRequest => invalid.detail,
+        own invalid: ai.errors.InvalidRequest => invalid.detail,
         _ => `unexpected error class: ${e.to_string()}`,
     }
 }
@@ -1272,8 +1272,8 @@ test "openai_images_journal_image_rejected" {
 }
 
 function gateway_images_journal_image_accepted() -> string {
-    let cl = vercel.AiGatewayImageClient.new(model = "bfl/flux-2-pro", api_key = "test-key");
-    let body = baml.json.parse(
+    own cl = vercel.AiGatewayImageClient.new(model = "bfl/flux-2-pro", api_key = "test-key");
+    own body = baml.json.parse(
         vercel.internal.gateway_images_render(cl, _images_media_input(GatewayDraw_spec("a lamp"))).body,
     );
     [

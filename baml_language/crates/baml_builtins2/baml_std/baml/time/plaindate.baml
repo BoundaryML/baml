@@ -64,7 +64,7 @@ class PlainDate {
     /// - `baml.errors.ParseError` if `s` is not an ISO 8601 calendar date, or
     ///   names a day that does not exist.
     function parse(s: string) -> PlainDate throws root.errors.ParseError {
-        let days: int = _parse_date_days(s) else {
+        own days: int = _parse_date_days(s) else {
             throw root.errors.ParseError {
                 message: `PlainDate.parse: cannot parse "${s}" as an ISO 8601 calendar date`,
             };
@@ -82,7 +82,7 @@ class PlainDate {
         ///   than propagated.
         function to_string(self) -> string throws never {
             self._to_string_impl() catch (_) {
-                root.errors.InvalidArgument { message } => {
+                own root.errors.InvalidArgument { message } => {
                     root.sys.panic("PlainDate.to_string: " + message)
                 },
             }
@@ -119,7 +119,7 @@ class PlainDate {
     /// - `baml.errors.InvalidArgument` if the date is outside the ±9999 year
     ///   range.
     function year(self) -> int throws root.errors.InvalidArgument {
-        let (let y, _, _) = _civil_from_days(self._days, "PlainDate.year");
+        own (y, _, _) = _civil_from_days(self._days, "PlainDate.year");
         y
     }
     /// The calendar month, in `[1, 12]`. January is 1, not 0.
@@ -129,7 +129,7 @@ class PlainDate {
     /// - `baml.errors.InvalidArgument` if the date is outside the ±9999 year
     ///   range.
     function month(self) -> int throws root.errors.InvalidArgument {
-        let (_, let m, _) = _civil_from_days(self._days, "PlainDate.month");
+        own (_, m, _) = _civil_from_days(self._days, "PlainDate.month");
         m
     }
     /// The day of the month, in `[1, 31]`.
@@ -139,7 +139,7 @@ class PlainDate {
     /// - `baml.errors.InvalidArgument` if the date is outside the ±9999 year
     ///   range.
     function day(self) -> int throws root.errors.InvalidArgument {
-        let (_, _, let d) = _civil_from_days(self._days, "PlainDate.day");
+        own (_, _, d) = _civil_from_days(self._days, "PlainDate.day");
         d
     }
 
@@ -155,7 +155,7 @@ class PlainDate {
             match (j) {
                 string => {
                     PlainDate.parse(j) catch (_) {
-                        root.errors.ParseError { message } => {
+                        own root.errors.ParseError { message } => {
                             throw root.json.DecodeError {
                                 message: message,
                                 path: "",
@@ -184,7 +184,7 @@ class PlainDate {
         ///   channel.
         function to_json(self) -> root.json.json throws root.json.SerializationError {
             self._to_string_impl() catch (_) {
-                root.errors.InvalidArgument { message } => {
+                own root.errors.InvalidArgument { message } => {
                     throw root.json.SerializationError {
                         message: message,
                         path: "",
@@ -230,12 +230,12 @@ function _pad4(n: int) -> string throws never {
 }
 
 function _days_from_civil(year: int, month: int, day: int) -> int throws never {
-    let y = if (month <= 2) { year - 1 } else { year };
-    let era = if (y >= 0) { y / 400 } else { (y - 399) / 400 };
-    let yoe = y - era * 400;
-    let mp = if (month > 2) { month - 3 } else { month + 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    own y = if (month <= 2) { year - 1 } else { year };
+    own era = if (y >= 0) { y / 400 } else { (y - 399) / 400 };
+    own yoe = y - era * 400;
+    own mp = if (month > 2) { month - 3 } else { month + 9 };
+    own doy = (153 * mp + 2) / 5 + day - 1;
+    own doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe - 719468
 }
 
@@ -247,26 +247,26 @@ function _civil_from_days(days: int, what: string) -> (int, int, int)
             message: `${what}: date is outside the supported year range`,
         };
     }
-    let z = days + 719468;
-    let era = if (z >= 0) {
+    own z = days + 719468;
+    own era = if (z >= 0) {
         z / 146097
     } else {
         (z - 146096) / 146097
     };
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if (mp < 10) { mp + 3 } else { mp - 9 };
-    let year = if (month <= 2) { y + 1 } else { y };
+    own doe = z - era * 146097;
+    own yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    own y = yoe + era * 400;
+    own doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    own mp = (5 * doy + 2) / 153;
+    own day = doy - (153 * mp + 2) / 5 + 1;
+    own month = if (mp < 10) { mp + 3 } else { mp - 9 };
+    own year = if (month <= 2) { y + 1 } else { y };
     (year, month, day)
 }
 
 function _format_date(days: int, what: string) -> string throws root.errors.InvalidArgument {
-    let (let year, let month, let day) = _civil_from_days(days, what);
-    let y_str = if (year < 0) {
+    own (year, month, day) = _civil_from_days(days, what);
+    own y_str = if (year < 0) {
         "-" + _pad4(-year)
     } else {
         _pad4(year)
@@ -275,8 +275,8 @@ function _format_date(days: int, what: string) -> string throws root.errors.Inva
 }
 
 function _parse_date_days(s: string) -> int? throws never {
-    let neg = false;
-    let rest = s;
+    own neg = false;
+    own rest = s;
     if (s.starts_with("-")) {
         neg = true;
         rest = s.slice(1, s.length());
@@ -286,28 +286,28 @@ function _parse_date_days(s: string) -> int? throws never {
     if (rest.length() != 10 || rest.at(4) != "-" || rest.at(7) != "-") {
         return null;
     }
-    let y_str = rest.slice(0, 4);
-    let m_str = rest.slice(5, 7);
-    let d_str = rest.slice(8, 10);
+    own y_str = rest.slice(0, 4);
+    own m_str = rest.slice(5, 7);
+    own d_str = rest.slice(8, 10);
     if (!y_str.is_ascii_numeric() || !m_str.is_ascii_numeric() || !d_str.is_ascii_numeric()) {
         return null;
     }
-    let year_abs = int.parse(y_str) catch (_) {
+    own year_abs = int.parse(y_str) catch (_) {
         root.errors.ParseError => {
             return null;
         },
     };
-    let month = int.parse(m_str) catch (_) {
+    own month = int.parse(m_str) catch (_) {
         root.errors.ParseError => {
             return null;
         },
     };
-    let day = int.parse(d_str) catch (_) {
+    own day = int.parse(d_str) catch (_) {
         root.errors.ParseError => {
             return null;
         },
     };
-    let year = if (neg) { -year_abs } else { year_abs };
+    own year = if (neg) { -year_abs } else { year_abs };
     if (month < 1 || month > 12 || day < 1 || day > _days_in_month(year, month)) {
         return null;
     }

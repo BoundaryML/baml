@@ -16,21 +16,21 @@ function tpe_carried_prefix() -> (int, int) {
 }
 
 function tpe_slot_sum(t: (int, string, int)) -> int {
-    let (let a, _, let b) = t;
+    own (a, _, b) = t;
     a + b
 }
 
 function tpe_union_slot_sum(t: (int, bool) | (int, string, float)) -> int {
     match (t) {
-        (let a, _) => a + 1,
-        (let a, _, _) => a + 2,
+        own (a, _) => a + 1,
+        own (a, _, _) => a + 2,
     }
 }
 
 function tpe_union_slot_mixed(t: (int, bool) | (float, bool)) -> string {
     match t {
-        let ints: (int, bool) => "int",
-        let floats: (float, bool) => "float",
+        own ints: (int, bool) => "int",
+        own floats: (float, bool) => "float",
     }
 }
 

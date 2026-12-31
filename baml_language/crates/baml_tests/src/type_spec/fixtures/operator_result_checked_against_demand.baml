@@ -13,13 +13,13 @@ function float_as_int() -> int throws never {
 }
 
 function int_as_string() -> string throws never {
-    let s: string = id(1) + 1;
+    own s: string = id(1) + 1;
                  // ^^^^^^^^^ mismatch: expected string, got int
     s
 }
 
 function int_into_a_wider_type() -> int | string throws never {
-    let n: int | string = id(1) + 1;
+    own n: int | string = id(1) + 1;
      // ^ int | string
     n
 }
@@ -33,9 +33,9 @@ function three() -> 3 throws never {
 type Bit = 0 | 1
 
 function literal_seed(z: Bit) -> int throws never {
-    let a = [1, 2].reduce((a, b) -> { a + b }, three());
+    own a = [1, 2].reduce((a, b) -> { a + b }, three());
      // ^ int
-    let b = [1, 2].reduce((a, b) -> { a + b }, z);
+    own b = [1, 2].reduce((a, b) -> { a + b }, z);
      // ^ int
     a + b
 }

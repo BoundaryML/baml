@@ -1,6 +1,6 @@
 // These tests construct requests and parse fixtures. They do not call a model.
 function preview_receipt(provider: ai.Client, photo: image) -> string {
-    let spec = read_receipt_spec(photo);
+    own spec = read_receipt_spec(photo);
     provider.render(ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
@@ -10,7 +10,7 @@ function preview_receipt(provider: ai.Client, photo: image) -> string {
 }
 
 test "receipt fields preserve missing values" {
-    let receipt = sap.parse<Receipt>(
+    own receipt = sap.parse<Receipt>(
         `{"merchant":"PAPER CUP CAFE","items":[{"name":"Latte","quantity":1,"price":4.5}],"total":null,"currency":null}`,
     );
     assert.equal(receipt.items[0].price, 4.5);
@@ -19,15 +19,15 @@ test "receipt fields preserve missing values" {
 }
 
 test "each provider receives image content and the receipt schema" {
-    let photo = image.from_base64("aW1hZ2U=", "image/png");
-    let clients: ai.Client[] = [
+    own photo = image.from_base64("aW1hZ2U=", "image/png");
+    own clients: ai.Client[] = [
         openai.ResponsesClient.new(model = "gpt-4.1-mini", api_key = "test-only"),
         anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-only"),
         google.GeminiClient.new(model = "gemini-2.5-flash", api_key = "test-only"),
         openai.GenericClient.new(model = "test-vision", base_url = "http://localhost:8000/v1"),
     ];
-    for (let provider in clients) {
-        let body = preview_receipt(provider, photo);
+    for (own provider in clients) {
+        own body = preview_receipt(provider, photo);
         assert.contains(body, "aW1hZ2U=");
         assert.contains(body, "image/png");
         assert.contains(body, "merchant");
@@ -36,7 +36,7 @@ test "each provider receives image content and the receipt schema" {
 }
 
 test "labeled image arrays preserve both images and labels" {
-    let spec = ask_images_spec(
+    own spec = ask_images_spec(
         [
             LabeledImage {
                 label: "Before",
@@ -49,8 +49,8 @@ test "labeled image arrays preserve both images and labels" {
         ],
         "What changed?",
     );
-    let provider = openai.ResponsesClient.new(model = "gpt-4.1-mini", api_key = "test-only");
-    let body = provider.render(ai.ModelTurnInput {
+    own provider = openai.ResponsesClient.new(model = "gpt-4.1-mini", api_key = "test-only");
+    own body = provider.render(ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: spec.tools(),
@@ -64,18 +64,18 @@ test "labeled image arrays preserve both images and labels" {
 }
 
 test "Cloudflare separates the image and preserves system instructions" {
-    let provider = CloudflareVisionClient {
+    own provider = CloudflareVisionClient {
         account_id: "test-account",
         api_token: "test-secret",
     };
-    let spec = read_receipt_spec(image.from_base64("aW1hZ2U=", "image/png"));
-    let request = provider.render(ai.ModelTurnInput {
+    own spec = read_receipt_spec(image.from_base64("aW1hZ2U=", "image/png"));
+    own request = provider.render(ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),
         toolbox: spec.tools(),
         output_type: spec.output_type(),
     });
-    let body = baml.json.decode<CloudflareVisionInput>(request.body);
+    own body = baml.json.decode<CloudflareVisionInput>(request.body);
     assert.equal(request.method, "POST");
     assert.contains(
         request.url,
@@ -90,81 +90,81 @@ test "Cloudflare separates the image and preserves system instructions" {
 }
 
 test "Cloudflare rejects a second image instead of dropping it" {
-    let provider = CloudflareVisionClient {
+    own provider = CloudflareVisionClient {
         account_id: "test-account",
         api_token: "test-secret",
     };
-    let photo = image.from_base64("aW1hZ2U=", "image/png");
-    let spec = compare_images_spec(photo, photo);
-    let outcome = provider.render(ai.ModelTurnInput {
+    own photo = image.from_base64("aW1hZ2U=", "image/png");
+    own spec = compare_images_spec(photo, photo);
+    own outcome = provider.render(ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: spec.tools(),
         output_type: spec.output_type(),
     }) catch (error) {
-        let invalid: ai.errors.InvalidRequest => invalid.detail,
+        own invalid: ai.errors.InvalidRequest => invalid.detail,
     };
     assert.equal(outcome, "Provide exactly one image, in a user message.")
 }
 
 test "Cloudflare preview does not fetch an image URL" {
-    let provider = CloudflareVisionClient {
+    own provider = CloudflareVisionClient {
         account_id: "test-account",
         api_token: "test-secret",
     };
-    let outcome = preview_receipt(
+    own outcome = preview_receipt(
         provider,
         image.from_url("https://example.invalid/receipt.png", "image/png"),
     ) catch (error) {
-        let unsupported: ai.errors.PreviewUnsupported => unsupported.detail,
+        own unsupported: ai.errors.PreviewUnsupported => unsupported.detail,
     };
     assert.equal(outcome, "Use a base64 image to preview this request.")
 }
 
 test "Cloudflare response becomes a typed receipt" {
-    let provider = CloudflareVisionClient {
+    own provider = CloudflareVisionClient {
         account_id: "test-account",
         api_token: "test-secret",
     };
-    let response = baml.json.decode<CloudflareResponse>(
+    own response = baml.json.decode<CloudflareResponse>(
         `{"success":true,"result":{"response":"{\\\"merchant\\\":\\\"PAPER CUP CAFE\\\",\\\"items\\\":[],\\\"total\\\":16.74,\\\"currency\\\":\\\"USD\\\"}"},"errors":[]}`,
     );
-    let turn = provider.to_turn(response);
-    let receipt = sap.parse<Receipt>(turn.terminal_text() ?? "");
+    own turn = provider.to_turn(response);
+    own receipt = sap.parse<Receipt>(turn.terminal_text() ?? "");
     assert.equal(receipt.total, 16.74);
     assert.equal(receipt.currency, "USD")
 }
 
 test "Cloudflare rejects unsuccessful and missing results" {
-    let provider = CloudflareVisionClient {
+    own provider = CloudflareVisionClient {
         account_id: "test-account",
         api_token: "test-secret",
     };
-    let failed = provider.to_turn(CloudflareResponse {
+    own failed = provider.to_turn(CloudflareResponse {
         success: false,
         result: null,
         errors: ["model unavailable"],
     }) catch (error) {
-        let invalid: ai.errors.InvalidRequest => invalid.detail,
+        own invalid: ai.errors.InvalidRequest => invalid.detail,
     };
     assert.is_type<string>(failed);
-    let missing = provider.to_turn(CloudflareResponse {
+    own missing = provider.to_turn(CloudflareResponse {
         success: true,
         result: null,
         errors: [],
     }) catch (error) {
-        let parse: ai.errors.ParseFailed => "missing result",
+        own parse: ai.errors.ParseFailed => "missing result",
     };
     assert.equal(missing, "missing result")
 }
 
 test "array interpolation and prompt loops preserve label-image pairs" {
-    let urls = [
+    own urls = [
         "https://example.com/original.png",
         "https://example.com/updated.png",
     ];
-    let labels = ["Original receipt", "Updated receipt"];
-    let photos = [
+    own labels = ["Original receipt", "Updated receipt"];
+    own photos = [
         LabeledImage {
             label: labels[0],
             photo: image.from_url(urls[0], "image/png"),
@@ -174,23 +174,23 @@ test "array interpolation and prompt loops preserve label-image pairs" {
             photo: image.from_url(urls[1], "image/png"),
         },
     ];
-    let specs = [
+    own specs = [
         ask_images_spec(photos, "Which items changed?"),
         ask_images_loop_spec(photos, "Which items changed?"),
     ];
-    for (let spec in specs) {
-        let messages = spec.prompt().messages();
+    for (own spec in specs) {
+        own messages = spec.prompt().messages();
         assert.equal(messages.length(), 2);
         assert.equal(messages[0].role, "system");
         assert.equal(messages[1].role, "user");
-        let preceding_text = "";
-        let image_count = 0;
-        for (let part in messages[1].parts) {
+        own preceding_text = "";
+        own image_count = 0;
+        for (own part in messages[1].parts) {
             match (part) {
-                let text: string => {
+                own text: string => {
                     preceding_text = preceding_text + text;
                 },
-                let photo: image => {
+                own photo: image => {
                     assert.contains(preceding_text, labels[image_count]);
                     assert.equal(photo.url(), urls[image_count]);
                     image_count += 1;

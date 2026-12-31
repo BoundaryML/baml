@@ -6,7 +6,7 @@
 // (`a + b` inside the lambda stays the sentinel until I4 defers
 // operator dispatch on unsolved vars; the accumulator still resolves.)
 function f() -> int {
-    let total = [1, 2, 3].reduce((a, b) -> { a + b }, 0);
+    own total = [1, 2, 3].reduce((a, b) -> { a + b }, 0);
      // ^^^^^ int
     total
 }

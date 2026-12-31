@@ -1,12 +1,12 @@
 // Client values: one line, an initializer on the next line, and no semicolon.
-const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
+global Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
 
-const Later =
+global Later =
     openai.ResponsesClient.new(model = "gpt-6-luna");
 
-const Smart = anthropic.Client.new(model = "claude-sonnet-5-5")
+global Smart = anthropic.Client.new(model = "claude-sonnet-5-5")
 
-const Reliable = ai.clients.Retry.new(
+global Reliable = ai.clients.Retry.new(
     inner = Later,
     max_attempts = 3,
 );
@@ -45,6 +45,6 @@ function Ask(question: string) -> string {
 }
 
 test "a spec builds a request" {
-    let request = Ask_spec("why").build_request(client = Smart);
+    own request = Ask_spec("why").build_request(client = Smart);
     assert.not_null(request)
 }

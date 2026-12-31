@@ -66,7 +66,7 @@ fn run_incomplete_log_repro_sequence() {
     db.workspace(root);
 
     let source = r##"
-const GPT4o = openai.ResponsesClient.new(
+global GPT4o = openai.ResponsesClient.new(
   model = "gpt-5",
   api_key = env.OPENAI_API_KEY,
 );
@@ -97,11 +97,11 @@ function TakeGuess(user_guess: string, famous_person_name: string, history: stri
 }
 
 function GuessGameAgent() -> GuessResponse {
-  let history: string[] = []
-  let famous_person_name = GenerateFamousPersonName([])
+  own history: string[] = []
+  own famous_person_name = GenerateFamousPersonName([])
   log.info({"famous_person_name":
-  let user_input = SimulateHumanGuess(history)
-  let guess_response = TakeGuess(user_input, famous_person_name, history)
+  own user_input = SimulateHumanGuess(history)
+  own guess_response = TakeGuess(user_input, famous_person_name, history)
   guess_response
 }
 "##;

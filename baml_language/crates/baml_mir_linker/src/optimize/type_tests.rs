@@ -1,6 +1,6 @@
 //! Class tests whose answer the tested local's declared type already gives.
 //!
-//! `while let node: Node<K, V> = cursor` with `cursor: Node<K, V>?` lowers to
+//! `while own node: Node<K, V> = cursor` with `cursor: Node<K, V>?` lowers to
 //! a full runtime test of `cursor` against `Node<K, V>`: the frame's `K` and
 //! `V` substituted into the template, then the instance's class and type
 //! arguments compared against it. Every value `cursor` can hold is `null` or a
@@ -24,7 +24,7 @@
 //!   `TypeArgRef(i)` in `A` are the same type only when `i` is `T`'s slot in
 //!   this frame: the slot of the one frame parameter named like `T`, which
 //!   must also be `T`'s own index. A frame with two parameters of that name,
-//!   or a block-scoped `let type T`, decides nothing. A member that is a type
+//!   or a block-scoped `type T`, decides nothing. A member that is a type
 //!   variable (`x: T?` tested against `T`, where `T` may be instantiated to a
 //!   type that admits `null`), an interface, `unknown`, an alias or any other
 //!   kind of type decides nothing either.

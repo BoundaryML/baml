@@ -2,7 +2,7 @@
 //
 // Converted from crates/baml_tests/tests/enums.rs.
 //
-// `assign_enum_variant`: the Rust test reads a bare local (`let s = Shape.Rectangle; s`).
+// `assign_enum_variant`: the Rust test reads a bare local (`own s = Shape.Rectangle; s`).
 // In a test block, a local read compares unequal to a literal (VM bug), so the
 // body is moved into a helper function where locals are not boxed.
 
@@ -25,7 +25,7 @@ function enums_return_variant() -> EnumsShape {
 
 // Helper: binds enum variant to a local before returning — safe inside a function.
 function enums_assign_variant() -> EnumsShape {
-    let s = EnumsShape.Rectangle;
+    own s = EnumsShape.Rectangle;
     s
 }
 

@@ -93,7 +93,7 @@ test "projection-valued error requires handling at a concrete callsite" {
                         }
                     }
                     function main() -> int throws never {
-                        let xs: Risky[] = [Risky {}]
+                        own xs: Risky[] = [Risky {}]
                         xs.g()
                     }
                 `,
@@ -104,13 +104,13 @@ test "projection-valued error requires handling at a concrete callsite" {
 }
 
 test "non-qualifying projection reaches diagnostics without panicking" {
-    let diagnostics = root.compiler.CompileDiagnostics(
+    own diagnostics = root.compiler.CompileDiagnostics(
         {
             "main.baml": spike_1a(
                 `
                     class NoImpl { value: int }
                     function main() -> int {
-                        let xs: NoImpl[] = [NoImpl { value: 1 }]
+                        own xs: NoImpl[] = [NoImpl { value: 1 }]
                         xs.g()
                     }
                 `,
@@ -127,7 +127,7 @@ test "blanket array method rejects a non-qualifying element" {
                 `
                     class Rock { label: string }
                     function main() -> string {
-                        let rocks: Rock[] = [Rock { label: "igneous" }]
+                        own rocks: Rock[] = [Rock { label: "igneous" }]
                         rocks.first_name()
                     }
                 `,
@@ -193,7 +193,7 @@ test "union numeric element has no natural sort" {
         {
             "main.baml": `
                 function f() -> null throws never {
-                    let xs: (int | float)[] = [1, 2.5]
+                    own xs: (int | float)[] = [1, 2.5]
                     xs.sort()
                     null
                 }
@@ -208,7 +208,7 @@ test "optional element sort names both the array and missing member" {
         {
             "main.baml": `
                 function f() -> null throws never {
-                    let xs: int?[] = [1, null, 2]
+                    own xs: int?[] = [1, null, 2]
                     xs.sort()
                     null
                 }
@@ -224,7 +224,7 @@ test "nullable sort key fails its comparison bound" {
         {
             "main.baml": `
                 function f() -> null throws never {
-                    let xs = [3, 1, 2]
+                    own xs = [3, 1, 2]
                     xs.sort_by_key((x: int) -> int? { if (x == 1) { null } else { x } })
                     null
                 }
@@ -239,7 +239,7 @@ test "mixed int-string union has no natural sort" {
         {
             "main.baml": `
                 function f() -> null throws never {
-                    let xs: (int | string)[] = [2, "x", 1]
+                    own xs: (int | string)[] = [2, "x", 1]
                     xs.sort()
                     null
                 }
@@ -255,7 +255,7 @@ test "class without Compare reports one typed missing-sort diagnostic" {
             "main.baml": `
                 class Resume { name: string }
                 function f() -> null throws never {
-                    let xs = [Resume { name: "b" }, Resume { name: "a" }]
+                    own xs = [Resume { name: "b" }, Resume { name: "a" }]
                     xs.sort()
                     null
                 }
@@ -267,7 +267,7 @@ test "class without Compare reports one typed missing-sort diagnostic" {
 }
 
 test "generic array match arms remain reachable without refining T" {
-    let files = {
+    own files = {
         "main.baml": `
             function fast_g<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never { xs }
             function dispatch_f<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {

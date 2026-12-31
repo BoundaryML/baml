@@ -12,7 +12,7 @@ function accept_hidden(cb: HiddenHandler) -> int {
 }
 
 function nested_position(cb: ((value: int) -> int throws never) -> int) -> int {
-    let inner = (value: int) -> int throws string {
+    own inner = (value: int) -> int throws string {
         throw "boom";
     };
     cb(inner)
@@ -31,7 +31,7 @@ function fail_stored() -> Holder {
 }
 
 function fail_returned() -> (value: int) -> int throws never {
-    let local = (value: int) -> int throws string {
+    own local = (value: int) -> int throws string {
         throw "boom";
     };
     local

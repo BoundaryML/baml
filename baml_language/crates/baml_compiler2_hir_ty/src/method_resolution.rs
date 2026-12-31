@@ -1215,7 +1215,7 @@ pub(crate) fn type_member_candidates<'db>(
                 members.method(method, MemberSource::Inherent);
             }
         }
-        Definition::Function(_) | Definition::Let(_) | Definition::TypeAlias(_) => {}
+        Definition::Function(_) | Definition::Global(_) | Definition::TypeAlias(_) => {}
     }
     members.out
 }

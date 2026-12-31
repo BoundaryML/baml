@@ -1,6 +1,6 @@
 // End-to-end tests for B-634.
 //
-// A generic `match` arm `let s: Opt<T>` (where `T` is the enclosing function's
+// A generic `match` arm `own s: Opt<T>` (where `T` is the enclosing function's
 // type var) compares the scrutinee instance's reified type arg against the
 // frame's `T`. When inference pins `T` to a supertype UNION of the scrutinee's
 // actual arg — which happens whenever a `default: T` argument subtypes, so `T`
@@ -47,7 +47,7 @@ function mk<T>(v: T) -> Opt<T> | Non {
 
 function unwrap_or<T>(o: Opt<T> | Non, default: T) -> T {
     match (o) {
-        let s: Opt<T> => s.value,
+        own s: Opt<T> => s.value,
         _ => default,
     }
 }
@@ -59,7 +59,7 @@ function unwrap_or<T>(o: Opt<T> | Non, default: T) -> T {
 // canonical algebra, which absorbs `Shape | Sq == Shape` (`Sq <: Shape`), so the
 // value's `Shape` arg matches `T` and we get the wrapped `Sq { s: 5 }` (area 25).
 function generic_match_subtype_narrow_default_fn() -> int {
-    let o: Opt<Shape> | Non = mk<Shape>(Sq { s: 5 });
+    own o: Opt<Shape> | Non = mk<Shape>(Sq { s: 5 });
     unwrap_or(o, Sq { s: 0 }).area()
 }
 
@@ -71,8 +71,8 @@ test "generic_match_subtype_narrow_default" {
 // This path already worked before the fix (exact `Shape == Shape`); kept as a
 // control to guard against regressing it.
 function generic_match_widened_default_fn() -> int {
-    let o: Opt<Shape> | Non = mk<Shape>(Sq { s: 5 });
-    let d: Shape = Sq { s: 0 };
+    own o: Opt<Shape> | Non = mk<Shape>(Sq { s: 5 });
+    own d: Shape = Sq { s: 0 };
     unwrap_or(o, d).area()
 }
 
@@ -85,7 +85,7 @@ test "generic_match_widened_default" {
 // scrutinee must still fall through to the default (`_` arm). Confirms the fix
 // does not collapse the class-name discrimination in the pattern.
 function generic_match_falls_through_on_non_fn() -> int {
-    let o: Opt<Shape> | Non = Non {};
+    own o: Opt<Shape> | Non = Non {};
     unwrap_or(o, Sq { s: 7 }).area()
 }
 
@@ -94,7 +94,7 @@ test "generic_match_falls_through_on_non" {
 }
 
 // ─── 4. Concrete parametric arms still discriminate (unchanged path) ──────────
-// `let s: Foo<int>` / `let s: Foo<string>` are concrete (no enclosing type var),
+// `own s: Foo<int>` / `own s: Foo<string>` are concrete (no enclosing type var),
 // so they take the exact concrete path, untouched by the fix. They must keep
 // discriminating `Foo<int>` from `Foo<string>`.
 class Foo<T> {
@@ -103,8 +103,8 @@ class Foo<T> {
 
 function pick_concrete(x: Foo<int> | Foo<string>) -> string {
     match (x) {
-        let a: Foo<int> => "int",
-        let b: Foo<string> => "string",
+        own a: Foo<int> => "int",
+        own b: Foo<string> => "string",
     }
 }
 
@@ -135,11 +135,11 @@ test "generic_match_concrete_discriminates_string" {
 
 function pick_concrete_switch(x: Foo<int> | Foo<string> | int | string | bool) -> string {
     match (x) {
-        let a: Foo<int> => "int",
-        let b: Foo<string> => "string",
-        let n: int => "prim int",
-        let s: string => "prim string",
-        let f: bool => "prim bool",
+        own a: Foo<int> => "int",
+        own b: Foo<string> => "string",
+        own n: int => "prim int",
+        own s: string => "prim string",
+        own f: bool => "prim bool",
     }
 }
 

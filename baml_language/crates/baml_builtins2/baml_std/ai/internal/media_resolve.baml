@@ -2,10 +2,10 @@ function _held_base64(media: baml.media.Media, fetch_url: bool) -> string {
     if (media._url != null && !fetch_url) {
         return "";
     }
-    if let text: string = media._base64 {
+    if own text: string = media._base64 {
         return text;
     }
-    if let bytes: uint8array = media._bytes {
+    if own bytes: uint8array = media._bytes {
         return bytes.to_base64();
     }
     ""
@@ -24,9 +24,9 @@ function _resolve_media_content(
             mime_type: mime,
         };
     }
-    if let media_url: string = url {
+    if own media_url: string = url {
         if (media_url.starts_with("data:")) {
-            if let separator: int = media_url.index_of(";base64,") {
+            if own separator: int = media_url.index_of(";base64,") {
                 return root.wire.ResolvedMedia {
                     url: null,
                     base64: media_url.slice(separator + 8, media_url.length()),
@@ -39,7 +39,7 @@ function _resolve_media_content(
             // of which surface as something unrelated to the real problem.
             // (The Vercel images client rejects the same shape in
             // `_gw_images_value`.)
-            let preview = if (media_url.length() > 48) {
+            own preview = if (media_url.length() > 48) {
                 `${media_url.slice(0, 48)}...`
             } else {
                 media_url
@@ -58,9 +58,9 @@ function _resolve_media_content(
         // A remote fetch gets a bounded deadline (the default is unbounded).
         // Preserve Timeout for the invocation boundary; other transport errors
         // become a typed, classified NetworkFailure.
-        let response = baml.http
+        own response = baml.http
             .fetch(media_url, timeout = baml.time.Duration.from_seconds(30)) catch_all (e) {
-                let timeout: baml.errors.Timeout => throw timeout,
+                own timeout: baml.errors.Timeout => throw timeout,
                 _ => {
                     throw root.errors.NetworkFailure {
                         status_code: null,
@@ -82,8 +82,8 @@ function _resolve_media_content(
                 raw_body: null,
             };
         }
-        let response_mime = response.headers.get("content-type") ?? mime;
-        let body = response.bytes() catch_all (e) {
+        own response_mime = response.headers.get("content-type") ?? mime;
+        own body = response.bytes() catch_all (e) {
             _ => {
                 throw root.errors.NetworkFailure {
                     status_code: null,
@@ -120,9 +120,9 @@ function _resolve_media_preview_content(
             mime_type: mime,
         };
     }
-    if let media_url: string = url {
+    if own media_url: string = url {
         if (media_url.starts_with("data:")) {
-            if let separator: int = media_url.index_of(";base64,") {
+            if own separator: int = media_url.index_of(";base64,") {
                 return root.wire.ResolvedMedia {
                     url: null,
                     base64: media_url.slice(separator + 8, media_url.length()),
@@ -147,7 +147,7 @@ function _resolve_media_preview_content(
 }
 
 function modality(media: baml.media.Media) -> string throws never {
-    let mime = media.effective_mime_type().to_lower_case();
+    own mime = media.effective_mime_type().to_lower_case();
     if (mime == "application/pdf") {
         return "pdf";
     }

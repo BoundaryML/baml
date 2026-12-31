@@ -8,7 +8,7 @@ type RgaOdd<T> = RgaEven<T> | null
 function rga_match(x: RgaTree<int>) -> string throws never {
     match (x) {
         // ^ !error
-        let n: int => "int",
+        own n: int => "int",
         _ => "list",
     }
 }
@@ -21,7 +21,7 @@ function rga_coalesce(x: RgaTree<int>?, y: RgaTree<int>) -> RgaTree<int> throws 
 function rga_growing(x: RgaGrowing<int>) -> string throws never {
     match (x) {
         // ^ !error
-        let n: int => "int",
+        own n: int => "int",
         _ => "list",
     }
 }
@@ -29,7 +29,7 @@ function rga_growing(x: RgaGrowing<int>) -> string throws never {
 function rga_mutual(x: RgaEven<int>) -> string throws never {
     match (x) {
         // ^ !error
-        let n: int => "int",
+        own n: int => "int",
         _ => "other",
     }
 }

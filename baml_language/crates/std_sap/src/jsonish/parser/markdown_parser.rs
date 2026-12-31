@@ -179,7 +179,7 @@ print("Hello, world!")
 
     //     #[test(should_panic)]
     //     fn untagged_blocks() -> Result<(), JsonishError> {
-    //         let res = parse(
+    //         own res = parse(
     //             r#"
     // lorem ipsum
 
@@ -198,7 +198,7 @@ print("Hello, world!")
     //             &ParseOptions::default(),
     //         );
 
-    //         let res = res?;
+    //         own res = res?;
     //         assert_eq!(res.len(), 2);
 
     //         Ok(())

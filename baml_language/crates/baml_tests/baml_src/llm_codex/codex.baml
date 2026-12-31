@@ -91,7 +91,7 @@ function codex_render<T>(spec: ai.FunctionSpec<T>) -> ai.Prompt {
 // ============================================================================
 
 function codex_shorthand() -> string {
-    let cl = ai.clients.resolve("codex/gpt-test");
+    own cl = ai.clients.resolve("codex/gpt-test");
     `${cl.provider()}|${cl.requested_model()}`
 }
 
@@ -100,7 +100,7 @@ test "codex_shorthand_builds_the_client" {
 }
 
 function codex_default_model() -> string {
-    let cl = codex.CodexClient.new();
+    own cl = codex.CodexClient.new();
     `[${cl.requested_model()}]`
 }
 
@@ -145,7 +145,7 @@ test "codex_user_config_is_opt_in" {
 }
 
 function codex_full_args() -> string[] {
-    let servers: map<string, json> = {
+    own servers: map<string, json> = {
         "files": {
             "command": "npx",
             "args": ["-y", "server \"fs\""],
@@ -158,7 +158,7 @@ function codex_full_args() -> string[] {
             "default_tools_approval_mode": "prompt",
         },
     };
-    let cl = codex.CodexClient.new(
+    own cl = codex.CodexClient.new(
         model = "gpt-test",
         sandbox = "workspace-write",
         mcp_servers = servers,
@@ -192,9 +192,9 @@ test "codex_full_args" {
 }
 
 function codex_args_error(servers: map<string, json>) -> string {
-    let cl = codex.CodexClient.new(mcp_servers = servers);
-    let _ = codex.internal.command_args(cl, "/tmp/schema.json", []) catch_all (e) {
-        let r: ai.errors.InvalidRequest => {
+    own cl = codex.CodexClient.new(mcp_servers = servers);
+    own _ = codex.internal.command_args(cl, "/tmp/schema.json", []) catch_all (e) {
+        own r: ai.errors.InvalidRequest => {
             return `InvalidRequest: ${r.detail}`;
         },
         _ => {
@@ -205,7 +205,7 @@ function codex_args_error(servers: map<string, json>) -> string {
 }
 
 test "codex_rejects_a_dotted_server_name" {
-    let servers: map<string, json> = { "my.server": { "command": "x" } };
+    own servers: map<string, json> = { "my.server": { "command": "x" } };
     assert.contains(
         codex_args_error(servers),
         "InvalidRequest: codex MCP server name \"my.server\"",
@@ -213,7 +213,7 @@ test "codex_rejects_a_dotted_server_name" {
 }
 
 test "codex_rejects_null_in_server_config" {
-    let servers: map<string, json> = { "files": { "command": null } };
+    own servers: map<string, json> = { "files": { "command": null } };
     assert.contains(
         codex_args_error(servers),
         "InvalidRequest: codex MCP server config cannot hold null",
@@ -233,10 +233,10 @@ function codex_envelope<T>(spec: ai.FunctionSpec<T>) -> json {
 // Strict mode: every object lists all its properties as required and closes
 // itself; the envelope's final arm holds T's strict schema.
 function codex_envelope_shape() -> string {
-    let schema = codex_envelope(CodexSum_spec(1, 2));
-    let final_schema =
+    own schema = codex_envelope(CodexSum_spec(1, 2));
+    own final_schema =
         baml.json.path<json>(schema, ".properties.outcome.anyOf[0].properties.final");
-    let call = baml.json.path<json>(
+    own call = baml.json.path<json>(
         schema,
         ".properties.outcome.anyOf[1].properties.calls.items",
     );
@@ -260,7 +260,7 @@ test "codex_envelope_is_strict" {
 
 // A non-object output type rides strict mode's object root as `value`.
 function codex_envelope_wraps_scalars() -> string {
-    let schema = codex_envelope(CodexGreet_spec("Ada"));
+    own schema = codex_envelope(CodexGreet_spec("Ada"));
     baml.json.path<string>(
         schema,
         ".properties.outcome.anyOf[0].properties.final.properties.value.type",
@@ -272,15 +272,15 @@ test "codex_envelope_wraps_scalars" {
 }
 
 function codex_tool_protocol() -> string {
-    let schema: map<string, unknown> = { "type": "object" };
-    let tb = ai.tools.Toolbox.new([
+    own schema: map<string, unknown> = { "type": "object" };
+    own tb = ai.tools.Toolbox.new([
         ai.tools.raw_tool("lookup", "Look up a fact", schema, codex_echo),
     ]);
     codex.internal.tool_protocol(tb)
 }
 
 test "codex_tool_protocol_asks_for_encoded_arguments" {
-    let text = codex_tool_protocol();
+    own text = codex_tool_protocol();
     assert.contains(text, `{"final": <the final result>}`);
     assert.contains(
         text,
@@ -321,15 +321,15 @@ function codex_calls(id: string, name: string, args: json) -> string {
 }
 
 function codex_fold(lines: string[]) -> codex.internal.RunState {
-    let state = codex.internal.new_run_state();
-    for (let line in lines) {
+    own state = codex.internal.new_run_state();
+    for (own line in lines) {
         codex.internal.fold_event(state, baml.json.parse(line));
     }
     state
 }
 
 function codex_fold_success() -> string {
-    let state = codex_fold([
+    own state = codex_fold([
         `{"type":"thread.started","thread_id":"t"}`,
         `{"type":"turn.started"}`,
         `{"type":"error","message":"Reconnecting... 1/5"}`,
@@ -345,7 +345,7 @@ test "codex_fold_success" {
 }
 
 function codex_fold_failure() -> string {
-    let state = codex_fold([
+    own state = codex_fold([
         `{"type":"turn.started"}`,
         `{"type":"error","message":"model not supported"}`,
         `{"type":"turn.failed","error":{"message":"model not supported"}}`,
@@ -358,11 +358,11 @@ test "codex_fold_failure" {
 }
 
 function codex_calls_content() -> string {
-    let blocks = codex.internal
+    own blocks = codex.internal
         .envelope_content(codex_calls("c1", "lookup", { "q": "a \"quoted\" arg" }), 0);
-    let first = blocks[0];
+    own first = blocks[0];
     match (first) {
-        let call: ai.content.ToolUse => `${blocks.length()}|${call.id}|${call.name}|${baml.json.stringify(baml.json.from(call.args))}`,
+        own call: ai.content.ToolUse => `${blocks.length()}|${call.id}|${call.name}|${baml.json.stringify(baml.json.from(call.args))}`,
         _ => "not a tool call",
     }
 }
@@ -375,10 +375,10 @@ test "codex_envelope_calls_become_tool_uses" {
 }
 
 function codex_final_content() -> string {
-    let blocks =
+    own blocks =
         codex.internal.envelope_content(`{"outcome":{"final":{"answer":5,"note":null}}}`, 0);
     match (blocks[0]) {
-        let t: ai.content.Text => t.text,
+        own t: ai.content.Text => t.text,
         _ => "not text",
     }
 }
@@ -392,11 +392,11 @@ test "codex_envelope_final_becomes_text" {
 // ============================================================================
 
 function codex_prompt<T>(spec: ai.FunctionSpec<T>, suffix: string) -> string {
-    let dir = baml.fs.make_temp_dir("baml-codex-test-");
+    own dir = baml.fs.make_temp_dir("baml-codex-test-");
     defer { baml.fs.remove_dir_all(dir) }
-    let input =
+    own input =
         codex.internal.prompt_input(ai.internal.harness_parts(codex_render(spec), [suffix]), dir);
-    let files = input.images.map((path: string) -> string {
+    own files = input.images.map((path: string) -> string {
         `${baml.path.parent(path) == dir}:${baml.fs.read_dir(dir).length()}`
     });
     `${input.text}|${files.join(",")}`
@@ -404,7 +404,7 @@ function codex_prompt<T>(spec: ai.FunctionSpec<T>, suffix: string) -> string {
 
 // A text-only prompt reads exactly as `text()` renders it, suffix included.
 function codex_text_prompt() -> bool {
-    let spec = CodexGreet_spec("Ada");
+    own spec = CodexGreet_spec("Ada");
     codex_prompt(spec, "\n\nsuffix") == `${codex_render(spec).text()}\n\nsuffix|`
 }
 
@@ -429,15 +429,15 @@ test "codex_image_becomes_a_numbered_attachment" {
 // Media in the journal (a tool's screenshot, an image the runner appended)
 // attaches like prompt media, numbered after it.
 function codex_journal_image_prompt() -> string {
-    let dir = baml.fs.make_temp_dir("baml-codex-test-");
+    own dir = baml.fs.make_temp_dir("baml-codex-test-");
     defer { baml.fs.remove_dir_all(dir) }
-    let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
-    let journal = root.llm_mock.media_journal("codex/gpt-test", picture);
-    let parts = ai.internal.harness_parts(
+    own picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
+    own journal = root.llm_mock.media_journal("codex/gpt-test", picture);
+    own parts = ai.internal.harness_parts(
         codex_render(CodexLook_spec(picture)),
         ai.internal.transcript(journal),
     );
-    let input = codex.internal.prompt_input(parts, dir);
+    own input = codex.internal.prompt_input(parts, dir);
     [
         input.images.length().to_string(),
         input.text.includes("Look at[image 1]").to_string(),
@@ -456,8 +456,8 @@ test "codex_journal_images_attach" {
 }
 
 function codex_prompt_error<T>(spec: ai.FunctionSpec<T>) -> string {
-    let _ = codex_prompt(spec, "") catch_all (e) {
-        let r: ai.errors.InvalidRequest => {
+    own _ = codex_prompt(spec, "") catch_all (e) {
+        own r: ai.errors.InvalidRequest => {
             return `InvalidRequest: ${r.detail}`;
         },
         _ => {
@@ -477,7 +477,7 @@ test "codex_rejects_pdf" {
 }
 
 test "codex_rejects_unsupported_image_mime" {
-    let got = codex_prompt_error(
+    own got = codex_prompt_error(
         CodexLook_spec(baml.media.Image.from_base64("PHN2Zy8+", "image/svg+xml")),
     );
     assert.contains(
@@ -493,10 +493,10 @@ test "codex_rejects_unsupported_image_mime" {
 // A completed item's text reaches the log only with capture_wire; its type,
 // and an MCP call's server and tool, always do.
 function codex_item_summaries(content: bool) -> string {
-    let message = baml.json.parse(
+    own message = baml.json.parse(
         `{"type":"item.completed","item":{"type":"agent_message","text":"secret"}}`,
     );
-    let mcp = baml.json.parse(
+    own mcp = baml.json.parse(
         `{"type":"item.completed","item":{"type":"mcp_tool_call","server":"docs","tool":"search"}}`,
     );
     `${codex.internal._item_summary(message, content)}|${codex.internal._item_summary(mcp, content)}`
@@ -525,7 +525,7 @@ function codex_echo(args: map<string, unknown>) -> string {
 // first filling stdout past any pipe buffer so a client that wrote all of
 // stdin before draining stdout would deadlock. Then replays `events` and
 // exits with `exit_code`.
-const CODEX_FAKE = `
+global CODEX_FAKE = `
     #!/bin/sh
     dir=$(dirname "$0")
     : > "$dir/argv"
@@ -545,9 +545,9 @@ const CODEX_FAKE = `
 `;
 
 function codex_answer(turn: ai.ModelTurn) -> CodexAnswer {
-    let parsed = turn.parsed_output ?? baml.sys.panic("no parsed output");
+    own parsed = turn.parsed_output ?? baml.sys.panic("no parsed output");
     match (parsed.value) {
-        let answer: CodexAnswer => answer,
+        own answer: CodexAnswer => answer,
         _ => baml.sys.panic("the parsed output is not a CodexAnswer"),
     }
 }
@@ -558,8 +558,8 @@ class CodexRun {
 }
 
 function codex_fake(events: string[], exit_code: int) -> CodexRun {
-    let dir = baml.fs.make_temp_dir("baml-codex-fake-");
-    let script = baml.path.join([dir, "codex"]);
+    own dir = baml.fs.make_temp_dir("baml-codex-fake-");
+    own script = baml.path.join([dir, "codex"]);
     baml.fs.write(script, CODEX_FAKE);
     baml.fs.chmod(script, 0o700);
     baml.fs.write(baml.path.join([dir, "events"]), events.join("\n") + "\n");
@@ -583,21 +583,21 @@ function codex_recorded(run: CodexRun, name: string) -> string {
     baml.fs.read(baml.path.join([run.dir, name]))
 }
 
-const CODEX_DONE = `{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":2,"reasoning_output_tokens":1}}`;
+global CODEX_DONE = `{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":2,"reasoning_output_tokens":1}}`;
 
 // The answer decodes through the strict contract; the prompt went to stdin
 // whole (past every pipe buffer) and the schema file existed during the run.
 function codex_process_answer() -> string {
-    let run = codex_fake(
+    own run = codex_fake(
         [codex_message({ "answer": 5, "note": null }), CODEX_DONE],
         0,
     );
     defer { baml.fs.remove_dir_all(run.dir) }
-    let turn = run.client.invoke(codex_input(CodexSum_spec(2, 3), ai.tools.Toolbox.new([])));
-    let answer = codex_answer(turn);
-    let schema = baml.json.parse(codex_recorded(run, "schema.json"));
-    let argv = codex_recorded(run, "argv").trim().split("\n");
-    let usage = turn.calls[0].usage ?? baml.sys.panic("no usage");
+    own turn = run.client.invoke(codex_input(CodexSum_spec(2, 3), ai.tools.Toolbox.new([])));
+    own answer = codex_answer(turn);
+    own schema = baml.json.parse(codex_recorded(run, "schema.json"));
+    own argv = codex_recorded(run, "argv").trim().split("\n");
+    own usage = turn.calls[0].usage ?? baml.sys.panic("no usage");
     [
         answer.answer.to_string(),
         (answer.note == null).to_string(),
@@ -610,13 +610,13 @@ function codex_process_answer() -> string {
 }
 
 function codex_process_big_prompt() -> bool {
-    let run = codex_fake([codex_message({ "value": "hi" }), CODEX_DONE], 0);
+    own run = codex_fake([codex_message({ "value": "hi" }), CODEX_DONE], 0);
     defer { baml.fs.remove_dir_all(run.dir) }
-    let name = "Ada".repeat(400000);
-    let turn = run.client.invoke(codex_input(CodexGreet_spec(name), ai.tools.Toolbox.new([])));
-    let parsed = turn.parsed_output ?? baml.sys.panic("no parsed output");
-    let greeting = match (parsed.value) {
-        let s: string => s,
+    own name = "Ada".repeat(400000);
+    own turn = run.client.invoke(codex_input(CodexGreet_spec(name), ai.tools.Toolbox.new([])));
+    own parsed = turn.parsed_output ?? baml.sys.panic("no parsed output");
+    own greeting = match (parsed.value) {
+        own s: string => s,
         _ => "not a string",
     };
     greeting == "hi" && codex_recorded(run, "stdin").length() > 1200000
@@ -624,7 +624,7 @@ function codex_process_big_prompt() -> bool {
 
 // BAML tools ride the envelope: requested calls come back as tool uses.
 function codex_process_tool_call() -> string {
-    let run = codex_fake(
+    own run = codex_fake(
         [
             codex_message(baml.json.parse(codex_calls("c1", "lookup", { "q": "x" }))),
             CODEX_DONE,
@@ -632,13 +632,13 @@ function codex_process_tool_call() -> string {
         0,
     );
     defer { baml.fs.remove_dir_all(run.dir) }
-    let schema: map<string, unknown> = { "type": "object" };
-    let tb = ai.tools.Toolbox.new([
+    own schema: map<string, unknown> = { "type": "object" };
+    own tb = ai.tools.Toolbox.new([
         ai.tools.raw_tool("lookup", "Look up a fact", schema, codex_echo),
     ]);
-    let turn = run.client.invoke(codex_input(CodexSum_spec(2, 3), tb));
-    let recorded_schema = baml.json.parse(codex_recorded(run, "schema.json"));
-    let calls = turn.tool_uses();
+    own turn = run.client.invoke(codex_input(CodexSum_spec(2, 3), tb));
+    own recorded_schema = baml.json.parse(codex_recorded(run, "schema.json"));
+    own calls = turn.tool_uses();
     [
         (turn.stop_reason == ai.content.StopReason.ToolUse).to_string(),
         calls.length().to_string(),
@@ -654,7 +654,7 @@ function codex_process_tool_call() -> string {
 }
 
 function codex_process_final_with_tools() -> string {
-    let run = codex_fake(
+    own run = codex_fake(
         [
             codex_message({ "outcome": { "final": { "answer": 7, "note": "done" } } }),
             CODEX_DONE,
@@ -662,26 +662,26 @@ function codex_process_final_with_tools() -> string {
         0,
     );
     defer { baml.fs.remove_dir_all(run.dir) }
-    let schema: map<string, unknown> = { "type": "object" };
-    let tb = ai.tools.Toolbox.new([
+    own schema: map<string, unknown> = { "type": "object" };
+    own tb = ai.tools.Toolbox.new([
         ai.tools.raw_tool("lookup", "Look up a fact", schema, codex_echo),
     ]);
-    let turn = run.client.invoke(codex_input(CodexSum_spec(2, 3), tb));
-    let answer = codex_answer(turn);
+    own turn = run.client.invoke(codex_input(CodexSum_spec(2, 3), tb));
+    own answer = codex_answer(turn);
     `${answer.answer}|${answer.note ?? "-"}`
 }
 
 // The image reaches the CLI as a file, and the input files are gone after.
 function codex_process_image() -> string {
-    let run = codex_fake([codex_message({ "value": "red" }), CODEX_DONE], 0);
+    own run = codex_fake([codex_message({ "value": "red" }), CODEX_DONE], 0);
     defer { baml.fs.remove_dir_all(run.dir) }
-    let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
-    let _ = run.client.invoke(
+    own picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
+    own _ = run.client.invoke(
         codex_input(CodexLook_spec(picture), ai.tools.Toolbox.new([])),
     );
-    let argv = codex_recorded(run, "argv").trim().split("\n");
-    let image_arg = argv.find((a: string) -> bool { a.starts_with("--image=") }) ?? "";
-    let image_path = image_arg.slice(8, image_arg.length());
+    own argv = codex_recorded(run, "argv").trim().split("\n");
+    own image_arg = argv.find((a: string) -> bool { a.starts_with("--image=") }) ?? "";
+    own image_path = image_arg.slice(8, image_arg.length());
     [
         codex_recorded(run, "seen-image-1.png"),
         image_path.ends_with("image-1.png").to_string(),
@@ -694,21 +694,21 @@ function codex_process_image() -> string {
 }
 
 function codex_process_error(events: string[], exit_code: int) -> string {
-    let run = codex_fake(events, exit_code);
+    own run = codex_fake(events, exit_code);
     defer { baml.fs.remove_dir_all(run.dir) }
-    let _ = run.client.invoke(
+    own _ = run.client.invoke(
         codex_input(CodexSum_spec(2, 3), ai.tools.Toolbox.new([])),
     ) catch_all (e) {
-        let p: ai.errors.ProviderError => {
+        own p: ai.errors.ProviderError => {
             return `ProviderError: ${p.message}`;
         },
-        let r: ai.errors.InvalidRequest => {
+        own r: ai.errors.InvalidRequest => {
             return `InvalidRequest: ${r.detail}`;
         },
-        let r: ai.errors.InvalidResponse => {
+        own r: ai.errors.InvalidResponse => {
             return `InvalidResponse: ${r.message}`;
         },
-        let t: baml.errors.Timeout => {
+        own t: baml.errors.Timeout => {
             return "Timeout";
         },
         _ => {
@@ -721,19 +721,19 @@ function codex_process_error(events: string[], exit_code: int) -> string {
 // A CLI that outlives the deadline surfaces the original Timeout, which
 // retry policies treat as retryable, and is stopped before invoke returns.
 function codex_process_timeout() -> string {
-    let run = codex_fake([CODEX_DONE], 0);
+    own run = codex_fake([CODEX_DONE], 0);
     defer { baml.fs.remove_dir_all(run.dir) }
     baml.fs.write(baml.path.join([run.dir, "hang"]), "");
-    let client = codex.CodexClient.new(
+    own client = codex.CodexClient.new(
         model = "gpt-test",
         executable = baml.path.join([run.dir, "codex"]),
         timeout_ms = 500,
     );
-    let started = baml.time.Instant.now();
-    let _ = client.invoke(
+    own started = baml.time.Instant.now();
+    own _ = client.invoke(
         codex_input(CodexSum_spec(2, 3), ai.tools.Toolbox.new([])),
     ) catch_all (e) {
-        let t: baml.errors.Timeout => {
+        own t: baml.errors.Timeout => {
             return `Timeout|${started.elapsed().to_milliseconds() < 10000n}`;
         },
         _ => {

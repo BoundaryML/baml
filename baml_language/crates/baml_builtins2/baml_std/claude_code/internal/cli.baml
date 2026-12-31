@@ -6,13 +6,13 @@
 /// its $refs stay valid.
 function envelope_schema(output_type: reflect.Type, with_calls: bool) -> map<string, unknown> {
     // The runner parses the answer with SAP, which reads aliased names.
-    let final_root = baml.json.to<map<string, unknown>>(
+    own final_root = baml.json.to<map<string, unknown>>(
         baml.json.schema(output_type, naming = baml.json.Naming.Aliased),
     );
-    let definitions = final_root.delete("$defs");
-    let outcome = if (with_calls) {
-        let any_of: map<string, unknown> = {};
-        let _ = any_of.set("anyOf", [
+    own definitions = final_root.delete("$defs");
+    own outcome = if (with_calls) {
+        own any_of: map<string, unknown> = {};
+        own _ = any_of.set("anyOf", [
             baml.json.from(final_root),
             baml.json.from(_calls_schema()),
         ]);
@@ -20,45 +20,45 @@ function envelope_schema(output_type: reflect.Type, with_calls: bool) -> map<str
     } else {
         final_root
     };
-    let props: map<string, unknown> = {};
-    let _ = props.set("outcome", outcome);
-    let envelope: map<string, unknown> = {};
-    let _ = envelope.set("type", "object");
-    let _ = envelope.set("properties", props);
-    let _ = envelope.set("required", ["outcome"]);
-    let _ = envelope.set("additionalProperties", false);
+    own props: map<string, unknown> = {};
+    own _ = props.set("outcome", outcome);
+    own envelope: map<string, unknown> = {};
+    own _ = envelope.set("type", "object");
+    own _ = envelope.set("properties", props);
+    own _ = envelope.set("required", ["outcome"]);
+    own _ = envelope.set("additionalProperties", false);
     if (definitions != null) {
-        let _ = envelope.set("$defs", definitions);
+        own _ = envelope.set("$defs", definitions);
     }
     envelope
 }
 
 function _calls_schema() -> map<string, unknown> {
-    let call_props: map<string, unknown> = {};
-    let _ = call_props.set("id", _type_schema("string"));
-    let _ = call_props.set("name", _type_schema("string"));
-    let _ = call_props.set("args", _type_schema("object"));
-    let call_item: map<string, unknown> = {};
-    let _ = call_item.set("type", "object");
-    let _ = call_item.set("properties", call_props);
-    let _ = call_item.set("required", ["id", "name", "args"]);
-    let _ = call_item.set("additionalProperties", false);
-    let calls_array: map<string, unknown> = {};
-    let _ = calls_array.set("type", "array");
-    let _ = calls_array.set("items", call_item);
-    let calls_props: map<string, unknown> = {};
-    let _ = calls_props.set("calls", calls_array);
-    let calls_schema: map<string, unknown> = {};
-    let _ = calls_schema.set("type", "object");
-    let _ = calls_schema.set("properties", calls_props);
-    let _ = calls_schema.set("required", ["calls"]);
-    let _ = calls_schema.set("additionalProperties", false);
+    own call_props: map<string, unknown> = {};
+    own _ = call_props.set("id", _type_schema("string"));
+    own _ = call_props.set("name", _type_schema("string"));
+    own _ = call_props.set("args", _type_schema("object"));
+    own call_item: map<string, unknown> = {};
+    own _ = call_item.set("type", "object");
+    own _ = call_item.set("properties", call_props);
+    own _ = call_item.set("required", ["id", "name", "args"]);
+    own _ = call_item.set("additionalProperties", false);
+    own calls_array: map<string, unknown> = {};
+    own _ = calls_array.set("type", "array");
+    own _ = calls_array.set("items", call_item);
+    own calls_props: map<string, unknown> = {};
+    own _ = calls_props.set("calls", calls_array);
+    own calls_schema: map<string, unknown> = {};
+    own _ = calls_schema.set("type", "object");
+    own _ = calls_schema.set("properties", calls_props);
+    own _ = calls_schema.set("required", ["calls"]);
+    own _ = calls_schema.set("additionalProperties", false);
     calls_schema
 }
 
 function _type_schema(t: string) -> map<string, unknown> {
-    let m: map<string, unknown> = {};
-    let _ = m.set("type", t);
+    own m: map<string, unknown> = {};
+    own _ = m.set("type", t);
     m
 }
 
@@ -71,20 +71,20 @@ function tool_protocol(tb: ai.tools.Toolbox) -> string {
 }
 
 function _write_prompt(p: baml.sys.Subprocess, prompt: string) -> string? {
-    let stdin = p.stdin ?? baml.sys.panic("stdin is not piped");
+    own stdin = p.stdin ?? baml.sys.panic("stdin is not piped");
     defer { stdin.close() }
     stdin.write(prompt);
     null
 }
 
 function _read_result(p: baml.sys.Subprocess, content: bool) -> json {
-    let result: json = null;
-    let raw_lines: string[] = [];
-    for (let line in (p.stdout ?? baml.sys.panic("stdout is not piped")).lines()) {
+    own result: json = null;
+    own raw_lines: string[] = [];
+    for (own line in (p.stdout ?? baml.sys.panic("stdout is not piped")).lines()) {
         raw_lines.push(line);
-        let trimmed = line.trim();
+        own trimmed = line.trim();
         if (trimmed.length() > 0) {
-            let raw = baml.json.parse(trimmed) catch_all (e) {
+            own raw = baml.json.parse(trimmed) catch_all (e) {
                 _ => {
                     throw ai.errors.InvalidResponse {
                         provider: "claude-code",
@@ -114,24 +114,24 @@ function _read_result(p: baml.sys.Subprocess, content: bool) -> json {
 }
 
 function _log_cc_event(raw: json, content: bool) -> void {
-    let kind = baml.json.path_or<string>(raw, ".type", "?");
+    own kind = baml.json.path_or<string>(raw, ".type", "?");
     match (kind) {
         "system" => {
-            let subtype = baml.json.path_or<string>(raw, ".subtype", "?");
+            own subtype = baml.json.path_or<string>(raw, ".subtype", "?");
             if (subtype == "thinking_tokens") {
                 // a progress counter, never content — the thinking text arrives
                 // later inside the assistant message's thinking block
-                let estimated = baml.json.path_or<int>(raw, ".estimated_tokens", 0);
+                own estimated = baml.json.path_or<int>(raw, ".estimated_tokens", 0);
                 log.debug(`cc event: thinking ~${estimated} tokens`);
             } else {
-                let model = baml.json.path_or<string>(raw, ".model", "?");
+                own model = baml.json.path_or<string>(raw, ".model", "?");
                 log.info(`cc event: system/${subtype} model=${model}`);
             };
         },
         "assistant" | "user" => {
-            let parts: string[] = [];
-            let blocks = baml.json.path_or<json[]>(raw, ".message.content", []);
-            for (let b in blocks) {
+            own parts: string[] = [];
+            own blocks = baml.json.path_or<json[]>(raw, ".message.content", []);
+            for (own b in blocks) {
                 parts.push(_block_summary(b, content));
             }
             log.info(`cc event: ${kind} [${parts.join(" | ")}]`);
@@ -142,7 +142,7 @@ function _log_cc_event(raw: json, content: bool) -> void {
 }
 
 function _block_summary(b: json, content: bool) -> string {
-    let kind = baml.json.path_or<string>(b, ".type", "?");
+    own kind = baml.json.path_or<string>(b, ".type", "?");
     match (kind) {
         "text" | "thinking" => {
             if (content) {
@@ -160,8 +160,8 @@ function mcp_config_json(c: root.ClaudeCodeClient) -> string? {
     if (c.mcp_servers.length() == 0) {
         null
     } else {
-        let wrapper: map<string, unknown> = {};
-        let _ = wrapper.set("mcpServers", c.mcp_servers);
+        own wrapper: map<string, unknown> = {};
+        own _ = wrapper.set("mcpServers", c.mcp_servers);
         baml.json.stringify(wrapper)
     }
 }
@@ -175,7 +175,7 @@ function allowed_mcp_tools(c: root.ClaudeCodeClient) -> string {
 }
 
 function command_args(c: root.ClaudeCodeClient, schema: json, mcp_config: string?) -> string[] {
-    let args: string[] = [];
+    own args: string[] = [];
     args.push("-p");
     // stream-json input requires stream-json output, which -p in turn only
     // emits with --verbose
@@ -198,7 +198,7 @@ function command_args(c: root.ClaudeCodeClient, schema: json, mcp_config: string
     // attaching a server implies allowing its tools; the equals form keeps
     // the variadic --allowedTools from swallowing whatever argument follows.
     args.push("--strict-mcp-config");
-    if let path: string = mcp_config {
+    if own path: string = mcp_config {
         args.push("--mcp-config");
         args.push(path);
         args.push(`--allowedTools=${allowed_mcp_tools(c)}`);
@@ -214,31 +214,31 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
     // The CLI accepts one prompt rather than a chat-message array. Keep the
     // structural prompt until this transport boundary; `stdin_message` sends
     // its readable role-headed projection as content blocks, media included.
-    let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
-    let has_tools = !input.toolbox.is_empty();
-    let schema = baml.json.from(envelope_schema(input.output_type, has_tools));
-    let suffix = ai.internal.transcript(input.journal);
+    own prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
+    own has_tools = !input.toolbox.is_empty();
+    own schema = baml.json.from(envelope_schema(input.output_type, has_tools));
+    own suffix = ai.internal.transcript(input.journal);
     if (has_tools) {
         suffix.push(tool_protocol(input.toolbox));
     }
-    let message = stdin_message(ai.internal.harness_parts(prompt, suffix));
+    own message = stdin_message(ai.internal.harness_parts(prompt, suffix));
 
     // The MCP configuration travels in a private file, not argv, where other
     // local processes can read it.
-    let mcp_json = mcp_config_json(c);
-    let dir: string? = if (mcp_json == null) {
+    own mcp_json = mcp_config_json(c);
+    own dir: string? = if (mcp_json == null) {
         null
     } else {
         ai.internal.make_input_dir("claude-code")
     };
     defer {
-        if let d: string = dir {
+        if own d: string = dir {
             ai.internal.remove_input_dir(d);
         }
     }
-    let mcp_config: string? = null;
-    if let d: string = dir {
-        let path = baml.path.join([d, "mcp.json"]);
+    own mcp_config: string? = null;
+    if own d: string = dir {
+        own path = baml.path.join([d, "mcp.json"]);
         baml.fs.write(path, mcp_json ?? "");
         mcp_config = path;
     }
@@ -246,10 +246,10 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
     log.info(
         `claude-code invoke: model=${c.model} stdin_chars=${message.length()} baml_tools=${input.toolbox.list().length()}`,
     );
-    let args = command_args(c, schema, mcp_config);
+    own args = command_args(c, schema, mcp_config);
 
-    let started = baml.time.Instant.now();
-    let p = baml.sys.subprocess(
+    own started = baml.time.Instant.now();
+    own p = baml.sys.subprocess(
         c.executable,
         args = args,
         stdin = "pipe",
@@ -267,17 +267,17 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
         },
     };
     defer { ai.internal.reap(p) }
-    let input_error: string? = null;
-    let result = baml.future
+    own input_error: string? = null;
+    own result = baml.future
         .with_timeout(baml.time.Duration.from_milliseconds(c.timeout_ms), () -> {
             // The prompt goes on stdin while stdout drains concurrently: either
             // pipe can exceed its buffer.
-            let input = spawn {
+            own input = spawn {
                 _write_prompt(p, message) catch_all (e) {
                     _ => e.to_string(),
                 }
             };
-            let result = _read_result(p, c.capture_wire);
+            own result = _read_result(p, c.capture_wire);
             // A result counts only once the whole prompt was written, so wait for
             // the writer (within this timeout). Its failures are reported after
             // the CLI's own exit status and result errors.
@@ -286,8 +286,8 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
             };
             result
         });
-    let exit = p.wait(timeout = baml.time.Duration.from_milliseconds(c.timeout_ms)) catch_all (e) {
-        let timeout: baml.errors.Timeout => throw timeout,
+    own exit = p.wait(timeout = baml.time.Duration.from_milliseconds(c.timeout_ms)) catch_all (e) {
+        own timeout: baml.errors.Timeout => throw timeout,
         _ => {
             throw ai.errors.NetworkFailure {
                 status_code: null,
@@ -316,7 +316,7 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
             status_code: null,
         };
     }
-    if let error: string = input_error {
+    if own error: string = input_error {
         throw ai.errors.NetworkFailure {
             status_code: null,
             provider: "claude-code",
@@ -327,7 +327,7 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
     log.info(
         `claude-code result: subtype=${baml.json.path_or<string>(result, ".subtype", "?")} cost_usd=${baml.json.path_or<float>(result, ".total_cost_usd", 0.0)} session=${baml.json.path_or<string>(result, ".session_id", "?")}`,
     );
-    let structured = baml.json.path<json>(result, ".structured_output") catch_all (e) {
+    own structured = baml.json.path<json>(result, ".structured_output") catch_all (e) {
         _ => {
             baml.json.parse(baml.json.path_or<string>(result, ".result", "")) catch_all (inner) {
                 _ => {
@@ -340,7 +340,7 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
         },
     };
 
-    let usage = ai.events.Usage {
+    own usage = ai.events.Usage {
         input_tokens: baml.json.path_or<int?>(result, ".usage.input_tokens", null),
         output_tokens: baml.json.path_or<int?>(result, ".usage.output_tokens", null),
         cached_input_tokens: baml.json
@@ -348,29 +348,29 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
         reasoning_tokens: null,
     };
 
-    let content: ai.content.ModelBlock[] = [];
-    let stop: ai.content.StopReason = ai.content.StopReason.Complete;
+    own content: ai.content.ModelBlock[] = [];
+    own stop: ai.content.StopReason = ai.content.StopReason.Complete;
     // Only structured_output carries the envelope; a text fallback is the
     // answer itself.
-    let outcome = baml.json.path_or<json>(result, ".structured_output.outcome", structured);
-    let calls = if (has_tools) {
+    own outcome = baml.json.path_or<json>(result, ".structured_output.outcome", structured);
+    own calls = if (has_tools) {
         baml.json.path_or<json[]?>(outcome, ".calls", null)
     } else {
         null
     };
-    if let call_list: json[] = calls {
-        for (let (let i, let raw_call) in call_list.enumerate()) {
-            let id = baml.json.path_or<string>(
+    if own call_list: json[] = calls {
+        for (own (i, raw_call) in call_list.enumerate()) {
+            own id = baml.json.path_or<string>(
                 raw_call,
                 ".id",
                 `cc_call_${input.journal.entries().length()}_${i}`,
             );
-            let name = baml.json.path_or<string>(raw_call, ".name", "");
-            let call_args = baml.json.to<map<string, unknown>>(
+            own name = baml.json.path_or<string>(raw_call, ".name", "");
+            own call_args = baml.json.to<map<string, unknown>>(
                 baml.json.path_or<json>(raw_call, ".args", {}),
             ) catch_all (e) {
                 _ => {
-                    let empty: map<string, unknown> = {};
+                    own empty: map<string, unknown> = {};
                     empty
                 },
             };
@@ -386,7 +386,7 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
             text: baml.json.stringify(outcome),
         });
     }
-    let call = ai.events.ModelCall {
+    own call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: c.provider(),
             model: c.model,

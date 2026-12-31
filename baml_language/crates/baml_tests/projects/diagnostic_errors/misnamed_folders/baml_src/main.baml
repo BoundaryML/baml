@@ -3,6 +3,6 @@
 // reported: `Client` and `provider` below would be.
 
 function main(client: root.oauth.github.Client) -> int {
-    let label: string = root.oauth.provider();
+    own label: string = root.oauth.provider();
     root.tests.case() + root.nested.ai.model() + helper() + fixture()
 }

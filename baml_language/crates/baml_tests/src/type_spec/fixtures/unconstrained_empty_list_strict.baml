@@ -4,13 +4,13 @@
 // renders "type annotations needed"). TIR is TS-lenient (`never[]` /
 // `_[]`), so this fixture is intentionally ahead of TIR.
 function uel_bare() -> int throws never {
-    let e = []
+    own e = []
      // ^ !error[]
     e.length()
 }
 function uel_hetero() -> int throws never {
-    let total = 0
-    for (let row in [[1], [2, 3], []]) {
+    own total = 0
+    for (own row in [[1], [2, 3], []]) {
         total += row.length()
     }
     total

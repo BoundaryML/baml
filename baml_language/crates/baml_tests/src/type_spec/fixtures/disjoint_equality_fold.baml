@@ -3,7 +3,7 @@ function dfe_mixed() -> false throws never {
     5 == 5n
 }
 function dfe_widens() -> bool throws never {
-    let r = 5 == 5n
+    own r = 5 == 5n
      // ^ bool
     r
 }

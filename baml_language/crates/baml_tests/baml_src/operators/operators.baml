@@ -112,7 +112,7 @@ test "shift_right_saturates_to_sign" {
     assert.equal(ops_shr(-8, 2), -2);
     assert.equal((-8) >> 2, -2);
 
-    let negative = ops_shr(1, 0 - 1) catch (e) {
+    own negative = ops_shr(1, 0 - 1) catch (e) {
         baml.panics.NegativeBitShift => 7,
     };
     assert.equal(negative, 7)
@@ -137,10 +137,10 @@ test "unary_not" {
     assert.is_true(!(!true))
 }
 
-// `let x = -5; x` — local read, so bind expected to a local too.
-test "negative_int_in_let" {
-    let x = -5;
-    let expected = -5;
+// `own x = -5; x` — local read, so bind expected to a local too.
+test "negative_int_in_own" {
+    own x = -5;
+    own expected = -5;
     assert.equal(x, expected)
 }
 
@@ -152,10 +152,10 @@ test "negative_int_comparison" {
     assert.is_true(-5 < 0)
 }
 
-// `let x = -2.5; x` — local read, so bind expected to a local too.
-test "negative_float_in_let" {
-    let x = -2.5;
-    let expected = -2.5;
+// `own x = -2.5; x` — local read, so bind expected to a local too.
+test "negative_float_in_own" {
+    own x = -2.5;
+    own expected = -2.5;
     assert.equal(x, expected)
 }
 
@@ -163,11 +163,11 @@ test "double_negation" {
     assert.equal(--5, 5)
 }
 
-// `let x = -10; --x` — `x` is a test-block local (boxed); applying unary `-`
+// `own x = -10; --x` — `x` is a test-block local (boxed); applying unary `-`
 // to a boxed `Object(Any)` triggers a VM error. Move into a helper where locals
 // are not boxed.
 function ops_double_neg_var() -> int {
-    let x = -10;
+    own x = -10;
     --x
 }
 
@@ -230,58 +230,58 @@ test "short_circuit_or" {
 // to a second local and compare the two locals.
 
 test "assign_add" {
-    let x = 1;
+    own x = 1;
     x += 2;
-    let expected = 3;
+    own expected = 3;
     assert.equal(x, expected)
 }
 
 test "assign_subtract" {
-    let x = 1;
+    own x = 1;
     x -= 2;
-    let expected = -1;
+    own expected = -1;
     assert.equal(x, expected)
 }
 
 test "assign_multiply" {
-    let x = 1;
+    own x = 1;
     x *= 2;
-    let expected = 2;
+    own expected = 2;
     assert.equal(x, expected)
 }
 
 test "assign_divide" {
-    let x = 10;
+    own x = 10;
     x /= 2;
-    let expected = 5;
+    own expected = 5;
     assert.equal(x, expected)
 }
 
 test "assign_modulo" {
-    let x = 10;
+    own x = 10;
     x %= 3;
-    let expected = 1;
+    own expected = 1;
     assert.equal(x, expected)
 }
 
 test "assign_bitwise_and" {
-    let x = 10;
+    own x = 10;
     x &= 3;
-    let expected = 2;
+    own expected = 2;
     assert.equal(x, expected)
 }
 
 test "assign_bitwise_or" {
-    let x = 10;
+    own x = 10;
     x |= 3;
-    let expected = 11;
+    own expected = 11;
     assert.equal(x, expected)
 }
 
 test "assign_bitwise_xor" {
-    let x = 10;
+    own x = 10;
     x ^= 3;
-    let expected = 9;
+    own expected = 9;
     assert.equal(x, expected)
 }
 
@@ -364,7 +364,7 @@ test "operator_union_dispatch" {
 // Compound assignment desugars to the same interface dispatch: `v += w` on a
 // user type must route through `__union_add`, not the primitive opcode.
 function ops_compound_add_vec() -> Vec2 {
-    let v = Vec2 { x: 1, y: 2 };
+    own v = Vec2 { x: 1, y: 2 };
     v += Vec2 { x: 10, y: 20 };
     v
 }
@@ -1022,20 +1022,20 @@ class FlagBox {
 }
 
 function ord_into_field() -> bool {
-    let b = FlagBox { flag: false };
+    own b = FlagBox { flag: false };
     b.flag = (Ranked { rank: 1 } < Ranked { rank: 2 });
     b.flag
 }
 
 function ord_into_index() -> bool {
-    let xs = [false, false];
+    own xs = [false, false];
     xs[0] = (Ranked { rank: 1 } < Ranked { rank: 2 });
     xs[0]
 }
 
 function ord_into_capture() -> bool {
-    let out = false;
-    let set = () -> null throws never {
+    own out = false;
+    own set = () -> null throws never {
         out = (false < true);
         null
     };
@@ -1057,8 +1057,8 @@ test "ordering_into_projection_destinations" {
 // The class literals are bound first: a bare `Ranked { … }` in condition position
 // would have its brace parsed as the `if` body.
 function ord_as_if_cond() -> int {
-    let lo = Ranked { rank: 1 };
-    let hi = Ranked { rank: 2 };
+    own lo = Ranked { rank: 1 };
+    own hi = Ranked { rank: 2 };
     if (lo < hi) {
         10
     } else {
@@ -1067,8 +1067,8 @@ function ord_as_if_cond() -> int {
 }
 
 function ord_as_while_cond() -> int {
-    let n = 0;
-    let a = false;
+    own n = 0;
+    own a = false;
     while (a < true) {
         n += 1;
         a = true;
@@ -1200,7 +1200,7 @@ class PolyHolder {
 }
 
 function ops_field_compound_add_union(rhs: int | float) -> Poly {
-    let h = PolyHolder { p: Poly { v: 10 } };
+    own h = PolyHolder { p: Poly { v: 10 } };
     h.p += rhs;
     h.p
 }
@@ -1229,7 +1229,7 @@ test "operator_union_rhs_and_union_negate_dispatch" {
 // `x op= v` reads `x` at the type a test before it left, and writes it at the
 // type it is declared.
 function ops_compound_narrowed(x: int | string | null) -> int | string | null {
-    let held = x;
+    own held = x;
     if (held is int) {
         held += 10;
         held *= 2;
@@ -1241,7 +1241,7 @@ function ops_compound_narrowed(x: int | string | null) -> int | string | null {
 
 // The right side runs after `x` was read, as in `x = x + v`.
 function ops_compound_rhs_clears(x: int?) -> int? {
-    let held = x;
+    own held = x;
     if (held != null) {
         held += {
             held = null;
@@ -1252,7 +1252,7 @@ function ops_compound_rhs_clears(x: int?) -> int? {
 }
 
 function ops_compound_rhs_writes(x: int) -> int {
-    let held = x;
+    own held = x;
     held += {
         held = 10;
         5
@@ -1276,15 +1276,15 @@ function ops_five(log: int[]) -> 5 {
 
 // The checker knows `5 + 1` and `-5`, and the operands run all the same.
 test "an_operator_the_checker_computes_runs_its_operands" {
-    let log: int[] = [];
-    let sum = ops_five(log) + 1;
-    let negated = -ops_five(log);
+    own log: int[] = [];
+    own sum = ops_five(log) + 1;
+    own negated = -ops_five(log);
     assert.equal([sum, negated, log.length()], [6, -5, 2])
 }
 
 // A variable of a wider type holds what the checker computed.
 test "a_variable_assigned_a_computed_string" {
-    let text = "";
+    own text = "";
     text = "";
     text = text + ".";
     text = text + "x";
@@ -1308,8 +1308,8 @@ class OpsHolder {
 }
 
 test "the_right_side_of_an_assignment_replaces_the_receiver" {
-    let v = OpsCounter { n: 1 };
-    let old_v = v;
+    own v = OpsCounter { n: 1 };
+    own old_v = v;
     v.n = {
         v = OpsCounter { n: 50 };
         5
@@ -1321,26 +1321,26 @@ test "the_right_side_of_an_assignment_replaces_the_receiver" {
     };
     assert.equal(v.n, 5);
 
-    let w = OpsHolder {
+    own w = OpsHolder {
         held: OpsCounter { n: 1 },
     };
-    let old_w = w.held;
+    own old_w = w.held;
     w.held.n += {
         w.held = OpsCounter { n: 50 };
         5
     };
     assert.equal([w.held.n, old_w.n], [50, 6]);
 
-    let i: OpsCount = OpsCounter { n: 1 };
-    let old_i = i;
+    own i: OpsCount = OpsCounter { n: 1 };
+    own old_i = i;
     i.n += {
         i = OpsCounter { n: 50 };
         5
     };
     assert.equal([i.n, old_i.n], [50, 6]);
 
-    let xs = [1];
-    let old_xs = xs;
+    own xs = [1];
+    own old_xs = xs;
     xs[0] += {
         xs = [50];
         5

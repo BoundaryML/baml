@@ -45,7 +45,7 @@
 // ─── bigint compound-assign & generics (one `int` operand allowed) ───────────
 
 function bigint_compound_assign_add_fn() -> bigint {
-    let x: bigint = 0n;
+    own x: bigint = 0n;
     x += 1;
     x
 }
@@ -55,7 +55,7 @@ test "test_bigint_compound_assign_int_add" {
 }
 
 function bigint_compound_assign_mul_fn() -> bigint {
-    let x: bigint = 5n;
+    own x: bigint = 5n;
     x *= 2;
     x
 }
@@ -67,7 +67,7 @@ test "test_bigint_compound_assign_int_mul" {
 function bigint_nonliteral_inc() -> int { 5 }
 
 function bigint_compound_assign_nonliteral_fn() -> bigint {
-    let x: bigint = 100n;
+    own x: bigint = 100n;
     x += -7;
     x += 2 + 3;
     x += bigint_nonliteral_inc();
@@ -93,7 +93,7 @@ class BigintBox<T> {
 }
 
 function bigint_box_caller() -> bigint {
-    let b = BigintBox<bigint> { v: 0n };
+    own b = BigintBox<bigint> { v: 0n };
     b.set(7n)
 }
 
@@ -108,8 +108,8 @@ class BigintTimer {
 function bigint_clock() -> bigint { 10n }
 
 function bigint_direct_field_subtraction() -> bigint {
-    let started = bigint_clock();
-    let timer = BigintTimer { elapsed: 0n };
+    own started = bigint_clock();
+    own timer = BigintTimer { elapsed: 0n };
     timer.elapsed = bigint_clock() - started;
     timer.elapsed
 }
@@ -119,7 +119,7 @@ test "test_bigint_subtraction_assigned_directly_to_field" {
 }
 
 function bigint_compound_field_subtraction() -> bigint {
-    let timer = BigintTimer { elapsed: 15n };
+    own timer = BigintTimer { elapsed: 15n };
     timer.elapsed -= 6n;
     timer.elapsed
 }
@@ -183,9 +183,9 @@ test "test_bigint_constant_fold_negative_shift_refused" {
 }
 
 function bigint_compound_assign_lambda_fn() -> bigint {
-    let small = 5;
-    let f = () -> bigint {
-        let local_big: bigint = 0n;
+    own small = 5;
+    own f = () -> bigint {
+        own local_big: bigint = 0n;
         local_big += small;
         local_big
     };
@@ -214,13 +214,13 @@ test "bigint_literal_zero" {
     assert.equal(0n, 0n)
 }
 
-function bigint_literal_let_binding_fn() -> bigint {
-    let x = 42n;
+function bigint_literal_own_binding_fn() -> bigint {
+    own x = 42n;
     x
 }
 
-test "bigint_literal_let_binding" {
-    assert.equal(bigint_literal_let_binding_fn(), 42n)
+test "bigint_literal_own_binding" {
+    assert.equal(bigint_literal_own_binding_fn(), 42n)
 }
 
 // ─── parse ────────────────────────────────────────────────────────────────────
@@ -494,7 +494,7 @@ test "bigint_random_single_element_range" {
 
 // Sample from [10, 20); result must be in that range.
 function bigint_random_in_range_fn() -> bool {
-    let r = bigint.random(10n, 20n);
+    own r = bigint.random(10n, 20n);
     r >= 10n && r < 20n
 }
 
@@ -531,7 +531,7 @@ class BigintRejectionThenAcceptedRng {
                 null
             }
             self.calls += 1;
-            let draw = b"";
+            own draw = b"";
             if (self.calls == 1) {
                 // 257 is the first rejected value for [0n, 257n).
                 draw = b"\x01\x01"
@@ -544,7 +544,7 @@ class BigintRejectionThenAcceptedRng {
 }
 
 test "bigint_random_rejection_boundary" {
-    let rng = BigintRejectionThenAcceptedRng { calls: 0 };
+    own rng = BigintRejectionThenAcceptedRng { calls: 0 };
     assert.equal(bigint.random(0n, 257n, rng = rng), 4n);
     assert.equal(rng.calls, 2)
 }
@@ -556,8 +556,8 @@ test "test_bigint_eq_same_alloc" {
 }
 
 function bigint_eq_distinct_allocs_fn() -> bool {
-    let a: bigint = 42n;
-    let b: bigint = bigint.parse("42");
+    own a: bigint = 42n;
+    own b: bigint = bigint.parse("42");
     a == b
 }
 
@@ -749,8 +749,8 @@ test "test_bigint_shr_negative_shift" {
 // Two operands each ≈ MAX_BIGINT_BITS / 2; their product exceeds the per-alloc
 // cap, so the pre-flight check rejects before materializing `a * b`.
 function bigint_mul_preflight_fn() -> bigint {
-    let a = (2n).pow(200000000n);
-    let b = (2n).pow(200000000n);
+    own a = (2n).pow(200000000n);
+    own b = (2n).pow(200000000n);
     a * b
 }
 
@@ -777,7 +777,7 @@ function bigint_over_cap_unused_fn(a: bigint, b: bigint) -> string {
 
 function bigint_over_cap_mul_fn(a: bigint, b: bigint) -> string {
     {
-        let product = a * b;
+        own product = a * b;
         `${product == a}`
     } catch (e) {
         baml.panics.AllocFailure => "AllocFailure"
@@ -786,7 +786,7 @@ function bigint_over_cap_mul_fn(a: bigint, b: bigint) -> string {
 
 function bigint_over_cap_add_fn(a: bigint, b: bigint) -> string {
     {
-        let sum = a + b;
+        own sum = a + b;
         `${sum == a}`
     } catch (e) {
         baml.panics.AllocFailure => "AllocFailure"
@@ -795,7 +795,7 @@ function bigint_over_cap_add_fn(a: bigint, b: bigint) -> string {
 
 function bigint_over_cap_sub_fn(a: bigint, b: bigint) -> string {
     {
-        let difference = a - b;
+        own difference = a - b;
         `${difference == a}`
     } catch (e) {
         baml.panics.AllocFailure => "AllocFailure"
@@ -803,7 +803,7 @@ function bigint_over_cap_sub_fn(a: bigint, b: bigint) -> string {
 }
 
 test "test_bigint_mul_over_cap_is_caught_where_it_is_raised" {
-    let big = 1n << 200000000n;
+    own big = 1n << 200000000n;
     assert.equal(bigint_over_cap_unused_fn(big, big), "AllocFailure")
     assert.equal(bigint_over_cap_mul_fn(big, big), "AllocFailure")
     assert.equal(bigint_over_cap_mul_fn(big, 1n), "true")
@@ -811,14 +811,14 @@ test "test_bigint_mul_over_cap_is_caught_where_it_is_raised" {
 
 // 2^268435455 is the largest power of two within the cap; doubling it is not.
 test "test_bigint_add_over_cap_is_caught" {
-    let top = 1n << 268435455n;
+    own top = 1n << 268435455n;
     assert.equal(bigint_over_cap_add_fn(top, top), "AllocFailure")
 }
 
 // Each check holds two values of the largest size at once, which is more than
 // the default WebAssembly heap.
 test "test_bigint_add_and_sub_at_the_cap" {
-    let top = 1n << 268435455n;
+    own top = 1n << 268435455n;
     assert.equal(bigint_over_cap_sub_fn(-top, top), "AllocFailure")
     assert.equal(bigint_over_cap_add_fn(top, 0n), "true")
     assert.equal(bigint_over_cap_sub_fn(top, 0n), "true")
@@ -945,13 +945,13 @@ test "bigint_hex_beyond_int_range" {
 // ─── regression: bigint binary ops in indexed compound assignments ───────
 
 test "test_bigint_array_entry_subtraction" {
-    let values: bigint[] = [15n];
+    own values: bigint[] = [15n];
     values[0] -= 6n;
     assert.equal(values[0], 9n)
 }
 
 test "test_bigint_map_entry_addition" {
-    let values: map<string, bigint> = { "remaining": 15n };
+    own values: map<string, bigint> = { "remaining": 15n };
     values["remaining"] += 6n;
     assert.equal(values["remaining"], 21n)
 }
@@ -965,16 +965,16 @@ test "test_bigint_map_entry_addition" {
 // pin every operator on that path, plus `<` which always worked and is the
 // control.
 
-function bigint_spawn_captured_add(n: bigint) -> bigint { let p = spawn { n + 1n }; await p }
-function bigint_spawn_captured_sub(n: bigint) -> bigint { let p = spawn { n - 1n }; await p }
-function bigint_spawn_captured_mul(n: bigint) -> bigint { let p = spawn { n * 2n }; await p }
-function bigint_spawn_captured_div(n: bigint) -> bigint { let p = spawn { n / 2n }; await p }
-function bigint_spawn_captured_mod(n: bigint) -> bigint { let p = spawn { n % 3n }; await p }
-function bigint_spawn_captured_shl(n: bigint) -> bigint { let p = spawn { n << 2n }; await p }
-function bigint_spawn_captured_bitand(n: bigint) -> bigint { let p = spawn { n & 6n }; await p }
-function bigint_spawn_captured_mixed_int(n: bigint) -> bigint { let p = spawn { n + 1 }; await p }
-function bigint_spawn_captured_mixed_int_left(n: bigint) -> bigint { let p = spawn { 1 + n }; await p }
-function bigint_spawn_captured_lt(n: bigint) -> bool { let p = spawn { n < 20n }; await p }
+function bigint_spawn_captured_add(n: bigint) -> bigint { own p = spawn { n + 1n }; await p }
+function bigint_spawn_captured_sub(n: bigint) -> bigint { own p = spawn { n - 1n }; await p }
+function bigint_spawn_captured_mul(n: bigint) -> bigint { own p = spawn { n * 2n }; await p }
+function bigint_spawn_captured_div(n: bigint) -> bigint { own p = spawn { n / 2n }; await p }
+function bigint_spawn_captured_mod(n: bigint) -> bigint { own p = spawn { n % 3n }; await p }
+function bigint_spawn_captured_shl(n: bigint) -> bigint { own p = spawn { n << 2n }; await p }
+function bigint_spawn_captured_bitand(n: bigint) -> bigint { own p = spawn { n & 6n }; await p }
+function bigint_spawn_captured_mixed_int(n: bigint) -> bigint { own p = spawn { n + 1 }; await p }
+function bigint_spawn_captured_mixed_int_left(n: bigint) -> bigint { own p = spawn { 1 + n }; await p }
+function bigint_spawn_captured_lt(n: bigint) -> bool { own p = spawn { n < 20n }; await p }
 
 test "bigint_generic_path_spawn_captured_add" {
     assert.equal(bigint_spawn_captured_add(10n), 11n)
@@ -1019,7 +1019,7 @@ test "bigint_generic_path_spawn_captured_lt_control" {
 // The generic path still throws the same catchable panics as the specialized
 // opcodes: a captured-operand division by zero is `DivisionByZero`, not an
 // internal error.
-function bigint_spawn_captured_div_by_zero(n: bigint) -> bigint { let p = spawn { n / 0n }; await p }
+function bigint_spawn_captured_div_by_zero(n: bigint) -> bigint { own p = spawn { n / 0n }; await p }
 
 test "bigint_generic_path_spawn_captured_div_by_zero" {
     {
@@ -1033,7 +1033,7 @@ test "bigint_generic_path_spawn_captured_div_by_zero" {
 // Assigning a bigint literal narrows the local to that literal's type. MIR
 // must know the constant is of it, or the narrow fails verification.
 function bigint_reassigned_literal() -> bigint {
-    let x = 1n;
+    own x = 1n;
     x = 0n;
     x
 }

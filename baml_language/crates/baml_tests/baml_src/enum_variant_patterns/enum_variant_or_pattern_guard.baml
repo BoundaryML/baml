@@ -18,9 +18,9 @@ function evp_classify(t: Tok?, flag: bool) -> string throws never {
 }
 
 function evp_check_variant(x: unknown) -> string throws never {
-    let is_a = x is Tok.A;
-    let is_rp = x is Tok.RParen;
-    let is_tok = x is Tok;
+    own is_a = x is Tok.A;
+    own is_rp = x is Tok.RParen;
+    own is_tok = x is Tok;
     `${is_a},${is_rp},${is_tok}`
 }
 

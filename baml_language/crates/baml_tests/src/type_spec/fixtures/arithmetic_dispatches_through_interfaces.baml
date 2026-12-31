@@ -1,9 +1,9 @@
 function arith(a: int, b: int, x: float, s: string) -> string {
-    let sum = a + b;
+    own sum = a + b;
      // ^^^ int
-    let mixed = a * x;
+    own mixed = a * x;
      // ^^^^^ float
-    let neg = -a;
+    own neg = -a;
      // ^^^ int
     s + s
  // ^^^^^ string

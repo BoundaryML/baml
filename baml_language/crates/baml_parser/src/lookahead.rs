@@ -47,16 +47,56 @@ const CONTINUES_AFTER_BRACE: KindSet = KindSet::new(&[
     TokenKind::LParen,
 ]);
 
-pub(crate) fn at_binding_intro(cur: Cursor<'_>) -> bool {
-    binding_intro_at(cur, 0)
+/// At the start of a binding, where an expression could stand too: `own x = …`,
+/// `own C { a } = …`, `own (a, b) = …`. `own` is a name anywhere else: `own + 1`
+/// reads it, `own(x)` calls it. `own[i] = 1` is a pattern all the same.
+pub(crate) fn at_binding(cur: Cursor<'_>) -> bool {
+    if cur.at(TokenKind::Let) || at_global(cur) {
+        return true;
+    }
+    if !cur.at(TokenKind::Own) {
+        return false;
+    }
+    let name_ends = if cur.nth_is(1, TokenKind::LParen) || cur.nth_is(1, TokenKind::LBracket) {
+        let Some(close) = matching_close(cur, cur.pos() + 1) else {
+            return false;
+        };
+        close
+    } else if cur.nth_is(1, TokenKind::As) || cur.nth_is(1, TokenKind::CatchAllPanics) {
+        // Names that also go on with an expression: `own as T`.
+        cur.pos() + 1
+    } else {
+        return cur.nth_is_ident(1);
+    };
+    match cur.kind_at_sig(name_ends + 1) {
+        Some(TokenKind::Colon | TokenKind::In) => true,
+        Some(TokenKind::Equals) => cur
+            .sig(name_ends + 1)
+            .is_some_and(|idx| BinaryOp::at(cur.tokens(), idx).is_none()),
+        _ => false,
+    }
 }
 
-pub(crate) fn binding_intro_at(cur: Cursor<'_>, n: usize) -> bool {
-    cur.nth_is(n, TokenKind::Let)
-        || (cur.nth_is(n, TokenKind::Const)
-            && (cur.nth_is_ident(n + 1)
-                || cur.nth_is(n + 1, TokenKind::LBracket)
-                || cur.nth_is(n + 1, TokenKind::LParen)))
+/// At the start of a binding inside a pattern, where nothing is called or
+/// indexed. `own[]` is a type: a list of the class `own`.
+pub(crate) fn at_binding_pattern(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Let)
+        || (cur.at(TokenKind::Own)
+            && (cur.nth_is_ident(1)
+                || cur.nth_is(1, TokenKind::LParen)
+                || (cur.nth_is(1, TokenKind::LBracket) && !cur.nth_is(2, TokenKind::RBracket))))
+}
+
+/// At `global NAME`.
+pub(crate) fn at_global(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Global) && cur.nth_is_ident(1)
+}
+
+/// At the `type T` of a type binding: `type` is a name anywhere else.
+pub(crate) fn at_type_binding(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Type)
+        && cur.nth_is_ident(1)
+        && !cur.newline_between_sig(cur.pos(), cur.pos() + 1)
 }
 
 /// At `implements I {` or `implements<T> I<T> for`, the head of an
@@ -203,7 +243,7 @@ pub(crate) fn looks_like_generic_args(cur: Cursor<'_>) -> bool {
     }
 }
 
-fn at_sig(cur: Cursor<'_>, i: usize) -> Cursor<'_> {
+pub(crate) fn at_sig(cur: Cursor<'_>, i: usize) -> Cursor<'_> {
     let mut at = cur;
     at.set_pos(i);
     at
@@ -361,9 +401,8 @@ pub(crate) fn looks_like_map(cur: Cursor<'_>) -> bool {
         match kind {
             TokenKind::Colon if stack.is_empty() => return true,
             TokenKind::Comma | TokenKind::Semicolon if stack.is_empty() => return false,
-            TokenKind::Let | TokenKind::While | TokenKind::For if stack.is_empty() => {
-                return false;
-            }
+            TokenKind::While | TokenKind::For if stack.is_empty() => return false,
+            _ if stack.is_empty() && at_binding(at_sig(cur, i)) => return false,
             TokenKind::LParen => stack.push(TokenKind::RParen),
             TokenKind::LBracket => stack.push(TokenKind::RBracket),
             TokenKind::LBrace | TokenKind::DollarLBrace => stack.push(TokenKind::RBrace),
@@ -442,7 +481,7 @@ pub(crate) fn brace_literal_before_body(cur: Cursor<'_>, open: usize) -> bool {
 }
 
 pub(crate) fn looks_like_for_in(cur: Cursor<'_>) -> bool {
-    debug_assert!(at_binding_intro(cur));
+    debug_assert!(at_binding(cur));
     let mut stack: Vec<TokenKind> = Vec::new();
     let mut i = cur.pos() + 1;
     loop {

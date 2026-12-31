@@ -3,10 +3,10 @@ function make_list() -> string[] throws never {
 }
 
 function main() -> string throws never {
-    let inferred = reflect.call_any(make_list, {}) catch (e) {
+    own inferred = reflect.call_any(make_list, {}) catch (e) {
         _ => ["inferred error"]
     };
-    let explicit = reflect.call_any<string[], never>(make_list, {}) catch (e) {
+    own explicit = reflect.call_any<string[], never>(make_list, {}) catch (e) {
         _ => ["explicit error"]
     };
     inferred[0] + ":" + inferred[1] + "|" + explicit[0] + ":" + explicit[1]

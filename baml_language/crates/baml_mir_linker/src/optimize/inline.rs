@@ -956,7 +956,7 @@ fn resolve_callee_local_types(
 
 /// Resolve a `ParamTy` to its compacted slot in `param_names` / `args`.
 ///
-/// - Never binds a block-scoped `let type` parameter (`param.is_scoped()`).
+/// - Never binds a block-scoped `type` parameter (`param.is_scoped()`).
 /// - Accepts `idx = param.index() as usize` only when `param_names[idx]` matches
 ///   `param.name()` (protecting against compacted synthetic effect parameters).
 /// - Otherwise falls back to name lookup only if `param.name()` appears uniquely

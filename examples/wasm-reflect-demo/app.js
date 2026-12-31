@@ -14,10 +14,10 @@ const PRESETS = [
 
 function main(name: string) -> Greeting {
   baml.io.println("Hello from dynamically compiled BAML inside WebAssembly!");
-  let squares: int[] = [];
-  let sum = 0;
-  for (let i = 1; i <= 5; i += 1) {
-    let sq = i * i;
+  own squares: int[] = [];
+  own sum = 0;
+  for (own i = 1; i <= 5; i += 1) {
+    own sq = i * i;
     squares.push(sq);
     sum += sq;
   }
@@ -41,8 +41,8 @@ function main(name: string) -> Greeting {
 }
 
 function main(n: int) -> Report {
-  let info = host.info();
-  let doubled = host.double(n);
+  own info = host.info();
+  own doubled = host.double(n);
   baml.io.println(\`Called host.double(\${n}) => \${doubled}\`);
   Report {
     host_info: info,
@@ -62,13 +62,13 @@ function main(n: int) -> Report {
 }
 
 function main() -> map<string, string> {
-  let raw = "[{\\"name\\":\\"Ada\\",\\"score\\":98},{\\"name\\":\\"Grace\\",\\"score\\":100}]";
-  let users: User[] = baml.json.decode<User[]>(raw) catch (e) {
+  own raw = "[{\\"name\\":\\"Ada\\",\\"score\\":98},{\\"name\\":\\"Grace\\",\\"score\\":100}]";
+  own users: User[] = baml.json.decode<User[]>(raw) catch (e) {
     _ => [],
   };
-  let grades: map<string, string> = {};
-  for (let i = 0; i < users.length(); i += 1) {
-    let u = users[i];
+  own grades: map<string, string> = {};
+  for (own i = 0; i < users.length(); i += 1) {
+    own u = users[i];
     grades[u.name] = if (u.score >= 99) { "S+" } else { "A" };
   }
   grades
@@ -95,7 +95,7 @@ function main() -> map<string, string> {
     args: "{}",
     code: `function main() -> int {
   // Intentional type mismatch to demonstrate CompilationError diagnostics
-  let x: int = "not an integer";
+  own x: int = "not an integer";
   x + 1
 }
 `,

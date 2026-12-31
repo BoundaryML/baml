@@ -53,17 +53,17 @@ function parameter(root: string) -> string {
 }
 
 function binding() -> int {
-    let root = 1;
+    own root = 1;
     root
 }
 
 function lambda() -> int {
-    let f = (root: int) -> { root };
+    own f = (root: int) -> { root };
     f(1)
 }
 
 function loop_binding(items: int[]) -> int {
-    for (let root in items) {
+    for (own root in items) {
         return root;
     }
     0
@@ -77,24 +77,24 @@ function caught() -> int {
 
 function matched(value: int | string) -> int {
     match (value) {
-        let root: int => root,
+        own root: int => root,
         _ => 0,
     }
 }
 
 function destructured(holder: Holder<int>) -> int {
-    let Holder<int> { value: let root } = holder;
+    own Holder<int> { value: root } = holder;
     root
 }
 
 function array_pattern(items: int[]) -> int {
     match (items) {
-        [let root, ..] => root,
+        own [root, ..] => root,
         _ => 0,
     }
 }
 
 function scoped_type() -> int {
-    let type root = reflect.Type.of<int>();
+    type root = reflect.Type.of<int>();
     1
 }

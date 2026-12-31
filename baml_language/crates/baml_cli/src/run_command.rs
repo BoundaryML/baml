@@ -1253,7 +1253,7 @@ const EXPRESSION_ENTRY: &str = "baml_run_expr_main__";
 /// positions are the same.
 ///
 /// The text is the body of [`EXPRESSION_ENTRY`], declared `-> unknown` so
-/// that any value is let through, one typed by a `let type T = …` of the body
+/// that any value is let through, one typed by a `type T = …` of the body
 /// included. That holds when the body ends in a final expression. One that
 /// ends in a statement (`log.info(1);`, `return 5;`, nothing at all) has no
 /// value for that return type to take, so it runs as a lambda instead: a
@@ -1282,7 +1282,7 @@ fn expression_source(
         return Ok(as_body);
     }
     let as_lambda = format!(
-        "function {EXPRESSION_ENTRY}() -> unknown {{ let baml_run_expr_body__ = () -> {{\n{expr_body}\n}}\n; baml_run_expr_body__() }}"
+        "function {EXPRESSION_ENTRY}() -> unknown {{ own baml_run_expr_body__ = () -> {{\n{expr_body}\n}}\n; baml_run_expr_body__() }}"
     );
     db.add_or_update_file_in(package, path, &as_lambda)?;
     Ok(as_lambda)
@@ -1583,11 +1583,11 @@ mod tests {
         let dir = unique_temp_dir("baml_test_expr");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("expr.baml");
-        std::fs::write(&path, "let x = 42\nx").unwrap();
+        std::fs::write(&path, "own x = 42\nx").unwrap();
 
         let source = format!("@{}", path.display());
         let body = load_expression_source(&source).unwrap();
-        assert_eq!(body, "let x = 42\nx");
+        assert_eq!(body, "own x = 42\nx");
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -358,7 +358,7 @@ fn best_fitting_measures_a_variant_to_its_first_line() {
 fn assignment<'a>(d: Docs<'a>, args: &[&'a str]) -> Doc<'a> {
     let rhs = call(d, "f", args);
     d.concat([
-        d.text("let x ="),
+        d.text("global x ="),
         d.best_fitting([
             d.concat([Doc::SPACE, rhs]).into(),
             d.indent(d.concat([Doc::HARD_LINE, rhs])).all_lines(),
@@ -373,9 +373,9 @@ fn a_variant_measured_on_all_lines_is_chosen_when_every_line_fits() {
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let root = assignment(d, &["aaaa", "bbbb"]);
-    assert_eq!(print(root, 80), "let x = f(aaaa, bbbb);");
-    assert_eq!(print(root, 20), "let x =\n    f(aaaa, bbbb);");
-    assert_eq!(print(root, 16), "let x = f(\n    aaaa,\n    bbbb,\n);");
+    assert_eq!(print(root, 80), "global x = f(aaaa, bbbb);");
+    assert_eq!(print(root, 20), "global x =\n    f(aaaa, bbbb);");
+    assert_eq!(print(root, 16), "global x = f(\n    aaaa,\n    bbbb,\n);");
 }
 
 #[test]
@@ -383,8 +383,8 @@ fn a_variant_measured_on_all_lines_counts_what_follows_its_last_line() {
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let root = assignment(d, &["aaaa", "bbbb"]);
-    assert_eq!(print(root, 18), "let x =\n    f(aaaa, bbbb);");
-    assert_eq!(print(root, 17), "let x = f(\n    aaaa,\n    bbbb,\n);");
+    assert_eq!(print(root, 18), "global x =\n    f(aaaa, bbbb);");
+    assert_eq!(print(root, 17), "global x = f(\n    aaaa,\n    bbbb,\n);");
 }
 
 #[test]
@@ -615,10 +615,10 @@ fn widths_are_display_columns_not_bytes() {
 
 #[test]
 fn text_borrows_the_source_and_measures_in_columns() {
-    let source = "let 日本 = f(a)";
+    let source = "global 日本 = f(a)";
     let bump = Bump::new();
     let d = Docs::new(&bump);
-    let name = d.text(&source[4..10]);
+    let name = d.text(&source[7..13]);
     let root = d.concat([name, d.text(" = "), call(d, "f", &["a"])]);
     assert_eq!(print(root, 80), "日本 = f(a)");
     assert_eq!(name.to_string(), "\"日本\"");
@@ -771,7 +771,7 @@ fn a_layout_choice_after_a_hard_line_inside_flat_content_is_measured_again() {
         d.indent(d.concat([Doc::HARD_LINE, init])).all_lines(),
         d.concat([Doc::SPACE, init]).into(),
     ]);
-    let statement = d.concat([d.text("let x ="), assigned, d.text(";")]);
+    let statement = d.concat([d.text("own x ="), assigned, d.text(";")]);
     let body = d.group(d.concat([
         d.text("{"),
         d.indent(d.concat([Doc::HARD_LINE, statement])),
@@ -793,13 +793,13 @@ fn a_layout_choice_after_a_hard_line_inside_flat_content_is_measured_again() {
         d.text(")"),
     ]);
     let root = d.best_fitting([
-        d.text("f(x, (y) -> { let x = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; })"),
+        d.text("f(x, (y) -> { own x = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; })"),
         hug,
         broken,
     ]);
     assert_eq!(
         print(root, 40),
-        "f(x, (y) -> {\n    let x =\n        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;\n})"
+        "f(x, (y) -> {\n    own x =\n        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;\n})"
     );
 }
 
@@ -831,10 +831,10 @@ fn measuring_all_lines_goes_on_past_a_text_with_lines_of_its_own() {
         d.indent(d.concat([Doc::HARD_LINE, init])).all_lines(),
         d.concat([Doc::SPACE, init]).into(),
     ]);
-    let root = d.concat([d.text("let x ="), assigned, d.text(";")]);
+    let root = d.concat([d.text("own x ="), assigned, d.text(";")]);
     assert_eq!(
         print(root, 20),
-        "let x = \"a\nb\" + zzzzzzzzzzzzzzzzzzzzzzzz;"
+        "own x = \"a\nb\" + zzzzzzzzzzzzzzzzzzzzzzzz;"
     );
 }
 
@@ -903,7 +903,7 @@ fn a_closing_line_takes_the_level_of_the_item_it_was_carried_out_of() {
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let first = d.scope(d.concat([
-        d.text("let x ="),
+        d.text("own x ="),
         d.indent(d.concat([
             Doc::HARD_LINE,
             d.text("-a"),
@@ -920,7 +920,7 @@ fn a_closing_line_takes_the_level_of_the_item_it_was_carried_out_of() {
     ]);
     assert_eq!(
         print(block, 80),
-        "{\n    let x =\n        -a;\n    // c\n    -b\n    // d\n}"
+        "{\n    own x =\n        -a;\n    // c\n    -b\n    // d\n}"
     );
     let signature = d.scope(d.concat([d.text("function f()"), d.closing_line("// e")]));
     let function = d.concat([

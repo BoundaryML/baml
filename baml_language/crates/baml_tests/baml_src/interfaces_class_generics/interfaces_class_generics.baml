@@ -76,7 +76,7 @@ class McapIntDriver {
 }
 
 test "method_associated_projection_preserves_class_generic" {
-    let task = McapTask<int> { value: 42 }
+    own task = McapTask<int> { value: 42 }
     assert.equal(task.drive(McapIntDriver {}), "ok")
 }
 

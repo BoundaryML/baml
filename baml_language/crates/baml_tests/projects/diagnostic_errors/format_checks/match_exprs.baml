@@ -48,7 +48,7 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
             "zero";
         },
         _ => {
-            let y = x + 1;
+            own y = x + 1;
             "other";
         }
     }
@@ -108,7 +108,7 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
     // ===== Trivia in guard arm (line comments) =====
     match (x) {
         // 1 arm leading
-        let n // 2 name trailing
+        own n // 2 name trailing
         : // 3 colon trailing
         // 4 type leading
         int // 5 type trailing
@@ -129,7 +129,7 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
     // ===== Trivia in guard arm (block comments) =====
     match (x) {
         /* 1 arm leading */
-        let n /* 2 name trailing */
+        own n /* 2 name trailing */
         : /* 3 colon trailing */
         /* 4 type leading */
         int /* 5 type trailing */
@@ -171,12 +171,12 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
     // ===== Binding pattern (named catch-all) =====
     match (x) {
         0 => "zero",
-        let n => "nonzero"
+        own n => "nonzero"
     }
 
     // ===== Typed binding pattern =====
     match (x) {
-        let n: int => "an integer"
+        own n: int => "an integer"
     }
 
     // ===== Enum variant patterns =====
@@ -208,13 +208,13 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
 
     // ===== Typed match on union =====
     match (r) {
-        let s: MatchSuccess => s.data,
-        let f: MatchFailure => f.reason
+        own s: MatchSuccess => s.data,
+        own f: MatchFailure => f.reason
     }
 
     // ===== Union typed pattern =====
     match (r) {
-        let x: MatchSuccess | MatchFailure => "something"
+        own x: MatchSuccess | MatchFailure => "something"
     }
 
     // ===== Deeply nested union patterns =====
@@ -225,14 +225,14 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
 
     // ===== Guard expressions =====
     match (x) {
-        let n: int if n > 0 => "positive",
-        let n: int if n < 0 => "negative",
+        own n: int if n > 0 => "positive",
+        own n: int if n < 0 => "negative",
         _ => "zero"
     }
 
     // ===== Guard with long condition exceeding limit =====
     match (x) {
-        let n: int if n > 0 && n < 100 && n != 42 && n != 13 && n != 7 && n != 99 => "acceptable small positive number that passes all the filters",
+        own n: int if n > 0 && n < 100 && n != 42 && n != 13 && n != 7 && n != 99 => "acceptable small positive number that passes all the filters",
         _ => "other"
     }
 
@@ -257,7 +257,7 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
     // ===== Arm with block body containing nested logic exceeding limit =====
     match (x) {
         0 => {
-            let result = if (b) { "this is the true branch with a very long string" } else { "this is the false branch also very long" };
+            own result = if (b) { "this is the true branch with a very long string" } else { "this is the false branch also very long" };
             result
         },
         _ => "short"
@@ -266,7 +266,7 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
     // ===== Trivia on wrapping arm (line comments) =====
     match (x) {
         // 1 arm leading
-        let n // 2 name trailing
+        own n // 2 name trailing
         : // 3 colon trailing
         // 4 type leading
         int // 5 type trailing
@@ -285,7 +285,7 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
     // ===== Trivia on wrapping arm (block comments) =====
     match (x) {
         /* 1 arm leading */
-        let n /* 2 name trailing */
+        own n /* 2 name trailing */
         : /* 3 colon trailing */
         /* 4 type leading */
         int /* 5 type trailing */
@@ -345,11 +345,11 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
             false => "zero-false"
         },
         1 => match (r) {
-            let s: MatchSuccess => match (b) {
+            own s: MatchSuccess => match (b) {
                 true => s.data,
                 false => "one-success-false"
             },
-            let f: MatchFailure => f.reason
+            own f: MatchFailure => f.reason
         },
         _ => "other"
     }
@@ -369,10 +369,10 @@ function MatchExprs(x: int, s: MatchStatus, r: MatchResult, b: bool) -> string {
     // ===== Trivia between Or-pattern alternatives (block comments around `|`) =====
     match (x) {
         /* 1 arm leading */
-        (let /* 2a paren leading */ x /* 2b name trailing */ : /* 2c colon trailing */ int) /* 3 first trailing */
+        (own /* 2a paren leading */ x /* 2b name trailing */ : /* 2c colon trailing */ int) /* 3 first trailing */
         | /* 4 pipe trailing */
         /* 5 second leading */
-        (let /* 6a paren leading */ x /* 6b name trailing */ : /* 6c colon trailing */ int) /* 7 last trailing */
+        (own /* 6a paren leading */ x /* 6b name trailing */ : /* 6c colon trailing */ int) /* 7 last trailing */
         => x
     }
 

@@ -5,7 +5,7 @@
 // baml.fs.write / baml.fs.mkdir, runs the assertions, then removes the
 // directory tree with baml.sys.shell("rm -rf …"). All filesystem work is
 // done inside top-level functions (not in test-block locals) to avoid the
-// VM local-boxing bug: a `let` binding read back in a test block is boxed as
+// VM local-boxing bug: an `own` binding read back in a test block is boxed as
 // Any, which causes sys-op calls like `baml.fs.mkdir` to receive `null`
 // instead of the string path. Locals inside a top-level `function` do not
 // have this problem.
@@ -30,33 +30,33 @@ function glob_tmp(name: string) -> string {
 }
 
 test "glob_matches_basic" {
-    let g = baml.glob.new("*.txt");
+    own g = baml.glob.new("*.txt");
     assert.is_true(g.matches("hello.txt"))
 }
 
 test "glob_matches_no_match" {
-    let g = baml.glob.new("*.txt");
+    own g = baml.glob.new("*.txt");
     assert.is_true(!g.matches("hello.rs"))
 }
 
 test "glob_matches_recursive_wildcard" {
-    let g = baml.glob.new("**/*.ts");
+    own g = baml.glob.new("**/*.ts");
     assert.is_true(g.matches("src/index.ts"))
 }
 
 test "glob_matches_question_mark" {
-    let g = baml.glob.new("file?.txt");
+    own g = baml.glob.new("file?.txt");
     assert.is_true(g.matches("fileA.txt"))
 }
 
 test "glob_matches_question_mark_no_match" {
-    let g = baml.glob.new("file?.txt");
+    own g = baml.glob.new("file?.txt");
     assert.is_true(!g.matches("file.txt"))
 }
 
 // [abc] matches a single character from the set.
 function glob_matches_bracket_character_class_fn() -> bool[] {
-    let g = baml.glob.new("[abc].txt");
+    own g = baml.glob.new("[abc].txt");
     [g.matches("a.txt"), g.matches("b.txt"), g.matches("c.txt"), g.matches("d.txt")]
 }
 
@@ -66,7 +66,7 @@ test "glob_matches_bracket_character_class" {
 
 // [a-c] matches any character in the range.
 function glob_matches_bracket_range_fn() -> bool[] {
-    let g = baml.glob.new("[a-c].txt");
+    own g = baml.glob.new("[a-c].txt");
     [g.matches("a.txt"), g.matches("c.txt"), g.matches("d.txt")]
 }
 
@@ -76,7 +76,7 @@ test "glob_matches_bracket_range" {
 
 // [^abc] matches a single character NOT in the set.
 function glob_matches_negated_bracket_fn() -> bool[] {
-    let g = baml.glob.new("[^abc].txt");
+    own g = baml.glob.new("[^abc].txt");
     [g.matches("a.txt"), g.matches("d.txt")]
 }
 
@@ -86,7 +86,7 @@ test "glob_matches_negated_bracket" {
 
 // *.{ts,tsx} alternation.
 function glob_matches_alternation_fn() -> bool[] {
-    let g = baml.glob.new("*.{ts,tsx}");
+    own g = baml.glob.new("*.{ts,tsx}");
     [g.matches("app.ts"), g.matches("app.tsx"), g.matches("app.js")]
 }
 
@@ -96,7 +96,7 @@ test "glob_matches_alternation" {
 
 // !index.ts — negated pattern matches everything except that file.
 function glob_matches_negated_pattern_fn() -> bool[] {
-    let g = baml.glob.new("!index.ts");
+    own g = baml.glob.new("!index.ts");
     [g.matches("main.ts"), g.matches("index.ts")]
 }
 
@@ -115,19 +115,19 @@ test "glob_matches_negated_pattern" {
 // ─── glob_scan_finds_txt_files ───────────────────────────────────────────────
 
 function scan_finds_txt_files() -> string[] {
-    let dir = glob_tmp("scan_txt");
+    own dir = glob_tmp("scan_txt");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/a.txt", "a");
-    let _ = baml.fs.write(dir + "/b.txt", "b");
-    let _ = baml.fs.write(dir + "/c.rs", "c");
-    let g = baml.glob.new("*.txt");
-    let result = g.scan(dir);
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own _ = baml.fs.write(dir + "/a.txt", "a");
+    own _ = baml.fs.write(dir + "/b.txt", "b");
+    own _ = baml.fs.write(dir + "/c.rs", "c");
+    own g = baml.glob.new("*.txt");
+    own result = g.scan(dir);
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     result
 }
 
 test "glob_scan_finds_txt_files" {
-    let files = scan_finds_txt_files();
+    own files = scan_finds_txt_files();
     assert.equal(files.length(), 2);
     assert.is_true(files.includes("a.txt"));
     assert.is_true(files.includes("b.txt"))
@@ -136,13 +136,13 @@ test "glob_scan_finds_txt_files" {
 // ─── glob_scan_returns_empty_for_no_match ────────────────────────────────────
 
 function scan_returns_empty_for_no_match() -> string[] {
-    let dir = glob_tmp("scan_empty");
+    own dir = glob_tmp("scan_empty");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/a.rs", "rust");
-    let _ = baml.fs.write(dir + "/b.rs", "rust");
-    let g = baml.glob.new("*.txt");
-    let result = g.scan(dir);
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own _ = baml.fs.write(dir + "/a.rs", "rust");
+    own _ = baml.fs.write(dir + "/b.rs", "rust");
+    own g = baml.glob.new("*.txt");
+    own result = g.scan(dir);
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     result
 }
 
@@ -155,15 +155,15 @@ test "glob_scan_returns_empty_for_no_match" {
 // Default scan only returns files, not directories, even if the dir name
 // matches the pattern.
 function scan_only_files_by_default_checks() -> bool[] {
-    let dir = glob_tmp("only_files");
+    own dir = glob_tmp("only_files");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/file.txt", "content");
+    own _ = baml.fs.write(dir + "/file.txt", "content");
     // Create a directory named dir.txt — should be excluded from *.txt results.
     baml.fs.mkdir(dir + "/dir.txt", baml.fs.MkdirOptions { recursive: false });
-    let g = baml.glob.new("*.txt");
-    let result = g.scan(dir);
-    let ok = [result.length() == 1, result.includes("file.txt")];
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own g = baml.glob.new("*.txt");
+    own result = g.scan(dir);
+    own ok = [result.length() == 1, result.includes("file.txt")];
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     ok
 }
 
@@ -177,20 +177,20 @@ test "glob_scan_only_files_by_default" {
 // encode all assertions in one bool[] return [length_ok, has_hidden, has_dir,
 // has_file] so a single hermetic run (unique temp root) covers the test.
 function scan_opts_include_dot_absolute_and_dirs_checks() -> bool[] {
-    let dir = glob_tmp("scan_opts2");
+    own dir = glob_tmp("scan_opts2");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/file.txt", "content");
-    let _ = baml.fs.write(dir + "/.hidden.txt", "hidden");
+    own _ = baml.fs.write(dir + "/file.txt", "content");
+    own _ = baml.fs.write(dir + "/.hidden.txt", "hidden");
     baml.fs.mkdir(dir + "/dir.txt", baml.fs.MkdirOptions { recursive: false });
-    let g = baml.glob.new("**/*.txt");
-    let result = g.scan(baml.glob.ScanOptions { cwd: dir, dot: true, absolute: true, only_files: false });
-    let ok = [
+    own g = baml.glob.new("**/*.txt");
+    own result = g.scan(baml.glob.ScanOptions { cwd: dir, dot: true, absolute: true, only_files: false });
+    own ok = [
         result.length() == 3,
         result.includes(dir + "/.hidden.txt"),
         result.includes(dir + "/dir.txt"),
         result.includes(dir + "/file.txt"),
     ];
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     ok
 }
 
@@ -201,17 +201,17 @@ test "glob_scan_options_include_dot_absolute_and_directories" {
 // ─── glob_scan_matches_dot_slash_pattern ─────────────────────────────────────
 
 function scan_matches_dot_slash_pattern() -> string[] {
-    let dir = glob_tmp("dotslash");
+    own dir = glob_tmp("dotslash");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/file.txt", "content");
-    let g = baml.glob.new("./*.txt");
-    let result = g.scan(dir);
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own _ = baml.fs.write(dir + "/file.txt", "content");
+    own g = baml.glob.new("./*.txt");
+    own result = g.scan(dir);
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     result
 }
 
 test "glob_scan_matches_dot_slash_pattern" {
-    let files = scan_matches_dot_slash_pattern();
+    own files = scan_matches_dot_slash_pattern();
     assert.equal(files.length(), 1);
     assert.is_true(files.includes("file.txt"))
 }
@@ -219,14 +219,14 @@ test "glob_scan_matches_dot_slash_pattern" {
 // ─── glob_scan_matches_absolute_pattern ──────────────────────────────────────
 
 function scan_matches_absolute_pattern_checks() -> bool[] {
-    let dir = glob_tmp("abs_pat");
+    own dir = glob_tmp("abs_pat");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/file.txt", "content");
-    let pattern = dir + "/**/*.txt";
-    let g = baml.glob.new(pattern);
-    let result = g.scan(baml.glob.ScanOptions { cwd: dir, absolute: true });
-    let ok = [result.length() == 1, result.includes(dir + "/file.txt")];
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own _ = baml.fs.write(dir + "/file.txt", "content");
+    own pattern = dir + "/**/*.txt";
+    own g = baml.glob.new(pattern);
+    own result = g.scan(baml.glob.ScanOptions { cwd: dir, absolute: true });
+    own ok = [result.length() == 1, result.includes(dir + "/file.txt")];
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     ok
 }
 
@@ -238,18 +238,18 @@ test "glob_scan_matches_absolute_pattern" {
 
 // Regression: `.*` must match `.hidden` but NOT `regular.txt`.
 function scan_dot_pattern_matches_only_dot_files() -> string[] {
-    let dir = glob_tmp("dotpat");
+    own dir = glob_tmp("dotpat");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/.hidden", "h");
-    let _ = baml.fs.write(dir + "/regular.txt", "r");
-    let g = baml.glob.new(".*");
-    let result = g.scan(baml.glob.ScanOptions { cwd: dir, dot: true });
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own _ = baml.fs.write(dir + "/.hidden", "h");
+    own _ = baml.fs.write(dir + "/regular.txt", "r");
+    own g = baml.glob.new(".*");
+    own result = g.scan(baml.glob.ScanOptions { cwd: dir, dot: true });
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     result
 }
 
 test "glob_scan_dot_pattern_matches_only_dot_files" {
-    let files = scan_dot_pattern_matches_only_dot_files();
+    own files = scan_dot_pattern_matches_only_dot_files();
     assert.equal(files.length(), 1);
     assert.is_true(files.includes(".hidden"))
 }
@@ -258,17 +258,17 @@ test "glob_scan_dot_pattern_matches_only_dot_files" {
 
 // dot=false (default) must skip files inside dot directories (e.g. .git/).
 function scan_default_prunes_dot_directories_checks() -> bool[] {
-    let dir = glob_tmp("prune_dot");
+    own dir = glob_tmp("prune_dot");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/visible.txt", "visible");
+    own _ = baml.fs.write(dir + "/visible.txt", "visible");
     baml.fs.mkdir(dir + "/.git", baml.fs.MkdirOptions { recursive: false });
     baml.fs.mkdir(dir + "/.git/objects", baml.fs.MkdirOptions { recursive: false });
-    let _ = baml.fs.write(dir + "/.git/objects/secret.txt", "x");
-    let _ = baml.fs.write(dir + "/.git/HEAD", "x");
-    let g = baml.glob.new("**/*.txt");
-    let result = g.scan(dir);
-    let ok = [result.length() == 1, result.includes("visible.txt")];
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own _ = baml.fs.write(dir + "/.git/objects/secret.txt", "x");
+    own _ = baml.fs.write(dir + "/.git/HEAD", "x");
+    own g = baml.glob.new("**/*.txt");
+    own result = g.scan(dir);
+    own ok = [result.length() == 1, result.includes("visible.txt")];
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     ok
 }
 
@@ -281,17 +281,17 @@ test "glob_scan_default_prunes_dot_directories" {
 // follow_symlinks=true: a symlinked directory is traversed and its contents matched.
 // Needs host-created symlink; baml.fs has no native symlink primitive.
 function scan_follows_symlinked_directory_checks() -> bool[] {
-    let outer_root = glob_tmp("sym_outer");
-    let target = glob_tmp("sym_target");
+    own outer_root = glob_tmp("sym_outer");
+    own target = glob_tmp("sym_target");
     baml.fs.mkdir(outer_root, baml.fs.MkdirOptions { recursive: true });
     baml.fs.mkdir(target, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(target + "/hidden_via_link.txt", "x");
+    own _ = baml.fs.write(target + "/hidden_via_link.txt", "x");
     // Create symlink: outer_root/link_dir -> target
-    let _ = baml.sys.shell("ln -s " + target + " " + outer_root + "/link_dir", capture_output = true);
-    let g = baml.glob.new("**/*.txt");
-    let result = g.scan(baml.glob.ScanOptions { cwd: outer_root, follow_symlinks: true });
-    let ok = [result.length() == 1, result.includes("link_dir/hidden_via_link.txt")];
-    let _ = baml.sys.shell("rm -rf " + outer_root + " " + target, capture_output = true);
+    own _ = baml.sys.shell("ln -s " + target + " " + outer_root + "/link_dir", capture_output = true);
+    own g = baml.glob.new("**/*.txt");
+    own result = g.scan(baml.glob.ScanOptions { cwd: outer_root, follow_symlinks: true });
+    own ok = [result.length() == 1, result.includes("link_dir/hidden_via_link.txt")];
+    own _ = baml.sys.shell("rm -rf " + outer_root + " " + target, capture_output = true);
     ok
 }
 
@@ -304,14 +304,14 @@ test "glob_scan_follows_symlinked_directory_when_enabled" {
 // follow_symlinks=true + a broken symlink: default behaviour is to skip it
 // and still return the real files.
 function scan_skips_broken_symlinks_by_default() -> string[] {
-    let dir = glob_tmp("broken_sym");
+    own dir = glob_tmp("broken_sym");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/real.txt", "content");
+    own _ = baml.fs.write(dir + "/real.txt", "content");
     // Create a dangling symlink pointing to a non-existent file.
-    let _ = baml.sys.shell("ln -s " + dir + "/missing.txt " + dir + "/dangling.txt", capture_output = true);
-    let g = baml.glob.new("*.txt");
-    let result = g.scan(baml.glob.ScanOptions { cwd: dir, follow_symlinks: true });
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own _ = baml.sys.shell("ln -s " + dir + "/missing.txt " + dir + "/dangling.txt", capture_output = true);
+    own g = baml.glob.new("*.txt");
+    own result = g.scan(baml.glob.ScanOptions { cwd: dir, follow_symlinks: true });
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     result
 }
 
@@ -328,14 +328,14 @@ test "glob_scan_skips_broken_symlinks_by_default_has_real" {
 // throw_error_on_broken_symlink=true: a dangling symlink makes the scan throw.
 // Scan failures surface as a BAML-catchable `baml.errors.Io`.
 function scan_throws_on_broken_symlink_when_opted_in_fn() -> bool {
-    let dir = glob_tmp("broken_throw");
+    own dir = glob_tmp("broken_throw");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/real.txt", "content");
+    own _ = baml.fs.write(dir + "/real.txt", "content");
     // Create a dangling symlink pointing to a non-existent file.
-    let _ = baml.sys.shell("ln -s " + dir + "/missing.txt " + dir + "/dangling.txt", capture_output = true);
-    let g = baml.glob.new("*.txt");
-    let threw = {
-        let _ = g.scan(
+    own _ = baml.sys.shell("ln -s " + dir + "/missing.txt " + dir + "/dangling.txt", capture_output = true);
+    own g = baml.glob.new("*.txt");
+    own threw = {
+        own _ = g.scan(
             baml.glob.ScanOptions {
                 cwd: dir,
                 follow_symlinks: true,
@@ -346,7 +346,7 @@ function scan_throws_on_broken_symlink_when_opted_in_fn() -> bool {
     } catch (e) {
         baml.errors.Io => true
     };
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     threw
 }
 
@@ -363,27 +363,27 @@ test "glob_scan_throws_on_broken_symlink_when_opted_in" {
 // permissions; root can still read, so probe first and trivially pass there
 // (CI containers) — the test premise is invalid under root.
 function scan_propagates_permission_errors_fn() -> bool {
-    let dir = glob_tmp("perm_err");
+    own dir = glob_tmp("perm_err");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let _ = baml.fs.write(dir + "/ok.txt", "ok");
-    let locked = dir + "/locked";
+    own _ = baml.fs.write(dir + "/ok.txt", "ok");
+    own locked = dir + "/locked";
     baml.fs.mkdir(locked, baml.fs.MkdirOptions { recursive: false });
-    let _ = baml.fs.write(locked + "/inner.txt", "x");
-    let _ = baml.sys.shell("chmod 000 " + locked, capture_output = true);
-    let still_readable = baml.sys.shell("ls " + locked, capture_output = true).ok();
-    let threw = if (still_readable) {
+    own _ = baml.fs.write(locked + "/inner.txt", "x");
+    own _ = baml.sys.shell("chmod 000 " + locked, capture_output = true);
+    own still_readable = baml.sys.shell("ls " + locked, capture_output = true).ok();
+    own threw = if (still_readable) {
         true
     } else {
         {
-            let _ = baml.glob.new("**/*.txt").scan(dir);
+            own _ = baml.glob.new("**/*.txt").scan(dir);
             false
         } catch (e) {
             baml.errors.Io => true
         }
     };
     // Restore permissions so the temp dir can be cleaned up.
-    let _ = baml.sys.shell("chmod 755 " + locked, capture_output = true);
-    let _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
+    own _ = baml.sys.shell("chmod 755 " + locked, capture_output = true);
+    own _ = baml.sys.shell("rm -rf " + dir, capture_output = true);
     threw
 }
 

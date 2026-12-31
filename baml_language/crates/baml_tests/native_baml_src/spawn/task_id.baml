@@ -5,26 +5,26 @@ function task_id_helper() -> baml.spawn.TaskId {
 }
 
 function task_id_stable_across_await_sleep_and_helpers() -> string {
-    let id1 = baml.spawn.TaskId.current();
-    let id2 = task_id_helper();
+    own id1 = baml.spawn.TaskId.current();
+    own id2 = task_id_helper();
     baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
-    let id3 = baml.spawn.TaskId.current();
-    let child_id = await spawn { baml.spawn.TaskId.current() };
-    let id4 = baml.spawn.TaskId.current();
+    own id3 = baml.spawn.TaskId.current();
+    own child_id = await spawn { baml.spawn.TaskId.current() };
+    own id4 = baml.spawn.TaskId.current();
 
-    let copied = baml.deep_copy(id1);
-    let copy_eq = copied == id1;
+    own copied = baml.deep_copy(id1);
+    own copy_eq = copied == id1;
 
     // Map key hashing & equality consistency (including deep_copy).
-    let table: map<baml.spawn.TaskId, int> = {};
+    own table: map<baml.spawn.TaskId, int> = {};
     table[id1] = 100;
     table[child_id] = 200;
-    let lookup_copied = table[copied];
-    let lookup_id4 = table[id4];
-    let lookup_child = table[child_id];
+    own lookup_copied = table[copied];
+    own lookup_id4 = table[id4];
+    own lookup_child = table[child_id];
 
-    let s = string.from(id1);
-    let str_ok = s.starts_with("TaskId(") && s.ends_with(")");
+    own s = string.from(id1);
+    own str_ok = s.starts_with("TaskId(") && s.ends_with(")");
 
     `${id1 == id2}/${id1 == id3}/${id1 == id4}/${id1 != child_id}/${copy_eq}/${lookup_copied}/${lookup_id4}/${lookup_child}/${str_ok}`
 }
@@ -37,11 +37,11 @@ test "TaskId.current() is stable on a task, distinct across spawns, hashable, an
 }
 
 function task_id_never_reused_across_many_spawns() -> int {
-    let seen: map<baml.spawn.TaskId, bool> = {};
+    own seen: map<baml.spawn.TaskId, bool> = {};
     seen[baml.spawn.TaskId.current()] = true;
-    let i = 0;
+    own i = 0;
     while (i < 1000) {
-        let cid = await spawn { baml.spawn.TaskId.current() };
+        own cid = await spawn { baml.spawn.TaskId.current() };
         seen[cid] = true;
         i += 1;
     }
@@ -65,7 +65,7 @@ class SingleConsumerInbox {
     }
 
     function send(self, msg: string) -> void throws baml.sync.ChannelClosed {
-        let caller = baml.spawn.TaskId.current();
+        own caller = baml.spawn.TaskId.current();
         if (self._consumer == caller) {
             baml.sys.panic("consumer task must not blocking-send to its own inbox");
         }
@@ -81,11 +81,11 @@ class SingleConsumerInbox {
 }
 
 function actor_self_send_guard_fires_immediately() -> string {
-    let inbox = SingleConsumerInbox.new();
-    let actor = spawn {
-        let first = inbox.recv();
-        let caught = "no_panic";
-        let _ = (inbox.send("self-send") catch (e) {
+    own inbox = SingleConsumerInbox.new();
+    own actor = spawn {
+        own first = inbox.recv();
+        own caught = "no_panic";
+        own _ = (inbox.send("self-send") catch (e) {
             baml.panics.UserPanic => {
                 caught = "guarded";
             },

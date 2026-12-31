@@ -160,7 +160,7 @@ fn a_byte_order_mark_is_whitespace() {
             (K::RBrace, "}"),
         ]
     );
-    round_trips("\u{feff}let x = 1;");
+    round_trips("\u{feff}global x = 1;");
 }
 
 #[test]
@@ -600,9 +600,9 @@ fn multi_tick_templates() {
         ]
     );
     assert_eq!(
-        toks("let x = ``\nfunction f() -> int { 1 }"),
+        toks("global x = ``\nfunction f() -> int { 1 }"),
         vec![
-            (K::Let, "let"),
+            (K::Global, "global"),
             (K::Whitespace, " "),
             (K::Word, "x"),
             (K::Whitespace, " "),
@@ -664,11 +664,11 @@ fn newline_tokens() {
 
 #[test]
 fn token_indices_line_up() {
-    let tokens = lex("let x = 1;");
-    assert_eq!(tokens.kind(TokenIdx(0)), K::Let);
+    let tokens = lex("global x = 1;");
+    assert_eq!(tokens.kind(TokenIdx(0)), K::Global);
     assert_eq!(
         tokens.range(TokenIdx(2)),
-        TextRange::new(4.into(), 5.into())
+        TextRange::new(7.into(), 8.into())
     );
     assert_eq!(tokens.len(), 8);
 }

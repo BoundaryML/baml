@@ -2,22 +2,22 @@
 
 /// A class with every field optional.
 macro function patch(c: ast.Class) -> ast.Item[] {
-    let fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
+    own fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
     [c, ast.Class.new(`${c.name}Patch`, fields)]
 }
 
 /// Declares variables with the names of what the functions below use.
 macro function busy(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
+    own body = f.body;
     [
         f.with_body(quote {
-            let start = 100;
-            let twice = (n: int) -> { n * 2 };
-            let pair = Pair { start, end: start };
-            let sum = match (pair) {
-                Pair { start, end } => start + end,
+            own start = 100;
+            own twice = (n: int) -> { n * 2 };
+            own pair = Pair { start, end: start };
+            own sum = match (pair) {
+                own Pair { start, end } => start + end,
             };
-            let result = $body;
+            own result = $body;
             helper(result) + twice(start) - sum
         }),
     ]
@@ -33,7 +33,7 @@ function helper(n: int) -> int {
 }
 
 macro function between(f: ast.Function, before: string, after: string) -> ast.Item[] {
-    let body = f.body;
+    own body = f.body;
     [f.with_body(quote { $before + $body + $after })]
 }
 
@@ -41,12 +41,12 @@ macro function also_as(f: ast.Function, name: string) -> ast.Item[] {
     [f, f.with_name(name)]
 }
 
-const AMOUNT: int = 5;
+global AMOUNT: int = 5;
 
 /// Uses a constant of the package, and a quote of another one.
 macro function borrowed(f: ast.Function, text: string) -> ast.Item[] {
-    let theirs = tools.origin_code();
-    let sum = ast.Expr.new("1 // one");
+    own theirs = tools.origin_code();
+    own sum = ast.Expr.new("1 // one");
     [
         f.with_body(quote {
             `${$theirs} ${origin()} ${$AMOUNT + $sum} ${$text}`
@@ -84,7 +84,7 @@ class Order {
 #[busy]
 function add(start: int, twice: int) -> int {
     // A comment before the last line.
-    let helper = 1;
+    own helper = 1;
     start + twice + helper // A comment after it.
 }
 
@@ -121,13 +121,13 @@ function line_after_macros() -> int {
 }
 
 test "a macro adds classes" {
-    let patch = OrderPatch {
+    own patch = OrderPatch {
         id: null,
         note: null,
         price: 1.5,
         total: null,
     };
-    let orders = Orders {
+    own orders = Orders {
         items: [
             Order {
                 id: 1,
@@ -153,7 +153,7 @@ test "the first macro runs first" {
 }
 
 test "quoted code uses the package of its macro" {
-    let calls: string[] = [];
+    own calls: string[] = [];
     assert.equal(count(1, calls), 4);
     assert.equal(calls, ["count", "count", "nested"]);
 }

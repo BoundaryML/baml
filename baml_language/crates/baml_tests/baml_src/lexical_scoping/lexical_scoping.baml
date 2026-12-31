@@ -15,44 +15,44 @@
 // ─── LEXICAL_SCOPE_RUNTIME_REGRESSIONS helpers ───────────────────────────────
 
 function same_scope_shadow() -> int {
-    let x = 1
-    let x = 2
+    own x = 1
+    own x = 2
     x
 }
 
 function outer_restored() -> int {
-    let x = 1
+    own x = 1
     {
-        let x = 2
+        own x = 2
     }
     x
 }
 
 function initializer_uses_previous() -> int {
-    let x = 1
-    let x = x + 1
+    own x = 1
+    own x = x + 1
     x
 }
 
 function shadow_param(x: int) -> int {
-    let x = x + 1
+    own x = x + 1
     x
 }
 
 function for_loop_restores_outer() -> int {
-    let x = 1
-    for (let x in [2, 3]) {
+    own x = 1
+    for (own x in [2, 3]) {
         x
     }
     x
 }
 
 function nested_outer_restored() -> int {
-    let x = 1
+    own x = 1
     {
-        let x = 2
+        own x = 2
         {
-            let x = 3
+            own x = 3
             x
         }
         x
@@ -61,29 +61,29 @@ function nested_outer_restored() -> int {
 }
 
 function capture_before_after_shadow() -> int {
-    let x = 1
-    let g = () -> int { x }
-    let x = 2
-    let f = () -> int { x }
+    own x = 1
+    own g = () -> int { x }
+    own x = 2
+    own f = () -> int { x }
     g() * 10 + f()
 }
 
 function rule1_while_no_leakage() -> int {
-    let x = 1
-    let once = true
+    own x = 1
+    own once = true
     while (once) {
-        let x = 99
+        own x = 99
         once = false
     }
     x
 }
 
 function rule1_while_observed_inner_shadow() -> int {
-    let x = 1
-    let once = true
-    let observed = 0
+    own x = 1
+    own once = true
+    own observed = 0
     while (once) {
-        let x = 99
+        own x = 99
         observed = observed + x
         once = false
     }
@@ -91,7 +91,7 @@ function rule1_while_observed_inner_shadow() -> int {
 }
 
 function rule2_block_outer_mutation_escapes() -> int {
-    let x = 1
+    own x = 1
     {
         x = 2
     }
@@ -99,27 +99,27 @@ function rule2_block_outer_mutation_escapes() -> int {
 }
 
 function rule2_for_outer_mutation_escapes() -> int {
-    let x = 1
-    for (let _ in [1]) {
+    own x = 1
+    for (own _ in [1]) {
         x = 2
     }
     x
 }
 
 function rule3_block_shadow_then_assign_inner_does_not_escape() -> int {
-    let x = 1
+    own x = 1
     {
-        let x = 2
+        own x = 2
         x = 3
     }
     x
 }
 
 function rule2_pre_shadow_mutation_escapes_post_shadow_does_not() -> int {
-    let x = 1
+    own x = 1
     {
         x = 2
-        let x = 3
+        own x = 3
         x = 4
     }
     x
@@ -182,9 +182,9 @@ test "rule2_pre_shadow_mutation_escapes_post_shadow_does_not" {
 // ─── declared_type_restored_across_scope ─────────────────────────────────────
 
 function declared_type_restored_outer() -> string {
-    let x: string = "outer"
+    own x: string = "outer"
     {
-        let x: int = 1
+        own x: int = 1
     }
     x
 }
@@ -201,8 +201,8 @@ function throw_string() -> string {
 
 function capture_match_arm() -> string {
     match ("matched") {
-        let s: string => {
-            let f = () -> string { s }
+        own s: string => {
+            own f = () -> string { s }
             f()
         }
     }
@@ -211,7 +211,7 @@ function capture_match_arm() -> string {
 function capture_catch_clause_binding() -> string {
     throw_string() catch (e) {
         string => {
-            let f = () -> string { e }
+            own f = () -> string { e }
             f()
         }
     }
@@ -219,8 +219,8 @@ function capture_catch_clause_binding() -> string {
 
 function capture_catch_arm_binding() -> string {
     throw_string() catch (e) {
-        let s: string => {
-            let f = () -> string { s }
+        own s: string => {
+            own f = () -> string { s }
             f()
         }
     }
@@ -241,25 +241,25 @@ function throw_string_arg(s: string) -> string {
 }
 
 function match_post_match_restores_outer() -> int {
-    let x = 10
-    let _matched = match (1) {
-        let x: int => x
+    own x = 10
+    own _matched = match (1) {
+        own x: int => x
     }
     x
 }
 
 function match_later_arm_uses_outer() -> int {
-    let x = 20
-    let v: string = "value"
+    own x = 20
+    own v: string = "value"
     match (v) {
-        let x: "specific" => 0,
+        own x: "specific" => 0,
         _ => x
     }
 }
 
 function catch_base_uses_outer_lambda() -> int {
-    let e = () -> string { "base" }
-    let caught = throw_string_arg(e()) catch (e) {
+    own e = () -> string { "base" }
+    own caught = throw_string_arg(e()) catch (e) {
         string => e
     }
     match (caught) {
@@ -297,8 +297,8 @@ test "multi_clause_catch_uses_clause_local_binding" {
 }
 
 function closure_parameter_in_for_iterable() -> int {
-    let sum = 0
-    for (let n in [1, 2, 3, 4].filter((x: int) -> bool { x > 2 })) {
+    own sum = 0
+    for (own n in [1, 2, 3, 4].filter((x: int) -> bool { x > 2 })) {
         sum += n
     }
     sum
@@ -309,7 +309,7 @@ test "closure_parameter_resolves_in_for_iterable" {
 }
 
 function closure_parameter_in_while_condition() -> int {
-    let i = 0
+    own i = 0
     while (((x: int) -> bool { x < 3 })(i)) {
         i += 1
     }

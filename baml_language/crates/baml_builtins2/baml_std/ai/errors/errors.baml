@@ -51,16 +51,16 @@ type RaisedInClient = InvokeError
 ///   Timeout / CompilationError / Failure / UnknownError -> as-is
 function normalize(error: RaisedInClient) -> InvokeError throws never {
     match (error) {
-        let failure: Failure => failure,
-        let unknown_error: baml.errors.UnknownError => {
+        own failure: Failure => failure,
+        own unknown_error: baml.errors.UnknownError => {
             // A host boundary may have wrapped a genuinely typed Failure;
             // `from<Failure>` unwraps exactly that case (and never
             // double-wraps), so typedness survives the host round-trip.
             baml.errors.UnknownError.from<Failure>(unknown_error)
         },
-        let timeout: baml.errors.Timeout => timeout,
-        let compilation: reflect.errors.CompilationError => compilation,
-        let invalid: baml.errors.InvalidArgument => {
+        own timeout: baml.errors.Timeout => timeout,
+        own compilation: reflect.errors.CompilationError => compilation,
+        own invalid: baml.errors.InvalidArgument => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -68,7 +68,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let invalid: reflect.errors.InvalidArgument => {
+        own invalid: reflect.errors.InvalidArgument => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -76,7 +76,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let parse: baml.errors.ParseError => {
+        own parse: baml.errors.ParseError => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -84,7 +84,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let serialize: baml.json.SerializationError => {
+        own serialize: baml.json.SerializationError => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -92,7 +92,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let access: baml.errors.AccessError => {
+        own access: baml.errors.AccessError => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -100,7 +100,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let unsupported: baml.errors.Unsupported => {
+        own unsupported: baml.errors.Unsupported => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -108,7 +108,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let io: baml.errors.Io => {
+        own io: baml.errors.Io => {
             NetworkFailure {
                 status_code: null,
                 provider: "client",
@@ -116,7 +116,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let json_parse: baml.json.ParseError => {
+        own json_parse: baml.json.ParseError => {
             InvalidResponse {
                 provider: "client",
                 message: json_parse.message,
@@ -124,7 +124,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 status_code: null,
             }
         },
-        let json_decode: baml.json.DecodeError => {
+        own json_decode: baml.json.DecodeError => {
             InvalidResponse {
                 provider: "client",
                 message: json_decode.message,

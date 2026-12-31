@@ -28,7 +28,7 @@ interface Client {
 }
 
 function lambdas() -> int {
-    let f = (request: Request, options: Options) -> Response
+    own f = (request: Request, options: Options) -> Response
         throws NetworkError | TimeoutError | X
     {
         x

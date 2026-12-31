@@ -47,13 +47,13 @@ function check(
     spelled_out: Box<int | string | Rose[]>,
     list_first: Box<int[] | string>,
 ) -> null throws never {
-    let a = either_list(lists, "x");
+    own a = either_list(lists, "x");
      // ^ int[]
-    let b = by_first(pairs);
+    own b = by_first(pairs);
      // ^ user.Pair<bool, float>
-    let c = beside_recursive(spelled_out);
+    own c = beside_recursive(spelled_out);
      // ^ string
-    let d = beside_list(list_first);
+    own d = beside_list(list_first);
      // ^ user.Pair<int, string>
     null
 }

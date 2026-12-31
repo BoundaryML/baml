@@ -44,7 +44,7 @@ rust function add_all(into: Item[], count: int) -> null
 
 testset "calling BAML from Rust" {
     test "with objects" {
-        let items = [Item { name: "a" }, Item { name: "b" }];
+        own items = [Item { name: "a" }, Item { name: "b" }];
         assert.equal(
             each(items, (item) -> { item.name + "!" }) catch (e) {
                 Rejected => [],
@@ -53,9 +53,9 @@ testset "calling BAML from Rust" {
         )
     }
     test "an error goes through Rust to the caller" {
-        let items = [Item { name: "a" }, Item { name: "bad" }, Item { name: "c" }];
-        let seen: string[] = [];
-        let reason = {
+        own items = [Item { name: "a" }, Item { name: "bad" }, Item { name: "c" }];
+        own seen: string[] = [];
+        own reason = {
             each(items, (item) -> {
                 seen.push(item.name);
                 if (item.name == "bad") {
@@ -66,7 +66,7 @@ testset "calling BAML from Rust" {
             .length()
             .to_string()
         } catch (e) {
-            let err: Rejected => err.reason,
+            own err: Rejected => err.reason,
         };
         assert.equal(reason, "because");
         assert.equal(seen, ["a", "bad"])
@@ -92,26 +92,26 @@ testset "calling BAML from Rust" {
             false,
         );
         assert.equal(ignore_errors(() -> { null }), true);
-        let caught = {
+        own caught = {
             pass_on(() -> {
                 throw Rejected { reason: "same" };
             })
             .to_string()
         } catch (e) {
-            let err: Rejected => err.reason,
+            own err: Rejected => err.reason,
             _ => "another error",
         };
         assert.equal(caught, "same")
     }
     test "a panic in BAML goes through Rust" {
-        let text = { apply((i, item) -> { i / 0 }, 1).to_string() } catch_all_panics (e) {
+        own text = { apply((i, item) -> { i / 0 }, 1).to_string() } catch_all_panics (e) {
             baml.panics.DivisionByZero => "division by zero",
             _ => "another error",
         };
         assert.equal(text, "division by zero")
     }
     test "Rust calls BAML, which calls Rust" {
-        let nested = (i: int, item: Item) -> int {
+        own nested = (i: int, item: Item) -> int {
             apply((j, _) -> { slow_square(j) }, i) + item.name.length()
         };
         // 0 + (0) + (0 + 1) + (0 + 1 + 4), and one letter for each call.
@@ -124,20 +124,20 @@ testset "async work" {
         assert.equal(slow_square(12), 144)
     }
     test "many at once" {
-        let tasks = [1, 2, 3, 4, 5, 6, 7, 8].map((i) -> {
+        own tasks = [1, 2, 3, 4, 5, 6, 7, 8].map((i) -> {
             spawn {
                 slow_square(i)
             }
         });
-        let sum = 0;
-        for (let task in tasks) {
+        own sum = 0;
+        for (own task in tasks) {
             sum += await task;
         }
         assert.equal(sum, 204)
     }
     test "other tasks run while one waits" {
-        let done = false;
-        let slow = spawn {
+        own done = false;
+        own slow = spawn {
             while (!done) {
                 sleep_ms(1);
             }
@@ -154,8 +154,8 @@ testset "async work" {
         assert.equal(sum_on_tokio(100), 4950)
     }
     test "a Tokio library outside Tokio" {
-        let text = { forgets_tokio_spawn().to_string() } catch_all_panics (e) {
-            let panic: baml.panics.UserPanic => panic.message,
+        own text = { forgets_tokio_spawn().to_string() } catch_all_panics (e) {
+            own panic: baml.panics.UserPanic => panic.message,
             _ => "another error",
         };
         assert.equal(
@@ -164,13 +164,13 @@ testset "async work" {
         )
     }
     test "two tasks change one list" {
-        let items: Item[] = [];
-        let a = spawn { add_all(items, 200) };
-        let b = spawn { add_all(items, 200) };
+        own items: Item[] = [];
+        own a = spawn { add_all(items, 200) };
+        own b = spawn { add_all(items, 200) };
         await a;
         await b;
         assert.is_true(items.length() >= 200);
-        for (let item in items) {
+        for (own item in items) {
             assert.is_true(item.name.starts_with("item"))
         }
     }

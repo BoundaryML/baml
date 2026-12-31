@@ -11,7 +11,7 @@ class Fields {
 }
 
 function InOutEnumKey(i1: map<MapKey, string>, i2: map<MapKey, string>) -> map<MapKey, string> {
-  let client = ai.clients.resolve("openai/gpt-4o");
+  own client = ai.clients.resolve("openai/gpt-4o");
   run(client, prompt`
     Merge these: ${i1} ${i2}
 
@@ -23,7 +23,7 @@ function InOutLiteralStringUnionMapKey(
   i1: map<"one" | "two" | ("three" | "four"), string>,
   i2: map<"one" | "two" | ("three" | "four"), string>
 ) -> map<"one" | "two" | ("three" | "four"), string> {
-  let client = ai.clients.resolve("openai/gpt-4o");
+  own client = ai.clients.resolve("openai/gpt-4o");
   run(client, prompt`
     Merge these:
 

@@ -28,7 +28,7 @@ function WildcardCatchAll(d: Direction) -> string {
 function NamedCatchAll(d: Direction) -> string {
   match (d) {
     Direction.North => "north",
-    let other => "other"
+    own other => "other"
   }
 }
 
@@ -43,7 +43,7 @@ function BoolExhaustive(b: bool) -> string {
 // Optional with null
 function OptionalExhaustive(x: int?) -> string {
   match (x) {
-    let n: int => "has value",
+    own n: int => "has value",
     null => "null"
   }
 }
@@ -59,7 +59,7 @@ type MyResult = Ok | Err
 
 function TypeAliasExhaustive(r: MyResult) -> string {
   match (r) {
-    let o: Ok => o.value,
-    let e: Err => e.message
+    own o: Ok => o.value,
+    own e: Err => e.message
   }
 }

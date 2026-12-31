@@ -11,7 +11,7 @@ class Box<T> {
 }
 
 function use_box() -> int {
-    let b = Box<int> { value: 42 }
+    own b = Box<int> { value: 42 }
     b.get()
 }
 
@@ -53,12 +53,12 @@ class Pair<A, B> {
 }
 
 function use_pair() -> string {
-    let p = Pair<int, string> { first: 1, second: "two" }
+    own p = Pair<int, string> { first: 1, second: "two" }
     p.get_second()
 }
 
 function use_pair_swap() -> Pair<string, int> {
-    let p = Pair<int, string> { first: 1, second: "two" }
+    own p = Pair<int, string> { first: 1, second: "two" }
     p.swap()
 }
 
@@ -98,7 +98,7 @@ class Holder<T> {
 }
 
 function use_holder() -> int {
-    let h = Holder<int> { data: "hello" }
+    own h = Holder<int> { data: "hello" }
     h.get_data()
 }
 
@@ -159,7 +159,7 @@ class Container<T> {
 }
 
 function use_nested() -> int {
-    let c = Container<int> { inner: Box<int> { value: 10 } }
+    own c = Container<int> { inner: Box<int> { value: 10 } }
     c.unwrap()
 }
 
@@ -180,7 +180,7 @@ class Factory<T> {
 }
 
 function use_factory() -> int {
-    let f = Factory<int>.create(42)
+    own f = Factory<int>.create(42)
     f.get()
 }
 
@@ -193,14 +193,14 @@ class MaybeBox<T> {
 
     function get_or_default(self, default: T) -> T {
         match (self.value) {
-            let v: T => v,
+            own v: T => v,
             null => default,
         }
     }
 }
 
 function use_maybe_box() -> int {
-    let b = MaybeBox<int> { value: null }
+    own b = MaybeBox<int> { value: null }
     b.get_or_default(0)
 }
 
@@ -217,7 +217,7 @@ class Stack<T> {
 }
 
 function use_stack() -> string {
-    let s = Stack<string> { items: ["a", "b", "c"] }
+    own s = Stack<string> { items: ["a", "b", "c"] }
     s.peek()
 }
 

@@ -15,7 +15,7 @@ class Plain {
 }
 
 function either<T extends Has>(x: T.Out | Plain) -> null throws never {
-    let name = x.name();
+    own name = x.name();
      // ^^^^ string
     null
 }

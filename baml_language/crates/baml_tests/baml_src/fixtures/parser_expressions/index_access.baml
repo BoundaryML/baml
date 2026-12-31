@@ -8,17 +8,17 @@ class IndexUser {
 
 function IndexAccess(users: IndexUser[]) -> string {
   // Array indexing with literal
-  let first = users[0];
+  own first = users[0];
 
   // Array indexing with variable
-  let idx = 1;
-  let second = users[idx];
+  own idx = 1;
+  own second = users[idx];
 
   // Nested: array element field access
-  let firstName = users[0].name;
+  own firstName = users[0].name;
 
   // Deeply nested: array then field then index
-  let tag = users[0].tags[0];
+  own tag = users[0].tags[0];
 
   return firstName;
 }

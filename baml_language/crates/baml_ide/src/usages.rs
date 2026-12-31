@@ -94,7 +94,7 @@ fn find_item_usages(
             // the same road goto-definition takes from it, which also names a
             // served package's exported row. A bare-name lookup at the token
             // is not enough: it cannot see a qualified spelling
-            // (`root.settings.TIMEOUT`), and at the name of a local `let`
+            // (`root.settings.TIMEOUT`), and at the name of a local `own`
             // that shadows the item it still sees the item, because the local
             // only comes into scope after its own statement.
             let same = symbol_at(db, sf, range.start()) == Some(SymbolTarget::Item(def));
@@ -478,9 +478,9 @@ mod tests {
         let test = CursorTest::new(
             r#"
 function example() -> string {
-    let <[CURSOR]x = "hello"
-    let y = x
-    let z = x + " world"
+    own <[CURSOR]x = "hello"
+    own y = x
+    own z = x + " world"
     x
 }
 "#,
@@ -502,8 +502,8 @@ function example() -> string {
         let test = CursorTest::new(
             r#"
 function process(<[CURSOR]input: string) -> string {
-    let a = input
-    let b = input + "!"
+    own a = input
+    own b = input + "!"
     match (input) {
         "test" => input
         _ => "default"
@@ -528,9 +528,9 @@ function process(<[CURSOR]input: string) -> string {
         let test = CursorTest::new(
             r#"
 function example() -> int {
-    let f = (<[CURSOR]x: int) -> int {
-        let y = x
-        let g = () -> int { x + y }
+    own f = (<[CURSOR]x: int) -> int {
+        own y = x
+        own g = () -> int { x + y }
         x + g()
     }
     f(1)
@@ -559,7 +559,7 @@ function <[CURSOR]Helper(x: string) -> string {
 }
 
 function main() -> string {
-    let a = Helper("test")
+    own a = Helper("test")
     Helper("another")
 }
 
@@ -736,7 +736,7 @@ function get_status() -> Status {
 }
 
 function use_status() -> Status {
-    let s = Status.Active
+    own s = Status.Active
     Status.Inactive
 }
 "#,
@@ -788,7 +788,7 @@ function set_name(p: Person, n: string) -> Person {
         let test = CursorTest::new(
             r#"
 function example() -> string {
-    let <[CURSOR]unused = "value"
+    own <[CURSOR]unused = "value"
     "other"
 }
 "#,
@@ -810,9 +810,9 @@ function example() -> string {
         let test = CursorTest::new(
             r#"
 function example() -> string {
-    let <[CURSOR]x = "outer"
-    let y = x
-    let z = x + x
+    own <[CURSOR]x = "outer"
+    own y = x
+    own z = x + x
     x
 }
 "#,
@@ -834,10 +834,10 @@ function example() -> string {
         let test = CursorTest::new(
             r#"
 function example() -> string {
-    let <[CURSOR]x = "outer"
-    let y = x
+    own <[CURSOR]x = "outer"
+    own y = x
     {
-        let x = "inner"
+        own x = "inner"
         x
     }
     x

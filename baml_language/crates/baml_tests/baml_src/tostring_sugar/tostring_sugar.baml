@@ -4,7 +4,7 @@
 // `baml.ToString`. A real `to_string` (from any interface impl) is dispatched
 // normally — never hijacked.
 //
-// Tests using locals (let bindings, lambdas) go through top-level helper functions
+// Tests using locals (own bindings, lambdas) go through top-level helper functions
 // to work around the test-block local-boxing VM bug. Class names differ from
 // expected strings where needed: `PointShow` (ToString impl) renders without a
 // class name "(1, 2)", while `Point` (plain structural) renders with its name
@@ -64,7 +64,7 @@ test "array_to_string" {
 // ─── structural rendering and overrides ───────────────────────────────────────
 
 function plain_class_to_string_fn() -> string {
-    let p = Point { x: 1, y: 2 };
+    own p = Point { x: 1, y: 2 };
     p.to_string()
 }
 
@@ -73,7 +73,7 @@ test "plain_class_to_string_is_structural" {
 }
 
 function implementor_to_string_fn() -> string {
-    let p = PointShow { x: 1, y: 2 };
+    own p = PointShow { x: 1, y: 2 };
     p.to_string()
 }
 
@@ -94,7 +94,7 @@ test "nested_override_honored_via_sugar" {
 // are override-bearing honors those overrides at depth (same walker as
 // `string.from`, since the sugar lowers to it).
 function nested_override_in_field_fn() -> string {
-    let l = Line { start: PointShow { x: 1, y: 2 }, end: PointShow { x: 3, y: 4 } };
+    own l = Line { start: PointShow { x: 1, y: 2 }, end: PointShow { x: 3, y: 4 } };
     l.to_string()
 }
 
@@ -109,12 +109,12 @@ function sugar_match_line() -> Line {
 }
 
 function sugar_match_via_sugar() -> string {
-    let l = sugar_match_line();
+    own l = sugar_match_line();
     l.to_string()
 }
 
 function sugar_match_via_from() -> string {
-    let l = sugar_match_line();
+    own l = sugar_match_line();
     string.from(l)
 }
 
@@ -154,7 +154,7 @@ class Widget {
 }
 
 function widget_to_string_fn() -> string {
-    let w = Widget { id: 1 };
+    own w = Widget { id: 1 };
     w.upcast<MyShow>().to_string()
 }
 
@@ -174,12 +174,12 @@ test "zzz_throws_never2" {
 // `.to_string()` works on an optional receiver: a present value renders
 // normally, and `null` renders as "null" (string.from is total over null).
 function optional_present_to_string_fn() -> string {
-    let x: int? = 5;
+    own x: int? = 5;
     x.to_string()
 }
 
 function optional_null_to_string_fn() -> string {
-    let x: int? = null;
+    own x: int? = null;
     x.to_string()
 }
 
@@ -192,8 +192,8 @@ test "optional_receiver_to_string" {
 // fallback too — the MIR hook handles captured roots via Place::Capture,
 // matching how TIR/throws treat them (regression: previously ICE'd).
 function captured_root_to_string_fn() -> string {
-    let p = Point { x: 1, y: 2 };
-    let f = () -> string { p.to_string() };
+    own p = Point { x: 1, y: 2 };
+    own f = () -> string { p.to_string() };
     f()
 }
 

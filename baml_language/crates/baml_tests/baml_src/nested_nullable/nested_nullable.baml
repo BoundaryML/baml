@@ -49,8 +49,8 @@ function first_int(xs: MaybeInts?) -> int {
 }
 
 function capture_text(text: string) -> string {
-    let m = baml.regex.new("(a)?b").match_once(text);
-    if let found: baml.regex.Match = m {
+    own m = baml.regex.new("(a)?b").match_once(text);
+    if own found: baml.regex.Match = m {
         found.groups.at(1)?.text ?? "missing"
     } else {
         "no match"
@@ -58,14 +58,14 @@ function capture_text(text: string) -> string {
 }
 
 test "nested_nullable_map_get" {
-    let m: map<string, Group?> = { "some": Group { text: "hi" }, "none": null };
+    own m: map<string, Group?> = { "some": Group { text: "hi" }, "none": null };
     assert.equal(map_text(m, "some"), "hi");
     assert.equal(map_text(m, "none"), "missing");
     assert.equal(map_text(m, "absent"), "missing")
 }
 
 test "nested_nullable_array_at" {
-    let xs: Group?[] = [null, Group { text: "hi" }];
+    own xs: Group?[] = [null, Group { text: "hi" }];
     assert.equal(array_text(xs, 0), "missing");
     assert.equal(array_text(xs, 1), "hi");
     assert.equal(array_text(xs, 2), "missing")
@@ -92,7 +92,7 @@ test "nested_nullable_regex_capture" {
 }
 
 test "nested_nullable_callable_containers" {
-    let cb: NamedCallback = (left, right) -> {
+    own cb: NamedCallback = (left, right) -> {
         left * 10 + right
     };
     assert.equal(call_list([cb]), 12);

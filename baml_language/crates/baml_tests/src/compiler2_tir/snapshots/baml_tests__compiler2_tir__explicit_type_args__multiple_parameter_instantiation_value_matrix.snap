@@ -9,13 +9,13 @@ function user.pair<A, B>(a: A, b: B) -> string throws never {
 }
 function user.generic_apply_two_type_args_specialized() -> string throws never {
   { : "done"
-    let f = pair<...> : (a: int, b: string) -> string throws never
+    own f = pair<...> : (a: int, b: string) -> string throws never
     "done" : "done"
   }
 }
 function user.generic_apply_two_type_args_rejects_wrong_arg() -> string throws never {
   { : string
-    let f = pair<...> : (a: int, b: string) -> string throws never
+    own f = pair<...> : (a: int, b: string) -> string throws never
     f(1, 2) : string
   }
   !! 360..361: expected `string`, found `2`

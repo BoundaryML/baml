@@ -3,8 +3,8 @@ function webhooks_package() -> reflect.Package throws never {
 }
 
 test "local interface implementation for a foreign receiver dispatches" {
-    let webhooks = webhooks_package();
-    let app = reflect.Package.compile(
+    own webhooks = webhooks_package();
+    own app = reflect.Package.compile(
         {
             "main.baml": `
                 interface Notifier {
@@ -28,13 +28,13 @@ test "local interface implementation for a foreign receiver dispatches" {
         },
         packages = { "webhooks": webhooks },
     );
-    let main = app.get_function<() -> string>("main");
+    own main = app.get_function<() -> string>("main");
     assert.equal(main(), "webhook to https://example.com/hooks/deploy: Build passed")
 }
 
 test "foreign interface and foreign receiver violate local ownership" {
-    let webhooks = webhooks_package();
-    let diagnostics = root.compiler.CompileDiagnostics(
+    own webhooks = webhooks_package();
+    own diagnostics = root.compiler.CompileDiagnostics(
         {
             "main.baml": `
                 implements baml.ToString for webhooks.WebhookNotifier {
@@ -57,7 +57,7 @@ test "foreign interface and foreign receiver violate local ownership" {
     // must retain the semantic metadata from the mounted package interface:
     // transitive requirements still reject an incomplete implementor, while
     // an associated-type default keeps its binding optional.
-    let contracts = root.compiler.CompileFixturePackage(
+    own contracts = root.compiler.CompileFixturePackage(
         {
             "contracts.baml": `
                 interface Base {}
@@ -70,7 +70,7 @@ test "foreign interface and foreign receiver violate local ownership" {
             `,
         },
     );
-    let transitive_diagnostics = root.compiler.CompileDiagnostics(
+    own transitive_diagnostics = root.compiler.CompileDiagnostics(
         {
             "missing_requirement.baml": `
                 class MissingRequirement { implements contracts.Grandchild {} }
@@ -130,7 +130,7 @@ test "foreign interface and foreign receiver violate local ownership" {
 }
 
 test "foreign field mapping requires the receiver owner" {
-    let webhooks = webhooks_package();
+    own webhooks = webhooks_package();
     root.compiler.AssertHasCode(
         {
             "main.baml": `
@@ -148,7 +148,7 @@ test "foreign field mapping requires the receiver owner" {
 // implement the bound is rejected at the reference, never left to fail at
 // dispatch.
 test "mounted bounded impl method as a value rejects an unbounded argument" {
-    let sizing = root.compiler.CompileFixturePackage(
+    own sizing = root.compiler.CompileFixturePackage(
         {
             "sizing.baml": `
                 interface Measured {
@@ -176,7 +176,7 @@ test "mounted bounded impl method as a value rejects an unbounded argument" {
         {
             "main.baml": `
                 function unbounded() -> int throws never {
-                    let f: (sizing.Widget, sizing.Rock) -> int throws never = sizing.Widget.of;
+                    own f: (sizing.Widget, sizing.Rock) -> int throws never = sizing.Widget.of;
                     f(sizing.Widget { x: 1 }, sizing.Rock { weight: 2 })
                 }
             `,
@@ -191,7 +191,7 @@ test "mounted bounded impl method as a value rejects an unbounded argument" {
 // name, an operator's impl, an associated type left to its default, and an
 // impl that overlaps the consumer's own.
 test "mounted rows drive the ordinary checks of the code that uses them" {
-    let app = root.compiler.CompileFixturePackage({ "app.baml": `
+    own app = root.compiler.CompileFixturePackage({ "app.baml": `
         interface Describable {
             function describe(self) -> string throws never
         }
@@ -223,9 +223,9 @@ test "mounted rows drive the ordinary checks of the code that uses them" {
             function tag(self) -> string throws never { "any" }
         }
     ` });
-    let packages = { "app": app };
+    own packages = { "app": app };
 
-    let mismatch = root.compiler.CompileDiagnostics(
+    own mismatch = root.compiler.CompileDiagnostics(
         { "main.baml": `
             class Card {
                 implements app.Describable {
@@ -249,7 +249,7 @@ test "mounted rows drive the ordinary checks of the code that uses them" {
         ` },
         packages = packages,
     );
-    let missing_arm = root.compiler.CompileDiagnostics(
+    own missing_arm = root.compiler.CompileDiagnostics(
         { "main.baml": `
             function code(s: app.Status) -> int throws never {
                 match (s) { app.Status.Active => 1 }
@@ -288,13 +288,13 @@ test "mounted rows drive the ordinary checks of the code that uses them" {
 }
 
 test "a static of a served class taken as a value has its bounds checked" {
-    let diagnostics = root.compiler.CompileDiagnostics(
+    own diagnostics = root.compiler.CompileDiagnostics(
         {
             "main.baml": `
                 class NoCompare { value: int }
                 function key(x: int) -> NoCompare throws never { NoCompare { value: x } }
                 function f() -> int[] throws never {
-                    let sort: (int[], (int) -> NoCompare throws never) -> int[] throws never =
+                    own sort: (int[], (int) -> NoCompare throws never) -> int[] throws never =
                         baml.Array.sort_by_key;
                     sort([2, 1], key)
                 }

@@ -7,8 +7,8 @@ function describe_cost(cents: int) -> string {
 // docs:start block
 function remaining_budget() -> int {
     // docs:start block-expression
-    let remaining = {
-        let limit = 8_000; // Block-local
+    own remaining = {
+        own limit = 8_000; // Block-local
         limit - 512 // Block value: 7488
     };
     // docs:end block-expression
@@ -18,7 +18,7 @@ function remaining_budget() -> int {
 
 // docs:start early-return
 function budget(stop: bool) -> int {
-    let remaining = {
+    own remaining = {
         if (stop) { return 0; } // Exits budget
         8_000 - 512             // Block value
     };
@@ -46,10 +46,4 @@ test "text and block values" {
     assert.equal("cost in cents: ${cents}", "cost in cents: ${cents}");
     assert.equal("a" + "b", "ab");
     assert.equal(remaining_budget(), 7488)
-}
-
-test "const currently aliases let" {
-    const remaining = 8000;
-    remaining = 4000;
-    assert.equal(remaining, 4000)
 }

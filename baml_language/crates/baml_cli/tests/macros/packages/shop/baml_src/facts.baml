@@ -27,22 +27,22 @@ implement<Order> Area for Square<Order> {
 }
 
 function doubled(size: size) -> int {
-    let other: size = size;
+    own other: size = size;
     size + other
 }
 
 function first_of<Order>(values: Order[]) -> Order? {
-    let one: Order? = values.at(0);
+    own one: Order? = values.at(0);
     one
 }
 
 function facts() -> string {
-    let square = Square<int> { side: 3 };
+    own square = Square<int> { side: 3 };
     `${square} ${square.area()} ${doubled(2)} ${first_of<int>([7]) ?? 0}`
 }
 
 macro function computed(f: ast.Function) -> ast.Item[] {
-    let text = facts();
+    own text = facts();
     [f.with_body(quote { $text })]
 }
 
@@ -57,18 +57,18 @@ test "a macro computes what the program does" {
 }
 
 macro function spliced(f: ast.Function) -> ast.Item[] {
-    let type = f.returns;
-    let below = -2;
-    let body = f.body;
+    own type = f.returns;
+    own below = -2;
+    own body = f.body;
     [
         f.with_body(quote {
-            let list: $type[] = [$below];
-            let one: $type? = list.at(0);
-            let of: int | string = 5 - $below;
-            let twice = (of: int) -> { of * 2 };
+            own list: $type[] = [$below];
+            own one: $type? = list.at(0);
+            own of: int | string = 5 - $below;
+            own twice = (of: int) -> { of * 2 };
             match (of) {
-                let of: int => twice(of) + $body,
-                let of: string => 0,
+                own of: int => twice(of) + $body,
+                own of: string => 0,
             }
         }),
     ]
@@ -86,7 +86,7 @@ test "values and types go into a quote as they are" {
 
 /// Changes a copy in place.
 macro function twin(f: ast.Function) -> ast.Item[] {
-    let other = f.with_name(`${f.name}_twin`);
+    own other = f.with_name(`${f.name}_twin`);
     other.params[0].default = ast.Expr.new("10 // ten");
     [f, other]
 }

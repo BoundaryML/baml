@@ -28,13 +28,13 @@ interface Launchable {
 }
 implements Launchable for int[] {
     function iter(self) -> int {
-        let child = spawn { self.push(1) };
+        own child = spawn { self.push(1) };
         0
     }
 }
 function main() -> int {
-    let xs = [1];
-    let result = Launchable.iter(xs);
+    own xs = [1];
+    own result = Launchable.iter(xs);
     xs.push(2);
     result
 }
@@ -48,10 +48,10 @@ function main() -> int {
 fn reassigned_iterator_parameter_calls_escape() {
     let source = r#"
 function consume(it: baml.iter.Iterator<Item = int, Error = never>) -> int {
-    let before = it.next();
-    let xs = [1];
+    own before = it.next();
+    own xs = [1];
     it = xs.iter();
-    let after = it.next();
+    own after = it.next();
     0
 }
 "#;
@@ -210,7 +210,7 @@ fn dependency_calls_are_seen_through() {
         r#"
 function fresh() -> int[] { [1] }
 function read(xs: int[]) -> int { xs[0] }
-function publish(xs: int[]) -> int { let child = spawn { xs.length() }; await child }
+function publish(xs: int[]) -> int { own child = spawn { xs.length() }; await child }
 "#,
     );
     let file = db.file(
@@ -220,10 +220,10 @@ function recurse(xs: int[], n: int) -> int {
     if (n > 0) { recurse(xs, n - 1) } else { dep.read(xs) }
 }
 function main() -> int {
-    let made = dep.fresh();
-    let passed = [2];
-    let recursive = [3];
-    let published = [4];
+    own made = dep.fresh();
+    own passed = [2];
+    own recursive = [3];
+    own published = [4];
     dep.publish(published);
     dep.read(passed) + recurse(recursive, 1) + made[0] + passed[0] + recursive[0]
 }
@@ -246,7 +246,7 @@ fn fresh_array_built_and_read_is_thread_local() {
     assert_locality(
         r#"
 function main() -> int {
-  let xs = [1, 2];
+  own xs = [1, 2];
   xs.push(3);
   xs[0] + xs.length()
 }
@@ -261,9 +261,9 @@ fn iterated_array_is_shared() {
     assert_locality(
         r#"
 function main() -> int {
-  let xs = [1, 2];
-  let total = 0;
-  for (let x in xs) { total += x; }
+  own xs = [1, 2];
+  own total = 0;
+  for (own x in xs) { total += x; }
   total
 }
 "#,
@@ -277,7 +277,7 @@ fn returning_an_object_keeps_it_thread_local() {
     assert_locality(
         r#"
 function main() -> int[] {
-  let xs = [1];
+  own xs = [1];
   xs[0] = 2;
   xs
 }
@@ -292,7 +292,7 @@ fn parameters_are_shared() {
     assert_locality(
         r#"
 function main(ys: int[]) -> int {
-  let zs = ys;
+  own zs = ys;
   zs[0]
 }
 "#,
@@ -305,7 +305,7 @@ function main(ys: int[]) -> int {
 /// A callee that hands its argument to another task: a leak however precise
 /// the analysis of builtins becomes.
 const LEAK: &str =
-    "function keep(xs: int[]) -> int { let child = spawn { xs.length() }; await child }";
+    "function keep(xs: int[]) -> int { own child = spawn { xs.length() }; await child }";
 
 #[test]
 fn passing_to_a_leaking_call_shares_every_alias() {
@@ -314,8 +314,8 @@ fn passing_to_a_leaking_call_shares_every_alias() {
             r#"
 {LEAK}
 function main() -> int {{
-  let xs = [1];
-  let alias = xs;
+  own xs = [1];
+  own alias = xs;
   keep(alias)
 }}
 "#
@@ -333,7 +333,7 @@ class Box {
   items: int[]
 }
 function main(b: Box) -> int {
-  let xs = [1];
+  own xs = [1];
   b.items = xs;
   xs[0]
 }
@@ -351,8 +351,8 @@ class Box {
   items: int[]
 }
 function main() -> int {
-  let xs = [1];
-  let b = Box { items: xs };
+  own xs = [1];
+  own b = Box { items: xs };
   b.items[0] + xs[0]
 }
 "#,
@@ -368,9 +368,9 @@ fn leaking_a_loaded_element_shares_what_was_stored() {
             r#"
 {LEAK}
 function main() -> int {{
-  let inner = [1];
-  let outer = [inner];
-  let again = outer[0];
+  own inner = [1];
+  own outer = [inner];
+  own again = outer[0];
   keep(again)
 }}
 "#
@@ -385,7 +385,7 @@ fn pushing_onto_a_shared_array_shares_the_item() {
     assert_locality(
         r#"
 function main(out: int[][]) -> int {
-  let xs = [1];
+  own xs = [1];
   out.push(xs);
   xs[0]
 }
@@ -404,8 +404,8 @@ class Point {
   function get(self) -> int { self.x }
 }
 function main() -> int {
-  let p = Point { x: 1 };
-  let q = Point { x: 2 };
+  own p = Point { x: 1 };
+  own q = Point { x: 2 };
   q.x = 3;
   p.get() + q.x
 }
@@ -420,8 +420,8 @@ fn closures_share_what_they_capture() {
     assert_locality(
         r#"
 function main() -> int {
-  let xs = [1];
-  let f = () -> int { xs[0] };
+  own xs = [1];
+  own f = () -> int { xs[0] };
   f()
 }
 "#,
@@ -436,9 +436,9 @@ fn spawned_work_shares_its_plan() {
         r#"
 function first(xs: int[]) -> int { xs[0] }
 function main() -> int {
-  let xs = [1];
-  let ys = [2];
-  let f = spawn { first(xs) };
+  own xs = [1];
+  own ys = [2];
+  own f = spawn { first(xs) };
   ys[0] + await f
 }
 "#,
@@ -452,7 +452,7 @@ fn thrown_values_are_shared() {
     assert_locality(
         r#"
 function main() -> int {
-  let xs = [1];
+  own xs = [1];
   if (xs[0] > 0) { throw xs; }
   0
 }
@@ -467,7 +467,7 @@ fn string_keyed_maps_stay_thread_local() {
     assert_locality_at_every_level(
         r#"
 function main() -> int {
-  let m = {"a": 1};
+  own m = {"a": 1};
   m["b"] = 2;
   if (m.has("a")) { m["a"] } else { 0 }
 }
@@ -484,8 +484,8 @@ fn map_values_that_leak_share_the_map_contents() {
             r#"
 {LEAK}
 function main() -> int {{
-  let xs = [1];
-  let m = {{"a": xs}};
+  own xs = [1];
+  own m = {{"a": xs}};
   keep(m["a"])
 }}
 "#
@@ -499,9 +499,9 @@ function main() -> int {{
 fn an_iterator_that_leaks_shares_its_array() {
     assert_locality(
         r#"
-function drain<T>(it: T) -> int { let child = spawn { [it].length() }; await child }
+function drain<T>(it: T) -> int { own child = spawn { [it].length() }; await child }
 function main() -> int {
-  let xs = [1, 2];
+  own xs = [1, 2];
   drain(xs.iter())
 }
 "#,
@@ -516,7 +516,7 @@ fn a_callee_that_only_reads_keeps_arguments_thread_local() {
         r#"
 function first(xs: int[]) -> int { xs[0] + xs.length() }
 function main() -> int {
-  let xs = [1];
+  own xs = [1];
   first(xs) + xs[0]
 }
 "#,
@@ -531,7 +531,7 @@ fn a_fresh_return_value_is_thread_local_in_the_caller() {
         r#"
 function make(n: int) -> int[] { [n, n + 1] }
 function main() -> int {
-  let xs = make(1);
+  own xs = make(1);
   xs[0] = 3;
   xs[1]
 }
@@ -549,8 +549,8 @@ fn a_returned_argument_aliases_it_in_the_caller() {
 {LEAK}
 function same(xs: int[]) -> int[] {{ xs }}
 function main() -> int {{
-  let xs = [1];
-  let ys = same(xs);
+  own xs = [1];
+  own ys = same(xs);
   keep(ys)
 }}
 "#
@@ -566,9 +566,9 @@ fn a_callee_that_stores_one_argument_in_another_links_them() {
         r#"
 function put(out: int[][], xs: int[]) -> int { out.push(xs) }
 function main(shared: int[][]) -> int {
-  let xs = [1];
-  let fresh: int[][] = [];
-  let ys = [2];
+  own xs = [1];
+  own fresh: int[][] = [];
+  own ys = [2];
   put(shared, xs);
   put(fresh, ys);
   xs[0] + ys[0]
@@ -587,7 +587,7 @@ function walk(xs: int[], n: int) -> int {
   if (n == 0) { xs[0] } else { walk(xs, n - 1) }
 }
 function main() -> int {
-  let xs = [1];
+  own xs = [1];
   walk(xs, 3)
 }
 "#,
@@ -602,14 +602,14 @@ fn a_recursive_callee_that_spawns_at_its_base_case_shares_arguments() {
         r#"
 function walk(xs: int[], n: int) -> int {
   if (n == 0) {
-    let child = spawn { xs.length() };
+    own child = spawn { xs.length() };
     await child
   } else {
     walk(xs, n - 1)
   }
 }
 function main() -> int {
-  let xs = [1];
+  own xs = [1];
   walk(xs, 3)
 }
 "#,
@@ -627,15 +627,15 @@ function even(xs: int[], n: int) -> int {
 }
 function odd(xs: int[], n: int) -> int {
   if (n == 0) {
-    let child = spawn { xs.length() };
+    own child = spawn { xs.length() };
     await child
   } else {
     even(xs, n - 1)
   }
 }
 function main() -> int {
-  let xs = [1];
-  let ys = [2];
+  own xs = [1];
+  own ys = [2];
   even(xs, 3) + ys[0]
 }
 "#,
@@ -652,7 +652,7 @@ fn leaks_compose_through_calls() {
 {LEAK}
 function forward(xs: int[]) -> int {{ keep(xs) }}
 function main() -> int {{
-  let xs = [1];
+  own xs = [1];
   forward(xs)
 }}
 "#
@@ -674,8 +674,8 @@ class Named {{
   items: int[]
 }}
 function main() -> int {{
-  let n = Named {{ name: "a", items: [1] }};
-  let name = n.name;
+  own n = Named {{ name: "a", items: [1] }};
+  own name = n.name;
   shout(name) + shout(n.name) + n.items[0]
 }}
 "#
@@ -693,7 +693,7 @@ class Queue {
   items: int[]
 }
 function main() -> int {
-  let q = Queue { items: [] };
+  own q = Queue { items: [] };
   q.items.push(1);
   q.items.length() + q.items[0]
 }
@@ -710,10 +710,10 @@ fn collected_map_keys_and_values_share_the_entries() {
             r#"
 {LEAK}
 function main() -> int {{
-  let xs = [1];
-  let m = {{"a": xs}};
-  let ks = m.keys().collect();
-  let vs = m.values().collect();
+  own xs = [1];
+  own m = {{"a": xs}};
+  own ks = m.keys().collect();
+  own vs = m.values().collect();
   keep(vs[0]) + ks.length()
 }}
 "#
@@ -730,13 +730,13 @@ fn map_entry_tuple_slots_alias_values_read_through_get() {
     assert_locality(
         r#"
 function main() -> int {
-    let xs = [1];
-    let m: map<string, int[]> = {};
+    own xs = [1];
+    own m: map<string, int[]> = {};
     m.set("a", xs);
-    let pairs = m.entries().collect();
-    let extracted = pairs[0].1;
-    let worker = spawn { extracted.push(3); };
-    let from_get: int[] = m.get("a") else { return 0; };
+    own pairs = m.entries().collect();
+    own extracted = pairs[0].1;
+    own worker = spawn { extracted.push(3); };
+    own from_get: int[] = m.get("a") else { return 0; };
     from_get.push(2);
     await worker;
     xs.length()
@@ -752,13 +752,13 @@ fn native_map_entry_pair_preserves_child_aliases() {
     assert_locality(
         r#"
 function main() -> int {
-    let xs = [1];
-    let m: map<string, int[]> = {};
+    own xs = [1];
+    own m: map<string, int[]> = {};
     m.set("a", xs);
-    let pair: (string, int[]) = m._entry_at(0) else { return 0; };
-    let extracted = pair.1;
-    let worker = spawn { extracted.push(3); };
-    let from_get: int[] = m.get("a") else { return 0; };
+    own pair: (string, int[]) = m._entry_at(0) else { return 0; };
+    own extracted = pair.1;
+    own worker = spawn { extracted.push(3); };
+    own from_get: int[] = m.get("a") else { return 0; };
     from_get.push(2);
     await worker;
     xs.length()
@@ -783,8 +783,8 @@ class Key {
   k: int
 }
 function main(key: Key) -> int {
-  let m: map<Key, int[]> = {};
-  let xs = [1];
+  own m: map<Key, int[]> = {};
+  own xs = [1];
   m[key] = xs;
   xs[0]
 }
@@ -803,9 +803,9 @@ class Node {
   value: int
 }
 function main() -> int {
-  let n = Node { next: null, value: 1 };
-  let m = Node { next: null, value: 2 };
-  let o = Node { next: null, value: 3 };
+  own n = Node { next: null, value: 1 };
+  own m = Node { next: null, value: 2 };
+  own o = Node { next: null, value: 3 };
   if (o.next == null && n != m) { n.value + o.value } else { 0 }
 }
 "#,
@@ -819,10 +819,10 @@ fn fresh_results_of_declared_builtins_are_thread_local() {
     assert_locality(
         r#"
 function main(s: string) -> int {
-  let parts = s.split(",");
-  let cps = s.to_code_points();
-  let xs = [1, 2];
-  let ys = xs.reverse();
+  own parts = s.split(",");
+  own cps = s.to_code_points();
+  own xs = [1, 2];
+  own ys = xs.reverse();
   parts.length() + cps[0] + ys[0] + xs[0]
 }
 "#,
@@ -836,12 +836,12 @@ fn inserting_into_a_shared_array_shares_the_item() {
     assert_locality(
         r#"
 function main(shared: int[][]) -> int {
-  let xs = [1];
-  let ys = [2];
-  let zs = [3];
+  own xs = [1];
+  own ys = [2];
+  own zs = [3];
   shared.insert(xs, 0);
   shared.unshift(ys);
-  let local: int[][] = [];
+  own local: int[][] = [];
   local.insert(zs, 0);
   xs[0] + ys[0] + zs[0] + local.length()
 }
@@ -854,16 +854,16 @@ function main(shared: int[][]) -> int {
 const MASKED: &str = r#"
 function total(xs: int[], ys: int[]) -> int { xs[0] + ys[0] }
 function forward(xs: int[], shared: int[][]) -> int {
-  let mine = [1];
+  own mine = [1];
   shared.push(mine);
   total(xs, [2])
 }
 function leaky(xs: int[]) -> int {
-  let child = spawn { xs.length() };
+  own child = spawn { xs.length() };
   await child
 }
 function main(outside: int[][]) -> int {
-  let xs = [1];
+  own xs = [1];
   forward(xs, outside) + leaky([3])
 }
 "#;
@@ -938,9 +938,9 @@ fn callbacks_share_elements_without_sharing_the_receiver() {
     let source = r#"
 class Item { value: int }
 function main() -> int {
-  let item = Item { value: 1 };
-  let items = [item];
-  let mapped = items.map((x: Item) -> Item { x });
+  own item = Item { value: 1 };
+  own items = [item];
+  own mapped = items.map((x: Item) -> Item { x });
   mapped[0].value + items.length()
 }
 "#;
@@ -965,9 +965,9 @@ fn an_unknown_callback_shares_the_elements_only() {
         r#"
 class Item { value: int }
 function main(f: (x: Item) -> Item) -> int {
-  let item = Item { value: 1 };
-  let items = [item];
-  let mapped = items.map(f);
+  own item = Item { value: 1 };
+  own items = [item];
+  own mapped = items.map(f);
   mapped[0].value + items.length()
 }
 "#,
@@ -984,12 +984,12 @@ fn equality_shares_objects_only_with_objects() {
         r#"
 class Item { value: int }
 function main(other: unknown, text: string) -> bool {
-  let compared = Item { value: 1 };
-  let kept: unknown = compared;
-  let a = kept == other;
-  let plain = Item { value: 2 };
-  let unkept: unknown = plain;
-  let b = unkept == text;
+  own compared = Item { value: 1 };
+  own kept: unknown = compared;
+  own a = kept == other;
+  own plain = Item { value: 2 };
+  own unkept: unknown = plain;
+  own b = unkept == text;
   a && b && compared.value == plain.value
 }
 "#,
@@ -1004,9 +1004,9 @@ fn string_conversion_overrides_share_elements_without_sharing_the_receiver() {
         r#"
 class Item { value: int }
 function main() -> int {
-  let item = Item { value: 1 };
-  let items = [item];
-  let text = items.join(",");
+  own item = Item { value: 1 };
+  own items = [item];
+  own text = items.join(",");
   items.length() + text.length()
 }
 "#,
@@ -1020,8 +1020,8 @@ fn awaited_objects_are_shared() {
     assert_locality(
         r#"
 function main() -> int {
-    let child = spawn { [42] };
-    let xs = await child;
+    own child = spawn { [42] };
+    own xs = await child;
     xs[0]
 }
 "#,
@@ -1034,9 +1034,9 @@ function main() -> int {
 fn global_objects_are_shared() {
     assert_locality(
         r#"
-const SHARED = [42];
+global SHARED = [42];
 function main() -> int {
-    let xs = SHARED;
+    own xs = SHARED;
     xs[0]
 }
 "#,
@@ -1050,7 +1050,7 @@ fn sysop_results_are_shared() {
     assert_locality(
         r#"
 function main() -> bool {
-    let glob = baml.glob.new("*");
+    own glob = baml.glob.new("*");
     glob.matches("file")
 }
 "#,
@@ -1064,9 +1064,9 @@ fn an_uncaptured_alias_of_a_captured_value_is_shared() {
     assert_locality(
         r#"
 function main() -> int {
-    let original = [1];
-    let captured = original;
-    let read = () -> int { captured[0] };
+    own original = [1];
+    own captured = original;
+    own read = () -> int { captured[0] };
     original[0] + read()
 }
 "#,
@@ -1080,14 +1080,14 @@ fn an_explicit_spawn_plan_is_shared() {
     assert_locality(
         r#"
 function main() -> int {
-    let plan = baml.spawn.Plan<int, never> {
+    own plan = baml.spawn.Plan<int, never> {
         body: () -> int throws never { 1 },
         name: null,
         semaphores: [],
         cancel_tokens: [],
         root: false,
     };
-    let child = baml.spawn.__spawn(plan);
+    own child = baml.spawn.__spawn(plan);
     await child
 }
 "#,
@@ -1102,7 +1102,7 @@ fn sysop_arguments_are_shared() {
     assert_locality(
         r#"
 function main() -> int {
-    let options = baml.glob.ScanOptions {
+    own options = baml.glob.ScanOptions {
         cwd: null,
         dot: null,
         absolute: null,
@@ -1110,7 +1110,7 @@ function main() -> int {
         throw_error_on_broken_symlink: null,
         only_files: null,
     };
-    let fresh = baml.glob.ScanOptions {
+    own fresh = baml.glob.ScanOptions {
         cwd: null,
         dot: null,
         absolute: null,
@@ -1120,7 +1120,7 @@ function main() -> int {
     };
     options.dot = true;
     fresh.dot = true;
-    let paths = baml.glob.new("*").scan(options);
+    own paths = baml.glob.new("*").scan(options);
     paths.length()
 }
 "#,
@@ -1145,10 +1145,10 @@ class Plain {
     log: int[],
 }
 function main() -> int {
-    let held = [1];
-    let resource = Resource { log: held };
-    let kept = [2];
-    let plain = Plain { log: kept };
+    own held = [1];
+    own resource = Resource { log: held };
+    own kept = [2];
+    own plain = Plain { log: kept };
     resource.log.push(3);
     plain.log.push(4);
     held[0] + kept[0]
@@ -1175,11 +1175,11 @@ class Resource {
     }
 }
 function abandon(log: int[]) -> void throws never {
-    let resource = Resource { log };
+    own resource = Resource { log };
     resource.log.push(-1);
 }
 function main() -> int {
-    let log: int[] = [];
+    own log: int[] = [];
     abandon(log);
     log.push(1);
     log[0]
@@ -1214,10 +1214,10 @@ class Resource {
         "test.baml",
         r#"
 function main() -> int {
-    let items = [1];
-    let boxed = dep.Box { items };
-    let held = [2];
-    let resource = dep.Resource { items: held };
+    own items = [1];
+    own boxed = dep.Box { items };
+    own held = [2];
+    own resource = dep.Resource { items: held };
     items.push(2);
     held.push(3);
     boxed.items[0] + resource.items[0]
@@ -1236,11 +1236,11 @@ fn review_late_publication_through_returned_alias() {
     assert_locality(
         r#"
 function identity(xs: int[]) -> int[] { xs }
-function publish(xs: int[]) -> void { let child = spawn { xs.push(9) }; }
+function publish(xs: int[]) -> void { own child = spawn { xs.push(9) }; }
 function main() -> int {
-    let xs = [1];
+    own xs = [1];
     xs.push(2);
-    let alias = identity(xs);
+    own alias = identity(xs);
     publish(alias);
     xs[0]
 }
@@ -1255,8 +1255,8 @@ fn review_map_callback_returns_shared_array() {
     assert_locality_at_every_level(
         r#"
 function main(shared: int[]) -> int {
-    let mapped = [1].map((n: int) -> int[] { shared });
-    let item = mapped[0];
+    own mapped = [1].map((n: int) -> int[] { shared });
+    own item = mapped[0];
     item.push(2);
     item[0]
 }
@@ -1270,9 +1270,9 @@ function main(shared: int[]) -> int {
 fn review_defer_publishes_array_after_local_access() {
     assert_locality(
         r#"
-function publish(xs: int[]) -> void { let child = spawn { xs.push(9) }; }
+function publish(xs: int[]) -> void { own child = spawn { xs.push(9) }; }
 function main() -> int {
-    let xs = [1];
+    own xs = [1];
     defer { publish(xs); }
     xs.push(2);
     xs[0]
@@ -1289,8 +1289,8 @@ fn review_a_local_container_can_hold_shared_contents() {
         r#"
 function read(nested: int[][]) -> int { nested[0][0] }
 function main(shared: int[]) -> int {
-    let nested = [shared];
-    let inner = nested[0];
+    own nested = [shared];
+    own inner = nested[0];
     read(nested) + inner[0]
 }
 "#,
@@ -1320,13 +1320,13 @@ fn review_a_callee_that_starts_spawning_shares_its_argument() {
     let mut db = make_db();
     let source = r#"
 function helper(xs: int[]) -> int { xs.length() }
-function main() -> int { let xs = [1]; helper(xs); xs[0] }
+function main() -> int { own xs = [1]; helper(xs); xs[0] }
 "#;
     let file = db.file("test.baml", source);
     assert_program_locality(&Program::of(&db, file), "main", &[("xs", true)]);
     file.set_text(&mut db).to(source.replace(
         "xs.length()",
-        "let child = spawn { xs.push(9) }; xs.length()",
+        "own child = spawn { xs.push(9) }; xs.length()",
     ));
     assert_program_locality(&Program::of(&db, file), "main", &[("xs", false)]);
 }

@@ -6,7 +6,7 @@ class Foo {
 }
 
 function use_method_type_args() -> int {
-  let f = Foo { tag: "x" };
-  let v: int = f.zero<int>() ?? 5;
+  own f = Foo { tag: "x" };
+  own v: int = f.zero<int>() ?? 5;
   v
 }

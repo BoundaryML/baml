@@ -15,7 +15,7 @@ function rtl_pins() -> 42 throws never {
  // ^^^^^^^^^^ 42
 }
 function rtl_nested_widens() -> int[] throws never {
-    let xs = rtl_wrap(7)
+    own xs = rtl_wrap(7)
      // ^^ int[]
     xs
 }

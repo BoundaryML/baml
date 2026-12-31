@@ -17,8 +17,8 @@ type Pet = Cat | Dog | Lizard;
 
 function Describe(pet: Pet) -> string {
   match (pet) {
-    let cat: Cat => cat.name,
-    let dog: Dog => dog.name,
+    own cat: Cat => cat.name,
+    own dog: Dog => dog.name,
     _ => "other pet",
   }
 }

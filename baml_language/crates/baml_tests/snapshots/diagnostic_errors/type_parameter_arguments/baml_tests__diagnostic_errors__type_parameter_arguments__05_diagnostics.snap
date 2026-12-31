@@ -30,7 +30,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `T` expects 0 type argument(s), got 1
     ╭─[main.baml:17:15]
- 17 │     let same: T<int> = t
+ 17 │     own same: T<int> = t
     ·               ──────
     ╰────
 

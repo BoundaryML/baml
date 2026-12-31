@@ -11,8 +11,8 @@
 
 // Bare `break` stops the loop at 6; bare `continue` skips the add for 3.
 function sum_skip_three_break_at_six() -> int {
-    let total = 0;
-    let i = 0;
+    own total = 0;
+    own i = 0;
     while (true) {
         i = i + 1;
         match (i) {
@@ -35,10 +35,10 @@ test "bare_break_and_continue_arms_control_the_loop" {
 // `never` type unifies with the `int` arm, and when it fires control leaves the
 // loop before `step` is used.
 function countdown_sum(start: int) -> int {
-    let total = 0;
-    let i = start;
+    own total = 0;
+    own i = start;
     while (true) {
-        let step = match (i) {
+        own step = match (i) {
             0 => break,
             _ => i,
         };
@@ -56,11 +56,11 @@ test "bare_break_in_value_position_unifies_and_breaks" {
 // The bare `continue` arm in value position: its `never` unifies with the `int`
 // arm, and when it fires the loop restarts without adding.
 function sum_1_to_5_skip_3() -> int {
-    let total = 0;
-    let i = 0;
+    own total = 0;
+    own i = 0;
     while (i < 5) {
         i = i + 1;
-        let add = match (i) {
+        own add = match (i) {
             3 => continue,
             _ => i,
         };

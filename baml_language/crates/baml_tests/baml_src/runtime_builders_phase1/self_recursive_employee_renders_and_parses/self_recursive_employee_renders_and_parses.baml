@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -33,16 +33,16 @@ class ScenarioResult {
 }
 
 function main() -> ScenarioResult {
-    let employee = reflect.Class.builder("Employee");
-    let pending = employee.type();
+    own employee = reflect.Class.builder("Employee");
+    own pending = employee.type();
     employee.field("name", string.type());
     employee.field("manager", pending.optional());
-    let employee_t = employee.build();
-    let type Employee = employee_t;
-    let prompt = Extract_render_prompt<Employee>().text();
-    let value = Extract_parse<Employee>(`{"name":"Ada","manager":{"name":"Grace","manager":null}`);
-    let manager = reflect.Class.get_field<unknown>(value, "manager");
-    let manager_name = reflect.Class.get_field<string>(manager, "name");
+    own employee_t = employee.build();
+    type Employee = employee_t;
+    own prompt = Extract_render_prompt<Employee>().text();
+    own value = Extract_parse<Employee>(`{"name":"Ada","manager":{"name":"Grace","manager":null}`);
+    own manager = reflect.Class.get_field<unknown>(value, "manager");
+    own manager_name = reflect.Class.get_field<string>(manager, "name");
     return ScenarioResult {
         text: prompt
             + "\n<RESULT>"
@@ -54,8 +54,8 @@ function main() -> ScenarioResult {
 }
 
 test "self_recursive_employee_renders_and_parses" {
-    let scenario = main();
-    let result = scenario.text;
+    own scenario = main();
+    own result = scenario.text;
     assert.contains(result, "Employee");
     assert.is_true(result.ends_with("<RESULT>Grace|true"));
     assert.equal(scenario.value, { "name": "Ada", "manager": { "name": "Grace", "manager": null } })

@@ -36,7 +36,7 @@ function unresolved_name_interp() -> string {
 // Segment bodies (`${for}` / `${if}`) are elaborated into the same concat
 // tree; errors inside them must surface too.
 function bad_member_in_for_segment(xs: int[]) -> string {
-    `${for (let x in xs)}${x.bogus()}${endfor}`
+    `${for (own x in xs)}${x.bogus()}${endfor}`
 }
 
 function bad_member_in_if_segment(show: bool) -> string {

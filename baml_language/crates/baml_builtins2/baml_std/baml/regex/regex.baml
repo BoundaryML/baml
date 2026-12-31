@@ -263,17 +263,17 @@ function _replace_literal_with<E>(
     f: (Match) -> string throws E,
     all: bool,
 ) -> string throws E {
-    let length = haystack.length();
-    let width = search.length();
-    let pieces: string[] = [];
-    let pos = 0;
-    let scanning = true;
+    own length = haystack.length();
+    own width = search.length();
+    own pieces: string[] = [];
+    own pos = 0;
+    own scanning = true;
     while (scanning && pos <= length) {
         match (_index_of_from(haystack, search, pos)) {
             null => {
                 scanning = false;
             },
-            let at: int => {
+            own at: int => {
                 pieces.push(haystack.slice(pos, at));
                 pieces.push(f(_literal_match(search, at)));
                 // An empty `search` matches between every pair of characters.
@@ -300,17 +300,17 @@ function _replace_pattern_with<E>(
     f: (Match) -> string throws E,
     all: bool,
 ) -> string throws E {
-    let matches: Match[] = if (all) {
+    own matches: Match[] = if (all) {
         search.match_all(haystack)
     } else {
         match (search.match_once(haystack)) {
             null => [],
-            let first: Match => [first],
+            own first: Match => [first],
         }
     };
-    let pieces: string[] = [];
-    let pos = 0;
-    for (let m in matches) {
+    own pieces: string[] = [];
+    own pos = 0;
+    for (own m in matches) {
         pieces.push(haystack.slice(pos, m.start));
         pieces.push(f(m));
         pos = m.end;
@@ -320,7 +320,7 @@ function _replace_pattern_with<E>(
 }
 
 function _literal_match(text: string, start: int) -> Match throws never {
-    let end = start + text.length();
+    own end = start + text.length();
     Match {
         text: text,
         start: start,

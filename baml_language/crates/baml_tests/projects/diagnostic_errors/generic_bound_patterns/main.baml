@@ -13,7 +13,7 @@ interface DeadMarked {
 // implements `DeadMarked`, so no realization of `T` can match.
 function dead_bounded<T extends DeadMarked>(x: string | int) -> string {
     match (x) {
-        let t: T => "T",
+        own t: T => "T",
         _ => "other",
     }
 }
@@ -27,7 +27,7 @@ class DeadPair<A, B> {
 // refutes the arm against every value of the scrutinee type.
 function dead_inconsistent<T>(x: DeadPair<int, string>) -> string {
     match (x) {
-        let p: DeadPair<T, T> => "pair",
+        own p: DeadPair<T, T> => "pair",
         _ => "other",
     }
 }

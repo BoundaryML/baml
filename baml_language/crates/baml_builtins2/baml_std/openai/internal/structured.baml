@@ -17,20 +17,20 @@ class StructuredOutput {
     /// value that does not fit is `ai.errors.ParseFailed` too, and its
     /// message says where the value is: `... at .meeting.at`.
     function decode(self, provider: string, text: string) -> ai.ParsedOutput {
-        let failed = (message: string) -> ai.errors.ParseFailed {
+        own failed = (message: string) -> ai.errors.ParseFailed {
             ai.errors.ParseFailed {
                 provider: provider,
                 raw_output: text,
                 message: `the structured output does not fit \`${self.output_type.to_string()}\`: ${message}`,
             }
         };
-        let parsed = baml.json.parse(text) catch (e) {
-            let err: baml.json.ParseError => {
+        own parsed = baml.json.parse(text) catch (e) {
+            own err: baml.json.ParseError => {
                 throw failed(err.message);
             },
         };
-        let body = if (self.wrapped) {
-            let object: map<string, baml.json.json> = parsed else {
+        own body = if (self.wrapped) {
+            own object: map<string, baml.json.json> = parsed else {
                 throw failed("expected a JSON object holding `value`");
             };
             if (!object.has("value")) {
@@ -40,9 +40,9 @@ class StructuredOutput {
         } else {
             parsed
         };
-        let type T = self.output_type;
-        let value = sap.coerce<T>(body) catch (e) {
-            let err: baml.errors.ParseError => {
+        type T = self.output_type;
+        own value = sap.coerce<T>(body) catch (e) {
+            own err: baml.errors.ParseError => {
                 throw failed(err.message);
             },
         };
@@ -55,9 +55,9 @@ class StructuredOutput {
 /// one with no JSON form (`baml.json.schema` says why), one that can hold
 /// media, and one with a map in it.
 function structured_output(output_type: reflect.Type, provider: string) -> StructuredOutput {
-    let type_name = output_type.to_string();
-    let reaches_media = ai.internal.reaches_media(output_type) catch (e) {
-        let err: baml.errors.Unsupported => {
+    own type_name = output_type.to_string();
+    own reaches_media = ai.internal.reaches_media(output_type) catch (e) {
+        own err: baml.errors.Unsupported => {
             throw _reject(
                 provider,
                 `structured outputs cannot describe \`${type_name}\`: ${err.message}`,
@@ -70,37 +70,37 @@ function structured_output(output_type: reflect.Type, provider: string) -> Struc
             `structured outputs cannot hold \`${type_name}\`: it can hold media, and a model returns the media it generates as content of its own, not inside JSON`,
         );
     }
-    let lowered = baml.json.schema(output_type, naming = baml.json.Naming.Aliased) catch (e) {
-        let err: baml.errors.Unsupported => {
+    own lowered = baml.json.schema(output_type, naming = baml.json.Naming.Aliased) catch (e) {
+        own err: baml.errors.Unsupported => {
             throw _reject(
                 provider,
                 `structured outputs cannot describe \`${type_name}\`: ${err.message}`,
             );
         },
     };
-    let top: map<string, baml.json.json> = lowered else {
+    own top: map<string, baml.json.json> = lowered else {
         throw _reject(
             provider,
             `structured outputs cannot describe \`${type_name}\`: its schema is not an object`,
         );
     };
-    let wrapped = !_is_object_schema(top);
-    let schema: baml.json.json = if (wrapped) {
-        let inner: map<string, baml.json.json> = {};
-        for (let (let key, let entry_value) in top.entries()) {
+    own wrapped = !_is_object_schema(top);
+    own schema: baml.json.json = if (wrapped) {
+        own inner: map<string, baml.json.json> = {};
+        for (own (key, entry_value) in top.entries()) {
             if (key != "$defs") {
-                let _ = inner.set(key, entry_value);
+                own _ = inner.set(key, entry_value);
             }
         }
-        let properties: map<string, baml.json.json> = { "value": inner };
-        let wrapper: map<string, baml.json.json> = {
+        own properties: map<string, baml.json.json> = { "value": inner };
+        own wrapper: map<string, baml.json.json> = {
             "type": "object",
             "properties": properties,
             "required": ["value"],
             "additionalProperties": false,
         };
         if (top.has("$defs")) {
-            let _ = wrapper.set("$defs", top.get("$defs"));
+            own _ = wrapper.set("$defs", top.get("$defs"));
         }
         wrapper
     } else {
@@ -118,7 +118,7 @@ function _is_object_schema(schema: map<string, baml.json.json>) -> bool {
         return false;
     }
     match (schema.get("type")) {
-        let kind: string => kind == "object",
+        own kind: string => kind == "object",
         _ => false,
     }
 }
@@ -135,36 +135,36 @@ function _is_object_schema(schema: map<string, baml.json.json>) -> bool {
 ///   * a map (an object with schema-valued `additionalProperties`, or
 ///     `propertyNames`) is rejected: strict mode has no form for one.
 ///
-/// Only the keywords that hold schemas are walked. `enum` and `const` hold
+/// Only the keywords that hold schemas are walked. `enum` and `global` hold
 /// values, and are copied as they are.
 function _strict(schema: baml.json.json, type_name: string, provider: string) -> baml.json.json {
-    let object: map<string, baml.json.json> = schema else {
+    own object: map<string, baml.json.json> = schema else {
         return schema;
     };
-    let out: map<string, baml.json.json> = {};
-    for (let (let key, let value) in object.entries()) {
-        let rewritten: baml.json.json = match (key) {
+    own out: map<string, baml.json.json> = {};
+    for (own (key, value) in object.entries()) {
+        own rewritten: baml.json.json = match (key) {
             "properties" | "$defs" => {
-                let members: map<string, baml.json.json> = value else {
+                own members: map<string, baml.json.json> = value else {
                     throw _reject(
                         provider,
                         `structured outputs cannot describe \`${type_name}\`: \`${key}\` is not an object`,
                     );
                 };
-                let walked: map<string, baml.json.json> = {};
-                for (let (let name, let entry_value) in members.entries()) {
-                    let _ = walked.set(name, _strict(entry_value, type_name, provider));
+                own walked: map<string, baml.json.json> = {};
+                for (own (name, entry_value) in members.entries()) {
+                    own _ = walked.set(name, _strict(entry_value, type_name, provider));
                 }
                 walked
             },
             "anyOf" => {
-                let members: baml.json.json[] = value else {
+                own members: baml.json.json[] = value else {
                     throw _reject(
                         provider,
                         `structured outputs cannot describe \`${type_name}\`: \`anyOf\` is not a list`,
                     );
                 };
-                let walked: baml.json.json[] =
+                own walked: baml.json.json[] =
                     members.map((member) -> { _strict(member, type_name, provider) });
                 walked
             },
@@ -186,32 +186,32 @@ function _strict(schema: baml.json.json, type_name: string, provider: string) ->
             },
             _ => value,
         };
-        let _ = out.set(key, rewritten);
+        own _ = out.set(key, rewritten);
     }
 
     if (_is_object_type(out.get("type"))) {
-        let properties: map<string, baml.json.json> = match (out.get("properties")) {
-            let present: map<string, baml.json.json> => present,
+        own properties: map<string, baml.json.json> = match (out.get("properties")) {
+            own present: map<string, baml.json.json> => present,
             _ => {
-                let none: map<string, baml.json.json> = {};
+                own none: map<string, baml.json.json> = {};
                 none
             },
         };
-        let required: baml.json.json[] = [];
-        for (let name in properties.keys()) {
+        own required: baml.json.json[] = [];
+        for (own name in properties.keys()) {
             required.push(name);
         }
-        let _ = out.set("properties", properties);
-        let _ = out.set("required", required);
-        let _ = out.set("additionalProperties", false);
+        own _ = out.set("properties", properties);
+        own _ = out.set("required", required);
+        own _ = out.set("additionalProperties", false);
     }
 
     if (out.has("$ref") && out.length() > 1) {
-        let reference: map<string, baml.json.json> = { "$ref": out.get("$ref") };
-        let wrapped: map<string, baml.json.json> = { "anyOf": [reference] };
-        for (let (let key, let entry_value) in out.entries()) {
+        own reference: map<string, baml.json.json> = { "$ref": out.get("$ref") };
+        own wrapped: map<string, baml.json.json> = { "anyOf": [reference] };
+        for (own (key, entry_value) in out.entries()) {
             if (key != "$ref") {
-                let _ = wrapped.set(key, entry_value);
+                own _ = wrapped.set(key, entry_value);
             }
         }
         return wrapped;
@@ -221,8 +221,8 @@ function _strict(schema: baml.json.json, type_name: string, provider: string) ->
 
 function _is_object_type(kind: baml.json.json) -> bool {
     match (kind) {
-        let one: string => one == "object",
-        let many: baml.json.json[] => { many.some((member) -> { member == "object" }) },
+        own one: string => one == "object",
+        own many: baml.json.json[] => { many.some((member) -> { member == "object" }) },
         _ => false,
     }
 }
@@ -243,7 +243,7 @@ function with_structured_output(
     ) {
         return turn;
     }
-    let text = turn.terminal_text() ?? "";
+    own text = turn.terminal_text() ?? "";
     ai.ModelTurn {
         ...turn,
         parsed_output: structured.decode(provider, text),

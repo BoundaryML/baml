@@ -6,6 +6,7 @@ use baml_compiler2_hir::{
 };
 use baml_compiler2_hir_ty::tags::{TagPosition, class_implements_tag, mounted_tag_classes};
 use baml_type::DeclName;
+use baml_words::GLOBAL;
 
 use super::{completions::Completions, context::ItemContainer};
 use crate::symbols;
@@ -20,7 +21,6 @@ const TOP_LEVEL: &[(&str, &str)] = &[
         "implement ${1:Interface} for ${2:Type} {\n\t$0\n}",
     ),
     ("type", "type ${1:Name} = $0"),
-    ("const", "const ${1:name} = $0;"),
     ("test", "test \"${1:name}\" {\n\t$0\n}"),
     ("testset", "testset \"${1:name}\" {\n\t$0\n}"),
 ];
@@ -56,6 +56,9 @@ pub(crate) fn complete_items(container: ItemContainer, out: &mut Completions<'_>
     };
     for (keyword, snippet) in declarations {
         out.add_declaration(keyword, snippet);
+    }
+    if let ItemContainer::TopLevel = container {
+        out.add_declaration(GLOBAL, &format!("{GLOBAL} ${{1:name}} = $0;"));
     }
 }
 

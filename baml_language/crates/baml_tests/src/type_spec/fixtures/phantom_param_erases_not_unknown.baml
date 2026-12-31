@@ -11,7 +11,7 @@ class Phantom<T> {
 }
 
 function main() -> string throws never {
-    let p = Phantom { label: "hi" };
+    own p = Phantom { label: "hi" };
      // ^ user.Phantom<!error>
     p.label
 }

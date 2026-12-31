@@ -1,1 +1,1 @@
-const TOTAL = { let a = 1; a + 2 };
+global TOTAL = { own a = 1; a + 2 };

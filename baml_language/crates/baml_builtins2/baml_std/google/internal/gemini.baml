@@ -243,20 +243,20 @@ function _gm_strip_nulls(value: baml.json.json, opaque: bool) -> baml.json.json 
         return value;
     }
     match (value) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let entry) in object.entries()) {
+        own object: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
+            for (own (key, entry) in object.entries()) {
                 match (entry) {
                     null => null,
                     _ => {
-                        let _ = out.set(key, _gm_strip_nulls(entry, _gm_is_opaque_key(key)));
+                        own _ = out.set(key, _gm_strip_nulls(entry, _gm_is_opaque_key(key)));
                         null
                     },
                 };
             }
             out
         },
-        let items: baml.json.json[] => { items.map((item) -> { _gm_strip_nulls(item, false) }) },
+        own items: baml.json.json[] => { items.map((item) -> { _gm_strip_nulls(item, false) }) },
         _ => value,
     }
 }
@@ -281,10 +281,10 @@ function _gm_encode_query(value: string) -> string {
 }
 
 function _gm_apply_query(url: string, params: map<string, string>?) -> string {
-    if let items: map<string, string> = params {
-        let out = url;
-        for (let (let name, let entry_value) in items.entries()) {
-            let separator = if (out.includes("?")) { "&" } else { "?" };
+    if own items: map<string, string> = params {
+        own out = url;
+        for (own (name, entry_value) in items.entries()) {
+            own separator = if (out.includes("?")) { "&" } else { "?" };
             out = `${out}${separator}${_gm_encode_query(name)}=${_gm_encode_query(entry_value)}`;
         }
         out
@@ -300,9 +300,9 @@ function _gm_apply_headers(
     headers: map<string, string>,
     extra: map<string, string>?,
 ) -> map<string, string> {
-    if let items: map<string, string> = extra {
-        for (let (let name, let entry_value) in items.entries()) {
-            let _ = headers.set(name.to_lower_case(), entry_value);
+    if own items: map<string, string> = extra {
+        for (own (name, entry_value) in items.entries()) {
+            own _ = headers.set(name.to_lower_case(), entry_value);
         }
         headers
     } else {
@@ -370,13 +370,13 @@ function _gm_mime_for_uri(url: string, mime: string) -> string? {
 }
 
 function _gm_media_part(media: ai.MediaPart, fetch_url: bool, preview: bool = false) -> GmPart {
-    let source = _gm_media_url(media);
-    let passthrough = if let url: string = source {
+    own source = _gm_media_url(media);
+    own passthrough = if own url: string = source {
         _gm_is_provider_uri(url)
     } else {
         false
     };
-    let resolved = if (preview) {
+    own resolved = if (preview) {
         ai.wire.resolve_media_preview(media)
     } else {
         ai.wire.resolve_media(media, fetch_url && !passthrough)
@@ -387,7 +387,7 @@ function _gm_media_part(media: ai.MediaPart, fetch_url: bool, preview: bool = fa
             detail: "the Gemini Developer API requires downloaded URL media bytes during request preview",
         };
     }
-    if let url: string = resolved.url {
+    if own url: string = resolved.url {
         GmPart.of_file_data(GmFileData {
             mimeType: _gm_mime_for_uri(url, resolved.mime_type),
             fileUri: url,
@@ -413,8 +413,8 @@ function _gm_media_part(media: ai.MediaPart, fetch_url: bool, preview: bool = fa
 /// go in `functionResponse.parts` (`lower_journal`).
 function _lower_block(block: ai.content.Block, fetch_url: bool, preview: bool = false) -> GmPart {
     match (block) {
-        let text: ai.content.Text => GmPart.of_text(text.text),
-        let media: ai.content.Media => _gm_media_part(media.media, fetch_url, preview = preview),
+        own text: ai.content.Text => GmPart.of_text(text.text),
+        own media: ai.content.Media => _gm_media_part(media.media, fetch_url, preview = preview),
     }
 }
 
@@ -423,8 +423,8 @@ function _lower_blocks(
     fetch_url: bool,
     preview: bool = false,
 ) -> GmPart[] {
-    let parts: GmPart[] = [];
-    for (let block in blocks) {
+    own parts: GmPart[] = [];
+    for (own block in blocks) {
         parts.push(_lower_block(block, fetch_url, preview = preview));
     }
     parts
@@ -436,17 +436,17 @@ class Prompt {
 }
 
 function lower_prompt(prompt: ai.Prompt, fetch_url: bool = true, preview: bool = false) -> Prompt {
-    let system_parts: GmPart[] = [];
-    let contents: GmContent[] = [];
-    for (let message in prompt.messages()) {
-        let parts = _lower_blocks(ai.wire.prompt_blocks(message), fetch_url, preview = preview);
+    own system_parts: GmPart[] = [];
+    own contents: GmContent[] = [];
+    for (own message in prompt.messages()) {
+        own parts = _lower_blocks(ai.wire.prompt_blocks(message), fetch_url, preview = preview);
         if (message.role == "system") {
-            for (let part in parts) {
+            for (own part in parts) {
                 system_parts.push(part);
             }
             null
         } else {
-            let role = if (message.role == "assistant") {
+            own role = if (message.role == "assistant") {
                 "model"
             } else {
                 "user"
@@ -492,7 +492,7 @@ function _gm_sig_marker() -> string {
 }
 
 function _gm_encode_call_id(id: string, signature: string?) -> string {
-    if let sig: string = signature {
+    if own sig: string = signature {
         `${id}${_gm_sig_marker()}${sig}`
     } else {
         id
@@ -500,8 +500,8 @@ function _gm_encode_call_id(id: string, signature: string?) -> string {
 }
 
 function _gm_call_id_signature(id: string) -> string? {
-    let marker = _gm_sig_marker();
-    if let at: int = id.index_of(marker) {
+    own marker = _gm_sig_marker();
+    if own at: int = id.index_of(marker) {
         id.slice(at + marker.length(), id.length())
     } else {
         null
@@ -514,11 +514,11 @@ function _gm_call_id_signature(id: string) -> string? {
 /// parts, matching how Gemini expects results for a multi-call turn. Gemini
 /// correlates results by tool NAME, not id (`ai.wire.tool_name`).
 function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) -> GmContent[] {
-    let contents: GmContent[] = [];
-    let pending: GmPart[] = [];
-    for (let e in j.entries()) {
+    own contents: GmContent[] = [];
+    own pending: GmPart[] = [];
+    for (own e in j.entries()) {
         match (e) {
-            let u: ai.events.UserMessage => {
+            own u: ai.events.UserMessage => {
                 if (pending.length() > 0) {
                     contents.push(GmContent {
                         role: "user",
@@ -529,7 +529,7 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                 } else {
                     null
                 };
-                let parts = _lower_blocks(u.content, fetch_url, preview = preview);
+                own parts = _lower_blocks(u.content, fetch_url, preview = preview);
                 if (parts.length() > 0) {
                     contents.push(GmContent {
                         role: "user",
@@ -538,7 +538,7 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                 }
                 null
             },
-            let a: ai.events.AssistantMessage => {
+            own a: ai.events.AssistantMessage => {
                 if (pending.length() > 0) {
                     contents.push(GmContent {
                         role: "user",
@@ -549,14 +549,14 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                 } else {
                     null
                 };
-                let parts: GmPart[] = [];
-                for (let b in a.content) {
+                own parts: GmPart[] = [];
+                for (own b in a.content) {
                     match (b) {
-                        let content: ai.content.Block => {
+                        own content: ai.content.Block => {
                             parts.push(_lower_block(content, fetch_url, preview = preview));
                             null
                         },
-                        let use: ai.content.ToolUse => {
+                        own use: ai.content.ToolUse => {
                             parts.push(GmPart.of_function_call(
                                 GmFunctionCall {
                                     name: use.name,
@@ -569,7 +569,7 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                         // Reasoning replay needs the `thoughtSignature` Gemini
                         // issued with the thought, which ai.content.Reasoning
                         // does not carry: it lowers to nothing.
-                        let r: ai.content.Reasoning => null,
+                        own r: ai.content.Reasoning => null,
                     };
                 }
                 if (parts.length() > 0) {
@@ -583,19 +583,19 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                 };
                 null
             },
-            let c: ai.events.ToolCompleted => {
-                let result = "";
-                let media: GmPart[] = [];
-                for (let part in _lower_blocks(c.content, fetch_url, preview = preview)) {
-                    if let text: string = part.text {
+            own c: ai.events.ToolCompleted => {
+                own result = "";
+                own media: GmPart[] = [];
+                for (own part in _lower_blocks(c.content, fetch_url, preview = preview)) {
+                    if own text: string = part.text {
                         result = `${result}${text}`;
                     } else {
                         media.push(part);
                     }
                 }
-                let response: map<string, unknown> = {};
-                let _ = response.set("result", result);
-                let parts: GmPart[]? = if (media.length() > 0) { media } else { null };
+                own response: map<string, unknown> = {};
+                own _ = response.set("result", result);
+                own parts: GmPart[]? = if (media.length() > 0) { media } else { null };
                 pending.push(GmPart.of_function_response(GmFunctionResponse {
                     name: ai.wire.tool_name(j, c.id) ?? "",
                     response: response,
@@ -603,9 +603,9 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                 }));
                 null
             },
-            let f: ai.events.ToolFailed => {
-                let response: map<string, unknown> = {};
-                let _ = response.set("error", f.message);
+            own f: ai.events.ToolFailed => {
+                own response: map<string, unknown> = {};
+                own _ = response.set("error", f.message);
                 pending.push(GmPart.of_function_response(GmFunctionResponse {
                     name: ai.wire.tool_name(j, f.id) ?? "",
                     response: response,
@@ -646,11 +646,11 @@ function gemini_build_body(
     fetch_url: bool = true,
     preview: bool = false,
 ) -> string {
-    let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
-    let lowered = lower_prompt(prompt, fetch_url = fetch_url, preview = preview);
-    let contents = lowered.contents;
-    let journal = ai.wire.sanitize_for_client(input.journal, provider, requested_model);
-    for (let item in lower_journal(journal, fetch_url, preview = preview)) {
+    own prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
+    own lowered = lower_prompt(prompt, fetch_url = fetch_url, preview = preview);
+    own contents = lowered.contents;
+    own journal = ai.wire.sanitize_for_client(input.journal, provider, requested_model);
+    for (own item in lower_journal(journal, fetch_url, preview = preview)) {
         contents.push(item);
     }
 
@@ -658,8 +658,8 @@ function gemini_build_body(
     // system-only / assistant-first shape, move the system parts into a
     // leading user content instead of sending an invalid request; otherwise
     // keep the authored system role in `systemInstruction`.
-    let system: GmContent? = null;
-    let first_role = contents.at(0)?.role ?? "";
+    own system: GmContent? = null;
+    own first_role = contents.at(0)?.role ?? "";
     if (first_role != "user" && lowered.system_parts.length() > 0) {
         contents = [
             GmContent {
@@ -691,11 +691,11 @@ function gemini_build_body(
         };
     }
 
-    let tools: GmTool[]? = null;
-    let tool_config: GmToolConfig? = null;
+    own tools: GmTool[]? = null;
+    own tool_config: GmToolConfig? = null;
     if (!input.toolbox.is_empty()) {
-        let declarations: GmFunctionDeclaration[] = [];
-        for (let t in input.toolbox.list()) {
+        own declarations: GmFunctionDeclaration[] = [];
+        for (own t in input.toolbox.list()) {
             declarations.push(GmFunctionDeclaration {
                 name: t.name,
                 description: t.description,
@@ -715,7 +715,7 @@ function gemini_build_body(
         null
     };
 
-    let request = GmGenerateContentRequest {
+    own request = GmGenerateContentRequest {
         contents: contents,
         systemInstruction: system,
         tools: tools,
@@ -723,7 +723,7 @@ function gemini_build_body(
         generationConfig: generation_config,
         safetySettings: safety_settings,
     };
-    let base = _gm_strip_nulls(baml.json.from(request), false);
+    own base = _gm_strip_nulls(baml.json.from(request), false);
     baml.json.stringify(ai.wire.merge_request_body(base, request_body))
 }
 
@@ -740,7 +740,7 @@ function gemini_method(stream: bool) -> string {
 /// supported way to build one (a primitive media value is not assignable to a
 /// baml.media.* field).
 function _gm_output_media(mime: string, data: string) -> ai.content.Media {
-    let value: image | audio | video | pdf = if (mime.starts_with("audio/")) {
+    own value: image | audio | video | pdf = if (mime.starts_with("audio/")) {
         baml.media.Audio.from_base64(data, mime)
     } else if (mime.starts_with("video/")) {
         baml.media.Video.from_base64(data, mime)
@@ -765,7 +765,7 @@ function _gm_is_blocked(finish: string) -> bool {
 }
 
 function _gm_usage(usage: GmUsageMetadata?) -> ai.events.Usage? {
-    if let um: GmUsageMetadata = usage {
+    if own um: GmUsageMetadata = usage {
         ai.events.Usage {
             input_tokens: um.promptTokenCount,
             output_tokens: um.candidatesTokenCount,
@@ -793,12 +793,12 @@ function parse(resp: GmResponse, seq: int, provider: string = "google") -> ai.Mo
     // An error document that reached this far was served with a 2xx status
     // (`ai.wire.send_as` classifies the non-2xx case). Preserve this
     // in-band failure rather than reading a turn out of a body that has none.
-    if let err: GmError = resp.error {
+    if own err: GmError = resp.error {
         throw ai.errors.ProviderError {
             provider: provider,
             message: err.message ?? "the Google request failed",
             error_type: err.status,
-            error_code: if let code: int = err.code {
+            error_code: if own code: int = err.code {
                 code.to_string()
             } else {
                 null
@@ -807,16 +807,16 @@ function parse(resp: GmResponse, seq: int, provider: string = "google") -> ai.Mo
             status_code: null,
         };
     }
-    let content: ai.content.ModelBlock[] = [];
-    let has_call = false;
-    let call_index = 0;
-    let cand: GmCandidate? = resp.candidates?.at(0);
-    let finish = cand?.finishReason ?? "";
-    let parts: GmRespPart[] = cand?.content?.parts ?? [];
-    for (let p in parts) {
-        if let fc: GmRespFunctionCall = p.functionCall {
-            let args: map<string, unknown> = {};
-            if let a: map<string, unknown> = fc.args {
+    own content: ai.content.ModelBlock[] = [];
+    own has_call = false;
+    own call_index = 0;
+    own cand: GmCandidate? = resp.candidates?.at(0);
+    own finish = cand?.finishReason ?? "";
+    own parts: GmRespPart[] = cand?.content?.parts ?? [];
+    for (own p in parts) {
+        if own fc: GmRespFunctionCall = p.functionCall {
+            own args: map<string, unknown> = {};
+            if own a: map<string, unknown> = fc.args {
                 args = a;
             }
             content.push(ai.content.ToolUse {
@@ -827,13 +827,13 @@ function parse(resp: GmResponse, seq: int, provider: string = "google") -> ai.Mo
             call_index += 1;
             has_call = true;
             null
-        } else if let inline: GmRespInlineData = p.inlineData {
+        } else if own inline: GmRespInlineData = p.inlineData {
             content.push(
                 _gm_output_media(inline.mimeType ?? "image/png", inline.data ?? ""),
             );
             null
         } else {
-            if let t: string = p.text {
+            if own t: string = p.text {
                 if (p.thought ?? false) {
                     content.push(ai.content.Reasoning { summary: t });
                     null
@@ -846,7 +846,7 @@ function parse(resp: GmResponse, seq: int, provider: string = "google") -> ai.Mo
             }
         };
     }
-    let blocked = resp.promptFeedback?.blockReason != null;
+    own blocked = resp.promptFeedback?.blockReason != null;
     // Nothing decoded, nothing blocked, and no finish reason to explain it:
     // the response is not a turn. `{}`, `{"candidates":[]}` and a candidate
     // with no content all land here. A finishReason (STOP with empty parts,
@@ -860,7 +860,7 @@ function parse(resp: GmResponse, seq: int, provider: string = "google") -> ai.Mo
             status_code: null,
         };
     }
-    let stop = if (has_call) {
+    own stop = if (has_call) {
         ai.content.StopReason.ToolUse
     } else if (finish == "MAX_TOKENS") {
         ai.content.StopReason.MaxTokens
@@ -889,10 +889,10 @@ function _gm_route_sse_open(
             | baml.panics.Cancelled,
 ) -> baml.http.SseStream {
     open() catch_all (e) {
-        let timeout: baml.errors.Timeout => throw timeout,
-        let cancelled: baml.panics.Cancelled => throw cancelled,
-        let io: baml.errors.Io => throw ai.wire.sse_failure(provider, io),
-        let invalid: baml.errors.InvalidArgument => throw invalid,
+        own timeout: baml.errors.Timeout => throw timeout,
+        own cancelled: baml.panics.Cancelled => throw cancelled,
+        own io: baml.errors.Io => throw ai.wire.sse_failure(provider, io),
+        own invalid: baml.errors.InvalidArgument => throw invalid,
     }
 }
 
@@ -916,15 +916,15 @@ function _gm_open_sse(req: baml.http.Request, provider: string) -> baml.http.Sse
 /// this used to do) turns a cut or a proxy's error page into missing text that
 /// no caller can see.
 function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] {
-    let out: ai.stream.Event[] = [];
-    for (let raw in ai.stream.decode_sse_batch(batch)) {
-        let payload = (raw.data ?? "").trim();
+    own out: ai.stream.Event[] = [];
+    for (own raw in ai.stream.decode_sse_batch(batch)) {
+        own payload = (raw.data ?? "").trim();
         // A comment/keep-alive carries no data; `[DONE]` is not Gemini's
         // spelling but a proxy in front of it may add one.
         if (payload == "" || payload == "[DONE]") {
             null
         } else {
-            let resp: GmResponse = baml.json.decode<GmResponse>(payload) catch_all (e) {
+            own resp: GmResponse = baml.json.decode<GmResponse>(payload) catch_all (e) {
                 _ => {
                     throw ai.errors.InvalidResponse {
                         provider: provider,
@@ -934,12 +934,12 @@ function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] 
                     };
                 },
             };
-            if let err: GmError = resp.error {
+            if own err: GmError = resp.error {
                 throw ai.errors.ProviderError {
                     provider: provider,
                     message: err.message ?? "the Google stream failed",
                     error_type: err.status,
-                    error_code: if let code: int = err.code {
+                    error_code: if own code: int = err.code {
                         code.to_string()
                     } else {
                         null
@@ -948,10 +948,10 @@ function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] 
                     status_code: null,
                 };
             }
-            let cand: GmCandidate? = resp.candidates?.at(0);
-            let parts: GmRespPart[] = cand?.content?.parts ?? [];
-            for (let p in parts) {
-                if let t: string = p.text {
+            own cand: GmCandidate? = resp.candidates?.at(0);
+            own parts: GmRespPart[] = cand?.content?.parts ?? [];
+            for (own p in parts) {
+                if own t: string = p.text {
                     if (p.thought ?? false) {
                         if (t != "") {
                             out.push(ai.stream.ContentSeen {});
@@ -968,9 +968,9 @@ function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] 
                     null
                 };
             }
-            let finish = cand?.finishReason ?? "";
-            let blocked = resp.promptFeedback?.blockReason != null;
-            let stop: ai.content.StopReason? = if (finish == "MAX_TOKENS") {
+            own finish = cand?.finishReason ?? "";
+            own blocked = resp.promptFeedback?.blockReason != null;
+            own stop: ai.content.StopReason? = if (finish == "MAX_TOKENS") {
                 ai.content.StopReason.MaxTokens
             } else if (blocked || _gm_is_blocked(finish)) {
                 ai.content.StopReason.Refused
@@ -979,7 +979,7 @@ function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] 
             } else {
                 null
             };
-            let usage: GmUsageMetadata? = resp.usageMetadata;
+            own usage: GmUsageMetadata? = resp.usageMetadata;
             if (stop != null || usage != null) {
                 out.push(ai.stream.TurnMeta {
                     stop_reason: stop,
@@ -1021,7 +1021,7 @@ function _request(
     stream: bool,
     preview: bool = false,
 ) -> baml.http.Request {
-    let body = gemini_build_body(
+    own body = gemini_build_body(
         input,
         "google",
         c.model,
@@ -1037,20 +1037,20 @@ function _request(
         c.request_body,
         preview = preview,
     );
-    let base = c.resolved_base_url() ?? "https://generativelanguage.googleapis.com/v1beta";
-    let url = _gm_apply_query(
+    own base = c.resolved_base_url() ?? "https://generativelanguage.googleapis.com/v1beta";
+    own url = _gm_apply_query(
         `${base}/models/${c.model}${gemini_method(stream)}`,
         c.query_params,
     );
-    let headers: map<string, string> = { "content-type": "application/json" };
-    let with_user = _gm_apply_headers(headers, c.headers);
+    own headers: map<string, string> = { "content-type": "application/json" };
+    own with_user = _gm_apply_headers(headers, c.headers);
     if (!preview || with_user.get("x-goog-api-key") == null) {
-        let api_key = if (preview) {
+        own api_key = if (preview) {
             "<PREVIEW>"
         } else {
             c.resolved_api_key()
         };
-        let _ = with_user.set("x-goog-api-key", api_key);
+        own _ = with_user.set("x-goog-api-key", api_key);
     }
     baml.http.Request {
         method: "POST",
@@ -1064,9 +1064,9 @@ function gemini_invoke(c: root.GeminiClient, input: ai.ModelTurnInput) -> ai.Mod
     // ai.Journal position before this turn commits; the ai.AssistantMessage
     // the runner appends will land at this index, so ids synthesized
     // from it are stable across re-renders.
-    let seq = input.journal.entries().length();
-    let req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(render(c, input));
-    let sent = ai.wire.send_as_with_wire<GmResponse>(
+    own seq = input.journal.entries().length();
+    own req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(render(c, input));
+    own sent = ai.wire.send_as_with_wire<GmResponse>(
         req,
         ai.events.ModelKey {
             provider: c.provider(),
@@ -1091,11 +1091,11 @@ function gemini_invoke_stream(
     c: root.GeminiClient,
     input: ai.ModelTurnInput,
 ) -> ai.stream.TurnStream {
-    let limits = ai.LlmTimeoutOptions._resolve(c.timeout);
-    let req = limits._apply(_request(c, input, true));
-    let started = baml.time.Instant.now();
-    let sse = _gm_open_sse(req, "google");
-    let stream = ai.stream.TurnStream.from_sse(
+    own limits = ai.LlmTimeoutOptions._resolve(c.timeout);
+    own req = limits._apply(_request(c, input, true));
+    own started = baml.time.Instant.now();
+    own sse = _gm_open_sse(req, "google");
+    own stream = ai.stream.TurnStream.from_sse(
         sse,
         (batch: string) -> {
             _decode_batch(batch) catch_all (e) {
@@ -1106,7 +1106,7 @@ function gemini_invoke_stream(
         timeout_options = limits,
         dispatched = started,
     );
-    let call = ai.events.ModelCall {
+    own call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: c.provider(),
             model: c.model,

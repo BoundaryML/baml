@@ -386,7 +386,7 @@ fn collect_definition_candidates(
         }
         Definition::Function(loc) => item_data::function_data(db, loc).docstring.clone(),
         Definition::TypeAlias(loc) => item_data::type_alias_data(db, loc).docstring.clone(),
-        Definition::Let(_) => None,
+        Definition::Global(_) => None,
     };
 
     out.push(Candidate {
@@ -405,7 +405,7 @@ fn def_kind(def: Definition<'_>) -> DefinitionKind {
         Definition::Interface(_) => DefinitionKind::Interface,
         Definition::TypeAlias(_) => DefinitionKind::TypeAlias,
         Definition::Function(_) => DefinitionKind::Function,
-        Definition::Let(_) => DefinitionKind::Let,
+        Definition::Global(_) => DefinitionKind::Global,
     }
 }
 

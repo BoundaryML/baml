@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
    ╭─[tuples.baml:2:14]
- 2 │     let e = ();
+ 2 │     own e = ();
    ·              ┬
    ·              ╰── expected `expression`, found `')'`
    ╰────
@@ -42,7 +42,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: x
     ╭─[tuples.baml:22:13]
- 22 │     let q: (x: int, y: string) = (1, "a");
+ 22 │     own q: (x: int, y: string) = (1, "a");
     ·             ─
     ╰────
 
@@ -50,7 +50,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[tuples.baml:22:14]
- 22 │     let q: (x: int, y: string) = (1, "a");
+ 22 │     own q: (x: int, y: string) = (1, "a");
     ·              ┬
     ·              ╰── expected `')'`, found `':'`
     ╰────
@@ -59,7 +59,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[tuples.baml:22:19]
- 22 │     let q: (x: int, y: string) = (1, "a");
+ 22 │     own q: (x: int, y: string) = (1, "a");
     ·                   ┬
     ·                   ╰── expected `expression`, found `','`
     ╰────
@@ -68,7 +68,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[tuples.baml:22:22]
- 22 │     let q: (x: int, y: string) = (1, "a");
+ 22 │     own q: (x: int, y: string) = (1, "a");
     ·                      ┬
     ·                      ╰── expected `expression`, found `':'`
     ╰────
@@ -77,7 +77,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[tuples.baml:22:30]
- 22 │     let q: (x: int, y: string) = (1, "a");
+ 22 │     own q: (x: int, y: string) = (1, "a");
     ·                              ┬
     ·                              ╰── expected `expression`, found `')'`
     ╰────
@@ -86,7 +86,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[tuples.baml:22:32]
- 22 │     let q: (x: int, y: string) = (1, "a");
+ 22 │     own q: (x: int, y: string) = (1, "a");
     ·                                ┬
     ·                                ╰── expected `expression`, found `'='`
     ╰────
@@ -95,7 +95,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[tuples.baml:32:17]
- 32 │         (let a, ..) => a,
+ 32 │         own (a, ..) => a,
     ·                 ─┬
     ·                  ╰── expected `pattern`, found `'..'`
     ╰────
@@ -104,7 +104,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[tuples.baml:32:19]
- 32 │         (let a, ..) => a,
+ 32 │         own (a, ..) => a,
     ·                   ┬
     ·                   ╰── expected `pattern`, found `')'`
     ╰────
@@ -113,7 +113,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[tuples.baml:32:21]
- 32 │         (let a, ..) => a,
+ 32 │         own (a, ..) => a,
     ·                     ─┬
     ·                      ╰── expected `pattern`, found `'=>'`
     ╰────
@@ -122,7 +122,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: a
     ╭─[tuples.baml:32:24]
- 32 │         (let a, ..) => a,
+ 32 │         own (a, ..) => a,
     ·                        ─
     ╰────
 
@@ -130,7 +130,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[tuples.baml:32:25]
- 32 │         (let a, ..) => a,
+ 32 │         own (a, ..) => a,
     ·                         ┬
     ·                         ╰── expected `'=>' after pattern`, found `','`
     ╰────
@@ -138,26 +138,26 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
-    ╭─[tuples.baml:37:23]
- 37 │     let (let a, let b): (int, int) = t;
-    ·                       ┬
-    ·                       ╰── expected `initializer (=)`, found `':'`
+    ╭─[tuples.baml:37:15]
+ 37 │     own (a, b): (int, int) = t;
+    ·               ┬
+    ·               ╰── expected `initializer (=)`, found `':'`
     ╰────
 
   [hir] E0010
 
   × invalid assignment target; only a variable, a field, or an index can be assigned to
-    ╭─[tuples.baml:37:25]
- 37 │     let (let a, let b): (int, int) = t;
-    ·                         ─────┬────
-    ·                              ╰── cannot assign to this expression
+    ╭─[tuples.baml:37:17]
+ 37 │     own (a, b): (int, int) = t;
+    ·                 ─────┬────
+    ·                      ╰── cannot assign to this expression
     ╰────
 
   [parse] E0010
 
   × unexpected token
     ╭─[tuples.baml:41:33]
- 41 │ function destructured_parameter((let a, let b): (int, int)) -> int {
+ 41 │ function destructured_parameter((own a, own b): (int, int)) -> int {
     ·                                 ┬
     ·                                 ╰── expected `parameter name`, found `'('`
     ╰────

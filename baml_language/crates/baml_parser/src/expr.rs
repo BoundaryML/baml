@@ -16,7 +16,7 @@ use baml_syntax::{
         AnyObjectKey, AnyObjectMember, Arg, ArgList, ArrayElement, ArrayLiteral, AwaitExpr,
         BacktickString, BinaryExpr, BreakExpr, CallExpr, CatchArm, CatchClause, CatchExpr,
         ContinueExpr, ElseBranch, EnvAccessExpr, FieldAccessExpr, FieldValue, GenericApplyExpr,
-        GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr,
+        GenericArgs, GenericParamList, IfBindingExpr, IfExpr, IndexExpr, IsExpr, LambdaExpr,
         LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
         ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
         ParenExpr, PathExpr, PathSegment, QuoteExpr, ReturnExpr, ScopeExpr, SiteTokenExpr,
@@ -26,27 +26,25 @@ use baml_syntax::{
     ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
-        sets::{
-            AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SiteToken,
-            StringToken,
-        },
+        sets::{AnyArrow, CatchKw, LiteralExprToken, MemberDot, NameToken, SiteToken, StringToken},
     },
     tree::{AnyNodeId, Bogus, Id, Missing, SepItem},
 };
+use baml_words::OWN;
 
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
     items::{Annotation, StringSite, at_macro_attribute, dotted_name, param_list, string_lit},
     lookahead::{
-        PATH_SEGMENT, PLAIN_WORD, at_binding_intro, at_catch_clause_start, at_implements_head,
-        at_throws_clause, brace_literal_before_body, brace_looks_like_fields,
+        PATH_SEGMENT, PLAIN_WORD, at_binding, at_catch_clause_start, at_implements_head,
+        at_throws_clause, at_type_binding, brace_literal_before_body, brace_looks_like_fields,
         looks_like_generic_args, looks_like_generic_lambda, looks_like_lambda, looks_like_map,
         looks_like_qualified_projection, looks_like_upcast,
     },
     parser::{Parse, Parser},
     patterns::{pattern, pattern_after_introducer},
-    stmts::{block, body_block},
+    stmts::{binding_word, block, body_block},
     types::{MEMBER_NAME, any_type, eat_throws, qualified_path_expr},
 };
 
@@ -125,23 +123,30 @@ pub(crate) fn at_item_keyword(cur: Cursor<'_>) -> bool {
     cur.at_set(ITEM_KEYWORD) || at_implements_head(cur) || at_macro_attribute(cur)
 }
 
-/// Statement keywords: inside a brace literal one of these means the `}`
-/// was forgotten.
-pub(crate) const STATEMENT_KEYWORD: KindSet = ITEM_KEYWORD.union(KindSet::new(&[
-    TokenKind::Let,
-    TokenKind::Return,
-    TokenKind::While,
-    TokenKind::For,
-    TokenKind::Break,
-    TokenKind::Continue,
-    TokenKind::Throw,
-    TokenKind::Defer,
-]));
+/// Whether a statement that is no expression begins at the cursor: inside a
+/// brace literal this means the `}` was forgotten.
+pub(crate) fn at_statement_start(cur: Cursor<'_>) -> bool {
+    const STATEMENT_KEYWORD: KindSet = ITEM_KEYWORD.union(KindSet::new(&[
+        TokenKind::Return,
+        TokenKind::While,
+        TokenKind::For,
+        TokenKind::Break,
+        TokenKind::Continue,
+        TokenKind::Throw,
+        TokenKind::Defer,
+    ]));
+    cur.at_set(STATEMENT_KEYWORD) || at_binding(cur) || at_type_binding(cur)
+}
 
 pub(crate) fn at_expression_start(cur: Cursor<'_>) -> bool {
     cur.at_set(EXPR_START)
         && (!cur.at(TokenKind::Less) || looks_like_generic_lambda(cur))
         && !at_catch_clause_start(cur)
+}
+
+/// At `own x` or `let x` on one line, which is no expression.
+fn at_binding_of_name(cur: Cursor<'_>) -> bool {
+    at_binding(cur) && cur.nth_is_ident(1) && !cur.newline_between_sig(cur.pos(), cur.pos() + 1)
 }
 
 pub(crate) fn expr(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
@@ -410,9 +415,9 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
                 },
             ));
         } else if p.cur.at(TokenKind::Not) && !p.cur.has_newline_ahead() {
-            p.error_here(
-                "unexpected '!'; BAML has no non-null assertion operator — unwrap optionals with '?? <default>' or 'if let x: T = opt { ... }'",
-            );
+            p.error_here(format!(
+                "unexpected '!'; BAML has no non-null assertion operator — unwrap optionals with '?? <default>' or 'if {OWN} x: T = opt {{ ... }}'",
+            ));
             p.cur.skip();
         } else {
             // An assignment operator ends the expression (`>>=` before `>>`).
@@ -631,7 +636,9 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     {
         return Ok(AnyExpr::Quote(quote_expr(p, kw, l)));
     }
-    if let Some(head) = p.cur.eat_set::<NameToken>(EXPR_NAME) {
+    if !at_binding_of_name(p.cur)
+        && let Some(head) = p.cur.eat_set::<NameToken>(EXPR_NAME)
+    {
         return Ok(AnyExpr::Path(PathExpr::parse(p, head)));
     }
     Err(p.missing("expression"))
@@ -788,7 +795,7 @@ impl Parse for MapLiteral {
         let mark = map_kw.map_or(Mark::of(l), Mark::of);
         let entries = p.members(
             TokenKind::RBrace,
-            STATEMENT_KEYWORD,
+            at_statement_start,
             MAP_MEMBER_START,
             |p| {
                 let mark = p.cur.mark();
@@ -808,7 +815,7 @@ impl Parse for MapLiteral {
                 let key = expr(p, Restrictions::empty()).ok()?;
                 let colon = p.expect::<punct::Colon>();
                 let value = match colon {
-                    Ok(_) if p.cur.at_set(STATEMENT_KEYWORD) => Err(p.missing("map value")),
+                    Ok(_) if at_statement_start(p.cur) => Err(p.missing("map value")),
                     Ok(_) if at_expression_start(p.cur) => expr(p, Restrictions::empty()),
                     Ok(_) => Err(p.missing("map value")),
                     Err(missing) => Err(missing),
@@ -856,7 +863,7 @@ fn object_literal(
 ) -> Id<ObjectLiteral> {
     let members = p.members(
         TokenKind::RBrace,
-        STATEMENT_KEYWORD,
+        at_statement_start,
         OBJECT_MEMBER_START,
         |p| {
             let mark = p.cur.mark();
@@ -899,7 +906,7 @@ fn object_literal(
                 None
             } else {
                 p.cur.eat::<punct::Colon>().map(|colon| {
-                    let value = if p.cur.at_set(STATEMENT_KEYWORD) || !at_expression_start(p.cur) {
+                    let value = if at_statement_start(p.cur) || !at_expression_start(p.cur) {
                         Err(p.missing("field value"))
                     } else {
                         expr(p, Restrictions::empty())
@@ -960,14 +967,14 @@ impl Parse for LambdaExpr {
 
 enum IfLike {
     If(Id<IfExpr>),
-    IfLet(Id<IfLetExpr>),
+    IfBinding(Id<IfBindingExpr>),
 }
 
 impl From<IfLike> for AnyExpr {
     fn from(value: IfLike) -> Self {
         match value {
             IfLike::If(id) => AnyExpr::If(id),
-            IfLike::IfLet(id) => AnyExpr::IfLet(id),
+            IfLike::IfBinding(id) => AnyExpr::IfBinding(id),
         }
     }
 }
@@ -976,27 +983,25 @@ impl From<IfLike> for AnyElse {
     fn from(value: IfLike) -> Self {
         match value {
             IfLike::If(id) => AnyElse::If(id),
-            IfLike::IfLet(id) => AnyElse::IfLet(id),
+            IfLike::IfBinding(id) => AnyElse::IfBinding(id),
         }
     }
 }
 
 fn if_expr(p: &mut Parser<'_, '_>, kw: Token!["if"], r: Restrictions) -> IfLike {
     let mark = Mark::of(kw);
-    if at_binding_intro(p.cur)
-        && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
-    {
+    if let Some(introducer) = binding_word(p) {
         let pattern = pattern_after_introducer(p, Restrictions::empty());
-        let eq = p.expect_as::<punct::Equals>("'=' after if-let pattern");
+        let eq = p.expect_as::<punct::Equals>("'=' after the pattern of this `if`");
         let scrutinee = match eq {
             Ok(_) => expr(p, r.before_body()),
             Err(missing) => Err(missing),
         };
-        let then_branch = body_block(p, "block after if-let scrutinee");
+        let then_branch = body_block(p, "block after if condition");
         let else_branch = else_branch(p, r);
-        return IfLike::IfLet(p.alloc(
+        return IfLike::IfBinding(p.alloc(
             mark,
-            IfLetExpr {
+            IfBindingExpr {
                 kw,
                 introducer,
                 pattern,

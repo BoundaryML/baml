@@ -6,9 +6,9 @@ enum ArgAction {
     Version,
 }
 
-const HELP_DISPLAY_ORDER = 1000000;
+global HELP_DISPLAY_ORDER = 1000000;
 
-const VERSION_DISPLAY_ORDER = 1000001;
+global VERSION_DISPLAY_ORDER = 1000001;
 
 class Arg {
     id: string,
@@ -145,9 +145,9 @@ class Arg {
     }
 
     function sort_key(self) -> string {
-        let key = match (self.short_name) {
-            let short: string => {
-                let rank = if (short == short.to_lower_case()) {
+        own key = match (self.short_name) {
+            own short: string => {
+                own rank = if (short == short.to_lower_case()) {
                     "0"
                 } else {
                     "1"
@@ -160,7 +160,7 @@ class Arg {
     }
 
     function _padded(order: int) -> string {
-        let digits = order.to_string();
+        own digits = order.to_string();
         `${"0".repeat(8 - digits.length())}${digits}`
     }
 
@@ -168,20 +168,20 @@ class Arg {
         if (self.is_positional()) {
             return self.to_string();
         }
-        let short = match (self.short_name) {
-            let short: string => `-${short}`,
+        own short = match (self.short_name) {
+            own short: string => `-${short}`,
             null => "  ",
         };
-        let separator = if (self.short_name != null && self.long_name != null) {
+        own separator = if (self.short_name != null && self.long_name != null) {
             ", "
         } else {
             "  "
         };
-        let long = match (self.long_name) {
-            let long: string => `--${long}`,
+        own long = match (self.long_name) {
+            own long: string => `--${long}`,
             null => "",
         };
-        let value = if (self.takes_value()) {
+        own value = if (self.takes_value()) {
             ` <${self.get_value_name()}>`
         } else {
             ""
@@ -190,11 +190,11 @@ class Arg {
     }
 
     function help_annotated(self) -> string {
-        let notes = [
+        own notes = [
             self.help_text,
             match (self.default_text) {
                 null => null,
-                let value: string => `[default: ${value}]`,
+                own value: string => `[default: ${value}]`,
             },
             if (self.possible) {
                 `[possible values: ${self.possible.join(", ")}]`
@@ -208,7 +208,7 @@ class Arg {
     }
 
     function positional_usage(self, required: bool) -> string {
-        let many = if (self.is_multiple()) { "..." } else { "" };
+        own many = if (self.is_multiple()) { "..." } else { "" };
         if (required) {
             `<${self.get_value_name()}>${many}`
         } else {
@@ -221,8 +221,8 @@ class Arg {
             if (self.is_positional()) {
                 return self.positional_usage(self.is_required);
             }
-            let name = match (self.long_name) {
-                let long: string => `--${long}`,
+            own name = match (self.long_name) {
+                own long: string => `--${long}`,
                 null => `-${self.short_name ?? ""}`,
             };
             if (self.takes_value()) {

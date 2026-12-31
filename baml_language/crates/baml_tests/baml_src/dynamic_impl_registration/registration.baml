@@ -12,10 +12,10 @@ interface DirChoice<T> { type Item }
 implements<T extends DirGate> DirPick for T {}
 
 test "dynamic_registration_rejects_blanket_activated_by_same_batch" {
-    let gate = reflect.Interface.implementation<DirGate>();
-    let pick = reflect.Interface.implementation<DirPick>();
-    for (let batch in [[gate, pick], [pick, gate]]) {
-        let rejected = {
+    own gate = reflect.Interface.implementation<DirGate>();
+    own pick = reflect.Interface.implementation<DirPick>();
+    for (own batch in [[gate, pick], [pick, gate]]) {
+        own rejected = {
             reflect.Class.new("Adapter", {}, implementations = batch);
             false
         } catch (e) {
@@ -28,7 +28,7 @@ test "dynamic_registration_rejects_blanket_activated_by_same_batch" {
 }
 
 test "dynamic_registration_associated_outputs_do_not_disambiguate" {
-    let rejected = {
+    own rejected = {
         reflect.Class.new(
             "Adapter",
             {},
@@ -47,7 +47,7 @@ test "dynamic_registration_associated_outputs_do_not_disambiguate" {
 }
 
 test "dynamic_registration_distinct_inputs_and_inapplicable_blanket_are_allowed" {
-    let adapter = reflect.Class
+    own adapter = reflect.Class
         .new(
             "Adapter",
             {},
@@ -65,9 +65,9 @@ test "dynamic_registration_distinct_inputs_and_inapplicable_blanket_are_allowed"
 }
 
 test "dynamic_registration_rejected_batch_leaves_builder_retryable" {
-    let builder = reflect.Class.builder("Adapter");
-    let pending = builder.type();
-    let rejected = {
+    own builder = reflect.Class.builder("Adapter");
+    own pending = builder.type();
+    own rejected = {
         builder.build(
             implementations = [
                 reflect.Interface.implementation<DirGate>(),
@@ -82,7 +82,7 @@ test "dynamic_registration_rejected_batch_leaves_builder_retryable" {
     };
     assert.is_true(rejected);
     assert.is_true(pending.resolved() == null);
-    let built = builder.build(implementations = [reflect.Interface.implementation<DirPick>()]).as_type();
+    own built = builder.build(implementations = [reflect.Interface.implementation<DirPick>()]).as_type();
     assert.equal(pending.resolved(), built);
     assert.is_true(built.implements(reflect.Type.of<DirPick>()));
 }
@@ -94,21 +94,21 @@ interface DirGreeter {
 // Returns only an instance: the class and its witness rules stay reachable
 // through the instance alone, never through a type value the caller holds.
 function dir_greeter_instance() -> DirGreeter {
-    let adapter = reflect.Class.new(
+    own adapter = reflect.Class.new(
         "Adapter",
         {},
         implementations = [reflect.Interface.implementation<DirGreeter>()],
     );
-    let type Adapter = adapter;
-    let instance: Adapter = baml.json.to<Adapter>({});
+    type Adapter = adapter;
+    own instance: Adapter = baml.json.to<Adapter>({});
     match (instance) {
-        let greeter: DirGreeter => greeter,
+        own greeter: DirGreeter => greeter,
         _ => throw "the witnessed class does not implement DirGreeter",
     }
 }
 
 test "dynamic_registration_rules_survive_collection_with_only_an_instance_rooted" {
-    let greeter = dir_greeter_instance();
+    own greeter = dir_greeter_instance();
     baml.sys.collect_garbage();
     assert.equal(greeter.greet(), "hello");
 }

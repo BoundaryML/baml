@@ -6,7 +6,7 @@
 // hir_ty records one inference var in one table, so resolving the
 // binding IS resolving the literal. The caret targets the literal.
 function grow() -> bigint[] throws never {
-    let a = [];
+    own a = [];
          // ^^ bigint[]
     a
 }

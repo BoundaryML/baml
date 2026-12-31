@@ -37,13 +37,13 @@ class ArgMatcher {
     }
 
     function remove(self, id: string) -> bool {
-        let explicit = self.check_explicit(id);
+        own explicit = self.check_explicit(id);
         self.matches.args.delete(id);
         explicit
     }
 
     function start_arg(self, id: string, source: ValueSource) -> null {
-        let matched = self.matches.args.get_or_insert(id, MatchedArg {
+        own matched = self.matches.args.get_or_insert(id, MatchedArg {
             source: source,
             vals: [],
         });
@@ -58,9 +58,9 @@ class ArgMatcher {
 
     function pending_values(self, id: string, ident: Identifier?) -> string[] {
         match (self.pending) {
-            let pending: PendingArg if pending.id == id => pending.raw_vals,
+            own pending: PendingArg if pending.id == id => pending.raw_vals,
             _ => {
-                let pending = PendingArg {
+                own pending = PendingArg {
                     id: id,
                     ident: ident,
                     raw_vals: [],
@@ -76,7 +76,7 @@ class ArgMatcher {
     }
 
     function take_pending(self) -> PendingArg? {
-        let pending = self.pending;
+        own pending = self.pending;
         self.pending = null;
         pending
     }
@@ -98,20 +98,20 @@ class ArgMatcher {
         global_ids: string[],
         vals: map<string, MatchedArg>,
     ) -> null {
-        for (let id in global_ids) {
-            if let matched: MatchedArg = matches.args.get(id) {
-                let keep = match (vals.get(id)) {
-                    let parent: MatchedArg if ArgMatcher._outranks(parent.source, matched.source) =>
+        for (own id in global_ids) {
+            if own matched: MatchedArg = matches.args.get(id) {
+                own keep = match (vals.get(id)) {
+                    own parent: MatchedArg if ArgMatcher._outranks(parent.source, matched.source) =>
                         { parent },
                     _ => matched,
                 };
                 vals.set(id, keep);
             }
         }
-        if let sub: SubCommand = matches.sub {
+        if own sub: SubCommand = matches.sub {
             ArgMatcher._fill_in_global_values(sub.matches, global_ids, vals);
         }
-        for (let id in vals.keys()) {
+        for (own id in vals.keys()) {
             matches.args.set(id, vals[id]);
         }
         null

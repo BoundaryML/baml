@@ -3,8 +3,8 @@
 // table and in an inline table.
 
 function install_edit_standard_selector() -> string {
-    let doc = baml.toml.Table.parse("# project\nname = \"app\"\n[toolchain] # selection\nversion = \"old\" # keep this\nextra = true\n");
-    let toolchain = doc.table("toolchain");
+    own doc = baml.toml.Table.parse("# project\nname = \"app\"\n[toolchain] # selection\nversion = \"old\" # keep this\nextra = true\n");
+    own toolchain = doc.table("toolchain");
     toolchain.rename("version", "path");
     toolchain.set("path", "./cli");
     doc.to_string()
@@ -31,8 +31,8 @@ test "install_selector_edit_drops_old_key" {
 }
 
 function install_edit_inline_selector() -> string {
-    let doc = baml.toml.Table.parse("toolchain = { version = \"old\", extra = true } # inline\n");
-    let toolchain = doc.table("toolchain");
+    own doc = baml.toml.Table.parse("toolchain = { version = \"old\", extra = true } # inline\n");
+    own toolchain = doc.table("toolchain");
     toolchain.rename("version", "channel");
     toolchain.set("channel", "canary");
     doc.to_string()

@@ -11,7 +11,7 @@ function h(v: int | () -> string throws never) -> int throws never {
 }
 
 function call_value(v: int | () -> string throws never) -> string {
-    if let cb: () -> string throws never = v {
+    if own cb: () -> string throws never = v {
         cb()
     } else {
         "int"
@@ -80,13 +80,13 @@ test "original bare callable parameter accepts the lambda" {
 }
 
 test "bare callable survives fields aliases and generic arguments" {
-    let holder = Holder {
+    own holder = Holder {
         value: () -> string throws never {
             "field"
         },
     };
     assert.equal(call_value(holder.value), "field");
-    let value = identity<Value>(() -> string throws never {
+    own value = identity<Value>(() -> string throws never {
         "alias"
     });
     assert.equal(call_value(value), "alias");
@@ -115,17 +115,17 @@ test "function return union keeps greedy precedence" {
     assert.equal(return_union(false)(), 7)
 }
 
-test "let and pattern alternatives keep the callable arm" {
-    let value: int | () -> string throws never = () -> string throws never {
+test "own and pattern alternatives keep the callable arm" {
+    own value: int | () -> string throws never = () -> string throws never {
         "local"
     };
     assert.equal(call_value(value), "local");
-    let unknown_value: unknown = value;
+    own unknown_value: unknown = value;
     assert.is_true(unknown_value is int | () -> string throws never);
     assert.is_true(!("s" is int | () -> string throws never));
     assert.equal(
         match (unknown_value) {
-            let cb: () -> string throws never => cb(),
+            own cb: () -> string throws never => cb(),
             _ => "missed",
         },
         "local",

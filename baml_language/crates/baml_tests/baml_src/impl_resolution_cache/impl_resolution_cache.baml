@@ -11,35 +11,35 @@ interface IrcBadge {
 }
 
 function irc_badge(label: string) -> IrcBadge {
-    let minted = reflect.Class.new(
+    own minted = reflect.Class.new(
         "Badge",
         { "label": string.type() },
         implementations = [reflect.Interface.implementation<IrcBadge>().field("label")],
     );
-    let type Badge = minted;
-    let badge: Badge = baml.json.to<Badge>({ "label": label });
+    type Badge = minted;
+    own badge: Badge = baml.json.to<Badge>({ "label": label });
     match (badge) {
-        let b: IrcBadge => b,
+        own b: IrcBadge => b,
         _ => throw "the minted class does not implement IrcBadge",
     }
 }
 
 function irc_shout_many(badge: IrcBadge, n: int) -> int {
-    let total = 0;
-    for (let i = 0; i < n; i += 1) {
+    own total = 0;
+    for (own i = 0; i < n; i += 1) {
         total += badge.shout().length() + badge.label.length();
     }
     total
 }
 
 test "warm_dispatch_on_a_runtime_class_survives_collection" {
-    let badge = irc_badge("gold");
+    own badge = irc_badge("gold");
     assert.equal(irc_shout_many(badge, 100), 900)
     // Churn the young heap so the minted class, its witness and the badge
     // move, then collect everything.
-    for (let round = 0; round < 3; round += 1) {
-        let garbage: string[][] = [];
-        for (let i = 0; i < 2000; i += 1) {
+    for (own round = 0; round < 3; round += 1) {
+        own garbage: string[][] = [];
+        for (own i = 0; i < 2000; i += 1) {
             garbage.push(["x", "y", "z"]);
         }
         baml.sys.collect_garbage();
@@ -65,21 +65,21 @@ class IrcStaticGate {
 
 function irc_pick_of(value: unknown) -> string {
     match (value) {
-        let p: IrcPick => p.pick(),
+        own p: IrcPick => p.pick(),
         _ => "none",
     }
 }
 
 test "a_builder_witness_registered_with_warm_answers_dispatches" {
     // Warm the blanket rule's answers through a static implementor.
-    for (let i = 0; i < 50; i += 1) {
+    for (own i = 0; i < 50; i += 1) {
         assert.equal(irc_pick_of(IrcStaticGate {}), "picked")
     }
     assert.equal(irc_pick_of(1), "none")
-    let builder = reflect.Class.builder("Gated");
-    let built = builder.build(implementations = [reflect.Interface.implementation<IrcGate>()]);
-    let type Gated = built;
-    let gated: Gated = baml.json.to<Gated>({});
+    own builder = reflect.Class.builder("Gated");
+    own built = builder.build(implementations = [reflect.Interface.implementation<IrcGate>()]);
+    type Gated = built;
+    own gated: Gated = baml.json.to<Gated>({});
     assert.equal(irc_pick_of(gated), "picked")
     assert.is_true(built.as_type().implements(reflect.Type.of<IrcPick>()))
     assert.equal(irc_pick_of(IrcStaticGate {}), "picked")

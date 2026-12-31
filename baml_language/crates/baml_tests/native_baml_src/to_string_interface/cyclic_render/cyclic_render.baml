@@ -8,7 +8,7 @@ class CycNode {
 }
 
 test "a self-referencing object renders with a cycle marker" {
-    let cyc = CycNode { label: "loop", next: null };
+    own cyc = CycNode { label: "loop", next: null };
     cyc.next = cyc;
     assert.contains(`${cyc}`, "<...>")
 }

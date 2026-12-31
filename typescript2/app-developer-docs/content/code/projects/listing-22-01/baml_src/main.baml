@@ -10,12 +10,12 @@ class Reply {
 }
 
 function cost(reply: Reply) -> int {
-    let Reply { usage: Usage { input, output: let completion } } = reply;
+    own Reply { usage: Usage { input, output: completion } } = reply;
     input + completion * 4
 }
 // docs:end all
 
 test "class destructuring" {
-    let reply = Reply { text: "Hello", usage: Usage { input: 120, output: 30 } };
+    own reply = Reply { text: "Hello", usage: Usage { input: 120, output: 30 } };
     assert.equal(cost(reply), 240)
 }

@@ -56,22 +56,22 @@ class GwImagesResponse {
 
 function _gw_images_drop_nulls(value: baml.json.json) -> baml.json.json {
     match (value) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let entry) in object.entries()) {
+        own object: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
+            for (own (key, entry) in object.entries()) {
                 match (entry) {
                     null => null,
                     _ => {
-                        let _ = out.set(key, _gw_images_drop_nulls(entry));
+                        own _ = out.set(key, _gw_images_drop_nulls(entry));
                         null
                     },
                 };
             }
             out
         },
-        let items: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let item in items) {
+        own items: baml.json.json[] => {
+            own out: baml.json.json[] = [];
+            for (own item in items) {
                 out.push(_gw_images_drop_nulls(item));
             }
             out
@@ -81,7 +81,7 @@ function _gw_images_drop_nulls(value: baml.json.json) -> baml.json.json {
 }
 
 function _gw_images_media_rejected(kind: string) -> ai.errors.InvalidRequest {
-    let detail = `Images API only supports text and image prompts; found ${kind} input`;
+    own detail = `Images API only supports text and image prompts; found ${kind} input`;
     ai.errors.InvalidRequest {
         provider: "ai-gateway-images",
         status_code: null,
@@ -91,12 +91,12 @@ function _gw_images_media_rejected(kind: string) -> ai.errors.InvalidRequest {
 }
 
 function _gw_images_file(media: ai.MediaPart, preview: bool = false) -> GwImagesFile {
-    let resolved = if (preview) {
+    own resolved = if (preview) {
         ai.wire.resolve_media_preview(media)
     } else {
         ai.wire.resolve_media(media, false)
     };
-    if let encoded: string = resolved.base64 {
+    if own encoded: string = resolved.base64 {
         return GwImagesFile {
             type: "file",
             mediaType: resolved.mime_type,
@@ -104,7 +104,7 @@ function _gw_images_file(media: ai.MediaPart, preview: bool = false) -> GwImages
             url: null,
         };
     }
-    if let location: string = resolved.url {
+    if own location: string = resolved.url {
         return GwImagesFile {
             type: "url",
             mediaType: null,
@@ -130,16 +130,16 @@ function _gw_images_collect(
     files: GwImagesFile[],
     preview: bool = false,
 ) -> void {
-    for (let block in blocks) {
+    for (own block in blocks) {
         match (block) {
-            let text: ai.content.Text => {
-                let trimmed = text.text.trim();
+            own text: ai.content.Text => {
+                own trimmed = text.text.trim();
                 if (trimmed != "") {
                     parts.push(trimmed);
                 }
                 null
             },
-            let media: ai.content.Media => {
+            own media: ai.content.Media => {
                 match (media.kind()) {
                     "image" => {
                         files.push(_gw_images_file(media.media, preview = preview));
@@ -159,9 +159,9 @@ function _gw_images_input(
     journal: ai.Journal,
     preview: bool = false,
 ) -> GwImagesInput {
-    let parts: string[] = [];
-    let files: GwImagesFile[] = [];
-    for (let message in prompt.messages()) {
+    own parts: string[] = [];
+    own files: GwImagesFile[] = [];
+    for (own message in prompt.messages()) {
         _gw_images_collect(
             ai.wire.prompt_blocks(message),
             parts,
@@ -169,12 +169,12 @@ function _gw_images_input(
             preview = preview,
         );
     }
-    for (let event in journal.entries()) {
-        if let user: ai.events.UserMessage = event {
+    for (own event in journal.entries()) {
+        if own user: ai.events.UserMessage = event {
             _gw_images_collect(user.content, parts, files, preview = preview);
         }
     }
-    let joined = parts.join("\n\n");
+    own joined = parts.join("\n\n");
     if (joined == "") {
         throw ai.errors.InvalidRequest {
             provider: "ai-gateway-images",
@@ -197,7 +197,7 @@ function _gw_images_trim_slash(url: string) -> string {
 }
 
 function _gw_images_escape_query(raw: string) -> string {
-    let escaped = raw
+    own escaped = raw
         .replace_all("%", "%25")
         .replace_all(" ", "%20")
         .replace_all("&", "%26")
@@ -209,9 +209,9 @@ function _gw_images_escape_query(raw: string) -> string {
 }
 
 function _gw_images_with_query(url: string, params: map<string, string>?) -> string {
-    let pairs: string[] = [];
-    if let configured: map<string, string> = params {
-        for (let (let key, let entry_value) in configured.entries()) {
+    own pairs: string[] = [];
+    if own configured: map<string, string> = params {
+        for (own (key, entry_value) in configured.entries()) {
             pairs.push(
                 `${_gw_images_escape_query(key)}=${_gw_images_escape_query(entry_value)}`,
             );
@@ -220,7 +220,7 @@ function _gw_images_with_query(url: string, params: map<string, string>?) -> str
     if (pairs.length() == 0) {
         return url;
     }
-    let separator = if (url.includes("?")) { "&" } else { "?" };
+    own separator = if (url.includes("?")) { "&" } else { "?" };
     `${url}${separator}${pairs.join("&")}`
 }
 
@@ -231,20 +231,20 @@ function _gw_images_headers(
     c: root.AiGatewayImageClient,
     preview: bool = false,
 ) -> map<string, string> {
-    let headers: map<string, string> = {
+    own headers: map<string, string> = {
         "content-type": "application/json",
         "ai-gateway-protocol-version": "0.0.1",
         "ai-image-model-specification-version": "4",
         "ai-model-id": c.model,
     };
-    if let extra: map<string, string> = c.headers {
-        for (let (let name, let entry_value) in extra.entries()) {
-            let _ = headers.set(name.to_lower_case(), entry_value);
+    if own extra: map<string, string> = c.headers {
+        for (own (name, entry_value) in extra.entries()) {
+            own _ = headers.set(name.to_lower_case(), entry_value);
         }
     }
     if (!preview) {
-        let _ = headers.set("authorization", `Bearer ${c.resolved_api_key()}`);
-        let _ = headers.set("ai-gateway-auth-method", "api-key");
+        own _ = headers.set("authorization", `Bearer ${c.resolved_api_key()}`);
+        own _ = headers.set("ai-gateway-auth-method", "api-key");
     }
     headers
 }
@@ -262,18 +262,18 @@ function gateway_images_render(
             raw_body: null,
         };
     }
-    let journal = ai.wire.sanitize_for_client(input.journal, "ai-gateway-images", c.model);
-    let lowered = _gw_images_input(
+    own journal = ai.wire.sanitize_for_client(input.journal, "ai-gateway-images", c.model);
+    own lowered = _gw_images_input(
         (input.prompt)(ai.internal.build_output_format(input.output_type)),
         journal,
         preview = preview,
     );
-    let files: GwImagesFile[]? = if (lowered.files.length() == 0) {
+    own files: GwImagesFile[]? = if (lowered.files.length() == 0) {
         null
     } else {
         lowered.files
     };
-    let request = GwImagesRequest {
+    own request = GwImagesRequest {
         prompt: lowered.text,
         n: c.n ?? 1,
         size: c.size,
@@ -281,9 +281,9 @@ function gateway_images_render(
         seed: c.seed,
         files: files,
     };
-    let base = _gw_images_drop_nulls(baml.json.from(request));
-    let merged = ai.wire.merge_request_body(base, c.request_body);
-    let url = _gw_images_with_query(
+    own base = _gw_images_drop_nulls(baml.json.from(request));
+    own merged = ai.wire.merge_request_body(base, c.request_body);
+    own url = _gw_images_with_query(
         `${_gw_images_trim_slash(c.resolved_base_url() ?? "https://ai-gateway.vercel.sh/v4/ai")}/image-model`,
         c.query_params,
     );
@@ -300,14 +300,14 @@ function gateway_images_render(
 /// the response echoes provider settings back under `providerMetadata`, so the
 /// search is structural rather than path-based.
 function _gw_images_find_output_format(value: baml.json.json?) -> string? {
-    if let object: map<string, baml.json.json> = value {
-        for (let (let key, let entry) in object.entries()) {
+    if own object: map<string, baml.json.json> = value {
+        for (own (key, entry) in object.entries()) {
             if (key == "outputFormat" || key == "output_format") {
-                if let name: string = entry {
+                if own name: string = entry {
                     return name;
                 }
             }
-            if let nested: string = _gw_images_find_output_format(entry) {
+            if own nested: string = _gw_images_find_output_format(entry) {
                 return nested;
             }
         }
@@ -316,7 +316,7 @@ function _gw_images_find_output_format(value: baml.json.json?) -> string? {
 }
 
 function _gw_images_mime(format: string?) -> string {
-    let normalized = (format ?? "png").to_lower_case();
+    own normalized = (format ?? "png").to_lower_case();
     match (normalized) {
         "jpeg" | "jpg" => "image/jpeg",
         "webp" => "image/webp",
@@ -332,12 +332,12 @@ function _gw_images_mime(format: string?) -> string {
 /// bytes that are not the image.
 function _gw_images_value(encoded: string, fallback_mime: string) -> image {
     if (encoded.starts_with("data:")) {
-        if let marker: int = encoded.index_of(";base64,") {
-            let mime = encoded.slice(5, marker);
-            let data = encoded.slice(marker + 8, encoded.length());
+        if own marker: int = encoded.index_of(";base64,") {
+            own mime = encoded.slice(5, marker);
+            own data = encoded.slice(marker + 8, encoded.length());
             return baml.media.Image.from_base64(data, mime);
         }
-        let preview = if (encoded.length() > 48) {
+        own preview = if (encoded.length() > 48) {
             `${encoded.slice(0, 48)}...`
         } else {
             encoded
@@ -353,15 +353,15 @@ function _gw_images_value(encoded: string, fallback_mime: string) -> image {
 }
 
 function gateway_images_warning_text(warning: GwImagesWarning) -> string {
-    let subject = warning.feature ?? warning.setting;
-    let detail = warning.details ?? warning.message;
-    let head = `ai-gateway-images: ${warning.type ?? "other"} warning`;
-    let named = if let subject_name: string = subject {
+    own subject = warning.feature ?? warning.setting;
+    own detail = warning.details ?? warning.message;
+    own head = `ai-gateway-images: ${warning.type ?? "other"} warning`;
+    own named = if own subject_name: string = subject {
         `${head} for ${subject_name}`
     } else {
         head
     };
-    if let text: string = detail {
+    if own text: string = detail {
         `${named}: ${text}`
     } else {
         named
@@ -372,16 +372,16 @@ function gateway_images_parse(
     c: root.AiGatewayImageClient,
     resp: GwImagesResponse,
 ) -> ai.ModelTurn {
-    let warnings: GwImagesWarning[] = resp.warnings ?? [];
-    for (let warning in warnings) {
+    own warnings: GwImagesWarning[] = resp.warnings ?? [];
+    for (own warning in warnings) {
         log.warn(gateway_images_warning_text(warning));
     }
-    let requested = _gw_images_find_output_format(resp.providerMetadata)
+    own requested = _gw_images_find_output_format(resp.providerMetadata)
         ?? _gw_images_find_output_format(c.request_body);
-    let fallback_mime = _gw_images_mime(requested);
-    let images: string[] = resp.images ?? [];
-    let content: ai.content.ModelBlock[] = [];
-    for (let encoded in images) {
+    own fallback_mime = _gw_images_mime(requested);
+    own images: string[] = resp.images ?? [];
+    own content: ai.content.ModelBlock[] = [];
+    for (own encoded in images) {
         if (encoded.trim() != "") {
             content.push(
                 ai.content.Media.new(value = _gw_images_value(encoded, fallback_mime)),
@@ -405,7 +405,7 @@ function gateway_images_parse(
 }
 
 function gateway_images_usage(resp: GwImagesResponse) -> ai.events.Usage? {
-    if let reported: GwImagesUsage = resp.usage {
+    if own reported: GwImagesUsage = resp.usage {
         ai.events.Usage {
             input_tokens: reported.inputTokens,
             output_tokens: reported.outputTokens,
@@ -421,10 +421,10 @@ function gateway_images_invoke(
     c: root.AiGatewayImageClient,
     input: ai.ModelTurnInput,
 ) -> ai.ModelTurn {
-    let req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(
+    own req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(
         gateway_images_render(c, input, preview = false),
     );
-    let sent = ai.wire.send_as_with_wire<GwImagesResponse>(
+    own sent = ai.wire.send_as_with_wire<GwImagesResponse>(
         req,
         ai.events.ModelKey {
             provider: c.provider(),

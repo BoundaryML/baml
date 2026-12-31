@@ -55,7 +55,7 @@ test "class_generic_bound_is_visible_inside_lambda_body" {
                     value: T
 
                     function get_name(self) -> string {
-                        let read = () -> string {
+                        own read = () -> string {
                             return self.value.name
                         }
                         return read()

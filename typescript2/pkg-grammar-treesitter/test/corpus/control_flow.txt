@@ -42,20 +42,20 @@ function f(x: int) -> string {
                 (string)))))))))
 
 ==================
-if let / else if let chains, if const
+if own / else if own chains
 ==================
 
 function g(r: Ok | Err | Empty, value: int | string) -> string {
-  if let o: Ok = r {
+  if own o: Ok = r {
     o.value
-  } else if let e: Err = r {
+  } else if own e: Err = r {
     e.message
   } else if r is Empty {
     "empty"
   } else {
     "other"
   }
-  if const narrowed: int = value {
+  if own narrowed: int = value {
     narrowed;
   };
   "done"
@@ -89,10 +89,8 @@ function g(r: Ok | Err | Empty, value: int | string) -> string {
     (function_body
       (expression_statement
         (if_expression
-          (chain_pattern
-            (type_pattern
-              (type_path
-                (identifier)))
+          (binding_pattern
+            (identifier)
             (type_pattern
               (type_path
                 (identifier))))
@@ -103,10 +101,8 @@ function g(r: Ok | Err | Empty, value: int | string) -> string {
                 (identifier)
                 (property_identifier))))
           (if_expression
-            (chain_pattern
-              (type_pattern
-                (type_path
-                  (identifier)))
+            (binding_pattern
+              (identifier)
               (type_pattern
                 (type_path
                   (identifier))))
@@ -130,10 +126,8 @@ function g(r: Ok | Err | Empty, value: int | string) -> string {
                   (string)))))))
       (expression_statement
         (if_expression
-          (chain_pattern
-            (type_pattern
-              (type_path
-                (identifier)))
+          (binding_pattern
+            (identifier)
             (type_pattern
               (type_path
                 (identifier))))
@@ -145,18 +139,18 @@ function g(r: Ok | Err | Empty, value: int | string) -> string {
         (string)))))
 
 ==================
-while, while let, while const
+while, while own
 ==================
 
 function f() -> int {
-  let i = 0;
+  own i = 0;
   while (i < 10) {
     i = i + 1;
   };
-  while let Destructure { field } = root.next(inputs) {
+  while own Destructure { field } = root.next(inputs) {
     break;
   }
-  while const loop_value: int = value {
+  while own loop_value: int = value {
     break;
   }
   i
@@ -171,10 +165,9 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (number))
       (while_statement
         (parenthesized_expression
@@ -203,10 +196,8 @@ function f() -> int {
           (expression_statement
             (break_expression))))
       (while_statement
-        (chain_pattern
-          (type_pattern
-            (type_path
-              (identifier)))
+        (binding_pattern
+          (identifier)
           (type_pattern
             (type_path
               (identifier))))
@@ -222,16 +213,16 @@ for loops: C-style, for-in parenthesized, for-in bare
 ==================
 
 function f(items: int[], rows: string[][]) -> int {
-  for (let i = 0; i < 10; i += 1) {
+  for (own i = 0; i < 10; i += 1) {
     continue;
   };
-  for (const item in items) {
+  for (own item in items) {
     item;
   }
-  for const item in items {
+  for own item in items {
     item;
   }
-  for let [let first, ..let rest]: string[] in rows {
+  for own [first, ..rest]: string[] in rows {
     first;
   }
   0
@@ -258,10 +249,9 @@ function f(items: int[], rows: string[][]) -> int {
       (identifier))
     (function_body
       (for_statement
-        (let_declaration
-          (type_pattern
-            (type_path
-              (identifier)))
+        (own_declaration
+          (binding_pattern
+            (identifier))
           (number))
         (binary_expression
           (identifier)
@@ -273,33 +263,29 @@ function f(items: int[], rows: string[][]) -> int {
           (expression_statement
             (continue_expression))))
       (for_statement
-        (type_pattern
-          (type_path
-            (identifier)))
+        (binding_pattern
+          (identifier))
         (identifier)
         (block
           (expression_statement
             (identifier))))
       (for_statement
-        (type_pattern
-          (type_path
-            (identifier)))
+        (binding_pattern
+          (identifier))
         (identifier)
         (block
           (expression_statement
             (identifier))))
       (for_statement
-        (chain_pattern
-          (array_pattern
+        (array_pattern
+          (binding_pattern
+            (identifier))
+          (rest_pattern
             (binding_pattern
-              (identifier))
-            (rest_pattern
-              (binding_pattern
-                (identifier))))
-          (type_pattern
-            (array_type
-              (type_path
-                (identifier)))))
+              (identifier)))
+          (array_type
+            (type_path
+              (identifier))))
         (identifier)
         (block
           (expression_statement
@@ -308,16 +294,16 @@ function f(items: int[], rows: string[][]) -> int {
         (number)))))
 
 ==================
-let else, defer
+own else, defer
 ==================
 
 function f(value: int | string) -> int {
-  let v: int = value else { return 0; };
+  own v: int = value else { return 0; };
   defer {
-    let cleanup = v;
+    own cleanup = v;
     cleanup;
   }
-  let observed = v;
+  own observed = v;
   observed
 }
 
@@ -337,11 +323,9 @@ function f(value: int | string) -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (chain_pattern
-          (type_pattern
-            (type_path
-              (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier)
           (type_pattern
             (type_path
               (identifier))))
@@ -353,17 +337,15 @@ function f(value: int | string) -> int {
                 (number))))))
       (defer_statement
         (block
-          (let_declaration
-            (type_pattern
-              (type_path
-                (identifier)))
+          (own_declaration
+            (binding_pattern
+              (identifier))
             (identifier))
           (expression_statement
             (identifier))))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (identifier))
       (expression_statement
         (identifier)))))
@@ -471,7 +453,7 @@ break / continue / return as match arm values
 ==================
 
 function f(xs: int[]) -> int {
-  for (let x in xs) {
+  for (own x in xs) {
     match (x) {
       0 => break,
       1 => continue,
@@ -496,9 +478,8 @@ function f(xs: int[]) -> int {
       (identifier))
     (function_body
       (for_statement
-        (type_pattern
-          (type_path
-            (identifier)))
+        (binding_pattern
+          (identifier))
         (identifier)
         (block
           (expression_statement

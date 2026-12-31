@@ -1,7 +1,7 @@
 function main() -> string {
-    let item_type = reflect.Class.new("Item", { "value": string.type() }).as_type();
-    let app = reflect.Package.compile({ "empty.baml": "" }).with_types({ "Item": item_type });
-    let compiled = reflect.Package.compile(
+    own item_type = reflect.Class.new("Item", { "value": string.type() }).as_type();
+    own app = reflect.Package.compile({ "empty.baml": "" }).with_types({ "Item": item_type });
+    own compiled = reflect.Package.compile(
         {
             "wrong.baml": `
                 function Run() -> int { app.Item { value: "x" } }
@@ -20,7 +20,7 @@ function main() -> string {
 }
 
 test "a_runtime_compile_diagnostic_names_a_mounted_runtime_class" {
-    let diagnostic = main();
+    own diagnostic = main();
     assert.is_true(!diagnostic.includes("$dyn"));
     assert.equal(diagnostic, "mismatched types: expected `int`, found `app.Item`")
 }

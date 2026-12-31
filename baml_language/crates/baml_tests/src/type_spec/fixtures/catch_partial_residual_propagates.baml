@@ -14,8 +14,8 @@ function risky(c: bool) -> int {
 
 function g(c: bool) -> int {
       // ^ throws 7
-    let r = risky(c) catch (e) {
-        let s: "bad" => 0,
+    own r = risky(c) catch (e) {
+        own s: "bad" => 0,
     };
     r
 }

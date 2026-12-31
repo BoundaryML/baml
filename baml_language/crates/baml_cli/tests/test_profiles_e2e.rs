@@ -396,8 +396,8 @@ fn registration_suffixes_count_registered_names() {
         tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 test "registration" {
-  let c = testing.TestCollector.new("");
-  let body: testing.TestBody = () -> void {};
+  own c = testing.TestCollector.new("");
+  own body: testing.TestBody = () -> void {};
   c.register_test("item#explicit", body, null);
   c.register_test("item", body, null);
   c.register_test("item", body, null);
@@ -408,7 +408,7 @@ test "registration" {
   c.register_test("item", body, null);
   assert.equal(c.tests[3].name, "item#4");
 
-  let collect: testing.TestSetBody = (child: testing.TestCollector) -> void {};
+  own collect: testing.TestSetBody = (child: testing.TestCollector) -> void {};
   c.register_test_set("item", collect, null);
   c.register_test_set("item", collect, null);
   assert.equal(c.testsets[0].name, "item");

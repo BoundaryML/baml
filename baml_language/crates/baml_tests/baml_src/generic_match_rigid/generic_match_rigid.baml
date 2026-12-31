@@ -19,7 +19,7 @@ class RigidBox<T> {
     // only concrete types.
     function match_own(self, other: RigidBox<int> | int) -> string {
         match (other) {
-            let b: RigidBox<T> => "box",
+            own b: RigidBox<T> => "box",
             _ => "other",
         }
     }
@@ -96,7 +96,7 @@ function pick_rigid<T>(x: int | string) -> string {
     // Bare `T` against a scrutinee with only concrete members: the arm is
     // reachable (some realization matches each member), decided per-frame.
     match (x) {
-        let t: T => "T",
+        own t: T => "T",
         _ => "fallthrough",
     }
 }
@@ -134,7 +134,7 @@ test "fn_generic_arm_rejects_foreign_realization" {
 // projects/diagnostic_errors/generic_rigid_coverage) and stays reachable.
 function pick_concrete<T>(x: T) -> string {
     match (x) {
-        let s: string => s + "!",
+        own s: string => s + "!",
         _ => "other",
     }
 }
@@ -156,11 +156,11 @@ test "concrete_arm_matches_own_realization" {
 }
 
 // A union arm whose alternatives only partially overlap each scrutinee member
-// must still match the full written union: `let p: T | string` over `T | bool`
+// must still match the full written union: `own p: T | string` over `T | bool`
 // leaves the boolean arms reachable (they fire when `T` is not `bool`).
 function pick_mixed_union<T>(x: T | bool) -> string {
     match (x) {
-        let p: T | string => "p",
+        own p: T | string => "p",
         true => "t",
         false => "f",
     }
@@ -187,10 +187,10 @@ test "open_union_arm_dynamic_first_match_capture" {
 
 // An arm matches and binds exactly its WRITTEN pattern type: alternatives
 // overlapping only a rigid scrutinee member are not dropped from the runtime
-// test. `let v: int | string` over `T | int` matches a `T = string` value.
+// test. `own v: int | string` over `T | int` matches a `T = string` value.
 function pick_written_union<T>(x: T | int) -> string {
     match (x) {
-        let v: int | string => "int-or-string",
+        own v: int | string => "int-or-string",
         _ => "other",
     }
 }
@@ -239,7 +239,7 @@ class RigidTagged {
 
 function pick_bounded<T extends RigidMarked>(x: RigidTagged | string) -> string {
     match (x) {
-        let t: T => "bounded",
+        own t: T => "bounded",
         _ => "other",
     }
 }
@@ -317,7 +317,7 @@ class RigidRow {
 
 function rigid_row_split<T>(r: RigidRow) -> string {
     match (r) {
-        RigidRow { xs: let t: T[], n: 1 } => "rigid-one",
+        own RigidRow { xs: t: T[], n: 1 } => "rigid-one",
         RigidRow { xs: [..], n: _ } => "slice",
     }
 }

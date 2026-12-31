@@ -8,7 +8,7 @@ class Greeting {
 
     // Factory (no self) — construct a Greeting from a raw name.
     function new(name: string) -> Greeting {
-        let clean = name.trim();
+        own clean = name.trim();
         Greeting { message: "hello, " + clean + "!", letters: clean.length() }
     }
 
@@ -19,8 +19,8 @@ class Greeting {
 
     // Instance method returning another Greeting.
     function repeated(self, times: int) -> Greeting {
-        let parts: string[] = [];
-        let i = 0;
+        own parts: string[] = [];
+        own i = 0;
         while (i < times) {
             parts.push(self.message);
             i = i + 1;
@@ -30,7 +30,7 @@ class Greeting {
 }
 
 function greet(name: string = "vaibhav") -> Greeting {
-    let clean = name.trim();
+    own clean = name.trim();
     Greeting { message: "hello, " + clean + "!", letters: clean.length() }
 }
 
@@ -44,7 +44,7 @@ class ServerReply {
 // body into a typed ServerReply. (python_demo/server_roundtrip.py runs server.serve
 // in a Python thread, then awaits this concurrently via fetch_reply_async.)
 function fetch_reply(url: string) -> ServerReply {
-    let res = baml.http.fetch(url);
+    own res = baml.http.fetch(url);
     if (!res.ok()) {
         throw "HTTP " + baml.unstable.string(res.status_code) + " from " + url;
     };
@@ -53,8 +53,8 @@ function fetch_reply(url: string) -> ServerReply {
 
 
 function retry<T>(times: int, fn: () -> T) -> T {
-    for (let i = 0; i < times; i += 1) {
-        let result = fn();
+    for (own i = 0; i < times; i += 1) {
+        own result = fn();
         return result;
     }
     throw "Failed to get a result " + baml.unstable.string(times) + " attempts";

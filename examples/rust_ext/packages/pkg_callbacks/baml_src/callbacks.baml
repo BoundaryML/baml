@@ -26,8 +26,8 @@ rust function collect_steps(limit: int, next_step: () -> string) -> string[]
 rust function append_tags(xs: string[], prefix: string, count: int) -> null
 
 function main() -> string {
-    let tries = 0;
-    let outcome = retry_with_backoff(4, 1, () -> {
+    own tries = 0;
+    own outcome = retry_with_backoff(4, 1, () -> {
         tries = tries + 1;
         if (tries < 3) {
             throw TransientFailure {
@@ -41,7 +41,7 @@ function main() -> string {
         },
     };
 
-    let tags: string[] = ["seed"];
+    own tags: string[] = ["seed"];
     append_tags(tags, "tag", 2);
 
     outcome.value
@@ -52,8 +52,8 @@ function main() -> string {
 }
 
 test "pkg_callbacks drives BAML closures back-and-forth and mutates GC arrays" {
-    let tries = 0;
-    let outcome = retry_with_backoff(5, 1, () -> {
+    own tries = 0;
+    own outcome = retry_with_backoff(5, 1, () -> {
         tries = tries + 1;
         if (tries < 3) {
             throw TransientFailure {
@@ -70,8 +70,8 @@ test "pkg_callbacks drives BAML closures back-and-forth and mutates GC arrays" {
     assert.equal(outcome.value, "ok-after-3");
     assert.equal(outcome.attempts, 3);
 
-    let saw_exhausted = false;
-    let _ = retry_with_backoff(2, 1, () -> {
+    own saw_exhausted = false;
+    own _ = retry_with_backoff(2, 1, () -> {
         throw TransientFailure {
             reason: "always-fails",
         };
@@ -83,8 +83,8 @@ test "pkg_callbacks drives BAML closures back-and-forth and mutates GC arrays" {
     };
     assert.is_true(saw_exhausted);
 
-    let i = 0;
-    let collected = collect_steps(10, () -> {
+    own i = 0;
+    own collected = collect_steps(10, () -> {
         i = i + 1;
         if (i > 3) {
             return "";
@@ -95,7 +95,7 @@ test "pkg_callbacks drives BAML closures back-and-forth and mutates GC arrays" {
     assert.equal(collected[0], "step-1");
     assert.equal(collected[2], "step-3");
 
-    let tags: string[] = ["init"];
+    own tags: string[] = ["init"];
     append_tags(tags, "gen", 3);
     assert.equal(tags.length(), 4);
     assert.equal(tags[0], "init");

@@ -1,10 +1,14 @@
 const:
-  message: "BAML uses `let` for variable bindings."
-  see: "let"
+  message: "BAML uses `own` for variable bindings."
+  see: "own"
+
+let:
+  message: "BAML uses `own` for variable bindings."
+  see: "own"
 
 var:
-  message: "BAML uses `let` for variable bindings."
-  see: "let"
+  message: "BAML uses `own` for variable bindings."
+  see: "own"
 
 switch:
   message: "BAML uses `match` for pattern matching."

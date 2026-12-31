@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -43,12 +43,12 @@ class UnknownFieldKind {
 }
 
 function NoteType(saved: SavedField[]) -> reflect.Class {
-    let fields: map<string, reflect.TypeView> = {};
-    for (let field in saved) {
-        let ty = match (field.kind) {
+    own fields: map<string, reflect.TypeView> = {};
+    for (own field in saved) {
+        own ty = match (field.kind) {
             "dropdown" => {
-                let members: reflect.TypeView[] = [];
-                for (let option in field.options) {
+                own members: reflect.TypeView[] = [];
+                for (own option in field.options) {
                     members.push(reflect.Literal.new(option))
                 }
                 reflect.Union.new(members).as_type()
@@ -69,7 +69,7 @@ class ScenarioResult {
 }
 
 function main() -> ScenarioResult {
-    let note_t = NoteType(
+    own note_t = NoteType(
         [
             SavedField {
                 name: "height_cm",
@@ -91,12 +91,12 @@ function main() -> ScenarioResult {
             },
         ],
     );
-    let type Note = note_t;
-    let prompt = ExtractNote_render_prompt<Note>("sample").text();
-    let note = ExtractNote_parse<Note>(`{"height_cm": 183, "chief_complaint": "cough", "bullets": ["dry", "night"]}`);
-    let height = reflect.Class.get_field<int>(note, "height_cm");
-    let complaint = reflect.Class.get_field<string>(note, "chief_complaint");
-    let bullets = reflect.Class.get_field<string[]>(note, "bullets");
+    type Note = note_t;
+    own prompt = ExtractNote_render_prompt<Note>("sample").text();
+    own note = ExtractNote_parse<Note>(`{"height_cm": 183, "chief_complaint": "cough", "bullets": ["dry", "night"]}`);
+    own height = reflect.Class.get_field<int>(note, "height_cm");
+    own complaint = reflect.Class.get_field<string>(note, "chief_complaint");
+    own bullets = reflect.Class.get_field<string[]>(note, "bullets");
     return ScenarioResult {
         text: prompt + "\n<RESULT>" + height.to_string() + "|" + complaint + "|" + bullets[1],
         note: baml.json.from(note),
@@ -104,11 +104,11 @@ function main() -> ScenarioResult {
 }
 
 test "scenario_2_saved_form_class_renders_parses_and_assert_reads" {
-    let scenario = main();
-    let result = scenario.text;
-    let height = result.index_of("height_cm") ?? throw "height field should render";
-    let complaint = result.index_of("chief_complaint") ?? throw "complaint field should render";
-    let bullets = result.index_of("bullets") ?? throw "bullets field should render";
+    own scenario = main();
+    own result = scenario.text;
+    own height = result.index_of("height_cm") ?? throw "height field should render";
+    own complaint = result.index_of("chief_complaint") ?? throw "complaint field should render";
+    own bullets = result.index_of("bullets") ?? throw "bullets field should render";
     assert.is_true(height < complaint && complaint < bullets);
     assert.is_true(result.ends_with("<RESULT>183|cough|night"));
     assert.equal(

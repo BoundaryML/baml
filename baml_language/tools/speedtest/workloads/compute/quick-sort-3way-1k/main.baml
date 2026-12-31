@@ -1,15 +1,15 @@
 function setup() -> int[][] {
-  let seed = 7;
-  let random: int[] = [];
-  let dups: int[] = [];
-  for (let i = 0; i < 1024; i += 1) {
+  own seed = 7;
+  own random: int[] = [];
+  own dups: int[] = [];
+  for (own i = 0; i < 1024; i += 1) {
     seed = seed * 16807 % 2147483647;
     random.push(seed % 100000);
     dups.push(seed % 16);
   }
-  let sorted: int[] = [];
-  let reversed: int[] = [];
-  for (let i = 0; i < 1024; i += 1) {
+  own sorted: int[] = [];
+  own reversed: int[] = [];
+  for (own i = 0; i < 1024; i += 1) {
     sorted.push(i * 3);
     reversed.push((1023 - i) * 3);
   }
@@ -17,25 +17,25 @@ function setup() -> int[][] {
 }
 
 function quick_sort(values: int[]) -> int[] {
-  let a: int[] = [];
-  for (let v in values) { a.push(v); }
-  let lows: int[] = [0];
-  let highs: int[] = [a.length() - 1];
-  let top = 1;
+  own a: int[] = [];
+  for (own v in values) { a.push(v); }
+  own lows: int[] = [0];
+  own highs: int[] = [a.length() - 1];
+  own top = 1;
   while (top > 0) {
     top -= 1;
-    let lo = lows[top];
-    let hi = highs[top];
+    own lo = lows[top];
+    own hi = highs[top];
     if (lo < hi) {
-      let pivot = a[lo + (hi - lo) / 2];
-      let lt = lo;
-      let i = lo;
-      let gt = hi;
+      own pivot = a[lo + (hi - lo) / 2];
+      own lt = lo;
+      own i = lo;
+      own gt = hi;
       while (i <= gt) {
         if (a[i] < pivot) {
-          let v = a[lt]; a[lt] = a[i]; a[i] = v; lt += 1; i += 1;
+          own v = a[lt]; a[lt] = a[i]; a[i] = v; lt += 1; i += 1;
         } else if (a[i] > pivot) {
-          let v = a[gt]; a[gt] = a[i]; a[i] = v; gt -= 1;
+          own v = a[gt]; a[gt] = a[i]; a[i] = v; gt -= 1;
         } else {
           i += 1;
         }
@@ -52,11 +52,11 @@ function quick_sort(values: int[]) -> int[] {
 }
 
 function run(inputs: int[][]) -> int {
-  let check = 0;
-  for (let input in inputs) {
-    let out = baml.json.stringify(quick_sort(input));
-    let h = 0;
-    for (let c in out.to_code_points()) { h = (h * 31 + c) % 1000000007; }
+  own check = 0;
+  for (own input in inputs) {
+    own out = baml.json.stringify(quick_sort(input));
+    own h = 0;
+    for (own c in out.to_code_points()) { h = (h * 31 + c) % 1000000007; }
     check = (check + h + out.length()) % 1000000007;
   }
   check

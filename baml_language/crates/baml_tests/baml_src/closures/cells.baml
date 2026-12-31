@@ -8,9 +8,9 @@
 
 // A read inside a closure, then a write on one branch, then the earlier read.
 function cells_read_then_branch_write() -> int {
-    let x = 1;
-    let f = () -> int {
-        let before = x;
+    own x = 1;
+    own f = () -> int {
+        own before = x;
         if (x == 1) { x = 5 }
         before
     }
@@ -23,9 +23,9 @@ test "cells_read_then_branch_write" {
 
 // A read in the outer frame, then a call to a closure that writes the cell.
 function cells_read_then_call_writes() -> int {
-    let x = 1;
-    let g = () -> void { x = 5 }
-    let before = x;
+    own x = 1;
+    own g = () -> void { x = 5 }
+    own before = x;
     g();
     before
 }
@@ -38,8 +38,8 @@ test "cells_read_then_call_writes" {
 // normally read straight from the parameter at its use sites, which is a
 // second way to move the read past the write.
 function cells_param_read_then_call_writes(x: int) -> int {
-    let g = () -> void { x = 5 }
-    let before = x;
+    own g = () -> void { x = 5 }
+    own before = x;
     g();
     before
 }
@@ -63,12 +63,12 @@ function cells_wait_for_read(read: CellsRead) -> void {
 // parent reports the read with a field store and not a call: a call would
 // also keep the read in place, and then the await would not be tested.
 function cells_read_then_spawn_writes() -> int {
-    let x = 1;
-    let read = CellsRead { done: false };
-    let f = spawn { cells_wait_for_read(read); x = 5; 0 };
-    let before = x;
+    own x = 1;
+    own read = CellsRead { done: false };
+    own f = spawn { cells_wait_for_read(read); x = 5; 0 };
+    own before = x;
     read.done = true;
-    let _ = await f;
+    own _ = await f;
     before
 }
 
@@ -78,10 +78,10 @@ test "cells_read_then_spawn_writes" {
 
 // The read happens before the spawned task even exists.
 function cells_read_before_spawn_exists() -> int {
-    let x = 1;
-    let before = x;
-    let f = spawn { x = 5; 0 };
-    let _ = await f;
+    own x = 1;
+    own before = x;
+    own f = spawn { x = 5; 0 };
+    own _ = await f;
     before
 }
 
@@ -92,10 +92,10 @@ test "cells_read_before_spawn_exists" {
 // Wrapping the read in an array literal is not a workaround: the allocation
 // is a single-use value too, and it moved with the read.
 function cells_read_into_array_then_spawn_writes() -> int {
-    let x = 1;
-    let before = [x];
-    let f = spawn { x = 5; 0 };
-    let _ = await f;
+    own x = 1;
+    own before = [x];
+    own f = spawn { x = 5; 0 };
+    own _ = await f;
     before[0]
 }
 
@@ -110,13 +110,13 @@ class CellsSeen {
 // Nor is a field: loading it after the await must give the value stored
 // before, not read the cell again.
 function cells_read_into_field_then_spawn_writes() -> int {
-    let seen = CellsSeen { v: 0 };
-    let x = 1;
-    let read = CellsRead { done: false };
-    let f = spawn { cells_wait_for_read(read); x = 5; 0 };
+    own seen = CellsSeen { v: 0 };
+    own x = 1;
+    own read = CellsRead { done: false };
+    own f = spawn { cells_wait_for_read(read); x = 5; 0 };
     seen.v = x;
     read.done = true;
-    let _ = await f;
+    own _ = await f;
     seen.v
 }
 
@@ -131,47 +131,47 @@ test "cells_read_into_field_then_spawn_writes" {
 // once at frame entry, so every iteration's closures shared one cell and all
 // reported the last iteration's value.
 
-function cells_let_in_while_body() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    let k = 0;
+function cells_own_in_while_body() -> int[] {
+    own fs: (() -> int throws never)[] = [];
+    own k = 0;
     while (k < 3) {
-        let j = k * 10;
+        own j = k * 10;
         fs.push(() -> int { j });
         k += 1
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (own f in fs) { out.push(f()) }
     out
 }
 
-test "cells_let_in_while_body" {
-    assert.equal(cells_let_in_while_body(), [0, 10, 20])
+test "cells_own_in_while_body" {
+    assert.equal(cells_own_in_while_body(), [0, 10, 20])
 }
 
-function cells_let_in_for_in_body() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let i in [1, 2, 3]) {
-        let j = i * 10;
+function cells_own_in_for_in_body() -> int[] {
+    own fs: (() -> int throws never)[] = [];
+    for (own i in [1, 2, 3]) {
+        own j = i * 10;
         fs.push(() -> int { j })
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (own f in fs) { out.push(f()) }
     out
 }
 
-test "cells_let_in_for_in_body" {
-    assert.equal(cells_let_in_for_in_body(), [10, 20, 30])
+test "cells_own_in_for_in_body" {
+    assert.equal(cells_own_in_for_in_body(), [10, 20, 30])
 }
 
 // Each closure captures its own iteration's loop variable and the one shared
 // outer accumulator, which every call mutates.
 function cells_for_in_var_and_shared_accumulator(arr: int[]) -> int {
-    let sum = 0;
-    let fs: (() -> null throws never)[] = [];
-    for (let i in arr) {
+    own sum = 0;
+    own fs: (() -> null throws never)[] = [];
+    for (own i in arr) {
         fs.push(() -> null { sum += i; null })
     }
-    for (let f in fs) { f() }
+    for (own f in fs) { f() }
     sum
 }
 
@@ -181,14 +181,14 @@ test "cells_for_in_var_and_shared_accumulator" {
 
 // A match-arm binding is created when the arm is entered.
 function cells_match_binding_in_loop() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let v in [1, 2, 3]) {
+    own fs: (() -> int throws never)[] = [];
+    for (own v in [1, 2, 3]) {
         match (v) {
-            let n => fs.push(() -> int { n * 100 })
+            own n => fs.push(() -> int { n * 100 })
         }
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (own f in fs) { out.push(f()) }
     out
 }
 
@@ -203,14 +203,14 @@ function cells_throws_int(x: int) -> int throws int {
 // A catch clause's binding is created when the handler is entered, and a
 // catch arm's binding when the arm is.
 function cells_catch_clause_binding_in_loop() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let i in [1, 2, 3]) {
-        let _ = cells_throws_int(i) catch (e) {
+    own fs: (() -> int throws never)[] = [];
+    for (own i in [1, 2, 3]) {
+        own _ = cells_throws_int(i) catch (e) {
             _ => { fs.push(() -> int { e }); 0 }
         };
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (own f in fs) { out.push(f()) }
     out
 }
 
@@ -219,14 +219,14 @@ test "cells_catch_clause_binding_in_loop" {
 }
 
 function cells_catch_arm_binding_in_loop() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let i in [1, 2, 3]) {
-        let _ = cells_throws_int(i) catch (e) {
-            let n: int => { fs.push(() -> int { n * 10 }); 0 }
+    own fs: (() -> int throws never)[] = [];
+    for (own i in [1, 2, 3]) {
+        own _ = cells_throws_int(i) catch (e) {
+            own n: int => { fs.push(() -> int { n * 10 }); 0 }
         };
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (own f in fs) { out.push(f()) }
     out
 }
 
@@ -245,7 +245,7 @@ class CellsClock {
 }
 
 function cells_sysop_into_field() -> bool {
-    let clock = CellsClock { at: null };
+    own clock = CellsClock { at: null };
     clock.at = baml.time.Instant.now();
     clock.at != null
 }
@@ -255,8 +255,8 @@ test "cells_sysop_into_field" {
 }
 
 function cells_sysop_into_capture() -> bool {
-    let at: baml.time.Instant? = null;
-    let read = () -> void { at = baml.time.Instant.now() };
+    own at: baml.time.Instant? = null;
+    own read = () -> void { at = baml.time.Instant.now() };
     read();
     at != null
 }
@@ -265,12 +265,12 @@ test "cells_sysop_into_capture" {
     assert.is_true(cells_sysop_into_capture())
 }
 
-function cells_sysop_into_captured_let() -> bool {
-    let at = baml.time.Instant.now();
-    let f = () -> baml.time.Instant { at };
+function cells_sysop_into_captured_own() -> bool {
+    own at = baml.time.Instant.now();
+    own f = () -> baml.time.Instant { at };
     f() == at
 }
 
-test "cells_sysop_into_captured_let" {
-    assert.is_true(cells_sysop_into_captured_let())
+test "cells_sysop_into_captured_own" {
+    assert.is_true(cells_sysop_into_captured_own())
 }

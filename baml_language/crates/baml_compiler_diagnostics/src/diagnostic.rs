@@ -48,11 +48,11 @@ pub enum DiagnosticId {
     DuplicateVariant,
     DuplicateMethod,
     DuplicateBinding,
-    RefutablePatternInLet,
-    IrrefutablePatternInIfLet,
-    LetElseMustDiverge,
-    IrrefutablePatternInLetElse,
-    IrrefutablePatternInWhileLet,
+    RefutablePatternInBinding,
+    IrrefutablePatternInIfBinding,
+    BindingElseMustDiverge,
+    IrrefutablePatternInBindingElse,
+    IrrefutablePatternInWhileBinding,
     DuplicateAttribute,
     UnknownAttribute,
     InvalidAttributeContext,
@@ -191,7 +191,7 @@ pub enum DiagnosticId {
     ArrayFilledAliasing,
 
     /// A function type in a position where its error type cannot be inferred
-    /// (type alias, class field, `let` annotation, nested or return position)
+    /// (type alias, class field, `own` annotation, nested or return position)
     /// omits its `throws` clause (`TYPE_SYSTEM.md` rule 5). Only an immediate
     /// callback parameter of a function declaration may omit it (rule 4).
     FunctionTypeMissingThrows,
@@ -240,7 +240,7 @@ pub enum DiagnosticId {
     ConditionAlwaysConstant,
     /// Retired (E0168): `unreflect(value)` written anywhere other than as the
     /// whole right-hand side of a body-level `type T = …;` binding. Nothing
-    /// produces it since `let type T = value;` replaced both spellings; the variant stays so later variants keep their
+    /// produces it since `type T = value;` replaced both spellings; the variant stays so later variants keep their
     /// cached discriminants.
     RuntimeTypeMustBeNamed,
     ReflectSpecializationFailed,
@@ -346,11 +346,11 @@ impl DiagnosticId {
             DiagnosticId::DuplicateVariant => "E0013",
             DiagnosticId::DuplicateMethod => "E0093",
             DiagnosticId::DuplicateBinding => "E0094",
-            DiagnosticId::RefutablePatternInLet => "E0111",
-            DiagnosticId::IrrefutablePatternInIfLet => "E0112",
-            DiagnosticId::LetElseMustDiverge => "E0113",
-            DiagnosticId::IrrefutablePatternInLetElse => "E0114",
-            DiagnosticId::IrrefutablePatternInWhileLet => "E0137",
+            DiagnosticId::RefutablePatternInBinding => "E0111",
+            DiagnosticId::IrrefutablePatternInIfBinding => "E0112",
+            DiagnosticId::BindingElseMustDiverge => "E0113",
+            DiagnosticId::IrrefutablePatternInBindingElse => "E0114",
+            DiagnosticId::IrrefutablePatternInWhileBinding => "E0137",
             DiagnosticId::DuplicateAttribute => "E0014",
             DiagnosticId::UnknownAttribute => "E0015",
             DiagnosticId::InvalidAttributeContext => "E0016",
@@ -440,7 +440,7 @@ impl DiagnosticId {
             DiagnosticId::BareDefaultKeyword => "E0134",
             DiagnosticId::UnconstrainedImplTypeParam => "E0135",
             DiagnosticId::SelfInInterfaceField => "E0136",
-            // E0137 is taken by `IrrefutablePatternInWhileLet`; use the next free code.
+            // E0137 is taken by `IrrefutablePatternInWhileBinding`; use the next free code.
             DiagnosticId::ImplTargetNotConcrete => "E0138",
             DiagnosticId::ImplViolatesOrphanRule => "E0139",
             DiagnosticId::ToStringMustImplementInterface => "E0140",
@@ -817,11 +817,20 @@ mod tests {
             ("E0010", &["UnexpectedToken", "InvalidSyntax"]),
             ("E0093", &["DuplicateMethod", "InvalidCatchBindingType"]),
             ("E0094", &["DuplicateBinding", "NonExhaustiveCatch"]),
-            ("E0112", &["IrrefutablePatternInIfLet", "UnknownInterface"]),
-            ("E0113", &["LetElseMustDiverge", "MissingInterfaceMethod"]),
+            (
+                "E0112",
+                &["IrrefutablePatternInIfBinding", "UnknownInterface"],
+            ),
+            (
+                "E0113",
+                &["BindingElseMustDiverge", "MissingInterfaceMethod"],
+            ),
             (
                 "E0114",
-                &["IrrefutablePatternInLetElse", "DuplicateImplementsBlock"],
+                &[
+                    "IrrefutablePatternInBindingElse",
+                    "DuplicateImplementsBlock",
+                ],
             ),
             (
                 "E0153",

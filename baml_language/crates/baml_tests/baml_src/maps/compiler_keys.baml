@@ -4,20 +4,20 @@ test "map compiler accepts all key types and unbounded generic keys" {
             enum Color { Red Blue }
             class Point { x: int }
             function make<K, V>(key: K, value: V) -> map<K, V> throws never {
-                let result: map<K, V> = {};
+                own result: map<K, V> = {};
                 result[key] = value;
                 result
             }
             function keys(point: Point, color: Color) -> int throws never {
-                let integers: map<int, string> = {};
+                own integers: map<int, string> = {};
                 integers.set(1, "one");
-                let booleans: map<bool, int> = {};
+                own booleans: map<bool, int> = {};
                 booleans[true] = 1;
-                let enums: map<Color, int> = make(color, 2);
-                let classes: map<Point, int> = make(point, 3);
-                let arrays: map<int[], int> = make([1, 2], 4);
-                let tuples: map<(int, string), int> = make((1, "a"), 5);
-                let optional: map<int?, int> = {};
+                own enums: map<Color, int> = make(color, 2);
+                own classes: map<Point, int> = make(point, 3);
+                own arrays: map<int[], int> = make([1, 2], 4);
+                own tuples: map<(int, string), int> = make((1, "a"), 5);
+                own optional: map<int?, int> = {};
                 optional[null] = 6;
                 booleans[true] + enums[color] + classes[point] + arrays[[1, 2]] + tuples[(1, "a")] + optional[null]
             }
@@ -29,19 +29,19 @@ test "map compiler infers empty map keys from indexing and methods" {
     root.compiler.AssertCompiles({
         "inference.baml": `
             function indexed() -> int throws never {
-                let values = {};
+                own values = {};
                 values[42] = 7;
-                let keys: int[] = values.keys().collect();
+                own keys: int[] = values.keys().collect();
                 values[keys[0]]
             }
             function methods() -> int throws never {
-                let values = {};
+                own values = {};
                 values.set(true, 7);
-                let keys: bool[] = values.keys().collect();
+                own keys: bool[] = values.keys().collect();
                 values[keys[0]]
             }
             function strings() -> map<string, int> throws never {
-                let values = {};
+                own values = {};
                 values["key"] = 1;
                 values
             }
@@ -54,9 +54,9 @@ test "map compiler accepts literal and computed keys" {
         "literals.baml": `
             class Point { x: int }
             function literals(point: Point) -> int throws never {
-                let integers = {1: 2, 3: 4};
-                let computed = {(point): 5};
-                let legacy: map<string, int> = {"name": 6};
+                own integers = {1: 2, 3: 4};
+                own computed = {(point): 5};
+                own legacy: map<string, int> = {"name": 6};
                 integers[1] + computed[point] + legacy["name"]
             }
         `,
@@ -76,7 +76,7 @@ test "map compiler accepts custom Equals with matching eq and hash" {
                 }
             }
             function keys(key: Key) -> int throws never {
-                let values: map<Key, int> = {};
+                own values: map<Key, int> = {};
                 values.set(key, 42);
                 values[key]
             }
@@ -85,7 +85,7 @@ test "map compiler accepts custom Equals with matching eq and hash" {
 }
 
 test "map compiler accepts previously restricted key types universally" {
-    for (let key_type in ["unknown", "(int) -> int throws never", "reflect.Type", "T", "(int, int)"]) {
+    for (own key_type in ["unknown", "(int) -> int throws never", "reflect.Type", "T", "(int, int)"]) {
         root.compiler.AssertCompiles({
             "universal.baml": `
                 function good<T>(values: map<${key_type}, int>) -> int throws never {
@@ -97,7 +97,7 @@ test "map compiler accepts previously restricted key types universally" {
 }
 
 test "map compiler rejects custom Equals missing hash via interface completeness" {
-    let declaration = `
+    own declaration = `
         class Key {
             value: int,
             implements baml.ops.Equals {

@@ -567,7 +567,7 @@ class Tagged {
   tag: core.Tag
 }
 
-const LIB_PREFIX: string = "LIB";
+global LIB_PREFIX: string = "LIB";
 
 function wrap_tag(s: string) -> Tagged {
   Tagged { tag: core.make_tag(s) }
@@ -641,30 +641,30 @@ implements lib.Describable for Entry {
         app,
         "logic.baml",
         r#"
-const BASE_COUNT: int = 10;
-const DERIVED_COUNT: int = BASE_COUNT + 5;
+global BASE_COUNT: int = 10;
+global DERIVED_COUNT: int = BASE_COUNT + 5;
 
 function apply_closure(x: int) -> int {
-  let factor = 2;
-  let f = (v: int) -> int { v * factor + DERIVED_COUNT };
+  own factor = 2;
+  own f = (v: int) -> int { v * factor + DERIVED_COUNT };
   f(x)
 }
 
 function run_all() -> string {
-  let r = Resource<string> { id: 1, secret: "shh", payload: "ok", note: null };
-  let e = Entry { label: r.payload };
-  let t = lib.wrap_tag(e.banner());
-  let tags = [t.tag];
-  let arr = [1, 2, 3];
-  let doubled = arr.map((n: int) -> int { n * 2 });
-  let _n = doubled.length() + apply_closure(r.get_id());
-  let _s = Status.Active;
-  let _j: JsonNode = [1, "two", [3]];
+  own r = Resource<string> { id: 1, secret: "shh", payload: "ok", note: null };
+  own e = Entry { label: r.payload };
+  own t = lib.wrap_tag(e.banner());
+  own tags = [t.tag];
+  own arr = [1, 2, 3];
+  own doubled = arr.map((n: int) -> int { n * 2 });
+  own _n = doubled.length() + apply_closure(r.get_id());
+  own _s = Status.Active;
+  own _j: JsonNode = [1, "two", [3]];
   e.fmt_loud() + " " + tags[0].label
 }
 
 test "smoke_test" {
-  let out = run_all();
+  own out = run_all();
   assert.is_true(out.length() > 0)
 }
 "#,
@@ -790,7 +790,7 @@ class Gamma {
   g: bool
 }
 
-const CORE_BIAS: int = 7;
+global CORE_BIAS: int = 7;
 
 function make_alpha(x: int) -> Alpha {
   Alpha { a: x + CORE_BIAS }
@@ -837,7 +837,7 @@ class Wrapper {
   beta: core.Beta
 }
 
-const LIB_OFFSET: int = 3;
+global LIB_OFFSET: int = 3;
 
 function wrap_pair(x: int, s: string) -> Wrapper {
   Wrapper { alpha: core.make_alpha(x + LIB_OFFSET), beta: core.make_beta(s) }
@@ -885,8 +885,8 @@ implements lib.Labelled for LocalItem {
   }
 }
 
-const APP_BASE: int = 100;
-const APP_TOTAL: int = APP_BASE + lib.LIB_OFFSET;
+global APP_BASE: int = 100;
+global APP_TOTAL: int = APP_BASE + lib.LIB_OFFSET;
 
 function small_add(x: int, y: int) -> int {
   x + y
@@ -902,7 +902,7 @@ function small_add(x: int, y: int) -> int {
                 0 => format!(
                     r#"
 function fn_{n}(x: int) -> int {{
-  let w = lib.wrap_pair(x + {n}, "s{n}");
+  own w = lib.wrap_pair(x + {n}, "s{n}");
   small_add(w.alpha.a, APP_TOTAL)
 }}
 "#
@@ -910,10 +910,10 @@ function fn_{n}(x: int) -> int {{
                 1 => format!(
                     r#"
 function fn_{n}(flag: bool) -> int {{
-  let _u = lib.pick_union(flag);
-  let b = lib.pick_box(flag);
+  own _u = lib.pick_union(flag);
+  own b = lib.pick_box(flag);
   match (b) {{
-    let a: lib.BoxA => a.x + {n}
+    own a: lib.BoxA => a.x + {n}
     _ => {n}
   }}
 }}
@@ -922,8 +922,8 @@ function fn_{n}(flag: bool) -> int {{
                 2 => format!(
                     r#"
 function fn_{n}(arr: int[]) -> int {{
-  let bias = {n};
-  let mapped = arr.map((v: int) -> int {{ small_add(v, bias) }});
+  own bias = {n};
+  own mapped = arr.map((v: int) -> int {{ small_add(v, bias) }});
   mapped.length()
 }}
 "#
@@ -931,8 +931,8 @@ function fn_{n}(arr: int[]) -> int {{
                 3 => format!(
                     r#"
 function fn_{n}(k: int) -> string {{
-  let item = LocalItem {{ name: "n{n}", count: k + {n} }};
-  let _t = lib.pick_triple(k);
+  own item = LocalItem {{ name: "n{n}", count: k + {n} }};
+  own _t = lib.pick_triple(k);
   item.tagged()
 }}
 "#
@@ -940,8 +940,8 @@ function fn_{n}(k: int) -> string {{
                 4 => format!(
                     r#"
 function fn_{n}(x: int) -> int {{
-  let item = LocalItem {{ name: "m{n}", count: x }};
-  let f = (d: int) -> int {{ item.score() + d + {n} }};
+  own item = LocalItem {{ name: "m{n}", count: x }};
+  own f = (d: int) -> int {{ item.score() + d + {n} }};
   f(lib.LIB_OFFSET)
 }}
 "#
@@ -949,16 +949,16 @@ function fn_{n}(x: int) -> int {{
                 _ => format!(
                     r#"
 function fn_{n}(a: int, b: int) -> int {{
-  let u: lib.BoxB | lib.BoxA | int = if (a > b) {{
+  own u: lib.BoxB | lib.BoxA | int = if (a > b) {{
     lib.BoxB {{ y: "hi" }}
   }} else if (a < b) {{
     lib.BoxA {{ x: b }}
   }} else {{
     a + b + {n}
   }};
-  let _t = lib.pick_triple(a);
+  own _t = lib.pick_triple(a);
   match (u) {{
-    let i: int => i
+    own i: int => i
     _ => {n}
   }}
 }}
@@ -1253,8 +1253,8 @@ fn nb132_for_empty_condition_lowers_cleanly() {
         "nb132",
         r#"
 function main() -> int {
-    let n = 0;
-    for (let i = 0; ; i += 1) {
+    own n = 0;
+    for (own i = 0; ; i += 1) {
         n += 1;
         if (i == 2) {
             break;
@@ -1281,7 +1281,7 @@ class C {
     implements HasOut {}
 }
 function main() -> int {
-    let c = C { output: Var { x: 1 } };
+    own c = C { output: Var { x: 1 } };
     c.bump();
     c.output.x
 }
@@ -1295,7 +1295,7 @@ fn nb134_never_call_narrows_like_return() {
         "nb134",
         r#"
 function pick(xs: int[][]) -> int {
-    let x = xs.pop();
+    own x = xs.pop();
     if (x == null) {
         baml.sys.panic("non-empty");
     }
@@ -1401,7 +1401,7 @@ fn two_packages_with_one_interface_are_told_apart_by_their_routes() {
     let app_file = db.add_file(
         app,
         "app.baml",
-        "function run() -> int { let token = mid.make(); token.value }\n",
+        "function run() -> int { own token = mid.make(); token.value }\n",
     );
     assert_no_type_errors(&db, "", &[app_file]);
 
@@ -1461,15 +1461,15 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         );
         let app_src = match (b_has_d, b_first) {
             (true, true) => {
-                "let shared = if (true) { b.from_b() } else { c.from_c() }\n\
+                "global shared = if (true) { b.from_b() } else { c.from_c() }\n\
                  function pick(f: bool) -> int { (if (f) { b.from_b() } else { c.from_c() }).value }\n"
             }
             (true, false) => {
-                "let shared = if (true) { c.from_c() } else { b.from_b() }\n\
+                "global shared = if (true) { c.from_c() } else { b.from_b() }\n\
                  function pick(f: bool) -> int { (if (f) { c.from_c() } else { b.from_b() }).value }\n"
             }
             (false, _) => {
-                "let shared = c.from_c()\n\
+                "global shared = c.from_c()\n\
                  function pick(f: bool) -> int { c.from_c().value }\n"
             }
         };
@@ -1658,7 +1658,7 @@ fn transit_inferred_global_type_reaches_its_package() {
     let (db, app) = transit_chain(
         "class T { v: e.V }\nfunction get() -> T { T { v: e.V { n: 1 } } }\n",
         "function f() -> c.T { c.get() }\n",
-        "let g = a.f().v\n",
+        "global g = a.f().v\n",
     );
     let meta = export_interface(&db, app);
     assert_every_entry_reached("app interface", &meta.dependencies);

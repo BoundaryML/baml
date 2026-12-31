@@ -3,13 +3,13 @@
 // class-literal spelling of one is rejected here, before lowering.
 
 function scalar_carriers() -> int {
-  let i = baml.Int {};
-  let f = baml.Float {};
-  let b = baml.Bigint {};
-  let s = baml.String {};
-  let t = baml.Bool {};
-  let n = baml.Null {};
-  let u = baml.Uint8Array {};
+  own i = baml.Int {};
+  own f = baml.Float {};
+  own b = baml.Bigint {};
+  own s = baml.String {};
+  own t = baml.Bool {};
+  own n = baml.Null {};
+  own u = baml.Uint8Array {};
   0
 }
 
@@ -17,13 +17,13 @@ function scalar_carriers() -> int {
 // arguments and panic there ("`Error` is not a valid `RuntimeTy`"): their
 // type parameters are phantom, so nothing ever solved them.
 function generic_carriers() -> int {
-  let m = baml.Map {};
-  let a = baml.Array {};
+  own m = baml.Map {};
+  own a = baml.Array {};
   0
 }
 
 function type_carrier() -> int {
-  let t = reflect.Type {};
+  own t = reflect.Type {};
   0
 }
 

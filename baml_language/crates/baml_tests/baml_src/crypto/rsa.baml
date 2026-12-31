@@ -40,8 +40,8 @@ function test_rsa_pkcs8_pem() -> string throws never {
 // ─── Known answers (RFC 8017 RSASSA-PKCS1-v1_5 SHA-256) ─────────────────────
 
 test "rsa_sha256_signs_hello_world_rfc8017_vector" {
-    let signer = baml.crypto.RsaSha256.from_pkcs8_pem(test_rsa_pkcs8_pem());
-    let sig = signer.sign("hello world".to_utf8());
+    own signer = baml.crypto.RsaSha256.from_pkcs8_pem(test_rsa_pkcs8_pem());
+    own sig = signer.sign("hello world".to_utf8());
     assert.equal(sig.length(), 256);
     assert.equal(
         sig.to_hex(),
@@ -50,8 +50,8 @@ test "rsa_sha256_signs_hello_world_rfc8017_vector" {
 }
 
 test "rsa_sha256_signs_empty_message_vector" {
-    let signer = baml.crypto.RsaSha256.from_pkcs8_pem(test_rsa_pkcs8_pem());
-    let sig = signer.sign(baml.Uint8Array.zeroes(0));
+    own signer = baml.crypto.RsaSha256.from_pkcs8_pem(test_rsa_pkcs8_pem());
+    own sig = signer.sign(baml.Uint8Array.zeroes(0));
     assert.equal(sig.length(), 256);
     assert.equal(
         sig.to_hex(),
@@ -60,13 +60,13 @@ test "rsa_sha256_signs_empty_message_vector" {
 }
 
 test "rsa_sha256_signs_jwt_rs256_input_and_is_reusable" {
-    let signer = baml.crypto.RsaSha256.from_pkcs8_pem(test_rsa_pkcs8_pem());
-    let signing_input =
+    own signer = baml.crypto.RsaSha256.from_pkcs8_pem(test_rsa_pkcs8_pem());
+    own signing_input =
         "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0ZXN0QGV4YW1wbGUuY29tIn0".to_utf8();
-    let expected =
+    own expected =
         "17ad34ffdc815bf514e8306f7efc2e2c92a3a5cf1b78dc82c1d8f32ef723de67fb4e1ac0a5cdce7c30bac74611093b9c69effd9bbb74fbac1350f2a9f792a4e62b1f9acb9363e1aa58e99ac81b8ebc495ba808f9e5f40664bd7afc24f0dfb37d65a851678983fdc87b4d9a969b13fbf2205a2ffb4b9c1809d9b725bf9ab623a4b13f55184010f3ddf76ddfa0c590eff580d221b001965589562f2f9fa3ac96119f75bb8e9777355c61757a9da29e29c465ab67c043cc90cf72583d724cc69f65aaaa37259022d0ac0d80e0ca59db0c55dee9b0a3d85754153fcbddf16032ec00aa79f1fa12a2de8f9c769191760a5a4bd78283e36d021ebbf9bf051ae8c20c2e";
-    let first = signer.sign(signing_input);
-    let second = signer.sign(signing_input);
+    own first = signer.sign(signing_input);
+    own second = signer.sign(signing_input);
     assert.equal(first.to_hex(), expected);
     assert.equal(second.to_hex(), expected)
 }
@@ -95,7 +95,7 @@ test "rsa_sha256_non_pem_text_throws_invalid_key" {
 }
 
 test "rsa_sha256_malformed_pkcs8_body_throws_invalid_key" {
-    let bad_pem =
+    own bad_pem =
         "-----BEGIN PRIVATE KEY-----\nAAAAnotvalidderkeymaterialAAAA\n-----END PRIVATE KEY-----\n";
     {
         baml.crypto.RsaSha256.from_pkcs8_pem(bad_pem);
@@ -106,7 +106,7 @@ test "rsa_sha256_malformed_pkcs8_body_throws_invalid_key" {
 }
 
 test "rsa_sha256_wrong_pem_label_throws_invalid_key" {
-    let wrong_label =
+    own wrong_label =
         "-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END CERTIFICATE-----\n";
     {
         baml.crypto.RsaSha256.from_pkcs8_pem(wrong_label);

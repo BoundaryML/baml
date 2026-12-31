@@ -12,12 +12,12 @@ class WireClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            own _ = input;
             baml.http.Request { method: "POST", url: "https://example.invalid/w", headers: {}, body: "{}" }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            own _ = input;
             ai.ModelTurn {
                 child_turns: [],
                 calls: [
@@ -53,12 +53,12 @@ class FlakyClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            own _ = input;
             baml.http.Request { method: "POST", url: "https://example.invalid/f", headers: {}, body: "{}" }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            own _ = input;
             if (self.fails_left > 0) {
                 self.fails_left -= 1;
                 throw ai.errors.classify_http("flaky", 503, "unavailable")
@@ -74,10 +74,10 @@ class FlakyClient {
 }
 
 test "successful wire record is delivered after AssistantMessage" {
-    let probe = Probe { labels: [] };
-    let cb = (e: ai.events.Event) -> void {
+    own probe = Probe { labels: [] };
+    own cb = (e: ai.events.Event) -> void {
         match (e) {
-            let c: ai.events.ModelCall => {
+            own c: ai.events.ModelCall => {
                 probe.labels.push(`ModelCall:${c.resolved_model.provider}`);
             },
             _ => {
@@ -85,17 +85,17 @@ test "successful wire record is delivered after AssistantMessage" {
             },
         };
     };
-    let g = Greet("world", client = WireClient {  }, on_event = cb);
+    own g = Greet("world", client = WireClient {  }, on_event = cb);
     assert.equal(g.message, "hi");
     assert.equal(probe.labels, ["RunStarted", "AssistantMessage", "ModelCall:scripted", "FinalProduced"])
 }
 
 test "a retry's failed attempts record their calls oldest first" {
-    let probe = Probe { labels: [] };
-    let cb = (e: ai.events.Event) -> void {
+    own probe = Probe { labels: [] };
+    own cb = (e: ai.events.Event) -> void {
         match (e) {
-            let c: ai.events.ModelCall => {
-                let status = c.http_response?.status ?? -1;
+            own c: ai.events.ModelCall => {
+                own status = c.http_response?.status ?? -1;
                 probe.labels.push(`ModelCall:${status}`);
             },
             _ => {
@@ -103,8 +103,8 @@ test "a retry's failed attempts record their calls oldest first" {
             },
         };
     };
-    let retry = ai.clients.Retry.new(inner = FlakyClient { fails_left: 2 }, max_attempts = 3);
-    let g = Greet("world", client = retry, on_event = cb);
+    own retry = ai.clients.Retry.new(inner = FlakyClient { fails_left: 2 }, max_attempts = 3);
+    own g = Greet("world", client = retry, on_event = cb);
     assert.equal(g.message, "ok");
     assert.equal(
         probe.labels,

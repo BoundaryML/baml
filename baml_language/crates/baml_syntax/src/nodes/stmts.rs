@@ -7,14 +7,14 @@ use crate::{
 
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyStmt {
-    Let(Id<LetStmt>),
+    Binding(Id<BindingStmt>),
     TypeBinding(Id<TypeBindingStmt>),
     Expr(Id<ExprStmt>),
     Assign(Id<AssignStmt>),
     Empty(Id<EmptyStmt>),
     Defer(Id<DeferStmt>),
     While(Id<WhileStmt>),
-    WhileLet(Id<WhileLetStmt>),
+    WhileBinding(Id<WhileBindingStmt>),
     For(Id<ForStmt>),
     Test(Id<TestDef>),
     Bogus(Id<Bogus>),
@@ -40,30 +40,29 @@ pub struct EmptyStmt {
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LetStmt {
-    pub introducer: Token![LetIntroducer],
+pub struct BindingStmt {
+    pub introducer: Token![BindingWord],
     pub pattern: Result<AnyPattern, Missing>,
     pub eq: Result<Token!["="], Missing>,
     pub init: Result<AnyExpr, Missing>,
-    pub else_branch: Option<LetElse>,
+    pub else_branch: Option<BindingElse>,
     pub semi: Option<Token![";"]>,
 }
 
 #[derive(Walk, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LetElse {
+pub struct BindingElse {
     pub kw: Token!["else"],
     pub block: Result<Id<Block>, Missing>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypeBindingStmt {
-    pub let_kw: Token!["let"],
-    pub type_kw: Token!["type"],
+    pub kw: Token!["type"],
     pub name: Result<Id<Name>, Missing>,
     pub bounds: Option<Id<GenericParamBounds>>,
     pub eq: Result<Token!["="], Missing>,
     pub init: Result<AnyExpr, Missing>,
-    pub else_branch: Option<LetElse>,
+    pub else_branch: Option<BindingElse>,
     pub semi: Option<Token![";"]>,
 }
 
@@ -81,9 +80,9 @@ pub struct WhileStmt {
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct WhileLetStmt {
+pub struct WhileBindingStmt {
     pub kw: Token!["while"],
-    pub introducer: Token![LetIntroducer],
+    pub introducer: Token![BindingWord],
     pub pattern: Result<AnyPattern, Missing>,
     pub eq: Result<Token!["="], Missing>,
     pub scrutinee: Result<AnyExpr, Missing>,
@@ -107,7 +106,7 @@ pub enum AnyForHeader {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ForInHeader {
-    pub introducer: Token![LetIntroducer],
+    pub introducer: Token![BindingWord],
     pub pattern: Result<AnyPattern, Missing>,
     pub in_kw: Result<Token!["in"], Missing>,
     pub iter: Result<AnyExpr, Missing>,
@@ -133,7 +132,7 @@ pub struct CForHeader {
 
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyForInit {
-    Let(Id<LetStmt>),
+    Binding(Id<BindingStmt>),
     Expr(AnyExpr),
     Bogus(Id<Bogus>),
 }

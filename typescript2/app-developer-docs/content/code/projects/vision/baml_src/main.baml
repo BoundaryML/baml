@@ -1,5 +1,5 @@
 // docs:start ask-image
-const Vision = openai.ResponsesClient.new(model = "gpt-4.1-mini", api_key = env.OPENAI_API_KEY);
+global Vision = openai.ResponsesClient.new(model = "gpt-4.1-mini", api_key = env.OPENAI_API_KEY);
 
 /// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
 function from_prompt(
@@ -44,7 +44,7 @@ function ask_image(photo: image, question: string, client: ai.Client? = null) ->
 
 // docs:start ask-receipt
 function ask_receipt() -> string {
-    let photo = image.from_file("receipt.png", "image/png");
+    own photo = image.from_file("receipt.png", "image/png");
     ask_image(photo, "Which items on this receipt are drinks?")
 }
 
@@ -167,7 +167,7 @@ function ask_images_loop_spec(photos: LabeledImage[], question: string) -> ai.Fu
         Answer the user's question using the labeled images.
         ${role("user")}
         ${question}
-        ${for (let item in photos)}
+        ${for (own item in photos)}
         ${item.label}:
         ${item.photo}
         ${endfor}
@@ -250,9 +250,9 @@ function read_receipt(photo: image, client: ai.Client? = null) -> Receipt {
 
 // docs:start use-result
 function receipt_summary() -> string {
-    let receipt = read_receipt(image.from_file("receipt.png", "image/png"));
-    let names = receipt.items.map((item) -> { item.name }).join(", ");
-    let total = receipt.total?.to_string() ?? "unreadable";
+    own receipt = read_receipt(image.from_file("receipt.png", "image/png"));
+    own names = receipt.items.map((item) -> { item.name }).join(", ");
+    own total = receipt.total?.to_string() ?? "unreadable";
     `Items: ${names}. Total: ${total}.`
 }
 
@@ -281,7 +281,7 @@ function read_upload(base64_data: string, mime_type: string) -> Receipt {
 
 // docs:start openai
 function read_with_openai() -> Receipt {
-    let model = openai.ResponsesClient.new(model = "gpt-4.1-mini");
+    own model = openai.ResponsesClient.new(model = "gpt-4.1-mini");
     read_receipt(image.from_file("receipt.png", "image/png"), client = model)
 }
 
@@ -289,7 +289,7 @@ function read_with_openai() -> Receipt {
 
 // docs:start anthropic
 function read_with_anthropic() -> Receipt {
-    let model = anthropic.Client.new(model = "claude-haiku-4-5");
+    own model = anthropic.Client.new(model = "claude-haiku-4-5");
     read_receipt(image.from_file("receipt.png", "image/png"), client = model)
 }
 
@@ -297,7 +297,7 @@ function read_with_anthropic() -> Receipt {
 
 // docs:start google
 function read_with_google() -> Receipt {
-    let model = google.GeminiClient.new(model = "gemini-2.5-flash");
+    own model = google.GeminiClient.new(model = "gemini-2.5-flash");
     read_receipt(image.from_file("receipt.png", "image/png"), client = model)
 }
 
@@ -310,8 +310,8 @@ class ModelReceipt {
 }
 
 function compare_models() -> ModelReceipt[] {
-    let photo = image.from_file("receipt.png", "image/png");
-    let models: ai.Client[] = [
+    own photo = image.from_file("receipt.png", "image/png");
+    own models: ai.Client[] = [
         openai.ResponsesClient.new(model = "gpt-4.1-mini"),
         anthropic.Client.new(model = "claude-haiku-4-5"),
         google.GeminiClient.new(model = "gemini-2.5-flash"),
@@ -327,7 +327,7 @@ function compare_models() -> ModelReceipt[] {
 // docs:end compare-models
 
 // docs:start custom-provider
-const CustomVision = openai.GenericClient.new(
+global CustomVision = openai.GenericClient.new(
     model = "your-vision-model-id",
     base_url = env.VISION_BASE_URL,
     api_key = env.VISION_API_KEY,
@@ -344,7 +344,7 @@ function read_with_custom_provider() -> Receipt {
 
 // docs:start local-provider
 function read_with_local_model(model_id: string) -> Receipt {
-    let model = openai.GenericClient.new(model = model_id, base_url = "http://localhost:8000/v1");
+    own model = openai.GenericClient.new(model = model_id, base_url = "http://localhost:8000/v1");
     read_receipt(image.from_file("receipt.png", "image/png"), client = model)
 }
 
@@ -397,10 +397,10 @@ class CloudflareVisionClient {
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             {
-                let request = self.build_request(input, preview = false).set_timeout(
+                own request = self.build_request(input, preview = false).set_timeout(
                     baml.time.Duration.from_seconds(60),
                 );
-                let response = ai.wire.send_as<CloudflareResponse>(request, "cloudflare");
+                own response = ai.wire.send_as<CloudflareResponse>(request, "cloudflare");
                 self.to_turn(response)
             } catch_all (error) {
                 _ => throw ai.errors.normalize(error),
@@ -418,39 +418,39 @@ class CloudflareVisionClient {
     }
 
     function build_request(self, input: ai.ModelTurnInput, preview: bool) -> baml.http.Request {
-        let has_history = input.journal.entries().some((event) -> {
+        own has_history = input.journal.entries().some((event) -> {
             match (event) {
-                let started: ai.events.RunStarted => false,
+                own started: ai.events.RunStarted => false,
                 _ => true,
             }
         });
         if (!input.toolbox.is_empty() || has_history) {
             throw self.invalid_request("This example supports single-turn prompts without tools.");
         }
-        let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
-        let messages: CloudflareMessage[] = [];
-        let image_data: string? = null;
-        for (let message in prompt.messages()) {
+        own prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
+        own messages: CloudflareMessage[] = [];
+        own image_data: string? = null;
+        for (own message in prompt.messages()) {
             if (message.role != "system" && message.role != "user") {
                 throw self.invalid_request("This example supports system and user messages.");
             }
-            let text: string[] = [];
-            for (let part in message.parts) {
+            own text: string[] = [];
+            for (own part in message.parts) {
                 match (part) {
-                    let value: string => {
+                    own value: string => {
                         text.push(value);
                     },
-                    let photo: image => {
+                    own photo: image => {
                         if (message.role != "user" || image_data != null) {
                             throw self
                                 .invalid_request("Provide exactly one image, in a user message.");
                         }
-                        let media = if (preview) {
+                        own media = if (preview) {
                             ai.wire.resolve_media_preview(photo)
                         } else {
                             ai.wire.resolve_media(photo, fetch_url = true)
                         };
-                        let data = media.base64
+                        own data = media.base64
                             ?? throw ai.errors.PreviewUnsupported {
                                 provider: "cloudflare",
                                 detail: "Use a base64 image to preview this request.",
@@ -469,8 +469,8 @@ class CloudflareVisionClient {
                 content: text.join(""),
             });
         }
-        let photo = image_data ?? throw self.invalid_request("Provide one image.");
-        let token = if (preview) {
+        own photo = image_data ?? throw self.invalid_request("Provide one image.");
+        own token = if (preview) {
             "[redacted]"
         } else {
             ai.wire.resolve_credential(self.api_token, null)
@@ -496,7 +496,7 @@ class CloudflareVisionClient {
         if (!response.success) {
             throw self.invalid_request(baml.json.stringify(response.errors));
         }
-        let result = response.result
+        own result = response.result
             ?? throw ai.errors.ParseFailed {
                 provider: "cloudflare",
                 raw_output: baml.json.stringify(response),
@@ -518,11 +518,11 @@ class CloudflareVisionClient {
 
 // docs:start cloudflare-use
 function read_with_cloudflare(account_id: string) -> Receipt {
-    let model = CloudflareVisionClient {
+    own model = CloudflareVisionClient {
         account_id,
         api_token: env.CLOUDFLARE_API_TOKEN,
     };
-    let photo = image.from_file("receipt.png", "image/png");
+    own photo = image.from_file("receipt.png", "image/png");
     read_receipt(photo, client = model)
 }
 // docs:end cloudflare-use

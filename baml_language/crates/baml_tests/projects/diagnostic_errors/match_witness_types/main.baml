@@ -6,9 +6,9 @@ class Entry {
 
 function missing_types(e: Entry) -> int {
     match (e) {
-        Entry { value: let i: int, done: true } => 1,
-        Entry { value: let m: map<string, int>, done: true } => 2,
-        Entry { value: let l: string[], done: true } => 3,
+        own Entry { value: i: int, done: true } => 1,
+        own Entry { value: m: map<string, int>, done: true } => 2,
+        own Entry { value: l: string[], done: true } => 3,
         Entry { value: _, done: true } => 4,
     }
 }

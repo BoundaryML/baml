@@ -28,7 +28,7 @@ test "inherent method on operator over generic class field" {
 }
 
 function from_untyped_lambda(s: string) -> string {
-    let g = (a) -> {
+    own g = (a) -> {
         a
     };
     (g(s) + " ").trim()
@@ -59,13 +59,13 @@ class Spread {
 }
 
 function share_of_reduced_total(counts: int[]) -> Spread {
-    let total = counts.reduce(
+    own total = counts.reduce(
         (sum, n) -> {
             sum + n
         },
         0,
     );
-    let share = (1.0 / total).round();
+    own share = (1.0 / total).round();
     Spread { share: share }
 }
 
@@ -74,7 +74,7 @@ test "inherent method on operator over generic method result as divisor" {
 }
 
 test "resolving a receiver leaves unrelated inference deferred" {
-    let later = [];
+    own later = [];
     assert.equal(id(id(-id(3))).abs(), 3);
     later.push("hello");
     assert.equal(later[0], "hello");

@@ -1,7 +1,7 @@
 function fixture_config(repo_root: string, source_directory: string) -> SourceConfig {
-    let base = source_config_for(source_configs(repo_root), source_directory);
-    let absolute_fixture_root = `${repo_root}/tools/sdk-parity-lint/test-fixtures/${base.language}`;
-    let fixture_root =
+    own base = source_config_for(source_configs(repo_root), source_directory);
+    own absolute_fixture_root = `${repo_root}/tools/sdk-parity-lint/test-fixtures/${base.language}`;
+    own fixture_root =
         absolute_fixture_root.slice(repo_root.length() + 1, absolute_fixture_root.length());
     make_source_config(
         base.language,
@@ -17,8 +17,8 @@ function fixture_config(repo_root: string, source_directory: string) -> SourceCo
 }
 
 function declaration_count(scan: SourceScan) -> int {
-    let count = 0;
-    for (let ast_match in scan.matches) {
+    own count = 0;
+    for (own ast_match in scan.matches) {
         if (array_contains(scan.config.declaration_rule_ids, ast_match.ruleId)) {
             count += 1;
         }
@@ -50,11 +50,11 @@ function fixture_ast_match(rule_id: string, start: int, end: int) -> AstMatch {
 }
 
 test "ast-grep rules find framework tests and ignore ordinary helpers" {
-    let repo_root = ".";
-    let python = scan_source(repo_root, fixture_config(repo_root, "python_pydantic2"));
-    let typescript = scan_source(repo_root, fixture_config(repo_root, "typescript"));
-    let rust = scan_source(repo_root, fixture_config(repo_root, "rust"));
-    let go = scan_source(repo_root, fixture_config(repo_root, "go"));
+    own repo_root = ".";
+    own python = scan_source(repo_root, fixture_config(repo_root, "python_pydantic2"));
+    own typescript = scan_source(repo_root, fixture_config(repo_root, "typescript"));
+    own rust = scan_source(repo_root, fixture_config(repo_root, "rust"));
+    own go = scan_source(repo_root, fixture_config(repo_root, "go"));
     validate_audit_coverage(python);
     validate_audit_coverage(typescript);
     validate_audit_coverage(rust);
@@ -66,9 +66,9 @@ test "ast-grep rules find framework tests and ignore ordinary helpers" {
 }
 
 test "audit coverage rejects unsupported TypeScript declaration forms" {
-    let repo_root = ".";
-    let config = fixture_config(repo_root, "typescript");
-    let scan = SourceScan {
+    own repo_root = ".";
+    own config = fixture_config(repo_root, "typescript");
+    own scan = SourceScan {
         config: config,
         matches: [fixture_ast_match("typescript-audit-modifier", 0, 24)],
     };
@@ -88,9 +88,9 @@ test "audit coverage rejects unsupported TypeScript declaration forms" {
 }
 
 test "audit coverage keeps the widest TypeScript audit match" {
-    let repo_root = ".";
-    let config = fixture_config(repo_root, "typescript");
-    let scan = SourceScan {
+    own repo_root = ".";
+    own config = fixture_config(repo_root, "typescript");
+    own scan = SourceScan {
         config: config,
         matches: [
             fixture_ast_match("typescript-runtime-test", 0, 40),
@@ -102,11 +102,11 @@ test "audit coverage keeps the widest TypeScript audit match" {
 }
 
 test "normalization derives category IDs and associates an annotation" {
-    let repo_root = ".";
-    let scan = scan_source(repo_root, fixture_config(repo_root, "python_pydantic2"));
-    let tests = discover_tests([scan]);
-    let annotations = build_annotation_configs(repo_root, [scan], tests);
-    let ids = tests.map((test_case) -> { test_case.sdk_test_id });
+    own repo_root = ".";
+    own scan = scan_source(repo_root, fixture_config(repo_root, "python_pydantic2"));
+    own tests = discover_tests([scan]);
+    own annotations = build_annotation_configs(repo_root, [scan], tests);
+    own ids = tests.map((test_case) -> { test_case.sdk_test_id });
     ids.sort_by_key((sdk_test_id) -> { sdk_test_id });
     assert.equal(tests.length(), 2);
     assert.equal(ids, ["fixture/async_case", "fixture/sync_case"]);
@@ -117,7 +117,7 @@ test "normalization derives category IDs and associates an annotation" {
 
 test "dynamic TypeScript titles are rejected instead of undercounted" {
     {
-        let _ = decode_typescript_id(
+        own _ = decode_typescript_id(
             "`${prefix}_dynamic_case`",
             "fixture/customizable/sample.test.ts",
             1,
@@ -174,34 +174,34 @@ test "TypeScript runtime conditions are explicit and intersect deterministically
 }
 
 test "TypeScript direct and enclosing suite gates set runtime membership" {
-    let repo_root = ".";
-    let scan = scan_source(repo_root, fixture_config(repo_root, "typescript"));
-    let valid_matches: AstMatch[] = [];
-    for (let ast_match in scan.matches) {
+    own repo_root = ".";
+    own scan = scan_source(repo_root, fixture_config(repo_root, "typescript"));
+    own valid_matches: AstMatch[] = [];
+    for (own ast_match in scan.matches) {
         if (!ast_match.text.includes("dynamic_case")) {
             valid_matches.push(ast_match);
         }
     }
-    let valid_scan = SourceScan {
+    own valid_scan = SourceScan {
         config: scan.config,
         matches: valid_matches,
     };
-    let tests = discover_tests([valid_scan]);
+    own tests = discover_tests([valid_scan]);
     apply_typescript_runtime_gates(tests, [valid_scan]);
-    let direct = match (
+    own direct = match (
         tests.find((test_case: DiscoveredTest) -> bool {
             test_case.sdk_test_id == "fixture/runtime_case"
         })
     ) {
-        let found: DiscoveredTest => found,
+        own found: DiscoveredTest => found,
         null => baml.sys.panic("expected direct runtime-gated fixture"),
     };
-    let suite = match (
+    own suite = match (
         tests.find((test_case: DiscoveredTest) -> bool {
             test_case.sdk_test_id == "fixture/suite_runtime_case"
         })
     ) {
-        let found: DiscoveredTest => found,
+        own found: DiscoveredTest => found,
         null => baml.sys.panic("expected suite runtime-gated fixture"),
     };
     assert.equal(direct.runtimes, ["web"]);
@@ -209,8 +209,8 @@ test "TypeScript direct and enclosing suite gates set runtime membership" {
 }
 
 test "skip annotation waives absent environments but ratchets present declarations" {
-    let sdk_envs = ["python_pydantic2", "rust"];
-    let inventories = [
+    own sdk_envs = ["python_pydantic2", "rust"];
+    own inventories = [
         SdkInventory {
             sdk_env: "python_pydantic2",
             source_root: "python",
@@ -231,7 +231,7 @@ test "skip annotation waives absent environments but ratchets present declaratio
             tests: [],
         },
     ];
-    let annotations = [
+    own annotations = [
         AnnotationConfig {
             sdk_test_id: "fixture/shared",
             reason: "Python-only fixture",
@@ -239,9 +239,9 @@ test "skip annotation waives absent environments but ratchets present declaratio
             source_line: 1,
         },
     ];
-    let report = build_parity_report(sdk_envs, inventories, annotations);
+    own report = build_parity_report(sdk_envs, inventories, annotations);
     assert.equal(report.required_gap_count, 0);
-    let markdown = render_parity_report(report, "ast-grep test");
+    own markdown = render_parity_report(report, "ast-grep test");
     assert.contains(
         markdown,
         "| fixture/shared | y | - | python_pydantic2 | Python-only fixture |",
@@ -249,8 +249,8 @@ test "skip annotation waives absent environments but ratchets present declaratio
 }
 
 test "unannotated parity absence is a required gap" {
-    let sdk_envs = ["python_pydantic2", "rust"];
-    let inventories = [
+    own sdk_envs = ["python_pydantic2", "rust"];
+    own inventories = [
         SdkInventory {
             sdk_env: "python_pydantic2",
             source_root: "python",
@@ -271,14 +271,14 @@ test "unannotated parity absence is a required gap" {
             tests: [],
         },
     ];
-    let report = build_parity_report(sdk_envs, inventories, []);
+    own report = build_parity_report(sdk_envs, inventories, []);
     assert.equal(report.required_gap_count, 1);
     assert.equal(report.rows[0].has_required_gap, true)
 }
 
 test "Python-baselined parity ignores SDK-only test IDs" {
-    let sdk_envs = ["python_pydantic2", "rust", "go"];
-    let report = fixture_parity_report(sdk_envs, [
+    own sdk_envs = ["python_pydantic2", "rust", "go"];
+    own report = fixture_parity_report(sdk_envs, [
         fixture_parity_row(
             "type_shapes/shared",
             sdk_envs,
@@ -301,7 +301,7 @@ test "Python-baselined parity ignores SDK-only test IDs" {
             "",
         ),
     ]);
-    let rendered = render_python_baseline_parity(report).join("\n");
+    own rendered = render_python_baseline_parity(report).join("\n");
     assert.contains(rendered, "the 2 test IDs declared in `python_pydantic2`");
     assert.contains(rendered, "| python_pydantic2 | 2 / 2 | 100.0% |");
     assert.contains(rendered, "| rust | 1 / 2 | 50.0% |");
@@ -318,11 +318,11 @@ function fixture_parity_row(
     required_envs: string[],
     reason: string,
 ) -> ParityRow {
-    let cells: ParityCell[] = [];
-    let has_required_gap = false;
-    let index = 0;
+    own cells: ParityCell[] = [];
+    own has_required_gap = false;
+    own index = 0;
     while (index < sdk_envs.length()) {
-        let required = array_contains(required_envs, sdk_envs[index]);
+        own required = array_contains(required_envs, sdk_envs[index]);
         if (required && !coverage[index]) {
             has_required_gap = true;
         }
@@ -343,9 +343,9 @@ function fixture_parity_row(
 }
 
 function fixture_parity_report(sdk_envs: string[], rows: ParityRow[]) -> ParityReport {
-    let missing = 0;
-    for (let row in rows) {
-        for (let cell in row.cells) {
+    own missing = 0;
+    for (own row in rows) {
+        for (own cell in row.cells) {
             if (cell.required && !cell.present) {
                 missing += 1;
             }
@@ -359,8 +359,8 @@ function fixture_parity_report(sdk_envs: string[], rows: ParityRow[]) -> ParityR
 }
 
 test "baseline report round trips escaped Markdown cells" {
-    let sdk_envs = sdk_environments();
-    let row = fixture_parity_row(
+    own sdk_envs = sdk_environments();
+    own row = fixture_parity_row(
         "type_shapes/round_trip",
         sdk_envs,
         [
@@ -378,9 +378,9 @@ test "baseline report round trips escaped Markdown cells" {
         ["python_pydantic2", "typescript_node"],
         "reason with a | pipe and \\ slash",
     );
-    let report = fixture_parity_report(sdk_envs, [row]);
-    let comparison = compare_to_baseline(report, report);
-    let parsed = parse_baseline(
+    own report = fixture_parity_report(sdk_envs, [row]);
+    own comparison = compare_to_baseline(report, report);
+    own parsed = parse_baseline(
         render_ratchet_report(report, comparison),
         "<fixture>",
         sdk_envs,
@@ -392,15 +392,15 @@ test "baseline report round trips escaped Markdown cells" {
 }
 
 test "baseline ratchet passes improvements without regressions" {
-    let sdk_envs = ["python_pydantic2", "typescript_node"];
-    let required = sdk_envs;
-    let baseline = fixture_parity_report(sdk_envs, [
+    own sdk_envs = ["python_pydantic2", "typescript_node"];
+    own required = sdk_envs;
+    own baseline = fixture_parity_report(sdk_envs, [
         fixture_parity_row("type_shapes/case", sdk_envs, [true, false], required, ""),
     ]);
-    let current = fixture_parity_report(sdk_envs, [
+    own current = fixture_parity_report(sdk_envs, [
         fixture_parity_row("type_shapes/case", sdk_envs, [true, true], required, ""),
     ]);
-    let comparison = compare_to_baseline(baseline, current);
+    own comparison = compare_to_baseline(baseline, current);
     assert.equal(comparison.outcome, "better");
     assert.equal(comparison.regressions, []);
     assert.equal(comparison.resolved, [
@@ -412,20 +412,20 @@ test "baseline ratchet passes improvements without regressions" {
 }
 
 test "baseline ratchet treats deleting a declaration as worse" {
-    let sdk_envs = ["python_pydantic2", "typescript_node"];
-    let baseline = fixture_parity_report(sdk_envs, [
+    own sdk_envs = ["python_pydantic2", "typescript_node"];
+    own baseline = fixture_parity_report(sdk_envs, [
         fixture_parity_row("type_shapes/deleted", sdk_envs, [true, false], sdk_envs, ""),
     ]);
-    let current = fixture_parity_report(sdk_envs, []);
-    let comparison = compare_to_baseline(baseline, current);
+    own current = fixture_parity_report(sdk_envs, []);
+    own comparison = compare_to_baseline(baseline, current);
     assert.equal(comparison.outcome, "worse");
     assert.equal(comparison.baseline_present_count, 1);
     assert.equal(comparison.current_present_count, 0)
 }
 
 test "baseline ratchet rejects weakened annotated requirements" {
-    let sdk_envs = ["python_pydantic2", "typescript_node"];
-    let baseline = fixture_parity_report(sdk_envs, [
+    own sdk_envs = ["python_pydantic2", "typescript_node"];
+    own baseline = fixture_parity_report(sdk_envs, [
         fixture_parity_row(
             "type_shapes/annotated",
             sdk_envs,
@@ -434,7 +434,7 @@ test "baseline ratchet rejects weakened annotated requirements" {
             "old annotation",
         ),
     ]);
-    let current = fixture_parity_report(sdk_envs, [
+    own current = fixture_parity_report(sdk_envs, [
         fixture_parity_row(
             "type_shapes/annotated",
             sdk_envs,
@@ -443,7 +443,7 @@ test "baseline ratchet rejects weakened annotated requirements" {
             "weakened annotation",
         ),
     ]);
-    let comparison = compare_to_baseline(baseline, current);
+    own comparison = compare_to_baseline(baseline, current);
     assert.equal(comparison.outcome, "worse");
     assert.equal(comparison.weakened_requirements, [
         ParityPair {
@@ -454,8 +454,8 @@ test "baseline ratchet rejects weakened annotated requirements" {
 }
 
 test "TypeScript runtime membership narrows only TypeScript requirements" {
-    let sdk_envs = sdk_environments();
-    let test_case = DiscoveredTest {
+    own sdk_envs = sdk_environments();
+    own test_case = DiscoveredTest {
         language: "typescript",
         source_directory: "typescript",
         sdk_test_id: "type_shapes/web_case",
@@ -470,7 +470,7 @@ test "TypeScript runtime membership narrows only TypeScript requirements" {
         runtime_condition: "isWebRuntime",
         runtimes: ["web", "workers"],
     };
-    let required = typescript_required_environments("type_shapes/web_case", sdk_envs, [test_case]);
+    own required = typescript_required_environments("type_shapes/web_case", sdk_envs, [test_case]);
     assert.equal(array_contains(required, "typescript_node"), false);
     assert.equal(array_contains(required, "python_pydantic2"), true);
     assert.equal(array_contains(required, "rust"), true);

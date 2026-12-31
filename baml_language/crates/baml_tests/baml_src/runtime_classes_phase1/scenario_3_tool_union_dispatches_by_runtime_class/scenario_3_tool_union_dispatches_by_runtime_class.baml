@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -33,43 +33,43 @@ class ScenarioResult {
 }
 
 function main() -> ScenarioResult {
-    let read_args_t = reflect.Class.new("Tool0Args", { "path": string.type() });
-    let read_t = reflect.Class.new(
+    own read_args_t = reflect.Class.new("Tool0Args", { "path": string.type() });
+    own read_t = reflect.Class.new(
         "Tool0Action",
         {
             "tool": reflect.Literal.new("filesystem/read_file"),
             "args": read_args_t,
         },
     );
-    let search_args_t = reflect.Class.new(
+    own search_args_t = reflect.Class.new(
         "Tool1Args",
         { "query": string.type(), "limit": int.type().optional() },
     );
-    let search_t = reflect.Class.new(
+    own search_t = reflect.Class.new(
         "Tool1Action",
         { "tool": reflect.Literal.new("web/search"), "args": search_args_t },
     );
-    let action_t = reflect.Union.new([read_t, search_t]);
-    let type Action = action_t;
-    let type Read = read_t;
-    let type Search = search_t;
-    let prompt = PickAction_render_prompt<Action>("read the file").text();
-    let action = PickAction_parse<Action>(`{"tool": "filesystem/read_file", "args": {"path": "/tmp/a.txt"}`);
+    own action_t = reflect.Union.new([read_t, search_t]);
+    type Action = action_t;
+    type Read = read_t;
+    type Search = search_t;
+    own prompt = PickAction_render_prompt<Action>("read the file").text();
+    own action = PickAction_parse<Action>(`{"tool": "filesystem/read_file", "args": {"path": "/tmp/a.txt"}`);
 
-    let branch = "none";
+    own branch = "none";
     if (action is Read) {
         branch = "read"
     } else if (action is Search) {
         branch = "search"
     }
-    let matched = match (action) {
+    own matched = match (action) {
         Read => "read",
         Search => "search",
         _ => "none",
     };
-    let args = reflect.Class.get_field<unknown>(action, "args");
-    let path = reflect.Class.get_field<string>(args, "path");
-    let tool = reflect.Class.get_field<string>(action, "tool");
+    own args = reflect.Class.get_field<unknown>(action, "args");
+    own path = reflect.Class.get_field<string>(args, "path");
+    own tool = reflect.Class.get_field<string>(action, "tool");
     return ScenarioResult {
         text: prompt
             + "\n<RESULT>"
@@ -87,8 +87,8 @@ function main() -> ScenarioResult {
 }
 
 test "scenario_3_tool_union_dispatches_by_runtime_class" {
-    let scenario = main();
-    let result = scenario.text;
+    own scenario = main();
+    own result = scenario.text;
     assert.contains(result, "filesystem/read_file");
     assert.contains(result, "web/search");
     assert.is_true(result.ends_with("<RESULT>read|read|true|filesystem/read_file|/tmp/a.txt"));

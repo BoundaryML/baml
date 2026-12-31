@@ -184,7 +184,7 @@ function s2b_fails_10(mode: int) -> string {
 
 function named_binding_string_access_value_fn() -> string {
     s2b_fails_10(0) catch (e) {
-        let msg: string => msg,
+        own msg: string => msg,
         int => "was int"
     }
 }
@@ -203,7 +203,7 @@ function s2b_fails_11(mode: int) -> int {
 function named_binding_int_access_value_fn() -> int {
     s2b_fails_11(1) catch (e) {
         string => -1,
-        let code: int => code
+        own code: int => code
     }
 }
 
@@ -332,7 +332,7 @@ function s3a_fails_16() -> string {
 
 function named_class_binding_access_field_fn() -> string {
     s3a_fails_16() catch (e) {
-        let err: NetworkError => err.url
+        own err: NetworkError => err.url
     }
 }
 
@@ -349,8 +349,8 @@ function s3a_fails_17(mode: int) -> string {
 
 function named_class_binding_dispatch_access_fields_fn() -> string {
     s3a_fails_17(1) catch (e) {
-        let net: NetworkError => net.url,
-        let parse: ParseError => parse.message
+        own net: NetworkError => net.url,
+        own parse: ParseError => parse.message
     }
 }
 
@@ -533,7 +533,7 @@ test "catch_negative_shift" {
 }
 
 function s5_oob_1() -> int {
-    let a = [1, 2];
+    own a = [1, 2];
     a[5]
 }
 
@@ -548,7 +548,7 @@ test "catch_index_out_of_bounds" {
 }
 
 function s5_bad_1() -> int {
-    let m = { "a": 1 };
+    own m = { "a": 1 };
     m["x"]
 }
 
@@ -565,7 +565,7 @@ test "catch_map_key_not_found" {
 // `-3` counts from the end past the start of a length-2 array (it normalizes
 // to `-1`), so it is out of bounds. (`a[-1]` would resolve to the last element.)
 function s5_bad_2() -> int {
-    let a = [1, 2];
+    own a = [1, 2];
     a[-3]
 }
 
@@ -589,7 +589,7 @@ function s5b_divides_2() -> int {
 
 function named_panic_binding_division_by_zero_field_fn() -> int | bigint {
     s5b_divides_2() catch (e) {
-        let err: baml.panics.DivisionByZero => err.dividend
+        own err: baml.panics.DivisionByZero => err.dividend
     }
 }
 
@@ -598,13 +598,13 @@ test "named_panic_binding_division_by_zero_field" {
 }
 
 function s5b_oob_2() -> int {
-    let a = [10, 20, 30];
+    own a = [10, 20, 30];
     a[7]
 }
 
 function named_panic_binding_index_out_of_bounds_fields_fn() -> int {
     s5b_oob_2() catch (e) {
-        let err: baml.panics.IndexOutOfBounds => err.index
+        own err: baml.panics.IndexOutOfBounds => err.index
     }
 }
 
@@ -614,7 +614,7 @@ test "named_panic_binding_index_out_of_bounds_fields" {
 
 function named_panic_binding_index_out_of_bounds_length_fn() -> int {
     s5b_oob_2() catch (e) {
-        let err: baml.panics.IndexOutOfBounds => err.length
+        own err: baml.panics.IndexOutOfBounds => err.length
     }
 }
 
@@ -623,21 +623,21 @@ test "named_panic_binding_index_out_of_bounds_length" {
 }
 
 function s5b_bad_3() -> string {
-    let m = { "a": "one" };
+    own m = { "a": "one" };
     m["x"]
 }
 
 function named_panic_binding_map_key_not_found_field_fn() -> string {
     s5b_bad_3() catch (e) {
-        let err: baml.panics.MapKeyNotFound => err.key
+        own err: baml.panics.MapKeyNotFound => err.key
     }
 }
 
 // The VM currently sets key to "(unknown)" — just verify it returns a string
 // (i.e., the field is accessible and the test does not throw).
 test "named_panic_binding_map_key_not_found_field" {
-    let result = named_panic_binding_map_key_not_found_field_fn();
-    let expected = named_panic_binding_map_key_not_found_field_fn();
+    own result = named_panic_binding_map_key_not_found_field_fn();
+    own expected = named_panic_binding_map_key_not_found_field_fn();
     assert.equal(result, expected)
 }
 
@@ -667,7 +667,7 @@ function s6_risky_2(x: int) -> int {
     if (x > 100) {
         throw "too big"
     }
-    let a = [1, 2, 3];
+    own a = [1, 2, 3];
     a[x]
 }
 
@@ -821,7 +821,7 @@ function s9_risky_9(mode: int) -> int {
     if (mode == 2) {
         throw "fallback"
     }
-    let a = [1];
+    own a = [1];
     a[5]
 }
 
@@ -872,7 +872,7 @@ function s9_risky_12(mode: int) -> int {
     if (mode == 0) {
         throw "fallback"
     }
-    let a = [1];
+    own a = [1];
     a[5]
 }
 
@@ -974,7 +974,7 @@ test "mixed_union_no_wildcard_unmatched_rethrows" {
 }
 
 function s9b_risky_18() -> int {
-    let a = [1];
+    own a = [1];
     a[5]
 }
 
@@ -1000,7 +1000,7 @@ function s9c_risky_19(mode: int) -> int {
         return s9c_do_div_3();
     }
     if (mode == 1) {
-        let a = [1];
+        own a = [1];
         return a[5];
     }
     throw "fallback"
@@ -1055,7 +1055,7 @@ function s10_do_div_4() -> int {
 }
 
 function s10_do_oob_1() -> int {
-    let a = [1];
+    own a = [1];
     a[5]
 }
 
@@ -1175,7 +1175,7 @@ test "uncaught_division_by_zero" {
 
 // uncaught_index_out_of_bounds: same — call through a function.
 function s11_oob() -> int {
-    let a = [1];
+    own a = [1];
     a[5]
 }
 
@@ -1219,7 +1219,7 @@ test "same_frame_division_caught" {
 test "same_frame_index_out_of_bounds_caught" {
     assert.equal(
         {
-            let a = [1, 2, 3];
+            own a = [1, 2, 3];
             a[10]
         } catch (e) {
             baml.panics.IndexOutOfBounds => -1
@@ -1292,7 +1292,7 @@ function s13_divides_3() -> int {
 }
 
 function s13_middle_2() -> int {
-    let x = s13_divides_3() catch (e) {
+    own x = s13_divides_3() catch (e) {
         baml.panics.DivisionByZero => -1
     };
     throw "recovered but failing"
@@ -1335,10 +1335,10 @@ function s13_f2_seq() -> int {
 }
 
 function sequential_catches_both_recover_fn() -> int {
-    let a = s13_f1_seq() catch (e) {
+    own a = s13_f1_seq() catch (e) {
         _ => 10
     };
-    let b = s13_f2_seq() catch (e) {
+    own b = s13_f2_seq() catch (e) {
         _ => 20
     };
     a + b
@@ -1367,7 +1367,7 @@ test "inline_throw_catch" {
 // sentinel panic would fire instead.
 test "throw_in_match_arm_propagates" {
     {
-        let x = 2;
+        own x = 2;
         match (x) {
             1 => "one",
             _ => {
@@ -1380,7 +1380,7 @@ test "throw_in_match_arm_propagates" {
 }
 
 function s14_oob_fields() -> int {
-    let a = [10, 20, 30];
+    own a = [10, 20, 30];
     a[7]
 }
 
@@ -1444,7 +1444,7 @@ test "catch_four_typed_arms_plus_bind_jump_table_rethrows_panic" {
             ErrB => 20,
             ErrC => 30,
             ErrD => 40,
-            let other => 99
+            own other => 99
         };
         baml.sys.panic("expected uncaught DivisionByZero")
     } catch (e) {
@@ -1576,9 +1576,9 @@ function s15_fails_mixed() -> string {
 
 function catch_mixed_named_and_anonymous_bindings_fn() -> string {
     s15_fails_mixed() catch (e) {
-        let err: NetErr => err.url,
-        let err2: AuthErr => err2.reason,
-        let err3: NotFoundErr => err3.path,
+        own err: NetErr => err.url,
+        own err2: AuthErr => err2.reason,
+        own err3: NotFoundErr => err3.path,
         RateLimitErr => "rate limited",
         _ => "unknown"
     }
@@ -1737,7 +1737,7 @@ function s17_risky_cb(value: int) -> string throws string {
 }
 
 function named_wrapper_value_catches_callback_throw_fn() -> string {
-    let run = s17_forward_cb;
+    own run = s17_forward_cb;
     run(s17_risky_cb) catch (e) {
         "boom" => "caught",
         _ => "other"
@@ -1752,10 +1752,10 @@ test "named_wrapper_value_catches_callback_throw" {
 // §18 — catch_four_typed_arms_plus_bind_chain_rethrows_panic
 // ============================================================================
 
-// The final arm `let other: let alias => 99` binds `other` with a chained
-// `let alias` catch-all type-pattern. A bind catch-all does NOT catch a panic,
+// The final arm `own other: own alias => 99` binds `other` with a chained
+// `own alias` catch-all type-pattern. A bind catch-all does NOT catch a panic,
 // so DivisionByZero still propagates. (Distinct from the §15 jump-table variant,
-// which uses a plain `let other` arm.)
+// which uses a plain `own other` arm.)
 test "catch_four_typed_arms_plus_bind_chain_rethrows_panic" {
     {
         s15_risky_opt_1() catch (e) {
@@ -1763,7 +1763,7 @@ test "catch_four_typed_arms_plus_bind_chain_rethrows_panic" {
             ErrB => 20,
             ErrC => 30,
             ErrD => 40,
-            let other: let alias => 99
+            own other: own alias => 99
         };
         baml.sys.panic("expected uncaught DivisionByZero")
     } catch (e) {
@@ -1875,8 +1875,8 @@ test "typed_catch_covers_callee_throw_beside_direct_throw" {
 // enclosing catch_all — the same leaf-block layout hazard, via the defer
 // region's exception-table range.
 function s20_defer_guard_throw_fn(n: int) -> string {
-    let log = [];
-    let r = {
+    own log = [];
+    own r = {
         {
             defer { log.push("deferred") }
             if (n == 0) {
@@ -1905,7 +1905,7 @@ test "catch_all_covers_direct_throw_after_defer_beside_call" {
 function s20_index_panic_beside_call_fn(n: int) -> int {
     {
         if (n == 0) {
-            let nums = [1];
+            own nums = [1];
             nums[n + 5]
         } else {
             s20_may_throw(n);
@@ -1953,15 +1953,15 @@ function s21_throw_inner() -> string {
 function s21_caught_throw_trace() -> string {
     s21_throw_inner() catch (e, context) {
         _ => {
-            let frames = context.stack_trace.frames;
+            own frames = context.stack_trace.frames;
             if (frames.length() < 2) {
                 baml.sys.panic("caught throw lost its source frames")
             }
             // A native test contributes its own outer caller frame. Preserve
             // the same two throw-site frames the former direct host call
             // asserted by checking the innermost suffix.
-            let caught = frames[frames.length() - 2];
-            let inner = frames[frames.length() - 1];
+            own caught = frames[frames.length() - 2];
+            own inner = frames[frames.length() - 1];
             if (
                 !caught.file.ends_with("exceptions.baml")
                     || !inner.file.ends_with("exceptions.baml")
@@ -1978,7 +1978,7 @@ function s21_caught_throw_trace() -> string {
 }
 
 test "caught_throw_context_renders_trace" {
-    let trace = s21_caught_throw_trace();
+    own trace = s21_caught_throw_trace();
     assert.contains(trace, "Traceback (most recent call last):");
     assert.contains(trace, "in user.exceptions.s21_caught_throw_trace");
     assert.contains(trace, "in user.exceptions.s21_throw_inner");
@@ -1998,12 +1998,12 @@ function s21_divide() -> int {
 function s21_caught_panic_trace() -> string {
     s21_divide().to_string() catch (e, context) {
         baml.panics.DivisionByZero => {
-            let frames = context.stack_trace.frames;
+            own frames = context.stack_trace.frames;
             if (frames.length() < 2) {
                 baml.sys.panic("caught panic lost its source frames")
             }
-            let caught = frames[frames.length() - 2];
-            let inner = frames[frames.length() - 1];
+            own caught = frames[frames.length() - 2];
+            own inner = frames[frames.length() - 1];
             if (
                 !caught.file.ends_with("exceptions.baml")
                     || !inner.file.ends_with("exceptions.baml")
@@ -2020,7 +2020,7 @@ function s21_caught_panic_trace() -> string {
 }
 
 test "caught_panic_context_renders_trace" {
-    let trace = s21_caught_panic_trace();
+    own trace = s21_caught_panic_trace();
     assert.contains(trace, "Traceback (most recent call last):");
     assert.contains(trace, "in user.exceptions.s21_caught_panic_trace");
     assert.contains(trace, "in user.exceptions.s21_divide");
@@ -2043,9 +2043,9 @@ function s22_throws(n: int) -> int throws string {
 }
 
 function s22_read_then_reassign() -> string {
-    let r = "unset";
+    own r = "unset";
     {
-        let _ = s22_throws(0);
+        own _ = s22_throws(0);
     } catch (e) {
         _ => {
             r = e;
@@ -2061,10 +2061,10 @@ test "a reassigned catch binding keeps its handler" {
 }
 
 function s22_panic_with_reassigned_binding() -> string {
-    let r = "none";
+    own r = "none";
     {
         {
-            let _ = s22_throws(1);
+            own _ = s22_throws(1);
         } catch (e) {
             _ => {
                 r = e;
@@ -2083,7 +2083,7 @@ test "a panic passes a wildcard arm that reassigns its binding" {
 }
 
 function s22_rethrow_reassigned() -> string {
-    let r = "unset";
+    own r = "unset";
     {
         {
             throw "A"
@@ -2109,9 +2109,9 @@ class FullRangeIntHolder {
 }
 
 test "a_full_range_int_survives_an_instance_field" {
-    let low = FullRangeIntHolder { n: baml.Int.min_value() };
-    let high = FullRangeIntHolder { n: baml.Int.max_value() };
-    let kept = [baml.Int.min_value(), baml.Int.max_value()];
+    own low = FullRangeIntHolder { n: baml.Int.min_value() };
+    own high = FullRangeIntHolder { n: baml.Int.max_value() };
+    own kept = [baml.Int.min_value(), baml.Int.max_value()];
     assert.equal(low.n, baml.Int.min_value());
     assert.is_true(low == FullRangeIntHolder { n: baml.Int.min_value() });
     assert.is_true(low != high);

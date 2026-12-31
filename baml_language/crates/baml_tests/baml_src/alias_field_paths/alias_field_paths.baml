@@ -76,7 +76,7 @@ function write_id_through_parameter(holder: JsonBoxHolder, id: int) -> int {
 }
 
 test "chained_read_through_an_alias_of_a_class" {
-    let holder = IntBoxHolder {
+    own holder = IntBoxHolder {
         box: Box<int> { id: 7, value: 1 },
     };
     assert.equal(holder.box.id, 7);
@@ -84,39 +84,39 @@ test "chained_read_through_an_alias_of_a_class" {
 }
 
 test "chained_write_through_an_alias_of_a_class" {
-    let holder = IntBoxHolder {
+    own holder = IntBoxHolder {
         box: Box<int> { id: 7, value: 1 },
     };
     holder.box.id = 8;
     holder.box.value = 2;
-    let box = holder.box;
+    own box = holder.box;
     assert.equal(box.id, 8);
     assert.equal(box.value, 2)
 }
 
 test "chained_read_through_an_alias_of_a_class_of_json" {
-    let holder = JsonBoxHolder { box: json_box() };
+    own holder = JsonBoxHolder { box: json_box() };
     assert.equal(holder.box.id, 7)
 }
 
 test "chained_read_of_the_generic_field_through_an_alias_of_a_class_of_json" {
-    let holder = JsonBoxHolder { box: json_box() };
+    own holder = JsonBoxHolder { box: json_box() };
     assert.equal(holder.box.value, { "a": 1 })
 }
 
 test "chained_write_through_an_alias_of_a_class_of_json" {
-    let holder = JsonBoxHolder { box: json_box() };
+    own holder = JsonBoxHolder { box: json_box() };
     holder.box.id = 8;
     holder.box.value = [1, "two"];
-    let box = holder.box;
+    own box = holder.box;
     assert.equal(box.id, 8);
     assert.equal(box.value, [1, "two"])
 }
 
 test "chained_compound_assignment_through_an_alias_of_a_class_of_json" {
-    let holder = JsonBoxHolder { box: json_box() };
+    own holder = JsonBoxHolder { box: json_box() };
     holder.box.id += 1;
-    let box = holder.box;
+    own box = holder.box;
     assert.equal(box.id, 8)
 }
 
@@ -135,7 +135,7 @@ test "chained_write_through_a_parameter" {
 }
 
 test "four_segment_read_and_write_through_an_alias_of_a_class_of_json" {
-    let outer = Outer {
+    own outer = Outer {
         holder: JsonBoxHolder { box: json_box() },
     };
     assert.equal(outer.holder.box.id, 7);
@@ -144,7 +144,7 @@ test "four_segment_read_and_write_through_an_alias_of_a_class_of_json" {
 }
 
 test "chained_read_through_an_alias_of_a_class_of_a_recursive_union" {
-    let holder = MyJsonBoxHolder {
+    own holder = MyJsonBoxHolder {
         box: Box<MyJson> {
             id: 7,
             value: [1, "two"],
@@ -155,18 +155,18 @@ test "chained_read_through_an_alias_of_a_class_of_a_recursive_union" {
 }
 
 test "chained_write_through_an_alias_of_a_class_of_a_recursive_union" {
-    let holder = MyJsonBoxHolder {
+    own holder = MyJsonBoxHolder {
         box: Box<MyJson> { id: 7, value: 1 },
     };
     holder.box.id = 8;
     holder.box.value = { "k": [2] };
-    let box = holder.box;
+    own box = holder.box;
     assert.equal(box.id, 8);
     assert.equal(box.value, { "k": [2] })
 }
 
 test "chained_read_through_an_alias_that_reaches_json_through_a_second_alias" {
-    let holder = JsonListBoxHolder {
+    own holder = JsonListBoxHolder {
         box: Box<JsonList> {
             id: 7,
             value: [1, null],
@@ -177,16 +177,16 @@ test "chained_read_through_an_alias_that_reaches_json_through_a_second_alias" {
 }
 
 test "chained_write_through_an_alias_that_reaches_json_through_a_second_alias" {
-    let holder = JsonListBoxHolder {
+    own holder = JsonListBoxHolder {
         box: Box<JsonList> { id: 7, value: [] },
     };
     holder.box.id = 8;
-    let box = holder.box;
+    own box = holder.box;
     assert.equal(box.id, 8)
 }
 
 test "chained_read_through_a_self_recursive_alias" {
-    let holder = TreeHolder {
+    own holder = TreeHolder {
         box: tree(7, [tree(1, [])]),
     };
     assert.equal(holder.box.id, 7);
@@ -195,23 +195,23 @@ test "chained_read_through_a_self_recursive_alias" {
 }
 
 test "chained_write_through_a_self_recursive_alias" {
-    let holder = TreeHolder { box: tree(7, []) };
+    own holder = TreeHolder { box: tree(7, []) };
     holder.box.id = 8;
     holder.box.value = [tree(2, [])];
-    let box = holder.box;
+    own box = holder.box;
     assert.equal(box.id, 8);
     assert.equal(box.value[0].id, 2)
 }
 
 test "method_call_on_a_chained_path_through_a_recursive_alias_mutates_the_field" {
-    let json_holder = JsonListBoxHolder {
+    own json_holder = JsonListBoxHolder {
         box: Box<baml.json.json[]> { id: 1, value: [1] },
     };
     json_holder.box.value.push("two");
     assert.equal(json_holder.box.value.length(), 2);
     assert.equal(json_holder.box.value, [1, "two"]);
 
-    let tree_holder = TreeHolder { box: tree(1, []) };
+    own tree_holder = TreeHolder { box: tree(1, []) };
     tree_holder.box.value.push(tree(2, []));
     tree_holder.box.value[0].value.push(tree(3, []));
     assert.equal(tree_holder.box.value.length(), 1);

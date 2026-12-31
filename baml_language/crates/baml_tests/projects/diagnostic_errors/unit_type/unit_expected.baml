@@ -21,7 +21,7 @@ function nested_tail() -> void {
 }
 
 function lambda_tail() -> int {
-  let f = () -> void { produce() };
+  own f = () -> void { produce() };
   f();
   1
 }
@@ -39,7 +39,7 @@ function if_else_tail(c: bool) -> void {
 
 // A block annotated with the unit type is no different from a body.
 function annotated_block() -> int {
-  let u: void = { produce() };
+  own u: void = { produce() };
   1
 }
 
@@ -54,7 +54,7 @@ function return_value_in_void() -> void {
 }
 
 function annotated_value() -> int {
-  let u: void = 1;
+  own u: void = 1;
   2
 }
 
@@ -65,12 +65,12 @@ function lone_if_tail(c: bool) -> void {
 }
 
 function lone_if_binding(c: bool) -> int {
-  let x = if (c) { produce() };
+  own x = if (c) { produce() };
   1
 }
 
-function lone_if_let_binding(v: int?) -> int {
-  let x = if let n: int = v { n };
+function lone_if_own_binding(v: int?) -> int {
+  own x = if own n: int = v { n };
   1
 }
 
@@ -86,11 +86,11 @@ function catch_arm_tails() -> void {
   }
 }
 
-// A value typed by a block's own `let type T = …` is no different: where the unit
+// A value typed by a block's own `type T = …` is no different: where the unit
 // type is expected it is a value left undiscarded, not one that escapes.
 function make<T>() -> T[] { [] }
 
 function scoped_tail(t: reflect.Type) -> void {
-  let type T = t;
+  type T = t;
   make<T>()
 }

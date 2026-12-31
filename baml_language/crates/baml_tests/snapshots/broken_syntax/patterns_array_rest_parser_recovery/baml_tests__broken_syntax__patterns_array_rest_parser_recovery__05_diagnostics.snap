@@ -6,18 +6,27 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
    ╭─[patterns_array_rest_parser_recovery.baml:8:21]
- 8 │         [..let a, ..let b] => a.length() + b.length(),
-   ·                     ─┬─
-   ·                      ╰── expected `only one '..' rest pattern is allowed in an array pattern`, found `let`
+ 8 │         own [..a, ..b] => a.length() + b.length(),
+   ·                     ┬
+   ·                     ╰── expected `only one '..' rest pattern is allowed in an array pattern`, found `identifier`
    ╰────
 
   [parse] E0010
 
   × unexpected token
-    ╭─[patterns_array_rest_parser_recovery.baml:16:10]
- 16 │         [...let r] => r.length(),
-    ·          ─┬─
-    ·           ╰── expected `pattern`, found `'...'`
+    ╭─[patterns_array_rest_parser_recovery.baml:16:14]
+ 16 │         own [...r] => r.length(),
+    ·              ─┬─
+    ·               ╰── expected `pattern`, found `'...'`
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[patterns_array_rest_parser_recovery.baml:24:12]
+ 24 │         [..let] => 1,
+    ·            ─┬─
+    ·             ╰── write `own` instead of `let`
     ╰────
 
   [parse] E0010
@@ -26,7 +35,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[patterns_array_rest_parser_recovery.baml:24:15]
  24 │         [..let] => 1,
     ·               ┬
-    ·               ╰── expected `identifier after 'let'`, found `']'`
+    ·               ╰── expected `identifier after 'own'`, found `']'`
     ╰────
 
   [parse] E0010

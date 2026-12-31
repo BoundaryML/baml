@@ -91,17 +91,17 @@ function inspect(
     generic: app.Box<app.Entry>,
     view: app.View<int>,
 ) -> int[] throws never {
-    let field: string = value.label
-    let class_field: int = generic.get_value().value
-    let bound: int = value.get()
-    let defaulted: int[] = value.twice()
-    let virtual: int[] = view.twice()
-    let inherited_default: (app.View<int> as app.Parent<Root = string>).Root = "root"
-    let inherited_call = view.root()
-    let unbound: int = app.Entry.get(value)
-    let chosen: app.Entry = app.choose(value)
-    let status: app.Status = app.Status.Active
-    let constructed = app.Entry { label: field, value: chosen.value }
+    own field: string = value.label
+    own class_field: int = generic.get_value().value
+    own bound: int = value.get()
+    own defaulted: int[] = value.twice()
+    own virtual: int[] = view.twice()
+    own inherited_default: (app.View<int> as app.Parent<Root = string>).Root = "root"
+    own inherited_call = view.root()
+    own unbound: int = app.Entry.get(value)
+    own chosen: app.Entry = app.choose(value)
+    own status: app.Status = app.Status.Active
+    own constructed = app.Entry { label: field, value: chosen.value }
     return [bound, class_field, defaulted[0], virtual[0], unbound, constructed.value]
 }
 "#;
@@ -1110,7 +1110,7 @@ fn reflect_package_resolution_uses_ordinary_builtin_items() {
     ));
     db.file(
         "<builtin>/reflect/raw_only.baml",
-        "interface RawOnly {}\nconst raw_only = openai.ResponsesClient.new(model = \"gpt-4\");\n",
+        "interface RawOnly {}\nglobal raw_only = openai.ResponsesClient.new(model = \"gpt-4\");\n",
     );
     db.file(
         "main.baml",
@@ -1253,14 +1253,14 @@ function read<T extends First>(source: T) -> (T as First).Item? throws never {
 "#;
     let consumer = r#"
 function probed() -> int? throws never {
-    let values = [];
-    let found = app.Cell { values: values }.first();
+    own values = [];
+    own found = app.Cell { values: values }.first();
     values.push(1);
     found
 }
 function selected() -> int? throws never {
-    let values = [];
-    let found = app.read(app.Cell { values: values });
+    own values = [];
+    own found = app.read(app.Cell { values: values });
     values.push(1);
     found
 }
@@ -1651,7 +1651,7 @@ function calls_nothing() -> int throws never {
 }
 
 function reads_nothing() -> int throws never {
-    let value = app.nested.not_exported;
+    own value = app.nested.not_exported;
     0
 }
 

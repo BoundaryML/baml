@@ -10,7 +10,7 @@ function hello_world() -> "hello world" {
 // Keep that Web capability in the configured Worker regression without making
 // the test depend on network access or provider credentials.
 function worker_runtime_smoke() -> "hello world" {
-  let _started = baml.time.Instant.now();
+  own _started = baml.time.Instant.now();
   "hello world"
 }
 

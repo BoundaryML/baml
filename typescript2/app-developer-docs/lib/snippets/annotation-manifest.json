@@ -26,7 +26,7 @@
   "basics-if": {
     "description": "The selected branch supplies model: if (tokens <= 8_000) {\n        \"mini\"\n    } else if (tokens <= 100_000) {\n        \"standard\"\n    } else {\n        \"long-context\"\n    }",
     "height": 463,
-    "sourceHash": "02220fc60481a38f4b88342c9ed582be4d7ecd96a8b663e3e27921b1a0ab7de3",
+    "sourceHash": "093bea0f1ace98e86e9fcb198717a7e1ed20ecd5b676bf7ee00b7353e86574df",
     "width": 932
   },
   "effect-define": {
@@ -86,8 +86,8 @@
   "vision-ask": {
     "description": "System: everything until the next role: ${role(\"system\")}\n            Answer the user's question about the image.. User: text and image until the prompt ends: ${role(\"user\")}\n            ${question}\n            ${photo}. BAML inserts the image here: ${photo}",
     "height": 1501,
-    "sourceHash": "1e20e6d2567020e37a5b4e605927910da01b76efe81f4fd8ad32d10a19597267",
-    "width": 1238
+    "sourceHash": "a5c9302888ddc22e50864719176d5ca92b3a9fd41fbe121d27bfc62799b60fd2",
+    "width": 1250
   },
   "vision-extract": {
     "description": "Defines the output schema: ai.FunctionSpec<Receipt>. Inserts that schema into the system message: ${ctx.output_format()}",

@@ -1,9 +1,9 @@
 function f() -> string {
-    let msg = "hi";
+    own msg = "hi";
      // ^^^ string
-    let flag = true;
+    own flag = true;
      // ^^^^ bool
-    let half = 0.5;
+    own half = 0.5;
      // ^^^^ float
     msg
 }

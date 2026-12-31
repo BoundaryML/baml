@@ -51,17 +51,17 @@ class StringSrc {
 // refused there, and that report covers the container's own undetermined
 // element.
 function open_scrutinee() -> int {
-    let xs = [];
+    own xs = [];
     match (xs) {
-        [let a] => 1,
+        own [a] => 1,
         _ => 0
     }
 }
 
 function open_scrutinee_typed_arm() -> int {
-    let xs = [];
+    own xs = [];
     match (xs) {
-        let whole: int[] => 1,
+        own whole: int[] => 1,
         _ => 0
     }
 }
@@ -69,7 +69,7 @@ function open_scrutinee_typed_arm() -> int {
 // Arms that only bind ask nothing of the structure, so the match itself is
 // not refused; the element stays undetermined where the list was made.
 function open_scrutinee_never_pinned() -> int {
-    let xs = [];
+    own xs = [];
     match (xs) {
         _ => 0
     }
@@ -78,10 +78,10 @@ function open_scrutinee_never_pinned() -> int {
 // The element's only evidence is an unresolved name: one error, no
 // "type annotations needed" at the match.
 function open_scrutinee_owned_by_an_error() -> int {
-    let xs = [];
+    own xs = [];
     xs.push(missing_value);
     match (xs) {
-        [let a] => 1,
+        own [a] => 1,
         _ => 0
     }
 }
@@ -91,7 +91,7 @@ function open_scrutinee_owned_by_an_error() -> int {
 // undetermined.
 function pattern_without_arguments(x: unknown) -> int {
     match (x) {
-        Src { value } => 1,
+        own Src { value } => 1,
         _ => 0
     }
 }
@@ -100,7 +100,7 @@ function pattern_without_arguments(x: unknown) -> int {
 // determine them either.
 function pattern_with_conflicting_implementors(x: IntSrc | StringSrc) -> int {
     match (x) {
-        Src { value } => 1,
+        own Src { value } => 1,
         _ => 0
     }
 }
@@ -109,7 +109,7 @@ function pattern_with_conflicting_implementors(x: IntSrc | StringSrc) -> int {
 // implementors that pin it differently determine nothing.
 function pattern_with_conflicting_associated_types(x: IntItem | StringItem) -> int {
     match (x) {
-        HasItem { value } => 1,
+        own HasItem { value } => 1,
         _ => 0
     }
 }
@@ -117,7 +117,7 @@ function pattern_with_conflicting_associated_types(x: IntItem | StringItem) -> i
 // `unknown` provides no pin either.
 function pattern_with_an_unpinned_associated_type(x: unknown) -> int {
     match (x) {
-        HasItem { value } => 1,
+        own HasItem { value } => 1,
         _ => 0
     }
 }
@@ -125,7 +125,7 @@ function pattern_with_an_unpinned_associated_type(x: unknown) -> int {
 // A list pattern on a scrutinee that provably holds no list is dead.
 function list_pattern_on_non_list(x: int | string) -> int {
     match (x) {
-        [let a] => 1,
+        own [a] => 1,
         _ => 0
     }
 }
@@ -133,9 +133,9 @@ function list_pattern_on_non_list(x: int | string) -> int {
 // The elements of an erroneous scrutinee are that error too: no "no member"
 // report on top of the unresolved name.
 function list_pattern_on_an_error() -> int {
-    let x = missing_list;
+    own x = missing_list;
     match (x) {
-        [let a] => a.anything(),
+        own [a] => a.anything(),
         _ => 0
     }
 }
@@ -143,17 +143,17 @@ function list_pattern_on_an_error() -> int {
 // The subject of a projection decides which interface declares the member,
 // so it cannot be left to inference.
 function projection_hole() -> int {
-    let v: (Box<_> as HasOut).Out = 1;
+    own v: (Box<_> as HasOut).Out = 1;
     1
 }
 
 // With every arm guarded, a value whose guards all fail reaches no arm: the
 // match is not exhaustive, whatever the scrutinee turns out to be.
 function open_scrutinee_all_guarded(c: bool) -> int {
-    let xs = [];
-    let n = match (xs) {
+    own xs = [];
+    own n = match (xs) {
         _ if c => 1,
-        let whole if !c => 2
+        own whole if !c => 2
     };
     xs.push(1);
     n
@@ -170,6 +170,6 @@ function expression_hole() -> int {
 }
 
 function annotation_hole_into_a_lambda() -> int {
-    let f: (_) -> int throws never = (x) -> { 1 };
+    own f: (_) -> int throws never = (x) -> { 1 };
     0
 }

@@ -58,18 +58,18 @@ type ModelBlock = Block | Reasoning | ToolUse;
 /// a block already built passes through. The one constructor behind
 /// `ai.events.UserMessage.of` and `ai.events.ToolCompleted.of`.
 function blocks(items: (string | image | audio | video | pdf | Text | Media)[]) -> Block[] {
-    let out: Block[] = [];
-    for (let item in items) {
+    own out: Block[] = [];
+    for (own item in items) {
         match (item) {
-            let text: string => {
+            own text: string => {
                 out.push(Text { text: text });
                 null
             },
-            let block: Block => {
+            own block: Block => {
                 out.push(block);
                 null
             },
-            let media: image | audio | video | pdf => {
+            own media: image | audio | video | pdf => {
                 out.push(Media.new(media));
                 null
             },
@@ -81,14 +81,14 @@ function blocks(items: (string | image | audio | video | pdf | Text | Media)[]) 
 /// The readable projection of a block list: `Text` blocks as written, each
 /// `Media` block as a `[image]`-style placeholder, joined in order.
 function text(content: Block[]) -> string {
-    let out = "";
-    for (let block in content) {
+    own out = "";
+    for (own block in content) {
         match (block) {
-            let t: Text => {
+            own t: Text => {
                 out = `${out}${t.text}`;
                 null
             },
-            let m: Media => {
+            own m: Media => {
                 out = `${out}[${m.kind()}]`;
                 null
             },

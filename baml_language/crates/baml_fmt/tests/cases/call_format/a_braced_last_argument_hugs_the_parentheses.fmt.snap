@@ -13,7 +13,7 @@ function f(a: int, x: int, c: bool) -> int {
         second_value_here_is_long
     });
     g(a, {
-        let y = x + 1;
+        own y = x + 1;
         y
     });
     g(

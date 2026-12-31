@@ -17,8 +17,8 @@ function bits_of(f: () -> bigint throws never) -> string {
 }
 
 function main() -> string {
-  let big = shl(1n, 200000000n);
-  let results = [
+  own big = shl(1n, 200000000n);
+  own results = [
     bits_of(() -> bigint { shl(1n, 1000000000n) }),
     bits_of(() -> bigint { shl(0n, 1000000000n) }),
     bits_of(() -> bigint { shl(5n, 18446744073709551616n) }),
@@ -32,7 +32,7 @@ function main() -> string {
     bits_of(() -> bigint { mul(big, big) }),
     bits_of(() -> bigint { mul(big, 1n << 60n) }),
     bits_of(() -> bigint {
-      let top = shl(1n, 268435455n);
+      own top = shl(1n, 268435455n);
       add(top, top)
     }),
   ];

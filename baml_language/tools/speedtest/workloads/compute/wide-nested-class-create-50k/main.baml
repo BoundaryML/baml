@@ -27,9 +27,9 @@ class BigRecord {
   tail: Leaf
 }
 function main() -> int {
-  let s = 0;
-  for (let i = 0; i < 50000; i += 1) {
-    let r = BigRecord {
+  own s = 0;
+  for (own i = 0; i < 50000; i += 1) {
+    own r = BigRecord {
       id: i,
       a0: i + 1,
       a1: i + 2,

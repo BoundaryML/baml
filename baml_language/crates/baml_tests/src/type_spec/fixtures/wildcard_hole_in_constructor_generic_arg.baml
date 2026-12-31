@@ -7,7 +7,7 @@
 class Box<T> { v: T }
 
 function f() -> int {
-    let b = Box<_> { v: 5 };
+    own b = Box<_> { v: 5 };
      // ^ user.Box<int>
     b.v
 }

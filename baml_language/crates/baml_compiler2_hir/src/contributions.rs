@@ -1,7 +1,8 @@
 use baml_base::{Name, SourceFile};
+use baml_words::GLOBAL;
 use text_size::TextRange;
 
-use crate::loc::{ClassLoc, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc};
+use crate::loc::{ClassLoc, EnumLoc, FunctionLoc, GlobalLoc, InterfaceLoc, TypeAliasLoc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DefinitionKind {
@@ -10,7 +11,7 @@ pub enum DefinitionKind {
     Interface,
     TypeAlias,
     Function,
-    Let,
+    Global,
 
     Field,
     AssociatedType,
@@ -28,7 +29,7 @@ impl DefinitionKind {
             Self::Interface => "interface",
             Self::TypeAlias => "type",
             Self::Function => "function",
-            Self::Let => "const",
+            Self::Global => GLOBAL,
             Self::Field => "field",
             Self::AssociatedType => "associated type",
             Self::Method => "method",
@@ -59,7 +60,7 @@ pub enum Definition<'db> {
     Interface(InterfaceLoc<'db>),
     TypeAlias(TypeAliasLoc<'db>),
     Function(FunctionLoc<'db>),
-    Let(LetLoc<'db>),
+    Global(GlobalLoc<'db>),
 }
 
 impl<'db> Definition<'db> {
@@ -70,7 +71,7 @@ impl<'db> Definition<'db> {
             Definition::Interface(loc) => loc.file(db),
             Definition::TypeAlias(loc) => loc.file(db),
             Definition::Function(loc) => loc.file(db),
-            Definition::Let(loc) => loc.file(db),
+            Definition::Global(loc) => loc.file(db),
         }
     }
 
@@ -81,7 +82,7 @@ impl<'db> Definition<'db> {
             Definition::Interface(_) => DefinitionKind::Interface,
             Definition::TypeAlias(_) => DefinitionKind::TypeAlias,
             Definition::Function(_) => DefinitionKind::Function,
-            Definition::Let(_) => DefinitionKind::Let,
+            Definition::Global(_) => DefinitionKind::Global,
         }
     }
 
@@ -119,6 +120,6 @@ pub struct Contribution<'db> {
 pub struct FileSymbolContributions<'db> {
     /// Type-namespace names (classes, enums, interfaces, type aliases).
     pub types: Vec<(Name, Contribution<'db>)>,
-    /// Value-namespace names (functions and top-level lets).
+    /// Value-namespace names (functions and globals).
     pub values: Vec<(Name, Contribution<'db>)>,
 }

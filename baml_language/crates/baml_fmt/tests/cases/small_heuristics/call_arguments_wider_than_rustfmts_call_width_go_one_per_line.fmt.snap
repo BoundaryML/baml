@@ -2,24 +2,24 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function f() -> int {
-    let within = compute(first_argument, second_argument, third_argument, fourth_arg);
-    let past = compute(
+    own within = compute(first_argument, second_argument, third_argument, fourth_arg);
+    own past = compute(
         first_argument,
         second_argument,
         third_argument,
         fourth_argument,
     );
-    let hugged = compute(first_argument, second_argument, third_argument, (x) -> {
+    own hugged = compute(first_argument, second_argument, third_argument, (x) -> {
         x + 1
     });
-    let hug_past = compute(
+    own hug_past = compute(
         first_argument,
         second_argument,
         third_argument,
         fourth_arg,
         (x) -> { x + 1 },
     );
-    let tuple = (
+    own tuple = (
         first_element,
         second_element,
         third_element,

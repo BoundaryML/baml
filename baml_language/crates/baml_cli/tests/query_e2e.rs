@@ -15,7 +15,7 @@ function Work(n: int) -> int {
     Leaf(n - 1) + Work(n - 1)
 }
 function main() -> int {
-    let child = spawn { Work(5) };
+    own child = spawn { Work(5) };
     Work(20) + (await child)
 }
 ";

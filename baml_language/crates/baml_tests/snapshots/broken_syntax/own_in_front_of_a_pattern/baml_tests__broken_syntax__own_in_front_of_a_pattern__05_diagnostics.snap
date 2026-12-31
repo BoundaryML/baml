@@ -1,0 +1,84 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:10:10]
+ 10 │     own (own a, b) = pair;
+    ·          ─┬─
+    ·           ╰── the `own` in front of the whole pattern already covers this name
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:15:14]
+ 15 │     own (a, (own b, c)) = nested;
+    ·              ─┬─
+    ·               ╰── the `own` in front of the whole pattern already covers this name
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:20:17]
+ 20 │     own [first, own second, ..own rest] = xs else { return 0; };
+    ·                 ─┬─
+    ·                  ╰── the `own` in front of the whole pattern already covers this name
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:20:31]
+ 20 │     own [first, own second, ..own rest] = xs else { return 0; };
+    ·                               ─┬─
+    ·                                ╰── the `own` in front of the whole pattern already covers this name
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:25:22]
+ 25 │     own CdPoint { x: own px, y: (a, b) } = p;
+    ·                      ─┬─
+    ·                       ╰── the `own` in front of the whole pattern already covers this name
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:31:15]
+ 31 │     for (own (own a, b) in pairs) {
+    ·               ─┬─
+    ·                ╰── the `own` in front of the whole pattern already covers this name
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:39:14]
+ 39 │         own (own a, 1) => a,
+    ·              ─┬─
+    ·               ╰── the `own` in front of the whole pattern already covers this name
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:40:17]
+ 40 │         own (a, own b) => a + b,
+    ·                 ─┬─
+    ·                  ╰── the `own` in front of the whole pattern already covers this name
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:61:27]
+ 61 │         CdPoint { x: int, y } => y.0,
+    ·                           ┬
+    ·                           ╰── this names a new variable, so it needs an `own`: write it in front of the class
+    ╰────

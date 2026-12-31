@@ -27,11 +27,11 @@ function boom(throws: int) -> int throws string {
 }
 
 test "fields named throws and implements" {
-    let f = Function {
+    own f = Function {
         returns: "int",
         throws: "Err",
     };
-    let c = Class {
+    own c = Class {
         implements: ["A", "B"],
     };
     assert.equal(f.throws, "Err");
@@ -40,21 +40,21 @@ test "fields named throws and implements" {
 }
 
 test "bindings, shorthand fields and labels" {
-    let throws: string? = null;
-    let implements = ["I"];
-    let f = Function {
+    own throws: string? = null;
+    own implements = ["I"];
+    own f = Function {
         returns: "int",
         throws,
     };
-    let c = Class { implements };
+    own c = Class { implements };
     assert.equal(f.throws, null);
     assert.equal(c.implements[0], "I");
     assert.equal(boom(throws = 3), 3);
 }
 
 test "the throws clause still declares an error" {
-    let caught = boom(9) catch (e) {
-        let e: string => e.length(),
+    own caught = boom(9) catch (e) {
+        own e: string => e.length(),
     };
     assert.equal(caught, 7);
 }

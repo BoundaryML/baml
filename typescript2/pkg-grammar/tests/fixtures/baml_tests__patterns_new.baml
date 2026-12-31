@@ -3,22 +3,22 @@
 // Same typed binding repeated across both `|` branches with explicit parens.
 function or_with_repeated_typed_binding(v: int | string) -> int {
     match (v) {
-        (let x: int) | (let x: int) => x,
-        let _ => 0
+        (own x: int) | (own x: int) => x,
+        own _ => 0
     }
 }
 
 // Same bare binding repeated across multiple `|` branches.
 function or_with_repeated_bare_binding(v: int) -> int {
     match (v) {
-        let x | let x | let x => x
+        own x | x | x => x
     }
 }
 
 // Wildcard arm last; non-trivial chain narrow in the first arm.
 function chain_narrow_then_wildcard(v: int | string | bool) -> int {
     match (v) {
-        let n: int => n,
+        own n: int => n,
         _ => 0
     }
 }
@@ -38,14 +38,14 @@ function bare_type_arm(v: int | string) -> int {
 // Match on a single function type — arm narrows to the callable.
 function call_int_callback(cb: (int) -> int) -> int {
     match (cb) {
-        let f: (int) -> int => f(10)
+        own f: (int) -> int => f(10)
     }
 }
 
 // Match on a union of two distinct function types; dispatch by signature.
 function dispatch_callback(cb: ((int) -> int) | ((string) -> string)) -> int {
     match (cb) {
-        let f: (int) -> int => f(0),
+        own f: (int) -> int => f(0),
         (string) -> string => 0
     }
 }
@@ -71,8 +71,8 @@ function dispatch_with_wildcard(cb: ((int) -> int) | ((string) -> int)) -> int {
 // the return type, yielding `(int) -> (T | (string) -> T)`.
 function unwrap_typed<T>(cb: ((int) -> T) | ((string) -> T)) -> T {
     match (cb) {
-        let f: (int) -> T => f(0),
-        let f: (string) -> T => f("")
+        own f: (int) -> T => f(0),
+        own f: (string) -> T => f("")
     }
 }
 
@@ -87,8 +87,8 @@ function unwrap_curried(
     f: ((int) -> (int) -> (int) -> int) | ((string) -> (string) -> string)
 ) -> int {
     match (f) {
-        let triple: (int) -> (int) -> (int) -> int => triple(1)(2)(3),
-        let pair: (string) -> (string) -> string => 0
+        own triple: (int) -> (int) -> (int) -> int => triple(1)(2)(3),
+        own pair: (string) -> (string) -> string => 0
     }
 }
 
@@ -98,8 +98,8 @@ function call_with_callback(
     runner: (((int) -> int) -> int) | (((string) -> int) -> int)
 ) -> int {
     match (runner) {
-        let r: ((int) -> int) -> int => r((x: int) -> int { x + 1 }),
-        let r: ((string) -> int) -> int => r((s: string) -> int { 0 })
+        own r: ((int) -> int) -> int => r((x: int) -> int { x + 1 }),
+        own r: ((string) -> int) -> int => r((s: string) -> int { 0 })
     }
 }
 
@@ -112,7 +112,7 @@ function call_with_callback(
 // Literal-narrow widening to primitive: `1 <: int`.
 function literal_widens_to_int(v: int) -> int {
     match (v) {
-        let n: int => n,
+        own n: int => n,
     }
 }
 
@@ -127,7 +127,7 @@ function fn_return_widens(cb: (int) -> int | string) -> int {
 type Number = int | float
 function int_widens_to_alias(v: Number) -> int {
     match (v) {
-        let n: Number => 1,
+        own n: Number => 1,
     }
 }
 
@@ -138,41 +138,41 @@ function int_widens_to_alias(v: Number) -> int {
 // Paren-wrapped Or with each branch itself a chain.
 function paren_chains_in_or(v: int) -> int {
     match (v) {
-        ((let x: int)) | ((let x: int)) => 1
+        ((own x: int)) | ((own x: int)) => 1
     }
 }
 
 function fn_pattern(cb: (int) -> int) -> int {
     match (cb) {
-        let f: (int) -> int => f(0)
+        own f: (int) -> int => f(0)
     }
 }
 
 // ============================================================================
-// for-let with crazy chains
+// for own with crazy chains
 // ============================================================================
 
-// for-let with a single type narrow.
-function for_let_with_narrow(items: int[]) -> int {
-    let sum = 0;
-    for (let n: int in items) {
+// for own with a single type narrow.
+function for_own_with_narrow(items: int[]) -> int {
+    own sum = 0;
+    for (own n: int in items) {
         sum += n
     }
     sum
 }
 
-function for_let_ascription(items: int[]) -> int {
-    let sum = 0;
-    for (let n: int | string in items) {
+function for_own_ascription(items: int[]) -> int {
+    own sum = 0;
+    for (own n: int | string in items) {
         sum += 1
     }
     sum
 }
 
-// for-let with a function-type narrow.
-function for_let_fn_narrow(items: ((int) -> int)[]) -> int {
-    let total = 0;
-    for (let f: (int) -> int in items) {
+// for own with a function-type narrow.
+function for_own_fn_narrow(items: ((int) -> int)[]) -> int {
+    own total = 0;
+    for (own f: (int) -> int in items) {
         total += f(0)
     }
     total
@@ -208,8 +208,8 @@ function catch_paren_or_chain(mode: int) -> int {
 // Catch arms with widening chain narrows (literal -> primitive -> union).
 function catch_widening_chain(mode: int) -> int {
     risky_error(mode) catch (e) {
-        let s: string => 1,
-        let app: AppError => 2
+        own s: string => 1,
+        own app: AppError => 2
     }
 }
 

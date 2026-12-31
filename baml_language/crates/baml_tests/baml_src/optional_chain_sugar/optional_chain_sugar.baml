@@ -20,20 +20,20 @@ class Named {
 }
 
 test "to_string_sugar_through_an_optional_chain" {
-    let some: Plain? = Plain { n: 7 };
-    let none: Plain? = null;
+    own some: Plain? = Plain { n: 7 };
+    own none: Plain? = null;
     assert.is_true(some?.to_string() != null);
     assert.is_true(none?.to_string() == null)
 }
 
 test "a_real_to_string_still_wins_through_an_optional_chain" {
-    let some: Named? = Named { n: 3 };
+    own some: Named? = Named { n: 3 };
     assert.equal(some?.to_string(), "named:3")
 }
 
 test "to_json_sugar_through_an_optional_chain" {
-    let some: Plain? = Plain { n: 7 };
-    let none: Plain? = null;
+    own some: Plain? = Plain { n: 7 };
+    own none: Plain? = null;
     assert.is_true(some?.to_json() != null);
     assert.is_true(none?.to_json() == null)
 }

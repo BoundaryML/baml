@@ -26,7 +26,7 @@ function Extract_render_prompt() -> ai.Prompt {
 }
 
 function input() -> ai.ModelTurnInput {
-    let spec = Extract_spec();
+    own spec = Extract_spec();
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),
@@ -45,20 +45,20 @@ function completed(text: string) -> string {
 }
 
 function stream_schema_failure(drain_partials: bool) -> bool {
-    let text = `{"count":"not a number"}`;
+    own text = `{"count":"not a number"}`;
     root.llm_mock.mock_sse_serve([root.llm_mock.sse_data(baml.json.stringify({ "type": "response.output_text.delta", "delta": text })), root.llm_mock.sse_data(`{"type":"response.completed","response":{"status":"completed","output":[]}}`)], (
         mock: root.llm_mock.MockSseServer,
     ) -> {
-        let cl = openai.ResponsesClient.new(api_key = "test", base_url = mock.base_url());
-        let stream = ai.stream.from_spec(Extract_spec(), client = cl);
-        let result = {
+        own cl = openai.ResponsesClient.new(api_key = "test", base_url = mock.base_url());
+        own stream = ai.stream.from_spec(Extract_spec(), client = cl);
+        own result = {
             if (drain_partials) {
                 while (!(stream.next() is ai.stream.Done)) {}
             }
             stream.final();
             false
         } catch_all (e) {
-            let failed: ai.errors.ParseFailed => {
+            own failed: ai.errors.ParseFailed => {
                 failed.provider == "openai"
                     && failed.raw_output == text
                     && (failed.message ?? "") != ""
@@ -78,24 +78,24 @@ test "schema failure remains classified after partial consumption" {
 }
 
 test "direct SAP parsing retains its general parser error" {
-    let result = sap.parse<Answer>(`{"count":"not a number"}`) catch (e) {
-        let parse: baml.errors.ParseError => {
+    own result = sap.parse<Answer>(`{"count":"not a number"}`) catch (e) {
+        own parse: baml.errors.ParseError => {
             assert.is_true(parse.message != "");
             return;
         },
     };
-    let _ = result;
+    own _ = result;
     assert.is_true(false)
 }
 
 test "malformed HTTP 200 envelope retains body and actual status" {
-    let raw = "not JSON";
-    let preserved = root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(raw)], (
+    own raw = "not JSON";
+    own preserved = root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(raw)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.ResponsesClient.new(api_key = "test", base_url = mock.base_url());
+        own cl = openai.ResponsesClient.new(api_key = "test", base_url = mock.base_url());
         cl.invoke(input()) catch_all (e) {
-            let invalid: ai.errors.InvalidResponse => {
+            own invalid: ai.errors.InvalidResponse => {
                 return invalid.raw_body == raw && invalid.status_code == 200 && invalid.message != "";
             },
             _ => {
@@ -108,7 +108,7 @@ test "malformed HTTP 200 envelope retains body and actual status" {
 }
 
 function retry_reported_failure(code: string, expected_attempts: int) -> bool {
-    let failure = baml.json.stringify(
+    own failure = baml.json.stringify(
         {
             "status": "failed",
             "error": { "code": code, "type": "provider_error", "message": "provider diagnostic" },
@@ -117,16 +117,16 @@ function retry_reported_failure(code: string, expected_attempts: int) -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(failure)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = ai.clients.Retry.new(
+        own cl = ai.clients.Retry.new(
             openai.ResponsesClient.new(api_key = "test", base_url = mock.base_url()),
             max_attempts = 2,
             backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
         );
-        let preserved = {
+        own preserved = {
             cl.invoke(input());
             false
         } catch_all (e) {
-            let reported: ai.errors.ProviderError => {
+            own reported: ai.errors.ProviderError => {
                 reported.error_code == code
                     && reported.error_type == "provider_error"
                     && reported.message == "provider diagnostic"
@@ -149,28 +149,28 @@ test "permanent in-band provider failure is not retried" {
 }
 
 test "normalization retains new error identities" {
-    let invalid = ai.errors.InvalidResponse {
+    own invalid = ai.errors.InvalidResponse {
         provider: "test",
         message: "before",
         raw_body: "bad",
         status_code: 200,
     };
-    let reported = ai.errors.ProviderError {
+    own reported = ai.errors.ProviderError {
         provider: "test",
         message: "before",
         error_type: "overloaded",
         error_code: "server_error",
     };
-    let normalized_invalid = ai.errors.normalize(invalid);
-    let normalized_reported = ai.errors.normalize(reported);
+    own normalized_invalid = ai.errors.normalize(invalid);
+    own normalized_reported = ai.errors.normalize(reported);
     invalid.message = "after";
     reported.message = "after";
     match (normalized_invalid) {
-        let same: ai.errors.InvalidResponse => assert.equal(same.message, "after"),
+        own same: ai.errors.InvalidResponse => assert.equal(same.message, "after"),
         _ => assert.is_true(false),
     };
     match (normalized_reported) {
-        let same: ai.errors.ProviderError => assert.equal(same.message, "after"),
+        own same: ai.errors.ProviderError => assert.equal(same.message, "after"),
         _ => assert.is_true(false),
     }
 }
@@ -178,9 +178,9 @@ test "normalization retains new error identities" {
 // The EventStream transport turns :error-code/:error-message headers into a
 // named event with plain-text data, not a modeled JSON exception payload.
 test "Bedrock unmodeled error frame preserves plain text and native code" {
-    let batch = baml.json.stringify([{ "event": "error:InternalFailure", "data": "stream failed" }]);
+    own batch = baml.json.stringify([{ "event": "error:InternalFailure", "data": "stream failed" }]);
     aws.internal.decode_stream_batch(batch) catch_all (e) {
-        let reported: ai.errors.ProviderError => {
+        own reported: ai.errors.ProviderError => {
             assert.equal(reported.message, "stream failed");
             assert.equal(reported.error_code, "InternalFailure");
             assert.equal(reported.error_type, "error:InternalFailure");
@@ -194,19 +194,19 @@ test "Bedrock unmodeled error frame preserves plain text and native code" {
 }
 
 function chat_reported_failure(streaming: bool) -> bool {
-    let payload: json = { "error": { "message": "overloaded", "type": "server_error", "code": 503 } };
-    let raw = baml.json.stringify(payload);
-    let result = {
+    own payload: json = { "error": { "message": "overloaded", "type": "server_error", "code": 503 } };
+    own raw = baml.json.stringify(payload);
+    own result = {
         if (streaming) {
-            let decoder = openai.internal.ChatStreamDecoder.new("openai-chat");
+            own decoder = openai.internal.ChatStreamDecoder.new("openai-chat");
             decoder.decode(baml.json.stringify([{ "data": raw }]));
         } else {
-            let response = baml.json.to<openai.internal.CcResponse>(payload);
+            own response = baml.json.to<openai.internal.CcResponse>(payload);
             openai.internal.chat_parse(response, "openai-chat", raw);
         }
         false
     } catch_all (e) {
-        let reported: ai.errors.ProviderError => {
+        own reported: ai.errors.ProviderError => {
             reported.provider == "openai-chat"
                 && reported.message == "overloaded"
                 && reported.error_type == "server_error"
@@ -228,23 +228,23 @@ test "Chat stream in-band failure keeps provider metadata" {
 }
 
 test "retry call retains status-less provider failure before success" {
-    let raw = `{"status":"failed","error":{"code":"server_error","message":"overloaded"}}`;
-    let preserved = root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(raw), root.llm_mock.MockResponse.ok(completed("ok"))], (
+    own raw = `{"status":"failed","error":{"code":"server_error","message":"overloaded"}}`;
+    own preserved = root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(raw), root.llm_mock.MockResponse.ok(completed("ok"))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = ai.clients.Retry.new(
+        own cl = ai.clients.Retry.new(
             openai.ResponsesClient.new(api_key = "test", base_url = mock.base_url()),
             max_attempts = 2,
             backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
         );
-        let turn = cl.invoke(input());
-        let failed = turn.child_turns.at(0);
-        if let attempt: ai.ModelTurn = failed {
+        own turn = cl.invoke(input());
+        own failed = turn.child_turns.at(0);
+        if own attempt: ai.ModelTurn = failed {
             assert.equal(attempt.stop_reason, ai.content.StopReason.Failed);
             // No response named a model.
             assert.equal(attempt.resolved_model, null);
             match (attempt.error) {
-                let reported: ai.errors.ProviderError => {
+                own reported: ai.errors.ProviderError => {
                     return reported.message == "overloaded"
                         && reported.error_code == "server_error"
                         && reported.raw_body != null;
@@ -277,7 +277,7 @@ function short_backoff() -> ai.clients.Backoff {
 
 function rejection_label(e: unknown) -> string {
     match (e) {
-        let invalid: ai.errors.InvalidRequest => `InvalidRequest/${invalid.status_code ?? -1}`,
+        own invalid: ai.errors.InvalidRequest => `InvalidRequest/${invalid.status_code ?? -1}`,
         _ => `other:${e.to_string()}`,
     }
 }
@@ -289,13 +289,13 @@ function retry_over_http(
     retry_if: ((ai.errors.Failure) -> bool throws never)? = null,
 ) -> string {
     root.llm_mock.mock_json_serve(responses, (mock: root.llm_mock.MockJsonServer) -> {
-        let cl = ai.clients.Retry.new(
+        own cl = ai.clients.Retry.new(
             openai.ResponsesClient.new(api_key = "test", base_url = mock.base_url()),
             max_attempts = 3,
             retry_if = retry_if,
             backoff = short_backoff(),
         );
-        let outcome = (cl.invoke(input()).terminal_text() ?? "-") catch_all (e) {
+        own outcome = (cl.invoke(input()).terminal_text() ?? "-") catch_all (e) {
             _ => rejection_label(e),
         };
         `${outcome}|requests=${mock.request_count()}`
@@ -355,7 +355,7 @@ class RejectingClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            own _ = input;
             baml.http.Request {
                 method: "POST",
                 url: "https://example.invalid/rejecting",
@@ -365,7 +365,7 @@ class RejectingClient {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            own _ = input;
             self.invocations += 1;
             throw ai.errors.InvalidRequest {
                 provider: "test",
@@ -378,12 +378,12 @@ class RejectingClient {
 }
 
 function retry_rejecting(status_code: int?) -> string {
-    let inner = RejectingClient {
+    own inner = RejectingClient {
         status_code: status_code,
         invocations: 0,
     };
-    let cl = ai.clients.Retry.new(inner, max_attempts = 3, backoff = short_backoff());
-    let outcome = (cl.invoke(input()).terminal_text() ?? "-") catch_all (e) {
+    own cl = ai.clients.Retry.new(inner, max_attempts = 3, backoff = short_backoff());
+    own outcome = (cl.invoke(input()).terminal_text() ?? "-") catch_all (e) {
         _ => rejection_label(e),
     };
     `${outcome}|invocations=${inner.invocations}`
@@ -444,7 +444,7 @@ test "default_retry_judgment still declines refusals and bad output" {
 
 // The streaming path judges a 400 answered before any text delta the same way.
 function sse_completed(text: string) -> string {
-    let events = [
+    own events = [
         root.llm_mock.sse_data(
             baml.json.stringify({ "type": "response.output_text.delta", "delta": text }),
         ),
@@ -457,12 +457,12 @@ function sse_completed(text: string) -> string {
 
 function retry_stream_over_http(responses: root.llm_mock.MockResponse[]) -> string {
     root.llm_mock.mock_json_serve(responses, (mock: root.llm_mock.MockJsonServer) -> {
-        let cl = ai.clients.Retry.new(
+        own cl = ai.clients.Retry.new(
             openai.ResponsesClient.new(api_key = "test", base_url = mock.base_url()),
             max_attempts = 3,
             backoff = short_backoff(),
         );
-        let outcome = (
+        own outcome = (
             cl.invoke_stream(input()).final_turn().terminal_text() ?? "-"
         ) catch_all (e) {
             _ => rejection_label(e),
@@ -499,19 +499,19 @@ function fallback_past_http_400() -> string {
             root.llm_mock.MockResponse.ok(completed("ok")),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let first = openai.ResponsesClient.new(
+            own first = openai.ResponsesClient.new(
                 model = "first-model",
                 api_key = "test",
                 base_url = mock.base_url(),
             );
-            let second = openai.ResponsesClient.new(
+            own second = openai.ResponsesClient.new(
                 model = "second-model",
                 api_key = "test",
                 base_url = mock.base_url(),
             );
-            let members: ai.Client[] = [first, second];
-            let turn = ai.clients.Fallback { members: members }.invoke(input());
-            let failed = turn.child_turns
+            own members: ai.Client[] = [first, second];
+            own turn = ai.clients.Fallback { members: members }.invoke(input());
+            own failed = turn.child_turns
                 .filter((attempt) -> { attempt.error != null })
                 .map((attempt) -> {
                     `${attempt.requested_model ?? "-"}:${rejection_label(attempt.error)}`

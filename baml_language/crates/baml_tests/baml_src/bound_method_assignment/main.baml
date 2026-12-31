@@ -12,8 +12,8 @@ class G {
 }
 
 function field_assignment() -> int {
-    let g = G {};
-    let h = Holder { f: null };
+    own g = G {};
+    own h = Holder { f: null };
     h.f = g.twice;
     h.f?.(3) ?? -1
 }
@@ -23,8 +23,8 @@ test "field_assignment_invokes_stored_method" {
 }
 
 function map_assignment() -> int {
-    let g = G {};
-    let m: map<string, (x: int) -> int throws never> = {};
+    own g = G {};
+    own m: map<string, (x: int) -> int throws never> = {};
     m["a"] = g.twice;
     m["a"](4)
 }
@@ -34,8 +34,8 @@ test "map_assignment_invokes_stored_method" {
 }
 
 function array_assignment() -> int {
-    let g = G {};
-    let values: F[] = [g.twice];
+    own g = G {};
+    own values: F[] = [g.twice];
     values[0] = g.twice;
     values[0](5)
 }
@@ -49,11 +49,11 @@ function apply(f: F) -> int {
 }
 
 function working_controls() -> int[] {
-    let g = G {};
-    let h = Holder { f: null };
-    let t: F = g.twice;
+    own g = G {};
+    own h = Holder { f: null };
+    own t: F = g.twice;
     h.f = t;
-    let literal = Holder { f: g.twice };
+    own literal = Holder { f: g.twice };
     [h.f?.(2) ?? -1, literal.f?.(3) ?? -1, apply(g.twice)]
 }
 
@@ -76,12 +76,12 @@ function receiver(evaluations: Counter, value: Counter) -> Counter {
 }
 
 function capture_receiver() -> int[] {
-    let evaluations = Counter { value: 0 };
-    let original = Counter { value: 1 };
-    let current = original;
-    let h = Holder { f: null };
+    own evaluations = Counter { value: 0 };
+    own original = Counter { value: 1 };
+    own current = original;
+    own h = Holder { f: null };
     h.f = receiver(evaluations, current).add;
-    let m: map<string, F> = {};
+    own m: map<string, F> = {};
     m["a"] = receiver(evaluations, current).add;
     current = Counter { value: 100 };
     original.value = 10;
@@ -104,10 +104,10 @@ class GenericHolder<T> {
 }
 
 function generic_assignment<T>(value: T) -> string[] {
-    let box = Box { value: value };
-    let h = GenericHolder<T> { f: null };
+    own box = Box { value: value };
+    own h = GenericHolder<T> { f: null };
     h.f = box.describe;
-    let m: map<string, (value: T) -> string throws never> = {};
+    own m: map<string, (value: T) -> string throws never> = {};
     m["a"] = box.describe;
     [h.f?.(value) ?? "missing", m["a"](value)]
 }
@@ -129,14 +129,14 @@ function invoke_description<T>(f: (value: T) -> string throws never, value: T) -
 }
 
 function generic_method_assignment<T>(value: T) -> string[] {
-    let worker = GenericMethodWorker { prefix: "receiver" };
-    let h = GenericHolder<T> { f: null };
+    own worker = GenericMethodWorker { prefix: "receiver" };
+    own h = GenericHolder<T> { f: null };
     h.f = worker.describe;
-    let m: map<string, (value: T) -> string throws never> = {};
+    own m: map<string, (value: T) -> string throws never> = {};
     m["a"] = worker.describe;
-    let explicit = GenericHolder<T> { f: null };
+    own explicit = GenericHolder<T> { f: null };
     explicit.f = worker.describe<T>;
-    let local: (value: T) -> string throws never = worker.describe;
+    own local: (value: T) -> string throws never = worker.describe;
     [
         h.f?.(value) ?? "missing",
         m["a"](value),
@@ -181,7 +181,7 @@ function make_generic_method_box() -> GenericMethodBox<int> {
 }
 
 test "generic_method_arguments_append_to_receiver_arguments" {
-    let h = GenericHolder<string> { f: null };
+    own h = GenericHolder<string> { f: null };
     h.f = make_generic_method_box().describe;
     assert.equal(h.f?.("hi"), "int:7:string:hi")
 }
@@ -195,9 +195,9 @@ implements Transform for Counter {
 }
 
 function interface_assignment(value: Transform) -> int[] {
-    let h = Holder { f: null };
+    own h = Holder { f: null };
     h.f = value.transform;
-    let m: map<string, F> = {};
+    own m: map<string, F> = {};
     m["a"] = value.transform;
     [h.f?.(2) ?? -1, m["a"](3)]
 }
@@ -223,17 +223,17 @@ class Worker {
 }
 
 function throwing_assignment() -> int[] {
-    let worker = Worker { factor: 3 };
-    let h = ThrowingHolder { f: null };
+    own worker = Worker { factor: 3 };
+    own h = ThrowingHolder { f: null };
     h.f = worker.run;
-    let m: map<string, Throwing> = {};
+    own m: map<string, Throwing> = {};
     m["a"] = worker.run;
-    let good = h.f?.(4) ?? -1;
-    let field_error = h.f?.(-1) catch (e) {
+    own good = h.f?.(4) ?? -1;
+    own field_error = h.f?.(-1) catch (e) {
         "negative" => -2,
         _ => -3
     };
-    let map_error = m["a"](-1) catch (e) {
+    own map_error = m["a"](-1) catch (e) {
         "negative" => -4,
         _ => -5
     };
@@ -245,14 +245,14 @@ test "stored_method_preserves_result_and_throws_contract" {
 }
 
 function closure_assignment() -> int[] {
-    let x = 1;
-    let h = Holder { f: null };
+    own x = 1;
+    own h = Holder { f: null };
     h.f
         = (n: int) -> int {
             x += n;
             x
         };
-    let m: map<string, F> = {};
+    own m: map<string, F> = {};
     m["a"]
         = (n: int) -> int {
             x += n;

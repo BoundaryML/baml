@@ -6,6 +6,6 @@ class Foo {
     b: int,
 }
 function f() -> Foo {
-    let s = Foo { "a": 1, b: 2 };
+    own s = Foo { "a": 1, b: 2 };
     s
 }

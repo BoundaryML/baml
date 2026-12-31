@@ -2,7 +2,7 @@
 // associated-type bounds.
 
 test "generic alias wrong arity is rejected" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         class Response { id: int }
         class Event { kind: string }
         type Message<T> = Response | T;
@@ -12,7 +12,7 @@ test "generic alias wrong arity is rejected" {
 }
 
 test "generic alias unused type parameter is rejected" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         type Tagged<T, Tag> = T;
     ` });
     assert.is_true(diags.length() > 0);
@@ -20,7 +20,7 @@ test "generic alias unused type parameter is rejected" {
 }
 
 test "generic alias bound failure at declaration is rejected" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Eq {
             function eq(self, other: Self) -> bool throws never;
         }
@@ -31,7 +31,7 @@ test "generic alias bound failure at declaration is rejected" {
 }
 
 test "generic alias bound failure at use site is rejected" {
-    let diags1 = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags1 = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Iter {
             type Item;
         }
@@ -40,7 +40,7 @@ test "generic alias bound failure at use site is rejected" {
     ` });
     assert.is_true(diags1.length() > 0);
 
-    let diags2 = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags2 = root.compiler.CompileDiagnostics({ "main.baml": `
         class NotComparable { x: int }
         type ComparableList<T extends baml.ops.Compare> = T[];
         function f(xs: ComparableList<NotComparable>) -> void throws never {}
@@ -49,7 +49,7 @@ test "generic alias bound failure at use site is rejected" {
 }
 
 test "an alias bound its body repeats is reported once" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         class NotComparable { x: int }
         class Sorted<T extends baml.ops.Compare> { items: T[] }
         type SortedOf<T extends baml.ops.Compare> = Sorted<T>;
@@ -59,7 +59,7 @@ test "an alias bound its body repeats is reported once" {
 }
 
 test "generic alias missing bound on enclosing generic function is rejected" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         type ComparableList<T extends baml.ops.Compare> = T[];
         function f<T>(xs: ComparableList<T>) -> void throws never {}
     ` });
@@ -67,19 +67,19 @@ test "generic alias missing bound on enclosing generic function is rejected" {
 }
 
 test "constructing union generic alias is rejected" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         class Response { id: int }
         class Event { kind: string }
         type Message<T> = Response | T;
         function f() -> void throws never {
-            let _ = Message<Event> { id: 1 };
+            own _ = Message<Event> { id: 1 };
         }
     ` });
     assert.is_true(diags.length() > 0);
 }
 
 test "named associated type binding on non-interface generic alias is rejected" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         class Response { id: int }
         type Message<T> = Response | T;
         function f(x: Message<int, Item = int>) -> void throws never {}
@@ -89,7 +89,7 @@ test "named associated type binding on non-interface generic alias is rejected" 
 }
 
 test "implements for union generic alias is rejected" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         class Response { id: int }
         type Message<T> = Response | T;
         implements<T> baml.ToString for Message<T> {
@@ -119,10 +119,10 @@ test "regular recursive generic alias is rejected with E0068" {
 
 test "a rejected recursive generic alias can be used in a body" {
     for (
-        let source in [
+        own source in [
             `
             type G<T> = T | G<T>[];
-            function r() -> int throws never { let x: G<int> = [1]; 2 }
+            function r() -> int throws never { own x: G<int> = [1]; 2 }
             `,
             `
             type G<T> = T | G<T[]>;
@@ -157,7 +157,7 @@ test "an alias that reaches itself through an associated type default is rejecte
 
 test "an interface may bound its associated types by an alias of itself" {
     for (
-        let source in [
+        own source in [
             `
             interface Iter { type Item; type Rest extends IterOf<int>; }
             type IterOf<T> = Iter<Item = T>;
@@ -171,7 +171,7 @@ test "an interface may bound its associated types by an alias of itself" {
             `,
         ]
     ) {
-        let diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": source });
+        own diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": source });
         assert.equal(diags.length(), 0);
     }
 }
@@ -180,7 +180,7 @@ test "an alias may project from an interface that does not lead back to it" {
     // `Item` is looked up in `J`. That says nothing about `I`, whose bound
     // names the alias.
     for (
-        let source in [
+        own source in [
             `
             interface J { type Item; }
             class Q { v: int, implements J { type Item = int; } }
@@ -195,14 +195,14 @@ test "an alias may project from an interface that does not lead back to it" {
             `,
         ]
     ) {
-        let diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": source });
+        own diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": source });
         assert.equal(diags.length(), 0);
     }
 }
 
 test "an alias that projects from a class is taken to look in every interface it names" {
     // A projection from a class is read coarsely, so `I` counts as searched.
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface J { type Item; }
         class Q { v: int, implements J { type Item = int; } }
         interface I<X> { type A extends G; }
@@ -213,7 +213,7 @@ test "an alias that projects from a class is taken to look in every interface it
 
 test "an alias that reaches itself through the interface of a projection is rejected" {
     for (
-        let source in [
+        own source in [
             // `Item` is found in what `J` requires, which names the alias.
             `
             class Q { v: int }
@@ -231,7 +231,7 @@ test "an alias that reaches itself through the interface of a projection is reje
             `,
         ]
     ) {
-        let diags = root.compiler.CompileDiagnostics({ "main.baml": source });
+        own diags = root.compiler.CompileDiagnostics({ "main.baml": source });
         assert.equal(diags.map((diag) -> string { diag.code }), ["E0068"]);
     }
 }
@@ -240,7 +240,7 @@ test "an alias that reaches itself through what a defaulted interface requires i
     // BUG: this program is valid. The default of `Item` does not depend on
     // what `J` requires, but the cycle check takes reading a default to read
     // the requirements too, so it reports a cycle that is not there.
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface K<X> {}
         interface J requires K<G<int>> { type Item = int; }
         type G<T> = T | J;
@@ -249,7 +249,7 @@ test "an alias that reaches itself through what a defaulted interface requires i
 }
 
 test "a recursive alias may use a generic alias" {
-    let diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": `
         type Wrap<T> = T[];
         type Nested = int | Wrap<Nested>;
         function f(x: Nested) -> int | Nested[] throws never { x }
@@ -258,8 +258,8 @@ test "a recursive alias may use a generic alias" {
 }
 
 test "a use of an alias that expands to too large a type is rejected" {
-    let source = "type A0<T> = T[];\n";
-    for (let i = 1; i <= 24; i += 1) {
+    own source = "type A0<T> = T[];\n";
+    for (own i = 1; i <= 24; i += 1) {
         source += `type A${i}<T> = A${i - 1}<(T, T)>;\n`;
     }
     source += "function f(x: A24<int>) -> void throws never {}\n";
@@ -267,17 +267,17 @@ test "a use of an alias that expands to too large a type is rejected" {
 }
 
 test "a long chain of generic aliases is still transparent" {
-    let source = "type A0<T> = T | null;\n";
-    for (let i = 1; i <= 300; i += 1) {
+    own source = "type A0<T> = T | null;\n";
+    for (own i = 1; i <= 300; i += 1) {
         source += `type A${i}<T> = A${i - 1}<T>;\n`;
     }
     source += "function f(x: A300<int>) -> int? throws never { x }\n";
-    let diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": source });
+    own diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": source });
     assert.equal(diags.length(), 0);
 }
 
 test "non-generic recursive Json alias still compiles cleanly" {
-    let diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": `
         type Json = null | bool | int | float | string | Json[] | map<string, Json>;
         function id(j: Json) -> Json throws never { j }
     ` });
@@ -285,7 +285,7 @@ test "non-generic recursive Json alias still compiles cleanly" {
 }
 
 test "cross-param wrong writer reports concrete Writer<int, bool> without !error" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Session {
             type Action;
             type State;
@@ -316,13 +316,13 @@ test "cross-param wrong writer reports concrete Writer<int, bool> without !error
     assert.is_true(
         diags.some((d) -> bool { d.message.includes("Writer<int, bool>") }),
     );
-    for (let d in diags) {
+    for (own d in diags) {
         assert.is_true(!d.message.includes("!error"));
     }
 }
 
 test "cross-param mismatched zip_same is rejected" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Iter {
             type Item;
         }
@@ -344,7 +344,7 @@ test "cross-param mismatched zip_same is rejected" {
 }
 
 test "cross-param ambiguous bare projection reports ambiguity diagnostic" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Iter { type Item; }
         interface Reader { type Item; }
         interface Sink<T> { function accept(self, v: T) -> void throws never; }
@@ -360,14 +360,14 @@ test "cross-param ambiguous bare projection reports ambiguity diagnostic" {
 }
 
 test "cross-param cyclic non-interface bound is rejected" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         function cyc<A extends B.Out, B extends A.Out>() -> void throws never {}
     ` });
     assert.is_true(diags.length() > 0);
 }
 
 test "coherence detects overlapping impl through generic class alias" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Marker {
             function mark(self) -> int throws never;
         }
@@ -384,7 +384,7 @@ test "coherence detects overlapping impl through generic class alias" {
 }
 
 test "self-referential generic alias bound is rejected without stack overflow" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface I<T> {}
         type A<T extends I<A<T>>> = I<T>;
     ` });
@@ -392,7 +392,7 @@ test "self-referential generic alias bound is rejected without stack overflow" {
 }
 
 test "associated type pin inherited through generic alias validates bound" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Marker {
             function mark(self) -> int throws never;
         }
@@ -410,18 +410,18 @@ test "associated type pin inherited through generic alias validates bound" {
 
 test "a wildcard in an argument of a generic alias is rejected once, where it is written" {
     for (
-        let body in [
-            "let x: Pair<_> = (1, \"x\"); 1",
-            "let x: Pair<int[] | _> = (1, \"x\"); 1",
-            "let x: Id<Id<_>> = 1; 1",
-            "let x: RealBox<Id<_>>[] = [RealBox { value: 1 }]; 1",
-            "let x: ViewOf<_> = view; 1",
-            "let x: Bounded<_> = [1]; 1",
-            "match (1) { let y: Id<_> => y }",
+        own body in [
+            "own x: Pair<_> = (1, \"x\"); 1",
+            "own x: Pair<int[] | _> = (1, \"x\"); 1",
+            "own x: Id<Id<_>> = 1; 1",
+            "own x: RealBox<Id<_>>[] = [RealBox { value: 1 }]; 1",
+            "own x: ViewOf<_> = view; 1",
+            "own x: Bounded<_> = [1]; 1",
+            "match (1) { own y: Id<_> => y }",
             "identity<Id<_>>(1)",
         ]
     ) {
-        let source = `
+        own source = `
             type Id<T> = T;
             type Pair<T> = (T, T);
             type Bounded<T extends baml.ops.Compare> = T[];
@@ -431,7 +431,7 @@ test "a wildcard in an argument of a generic alias is rejected once, where it is
             function identity<T>(x: T) -> T throws never { x }
             function f(view: View<int, Item = int>) -> int throws never { ${body} }
         `;
-        let diags = root.compiler.CompileDiagnostics({ "main.baml": source });
+        own diags = root.compiler.CompileDiagnostics({ "main.baml": source });
         assert.equal(diags.length(), 1);
         root.compiler.AssertHasMessage(
             { "main.baml": source },
@@ -441,7 +441,7 @@ test "a wildcard in an argument of a generic alias is rejected once, where it is
 }
 
 test "a wildcard outside the arguments of a generic alias is still inferred" {
-    let diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": `
         class RealBox<T> {
             value: T
             function new(x: T) -> RealBox<T> throws never { RealBox { value: x } }
@@ -450,11 +450,11 @@ test "a wildcard outside the arguments of a generic alias is still inferred" {
         interface View<T> { type Item = T; }
         type ViewOf<T> = View<T>;
         function f(view: View<int, Item = int>) -> int throws never {
-            let written: RealBox<_> = RealBox { value: 1 };
-            let literal = Box { value: 2 };
-            let called = Box.new(3);
-            let direct: View<_> = view;
-            let pinned: ViewOf<int, Item = _> = view;
+            own written: RealBox<_> = RealBox { value: 1 };
+            own literal = Box { value: 2 };
+            own called = Box.new(3);
+            own direct: View<_> = view;
+            own pinned: ViewOf<int, Item = _> = view;
             written.value + literal.value + called.value
         }
     ` });
@@ -476,7 +476,7 @@ test "overlapping blocks are found when a union hides the overlap" {
 }
 
 test "a class listed twice in a union is one member of it" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         class Known { kind: "known", v: int }
         class Other { kind: "other", @baml.json.Fallback raw: map<string, json> }
         type Either = Known | Other;
@@ -488,7 +488,7 @@ test "a class listed twice in a union is one member of it" {
 test "an argument of a generic alias is checked as it is written" {
     // `Out<..>` stands for a member of its argument, so the argument is gone
     // from the type the alias is replaced by.
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Iter { type Item; }
         interface Marker {}
         class Needs<V extends Marker> { v: V }
@@ -510,7 +510,7 @@ test "an argument of a generic alias is checked as it is written" {
 test "blocks whose common instance fails a bound do not overlap" {
     // The two meet only at `Pair<int, int[]>`, where `U` is `int[]`, which
     // does not implement `Marker`. `U` is found as `T[]` with `T` being `int`.
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Marker {}
         class Pair<A, B> { a: A, b: B }
         interface D { function d(self) -> string throws never; }
@@ -524,7 +524,7 @@ test "blocks that meet at more than one type overlap if any of them meets the bo
     // The second block's argument covers the first's union two ways. `X` is
     // `Wrap<int>` one way, which fails `Marker`, and `Wrap<string>` the other,
     // which meets it.
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Marker {}
         interface I {}
         class Box<T> { value: T }
@@ -540,7 +540,7 @@ test "blocks that meet at more than one type overlap if any of them meets the bo
 test "a recursive alias of an interface is that interface as a type" {
     // A use of `Rec` stays a reference by name, so the alias is what fills
     // in the default `B = string`: `D` binds `B` to `int` and is no `Rec`.
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Two { type A; type B = string; function b(self) -> Self.B throws never; }
         type Rec = Two<A = Rec[]>;
         class D { v: int }
@@ -555,7 +555,7 @@ test "a recursive alias of an interface is that interface as a type" {
 }
 
 test "a recursive alias of an interface has to bind what has no default" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Two { type A; type B; }
         type Rec = Two<A = Rec>;
         function read(x: Rec) -> int throws never { 1 }
@@ -564,7 +564,7 @@ test "a recursive alias of an interface has to bind what has no default" {
 }
 
 test "a recursive alias of an interface is a bound and a requires and implements target" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         interface Node { type Kids; }
         type AnyNode = Node<Kids = AnyNode[]>;
         type Renamed = AnyNode;
@@ -582,12 +582,12 @@ test "a recursive alias of an interface is a bound and a requires and implements
 test "a recursive alias of an interface means the same from another package" {
     // As a bound `dep.Rec` is what is written, which leaves `B` open, and
     // as a type it has the default `B = string`.
-    let dep = root.compiler.CompileFixturePackage({ "main.baml": `
+    own dep = root.compiler.CompileFixturePackage({ "main.baml": `
         interface Two { type A; type B = string; function b(self) -> Self.B throws never; }
         type Rec = Two<A = Rec[]>;
         function first(all: Rec[]) -> Rec throws never { all[0] }
     ` });
-    let diags = root.compiler.CompileDiagnostics(
+    own diags = root.compiler.CompileDiagnostics(
         {
             "main.baml": `
                 class D { v: int }
@@ -654,13 +654,13 @@ test "an alias with parameters in a throws clause is one shared set of errors" {
 }
 
 test "a bound an alias argument fails is one error in an annotation with an inference hole" {
-    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own diags = root.compiler.CompileDiagnostics({ "main.baml": `
         class Bad { x: int }
         class Sorted<T extends baml.ops.Compare> { items: T[] }
         type SortedOf<T extends baml.ops.Compare> = Sorted<T>;
         class Two<A, B> { a: A?, b: B }
         function f() -> void throws never {
-            let x: Two<SortedOf<Bad>, _> = Two { a: null, b: 1 };
+            own x: Two<SortedOf<Bad>, _> = Two { a: null, b: 1 };
         }
     ` });
     assert.equal(diags.map((diag) -> string { diag.code }), ["E0001"]);
@@ -670,7 +670,7 @@ test "a class's associated type may be in the header of its block for another in
     // `Foo.Item` is found among the blocks of the interfaces that declare
     // `Item`. A block of `Conv` is not one, so its header is not read.
     for (
-        let declarations in [
+        own declarations in [
             "implement Conv<Foo.Item> for Foo {}",
             "implement Conv<A> for Foo {} type A = Foo.Item | string;",
             "type A = Foo.Item | string; implement Conv<A> for Foo {}",
@@ -680,7 +680,7 @@ test "a class's associated type may be in the header of its block for another in
             "implement<T extends Conv<Foo.Item>> Conv<string> for Box<T> {}",
         ]
     ) {
-        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        own diags = root.compiler.CompileDiagnostics({ "main.baml": `
             interface Iter { type Item; }
             interface Conv<T> {}
             class Foo { n: int }

@@ -145,7 +145,7 @@ impl BodyWalker<'_, '_> {
         match &body.exprs[expr] {
             ast::Expr::Path(path) => self.resolve_path(expr, path),
             ast::Expr::Lambda(lambda) => self.walk_lambda(expr, lambda),
-            ast::Expr::IfLet {
+            ast::Expr::IfBinding {
                 pattern,
                 scrutinee,
                 then_branch,
@@ -238,7 +238,7 @@ impl BodyWalker<'_, '_> {
                 self.walk_children(ast::BodyNode::Stmt(stmt));
             }
             // Neither the initializer nor the `else` block sees the names.
-            ast::Stmt::Let { pattern, .. } => {
+            ast::Stmt::Binding { pattern, .. } => {
                 self.walk_children(ast::BodyNode::Stmt(stmt));
                 self.bind_pattern(*pattern, DefinitionSite::Statement(stmt), span.end());
             }
@@ -250,7 +250,7 @@ impl BodyWalker<'_, '_> {
                 collection: scrutinee,
                 body,
             }
-            | ast::Stmt::WhileLet {
+            | ast::Stmt::WhileBinding {
                 pattern,
                 scrutinee,
                 body,

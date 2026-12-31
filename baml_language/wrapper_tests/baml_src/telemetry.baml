@@ -7,22 +7,22 @@ class PosthogCapture {
 
 function capture_string(event: PosthogCapture, key: string) -> string {
     match (event.properties.get(key)) {
-        let value: string => value,
+        own value: string => value,
         _ => baml.sys.panic(`missing telemetry property ${key}`),
     }
 }
 
 testset "wrapper telemetry" {
-    let candidate = root.harness.Candidate.from_environment();
+    own candidate = root.harness.Candidate.from_environment();
 
     if (candidate.supports([root.harness.Capability.Posthog])) {
         test "command event names retain subcommands and discard flags and arguments" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
             fixture.env["CI"] = "true";
-            let cases: map<string, string[][]> = {
+            own cases: map<string, string[][]> = {
                 "baml": [
                     [],
                     ["--help"],
@@ -56,11 +56,11 @@ testset "wrapper telemetry" {
                 "baml query": [["--output-format", "toolchain", "query", "private-sql"]],
                 "baml run": [["run", "--", "toolchain", "update", "private-argument"]],
             };
-            for (let name in ["use", "install", "list", "uninstall"]) {
+            for (own name in ["use", "install", "list", "uninstall"]) {
                 cases[`baml toolchain ${name}`] = [["toolchain", name, "--help"]];
             }
             for (
-                let name in [
+                own name in [
                     "check",
                     "test",
                     "generate",
@@ -82,19 +82,19 @@ testset "wrapper telemetry" {
             ) {
                 cases[`baml ${name}`] = [[name, "--help", "private-argument"]];
             }
-            for (let expected in cases.keys()) {
-                for (let args in cases[expected]) {
-                    let before = fixture.captures().length();
+            for (own expected in cases.keys()) {
+                for (own args in cases[expected]) {
+                    own before = fixture.captures().length();
                     fixture.behavior(BASE_VERSION, "forwarded\n", args = args);
-                    let result = fixture.run(candidate, args);
+                    own result = fixture.run(candidate, args);
                     root.harness.require(
                         result.ok(),
                         `command case failed: ${expected}: ${result.stderr.to_string()}`,
                     );
                     fixture.await_telemetry(before + 1);
-                    let all = fixture.captures();
-                    let events = all.slice(before, all.length());
-                    let invocations = events.filter((event) -> bool {
+                    own all = fixture.captures();
+                    own events = all.slice(before, all.length());
+                    own invocations = events.filter((event) -> bool {
                         event.properties.get("event_kind") == "invocation"
                     });
                     root.harness.require(
@@ -105,7 +105,7 @@ testset "wrapper telemetry" {
                         capture_string(invocations[0], "command") == expected,
                         "command property differs from event name",
                     );
-                    for (let event in events) {
+                    for (own event in events) {
                         root.harness.require(
                             capture_string(event, "client") == "baml-in-baml",
                             "client discriminator is missing from an event",
@@ -117,7 +117,7 @@ testset "wrapper telemetry" {
                     }
                 }
             }
-            let body = fixture.read("telemetry.jsonl");
+            own body = fixture.read("telemetry.jsonl");
             root.harness.require(
                 !body.includes("private-")
                     && !body.includes(fixture.root)
@@ -127,27 +127,27 @@ testset "wrapper telemetry" {
         }
 
         test "unhandled wrapper errors include parse failures without exposing error details" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
             fixture.env["CI"] = "true";
             for (
-                let args in [
+                own args in [
                     ["--project-dir"],
                     ["--project-dir", `${fixture.root}/private-project`, "toolchain", "status"],
                     ["toolchain", "private-command"],
                     ["self", "update", "private-argument"],
                 ]
             ) {
-                let before = fixture.captures().length();
+                own before = fixture.captures().length();
                 root.harness.require(
                     !fixture.run(candidate, args).ok(),
                     "invalid invocation succeeded",
                 );
                 fixture.await_telemetry(before + 2);
-                let all = fixture.captures();
-                let events = all.slice(before, all.length());
+                own all = fixture.captures();
+                own events = all.slice(before, all.length());
                 root.harness.require(
                     events
                         .filter((event) -> bool {
@@ -167,7 +167,7 @@ testset "wrapper telemetry" {
                     "parse failure lost or duplicated its error",
                 );
             }
-            let body = fixture.read("telemetry.jsonl");
+            own body = fixture.read("telemetry.jsonl");
             root.harness.require(
                 !body.includes("private-") && !body.includes(fixture.root),
                 "error telemetry exposed raw diagnostic details",
@@ -175,7 +175,7 @@ testset "wrapper telemetry" {
         }
 
         test "delegated CLI failures and recovered installation errors are not unhandled wrapper errors" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -189,7 +189,7 @@ testset "wrapper telemetry" {
                 expected_stderr = "delegated failure\n",
             );
             fixture.await_telemetry(2);
-            let before = fixture.captures().length();
+            own before = fixture.captures().length();
             fixture.env["BAML_TOOLCHAIN"] = "0.99.99";
             fixture.manage(candidate, ["toolchain", "list"]);
             fixture.await_telemetry(before + 1);
@@ -202,7 +202,7 @@ testset "wrapper telemetry" {
         }
 
         test "launch failure after a handoff flush preserves both telemetry batches" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = "http://127.0.0.1:1";
@@ -221,7 +221,7 @@ testset "wrapper telemetry" {
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
             fixture.await_telemetry(3);
-            let events = fixture.captures();
+            own events = fixture.captures();
             root.harness.require(events.length() == 3, "late failure duplicated or lost telemetry");
             root.harness.require(
                 events
@@ -249,14 +249,14 @@ testset "wrapper telemetry" {
 
         if (candidate.supports([root.harness.Capability.SelfUpdate])) {
             test "successful self update records its command and outcome before replacement" {
-                let fixture = root.harness.Fixture.start();
+                own fixture = root.harness.Fixture.start();
                 defer { fixture.close(); }
                 fixture.env["DO_NOT_TRACK"] = "0";
                 fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
                 fixture.env["CI"] = "true";
                 fixture.copy(candidate.command[0], `wrapper${fixture.suffix}`);
                 fixture.wrapper_archive(mode = "valid");
-                let copy = root.harness.Candidate {
+                own copy = root.harness.Candidate {
                     label: candidate.label,
                     command: [`${fixture.root}/wrapper${fixture.suffix}`],
                     self_update: true,
@@ -267,7 +267,7 @@ testset "wrapper telemetry" {
                     "predecessor queue drain failed",
                 );
                 fixture.await_telemetry(2);
-                let events = fixture.captures();
+                own events = fixture.captures();
                 root.harness.require(
                     events.length() == 2 && events[0].event == "baml self update",
                     "successful replacement lost its command event",
@@ -287,20 +287,20 @@ testset "wrapper telemetry" {
         }
 
         test "contended flush helper retries after the current owner releases the lock" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.seed_telemetry();
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
             fixture.seed_queue("sealed_contended.jsonl");
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
-            let lock = baml.fs.lock(`${fixture.root}/baml/.wrapper-telemetry-drain.lock`, 0);
+            own lock = baml.fs.lock(`${fixture.root}/baml/.wrapper-telemetry-drain.lock`, 0);
             defer { lock.close(); }
             root.harness.require(
                 fixture.captures().length() == 0,
                 "telemetry was captured while the lock was held",
             );
-            let flush = baml.sys.subprocess(
+            own flush = baml.sys.subprocess(
                 candidate.command[0],
                 args = candidate.command.slice(1, candidate.command.length()).concat(
                     ["__flush-wrapper-telemetry"],
@@ -313,16 +313,16 @@ testset "wrapper telemetry" {
                 stderr = "pipe",
             );
             defer { flush.kill(); flush.close(); }
-            let stderr = flush.stderr
+            own stderr = flush.stderr
                 ?? throw baml.errors.InvalidArgument { message: "flush stderr was not captured" };
-            let wait = spawn { flush.wait(timeout = baml.time.Duration.from_seconds(45)) };
-            let notification = match (
+            own wait = spawn { flush.wait(timeout = baml.time.Duration.from_seconds(45)) };
+            own notification = match (
                 baml.future.with_timeout(baml.time.Duration.from_seconds(45), () -> string
                     | baml.iter.Done {
                     stderr.lines().next()
                 })
             ) {
-                let line: string => line,
+                own line: string => line,
                 baml.iter.Done => "",
             };
             lock.close();
@@ -342,7 +342,7 @@ testset "wrapper telemetry" {
             enabled = baml.sys.host_info().platform == "windows",
             strict = false,
         ) {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.behavior(BASE_VERSION, "cli output\n", code = 23, stderr = "cli diagnostic\n");
             fixture.seed_telemetry();
@@ -357,7 +357,7 @@ testset "wrapper telemetry" {
                 expected_stderr = "cli diagnostic\n",
             );
             fixture.await_telemetry(1);
-            let baseline = baml.time.Instant.now();
+            own baseline = baml.time.Instant.now();
             fixture.check(
                 candidate,
                 BASE_VERSION,
@@ -365,11 +365,11 @@ testset "wrapper telemetry" {
                 code = 23,
                 expected_stderr = "cli diagnostic\n",
             );
-            let allowance = baseline.elapsed().to_milliseconds() + 1000;
+            own allowance = baseline.elapsed().to_milliseconds() + 1000;
             fixture.await_telemetry(2);
-            let captures = fixture.captures().length();
+            own captures = fixture.captures().length();
             fixture.write("telemetry.delay", "6");
-            let started = baml.time.Instant.now();
+            own started = baml.time.Instant.now();
             fixture.check(
                 candidate,
                 BASE_VERSION,
@@ -377,7 +377,7 @@ testset "wrapper telemetry" {
                 code = 23,
                 expected_stderr = "cli diagnostic\n",
             );
-            let elapsed = started.elapsed().to_milliseconds();
+            own elapsed = started.elapsed().to_milliseconds();
             fixture.await_telemetry(captures + 1, empty = false);
             root.harness.require(
                 elapsed < allowance,
@@ -386,7 +386,7 @@ testset "wrapper telemetry" {
         }
 
         test "posthog transport and rejection failures preserve the command result" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -399,7 +399,7 @@ testset "wrapper telemetry" {
         }
 
         test "payload has stable identity and private context" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -408,14 +408,14 @@ testset "wrapper telemetry" {
             fixture.cwd = `${fixture.root}/project/nested/deep`;
             fixture.manage(candidate, ["toolchain", "list"]);
             fixture.await_telemetry(2);
-            let config = baml.toml.Table.parse(fixture.read("baml/wrapper-telemetry.toml"));
-            let identity = baml.json.path<string>(config.to_json(), ".anonymous_id");
-            let salt = baml.json.path<string>(config.to_json(), ".salt");
+            own config = baml.toml.Table.parse(fixture.read("baml/wrapper-telemetry.toml"));
+            own identity = baml.json.path<string>(config.to_json(), ".anonymous_id");
+            own salt = baml.json.path<string>(config.to_json(), ".salt");
             root.harness.require(
                 identity.length() == 64 && salt.length() == 32,
                 "identity lengths differ from CLI config",
             );
-            let first = fixture.captures()[0];
+            own first = fixture.captures()[0];
             root.harness.require(
                 first.event == "baml toolchain list" && first.distinct_id == identity,
                 "wrong event or identity",
@@ -448,7 +448,7 @@ testset "wrapper telemetry" {
                 capture_string(first, "wrapper_version") == (candidate.version ?? "0.3.0"),
                 "wrapper version missing",
             );
-            let host = fixture.host;
+            own host = fixture.host;
             root.harness.require(
                 first.properties.get("cpu_count") == host.cpu_count,
                 "CPU count differs",
@@ -461,22 +461,22 @@ testset "wrapper telemetry" {
                 capture_string(first, "system_architecture") == host.architecture,
                 "architecture differs",
             );
-            let project_path = if (fixture.windows) {
+            own project_path = if (fixture.windows) {
                 `${fixture.root}/project`.replace_all("/", "\\")
             } else {
                 `${fixture.root}/project`
             };
-            let digest = baml.crypto.Sha256.new();
+            own digest = baml.crypto.Sha256.new();
             digest.update(`${salt}${project_path}`.to_utf8());
             root.harness.require(
                 capture_string(first, "project_id") == digest.finish().to_hex(),
                 "project hash differs from CLI",
             );
             fixture.env["DO_NOT_TRACK"] = "false";
-            let resolved = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
+            own resolved = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
             baml.json.decode<root.harness.ResolutionResult>(resolved.stdout.to_string());
             fixture.await_telemetry(5);
-            let second = fixture.captures()[2];
+            own second = fixture.captures()[2];
             root.harness.require(
                 second.distinct_id == identity,
                 "identity changed between invocations",
@@ -496,16 +496,16 @@ testset "wrapper telemetry" {
         }
 
         test "do not track prevents identity and events" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
             fixture.env["CI"] = "true";
-            for (let value in ["1", "true", "TrUe", " yes ", "on", "", "invalid"]) {
+            for (own value in ["1", "true", "TrUe", " yes ", "on", "", "invalid"]) {
                 fixture.env["DO_NOT_TRACK"] = value;
                 fixture.manage(candidate, ["toolchain", "list"]);
             }
-            let deadline = baml.time.Instant.now();
+            own deadline = baml.time.Instant.now();
             while (
                 deadline.elapsed().to_milliseconds()
                     < baml.time.Duration.from_milliseconds(2500).to_milliseconds()
@@ -524,7 +524,7 @@ testset "wrapper telemetry" {
         }
 
         test "persistent telemetry opt out prevents delivery" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -540,7 +540,7 @@ testset "wrapper telemetry" {
         }
 
         test "invalid telemetry state does not affect command" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -549,7 +549,7 @@ testset "wrapper telemetry" {
                 `${fixture.root}/baml/wrapper-telemetry.toml`,
                 baml.fs.MkdirOptions { recursive: true },
             );
-            let output = fixture.manage(candidate, ["toolchain", "list"]);
+            own output = fixture.manage(candidate, ["toolchain", "list"]);
             root.harness.require(
                 output.stderr.to_string() == "",
                 "telemetry I/O failure affected diagnostics",
@@ -575,10 +575,10 @@ testset "wrapper telemetry" {
         }
 
         test "capture reader waits for complete JSONL records" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.seed_queue("sealed_capture.jsonl");
-            let record = fixture.read("baml/wrapper-telemetry/sealed_capture.jsonl");
+            own record = fixture.read("baml/wrapper-telemetry/sealed_capture.jsonl");
             fixture.write("telemetry.jsonl", record + record.slice(0, record.length() / 2));
             root.harness.require(
                 fixture.captures().length() == 1,
@@ -602,7 +602,7 @@ testset "wrapper telemetry" {
         }
 
         test "retries old events after server recovery" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -610,7 +610,7 @@ testset "wrapper telemetry" {
             fixture.write("telemetry.status", "500");
             fixture.manage(candidate, ["toolchain", "list"]);
             fixture.await_telemetry(1, empty = false);
-            let attempts = 0;
+            own attempts = 0;
             while (
                 !fixture.telemetry_pending().some((name) -> bool {
                     name.starts_with("sealed_")
@@ -636,13 +636,13 @@ testset "wrapper telemetry" {
         }
 
         test "opt out purges pending events" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
             fixture.env["CI"] = "true";
             fixture.seed_telemetry();
-            for (let name in ["live_old.jsonl", "sealed_old.jsonl", "sending_old.jsonl"]) {
+            for (own name in ["live_old.jsonl", "sealed_old.jsonl", "sending_old.jsonl"]) {
                 fixture.seed_queue(name);
             }
             fixture.env["DO_NOT_TRACK"] = "1";
@@ -654,14 +654,14 @@ testset "wrapper telemetry" {
         }
 
         test "recovers orphaned queue files" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
             fixture.env["CI"] = "true";
             fixture.seed_telemetry();
             for (
-                let name in [
+                own name in [
                     "live_old.jsonl",
                     "live_fresh.jsonl",
                     "sealed_stale.jsonl",
@@ -673,7 +673,7 @@ testset "wrapper telemetry" {
             fixture.age("baml/wrapper-telemetry/live_old.jsonl", 1900);
             fixture.age("baml/wrapper-telemetry/sealed_stale.jsonl", 90000);
             fixture.age("baml/wrapper-telemetry/sending_stale.jsonl", 90000);
-            let output = fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
+            own output = fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
             root.harness.require(
                 output.stdout.to_string() == "" && output.stderr.to_string() == "",
                 "flush helper emitted output",
@@ -689,7 +689,7 @@ testset "wrapper telemetry" {
         }
 
         test "rejected explicit drain waits for a later invocation to retry" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -697,7 +697,7 @@ testset "wrapper telemetry" {
             fixture.seed_queue("sealed_rejected.jsonl");
             fixture.write("telemetry.status", "500");
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
-            let started = baml.time.Instant.now();
+            own started = baml.time.Instant.now();
             while (started.elapsed().to_milliseconds() < 1000n) {
                 root.harness.require(
                     fixture.captures().length() == 1,
@@ -718,13 +718,13 @@ testset "wrapper telemetry" {
         }
 
         test "retries only unacknowledged events in a queue file" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
             fixture.seed_telemetry();
             fixture.seed_queue("sealed_partial.jsonl");
-            let record = fixture.read("baml/wrapper-telemetry/sealed_partial.jsonl");
+            own record = fixture.read("baml/wrapper-telemetry/sealed_partial.jsonl");
             fixture.write(
                 "baml/wrapper-telemetry/sealed_partial.jsonl",
                 record + record.replace_all("fixture", "retry"),
@@ -737,7 +737,7 @@ testset "wrapper telemetry" {
             );
             fixture.remove("telemetry.reject-event");
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
-            let events = fixture.captures();
+            own events = fixture.captures();
             root.harness.require(
                 events.length() == 3 && events[2].event == "retry",
                 "retry duplicated an acknowledged event",
@@ -749,7 +749,7 @@ testset "wrapper telemetry" {
         }
 
         test "recovers a claim left by an interrupted helper" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -763,7 +763,7 @@ testset "wrapper telemetry" {
         }
 
         test "concurrent telemetry drains do not duplicate events" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -772,9 +772,9 @@ testset "wrapper telemetry" {
             fixture.seed_telemetry();
             fixture.seed_queue("sealed_concurrent.jsonl");
             fixture.write("telemetry.delay", "0.1");
-            let first = spawn { fixture.run(candidate, ["__flush-wrapper-telemetry"]) };
-            let second = spawn { fixture.run(candidate, ["__flush-wrapper-telemetry"]) };
-            let outputs = [await first, await second];
+            own first = spawn { fixture.run(candidate, ["__flush-wrapper-telemetry"]) };
+            own second = spawn { fixture.run(candidate, ["__flush-wrapper-telemetry"]) };
+            own outputs = [await first, await second];
             root.harness.require(
                 outputs[0].ok() && outputs[1].ok(),
                 "concurrent flush helper failed",
@@ -786,7 +786,7 @@ testset "wrapper telemetry" {
         }
 
         test "delegation records wrapper events once" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -806,7 +806,7 @@ testset "wrapper telemetry" {
         }
 
         test "omits sensitive arguments and paths" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -818,7 +818,7 @@ testset "wrapper telemetry" {
                 success = false,
             );
             fixture.await_telemetry(2);
-            let body = fixture.read("telemetry.jsonl");
+            own body = fixture.read("telemetry.jsonl");
             root.harness.require(
                 !body.includes("private-selector-secret")
                     && !body.includes(fixture.root)
@@ -832,7 +832,7 @@ testset "wrapper telemetry" {
         }
 
         test "help and version record events without recording flush helper" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -852,7 +852,7 @@ testset "wrapper telemetry" {
         }
 
         test "records management operation outcomes" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -869,8 +869,8 @@ testset "wrapper telemetry" {
             fixture.await_telemetry(8);
             fixture.manage(candidate, ["self", "update"], success = false);
             fixture.await_telemetry(10);
-            let events = fixture.captures();
-            for (let name in ["wrapper_selection", "wrapper_install", "wrapper_update"]) {
+            own events = fixture.captures();
+            for (own name in ["wrapper_selection", "wrapper_install", "wrapper_update"]) {
                 root.harness.require(
                     events.some((event) -> bool {
                         event.event == name && event.properties.get("outcome") == "success"
@@ -915,17 +915,17 @@ testset "wrapper telemetry" {
         }
 
         test "unknown command telemetry uses the top level event and describes the winning selector" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
             fixture.env["CI"] = "true";
             fixture.env["BAML_TOOLCHAIN"] = NEXT_VERSION;
-            let args = ["private-future-command", "private-argument"];
+            own args = ["private-future-command", "private-argument"];
             fixture.behavior(NEXT_VERSION, "forwarded\n", args = args);
             fixture.check(candidate, NEXT_VERSION, args = args, output = "forwarded\n");
             fixture.await_telemetry(2);
-            let events = fixture.captures();
+            own events = fixture.captures();
             root.harness.require(events.length() == 2, "unknown command emitted unexpected events");
             root.harness.require(
                 capture_string(events[0], "command") == "baml",
@@ -945,7 +945,7 @@ testset "wrapper telemetry" {
         }
 
         test "failed project selection records its outcome and scope" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -964,7 +964,7 @@ testset "wrapper telemetry" {
         }
 
         test "failed explicit installation records its outcome" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -982,7 +982,7 @@ testset "wrapper telemetry" {
         }
 
         test "failed channel update records its outcome" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -1011,7 +1011,7 @@ testset "wrapper telemetry" {
         }
 
         test "global telemetry preference prevents events" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -1032,7 +1032,7 @@ testset "wrapper telemetry" {
         }
 
         test "delivery obeys request deadline" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -1042,9 +1042,9 @@ testset "wrapper telemetry" {
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
             fixture.seed_queue("sealed_timeout.jsonl");
             fixture.write("telemetry.delay", "6");
-            let start = baml.time.Instant.now();
+            own start = baml.time.Instant.now();
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
-            let elapsed = start.elapsed().to_milliseconds();
+            own elapsed = start.elapsed().to_milliseconds();
             root.harness.require(
                 elapsed < TELEMETRY_DELIVERY_TEST_LIMIT.to_milliseconds(),
                 "delivery ignored its two-second request deadline",
@@ -1056,7 +1056,7 @@ testset "wrapper telemetry" {
         }
 
         test "timeout stops backlog drain" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -1066,13 +1066,13 @@ testset "wrapper telemetry" {
             // Warm the packed host before timing network work; its first process
             // startup can include loading and verifying the entire embedded runtime.
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
-            for (let name in ["sealed_one.jsonl", "sealed_two.jsonl", "sealed_three.jsonl"]) {
+            for (own name in ["sealed_one.jsonl", "sealed_two.jsonl", "sealed_three.jsonl"]) {
                 fixture.seed_queue(name);
             }
             fixture.write("telemetry.delay", "6");
-            let start = baml.time.Instant.now();
+            own start = baml.time.Instant.now();
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
-            let elapsed = start.elapsed().to_milliseconds();
+            own elapsed = start.elapsed().to_milliseconds();
             root.harness.require(
                 elapsed < TELEMETRY_DELIVERY_TEST_LIMIT.to_milliseconds(),
                 `unavailable host stalled the full backlog: elapsed ${elapsed}, requests ${fixture.captures().length()}`,
@@ -1088,7 +1088,7 @@ testset "wrapper telemetry" {
         }
 
         test "http rejection continues backlog drain" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -1098,13 +1098,13 @@ testset "wrapper telemetry" {
             // Warm the packed host before timing network work; its first process
             // startup can include loading and verifying the entire embedded runtime.
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
-            for (let name in ["sealed_one.jsonl", "sealed_two.jsonl", "sealed_three.jsonl"]) {
+            for (own name in ["sealed_one.jsonl", "sealed_two.jsonl", "sealed_three.jsonl"]) {
                 fixture.seed_queue(name);
             }
             fixture.write("telemetry.status", "500");
-            let start = baml.time.Instant.now();
+            own start = baml.time.Instant.now();
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
-            let elapsed = start.elapsed().to_milliseconds();
+            own elapsed = start.elapsed().to_milliseconds();
             root.harness.require(
                 elapsed < TELEMETRY_DELIVERY_TEST_LIMIT.to_milliseconds(),
                 `unavailable host stalled the full backlog: elapsed ${elapsed}, requests ${fixture.captures().length()}`,
@@ -1121,7 +1121,7 @@ testset "wrapper telemetry" {
 
         if (candidate.supports([root.harness.Capability.PosixPermissions])) {
             test "unreadable queue file does not block readable backlog" {
-                let fixture = root.harness.Fixture.start();
+                own fixture = root.harness.Fixture.start();
                 defer { fixture.close(); }
                 fixture.env["DO_NOT_TRACK"] = "0";
                 fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
@@ -1132,9 +1132,9 @@ testset "wrapper telemetry" {
                 fixture.seed_queue("sealed_two.jsonl");
                 // Use the filesystem's enumeration order, as the BAML drain does,
                 // so the unreadable item precedes the readable one in the regression.
-                let directory = `${fixture.root}/baml/wrapper-telemetry`;
-                let first = baml.fs.read_dir(directory)[0].name;
-                let unreadable = `baml/wrapper-telemetry/${first}`;
+                own directory = `${fixture.root}/baml/wrapper-telemetry`;
+                own first = baml.fs.read_dir(directory)[0].name;
+                own unreadable = `baml/wrapper-telemetry/${first}`;
                 fixture.chmod(unreadable, "000");
                 defer { fixture.chmod(unreadable, "600"); }
 

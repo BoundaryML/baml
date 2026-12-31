@@ -1,12 +1,12 @@
 function f() -> int {
-    let a = 1; ; // c
+    own a = 1; ; // c
     while (true) {
         ;
     }
     while (false) {
         ; // d
     }
-    let z = {
+    own z = {
         ;
     };
     a

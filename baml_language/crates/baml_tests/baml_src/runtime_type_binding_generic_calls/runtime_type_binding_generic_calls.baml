@@ -1,4 +1,4 @@
-// Generic calls made in the scope of a `let type T = expr` binding.
+// Generic calls made in the scope of a `type T = expr` binding.
 // `Bound` is a rigid parameter of the frame, so every callee slot it fills
 // solves statically and lowers as an ordinary type argument.
 
@@ -7,11 +7,11 @@ function EmptyOf<T>() -> T[] {
 }
 
 test "non-closure generic list ops over a runtime-bound element type" {
-    let item_t = reflect.Class
+    own item_t = reflect.Class
         .new("BoundItem", { "value": string.type() })
         .as_type();
-    let type Bound = item_t;
-    let items = EmptyOf<Bound>();
+    type Bound = item_t;
+    own items = EmptyOf<Bound>();
 
     assert.equal(items.length(), 0);
     assert.is_true(items.at(0) == null);
@@ -21,15 +21,15 @@ test "non-closure generic list ops over a runtime-bound element type" {
 // The shape that ICEd. Inferring the stored lambda parameter also lets the
 // callback's `never` effect reach `Array.filter`'s `E` slot.
 function ClosureOverRuntimeBoundElement() -> int {
-    let item_t = reflect.Class
+    own item_t = reflect.Class
         .new("BoundPredicate", { "value": string.type() })
         .as_type();
-    let type Bound = item_t;
-    let items = EmptyOf<Bound>();
+    type Bound = item_t;
+    own items = EmptyOf<Bound>();
 
     items
         .filter((item) -> {
-            let _ = item;
+            own _ = item;
             true
         })
         .length()
@@ -64,13 +64,13 @@ class Holder<T> {
 }
 
 test "method calls on a generic class receiver with a runtime-bound argument" {
-    let item_t = reflect.Class
+    own item_t = reflect.Class
         .new("BoundHeld", { "value": string.type() })
         .as_type();
-    let type Bound = item_t;
+    type Bound = item_t;
     // A bare `[]` argument solves its element slot from the declared `T[]`
     // with `T = Bound`, exactly as it would for a static type argument.
-    let holder = Holder<Bound>.new([]);
+    own holder = Holder<Bound>.new([]);
 
     assert.equal(holder.count(), 0);
     // Pins the receiver's type argument, not just empty-list behavior: a

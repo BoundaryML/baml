@@ -31,18 +31,18 @@ function esc_triangle(n: int) -> int {
 }
 
 function esc_ints_ok(xs: int[], n: int) -> bool {
-    let sum = 0;
-    for (let x in xs) {
+    own sum = 0;
+    for (own x in xs) {
         sum += x;
     }
-    let ends = xs[0] == 0 && xs[n - 1] == n - 1 && xs[n / 2] == n / 2;
+    own ends = xs[0] == 0 && xs[n - 1] == n - 1 && xs[n / 2] == n / 2;
     xs.length() == n && sum == esc_triangle(n) && ends
 }
 
 // Never leaves this function: thread-local, and released once its loops end.
 function esc_local_ints() -> bool {
-    let xs: int[] = [];
-    for (let i = 0; i < esc_n(); i += 1) {
+    own xs: int[] = [];
+    for (own i = 0; i < esc_n(); i += 1) {
         xs.push(i);
     }
     esc_ints_ok(xs, esc_n())
@@ -50,21 +50,21 @@ function esc_local_ints() -> bool {
 
 // Objects move during collections while their array's storage is replaced.
 function esc_local_objects() -> bool {
-    let points: EscPoint[] = [];
-    for (let i = 0; i < esc_n(); i += 1) {
+    own points: EscPoint[] = [];
+    for (own i = 0; i < esc_n(); i += 1) {
         points.push(EscPoint { x: i, y: i * 2 });
     }
-    let ok = points.length() == esc_n();
-    for (let i = 0; i < esc_n(); i += 1) {
-        let p = points[i];
+    own ok = points.length() == esc_n();
+    for (own i = 0; i < esc_n(); i += 1) {
+        own p = points[i];
         ok = ok && p.x == i && p.y == i * 2;
     }
     ok
 }
 
 function esc_make(n: int) -> int[] {
-    let xs: int[] = [];
-    for (let i = 0; i < n; i += 1) {
+    own xs: int[] = [];
+    for (own i = 0; i < n; i += 1) {
         xs.push(i);
     }
     xs
@@ -72,15 +72,15 @@ function esc_make(n: int) -> int[] {
 
 // Allocated by a callee and returned: thread-local in the caller.
 function esc_returned_then_grown() -> bool {
-    let xs = esc_make(600);
-    for (let i = 600; i < esc_n(); i += 1) {
+    own xs = esc_make(600);
+    for (own i = 600; i < esc_n(); i += 1) {
         xs.push(i);
     }
     esc_ints_ok(xs, esc_n())
 }
 
 function esc_fill(xs: int[], from: int, to: int) -> int {
-    for (let i = from; i < to; i += 1) {
+    for (own i = from; i < to; i += 1) {
         xs.push(i);
     }
     xs.length()
@@ -88,9 +88,9 @@ function esc_fill(xs: int[], from: int, to: int) -> int {
 
 // Grown by a callee through its parameter, then by the caller.
 function esc_grown_through_parameter() -> bool {
-    let xs: int[] = [0];
-    let len = esc_fill(xs, 1, esc_n() / 2);
-    for (let i = esc_n() / 2; i < esc_n(); i += 1) {
+    own xs: int[] = [0];
+    own len = esc_fill(xs, 1, esc_n() / 2);
+    for (own i = esc_n() / 2; i < esc_n(); i += 1) {
         xs.push(i);
     }
     len == esc_n() / 2 && esc_ints_ok(xs, esc_n())
@@ -98,8 +98,8 @@ function esc_grown_through_parameter() -> bool {
 
 // Reached through a field of a local object.
 function esc_grown_through_field() -> bool {
-    let holder = EscHolder { items: [] };
-    for (let i = 0; i < esc_n(); i += 1) {
+    own holder = EscHolder { items: [] };
+    for (own i = 0; i < esc_n(); i += 1) {
         holder.items.push(i);
     }
     esc_ints_ok(holder.items, esc_n())
@@ -107,10 +107,10 @@ function esc_grown_through_field() -> bool {
 
 // The row is grown after the grid holds it: both names see every element.
 function esc_aliased_row() -> bool {
-    let grid: int[][] = [];
-    let row: int[] = [];
+    own grid: int[][] = [];
+    own row: int[] = [];
     grid.push(row);
-    for (let i = 0; i < esc_n(); i += 1) {
+    for (own i = 0; i < esc_n(); i += 1) {
         row.push(i);
     }
     grid.length() == 1 && esc_ints_ok(grid[0], esc_n()) && esc_ints_ok(row, esc_n())
@@ -118,10 +118,10 @@ function esc_aliased_row() -> bool {
 
 // Many short-lived arrays, each outgrowing large storage and dropped.
 function esc_many_temporaries() -> bool {
-    let total = 0;
-    for (let round = 0; round < 20; round += 1) {
-        let xs: int[] = [];
-        for (let i = 0; i < 2000; i += 1) {
+    own total = 0;
+    for (own round = 0; round < 20; round += 1) {
+        own xs: int[] = [];
+        for (own i = 0; i < 2000; i += 1) {
             xs.push(i);
         }
         total += xs.length();
@@ -131,8 +131,8 @@ function esc_many_temporaries() -> bool {
 
 // Two names for one dead array: its storage is released once.
 function esc_two_names_sum() -> int {
-    let a = esc_make(esc_n());
-    let b = a;
+    own a = esc_make(esc_n());
+    own b = a;
     a.length() + b.length()
 }
 
@@ -141,9 +141,9 @@ function esc_two_names() -> bool {
 }
 
 function esc_sum_of_dead(n: int) -> int {
-    let xs = esc_make(n);
-    let sum = 0;
-    for (let x in xs) {
+    own xs = esc_make(n);
+    own sum = 0;
+    for (own x in xs) {
         sum += x;
     }
     sum
@@ -152,8 +152,8 @@ function esc_sum_of_dead(n: int) -> int {
 // Each call's array is released when its last loop ends, and the next call's
 // allocations reuse that memory.
 function esc_released_each_call() -> bool {
-    let ok = true;
-    for (let round = 0; round < 30; round += 1) {
+    own ok = true;
+    for (own round = 0; round < 30; round += 1) {
         ok = ok && esc_sum_of_dead(1000 + round) == esc_triangle(1000 + round);
     }
     ok
@@ -161,27 +161,27 @@ function esc_released_each_call() -> bool {
 
 // `xs` is dead after the loop, but `ys` still names its array.
 function esc_alias_outlives_loop() -> bool {
-    let xs: int[] = [];
-    let ys = xs;
-    for (let i = 0; i < esc_n(); i += 1) {
+    own xs: int[] = [];
+    own ys = xs;
+    for (own i = 0; i < esc_n(); i += 1) {
         xs.push(i);
     }
-    let other = esc_make(esc_n());
+    own other = esc_make(esc_n());
     esc_ints_ok(ys, esc_n()) && esc_ints_ok(other, esc_n())
 }
 
 // Each row is dead after its inner loop, but the grid still holds it.
 function esc_rows_outlive_loop() -> bool {
-    let grid: int[][] = [];
-    for (let r = 0; r < 10; r += 1) {
-        let row: int[] = [];
+    own grid: int[][] = [];
+    for (own r = 0; r < 10; r += 1) {
+        own row: int[] = [];
         grid.push(row);
-        for (let i = 0; i < 2000; i += 1) {
+        for (own i = 0; i < 2000; i += 1) {
             row.push(i);
         }
     }
-    let ok = grid.length() == 10;
-    for (let row in grid) {
+    own ok = grid.length() == 10;
+    for (own row in grid) {
         ok = ok && esc_ints_ok(row, 2000);
     }
     ok
@@ -189,22 +189,22 @@ function esc_rows_outlive_loop() -> bool {
 
 // `xs` is dead after the loop, but a field of a live object holds its array.
 function esc_field_outlives_loop() -> bool {
-    let xs: int[] = [];
-    let holder = EscHolder { items: [] };
+    own xs: int[] = [];
+    own holder = EscHolder { items: [] };
     holder.items = xs;
-    for (let i = 0; i < esc_n(); i += 1) {
+    for (own i = 0; i < esc_n(); i += 1) {
         xs.push(i);
     }
-    let other = esc_make(esc_n());
+    own other = esc_make(esc_n());
     esc_ints_ok(holder.items, esc_n()) && esc_ints_ok(other, esc_n())
 }
 
 // One branch reads the array, the other leaves it dead, each time around.
 function esc_read_on_one_branch() -> bool {
-    let sum = 0;
-    for (let round = 0; round < 20; round += 1) {
-        let xs: int[] = [];
-        for (let i = 0; i < 2000; i += 1) {
+    own sum = 0;
+    for (own round = 0; round < 20; round += 1) {
+        own xs: int[] = [];
+        for (own i = 0; i < 2000; i += 1) {
             xs.push(i);
         }
         if (round % 2 == 0) {
@@ -218,33 +218,33 @@ function esc_read_on_one_branch() -> bool {
 
 // Elements taken from an array stay valid after the array is released.
 function esc_element_outlives_array() -> bool {
-    let last = EscPoint { x: 0, y: 0 };
-    let points: EscPoint[] = [];
-    for (let i = 0; i < esc_n(); i += 1) {
+    own last = EscPoint { x: 0, y: 0 };
+    own points: EscPoint[] = [];
+    for (own i = 0; i < esc_n(); i += 1) {
         points.push(EscPoint { x: i, y: i * 2 });
     }
-    for (let p in points) {
+    for (own p in points) {
         last = p;
     }
-    let other = esc_make(esc_n());
+    own other = esc_make(esc_n());
     last.x == esc_n() - 1 && last.y == last.x * 2 && esc_ints_ok(other, esc_n())
 }
 
 function esc_wrap(n: int) -> EscHolder {
-    let xs = esc_make(n);
+    own xs = esc_make(n);
     EscHolder { items: xs }
 }
 
 // Outlives its function through the returned object: never released.
 function esc_escapes_through_result() -> bool {
-    let holder = esc_wrap(esc_n());
-    let other = esc_make(esc_n());
+    own holder = esc_wrap(esc_n());
+    own other = esc_make(esc_n());
     esc_ints_ok(holder.items, esc_n()) && esc_ints_ok(other, esc_n())
 }
 
 function esc_maybe_large(make: bool) -> int {
-    let xs: int[] = [];
-    let ys: int[] = [];
+    own xs: int[] = [];
+    own ys: int[] = [];
     if (make) {
         xs = esc_make(esc_n());
         ys = xs;
@@ -270,13 +270,13 @@ function esc_fresh_into(h: EscHolder, depth: int) -> int[] {
     if (depth > 0) {
         return esc_fresh_into(h, depth - 1);
     }
-    let fresh: int[] = [];
+    own fresh: int[] = [];
     h.items = fresh;
     fresh
 }
 
 function esc_push_ones(xs: int[], count: int) -> int {
-    for (let i = 0; i < count; i += 1) {
+    for (own i = 0; i < count; i += 1) {
         xs.push(1);
     }
     count
@@ -289,11 +289,11 @@ function esc_push_ones(xs: int[], count: int) -> int {
 
 // The callee returns an array inside its argument.
 function esc_shared_field_result() -> bool {
-    let h = EscHolder { items: [] };
-    let mine = esc_items_of(h, 3);
-    let theirs = h.items;
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own h = EscHolder { items: [] };
+    own mine = esc_items_of(h, 3);
+    own theirs = h.items;
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -302,11 +302,11 @@ function esc_shared_field_result() -> bool {
 
 // The callee stores a fresh array into its argument and returns it.
 function esc_shared_fresh_result() -> bool {
-    let h = EscHolder { items: [] };
-    let mine = esc_fresh_into(h, 3);
-    let theirs = h.items;
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own h = EscHolder { items: [] };
+    own mine = esc_fresh_into(h, 3);
+    own theirs = h.items;
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -323,7 +323,7 @@ function esc_make_two_depths(depth: int) -> EscNode {
     if (depth > 0) {
         return esc_make_two_depths(depth - 1);
     }
-    let shared: int[] = [];
+    own shared: int[] = [];
     EscNode { items: shared, nested: [shared] }
 }
 
@@ -332,18 +332,18 @@ function esc_fill_two_depths(node: EscNode, depth: int) -> int {
     if (depth > 0) {
         return esc_fill_two_depths(node, depth - 1);
     }
-    let shared: int[] = [];
+    own shared: int[] = [];
     node.items = shared;
     node.nested.push(shared);
     0
 }
 
 function esc_shared_two_depth_result() -> bool {
-    let node = esc_make_two_depths(3);
-    let mine = node.items;
-    let theirs = node.nested[0];
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own node = esc_make_two_depths(3);
+    own mine = node.items;
+    own theirs = node.nested[0];
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -351,12 +351,12 @@ function esc_shared_two_depth_result() -> bool {
 }
 
 function esc_shared_two_depth_argument() -> bool {
-    let node = EscNode { items: [], nested: [] };
+    own node = EscNode { items: [], nested: [] };
     esc_fill_two_depths(node, 3);
-    let mine = node.items;
-    let theirs = node.nested[0];
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own mine = node.items;
+    own theirs = node.nested[0];
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -376,7 +376,7 @@ class EscError {
     items: int[],
 }
 
-const EscGlobal: EscHolder = EscHolder { items: [] };
+global EscGlobal: EscHolder = EscHolder { items: [] };
 
 function esc_new_holder() -> EscHolder {
     EscHolder { items: [] }
@@ -393,14 +393,14 @@ function esc_rotate(a: EscHolder, b: EscHolder, c: EscHolder, depth: int) -> int
 }
 
 function esc_shared_between_arguments() -> bool {
-    let a = esc_new_holder();
-    let b = esc_new_holder();
-    let c = esc_new_holder();
+    own a = esc_new_holder();
+    own b = esc_new_holder();
+    own c = esc_new_holder();
     esc_rotate(a, b, c, 1);
-    let mine = b.items;
-    let theirs = c.items;
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own mine = b.items;
+    own theirs = c.items;
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -417,13 +417,13 @@ function esc_store_inner(a: EscDeep, b: EscDeep, depth: int) -> int {
 }
 
 function esc_shared_deep_argument() -> bool {
-    let a = EscDeep { holder: esc_new_holder(), all: [] };
-    let b = EscDeep { holder: esc_new_holder(), all: [] };
+    own a = EscDeep { holder: esc_new_holder(), all: [] };
+    own b = EscDeep { holder: esc_new_holder(), all: [] };
     esc_store_inner(a, b, 2);
-    let mine = b.holder.items;
-    let theirs = a.all[0].items;
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own mine = b.holder.items;
+    own theirs = a.all[0].items;
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -440,13 +440,13 @@ function esc_store_whole(a: EscDeep, b: EscHolder, depth: int) -> int {
 }
 
 function esc_shared_stored_argument() -> bool {
-    let a = EscDeep { holder: esc_new_holder(), all: [] };
-    let b = esc_new_holder();
+    own a = EscDeep { holder: esc_new_holder(), all: [] };
+    own b = esc_new_holder();
     esc_store_whole(a, b, 2);
-    let mine = b.items;
-    let theirs = a.all[0].items;
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own mine = b.items;
+    own theirs = a.all[0].items;
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -462,17 +462,17 @@ function esc_throw_items(h: EscHolder, depth: int) -> int throws EscError {
 
 // The callee throws an array inside its argument.
 function esc_shared_thrown() -> bool {
-    let h = esc_new_holder();
-    let theirs: int[] = [];
+    own h = esc_new_holder();
+    own theirs: int[] = [];
     esc_throw_items(h, 2) catch (e) {
-        let x: EscError => {
+        own x: EscError => {
             theirs = x.items;
             0
         }
     };
-    let mine = h.items;
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own mine = h.items;
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -488,10 +488,10 @@ function esc_box<T>(value: T, depth: int) -> EscBox<T> {
 
 // A generic callee wraps its argument in its result.
 function esc_shared_generic() -> bool {
-    let mine: int[] = [];
-    let theirs = esc_box<int[]>(mine, 2).value;
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own mine: int[] = [];
+    own theirs = esc_box<int[]>(mine, 2).value;
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -500,12 +500,12 @@ function esc_shared_generic() -> bool {
 
 // A lambda keeps the element it is called with.
 function esc_shared_lambda() -> bool {
-    let grid: int[][] = [[]];
-    let holders = grid.map((row) -> EscHolder { EscHolder { items: row } });
-    let mine = grid[0];
-    let theirs = holders[0].items;
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own grid: int[][] = [[]];
+    own holders = grid.map((row) -> EscHolder { EscHolder { items: row } });
+    own mine = grid[0];
+    own theirs = holders[0].items;
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -514,15 +514,15 @@ function esc_shared_lambda() -> bool {
 
 // A map hands out the value stored in it.
 function esc_shared_map_value() -> bool {
-    let mine: int[] = [];
-    let by_name: map<string, int[]> = {};
+    own mine: int[] = [];
+    own by_name: map<string, int[]> = {};
     by_name["a"] = mine;
-    let theirs: int[] = [];
-    for (let v in by_name.values()) {
+    own theirs: int[] = [];
+    for (own v in by_name.values()) {
         theirs = v;
     }
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -539,10 +539,10 @@ function esc_global_items(depth: int) -> int[] {
 // The callee returns an array a global holds.
 function esc_shared_global() -> bool {
     EscGlobal.items = [];
-    let mine = esc_global_items(2);
-    let theirs = EscGlobal.items;
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own mine = esc_global_items(2);
+    own theirs = EscGlobal.items;
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -559,10 +559,10 @@ function esc_wrap_global(depth: int) -> EscHolder {
 // The fresh result holds an array a global holds.
 function esc_shared_wrapped_global() -> bool {
     EscGlobal.items = [];
-    let mine = esc_wrap_global(2).items;
-    let theirs = EscGlobal.items;
-    let other = spawn { esc_push_ones(theirs, 200000) };
-    for (let i = 0; i < 200000; i += 1) {
+    own mine = esc_wrap_global(2).items;
+    own theirs = EscGlobal.items;
+    own other = spawn { esc_push_ones(theirs, 200000) };
+    for (own i = 0; i < 200000; i += 1) {
         mine.push(1);
     }
     await other;
@@ -570,7 +570,7 @@ function esc_shared_wrapped_global() -> bool {
 }
 
 // The items of the last key hashed: hashing a key shares them.
-const EscHashed: EscHolder = EscHolder { items: [] };
+global EscHashed: EscHolder = EscHolder { items: [] };
 
 class EscKey {
     id: int,
@@ -589,11 +589,11 @@ class EscKey {
 // Looking a key up runs its `hash`, which keeps the key's array: the array
 // outlives the loop. The map's values are numbers, not objects.
 function esc_map_key_outlives_loop() -> bool {
-    let counts: map<EscKey, int> = {};
+    own counts: map<EscKey, int> = {};
     counts[EscKey { id: 1, items: [] }] = 1;
-    let key = EscKey { id: 1, items: esc_make(esc_n()) };
-    let total = 0;
-    for (let i = 0; i < 3; i += 1) {
+    own key = EscKey { id: 1, items: esc_make(esc_n()) };
+    own total = 0;
+    for (own i = 0; i < 3; i += 1) {
         total += counts[key];
     }
     total == 3 && esc_ints_ok(EscHashed.items, esc_n())

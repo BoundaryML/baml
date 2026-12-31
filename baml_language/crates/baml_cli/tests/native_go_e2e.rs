@@ -293,7 +293,7 @@ fn go_native_sysop_overrides() {
              baml.env.get(key)\n\
          }\n\
          function fetch_text(url: string) -> string {\n\
-             let resp = baml.http.fetch(url);\n\
+             own resp = baml.http.fetch(url);\n\
              resp.text()\n\
          }\n\
          function check_file(path: string) -> bool {\n\

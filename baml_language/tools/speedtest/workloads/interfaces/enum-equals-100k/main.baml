@@ -24,13 +24,13 @@ function advance(s: Status, n: int) -> Status {
 }
 
 function main() -> int {
-  let tasks: Task[] = [];
-  for (let i = 0; i < 1000; i += 1) {
+  own tasks: Task[] = [];
+  for (own i = 0; i < 1000; i += 1) {
     tasks.push(Task { id: i, status: Status.Todo });
   }
-  let done = 0;
-  for (let round = 0; round < 40; round += 1) {
-    for (let t in tasks) {
+  own done = 0;
+  for (own round = 0; round < 40; round += 1) {
+    for (own t in tasks) {
       t.status = advance(t.status, t.id + round);
       if (t.status == Status.Done) { done += t.id % 7 + 1; }
     }

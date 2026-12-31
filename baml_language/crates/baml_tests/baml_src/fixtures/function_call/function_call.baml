@@ -1,5 +1,5 @@
 function Bar() -> int {
-  let x = Foo(1);
+  own x = Foo(1);
   x
 }
 
@@ -8,7 +8,7 @@ function Foo(x: int) -> int {
 }
 
 function GreetBaz(n: string) -> string {
-  let baz = Baz { name: n };
+  own baz = Baz { name: n };
   baz.Greeting()
 }
 

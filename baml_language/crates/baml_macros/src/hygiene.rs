@@ -56,7 +56,7 @@ pub(crate) fn mark_variables(text: &mut FileText) {
     let mut edits = Vec::new();
     for node in nodes_under(&tree, tree.root_id()) {
         let is_type = matches!(node, AnyId::TypeBindingStmt(_));
-        // `Order { total }` as a pattern is `Order { total: let total }`.
+        // `Order { total }` as a pattern is `Order { total: total }`.
         let mut is_field = false;
         let names: Vec<Id<syntax::Name>> = match node {
             AnyId::BindingPattern(id) => vec![tree.get(id).name],
@@ -87,7 +87,7 @@ pub(crate) fn mark_variables(text: &mut FileText) {
             *declared.entry((quoted.run, name)).or_default() |= is_type;
             let new = marked_variable(name, quoted.run);
             let new = if is_field {
-                format!("{name}: let {new}")
+                format!("{name}: {new}")
             } else {
                 new
             };
@@ -320,7 +320,7 @@ fn edge_to(
     })
 }
 
-/// A type that code declares: `T` in `function f<T>` or in `let type T = ...`.
+/// A type that code declares: `T` in `function f<T>` or in `type T = ...`.
 struct TypeVariable {
     name: String,
     scope: TextRange,

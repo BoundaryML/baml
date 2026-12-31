@@ -25,7 +25,7 @@ pub enum After {
     Opener { spaced: bool },
     /// Any other token — a separator, an operator, a keyword with more of
     /// its construct after it: a line comment on its line puts what follows
-    /// one level in, as the right-hand side after `let x = // c` is.
+    /// one level in, as the right-hand side after `own x = // c` is.
     Token,
     /// A keyword directly before a brace or a parenthesised head of its own
     /// (`else`, `defer`, `catch`, a bare `spawn`): what follows a line

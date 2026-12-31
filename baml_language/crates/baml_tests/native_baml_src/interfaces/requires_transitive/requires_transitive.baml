@@ -41,15 +41,15 @@ test "a union collapses only when the required arguments match" {
 }
 
 test "function return types follow requires in one direction" {
-    let f_leaf: unknown = make_leaf;
-    let f_base: unknown = make_base;
+    own f_leaf: unknown = make_leaf;
+    own f_base: unknown = make_base;
     assert.is_true(f_leaf is (() -> Base throws never))
     assert.is_true(!(f_base is (() -> Leaf throws never)))
 }
 
 test "function return types follow requires with matching arguments" {
-    let f_gen: unknown = make_gen_child;
-    let f_self: unknown = keep_self_child;
+    own f_gen: unknown = make_gen_child;
+    own f_self: unknown = keep_self_child;
     assert.is_true(f_gen is (() -> GenBase<int> throws never))
     assert.is_true(!(f_gen is (() -> GenBase<string> throws never)))
     assert.is_true(f_self is ((x: SelfChild) -> GenBase<SelfChild> throws never))

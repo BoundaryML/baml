@@ -310,7 +310,7 @@ pub struct MirFunction {
     pub lambdas: Vec<MirFunction>,
     pub synthetic: Option<(SyntheticKind, u32)>,
     /// For a child function, the index of the type parameter of each
-    /// `let type T = ..` in scope where it was made, in slot order. They hold
+    /// `type T = ..` in scope where it was made, in slot order. They hold
     /// the slots of its frame after the enclosing function's own.
     pub scoped_type_params: Vec<u32>,
     pub layout: CallLayout,

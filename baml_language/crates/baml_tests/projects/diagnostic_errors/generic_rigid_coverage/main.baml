@@ -10,15 +10,15 @@
 // match must not be considered exhaustive.
 function rigid_only_arm_is_not_exhaustive<T>(x: int | string) -> string {
     match (x) {
-        let t: T => "T",
+        own t: T => "T",
     }
 }
 
-// Reflexivity: over a scrutinee of exactly `T`, the `let t: T` arm is a
+// Reflexivity: over a scrutinee of exactly `T`, the `own t: T` arm is a
 // definite cover, so the trailing `_` can never be reached.
 function wildcard_after_reflexive_arm_is_unreachable<T>(x: T) -> string {
     match (x) {
-        let t: T => "T",
+        own t: T => "T",
         _ => "other",
     }
 }
@@ -30,6 +30,6 @@ function wildcard_after_reflexive_arm_is_unreachable<T>(x: T) -> string {
 // realization's value at type `string`.)
 function concrete_only_arm_over_rigid_is_not_exhaustive<T>(x: T) -> string {
     match (x) {
-        let s: string => s,
+        own s: string => s,
     }
 }

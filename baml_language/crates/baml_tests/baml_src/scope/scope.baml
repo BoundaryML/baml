@@ -26,16 +26,16 @@ function scope_fail(message: string) -> int throws string {
 }
 
 function scope_observe(task: baml.future.Future<int, string>) -> string {
-    let value = (await task) catch (e) { string => return e }
+    own value = (await task) catch (e) { string => return e }
     `value:${value}`
 }
 
 // ─── The normal end ──────────────────────────────────────────────────────────
 
 function scope_value() -> int {
-    let total = scope {
-        let a = spawn { 1 }
-        let b = spawn { 2 };
+    own total = scope {
+        own a = spawn { 1 }
+        own b = spawn { 2 };
         (await a) + (await b)
     }
     total
@@ -45,8 +45,8 @@ test "a scope is an expression with the value of its block" {
 }
 
 function scope_waits_for_unawaited_task() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let gate = ScopeFlag { set: false }
+    own log = ScopeLog { entries: [] }
+    own gate = ScopeFlag { set: false }
     scope {
         spawn {
             scope_wait_for(gate)
@@ -64,8 +64,8 @@ test "the end of a scope waits for a task nobody awaited" {
 }
 
 function scope_defers_run_before_the_wait() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let gate = ScopeFlag { set: false }
+    own log = ScopeLog { entries: [] }
+    own gate = ScopeFlag { set: false }
     scope {
         defer {
             log.entries.push("defer")
@@ -85,8 +85,8 @@ test "the defers of a scope run before it waits" {
 }
 
 function scope_nested() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let gate = ScopeFlag { set: false }
+    own log = ScopeLog { entries: [] }
+    own gate = ScopeFlag { set: false }
     scope {
         spawn {
             scope_wait_for(gate)
@@ -117,9 +117,9 @@ function scope_finish(flag: ScopeFlag) -> void {
 }
 
 function scope_loop() -> bool[] {
-    let flags = [1, 2, 3].map((n) -> ScopeFlag { ScopeFlag { set: false } })
+    own flags = [1, 2, 3].map((n) -> ScopeFlag { ScopeFlag { set: false } })
     scope {
-        for (let flag in flags) {
+        for (own flag in flags) {
             spawn { scope_finish(flag) };
         }
     }
@@ -130,7 +130,7 @@ test "a scope waits for every task a loop spawned" {
 }
 
 function scope_nested_code() -> bool[] {
-    let flags = [1, 2, 3, 4].map((n) -> ScopeFlag { ScopeFlag { set: false } })
+    own flags = [1, 2, 3, 4].map((n) -> ScopeFlag { ScopeFlag { set: false } })
     scope {
         if (flags.length() == 4) {
             spawn { scope_finish(flags[0]) };
@@ -144,7 +144,7 @@ function scope_nested_code() -> bool[] {
         {
             spawn { scope_finish(flags[2]) };
         }
-        let _ = scope_fail("caught") catch (e) {
+        own _ = scope_fail("caught") catch (e) {
             string => {
                 spawn { scope_finish(flags[3]) };
                 0
@@ -158,23 +158,23 @@ test "a spawn in an if, a match, a block or a catch arm belongs to the scope" {
 }
 
 function scope_closure_task_is_not_waited_for() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let gate = ScopeFlag { set: false }
-    let start = () -> baml.future.Future<int, never> {
+    own log = ScopeLog { entries: [] }
+    own gate = ScopeFlag { set: false }
+    own start = () -> baml.future.Future<int, never> {
         spawn {
             scope_wait_for(gate)
             log.entries.push("task")
             0
         }
     }
-    let free = scope {
-        let own = spawn { 1 }
-        let _ = await own
+    own free = scope {
+        own own = spawn { 1 }
+        own _ = await own
         start()
     }
     log.entries.push("scope ended")
     gate.set = true
-    let _ = await free
+    own _ = await free
     log.entries
 }
 test "a spawn in a closure does not belong to the scope that calls it" {
@@ -201,8 +201,8 @@ function scope_return_early(log: ScopeLog, gate: ScopeFlag) -> string {
 }
 
 function scope_return() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let outcome = scope_return_early(log, ScopeFlag { set: false })
+    own log = ScopeLog { entries: [] }
+    own outcome = scope_return_early(log, ScopeFlag { set: false })
     log.entries.push(outcome)
     log.entries
 }
@@ -211,8 +211,8 @@ test "a return out of a scope runs its defers and waits for its tasks" {
 }
 
 function scope_break_and_continue() -> string[] {
-    let log = ScopeLog { entries: [] }
-    for (let i in [1, 2, 3]) {
+    own log = ScopeLog { entries: [] }
+    for (own i in [1, 2, 3]) {
         scope {
             spawn {
                 scope_sleep(10n)
@@ -238,8 +238,8 @@ test "break and continue out of a scope wait for its tasks" {
 // ─── A task that fails ───────────────────────────────────────────────────────
 
 function scope_unawaited_failure() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let started = ScopeFlag { set: false };
+    own log = ScopeLog { entries: [] }
+    own started = ScopeFlag { set: false };
     {
         scope {
             spawn { scope_fail("boom") };
@@ -266,14 +266,14 @@ test "the error of an unawaited task comes out at the end, after its siblings we
 }
 
 function scope_first_failure_in_spawn_order() -> string[] {
-    let tasks: baml.future.Future<int, string>[] = []
-    let gate = ScopeFlag { set: false }
-    let thrown = scope {
-        let late = spawn {
+    own tasks: baml.future.Future<int, string>[] = []
+    own gate = ScopeFlag { set: false }
+    own thrown = scope {
+        own late = spawn {
             scope_wait_for(gate)
             scope_fail("spawned first")
         }
-        let early = spawn {
+        own early = spawn {
             defer { gate.set = true }
             scope_fail("failed first")
         }
@@ -288,8 +288,8 @@ test "of several failed tasks the one spawned first throws" {
 }
 
 function scope_awaited_failure() -> string {
-    let seen = scope {
-        let task = spawn { scope_fail("boom") }
+    own seen = scope {
+        own task = spawn { scope_fail("boom") }
         scope_observe(task)
     } catch (e) { string => `thrown again: ${e}` }
     seen
@@ -299,7 +299,7 @@ test "an error that an await already threw does not come out again" {
 }
 
 function scope_failure_keeps_the_assigned_variable() -> int {
-    let x = 1
+    own x = 1
     {
         x = scope {
             spawn { scope_fail("boom") };
@@ -317,7 +317,7 @@ function scope_panicked_task() -> string {
         spawn { baml.sys.panic("boom") };
         "no panic"
     } catch (e) {
-        let panic: baml.panics.UserPanic => `panic: ${panic.message}`,
+        own panic: baml.panics.UserPanic => `panic: ${panic.message}`,
     }
 }
 test "the panic of an unawaited task comes out at the end" {
@@ -327,8 +327,8 @@ test "the panic of an unawaited task comes out at the end" {
 // ─── Leaving by an error, a panic or a cancellation ──────────────────────────
 
 function scope_error_with_running_task() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let started = ScopeFlag { set: false };
+    own log = ScopeLog { entries: [] }
+    own started = ScopeFlag { set: false };
     {
         scope {
             defer { log.entries.push("defer") }
@@ -342,7 +342,7 @@ function scope_error_with_running_task() -> string[] {
                 log.entries.push("unreachable")
             };
             scope_wait_for(started)
-            let _ = scope_fail("body")
+            own _ = scope_fail("body")
         }
     } catch (e) {
         string => { log.entries.push(e) }
@@ -355,9 +355,9 @@ test "an error out of a scope cancels its tasks and waits for them" {
 }
 
 function scope_original_error_wins() -> string[] {
-    let started = ScopeFlag { set: false }
-    let tasks: baml.future.Future<int, string>[] = []
-    let thrown = scope {
+    own started = ScopeFlag { set: false }
+    own tasks: baml.future.Future<int, string>[] = []
+    own thrown = scope {
         tasks.push(spawn {
             started.set = true;
             { scope_sleep(60000n); 0 } catch (e) {
@@ -365,7 +365,7 @@ function scope_original_error_wins() -> string[] {
             }
         })
         scope_wait_for(started)
-        let _ = scope_fail("body")
+        own _ = scope_fail("body")
         "nothing"
     } catch (e) { string => e };
     [thrown, scope_observe(tasks[0])]
@@ -375,8 +375,8 @@ test "the error that left the scope wins over the errors of the tasks it cancell
 }
 
 function scope_panic_with_running_task() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let started = ScopeFlag { set: false };
+    own log = ScopeLog { entries: [] }
+    own started = ScopeFlag { set: false };
     {
         scope {
             spawn {
@@ -388,7 +388,7 @@ function scope_panic_with_running_task() -> string[] {
             baml.sys.panic("boom")
         }
     } catch (e) {
-        let panic: baml.panics.UserPanic => { log.entries.push(panic.message) }
+        own panic: baml.panics.UserPanic => { log.entries.push(panic.message) }
     }
     log.entries
 }
@@ -397,9 +397,9 @@ test "a panic out of a scope cancels its tasks and waits for them" {
 }
 
 function scope_cancelled_while_waiting() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let started = ScopeFlag { set: false }
-    let parent = spawn {
+    own log = ScopeLog { entries: [] }
+    own started = ScopeFlag { set: false }
+    own parent = spawn {
         defer { log.entries.push("parent cleanup") }
         scope {
             spawn {
@@ -418,8 +418,8 @@ function scope_cancelled_while_waiting() -> string[] {
     scope_wait_for(started)
     // Long enough for the parent to be waiting at the end of its scope.
     scope_sleep(10n)
-    let _ = parent.cancel()
-    let outcome = (await parent) catch (e) { baml.panics.Cancelled => -1 }
+    own _ = parent.cancel()
+    own outcome = (await parent) catch (e) { baml.panics.Cancelled => -1 }
     log.entries.push(`outcome:${outcome}`)
     log.entries
 }
@@ -428,9 +428,9 @@ test "a cancelled task still waits for the children of its scope" {
 }
 
 function scope_cancelled_with_a_root_child() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let started = ScopeFlag { set: false }
-    let parent = spawn {
+    own log = ScopeLog { entries: [] }
+    own started = ScopeFlag { set: false }
+    own parent = spawn {
         scope {
             spawn with baml.spawn.Root.new() {
                 started.set = true
@@ -441,8 +441,8 @@ function scope_cancelled_with_a_root_child() -> string[] {
         0
     }
     scope_wait_for(started)
-    let _ = parent.cancel()
-    let outcome = (await parent) catch (e) { baml.panics.Cancelled => -1 }
+    own _ = parent.cancel()
+    own outcome = (await parent) catch (e) { baml.panics.Cancelled => -1 }
     log.entries.push(`outcome:${outcome}`)
     log.entries
 }
@@ -451,9 +451,9 @@ test "a Root task does not outlive its scope either" {
 }
 
 function scope_in_a_defer() -> string[] {
-    let log = ScopeLog { entries: [] }
-    let started = ScopeFlag { set: false }
-    let parent = spawn {
+    own log = ScopeLog { entries: [] }
+    own started = ScopeFlag { set: false }
+    own parent = spawn {
         started.set = true
         defer {
             scope {
@@ -468,8 +468,8 @@ function scope_in_a_defer() -> string[] {
         0
     }
     scope_wait_for(started)
-    let _ = parent.cancel()
-    let outcome = (await parent) catch (e) { baml.panics.Cancelled => -1 }
+    own _ = parent.cancel()
+    own outcome = (await parent) catch (e) { baml.panics.Cancelled => -1 }
     log.entries.push(`outcome:${outcome}`)
     log.entries
 }
@@ -478,19 +478,19 @@ test "a scope in a defer of a cancelled task runs to its end" {
 }
 
 function scope_with_modifiers() -> int[] {
-    let token = baml.spawn.CancelToken.new()
-    let started = ScopeFlag { set: false }
+    own token = baml.spawn.CancelToken.new()
+    own started = ScopeFlag { set: false }
     scope {
-        let slow = spawn "slow" with token {
+        own slow = spawn "slow" with token {
             started.set = true
             scope_sleep(60000n)
             1
         }
         scope_wait_for(started)
-        let _ = token.cancel()
+        own _ = token.cancel()
         // Awaited or not, a cancelled task is no failure at the end.
         spawn with token { 2 };
-        let seen = (await slow) catch (e) { baml.panics.Cancelled => -1 };
+        own seen = (await slow) catch (e) { baml.panics.Cancelled => -1 };
         [seen]
     }
 }
@@ -503,8 +503,8 @@ test "with modifiers work inside a scope, and a cancelled task does not fail it"
 class ScopeNamed { scope: int }
 
 function scope_as_a_name(scope: int) -> int {
-    let named = ScopeNamed { scope: scope }
-    let twice = (scope: int) -> int { scope * 2 }
+    own named = ScopeNamed { scope: scope }
+    own twice = (scope: int) -> int { scope * 2 }
     if (scope == named.scope) {
         twice(scope) + named.scope
     } else {

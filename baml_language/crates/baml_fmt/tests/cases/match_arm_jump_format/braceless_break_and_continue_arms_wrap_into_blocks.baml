@@ -1,5 +1,5 @@
 function f(n: int) -> int {
-  let x = n;
+  own x = n;
   while (true) {
     match (x) {
       0 => break,

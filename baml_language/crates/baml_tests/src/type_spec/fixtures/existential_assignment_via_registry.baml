@@ -20,7 +20,7 @@ class Guy {
 }
 
 function f(g: Guy) -> Greet {
-    let e: Greet = g;
+    own e: Greet = g;
      // ^ user.Greet
     e
 }
@@ -29,7 +29,7 @@ function f(g: Guy) -> Greet {
 // interface absorbs to the interface only if `Guy <: Greet` actually
 // proves through the impl registry.
 function join_absorbs(g: Guy, e: Greet, c: bool) -> Greet {
-    let u = if (c) { g } else { e };
+    own u = if (c) { g } else { e };
      // ^ user.Greet
     u
 }

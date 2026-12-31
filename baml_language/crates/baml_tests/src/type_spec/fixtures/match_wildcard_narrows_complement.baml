@@ -6,7 +6,7 @@
 // union in the `_` arm.
 function f(v: int | string, d: string) -> string {
     match (v) {
-        let n: int => d,
+        own n: int => d,
         _ => v,
           // ^ string
     }

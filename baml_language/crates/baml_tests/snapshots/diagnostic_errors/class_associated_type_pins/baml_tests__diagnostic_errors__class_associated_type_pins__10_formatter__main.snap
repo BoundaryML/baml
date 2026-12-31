@@ -35,22 +35,22 @@ function generic_argument(b: Box<Plain<Item = int>>) -> int {
     0
 }
 
-function let_annotation() -> int {
-    let p: Plain<Item = int> = Plain { x: 1 };
+function own_annotation() -> int {
+    own p: Plain<Item = int> = Plain { x: 1 };
     0
 }
 
 function pattern(p: Plain | int) -> int {
     match (p) {
-        let plain: Plain<Item = int> => 0,
-        let n: int => n,
+        own plain: Plain<Item = int> => 0,
+        own n: int => n,
     }
 }
 
 function destructure(p: Plain | int) -> int {
     match (p) {
-        Plain<Item = int> { x } => x,
-        let n: int => n,
+        own Plain<Item = int> { x } => x,
+        own n: int => n,
     }
 }
 
@@ -72,6 +72,6 @@ function valid(b: Box<int>, s: Source<Item = int>) -> int {
 // of the union.
 function two_pins_in_a_union(p: (Plain, int) | (Plain, string)) -> int {
     match (p) {
-        (Plain<A = int, B = string> { x }, _) => x,
+        own (Plain<A = int, B = string> { x }, _) => x,
     }
 }

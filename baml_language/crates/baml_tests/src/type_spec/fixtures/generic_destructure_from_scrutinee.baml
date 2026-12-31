@@ -9,8 +9,8 @@ class Pack<T> {
 }
 
 function f() -> int {
-    let boxed: Pack<int> = Pack { value: 42 };
-    let Pack { value } = boxed;
+    own boxed: Pack<int> = Pack { value: 42 };
+    own Pack { value } = boxed;
     value
  // ^^^^^ int
 }

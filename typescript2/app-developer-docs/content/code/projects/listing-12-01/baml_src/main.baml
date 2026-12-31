@@ -1,7 +1,7 @@
 // docs:start excerpt-44
 function read_two_documents_linear(first_path: string, second_path: string) -> string[] {
-    let first = baml.fs.read(first_path);
-    let second = baml.fs.read(second_path);
+    own first = baml.fs.read(first_path);
+    own second = baml.fs.read(second_path);
     [first, second]
 }
 // docs:end excerpt-44
@@ -10,9 +10,9 @@ function read_two_documents_linear(first_path: string, second_path: string) -> s
 
 // docs:start excerpt-45
 function read_one_document_concurrently(first_path: string, second_path: string) -> string[] {
-    let first_future = spawn { baml.fs.read(first_path) };
-    let second = baml.fs.read(second_path);
-    let first = await first_future;
+    own first_future = spawn { baml.fs.read(first_path) };
+    own second = baml.fs.read(second_path);
+    own first = await first_future;
     [first, second]
 }
 // docs:end excerpt-45
@@ -21,10 +21,10 @@ function read_one_document_concurrently(first_path: string, second_path: string)
 
 // docs:start excerpt-46
 function read_two_documents(first_path: string, second_path: string) -> string[] {
-    let first_future = spawn { baml.fs.read(first_path) };
-    let second_future = spawn { baml.fs.read(second_path) };
-    let first = await first_future;
-    let second = await second_future;
+    own first_future = spawn { baml.fs.read(first_path) };
+    own second_future = spawn { baml.fs.read(second_path) };
+    own first = await first_future;
+    own second = await second_future;
     [first, second]
 }
 // docs:end excerpt-46
@@ -33,8 +33,8 @@ function read_two_documents(first_path: string, second_path: string) -> string[]
 
 // docs:start excerpt-47
 function read_two_documents_all(first_path: string, second_path: string) -> string[] {
-    let first_future = spawn { baml.fs.read(first_path) };
-    let second_future = spawn { baml.fs.read(second_path) };
+    own first_future = spawn { baml.fs.read(first_path) };
+    own second_future = spawn { baml.fs.read(second_path) };
     await baml.future.all([first_future, second_future])
 }
 // docs:end excerpt-47
@@ -42,8 +42,8 @@ function read_two_documents_all(first_path: string, second_path: string) -> stri
 
 
 function read_two_documents_named(first_path: string, second_path: string) -> string[] {
-    let first_future = spawn `read ${first_path}` { baml.fs.read(first_path) };
-    let second_future = spawn `read ${second_path}` { baml.fs.read(second_path) };
+    own first_future = spawn `read ${first_path}` { baml.fs.read(first_path) };
+    own second_future = spawn `read ${second_path}` { baml.fs.read(second_path) };
     await baml.future.all([first_future, second_future])
 }
 
@@ -55,15 +55,15 @@ function simulate_read(path: string, delay_ms: int) -> string {
 }
 
 function main() -> string[] {
-    let notes_delay = int.random(100, 800);
-    let outline_delay = int.random(100, 800);
+    own notes_delay = int.random(100, 800);
+    own outline_delay = int.random(100, 800);
 // docs:start excerpt-49
-    let notes_future = spawn `read notes.md (${notes_delay} ms)` { simulate_read("notes.md", notes_delay) };
+    own notes_future = spawn `read notes.md (${notes_delay} ms)` { simulate_read("notes.md", notes_delay) };
 // docs:end excerpt-49
 
-    let outline_future = spawn `read outline.md (${outline_delay} ms)` { simulate_read("outline.md", outline_delay) };
-    let notes = await notes_future;
-    let outline = await outline_future;
+    own outline_future = spawn `read outline.md (${outline_delay} ms)` { simulate_read("outline.md", outline_delay) };
+    own notes = await notes_future;
+    own outline = await outline_future;
     [notes, outline]
 }
 // docs:end excerpt-48
@@ -72,9 +72,9 @@ function main() -> string[] {
 
 // docs:start excerpt-55
 function read_documents_in_one_thread(first_path: string, second_path: string) -> string[] {
-    let documents_future = spawn "read documents" {
-        let first = baml.fs.read(first_path);
-        let second = baml.fs.read(second_path);
+    own documents_future = spawn "read documents" {
+        own first = baml.fs.read(first_path);
+        own second = baml.fs.read(second_path);
         [first, second]
     };
 
@@ -98,7 +98,7 @@ function read_all_linear(paths: string[]) -> string[] {
 
 // docs:start excerpt-51
 function read_all(paths: string[]) -> string[] {
-    let futures = paths.map((path) -> {
+    own futures = paths.map((path) -> {
         spawn `read ${path}` { baml.fs.read(path) }
     });
     await baml.future.all(futures)
@@ -109,8 +109,8 @@ function read_all(paths: string[]) -> string[] {
 
 // docs:start excerpt-52
 function read_all_limited(paths: string[], at_once: int) -> string[] {
-    let limit = baml.sync.Semaphore.new(at_once);
-    let futures = paths.map((path) -> {
+    own limit = baml.sync.Semaphore.new(at_once);
+    own futures = paths.map((path) -> {
         spawn `read ${path}` with limit { baml.fs.read(path) }
     });
     await baml.future.all(futures)
@@ -128,7 +128,7 @@ function read_all_typed(paths: string[]) -> string[] throws EmptyPathList | _ {
     if (paths.length() == 0) {
         throw EmptyPathList { message: "Provide at least one path" };
     }
-    let futures: baml.future.Future<string, _>[] = paths.map((path) -> {
+    own futures: baml.future.Future<string, _>[] = paths.map((path) -> {
         spawn `read ${path}` { baml.fs.read(path) }
     });
     await baml.future.all(futures)
@@ -150,7 +150,7 @@ function lookup(key: string) -> string {
 }
 
 function handle_task_error() -> string {
-    let lookup_future = spawn "missing lookup" { lookup("missing") };
+    own lookup_future = spawn "missing lookup" { lookup("missing") };
     (await lookup_future) catch (e) {
         LookupFailed => `not found: ${e.key}`,
     }
@@ -161,11 +161,11 @@ function handle_task_error() -> string {
 
 // docs:start excerpt-53
 function cancel_task() -> string {
-    let read_future = spawn "slow read" {
+    own read_future = spawn "slow read" {
         baml.sys.sleep(baml.time.Duration.from_seconds(60n));
         "finished"
     };
-    let requested = read_future.cancel();
+    own requested = read_future.cancel();
     (await read_future) catch (e) {
         baml.panics.Cancelled => {
             if (requested) {
@@ -185,7 +185,7 @@ class Traced {}
 
 implements<T, E> baml.spawn.Modifier<T, E> for Traced {
     function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
-        let name = plan.name ?? "unnamed task";
+        own name = plan.name ?? "unnamed task";
         plan.wrap((body: () -> T throws E) -> T throws E {
             log.info(`${name} started`);
             defer { log.info(`${name} finished`); }
@@ -195,8 +195,8 @@ implements<T, E> baml.spawn.Modifier<T, E> for Traced {
 }
 
 function read_all_traced(paths: string[]) -> string[] {
-    let traced = Traced {};
-    let futures = paths.map((path) -> {
+    own traced = Traced {};
+    own futures = paths.map((path) -> {
         spawn `read ${path}` with traced { baml.fs.read(path) }
     });
     await baml.future.all(futures)
@@ -223,8 +223,8 @@ implements<T, E> baml.spawn.Modifier<T, E> for Fallback<T> {
 }
 
 function read_or_empty(path: string) -> string {
-    let empty = Fallback { value: "" };
-    let read_future: baml.future.Future<string, never> = spawn with empty { baml.fs.read(path) };
+    own empty = Fallback { value: "" };
+    own read_future: baml.future.Future<string, never> = spawn with empty { baml.fs.read(path) };
     await read_future
 }
 // docs:end excerpt-58
@@ -244,7 +244,7 @@ implements<T, E> baml.spawn.Modifier<T, E> for ProviderPool {
 }
 
 function read_all_pooled(pool: ProviderPool, paths: string[]) -> string[] {
-    let futures = paths.map((path) -> {
+    own futures = paths.map((path) -> {
         spawn `read ${path}` with pool { baml.fs.read(path) }
     });
     await baml.future.all(futures)
@@ -256,7 +256,7 @@ function read_all_pooled(pool: ProviderPool, paths: string[]) -> string[] {
 // docs:start excerpt-60
 function read_when_available(path: string) -> string {
     while (true) {
-        let contents = {
+        own contents = {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
             baml.fs.read(path)
         } catch (e) {
@@ -273,18 +273,18 @@ function read_when_available(path: string) -> string {
 
 
 function limited_tasks() -> int[] {
-    let limit = baml.sync.Semaphore.new(1) catch (e) {
+    own limit = baml.sync.Semaphore.new(1) catch (e) {
         baml.errors.InvalidArgument => baml.sys.panic("one is positive"),
     };
     // Holds the only slot, so both reads below wait in line.
-    let holder = spawn "holder" with limit {
+    own holder = spawn "holder" with limit {
         baml.sys.sleep(baml.time.Duration.from_seconds(60n))
     };
-    let first_future = spawn "limited first" with limit { 1 };
-    let second_future = spawn "limited second" with limit { 2 };
-    let queued = limit.queued_count();
+    own first_future = spawn "limited first" with limit { 1 };
+    own second_future = spawn "limited second" with limit { 2 };
+    own queued = limit.queued_count();
     holder.cancel();
-    let values = await baml.future.all([first_future, second_future]);
+    own values = await baml.future.all([first_future, second_future]);
     [queued, values[0], values[1]]
 }
 

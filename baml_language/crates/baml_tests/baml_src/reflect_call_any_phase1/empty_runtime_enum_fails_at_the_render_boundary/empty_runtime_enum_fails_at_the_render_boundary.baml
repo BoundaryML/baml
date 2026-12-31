@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -32,13 +32,13 @@ function Classify_render_prompt<T>(input: string) -> ai.Prompt {
 }
 
 function main() -> string throws never {
-    let t = reflect.Enum.new("Category", []) catch (e) {
+    own t = reflect.Enum.new("Category", []) catch (e) {
         _ => {
             return "constructor threw";
         }
     };
-    let type T = t;
-    let rendered = Classify_render_prompt<T>("sample") catch (e) {
+    type T = t;
+    own rendered = Classify_render_prompt<T>("sample") catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + "|" + e.diagnostics[0].message,
         _ => "wrong render error",
     };
@@ -49,7 +49,7 @@ function main() -> string throws never {
 }
 
 test "empty_runtime_enum_fails_at_the_render_boundary" {
-    let result = main();
+    own result = main();
     assert.is_true(result.starts_with("E0159|"));
     assert.contains(result, "empty enum `Category` cannot be rendered")
 }

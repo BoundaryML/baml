@@ -6,7 +6,7 @@ source: crates/baml_tests/src/corpus.rs
 
   ⚠ this condition is always truthy: a value of type `true` can never be falsy
    ╭─[well_formed_blocks.baml:8:103]
- 8 │         prompt_template: root.spec_support.prompt_template`${for (let x in [1, 2])}${x}${endfor}${if (true)}a${else if (false)}b${else}c${endif}`,
+ 8 │         prompt_template: root.spec_support.prompt_template`${for (own x in [1, 2])}${x}${endfor}${if (true)}a${else if (false)}b${else}c${endif}`,
    ·                          ────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────
    ·                                                                                      ╰── this branch is unreachable
    ╰────
@@ -15,7 +15,7 @@ source: crates/baml_tests/src/corpus.rs
 
   ⚠ this condition is always falsy: a value of type `false` can never be truthy
    ╭─[well_formed_blocks.baml:8:121]
- 8 │         prompt_template: root.spec_support.prompt_template`${for (let x in [1, 2])}${x}${endfor}${if (true)}a${else if (false)}b${else}c${endif}`,
+ 8 │         prompt_template: root.spec_support.prompt_template`${for (own x in [1, 2])}${x}${endfor}${if (true)}a${else if (false)}b${else}c${endif}`,
    ·                                                                                                                         ─────▲
    ·                                                                                                                           │  ╰── this branch is unreachable
    ╰────

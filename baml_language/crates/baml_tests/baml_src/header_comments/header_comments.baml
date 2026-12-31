@@ -32,7 +32,7 @@ function classify(n: int) -> string {
 }
 
 test "header comments parse in expression positions" {
-    let d = Dog { name: "rex" };
+    own d = Dog { name: "rex" };
     assert.equal(d.sound(), "woof");
     assert.equal(classify(0), "zero");
     assert.equal(classify(2), "small");

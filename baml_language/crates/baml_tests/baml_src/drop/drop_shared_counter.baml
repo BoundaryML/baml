@@ -17,18 +17,18 @@ class CscTracked {
 }
 
 function csc_drop_tracked(counter: CscCounter) -> void throws never {
-    let a = CscTracked { id: 10, counter: counter };
-    let b = CscTracked { id: 32, counter: counter };
-    let _ = a.id + b.id;
+    own a = CscTracked { id: 10, counter: counter };
+    own b = CscTracked { id: 32, counter: counter };
+    own _ = a.id + b.id;
 }
 
 function csc_total() -> int throws never {
-    let counter = CscCounter { value: 0 };
+    own counter = CscCounter { value: 0 };
     csc_drop_tracked(counter);
     baml.sys.collect_garbage();
-    let i = 0;
+    own i = 0;
     while (i < 50) {
-        let _ = `pad_${i}`;
+        own _ = `pad_${i}`;
         i += 1;
     }
     baml.sys.collect_garbage();

@@ -22,7 +22,7 @@ use baml_type::Literal;
 ///
 /// Pre-seeds `_0` and `_1..=_arity` from `locals` (derived from the function's
 /// declared signature). Additional locals may be declared explicitly with
-/// `let _N: <ty>;` or referenced directly (auto-creating `RuntimeTy::Unknown`
+/// `own _N: <ty>;` or referenced directly (auto-creating `RuntimeTy::Unknown`
 /// temp slots). Generic type parameters named in `type_param_names` resolve
 /// inside `load_type(...)` to `TyTemplate::TypeArgRef(idx)`.
 pub fn parse_mir_body_text(
@@ -1961,7 +1961,7 @@ mod tests {
 
         let source = r#"
             function arith(a: int, b: int) -> int throws never {
-                let c = (a + b) * 2 - 1;
+                own c = (a + b) * 2 - 1;
                 c
             }
 
@@ -1982,8 +1982,8 @@ mod tests {
             }
 
             function loop_sum(n: int) -> int throws never {
-                let i = 0;
-                let acc = 0;
+                own i = 0;
+                own acc = 0;
                 while (i < n) {
                     acc = acc + i;
                     i = i + 1;

@@ -1,6 +1,6 @@
 function f(x: int) -> int {
-    let z = outer(inner(x, (y) -> {
-        let zzz = y;
+    own z = outer(inner(x, (y) -> {
+        own zzz = y;
         zzz
     }));
     z

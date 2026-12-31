@@ -13,9 +13,9 @@ function media_tmp(name: string) -> string {
 // ============================================================================
 
 function media_from_file_reads_now() -> string {
-    let path = media_tmp("photo.png");
+    own path = media_tmp("photo.png");
     baml.fs.write(path, "hi");
-    let photo = image.from_file(path, null);
+    own photo = image.from_file(path, null);
     baml.fs.remove(path);
     `${photo.base64()}|${photo.url() ?? "no url"}|${photo.mime_type() ?? "no mime"}`
 }
@@ -25,11 +25,11 @@ test "from_file holds the content after the file is gone" {
 }
 
 function media_from_file_name() -> string {
-    let path = media_tmp("report.pdf");
+    own path = media_tmp("report.pdf");
     baml.fs.write(path, "hi");
-    let doc = pdf.from_file(path, null);
+    own doc = pdf.from_file(path, null);
     baml.fs.remove(path);
-    let name = doc.name() ?? "no name";
+    own name = doc.name() ?? "no name";
     if (name.ends_with("_report.pdf") && !name.includes("/")) {
         "base name"
     } else {
@@ -42,9 +42,9 @@ test "from_file names the value by the file's base name" {
 }
 
 function media_from_file_keeps_a_given_mime_type() -> string? {
-    let path = media_tmp("clip.mp4");
+    own path = media_tmp("clip.mp4");
     baml.fs.write(path, "hi");
-    let clip = audio.from_file(path, "audio/x-custom");
+    own clip = audio.from_file(path, "audio/x-custom");
     baml.fs.remove(path);
     clip.mime_type()
 }
@@ -72,7 +72,7 @@ test "from_file fails when the value is built, not at the first request" {
 // ============================================================================
 
 function media_from_file_content() -> string {
-    let doc = pdf.from_file_content("/reports/2026/q3.pdf", "aGk=", null);
+    own doc = pdf.from_file_content("/reports/2026/q3.pdf", "aGk=", null);
     `${doc.name() ?? "no name"}|${doc.mime_type() ?? "no mime"}|${doc.base64()}|${doc.url() ?? "no url"}`
 }
 
@@ -81,8 +81,8 @@ test "from_file_content names by the base name and infers the MIME type" {
 }
 
 function media_other_sources_have_no_name() -> string {
-    let from_url = image.from_url("https://example.test/a.png", null);
-    let from_base64 = image.from_base64("aGk=", null);
+    own from_url = image.from_url("https://example.test/a.png", null);
+    own from_base64 = image.from_base64("aGk=", null);
     `${from_url.name() ?? "none"}|${from_base64.name() ?? "none"}`
 }
 
@@ -114,10 +114,10 @@ test "infer_mime_type reads only the last extension of the name" {
 
 function media_from_file_infers_from_the_name() -> string {
     // The directory looks like an image; the file is a PDF.
-    let directory = media_tmp("scans.png");
-    let path = `${directory}/q3.pdf`;
+    own directory = media_tmp("scans.png");
+    own path = `${directory}/q3.pdf`;
     baml.fs.write(path, "hi");
-    let doc = pdf.from_file(path, null);
+    own doc = pdf.from_file(path, null);
     baml.fs.remove_dir_all(directory);
     `${doc.name() ?? "no name"}|${doc.mime_type() ?? "no mime"}`
 }
@@ -145,8 +145,8 @@ test "infer_mime_type falls back to the usual type of the kind" {
 // ============================================================================
 
 function media_json_keeps_the_name() -> string {
-    let json = baml.json.from(image.from_file_content("/photos/cat.png", "aGk=", null));
-    let back = baml.json.to<image>(json);
+    own json = baml.json.from(image.from_file_content("/photos/cat.png", "aGk=", null));
+    own back = baml.json.to<image>(json);
     `${back.name() ?? "no name"}|${back.mime_type() ?? "no mime"}|${back.base64()}`
 }
 

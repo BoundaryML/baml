@@ -18,7 +18,7 @@ class Holder {
 // A captured local is not narrowed: the closure can change it between the
 // test and the read.
 function captured_local(x: A | B) -> bool {
-    let replace = () -> void {
+    own replace = () -> void {
         x = B { b: "replaced" };
     };
     x is A && x.a == 1
@@ -26,7 +26,7 @@ function captured_local(x: A | B) -> bool {
 
 // A captured local is not narrowed, also when the closure only reads it.
 function captured_local_read_only(x: A | B) -> bool {
-    let read = () -> bool {
+    own read = () -> bool {
         x is A
     };
     x is A && x.a == 1
@@ -34,8 +34,8 @@ function captured_local_read_only(x: A | B) -> bool {
 
 // A closure that is written after the test captures the local too.
 function captured_local_by_a_later_closure(x: A | B) -> bool {
-    let ok = x is A && x.a == 1;
-    let replace = () -> void {
+    own ok = x is A && x.a == 1;
+    own replace = () -> void {
         x = B { b: "replaced" };
     };
     ok
@@ -43,7 +43,7 @@ function captured_local_by_a_later_closure(x: A | B) -> bool {
 
 // A `spawn` body is another task. A local that it uses is a captured local.
 function captured_local_by_a_task(x: A | B) -> bool {
-    let task = spawn {
+    own task = spawn {
         x = B { b: "replaced" };
         1
     };
@@ -89,7 +89,7 @@ function nothing_is_left(x: A | B) -> bool {
 
 // The facts are for the right side only. After the operator, `x` is `A | B`.
 function after_the_operator(x: A | B) -> int {
-    let ok = x is A && x.a == 1;
+    own ok = x is A && x.a == 1;
     x.a
 }
 
@@ -133,7 +133,7 @@ function test_that_cannot_match(x: A | B) -> int {
 // branch of an `if`.
 function unreachable_arm_after_the_test(x: A | B) -> bool {
     x is A && match (x) {
-        let a: A => true,
+        own a: A => true,
         _ => false,
     }
 }

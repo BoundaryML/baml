@@ -349,7 +349,7 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
         /// - `Token![Word]`, `Token![TemplateChunk]` — a token whose text varies,
         ///   by kind name;
         /// - `Token![Own]` — a keyword spelled by a constant, by kind name;
-        /// - `Token![LetIntroducer]`, `Token![Ident]` — one of a set of kinds.
+        /// - `Token![BindingWord]`, `Token![Ident]` — one of a set of kinds.
         #[macro_export]
         macro_rules! Token {
             #(#token_arms)*

@@ -146,7 +146,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
     ╭─[main.baml:53:9]
- 53 │     let root = 1
+ 53 │     own root = 1
     ·         ──┬─
     ·           ╰── `root` is this package
     ╰────
@@ -155,7 +155,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
     ╭─[main.baml:58:14]
- 58 │     let f = (root: int) => { root }
+ 58 │     own f = (root: int) => { root }
     ·              ──┬─
     ·                ╰── `root` is this package
     ╰────
@@ -164,7 +164,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
     ╭─[main.baml:63:14]
- 63 │     for (let root in items) {
+ 63 │     for (own root in items) {
     ·              ──┬─
     ·                ╰── `root` is this package
     ╰────
@@ -182,7 +182,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
     ╭─[main.baml:79:9]
- 79 │         let root: int => root,
+ 79 │         own root: int => root,
     ·         ──────┬──────
     ·               ╰── `root` is this package
     ╰────
@@ -191,25 +191,25 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
     ╭─[main.baml:85:30]
- 85 │     let Holder<int> { value: let root } = holder
-    ·                              ────┬───
-    ·                                  ╰── `root` is this package
+ 85 │     own Holder<int> { value: root } = holder
+    ·                              ──┬─
+    ·                                ╰── `root` is this package
     ╰────
 
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:91:10]
- 91 │         [let root, ..] => root,
-    ·          ────┬───
-    ·              ╰── `root` is this package
-    ╰────
-
-  [hir] E0176
-
-  × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:97:14]
- 97 │     let type root = reflect.Type.of<int>();
+    ╭─[main.baml:91:14]
+ 91 │         own [root, ..] => root,
     ·              ──┬─
     ·                ╰── `root` is this package
+    ╰────
+
+  [hir] E0176
+
+  × `root` is the path to this package and cannot name a binding, an item, or a type parameter
+    ╭─[main.baml:97:10]
+ 97 │     type root = reflect.Type.of<int>();
+    ·          ──┬─
+    ·            ╰── `root` is this package
     ╰────

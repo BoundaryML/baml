@@ -4,7 +4,7 @@
 // (the union is a real type; fresh literals widen at the binding). Only
 // var RESOLUTION follows the equality regime; this is not a var.
 function f() -> (int | string)[] {
-    let a = [1, "x"];
+    own a = [1, "x"];
      // ^ (int | string)[]
     a
 }

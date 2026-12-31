@@ -16,7 +16,7 @@ class Failure {
 function UnreachableAfterCatchAll(x: int) -> string {
     match (x) {
         _ => "catch all",
-        let n: int => "never reached"
+        own n: int => "never reached"
     }
 }
 
@@ -24,8 +24,8 @@ function UnreachableAfterCatchAll(x: int) -> string {
 function UnreachableMultiple(x: int) -> string {
     match (x) {
         _ => "catch all",
-        let n: int => "unreachable 1",
-        let m: int => "unreachable 2"
+        own n: int => "unreachable 1",
+        own m: int => "unreachable 2"
     }
 }
 
@@ -47,7 +47,7 @@ function ExhaustiveWithUnderscore(x: int) -> int {
 function ExhaustiveWithNamedCatchAll(x: int) -> int {
     match (x) {
         1 => 100,
-        let other => other + 1
+        own other => other + 1
     }
 }
 
@@ -58,15 +58,15 @@ function ExhaustiveWithNamedCatchAll(x: int) -> int {
 // Non-exhaustive: only guarded patterns (guards don't guarantee coverage)
 function GuardedOnlyNonExhaustive(x: int) -> int {
     match (x) {
-        let n: int if n > 0 => n * 2,
-        let n: int if n < 0 => n * -1
+        own n: int if n > 0 => n * 2,
+        own n: int if n < 0 => n * -1
     }
 }
 
 // Exhaustive: guarded patterns followed by unguarded catch-all
 function GuardedWithFallback(x: int) -> int {
     match (x) {
-        let n: int if n > 0 => n * 2,
+        own n: int if n > 0 => n * 2,
         _ => 0
     }
 }
@@ -81,15 +81,15 @@ type Result = Success | Failure
 // Exhaustive: type alias union with all members covered
 function ExhaustiveTypeAlias(r: Result) -> string {
     match (r) {
-        let s: Success => s.data,
-        let f: Failure => f.reason
+        own s: Success => s.data,
+        own f: Failure => f.reason
     }
 }
 
 // Exhaustive: type alias with catch-all
 function ExhaustiveTypeAliasWithCatchAll(r: Result) -> string {
     match (r) {
-        let s: Success => s.data,
+        own s: Success => s.data,
         _ => "fallback"
     }
 }
@@ -131,7 +131,7 @@ function ExhaustiveEnumWithCatchAll(s: Status) -> string {
 function ExhaustiveLiteralWithBaseType(x: int) -> string {
     match (x) {
         200 => "ok",
-        let n: int => "other"
+        own n: int => "other"
     }
 }
 
@@ -152,8 +152,8 @@ function OverlappingTypedPatterns(r: Result) -> string {
 // Exhaustive: similar but with bindings
 function OverlappingWithBindings(r: Result) -> string {
     match (r) {
-        let s: Success => s.data,
-        let x: Success | Failure => "remaining"
+        own s: Success => s.data,
+        own x: Success | Failure => "remaining"
     }
 }
 
@@ -165,7 +165,7 @@ function OverlappingWithBindings(r: Result) -> string {
 // Exhaustive: single union pattern covers entire type alias
 function UnionPatternCoversAll(r: Result) -> string {
     match (r) {
-        let x: Success | Failure => "covered"
+        own x: Success | Failure => "covered"
     }
 }
 
@@ -178,7 +178,7 @@ type FullResult = Success | Failure | Pending
 // Exhaustive: partial union + remaining covered
 function PartialUnionPlusCatchAll(r: FullResult) -> string {
     match (r) {
-        let x: Success | Failure => "success or failure",
+        own x: Success | Failure => "success or failure",
         Pending => "pending"
     }
 }
@@ -313,7 +313,7 @@ function NonExhaustiveCustomBoolMissing(b: CustomBool) -> string {
 // Exhaustive: optional fully covered
 function ExhaustiveOptional(x: int?) -> string {
     match (x) {
-        let n: int => "has value",
+        own n: int => "has value",
         null => "no value"
     }
 }
@@ -418,8 +418,8 @@ type MaybeResult = Result?
 // Exhaustive: nested type alias (Result? = Success | Failure | null)
 function NestedTypeAlias(mr: MaybeResult) -> string {
     match (mr) {
-        let s: Success => s.data,
-        let f: Failure => f.reason,
+        own s: Success => s.data,
+        own f: Failure => f.reason,
         null => "nothing"
     }
 }
@@ -442,7 +442,7 @@ function MixedPatterns(x: int) -> string {
     match (x) {
         0 => "zero",
         1 => "one",
-        let n: int if n > 0 => "positive",
+        own n: int if n > 0 => "positive",
         _ => "negative"
     }
 }
@@ -602,8 +602,8 @@ type DoubleMaybe = MaybeResult?
 // Note: T?? typically flattens to T? since (T | null) | null = T | null
 function ExhaustiveDoubleMaybe(dm: DoubleMaybe) -> string {
     match (dm) {
-        let s: Success => s.data,
-        let f: Failure => f.reason,
+        own s: Success => s.data,
+        own f: Failure => f.reason,
         null => "nothing"
     }
 }
@@ -611,8 +611,8 @@ function ExhaustiveDoubleMaybe(dm: DoubleMaybe) -> string {
 // Non-exhaustive: double optional missing null
 function NonExhaustiveDoubleMaybeMissingNull(dm: DoubleMaybe) -> string {
     match (dm) {
-        let s: Success => s.data,
-        let f: Failure => f.reason
+        own s: Success => s.data,
+        own f: Failure => f.reason
     }
 }
 
@@ -628,15 +628,15 @@ type Outer = Inner | int
 // members dedup to one column ctor, so two arms cover everything.
 function ExhaustiveOverlappingAliasUnion(o: Outer) -> string {
     match (o) {
-        let i: int => "int",
-        let s: string => "str"
+        own i: int => "int",
+        own s: string => "str"
     }
 }
 
 // Non-exhaustive: the missing member is witnessed once, not once per copy.
 function NonExhaustiveOverlappingAliasUnion(o: Outer) -> string {
     match (o) {
-        let i: int => "int"
+        own i: int => "int"
     }
 }
 
@@ -648,15 +648,15 @@ function NonExhaustiveOverlappingAliasUnion(o: Outer) -> string {
 // Non-exhaustive: type alias missing one member
 function NonExhaustiveTypeAliasMissingOne(r: Result) -> string {
     match (r) {
-        let s: Success => s.data
+        own s: Success => s.data
     }
 }
 
 // Non-exhaustive: FullResult (3 members) missing one
 function NonExhaustiveFullResultMissingOne(r: FullResult) -> string {
     match (r) {
-        let s: Success => s.data,
-        let f: Failure => f.reason
+        own s: Success => s.data,
+        own f: Failure => f.reason
     }
 }
 
@@ -668,7 +668,7 @@ function NonExhaustiveFullResultMissingOne(r: FullResult) -> string {
 // Unreachable: string literal after string type pattern
 function StringLiteralAfterStringType(s: string) -> string {
     match (s) {
-        let x: string => "any string",
+        own x: string => "any string",
         "hello" => "unreachable"
     }
 }
@@ -691,7 +691,7 @@ function ExhaustiveNullableEnum(s: Status?) -> string {
 // Exhaustive: nullable enum with typed pattern + null
 function ExhaustiveNullableEnumWithTypedPattern(s: Status?) -> string {
     match (s) {
-        let x: Status => "some status",
+        own x: Status => "some status",
         null => "no status"
     }
 }
@@ -724,7 +724,7 @@ type SuccessOr200 = Success | 200
 // Exhaustive: class + int literal union
 function ExhaustiveClassPlusLiteral(x: SuccessOr200) -> string {
     match (x) {
-        let s: Success => s.data,
+        own s: Success => s.data,
         200 => "http ok"
     }
 }
@@ -732,7 +732,7 @@ function ExhaustiveClassPlusLiteral(x: SuccessOr200) -> string {
 // Non-exhaustive: class + int literal union missing literal
 function NonExhaustiveClassPlusLiteralMissingLiteral(x: SuccessOr200) -> string {
     match (x) {
-        let s: Success => s.data
+        own s: Success => s.data
     }
 }
 
@@ -751,14 +751,14 @@ function NonExhaustiveClassPlusLiteralMissingClass(x: SuccessOr200) -> string {
 // Exhaustive: typed pattern covers all enum variants
 function ExhaustiveEnumWithTypedPattern(s: Status) -> string {
     match (s) {
-        let x: Status => "any status"
+        own x: Status => "any status"
     }
 }
 
 // Unreachable: variant after typed enum pattern
 function EnumVariantAfterTypedEnum(s: Status) -> string {
     match (s) {
-        let x: Status => "any status",
+        own x: Status => "any status",
         Status.Active => "unreachable"
     }
 }
@@ -791,7 +791,7 @@ function WrongLiteralTypeIntWithString(x: int) -> string {
 // Non-exhaustive: union pattern missing one from 3-member union
 function PartialUnionPatternCoverage(r: FullResult) -> string {
     match (r) {
-        let x: Success | Failure => "not pending"
+        own x: Success | Failure => "not pending"
     }
 }
 
@@ -810,7 +810,7 @@ function PartialUnionPatternCoverage(r: FullResult) -> string {
 // Unreachable: literal after typed pattern
 function LiteralAfterTypedPattern(x: int) -> string {
     match (x) {
-        let n: int => "int",
+        own n: int => "int",
         42 => "unreachable"
     }
 }
@@ -818,7 +818,7 @@ function LiteralAfterTypedPattern(x: int) -> string {
 // Unreachable: bool literal after typed bool pattern
 function BoolLiteralAfterTypedBool(b: bool) -> string {
     match (b) {
-        let x: bool => "any bool",
+        own x: bool => "any bool",
         true => "unreachable"
     }
 }
@@ -832,8 +832,8 @@ function BoolLiteralAfterTypedBool(b: bool) -> string {
 // Exhaustive: nested type bindings with parenthesized union types
 function NestedTypeBindings(r: Result) -> int {
     match (r) {
-        let s: Success | (Failure) => 0,
-        let f: Failure => 1
+        own s: Success | (Failure) => 0,
+        own f: Failure => 1
     }
 }
 
@@ -998,10 +998,10 @@ function JumpTableEnumDiscriminant(state: DispatchState) -> int {
 // 4 typed arms with dense type tags (int/string/bool/float) should use JumpTable.
 function JumpTableTypeTag(value: int | string | bool | float) -> string {
     match (value) {
-        let i: int => "int",
-        let s: string => "string",
-        let b: bool => "bool",
-        let f: float => "float"
+        own i: int => "int",
+        own s: string => "string",
+        own b: bool => "bool",
+        own f: float => "float"
     }
 }
 
@@ -1024,10 +1024,10 @@ class Fish {
 // 4 user-defined classes should use JumpTable with CLASS_BASE tags.
 function JumpTableClassTypeTag(pet: Cat | Dog | Bird | Fish) -> string {
     match (pet) {
-        let c: Cat => "cat",
-        let d: Dog => "dog",
-        let b: Bird => "bird",
-        let f: Fish => "fish"
+        own c: Cat => "cat",
+        own d: Dog => "dog",
+        own b: Bird => "bird",
+        own f: Fish => "fish"
     }
 }
 

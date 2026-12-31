@@ -7,7 +7,7 @@
 //
 // Two conventions the corpus forces on this file:
 //
-//   * Every assertion calls a helper. A `let`-bound local inside a `test` block
+//   * Every assertion calls a helper. An `own`-bound local inside a `test` block
 //     compares unequal to a literal (VM boxing bug), so nothing is staged in a
 //     local here.
 //   * Indentation inside a backtick literal is load-bearing: §12 dedent strips
@@ -56,7 +56,7 @@ test "backtick_escapes_decoded_at_runtime" {
 // ─── M2: ${...} interpolation ────────────────────────────────────────────────
 
 function bt_simple_interp() -> string {
-    let name = "world"
+    own name = "world"
     `Hello, ${name}!`
 }
 
@@ -65,8 +65,8 @@ test "backtick_simple_interpolation_evaluates_at_runtime" {
 }
 
 function bt_multi_interp() -> string {
-    let first = "ada"
-    let last = "lovelace"
+    own first = "ada"
+    own last = "lovelace"
     `${first} ${last} writes code`
 }
 
@@ -77,10 +77,10 @@ test "backtick_multiple_interpolations_evaluate_at_runtime" {
 // BEP §4: `${...}` is a block expression — statements plus an optional trailing
 // expression. The block's tail value is what gets interpolated.
 function bt_block_body_tail() -> string {
-    `result: ${ let prefix = "hi "; let name = "there"; prefix + name }!`
+    `result: ${ own prefix = "hi "; own name = "there"; prefix + name }!`
 }
 
-test "backtick_block_body_with_let_renders_tail_expression" {
+test "backtick_block_body_with_own_renders_tail_expression" {
     assert.equal(bt_block_body_tail(), "result: hi there!")
 }
 
@@ -100,8 +100,8 @@ test "backtick_interpolation_calls_function" {
 // expression is what gets interpolated.
 function bt_loop_in_block() -> string {
     `loop result: ${
-        let acc = ""
-        let i = 0
+        own acc = ""
+        own i = 0
         while (i < 3) {
             acc = acc + "x"
             i = i + 1
@@ -114,15 +114,15 @@ test "backtick_interpolation_with_loop_in_block_body" {
     assert.equal(bt_loop_in_block(), "loop result: xxx!")
 }
 
-// BEP §4 worked example: bind an if-expression's value with a let, then
+// BEP §4 worked example: bind an if-expression's value with an `own`, then
 // interpolate it.
-function bt_let_bound_if_else() -> string {
-    let logged_in = true
-    `welcome ${ let r = if (logged_in) { "user" } else { "guest" }; r }`
+function bt_own_bound_if_else() -> string {
+    own logged_in = true
+    `welcome ${ own r = if (logged_in) { "user" } else { "guest" }; r }`
 }
 
-test "backtick_interpolation_with_let_bound_if_else_expression" {
-    assert.equal(bt_let_bound_if_else(), "welcome user")
+test "backtick_interpolation_with_own_bound_if_else_expression" {
+    assert.equal(bt_own_bound_if_else(), "welcome user")
 }
 
 // `${if (cond) { "pos" } else { "neg" }}` is a valid inline if-EXPRESSION
@@ -154,19 +154,19 @@ test "backtick_inline_if_int_union_renders" {
     assert.equal(bt_inline_if_int_main(), "1/2")
 }
 
-// BEP §4: a side-effect-only `${ let … }` defines a binding for the rest of the
+// BEP §4: a side-effect-only `${ own … }` defines a binding for the rest of the
 // template (the `{% set %}` equivalent) — the untagged template lowers into one
 // shared concat scope.
-function bt_xslet_f(items: int[]) -> string {
-    `count: ${ let n = items.length() }${n} items`
+function bt_xsown_f(items: int[]) -> string {
+    `count: ${ own n = items.length() }${n} items`
 }
 
-function bt_xslet_main() -> string {
-    bt_xslet_f([1, 2, 3])
+function bt_xsown_main() -> string {
+    bt_xsown_f([1, 2, 3])
 }
 
-test "backtick_cross_site_let_leaks_to_later_segment" {
-    assert.equal(bt_xslet_main(), "count: 3 items")
+test "backtick_cross_site_own_leaks_to_later_segment" {
+    assert.equal(bt_xsown_main(), "count: 3 items")
 }
 
 // BEP §4: a block whose tail evaluates to unit renders "". An `if` without
@@ -178,14 +178,14 @@ function bt_void_tail(seen: string[]) -> string {
 }
 
 test "backtick_void_tail_renders_empty" {
-    let seen: string[] = []
+    own seen: string[] = []
     assert.equal(bt_void_tail(seen), "ab")
     assert.equal(seen, ["ran"])
 }
 
 // A backtick string inside an interpolation inside another backtick string.
 function bt_nested_interp() -> string {
-    let inner = `inner-${"x"}`
+    own inner = `inner-${"x"}`
     `outer[${inner}]`
 }
 
@@ -208,7 +208,7 @@ test "backtick_interpolation_with_recursive_call" {
 // BEP §11: `${int}` works without an explicit `.to_string()` — the lowering
 // wraps each interp with `.to_string()` and `Int` has a stdlib `to_string`.
 function bt_interp_int() -> string {
-    let count = 42
+    own count = 42
     `count: ${count}`
 }
 
@@ -217,7 +217,7 @@ test "backtick_interpolation_int_auto_to_string" {
 }
 
 function bt_interp_bool() -> string {
-    let ok = true
+    own ok = true
     `status: ${ok}`
 }
 
@@ -226,7 +226,7 @@ test "backtick_interpolation_bool_auto_to_string" {
 }
 
 function bt_interp_float() -> string {
-    let pi = 3.14
+    own pi = 3.14
     `pi ~ ${pi}`
 }
 
@@ -237,10 +237,10 @@ test "backtick_interpolation_float_auto_to_string" {
 // Mix of int, bool, float, string in one backtick — every interp gets
 // `.to_string()` at lowering, regardless of source type.
 function bt_interp_mixed() -> string {
-    let n = 7
-    let ok = false
-    let r = 1.5
-    let name = "test"
+    own n = 7
+    own ok = false
+    own r = 1.5
+    own name = "test"
     `n=${n}, ok=${ok}, r=${r}, name=${name}`
 }
 
@@ -260,10 +260,10 @@ test "backtick_case_c_empty_interp_renders_empty" {
     assert.equal(bt_case_c(), "ab")
 }
 
-// (D) Statement-only block `${ let x = 5 }` — block ends in a statement, no
+// (D) Statement-only block `${ own x = 5 }` — block ends in a statement, no
 // tail, so also unit → "".
 function bt_case_d() -> string {
-    `a${ let x = 5 }b`
+    `a${ own x = 5 }b`
 }
 
 test "backtick_case_d_statement_only_block_renders_empty" {
@@ -273,39 +273,39 @@ test "backtick_case_d_statement_only_block_renders_empty" {
 // The statement-only segment is spliced into ONE shared concat scope (like the
 // `${for}` accumulator) rather than confined to its own block, so `w` resolves
 // in the later segment.
-function bt_xslet_concat_scope() -> string {
-    `${ let w = "hi" }${w}`
+function bt_xsown_concat_scope() -> string {
+    `${ own w = "hi" }${w}`
 }
 
-test "backtick_cross_site_let_binds_into_concat_scope" {
-    assert.equal(bt_xslet_concat_scope(), "hi")
+test "backtick_cross_site_own_binds_into_concat_scope" {
+    assert.equal(bt_xsown_concat_scope(), "hi")
 }
 
 // Later segments observe earlier segments' bindings in source order, and
 // intervening text segments don't break visibility.
-function bt_xslet_chain() -> string {
-    `a${ let x = "X" }b${x}c${ let y = x + "Y" }d${y}e`
+function bt_xsown_chain() -> string {
+    `a${ own x = "X" }b${x}c${ own y = x + "Y" }d${y}e`
 }
 
-test "backtick_cross_site_let_chain_with_text" {
-    assert.equal(bt_xslet_chain(), "abXcdXYe")
+test "backtick_cross_site_own_chain_with_text" {
+    assert.equal(bt_xsown_chain(), "abXcdXYe")
 }
 
 // Side-effect evaluation order survives the hoist: a local reassigned across
 // segments reflects each mutation at the point the next value segment reads it.
-function bt_xslet_reassign() -> string {
-    let n = 0
+function bt_xsown_reassign() -> string {
+    own n = 0
     `${ n = n + 1 }${n}-${ n = n + 1 }${n}`
 }
 
-test "backtick_cross_site_let_reassign_evaluation_order" {
-    assert.equal(bt_xslet_reassign(), "1-2")
+test "backtick_cross_site_own_reassign_evaluation_order" {
+    assert.equal(bt_xsown_reassign(), "1-2")
 }
 
 // (F) Adjacent interpolations with no text between.
 function bt_case_f() -> string {
-    let a = "ab"
-    let b = "cd"
+    own a = "ab"
+    own b = "cd"
     `${a}${b}`
 }
 
@@ -315,7 +315,7 @@ test "backtick_case_f_adjacent_interpolations" {
 
 // (G) Interpolation at the very start (no leading text).
 function bt_case_g() -> string {
-    let x = "hi"
+    own x = "hi"
     `${x}!`
 }
 
@@ -325,7 +325,7 @@ test "backtick_case_g_interp_at_start" {
 
 // (H) Interpolation at the very end (no trailing text).
 function bt_case_h() -> string {
-    let x = "hi"
+    own x = "hi"
     `!${x}`
 }
 
@@ -335,7 +335,7 @@ test "backtick_case_h_interp_at_end" {
 
 // (I) Multi-tick delimiter plus interpolation.
 function bt_case_i() -> string {
-    let x = "Y"
+    own x = "Y"
     ``X ${x} Z``
 }
 
@@ -355,7 +355,7 @@ class Person {
 }
 
 function bt_case_j() -> string {
-    let p = Person { name: "Ada" }
+    own p = Person { name: "Ada" }
     `meet ${p}`
 }
 
@@ -371,7 +371,7 @@ class Point {
 }
 
 function bt_point_structural() -> string {
-    let p = Point { x: 1, y: 2 }
+    own p = Point { x: 1, y: 2 }
     `p = ${p}`
 }
 
@@ -423,7 +423,7 @@ test "backtick_case_m_two_backticks_concatenated" {
 function bt_case_n_shout(s: string) -> string { s + "!" }
 
 function bt_case_n() -> string {
-    let name = "Ada"
+    own name = "Ada"
     bt_case_n_shout(`Hello ${name}`)
 }
 
@@ -433,7 +433,7 @@ test "backtick_case_n_passed_as_function_argument" {
 
 // (O) Array indexing inside a `${...}` body.
 function bt_case_o() -> string {
-    let arr = ["a", "b", "c"]
+    own arr = ["a", "b", "c"]
     `first: ${arr[0]}`
 }
 
@@ -441,13 +441,13 @@ test "backtick_case_o_array_index_in_interp" {
     assert.equal(bt_case_o(), "first: a")
 }
 
-// (P) Method chain inside `${...}` on a let-bound value.
+// (P) Method chain inside `${...}` on a bound value.
 function bt_case_p() -> string {
-    let s = "hello"
-    `upper: ${ let r = s.to_upper_case(); r }`
+    own s = "hello"
+    `upper: ${ own r = s.to_upper_case(); r }`
 }
 
-test "backtick_case_p_method_chain_on_let_bound" {
+test "backtick_case_p_method_chain_on_own_bound" {
     assert.equal(bt_case_p(), "upper: HELLO")
 }
 
@@ -460,7 +460,7 @@ function bt_case_q() -> string {
 
 test "backtick_case_q_throw_in_interp_body" {
     {
-        let _ = bt_case_q();
+        own _ = bt_case_q();
         baml.sys.panic("expected the interpolated throw to propagate")
     } catch (e) {
         string => null
@@ -490,7 +490,7 @@ test "backtick_extended_escape_form_feed" {
 
 // (GG) Block comment inside a `${...}` body.
 function bt_block_comment_interp() -> string {
-    let name = "Ada"
+    own name = "Ada"
     `hi ${ /* greet someone */ name }`
 }
 
@@ -500,7 +500,7 @@ test "backtick_block_comment_inside_interp" {
 
 // (HH) Line comment inside a `${...}` body.
 function bt_line_comment_interp() -> string {
-    let name = "Ada"
+    own name = "Ada"
     `hi ${
         // a friendly greeting
         name
@@ -525,8 +525,8 @@ test "backtick_trailing_dollar_is_literal" {
 // BEP §5 block-tag form: each iteration's text plus interpolation is
 // concatenated into the output.
 function bt_m3_for_basic() -> string {
-    let xs = ["a", "b", "c"]
-    `${for (let x in xs)}- ${x}
+    own xs = ["a", "b", "c"]
+    `${for (own x in xs)}- ${x}
 ${endfor}`
 }
 
@@ -536,9 +536,9 @@ test "backtick_m3_for_loop_basic" {
 
 // Text before and after the for-block flows in order.
 function bt_m3_for_text_around() -> string {
-    let xs = ["x", "y"]
+    own xs = ["x", "y"]
     `header
-${for (let v in xs)}${v}, ${endfor}done`
+${for (own v in xs)}${v}, ${endfor}done`
 }
 
 test "backtick_m3_for_loop_with_text_around" {
@@ -546,7 +546,7 @@ test "backtick_m3_for_loop_with_text_around" {
 }
 
 function bt_m3_if_true() -> string {
-    let logged_in = true
+    own logged_in = true
     `${if (logged_in)}welcome${endif}`
 }
 
@@ -555,7 +555,7 @@ test "backtick_m3_if_block_tag_true_branch" {
 }
 
 function bt_m3_if_false() -> string {
-    let logged_in = false
+    own logged_in = false
     `${if (logged_in)}welcome${endif}!`
 }
 
@@ -576,9 +576,9 @@ test "backtick_m3_if_else_chain" {
 }
 
 function bt_m3_nested_for_in_if() -> string {
-    let xs = ["a", "b"]
-    let show = true
-    `${if (show)}${for (let x in xs)}- ${x}
+    own xs = ["a", "b"]
+    own show = true
+    `${if (show)}${for (own x in xs)}- ${x}
 ${endfor}${endif}`
 }
 
@@ -587,8 +587,8 @@ test "backtick_m3_nested_for_in_if" {
 }
 
 function bt_m3_for_interp_body() -> string {
-    let xs = [1, 2, 3]
-    `${for (let x in xs)}${x},${endfor}`
+    own xs = [1, 2, 3]
+    `${for (own x in xs)}${x},${endfor}`
 }
 
 test "backtick_m3_for_with_interp_in_body" {
@@ -600,9 +600,9 @@ test "backtick_m3_for_with_interp_in_body" {
 // Case 1: `${for}` and `${endfor}` alone on their lines, body line indented.
 // Each iteration emits the indented body plus a trailing newline.
 function bt_m3_ws_case1() -> string {
-    let names = ["a", "b", "c"]
+    own names = ["a", "b", "c"]
     `
-${for (let n in names)}
+${for (own n in names)}
   - ${n}
 ${endfor}
 `
@@ -614,8 +614,8 @@ test "backtick_m3_ws_case1_items_on_own_lines" {
 
 // Case 2: all tags inline — mid-line, so they consume nothing.
 function bt_m3_ws_case2() -> string {
-    let names = ["a", "b", "c"]
-    `${for (let n in names)}${n}${endfor}`
+    own names = ["a", "b", "c"]
+    `${for (own n in names)}${n}${endfor}`
 }
 
 test "backtick_m3_ws_case2_inline_concatenation" {
@@ -624,9 +624,9 @@ test "backtick_m3_ws_case2_inline_concatenation" {
 
 // Case 3: a blank line inside the body becomes a separator.
 function bt_m3_ws_case3() -> string {
-    let names = ["a", "b", "c"]
+    own names = ["a", "b", "c"]
     `
-${for (let n in names)}
+${for (own n in names)}
 - ${n}
 
 ${endfor}
@@ -685,14 +685,14 @@ class Group {
 }
 
 function bt_m3_ws_case8() -> string {
-    let groups = [
+    own groups = [
         Group { name: "Fruits", items: ["apple", "banana"] },
         Group { name: "Drinks", items: ["coffee"] },
     ]
     `
-${for (let g in groups)}
+${for (own g in groups)}
 Group: ${g.name}
-${for (let i in g.items)}
+${for (own i in g.items)}
   - ${i}
 ${endfor}
 ${endfor}
@@ -707,8 +707,8 @@ test "backtick_m3_ws_case8_nested_loops_preserving_structure" {
 
 // Zero iterations → the accumulator stays empty; surrounding text still flows.
 function bt_m3_for_empty_collection() -> string {
-    let xs: string[] = []
-    `before|${for (let x in xs)}- ${x}
+    own xs: string[] = []
+    `before|${for (own x in xs)}- ${x}
 ${endfor}|after`
 }
 
@@ -719,8 +719,8 @@ test "backtick_m3_for_loop_over_empty_collection" {
 // A for-block with nothing between its tags contributes the empty string, even
 // with N iterations.
 function bt_m3_for_empty_body() -> string {
-    let xs = [1, 2, 3]
-    `[${for (let _x in xs)}${endfor}]`
+    own xs = [1, 2, 3]
+    `[${for (own _x in xs)}${endfor}]`
 }
 
 test "backtick_m3_for_loop_empty_body" {
@@ -729,7 +729,7 @@ test "backtick_m3_for_loop_empty_body" {
 
 // The collection expression is an inline array literal.
 function bt_m3_for_array_literal() -> string {
-    `${for (let n in [10, 20, 30])}${n} ${endfor}`
+    `${for (own n in [10, 20, 30])}${n} ${endfor}`
 }
 
 test "backtick_m3_for_loop_over_array_literal" {
@@ -739,7 +739,7 @@ test "backtick_m3_for_loop_over_array_literal" {
 // BEP §4: the C-style `for (init; cond; step)` header is accepted in `${for}`
 // — the same headers as the host `for`, not just the iterator form.
 function bt_cstyle_for_basic() -> string {
-    `${for (let i = 0; i < 3; i += 1)}[${i}]${endfor}`
+    `${for (own i = 0; i < 3; i += 1)}[${i}]${endfor}`
 }
 
 test "backtick_cstyle_for_basic" {
@@ -748,8 +748,8 @@ test "backtick_cstyle_for_basic" {
 
 // The C-style header reads an enclosing local in its condition.
 function bt_cstyle_for_outer_local() -> string {
-    let n = 4
-    `${for (let i = 0; i < n; i += 1)}${i},${endfor}`
+    own n = 4
+    `${for (own i = 0; i < n; i += 1)}${i},${endfor}`
 }
 
 test "backtick_cstyle_for_bound_by_outer_local" {
@@ -757,7 +757,7 @@ test "backtick_cstyle_for_bound_by_outer_local" {
 }
 
 function bt_cstyle_for_step_two() -> string {
-    `${for (let i = 0; i < 6; i += 2)}${i} ${endfor}`
+    `${for (own i = 0; i < 6; i += 2)}${i} ${endfor}`
 }
 
 test "backtick_cstyle_for_step_by_two" {
@@ -767,7 +767,7 @@ test "backtick_cstyle_for_step_by_two" {
 // If-chain inside a for-body. The flag comes from an outer scope so the
 // condition doesn't have to resolve against the for-binding's element type.
 function bt_m3_nested_if_in_for_go(flag: bool, xs: string[]) -> string {
-    `${for (let x in xs)}${if (flag)}+${x}${else}-${x}${endif} ${endfor}`
+    `${for (own x in xs)}${if (flag)}+${x}${else}-${x}${endif} ${endfor}`
 }
 
 function bt_m3_nested_if_in_for() -> string {
@@ -781,9 +781,9 @@ test "backtick_m3_nested_if_in_for" {
 // Case 4: a blank line between the for-block and a trailing Footer paragraph
 // stays in the output.
 function bt_m3_ws_case4() -> string {
-    let names = ["a", "b", "c"]
+    own names = ["a", "b", "c"]
     `
-${for (let n in names)}
+${for (own n in names)}
 - ${n}
 ${endfor}
 
@@ -812,10 +812,10 @@ test "backtick_m3_ws_case5_conditional_inline" {
 // and a suffix on the same line is mid-line, so the leading 4 spaces stay in
 // the output as literal text.
 function bt_m3_ws_mid_line_indented_for() -> string {
-    let names = ["a", "b", "c"]
+    own names = ["a", "b", "c"]
     `
 Prefix:
-    ${for (let n in names)}${n} ${endfor}Suffix
+    ${for (own n in names)}${n} ${endfor}Suffix
 `
 }
 
@@ -828,8 +828,8 @@ test "backtick_m3_ws_mid_line_indented_for_keeps_indent_literal" {
 // newline. `${endfor}` is followed by `done` on the same line, so it is
 // mid-line and consumes nothing.
 function bt_m3_ws_tag_at_literal_start() -> string {
-    let xs = ["x", "y"]
-    `${for (let n in xs)}
+    own xs = ["x", "y"]
+    `${for (own n in xs)}
 ${n}
 ${endfor}done`
 }
@@ -838,16 +838,16 @@ test "backtick_m3_ws_tag_at_literal_start" {
     assert.equal(bt_m3_ws_tag_at_literal_start(), "x\ny\ndone")
 }
 
-// The for-binding shadows an outer `let x` for the duration of the loop.
-function bt_m3_for_shadows_outer_let() -> string {
-    let x = "OUTER"
-    let xs = ["a", "b"]
-    let inner = `${for (let x in xs)}${x},${endfor}`
+// The for-binding shadows an outer `own x` for the duration of the loop.
+function bt_m3_for_shadows_outer_own() -> string {
+    own x = "OUTER"
+    own xs = ["a", "b"]
+    own inner = `${for (own x in xs)}${x},${endfor}`
     inner + "|" + x
 }
 
-test "backtick_m3_for_loop_shadows_outer_let" {
-    assert.equal(bt_m3_for_shadows_outer_let(), "a,b,|OUTER")
+test "backtick_m3_for_loop_shadows_outer_own" {
+    assert.equal(bt_m3_for_shadows_outer_own(), "a,b,|OUTER")
 }
 
 // `&&` / `||` / comparison in a block-tag condition.
@@ -866,7 +866,7 @@ test "backtick_m3_if_with_complex_condition" {
 
 // An if-block whose true branch contains a for-loop.
 function bt_m3_for_inside_if_render(show: bool, xs: string[]) -> string {
-    `${if (show)}${for (let x in xs)}<${x}>${endfor}${else}hidden${endif}`
+    `${if (show)}${for (own x in xs)}<${x}>${endfor}${else}hidden${endif}`
 }
 
 function bt_m3_for_inside_if() -> string {
@@ -893,8 +893,8 @@ test "backtick_m3_block_tag_directly_after_interp" {
 
 // `${if (c)}${endif}` with no body content — both branches empty.
 function bt_m3_if_empty_true_body() -> string {
-    let yes = true
-    let no = false
+    own yes = true
+    own no = false
     `[${if (yes)}${endif}|${if (no)}should_not_appear${endif}]`
 }
 
@@ -904,7 +904,7 @@ test "backtick_m3_if_empty_true_body" {
 
 // An entire for-block as the body of an else-branch.
 function bt_m3_if_else_branch_for_render(empty: bool, xs: string[]) -> string {
-    `${if (empty)}<none>${else}${for (let x in xs)}${x},${endfor}${endif}`
+    `${if (empty)}<none>${else}${for (own x in xs)}${x},${endfor}${endif}`
 }
 
 function bt_m3_if_else_branch_for() -> string {
@@ -919,9 +919,9 @@ test "backtick_m3_if_else_one_branch_has_for" {
 // name: if it did, the inner `${__m3_for}` would see the growing string
 // instead of "OUTER".
 function bt_m3_for_accumulator_no_capture() -> string {
-    let __m3_for = "OUTER"
-    let xs = ["a", "b"]
-    `${for (let x in xs)}<${x}:${__m3_for}>${endfor}`
+    own __m3_for = "OUTER"
+    own xs = ["a", "b"]
+    `${for (own x in xs)}<${x}:${__m3_for}>${endfor}`
 }
 
 test "backtick_m3_for_accumulator_does_not_capture_user_binding" {
@@ -959,7 +959,7 @@ test "backtick_multi_tick_ladder_preserves_inner_ticks_at_runtime" {
 // ran, so the dedent's trailing trim ate it and a newline-terminated file came
 // out without its newline.
 function bt_keeps_trailing_escaped_newline() -> string {
-    let host = "alpha"
+    own host = "alpha"
     `${host}\n`
 }
 

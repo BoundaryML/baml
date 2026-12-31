@@ -23,7 +23,7 @@ item_locs! {
     EnumLoc,
     InterfaceLoc,
     TypeAliasLoc,
-    LetLoc,
+    GlobalLoc,
     /// An `implements` block, in-body or out-of-body. Impls are not
     /// name-addressable, so this is intentionally absent from `Definition`.
     ImplLoc,
@@ -32,7 +32,7 @@ item_locs! {
 /// A reference to a possibly-external declaration, algebraic over PROVENANCE.
 ///
 /// Every entity kind that can arrive from outside the compiling database's
-/// sources (functions, classes, enums, interfaces, impls, type aliases, lets) is
+/// sources (functions, classes, enums, interfaces, impls, type aliases, globals) is
 /// referenced through this ONE shape rather than through partial
 /// `*Loc`-keyed maps whose live-only domain a reader cannot see. The variant
 /// determines which questions are even answerable:

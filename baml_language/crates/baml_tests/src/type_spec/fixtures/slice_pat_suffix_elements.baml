@@ -3,17 +3,17 @@ class SrpWrap {
     inner: int[]
 }
 function srp_suffix(p: SrpWrap | int[]) -> int throws never {
-    let r = match (p) {
+    own r = match (p) {
      // ^ int
-        SrpWrap { inner: [.., let v: int, _] } | [_, let v: int, ..] => v,
+        own SrpWrap { inner: [.., v: int, _] } | [_, v: int, ..] => v,
         _ => 0
     }
     r
 }
 function srp_nested(v: int[][]) -> int throws never {
-    let r = match (v) {
+    own r = match (v) {
      // ^ int
-        [.., [_, let x, ..]] => x,
+        own [.., [_, x, ..]] => x,
         _ => 0
     }
     r

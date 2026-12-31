@@ -10,7 +10,7 @@ enum EvShape {
 }
 
 function pick() -> EvShape throws never {
-    let s = EvShape.Rectangle;
+    own s = EvShape.Rectangle;
      // ^ user.EvShape
     s
 }

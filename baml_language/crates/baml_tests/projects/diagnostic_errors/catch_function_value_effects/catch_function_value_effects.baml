@@ -12,7 +12,7 @@ function relay<T, E>(body: () -> T throws E) -> T throws E {
 function relay_of_function_value(body: () -> int throws string) -> int {
     relay(body) catch_all (error) {
         _ => {
-            let probe: int = error;
+            own probe: int = error;
             probe
         },
     }
@@ -23,7 +23,7 @@ function relay_of_function_value(body: () -> int throws string) -> int {
 function timeout_of_function_value(body: () -> int throws string) -> int {
     baml.future.with_timeout(baml.time.Duration.from_seconds(30), body) catch_all (error) {
         _ => {
-            let probe: int = error;
+            own probe: int = error;
             probe
         },
     }
@@ -33,7 +33,7 @@ function timeout_of_function_value(body: () -> int throws string) -> int {
 function timeout_of_open_function_value(body: () -> int throws unknown) -> int {
     baml.future.with_timeout(baml.time.Duration.from_seconds(30), body) catch_all (error) {
         _ => {
-            let probe: int = error;
+            own probe: int = error;
             probe
         },
     }
@@ -53,7 +53,7 @@ function timeout_of_lambda() -> int {
         throw "boom"
     }) catch_all (error) {
         _ => {
-            let probe: int = error;
+            own probe: int = error;
             probe
         },
     }
@@ -69,7 +69,7 @@ function pass_through<F>(value: F) -> F {
 function relay_of_function_value_behind_a_generic_call(body: () -> int throws string) -> int {
     relay(pass_through(body)) catch_all (error) {
         _ => {
-            let probe: int = error;
+            own probe: int = error;
             probe
         },
     }

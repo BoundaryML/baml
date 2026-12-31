@@ -12,7 +12,7 @@ function lookup(m: map<(string,), int>) -> int {
 }
 
 function local_map() -> int {
-    let m: map<(int, bool), int> = {};
+    own m: map<(int, bool), int> = {};
     0
 }
 

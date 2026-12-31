@@ -14,7 +14,7 @@ class OfpAccount {
 // The lambda's own bindings and arithmetic.
 function ofp_lambda_default_locals(
     x: int,
-    f: (int) -> int throws never = (q: int) -> int { let w = q + 1; w * 2 },
+    f: (int) -> int throws never = (q: int) -> int { own w = q + 1; w * 2 },
 ) -> int {
     f(x)
 }
@@ -24,7 +24,7 @@ function ofp_lambda_default_method(
     account: OfpAccount,
     f: (OfpAccount) -> int throws never = (a: OfpAccount) -> int { a.peek() },
 ) -> int {
-    let unrelated = account.overdrawn();
+    own unrelated = account.overdrawn();
     f(account) - unrelated - 1
 }
 
@@ -33,8 +33,8 @@ function ofp_lambda_default_arithmetic(
     x: int,
     f: (int) -> int throws never = (q: int) -> int { q + 3 },
 ) -> int {
-    let half = 1.5;
-    let whole = half + 2.5;
+    own half = 1.5;
+    own whole = half + 2.5;
     if (whole > 3.5) { f(x) } else { 0 }
 }
 
@@ -57,7 +57,7 @@ class OfpScaler {
     function scale(
         self,
         x: int,
-        f: (int) -> int throws never = (q: int) -> int { let w = q * 10; w + 1 },
+        f: (int) -> int throws never = (q: int) -> int { own w = q * 10; w + 1 },
     ) -> int {
         f(x)
     }

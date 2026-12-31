@@ -2,9 +2,9 @@
 // void, so nothing back-propagates into the empty list's element var -
 // only `xs.push(1)`'s argument bound resolves it.
 function f() -> void {
-    let xs = [];
+    own xs = [];
     xs.push(1);
-    let ys = xs;
+    own ys = xs;
      // ^^ int[]
     ys;
 }

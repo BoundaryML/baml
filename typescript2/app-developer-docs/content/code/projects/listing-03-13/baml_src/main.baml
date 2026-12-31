@@ -18,8 +18,8 @@ function named_arguments() -> int {
 
 function sum(values: int[]) -> int {
     // docs:start loop
-    let total = 0;
-    for (let value in values) { // Values
+    own total = 0;
+    for (own value in values) { // Values
         total = total + value;
     }
     // docs:end loop
@@ -28,7 +28,7 @@ function sum(values: int[]) -> int {
 
 function choose_model(tokens: int) -> string {
     // docs:start condition
-    let model = if (tokens <= 8_000) {
+    own model = if (tokens <= 8_000) {
         "mini"
     } else {
         "standard"

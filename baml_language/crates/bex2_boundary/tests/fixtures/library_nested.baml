@@ -12,7 +12,7 @@ function make_scaler(f: int) -> Scaler throws never {
 }
 
 function apply_scaler(s: Scaler, x: int) -> int {
-    let g = s.scale;
+    own g = s.scale;
     g(x)
 }
 
@@ -22,10 +22,10 @@ function make_fns(n: int) -> ((int) -> int throws never)[] throws never {
 
 // The sum of every function applied to `x`.
 function apply_all(fs: ((int) -> int throws never)[], x: int) -> int {
-    let total = 0;
-    let i = 0;
+    own total = 0;
+    own i = 0;
     while (i < fs.length()) {
-        let f = fs[i];
+        own f = fs[i];
         total += f(x);
         i += 1;
     }
@@ -48,14 +48,14 @@ function make_maybe(with_fn: bool) -> MaybeFn throws never {
 function run_maybe(m: MaybeFn, x: int) -> int {
     match (m.f) {
         null => -1,
-        let g: (int) -> int throws never => g(x),
+        own g: (int) -> int throws never => g(x),
     }
 }
 
 // The same closure under `unknown` (first) and under its function type
 // (second): one handle, which gains the signature at the second crossing.
 function same_fn_twice(n: int) -> (unknown, (int) -> int throws never) throws never {
-    let f = (x: int) -> int { x + n };
+    own f = (x: int) -> int { x + n };
     (f, f)
 }
 
@@ -97,10 +97,10 @@ function make_reader(src: string) -> baml.csv.Reader {
 
 // The records left in `r` (a skipped one calls `on_skip`).
 function count_records(r: baml.csv.Reader) -> int {
-    let n = 0;
+    own n = 0;
     while (true) {
         match (r.next()) {
-            let _rec: baml.csv.Record => { n += 1; },
+            own _rec: baml.csv.Record => { n += 1; },
             _ => { break; },
         }
     }
@@ -117,7 +117,7 @@ function hof(cb: (f: (x: int) -> int throws never) -> int) -> int {
 
 /// A host factory returns a host function that BAML then calls.
 function call_returned_callback(factory: () -> ((int) -> string throws never) throws never, x: int) -> string {
-    let callback = factory();
+    own callback = factory();
     callback(x)
 }
 
@@ -125,8 +125,8 @@ function call_returned_callback_in_list(
     factory: () -> (((int) -> string throws never)[]) throws never,
     x: int,
 ) -> string {
-    let callbacks = factory();
-    let first = callbacks[0];
+    own callbacks = factory();
+    own first = callbacks[0];
     first(x)
 }
 
@@ -137,7 +137,7 @@ function hof2(cb: (g: (f: (x: int) -> int throws never) -> int throws never) -> 
 
 /// One closure passed twice in one host call: one handle.
 function hof_twice(cb: (f: (x: int) -> int throws never, g: (x: int) -> int throws never) -> int throws never) -> int {
-    let h = (x: int) -> int { x + 1 };
+    own h = (x: int) -> int { x + 1 };
     cb(h, h)
 }
 

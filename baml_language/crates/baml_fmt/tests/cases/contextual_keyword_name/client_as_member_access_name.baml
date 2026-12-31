@@ -3,6 +3,6 @@ class Agent {
 }
 
 function f(a: Agent) -> string? {
-    let c = a.client;
+    own c = a.client;
     c
 }

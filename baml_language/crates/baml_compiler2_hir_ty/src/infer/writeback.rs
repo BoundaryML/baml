@@ -315,7 +315,7 @@ impl<'db> InferenceContext<'db> {
     /// The quiescence fallback for a value class whose evidence CONFLICTS -
     /// ground lower bounds with no common candidate (BAML builds no union
     /// join from evidence) - but whose demands admit every one of them: the
-    /// minimum upper is the solution the expectation pins (`let r: int |
+    /// minimum upper is the solution the expectation pins (`own r: int |
     /// string = pick(1, "s")`). A tier of the fulfillment loop that runs
     /// only at quiescence, so it decides nothing inference could still
     /// decide; the loop then re-runs every goal against the decision (an
@@ -694,7 +694,7 @@ impl<'db> InferenceContext<'db> {
     /// solving can decide. The unsolved vars are skolemized (rigid
     /// placeholders - the leak-check discipline), so a pair fails only when
     /// no substitution could satisfy it: a definite mismatch, reported at
-    /// the expr that deposited it (`let m = []; m = {}` - the heads clash
+    /// the expr that deposited it (`own m = []; m = {}` - the heads clash
     /// whatever the elements become). Projection pairs stay undecidable
     /// (their bases never resolved) and drop, as do anchorless `VarBounds`
     /// flushes.
@@ -1369,7 +1369,7 @@ impl<'db> InferenceContext<'db> {
             } => {
                 let expected = self.plain_finalized(&expected);
                 let got = self.plain_finalized(&found);
-                // A hole in the pattern's type, `[..let r: (_)[]]`, was
+                // A hole in the pattern's type, `[..own r: (_)[]]`, was
                 // filled with what the pattern has to take.
                 if expected == got {
                     return None;
@@ -1400,9 +1400,9 @@ impl<'db> InferenceContext<'db> {
                     other_type: self.plain_finalized(&other),
                 },
             ),
-            PendingDiag::LetElseMustDiverge { expr, got } => TirDiagnostic::error(
+            PendingDiag::BindingElseMustDiverge { expr, got } => TirDiagnostic::error(
                 expr,
-                TirTypeError::LetElseMustDiverge {
+                TirTypeError::BindingElseMustDiverge {
                     got: self.plain_finalized(&got),
                 },
             ),

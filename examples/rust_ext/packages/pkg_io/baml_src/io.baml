@@ -29,33 +29,33 @@ rust class EchoServer {
 }
 
 function main(message: string = "ping-from-baml") -> string {
-    let store = FileStore.open_temp("baml-io-demo") catch (e) {
+    own store = FileStore.open_temp("baml-io-demo") catch (e) {
         IoError => {
             return "store error: " + e.message;
         },
     };
-    let rec = KvRecord {
+    own rec = KvRecord {
         key: "greeting",
         value: message,
         checksum: "demo",
     };
-    let bytes = store.write_record(rec) catch (e) {
+    own bytes = store.write_record(rec) catch (e) {
         IoError => {
             return "write error: " + e.message;
         },
     };
-    let loaded = store.read_record("greeting") catch (e) {
+    own loaded = store.read_record("greeting") catch (e) {
         IoError => {
             return "read error: " + e.message;
         },
     };
 
-    let srv = EchoServer.start("echo") catch (e) {
+    own srv = EchoServer.start("echo") catch (e) {
         IoError => {
             return "server error: " + e.message;
         },
     };
-    let reply = srv.roundtrip(loaded.value) catch (e) {
+    own reply = srv.roundtrip(loaded.value) catch (e) {
         IoError => {
             return "tcp error: " + e.message;
         },
@@ -65,14 +65,14 @@ function main(message: string = "ping-from-baml") -> string {
 }
 
 test "pkg_io performs async file JSON I/O and TCP loopback roundtrip" {
-    let store = FileStore.open_temp("baml-io-test") catch (e) {
+    own store = FileStore.open_temp("baml-io-test") catch (e) {
         _ => {
             assert.is_true(false);
             return;
         },
     };
 
-    let written = store.write_record(KvRecord {
+    own written = store.write_record(KvRecord {
         key: "release",
         value: "v2.1.0",
         checksum: "abc123",
@@ -84,7 +84,7 @@ test "pkg_io performs async file JSON I/O and TCP loopback roundtrip" {
     };
     assert.is_true(written > 0);
 
-    let loaded = store.read_record("release") catch (e) {
+    own loaded = store.read_record("release") catch (e) {
         _ => {
             assert.is_true(false);
             return;
@@ -94,7 +94,7 @@ test "pkg_io performs async file JSON I/O and TCP loopback roundtrip" {
     assert.equal(loaded.value, "v2.1.0");
     assert.equal(loaded.checksum, "abc123");
 
-    let srv = EchoServer.start("srv") catch (e) {
+    own srv = EchoServer.start("srv") catch (e) {
         _ => {
             assert.is_true(false);
             return;
@@ -102,7 +102,7 @@ test "pkg_io performs async file JSON I/O and TCP loopback roundtrip" {
     };
     assert.is_true(srv.port() > 0);
 
-    let reply = srv.roundtrip("hello-tcp") catch (e) {
+    own reply = srv.roundtrip("hello-tcp") catch (e) {
         _ => {
             assert.is_true(false);
             return;

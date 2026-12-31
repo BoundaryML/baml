@@ -4,7 +4,7 @@
 // eval.baml, and the guided tour of testsets in tests.baml.
 
 // Cheap + fast model for classification.
-const Mini = anthropic.Client.new(model = "claude-haiku-4-5", api_key = env.ANTHROPIC_API_KEY);
+global Mini = anthropic.Client.new(model = "claude-haiku-4-5", api_key = env.ANTHROPIC_API_KEY);
 
 type Label = "positive" | "negative" | "neutral";
 
@@ -15,7 +15,7 @@ class Verdict {
 
 // The function under test.
 function classify(text: string) -> Verdict {
-    let client = Mini;
+    own client = Mini;
     run(client, prompt`
         Classify the sentiment of the text below as positive, negative, or
         neutral. Sarcasm counts as the sentiment actually expressed, not the

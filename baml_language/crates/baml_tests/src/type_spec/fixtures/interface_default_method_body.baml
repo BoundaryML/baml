@@ -12,7 +12,7 @@ interface Store {
     function get(self) -> Self.Item throws never
 
     function pair(self) -> Self.Item[] throws never {
-        let a = self.get();
+        own a = self.get();
          // ^ (Self as user.Store).Item
         [a, self.get()]
     }
@@ -29,7 +29,7 @@ class IntStore {
 }
 
 function use_default(s: IntStore) -> int[] throws never {
-    let r = s.pair();
+    own r = s.pair();
      // ^ int[]
     r
 }

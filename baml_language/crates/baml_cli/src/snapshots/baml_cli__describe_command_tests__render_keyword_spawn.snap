@@ -5,7 +5,7 @@ expression: output
 spawn — Launches a concurrent task that runs in the background.
 
 Syntax:
-  let future = spawn {
+  own future = spawn {
     expensive_computation()
   }
-  let result = await future
+  own result = await future

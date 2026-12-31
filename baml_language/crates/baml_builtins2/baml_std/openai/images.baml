@@ -128,7 +128,7 @@ class ImageClient {
     /// ai.errors.InvalidRequest rather than a panic, so the caller's
     /// `catch_all` can fall back to another client.
     function resolved_api_key(self) -> string {
-        if let key: string = ai.wire.resolve_credential(self.api_key, "OPENAI_API_KEY") {
+        if own key: string = ai.wire.resolve_credential(self.api_key, "OPENAI_API_KEY") {
             return key;
         }
         throw ai.errors.InvalidRequest {

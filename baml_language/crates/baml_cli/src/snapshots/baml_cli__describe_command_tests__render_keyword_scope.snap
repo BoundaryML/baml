@@ -5,9 +5,9 @@ expression: output
 scope — A block that ends only when every task spawned in it has.
 
 Syntax:
-  let total = scope {
-    let a = spawn { load("a") };
-    let b = spawn { load("b") };
+  own total = scope {
+    own a = spawn { load("a") };
+    own b = spawn { load("b") };
     (await a) + (await b)
   };
 

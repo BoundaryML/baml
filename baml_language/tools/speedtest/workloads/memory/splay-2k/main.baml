@@ -8,41 +8,41 @@ function payload(depth: int, tag: int) -> Payload {
   Payload { left: payload(depth - 1, tag), right: payload(depth - 1, tag), array: [], text: "" }
 }
 function splay(tree: SplayTree, key: int) -> int {
-  let start = tree.top;
+  own start = tree.top;
   if (start == null) { return 0; }
-  let dummy = SplayNode { key: 0, value: Payload { left: null, right: null, array: [], text: "" }, left: null, right: null };
-  let left = dummy;
-  let right = dummy;
-  let current = start;
+  own dummy = SplayNode { key: 0, value: Payload { left: null, right: null, array: [], text: "" }, left: null, right: null };
+  own left = dummy;
+  own right = dummy;
+  own current = start;
   while (true) {
     if (key < current.key) {
-      let cl = current.left;
+      own cl = current.left;
       if (cl == null) { break; }
       if (key < cl.key) {
         current.left = cl.right;
         cl.right = current;
         current = cl;
-        let next = current.left;
+        own next = current.left;
         if (next == null) { break; }
       }
       right.left = current;
       right = current;
-      let next = current.left;
+      own next = current.left;
       if (next == null) { break; }
       current = next;
     } else if (key > current.key) {
-      let cr = current.right;
+      own cr = current.right;
       if (cr == null) { break; }
       if (key > cr.key) {
         current.right = cr.left;
         cr.left = current;
         current = cr;
-        let next = current.right;
+        own next = current.right;
         if (next == null) { break; }
       }
       left.right = current;
       left = current;
-      let next = current.right;
+      own next = current.right;
       if (next == null) { break; }
       current = next;
     } else {
@@ -57,15 +57,15 @@ function splay(tree: SplayTree, key: int) -> int {
   0
 }
 function insert(tree: SplayTree, key: int, value: Payload) -> bool {
-  let t = tree.top;
+  own t = tree.top;
   if (t == null) {
     tree.top = SplayNode { key: key, value: value, left: null, right: null };
     return true;
   }
   splay(tree, key);
-  let r = tree.top;
+  own r = tree.top;
   if (r == null || r.key == key) { return false; }
-  let node = SplayNode { key: key, value: value, left: null, right: null };
+  own node = SplayNode { key: key, value: value, left: null, right: null };
   if (key > r.key) {
     node.left = r;
     node.right = r.right;
@@ -80,30 +80,30 @@ function insert(tree: SplayTree, key: int, value: Payload) -> bool {
 }
 function remove(tree: SplayTree, key: int) -> int {
   splay(tree, key);
-  let r = tree.top;
+  own r = tree.top;
   if (r == null || r.key != key) { return 0; }
-  let l = r.left;
+  own l = r.left;
   if (l == null) {
     tree.top = r.right;
   } else {
-    let rest = r.right;
+    own rest = r.right;
     tree.top = l;
     splay(tree, key);
-    let nr = tree.top;
+    own nr = tree.top;
     if (nr != null) { nr.right = rest; }
   }
   1
 }
 function greatest_less_than(tree: SplayTree, key: int) -> int {
   splay(tree, key);
-  let r = tree.top;
+  own r = tree.top;
   if (r == null) { return -1; }
   if (r.key < key) { return r.key; }
-  let l = r.left;
+  own l = r.left;
   if (l == null) { return -1; }
-  let cur: SplayNode = l;
+  own cur: SplayNode = l;
   while (true) {
-    let next = cur.right;
+    own next = cur.right;
     if (next == null) { break; }
     cur = next;
   }
@@ -115,32 +115,32 @@ function next_key(tree: SplayTree) -> int {
 }
 function insert_new(tree: SplayTree) -> int {
   while (true) {
-    let key = next_key(tree);
+    own key = next_key(tree);
     if (insert(tree, key, payload(4, key))) { return key; }
   }
   0
 }
 function main() -> int {
-  let tree = SplayTree { top: null, seed: 49734321 };
-  for (let i = 0; i < 2000; i += 1) { insert_new(tree); }
-  for (let i = 0; i < 4000; i += 1) {
-    let key = insert_new(tree);
-    let g = greatest_less_than(tree, key);
+  own tree = SplayTree { top: null, seed: 49734321 };
+  for (own i = 0; i < 2000; i += 1) { insert_new(tree); }
+  for (own i = 0; i < 4000; i += 1) {
+    own key = insert_new(tree);
+    own g = greatest_less_than(tree, key);
     if (g < 0) { remove(tree, key); } else { remove(tree, g); }
   }
-  let sum = 0;
-  let count = 0;
-  let stack: SplayNode[] = [];
-  let t = tree.top;
+  own sum = 0;
+  own count = 0;
+  own stack: SplayNode[] = [];
+  own t = tree.top;
   if (t != null) { stack.push(t); }
   while (stack.length() > 0) {
-    let n = stack.pop();
+    own n = stack.pop();
     if (n == null) { break; }
     count += 1;
     sum = (sum + n.key * 7 + n.value.text.length()) % 1000000007;
-    let l = n.left;
+    own l = n.left;
     if (l != null) { stack.push(l); }
-    let r = n.right;
+    own r = n.right;
     if (r != null) { stack.push(r); }
   }
   sum * 10000 + count

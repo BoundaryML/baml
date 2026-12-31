@@ -190,7 +190,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × non-exhaustive match on type (bool, bool); missing: (true, false)
     ╭─[tuples.baml:22:5]
  22 │ ╭─▶     match (a, b) {
- 23 │ │           (true, let _b: true) => 1,
+ 23 │ │           own (true, _b: true) => 1,
  24 │ │           (false, _) => 2,
  25 │ ╰─▶     }
     ╰────
@@ -199,9 +199,9 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[tuples.baml:30:9]
- 30 │         (let a, let b, let c) => a,
-    ·         ──────────┬──────────
-    ·                   ╰── expected `(int, int)`, found `(unknown, unknown, unknown)`
+ 30 │         own (a, b, c) => a,
+    ·         ──────┬──────
+    ·               ╰── expected `(int, int)`, found `(unknown, unknown, unknown)`
     ╰────
 
   [type] E0062
@@ -211,7 +211,7 @@ source: crates/baml_tests/src/generated_tests.rs
  36 │ ╭─▶     match (t) {
  37 │ │           (true, _) => 1,
  38 │ │           (false, (true, _)) => 2,
- 39 │ │           (false, (false, let _n: null)) => 3,
+ 39 │ │           own (false, (false, _n: null)) => 3,
  40 │ ╰─▶     }
     ╰────
 
@@ -220,8 +220,8 @@ source: crates/baml_tests/src/generated_tests.rs
   × mismatched types
     ╭─[tuples.baml:43:57]
  43 │ ╭─▶ function existing_tuple_not_widened() -> (int?, string) {
- 44 │ │       let t: (int, string) = (1, "a");
- 45 │ │       let fresh: (int?, string) = (1, "a");
+ 44 │ │       own t: (int, string) = (1, "a");
+ 45 │ │       own fresh: (int?, string) = (1, "a");
  46 │ │       t
  47 │ ├─▶ }
     · ╰──── expected `(int | null, string)`, found `(int, string)`
@@ -271,7 +271,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[tuples.baml:73:45]
- 73 │     let b: (int?, string) | (string, int) = (1, "a");
+ 73 │     own b: (int?, string) | (string, int) = (1, "a");
     ·                                             ────┬───
     ·                                                 ╰── expected `(string, int) | (int | null, string)`, found `(int, string)`
     ╰────
@@ -296,7 +296,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × this pattern tests whether the tuple's type is `(0, 0)`, which can never match a `(int, int)`; to compare values use `==`, or add a binding or `_` to destructure the tuple
     ╭─[tuples.baml:90:16]
- 90 │         let z: (0, 0) => true,
+ 90 │         own z: (0, 0) => true,
     ·                ──────
     ╰────
 
@@ -304,7 +304,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unreachable arm
     ╭─[tuples.baml:90:26]
- 90 │         let z: (0, 0) => true,
+ 90 │         own z: (0, 0) => true,
     ·                          ────
     ╰────
 
@@ -312,7 +312,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × this pattern tests whether the tuple's type is `TpZeroPair`, which can never match a `(int, int)`; to compare values use `==`, or add a binding or `_` to destructure the tuple
     ╭─[tuples.baml:91:16]
- 91 │         let a: TpZeroPair => true,
+ 91 │         own a: TpZeroPair => true,
     ·                ──────────
     ╰────
 
@@ -320,7 +320,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unreachable arm
     ╭─[tuples.baml:91:30]
- 91 │         let a: TpZeroPair => true,
+ 91 │         own a: TpZeroPair => true,
     ·                              ────
     ╰────
 
@@ -370,7 +370,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
      ╭─[tuples.baml:129:44]
- 129 │         (let n: int, _) => tp_takes_narrow(t),
+ 129 │         own (n: int, _) => tp_takes_narrow(t),
      ·                                            ┬
      ·                                            ╰── expected `(int, bool)`, found `(int, bool) | (int | null, bool)`
      ╰────
@@ -379,7 +379,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
      ╭─[tuples.baml:136:44]
- 136 │         (let n: int, _) => tp_takes_narrow(t),
+ 136 │         own (n: int, _) => tp_takes_narrow(t),
      ·                                            ┬
      ·                                            ╰── expected `(int, bool)`, found `(int, bool) | (T, bool)`
      ╰────
@@ -388,7 +388,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
      ╭─[tuples.baml:143:44]
- 143 │         (let n: int, _) => tp_takes_narrow(t),
+ 143 │         own (n: int, _) => tp_takes_narrow(t),
      ·                                            ┬
      ·                                            ╰── expected `(int, bool)`, found `(int | string, bool)`
      ╰────
@@ -396,10 +396,10 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
-     ╭─[tuples.baml:152:45]
- 152 │         (let a, let b) => tp_takes_unknowns(v),
-     ·                                             ┬
-     ·                                             ╰── expected `(unknown, unknown)`, found `unknown`
+     ╭─[tuples.baml:152:41]
+ 152 │         own (a, b) => tp_takes_unknowns(v),
+     ·                                         ┬
+     ·                                         ╰── expected `(unknown, unknown)`, found `unknown`
      ╰────
 
   [type] E0062
@@ -409,7 +409,7 @@ source: crates/baml_tests/src/generated_tests.rs
  160 │ ╭─▶     match (bits) {
  161 │ │           null => 0,
  162 │ │           (true, _) => 1,
- 163 │ │           (false, let _rest: null) => 2,
+ 163 │ │           own (false, _rest: null) => 2,
  164 │ ╰─▶     }
      ╰────
 
@@ -425,31 +425,31 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0002
 
   × unresolved type: a
-     ╭─[tuples.baml:179:10]
- 179 │     let (a, b) = pair;
+     ╭─[tuples.baml:180:10]
+ 180 │         (a, b) => 0,
      ·          ─
      ╰────
 
   [type] E0002
 
   × unresolved type: a
-     ╭─[tuples.baml:179:10]
- 179 │     let (a, b) = pair;
+     ╭─[tuples.baml:180:10]
+ 180 │         (a, b) => 0,
      ·          ─
      ╰────
 
   [type] E0002
 
   × unresolved type: b
-     ╭─[tuples.baml:179:13]
- 179 │     let (a, b) = pair;
+     ╭─[tuples.baml:180:13]
+ 180 │         (a, b) => 0,
      ·             ─
      ╰────
 
   [type] E0002
 
   × unresolved type: b
-     ╭─[tuples.baml:179:13]
- 179 │     let (a, b) = pair;
+     ╭─[tuples.baml:180:13]
+ 180 │         (a, b) => 0,
      ·             ─
      ╰────

@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: Self
     ╭─[main.baml:24:20]
- 24 │             let s: Self => "self",
+ 24 │             own s: Self => "self",
     ·                    ────
     ╰────
 
@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: Self
     ╭─[main.baml:32:16]
- 32 │         let a: Self = other;
+ 32 │         own a: Self = other;
     ·                ────
     ╰────
 
@@ -30,7 +30,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: Self
     ╭─[main.baml:37:24]
- 37 │             let s: Box<Self> => 1,
+ 37 │             own s: Box<Self> => 1,
     ·                        ────
     ╰────
 

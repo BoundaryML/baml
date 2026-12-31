@@ -5,10 +5,10 @@ type JsonTree = int | JsonTree[]
 
 function rj_sum(t: JsonTree) -> int {
     match (t) {
-        let n: int => n,
-        let arr: JsonTree[] => {
-            let total = 0;
-            for (let child in arr) {
+        own n: int => n,
+        own arr: JsonTree[] => {
+            own total = 0;
+            for (own child in arr) {
                 total += rj_sum(child);
             }
             total
@@ -29,6 +29,6 @@ test "decoded_bare_int" {
 }
 
 test "decoded_value_is_a_member_of_the_alias" {
-    let parsed: unknown = baml.json.decode<JsonTree>("[1, [2, 3]]");
+    own parsed: unknown = baml.json.decode<JsonTree>("[1, [2, 3]]");
     assert.is_true(parsed is JsonTree)
 }

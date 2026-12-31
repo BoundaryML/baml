@@ -14,7 +14,7 @@ use crate::{
     error::ParseError,
     expr::{Restrictions, at_expression_start, expr, expr_from, if_after_cond},
     items::{RawStringFix, report_escape_issues_from},
-    lookahead::{binding_intro_at, matching_close},
+    lookahead::{at_binding, at_sig, matching_close},
     parser::{Parse, Parser},
     stmts::{body_lines, for_header},
 };
@@ -143,7 +143,7 @@ fn stray_tag(p: &mut Parser<'_, '_>, open: Token!["${"], message: &str) -> Id<Bo
 fn interpolation(p: &mut Parser<'_, '_>, open: Token!["${"]) -> AnyTemplatePart {
     let mark = Mark::of(open);
     let first = if p.cur.at(TokenKind::If)
-        && !binding_intro_at(p.cur, 1)
+        && !at_binding(at_sig(p.cur, p.cur.pos() + 1))
         && let Some(kw) = p.cur.eat::<kw::If>()
     {
         let cond = if at_expression_start(p.cur) {

@@ -6,7 +6,7 @@
 // docs:endmeta
 // docs:start all
 function main() -> int {
-    let remaining = 8_000;
+    own remaining = 8_000;
     remaining = "spent";
     remaining
 }

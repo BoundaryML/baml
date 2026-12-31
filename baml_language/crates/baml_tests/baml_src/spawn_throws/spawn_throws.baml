@@ -21,7 +21,7 @@ function boom_io() -> int throws baml.errors.Io {
 // returns `int` on success and the catch arm returns `string`, we catch from
 // the test block directly (avoids the mixed-type branch problem).
 function await_uncaught_spawns_io_fn() -> int throws baml.errors.Io {
-    let f = spawn { boom_io() };
+    own f = spawn { boom_io() };
     await f
 }
 
@@ -34,7 +34,7 @@ function boom_io_x() -> int throws baml.errors.Io {
 }
 
 function await_rethrows_caught_by_user_catch_fn() -> int {
-    let f = spawn { boom_io_x() };
+    own f = spawn { boom_io_x() };
     (await f) catch (e) { baml.errors.Io => 99 }
 }
 
@@ -49,7 +49,7 @@ test "await_rethrows_caught_by_user_catch" {
 // when this function's root completes must then find nothing (the stash entry is
 // gone) and return the caught value cleanly rather than double-surfacing.
 function caught_after_sleep_not_double_surfaced_fn() -> int {
-    let f = spawn { boom_io_x() };
+    own f = spawn { boom_io_x() };
     baml.sys.sleep(baml.time.Duration.from_milliseconds(30n));
     (await f) catch (e) { baml.errors.Io => 99 }
 }
@@ -66,7 +66,7 @@ test "caught_after_sleep_not_double_surfaced" {
 // the drain finds the stash entry already gone — returning the caught value
 // cleanly rather than re-surfacing an already-handled error.
 function racing_caught_not_double_surfaced_fn() -> int {
-    let f = spawn { boom_io_x() };
+    own f = spawn { boom_io_x() };
     (await f) catch (e) { baml.errors.Io => 99 }
 }
 
@@ -82,7 +82,7 @@ test "racing_caught_not_double_surfaced" {
 // EngineError that a `test` block cannot observe; it is covered by the Rust
 // engine tests in crates/baml_tests/tests/spawn_semantics.rs.)
 function racing_successful_spawn_returns_cleanly_fn() -> int {
-    let f = spawn { 42 };
+    own f = spawn { 42 };
     7
 }
 
@@ -91,12 +91,12 @@ test "racing_successful_spawn_returns_cleanly" {
 }
 
 function caught_not_preempted_by_unrelated_await_fn() -> int {
-    let failing = spawn { boom_io_x() };
-    let unrelated = spawn {
+    own failing = spawn { boom_io_x() };
+    own unrelated = spawn {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
         7
     };
-    let _ = await unrelated;
+    own _ = await unrelated;
     (await failing) catch (e) {
         baml.errors.Io => 99
     }
@@ -124,10 +124,10 @@ function start_failing() -> baml.future.Future<int, string> {
 }
 
 function returned_future_not_preempted_fn() -> int {
-    let failing = start_failing();
-    let unrelated = spawn { slow_seven() };
-    let _ = await unrelated;
-    (await failing) catch (e) { let e => 99 }
+    own failing = start_failing();
+    own unrelated = spawn { slow_seven() };
+    own _ = await unrelated;
+    (await failing) catch (e) { own e => 99 }
 }
 
 test "returned_future_not_preempted_by_unrelated_await" {
@@ -135,10 +135,10 @@ test "returned_future_not_preempted_by_unrelated_await" {
 }
 
 function contained_future_not_preempted_fn() -> int {
-    let futures = [spawn { boom_string() }];
-    let unrelated = spawn { slow_seven() };
-    let _ = await unrelated;
-    (await futures[0]) catch (e) { let e => 99 }
+    own futures = [spawn { boom_string() }];
+    own unrelated = spawn { slow_seven() };
+    own _ = await unrelated;
+    (await futures[0]) catch (e) { own e => 99 }
 }
 
 test "contained_future_not_preempted_by_unrelated_await" {
@@ -152,16 +152,16 @@ class RethrowProgress {
 // Records that the unrelated `await` returned before `failing` is awaited, so an
 // error delivered early at the unrelated `await` cannot pass for the rethrow.
 function rethrow_after_unrelated_await(progress: RethrowProgress) -> int throws string {
-    let failing = spawn { boom_string() };
-    let unrelated = spawn { slow_seven() };
-    let _ = (await unrelated) catch (e) { baml.errors.Io => 0 };
+    own failing = spawn { boom_string() };
+    own unrelated = spawn { slow_seven() };
+    own _ = (await unrelated) catch (e) { baml.errors.Io => 0 };
     progress.passed_unrelated_await = true;
     await failing
 }
 
 function rethrown_error_not_preempted_fn() -> int {
-    let progress = RethrowProgress { passed_unrelated_await: false };
-    let caught = rethrow_after_unrelated_await(progress) catch (e) { let e: string => 99 };
+    own progress = RethrowProgress { passed_unrelated_await: false };
+    own caught = rethrow_after_unrelated_await(progress) catch (e) { own e: string => 99 };
     if (progress.passed_unrelated_await) { caught } else { -1 }
 }
 
@@ -178,10 +178,10 @@ function forty_two_unless(fail: bool) -> int throws string {
 }
 
 function combinator_not_preempted_fn() -> int {
-    let futures = [spawn { boom_string() }, spawn { forty_two_unless(false) }];
-    let unrelated = spawn { slow_seven() };
-    let _ = await unrelated;
-    await baml.future.any(futures) catch (e) { let e => -1 }
+    own futures = [spawn { boom_string() }, spawn { forty_two_unless(false) }];
+    own unrelated = spawn { slow_seven() };
+    own _ = await unrelated;
+    await baml.future.any(futures) catch (e) { own e => -1 }
 }
 
 test "combinator_observation_not_preempted_by_unrelated_await" {
@@ -191,9 +191,9 @@ test "combinator_observation_not_preempted_by_unrelated_await" {
 // A child's error that a sibling task awaits and handles belongs to that
 // sibling: it must not also resurface at the spawner's `await` of the sibling.
 function handled_child_error_fn() -> int {
-    let f = spawn { boom_string() };
-    let g = spawn { (await f) catch (e) { let e => 7 } };
-    (await g) catch (e) { let e => -1 }
+    own f = spawn { boom_string() };
+    own g = spawn { (await f) catch (e) { own e => 7 } };
+    (await g) catch (e) { own e => -1 }
 }
 
 test "handled_child_error_does_not_resurface_at_spawner" {
@@ -203,9 +203,9 @@ test "handled_child_error_does_not_resurface_at_spawner" {
 // When the sibling rethrows, the spawner sees the error exactly once, through
 // the sibling's future.
 function rethrown_child_error_fn() -> int {
-    let f = spawn { boom_string() };
-    let g = spawn { (await f) catch (e) { let e => throw e } };
-    (await g) catch (e) { let e => 9 }
+    own f = spawn { boom_string() };
+    own g = spawn { (await f) catch (e) { own e => throw e } };
+    (await g) catch (e) { own e => 9 }
 }
 
 test "rethrown_child_error_arrives_via_consumer" {
@@ -220,9 +220,9 @@ function boom_string_slowly() -> int throws string {
 }
 
 function handled_slow_child_error_fn() -> int {
-    let f = spawn { boom_string_slowly() };
-    let g = spawn { (await f) catch (e) { let e => 7 } };
-    (await g) catch (e) { let e => -1 }
+    own f = spawn { boom_string_slowly() };
+    own g = spawn { (await f) catch (e) { own e => 7 } };
+    (await g) catch (e) { own e => -1 }
 }
 
 test "handled_slow_child_error_does_not_resurface" {

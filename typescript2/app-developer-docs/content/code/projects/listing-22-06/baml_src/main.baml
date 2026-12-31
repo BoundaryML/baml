@@ -5,8 +5,8 @@ class Usage {
 }
 
 function total_tokens(usages: Usage[]) -> int {
-    let total = 0;
-    for let Usage { input, output } in usages {
+    own total = 0;
+    for own Usage { input, output } in usages {
         total += input + output;
     }
     total
@@ -20,9 +20,9 @@ class Step {
 }
 
 function step_names(first: Step?) -> string[] {
-    let names: string[] = [];
-    let current = first;
-    while let Step { name, next } = current {
+    own names: string[] = [];
+    own current = first;
+    while own Step { name, next } = current {
         names.push(name);
         current = next;
     }
@@ -32,7 +32,7 @@ function step_names(first: Step?) -> string[] {
 
 test "loop patterns" {
     assert.equal(total_tokens([Usage { input: 10, output: 2 }, Usage { input: 5, output: 1 }]), 18);
-    let plan = Step { name: "search", next: Step { name: "read", next: Step { name: "answer", next: null } } };
+    own plan = Step { name: "search", next: Step { name: "read", next: Step { name: "answer", next: null } } };
     assert.equal(step_names(plan), ["search", "read", "answer"]);
     assert.equal(step_names(null), [])
 }

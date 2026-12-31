@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unreachable arm
     ╭─[match_exhaustiveness.baml:19:23]
- 19 │         let n: int => "never reached"
+ 19 │         own n: int => "never reached"
     ·                       ───────────────
     ╰────
 
@@ -14,7 +14,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unreachable arm
     ╭─[match_exhaustiveness.baml:27:23]
- 27 │         let n: int => "unreachable 1",
+ 27 │         own n: int => "unreachable 1",
     ·                       ───────────────
     ╰────
 
@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unreachable arm
     ╭─[match_exhaustiveness.baml:28:23]
- 28 │         let m: int => "unreachable 2"
+ 28 │         own m: int => "unreachable 2"
     ·                       ───────────────
     ╰────
 
@@ -31,8 +31,8 @@ source: crates/baml_tests/src/generated_tests.rs
   × non-exhaustive match on type int; missing: _
     ╭─[match_exhaustiveness.baml:60:5]
  60 │ ╭─▶     match (x) {
- 61 │ │           let n: int if n > 0 => n * 2,
- 62 │ │           let n: int if n < 0 => n * -1
+ 61 │ │           own n: int if n > 0 => n * 2,
+ 62 │ │           own n: int if n < 0 => n * -1
  63 │ ╰─▶     }
     ╰────
 
@@ -194,8 +194,8 @@ source: crates/baml_tests/src/generated_tests.rs
   × non-exhaustive match on type Failure | Success | null; missing: null
      ╭─[match_exhaustiveness.baml:613:5]
  613 │ ╭─▶     match (dm) {
- 614 │ │           let s: Success => s.data,
- 615 │ │           let f: Failure => f.reason
+ 614 │ │           own s: Success => s.data,
+ 615 │ │           own f: Failure => f.reason
  616 │ ╰─▶     }
      ╰────
 
@@ -204,7 +204,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × non-exhaustive match on type int | string; missing: string
      ╭─[match_exhaustiveness.baml:638:5]
  638 │ ╭─▶     match (o) {
- 639 │ │           let i: int => "int"
+ 639 │ │           own i: int => "int"
  640 │ ╰─▶     }
      ╰────
 
@@ -213,7 +213,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × non-exhaustive match on type Failure | Success; missing: Failure { reason: _ }
      ╭─[match_exhaustiveness.baml:650:5]
  650 │ ╭─▶     match (r) {
- 651 │ │           let s: Success => s.data
+ 651 │ │           own s: Success => s.data
  652 │ ╰─▶     }
      ╰────
 
@@ -222,8 +222,8 @@ source: crates/baml_tests/src/generated_tests.rs
   × non-exhaustive match on type Failure | Pending | Success; missing: Pending { eta: _ }
      ╭─[match_exhaustiveness.baml:657:5]
  657 │ ╭─▶     match (r) {
- 658 │ │           let s: Success => s.data,
- 659 │ │           let f: Failure => f.reason
+ 658 │ │           own s: Success => s.data,
+ 659 │ │           own f: Failure => f.reason
  660 │ ╰─▶     }
      ╰────
 
@@ -262,7 +262,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × non-exhaustive match on type 200 | Success; missing: 200
      ╭─[match_exhaustiveness.baml:734:5]
  734 │ ╭─▶     match (x) {
- 735 │ │           let s: Success => s.data
+ 735 │ │           own s: Success => s.data
  736 │ ╰─▶     }
      ╰────
 
@@ -324,7 +324,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × non-exhaustive match on type Failure | Pending | Success; missing: Pending { eta: _ }
      ╭─[match_exhaustiveness.baml:793:5]
  793 │ ╭─▶     match (r) {
- 794 │ │           let x: Success | Failure => "not pending"
+ 794 │ │           own x: Success | Failure => "not pending"
  795 │ ╰─▶     }
      ╰────
 
@@ -348,7 +348,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unreachable arm
      ╭─[match_exhaustiveness.baml:836:27]
- 836 │         let f: Failure => 1
+ 836 │         own f: Failure => 1
      ·                           ─
      ╰────
 

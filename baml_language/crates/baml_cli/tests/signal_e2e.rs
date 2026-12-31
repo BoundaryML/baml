@@ -12,7 +12,7 @@ use std::{
 const SERVE_WITH_DEFER: &str = r#"
 function main() -> never {
     defer { baml.fs.write("cleanup", "ran") catch_all (_) { _ => null }; }
-    let server = baml.http.Server.bind("127.0.0.1:0");
+    own server = baml.http.Server.bind("127.0.0.1:0");
     baml.fs.write("ready", "") catch_all (_) { _ => null };
     server.serve((req) -> { baml.http.Response.new(200, { }, "hi".to_utf8()) })
 }
@@ -146,11 +146,11 @@ function cross(first: Log, second: Log, started: Log) -> void {
 }
 
 function main() -> void {
-    let a = Log { entries: [] };
-    let b = Log { entries: [] };
-    let started = Log { entries: [] };
-    let x = spawn { cross(a, b, started) };
-    let y = spawn { cross(b, a, started) };
+    own a = Log { entries: [] };
+    own b = Log { entries: [] };
+    own started = Log { entries: [] };
+    own x = spawn { cross(a, b, started) };
+    own y = spawn { cross(b, a, started) };
     while (started.entries.length() < 2) {
         pause();
     }
@@ -208,7 +208,7 @@ fn second_signal_terminates_during_slow_defer() {
         r#"
 function main() -> never {
     defer { baml.sys.sleep(baml.time.Duration.from_seconds(600)); }
-    let server = baml.http.Server.bind("127.0.0.1:0");
+    own server = baml.http.Server.bind("127.0.0.1:0");
     baml.fs.write("ready", "") catch_all (_) { _ => null };
     server.serve((req) -> { baml.http.Response.new(200, { }, "hi".to_utf8()) })
 }

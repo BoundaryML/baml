@@ -178,7 +178,7 @@ The old name is gone, with no alias. This is what the old program gets now:
 ```baml
 function f(xs: (int | string)[]) -> string {
     match (xs) {
-        [let n: int, ..] => `int ${n}`,
+        own [n: int, ..] => `int ${n}`,
         _ => "not an int",
     }
 }

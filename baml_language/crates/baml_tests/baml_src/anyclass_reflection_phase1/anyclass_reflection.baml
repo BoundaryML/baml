@@ -1,7 +1,7 @@
 // Native ports of Phase-1 Rust integration tests.
 
 test "requires_and_bounded_impl_membership_agree_for_real_classes" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             class Record { label: string }
             class Box<T> { value: T }
@@ -23,8 +23,8 @@ test "requires_and_bounded_impl_membership_agree_for_real_classes" {
             }
 
             function main() -> bool {
-                let record = Record { label: "ok" }
-                let boxed = Box<Record> { value: record }
+                own record = Record { label: "ok" }
+                own boxed = Box<Record> { value: record }
                 record.tag() == "record:ok"
                     && boxed.wrapped() == "wrapped:Record"
                     && Record.type().implements(reflect.Type.of<Tagged>())
@@ -38,7 +38,7 @@ test "requires_and_bounded_impl_membership_agree_for_real_classes" {
 }
 
 test "membership_is_class_only_and_kind_views_are_ordinary_classes" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             class Point { x: int }
             enum Color { Red }
@@ -46,23 +46,23 @@ test "membership_is_class_only_and_kind_views_are_ordinary_classes" {
             type Callback = (value: int) -> string throws never
 
             function narrows(value: unknown) -> bool throws never {
-                let class_value: reflect.AnyClass = value else {
+                own class_value: reflect.AnyClass = value else {
                     return false
                 }
                 class_value.type() == reflect.Type.of_value(value)
             }
 
             function main() -> bool {
-                let numbers = { "one": 1 }
-                let class_kind = Point.type().as_class() ?? throw "class kind"
-                let enum_kind = Color.type().as_enum() ?? throw "enum kind"
-                let union_kind = reflect.Type.of<int | string>().as_union() ?? throw "union kind"
-                let literal_kind = reflect.Type.of<"fixed">().as_literal() ?? throw "literal kind"
-                let array_kind = reflect.Type.of<int[]>().as_array() ?? throw "array kind"
-                let map_kind = reflect.Type.of<map<string, int>>().as_map() ?? throw "map kind"
-                let interface_kind = reflect.Type.of<Marker>().as_interface() ?? throw "interface kind"
-                let primitive_kind = reflect.Type.of<int>().as_primitive() ?? throw "primitive kind"
-                let function_kind = reflect.Type.of<Callback>().as_function() ?? throw "function kind"
+                own numbers = { "one": 1 }
+                own class_kind = Point.type().as_class() ?? throw "class kind"
+                own enum_kind = Color.type().as_enum() ?? throw "enum kind"
+                own union_kind = reflect.Type.of<int | string>().as_union() ?? throw "union kind"
+                own literal_kind = reflect.Type.of<"fixed">().as_literal() ?? throw "literal kind"
+                own array_kind = reflect.Type.of<int[]>().as_array() ?? throw "array kind"
+                own map_kind = reflect.Type.of<map<string, int>>().as_map() ?? throw "map kind"
+                own interface_kind = reflect.Type.of<Marker>().as_interface() ?? throw "interface kind"
+                own primitive_kind = reflect.Type.of<int>().as_primitive() ?? throw "primitive kind"
+                own function_kind = reflect.Type.of<Callback>().as_function() ?? throw "function kind"
 
                 // The nine kind views are ordinary wrapper classes, so every one
                 // of them narrows to \`AnyClass\` like any other class instance.
@@ -90,7 +90,7 @@ test "membership_is_class_only_and_kind_views_are_ordinary_classes" {
 }
 
 test "reflected_membership_and_static_field_handles_agree_with_narrowing" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             /// Point docs
             @sap.Alias(name = "point")
@@ -100,22 +100,22 @@ test "reflected_membership_and_static_field_handles_agree_with_narrowing" {
             }
 
             function main() -> bool {
-                let any_class_t = reflect.Type.of<reflect.AnyClass>()
-                let any_class_view = any_class_t.as_interface() ?? throw "AnyClass interface"
-                let point = Point { x: 7 }
-                let narrowed: reflect.AnyClass = point else {
+                own any_class_t = reflect.Type.of<reflect.AnyClass>()
+                own any_class_view = any_class_t.as_interface() ?? throw "AnyClass interface"
+                own point = Point { x: 7 }
+                own narrowed: reflect.AnyClass = point else {
                     throw "Expected class"
                 }
-                let field: reflect.class.Field = narrowed.find_field("x") else {
+                own field: reflect.class.Field = narrowed.find_field("x") else {
                     throw "Expected x"
                 }
-                let point_type: reflect.Class = Point.type().as_class() else {
+                own point_type: reflect.Class = Point.type().as_class() else {
                     throw "Point type"
                 }
-                let type_side_field = point_type.fields()[0]
+                own type_side_field = point_type.fields()[0]
 
-                let pt_alias = narrowed.tag<sap.Alias>();
-                let fx_desc = field.tag<sap.Description>();
+                own pt_alias = narrowed.tag<sap.Alias>();
+                own fx_desc = field.tag<sap.Description>();
                 Point.type().implements(any_class_t)
                     && any_class_view.implemented_by(Point.type())
                     && reflect.Class.type().implements(any_class_t)
@@ -135,7 +135,7 @@ test "reflected_membership_and_static_field_handles_agree_with_narrowing" {
 }
 
 test "concrete_members_keep_precedence_until_explicitly_narrowed" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             class ExistingFields {
                 name: string
@@ -174,15 +174,15 @@ test "concrete_members_keep_precedence_until_explicitly_narrowed" {
             }
 
             function main() -> bool {
-                let fields = ExistingFields {
+                own fields = ExistingFields {
                     name: "field-name",
                     type: 7,
                     attributes: "field-attributes",
                 }
-                let methods = ExistingMethods {}
-                let boxed = OutOfBodyBox.new("out-of-body")
-                let boxed_value = boxed.get()
-                let reflected: reflect.AnyClass = fields else {
+                own methods = ExistingMethods {}
+                own boxed = OutOfBodyBox.new("out-of-body")
+                own boxed_value = boxed.get()
+                own reflected: reflect.AnyClass = fields else {
                     throw "Expected class"
                 }
 

@@ -31,7 +31,7 @@ function hasher_twice(hasher: baml.hash.DefaultHasher) -> baml.hash.DefaultHashe
 
 // The hasher it was given, under `key`.
 function hasher_under(key: string, hasher: baml.hash.DefaultHasher) -> map<string, baml.hash.DefaultHasher> {
-    let hashers: map<string, baml.hash.DefaultHasher> = {};
+    own hashers: map<string, baml.hash.DefaultHasher> = {};
     hashers[key] = hasher;
     hashers
 }
@@ -55,8 +55,8 @@ function hasher_or_marker(want_hasher: bool) -> baml.hash.DefaultHasher | Hasher
 
 function describe_hasher_or_marker(value: baml.hash.DefaultHasher | HasherMarker) -> string {
     match (value) {
-        let hasher: baml.hash.DefaultHasher => "hasher",
-        let marker: HasherMarker => marker.tag,
+        own hasher: baml.hash.DefaultHasher => "hasher",
+        own marker: HasherMarker => marker.tag,
     }
 }
 

@@ -10,12 +10,12 @@
 
 // Awaiting a token-cancelled spawn re-throws `Cancelled`, which is catchable.
 function await_token_cancelled_catches() -> int {
-    let tok = baml.spawn.CancelToken.new();
-    let f = spawn with tok {
+    own tok = baml.spawn.CancelToken.new();
+    own f = spawn with tok {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n));
         42
     };
-    let _ = tok.cancel();
+    own _ = tok.cancel();
     (await f) catch (e) { baml.panics.Cancelled => 0 }
 }
 
@@ -26,8 +26,8 @@ test "await_token_cancelled_catches" {
 // An un-fired token leaves the spawn to complete normally — the option must
 // not perturb the happy path.
 function uncancelled_token_completes() -> int {
-    let tok = baml.spawn.CancelToken.new();
-    let f = spawn with tok { 42 };
+    own tok = baml.spawn.CancelToken.new();
+    own f = spawn with tok { 42 };
     await f
 }
 
@@ -38,10 +38,10 @@ test "uncancelled_token_completes" {
 // `CancelToken.cancel()` is synchronous on the token, so `is_cancelled()`
 // observes the transition immediately (no future / watcher involved).
 function token_is_cancelled_reflects_cancel() -> bool[] {
-    let tok = baml.spawn.CancelToken.new();
-    let before = tok.is_cancelled();
-    let _ = tok.cancel();
-    let after = tok.is_cancelled();
+    own tok = baml.spawn.CancelToken.new();
+    own before = tok.is_cancelled();
+    own _ = tok.cancel();
+    own after = tok.is_cancelled();
     [before, after]
 }
 
@@ -53,7 +53,7 @@ test "token_is_cancelled_reflects_cancel" {
 // break normal completion (that it outlives a cancelled spawner is pinned in
 // `spawn_plan`).
 function rooted_spawn_completes() -> int {
-    let f = spawn with baml.spawn.Root.new() { 42 };
+    own f = spawn with baml.spawn.Root.new() { 42 };
     await f
 }
 
@@ -65,11 +65,11 @@ test "rooted_spawn_completes" {
 // task, so a composite reports an input's cancellation at once — no watcher
 // has to be scheduled first.
 function any_reports_an_input_at_once() -> bool[] {
-    let a = baml.spawn.CancelToken.new();
-    let b = baml.spawn.CancelToken.new();
-    let either = baml.spawn.CancelToken.any([a, b]);
-    let before = either.is_cancelled();
-    let _ = b.cancel();
+    own a = baml.spawn.CancelToken.new();
+    own b = baml.spawn.CancelToken.new();
+    own either = baml.spawn.CancelToken.any([a, b]);
+    own before = either.is_cancelled();
+    own _ = b.cancel();
     [before, either.is_cancelled(), either.cancel() == 0]
 }
 
@@ -79,9 +79,9 @@ test "any_reports_an_input_at_once" {
 
 // Cancelling a composite never reaches its inputs.
 function any_cancel_is_one_way() -> bool[] {
-    let a = baml.spawn.CancelToken.new();
-    let either = baml.spawn.CancelToken.any([a]);
-    let _ = either.cancel();
+    own a = baml.spawn.CancelToken.new();
+    own either = baml.spawn.CancelToken.any([a]);
+    own _ = either.cancel();
     [either.is_cancelled(), a.is_cancelled()]
 }
 
@@ -91,12 +91,12 @@ test "any_cancel_is_one_way" {
 
 // A composite of a composite fires on the innermost input.
 function nested_any_fires_on_an_inner_input() -> bool {
-    let inner = baml.spawn.CancelToken.new();
-    let outer = baml.spawn.CancelToken.any([
+    own inner = baml.spawn.CancelToken.new();
+    own outer = baml.spawn.CancelToken.any([
         baml.spawn.CancelToken.any([inner]),
         baml.spawn.CancelToken.new(),
     ]);
-    let _ = inner.cancel();
+    own _ = inner.cancel();
     outer.is_cancelled()
 }
 
@@ -106,12 +106,12 @@ test "nested_any_fires_on_an_inner_input" {
 
 // A spawn linked to a composite is cancelled by any input...
 function spawn_with_any_cancelled_by_an_input() -> int {
-    let a = baml.spawn.CancelToken.new();
-    let f = spawn with baml.spawn.CancelToken.any([baml.spawn.CancelToken.new(), a]) {
+    own a = baml.spawn.CancelToken.new();
+    own f = spawn with baml.spawn.CancelToken.any([baml.spawn.CancelToken.new(), a]) {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n));
         42
     };
-    let _ = a.cancel();
+    own _ = a.cancel();
     (await f) catch (e) { baml.panics.Cancelled => 0 }
 }
 
@@ -121,12 +121,12 @@ test "spawn_with_any_cancelled_by_an_input" {
 
 // ...and by the composite itself.
 function spawn_with_any_cancelled_by_the_composite() -> int {
-    let either = baml.spawn.CancelToken.any([baml.spawn.CancelToken.new()]);
-    let f = spawn with either {
+    own either = baml.spawn.CancelToken.any([baml.spawn.CancelToken.new()]);
+    own f = spawn with either {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n));
         42
     };
-    let _ = either.cancel();
+    own _ = either.cancel();
     (await f) catch (e) { baml.panics.Cancelled => 0 }
 }
 
@@ -137,9 +137,9 @@ test "spawn_with_any_cancelled_by_the_composite" {
 // A token linked into a task cancels the tasks it spawned too, for as long as
 // they run, including after the task that linked it has finished.
 function linked_token_reaches_a_descendant() -> int {
-    let token = baml.spawn.CancelToken.new();
-    let children: baml.future.Future<int, baml.errors.Io>[] = [];
-    let parent = spawn with token {
+    own token = baml.spawn.CancelToken.new();
+    own children: baml.future.Future<int, baml.errors.Io>[] = [];
+    own parent = spawn with token {
         children.push(spawn {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n));
             7
@@ -149,7 +149,7 @@ function linked_token_reaches_a_descendant() -> int {
     await parent;
     // Let the parent's task end, not only settle its future.
     baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
-    let _ = token.cancel();
+    own _ = token.cancel();
     (await children[0]) catch (e) { baml.panics.Cancelled => -1 }
 }
 
@@ -159,9 +159,9 @@ test "linked_token_reaches_a_descendant" {
 
 // ...but not a `Root` one, which has no cancellation parent.
 function linked_token_skips_a_rooted_descendant() -> int {
-    let token = baml.spawn.CancelToken.new();
-    let children: baml.future.Future<int, baml.errors.Io>[] = [];
-    let parent = spawn with token {
+    own token = baml.spawn.CancelToken.new();
+    own children: baml.future.Future<int, baml.errors.Io>[] = [];
+    own parent = spawn with token {
         children.push(spawn with baml.spawn.Root.new() {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
             7
@@ -169,7 +169,7 @@ function linked_token_skips_a_rooted_descendant() -> int {
         0
     };
     await parent;
-    let _ = token.cancel();
+    own _ = token.cancel();
     (await children[0]) catch (e) { baml.panics.Cancelled => -1 }
 }
 
@@ -186,17 +186,17 @@ class StartLog {
 }
 
 function never_starts_open() -> string {
-    let log = StartLog { steps: [] };
-    let token = baml.spawn.CancelToken.new();
-    let _ = token.cancel();
-    let f = spawn with token {
+    own log = StartLog { steps: [] };
+    own token = baml.spawn.CancelToken.new();
+    own _ = token.cancel();
+    own f = spawn with token {
         defer {
             log.steps.push("defer");
         }
         log.steps.push("body");
         1
     };
-    let outcome = (await f) catch (e) { baml.panics.Cancelled => 0 };
+    own outcome = (await f) catch (e) { baml.panics.Cancelled => 0 };
     `${outcome}:${log.steps.join(",")}`
 }
 
@@ -207,18 +207,18 @@ test "an_already_cancelled_task_never_starts" {
 // A free slot admits the task at once, and it still never starts; the slot
 // goes to the next task.
 function never_starts_admitted() -> string {
-    let log = StartLog { steps: [] };
-    let semaphore = baml.sync.Semaphore.new(1) catch (e) {
+    own log = StartLog { steps: [] };
+    own semaphore = baml.sync.Semaphore.new(1) catch (e) {
         baml.errors.InvalidArgument => baml.sys.panic("positive")
     };
-    let token = baml.spawn.CancelToken.new();
-    let _ = token.cancel();
-    let f = spawn with semaphore, token {
+    own token = baml.spawn.CancelToken.new();
+    own _ = token.cancel();
+    own f = spawn with semaphore, token {
         log.steps.push("body");
         1
     };
-    let outcome = (await f) catch (e) { baml.panics.Cancelled => 0 };
-    let next = spawn with semaphore { 2 };
+    own outcome = (await f) catch (e) { baml.panics.Cancelled => 0 };
+    own next = spawn with semaphore { 2 };
     `${outcome}:${log.steps.join(",")}:${await next}`
 }
 
@@ -228,14 +228,14 @@ test "an_already_cancelled_task_never_starts_through_a_free_slot" {
 
 // A `Root` task drops its spawner's cancellation, not the tokens it is given.
 function never_starts_rooted() -> string {
-    let log = StartLog { steps: [] };
-    let token = baml.spawn.CancelToken.new();
-    let _ = token.cancel();
-    let f = spawn with baml.spawn.Root.new(), token {
+    own log = StartLog { steps: [] };
+    own token = baml.spawn.CancelToken.new();
+    own _ = token.cancel();
+    own f = spawn with baml.spawn.Root.new(), token {
         log.steps.push("body");
         1
     };
-    let outcome = (await f) catch (e) { baml.panics.Cancelled => 0 };
+    own outcome = (await f) catch (e) { baml.panics.Cancelled => 0 };
     `${outcome}:${log.steps.join(",")}`
 }
 
@@ -246,12 +246,12 @@ test "an_already_cancelled_rooted_task_never_starts" {
 // `Root` drops only the spawner's cancellation: a token given beside it still
 // cancels the running task.
 function rooted_spawn_honors_its_token() -> int {
-    let tok = baml.spawn.CancelToken.new();
-    let f = spawn with tok, baml.spawn.Root.new() {
+    own tok = baml.spawn.CancelToken.new();
+    own f = spawn with tok, baml.spawn.Root.new() {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n));
         42
     };
-    let _ = tok.cancel();
+    own _ = tok.cancel();
     (await f) catch (e) { baml.panics.Cancelled => 0 }
 }
 

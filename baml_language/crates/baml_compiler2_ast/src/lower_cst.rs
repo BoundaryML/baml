@@ -205,7 +205,7 @@ pub fn test_file_global_name(path: &std::path::Path) -> String {
 /// to find a package's tests. Its element type is the interface `reflect`
 /// declares because arrays are matched by their exact element type at run
 /// time, and `reflect.Package.tests` cannot name `testing.TestFile`.
-pub fn synthesize_test_list_let(files: &[Path]) -> crate::ast::LetDef {
+pub fn synthesize_test_list_global(files: &[Path]) -> crate::ast::GlobalDef {
     let span = text_size::TextRange::default();
     let mut ctx = lower_expr_body::LoweringContext::new();
     let elements = files
@@ -216,7 +216,7 @@ pub fn synthesize_test_list_let(files: &[Path]) -> crate::ast::LetDef {
         .collect();
     let list = ctx.alloc_expr(Expr::Array { elements }, span);
     let (body, source_map, _, _) = ctx.finish(Some(list));
-    crate::ast::LetDef {
+    crate::ast::GlobalDef {
         name: Name::new("$tests"),
         type_annotation: Some(
             crate::ast::TypeExprKind::List {
@@ -227,19 +227,19 @@ pub fn synthesize_test_list_let(files: &[Path]) -> crate::ast::LetDef {
             .at(span),
         ),
         initializer: Some((body, source_map)),
-        origin: crate::ast::LetOrigin::TestList,
+        origin: crate::ast::GlobalOrigin::TestList,
         docstring: None,
         span,
         name_span: span,
     }
 }
 
-pub(crate) fn synthesize_test_file_let(
+pub(crate) fn synthesize_test_file_global(
     registrar: &FunctionDef,
     file_path: Option<&std::path::Path>,
     diags: &mut Vec<LoweringDiagnostic>,
     env_var_refs: &mut Vec<crate::EnvVarRef>,
-) -> crate::ast::LetDef {
+) -> crate::ast::GlobalDef {
     let span = text_size::TextRange::default();
     let mut ctx = lower_expr_body::LoweringContext::new();
     let constructor = ctx.alloc_expr(Expr::Path(compiler_path!(testing.TestFile.new)), span);
@@ -255,7 +255,7 @@ pub(crate) fn synthesize_test_file_let(
     let (body, source_map, finish_diags, finish_env_refs) = ctx.finish(Some(file));
     diags.extend(finish_diags);
     env_var_refs.extend(finish_env_refs);
-    crate::ast::LetDef {
+    crate::ast::GlobalDef {
         name: Name::new(match file_path {
             Some(path) => test_file_global_name(path),
             None => "$tests_".to_string(),
@@ -265,7 +265,7 @@ pub(crate) fn synthesize_test_file_let(
             crate::ast::TypeExprKind::named(compiler_path!(testing.TestFile)).at(span),
         ),
         initializer: Some((body, source_map)),
-        origin: crate::ast::LetOrigin::TestFile,
+        origin: crate::ast::GlobalOrigin::TestFile,
         docstring: None,
         span,
         name_span: span,
@@ -330,7 +330,7 @@ fn synthesize_register_call<R: TestRegistration>(
     // resolves names inside the body correctly. The body's statements carry
     // real source offsets, so a synthetic span (disjoint from those offsets)
     // would make `scope_at_offset` miss the lambda scope, and every
-    // `let`-bound local would fail to resolve (reading the local would fall
+    // `own`-bound local would fail to resolve (reading the local would fall
     // back to a null placeholder). The range is unique per test block, so
     // distinct lambda scopes stay distinguishable.
     let lambda_arg = ctx.alloc_expr(Expr::Lambda(Box::new(lambda_def)), reg.body_span());

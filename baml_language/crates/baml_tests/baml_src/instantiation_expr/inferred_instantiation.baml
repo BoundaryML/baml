@@ -1,5 +1,5 @@
 // A generic function referenced where the expected function type pins its
-// type arguments (`let c: (int) -> int = foo`) is the same realized value as
+// type arguments (`own c: (int) -> int = foo`) is the same realized value as
 // the written `foo<int>`: it carries its type arguments, states its
 // specialized type to `is`, compares equal to the written spelling, and seeds
 // the frame of a body that reifies them. The host-boundary half (calling the
@@ -42,8 +42,8 @@ test "an_inferred_function_value_seeds_a_type_argument_only_its_return_names" {
     assert.equal(get_inferred_empty()().length(), 0)
 }
 
-test "an_annotated_let_infers_the_instantiation" {
-    let c: (int) -> int throws never = inferred_id;
+test "an_annotated_own_infers_the_instantiation" {
+    own c: (int) -> int throws never = inferred_id;
     assert.is_true(c is (int) -> int throws never)
 }
 
@@ -54,14 +54,14 @@ test "an_argument_position_infers_the_instantiation" {
 // The synthetic effect parameter of a callback has no runtime slot, so the
 // inferred value is the very value the written spelling makes.
 test "an_inferred_effect_polymorphic_value_equals_the_written_instantiation" {
-    let f: (int, (int) -> int throws never) -> int throws never = inferred_apply;
+    own f: (int, (int) -> int throws never) -> int throws never = inferred_apply;
     assert.is_true(f == inferred_apply<int>)
 }
 
 // Inside a generic function the instantiation names the enclosing `T`, so the
 // value is built at run time from the current frame.
 function inferred_forward_reflect<T>(x: T) -> string {
-    let f: (T) -> string throws never = inferred_reflect;
+    own f: (T) -> string throws never = inferred_reflect;
     f(x)
 }
 
@@ -81,38 +81,38 @@ class InferredBox<T> {
 }
 
 test "an_inferred_static_method_value_has_its_specialized_type" {
-    let f: (int) -> int throws never = InferredHolder.make;
+    own f: (int) -> int throws never = InferredHolder.make;
     assert.is_true(f is (int) -> int throws never)
 }
 
 test "an_inferred_unbound_method_value_has_its_specialized_type" {
-    let f: (InferredHolder, int) -> int throws never = InferredHolder.pick;
+    own f: (InferredHolder, int) -> int throws never = InferredHolder.pick;
     assert.is_true(f is (InferredHolder, int) -> int throws never)
 }
 
 test "an_inferred_bound_method_value_has_its_specialized_type" {
-    let h = InferredHolder {};
-    let f: (int) -> int throws never = h.pick;
+    own h = InferredHolder {};
+    own f: (int) -> int throws never = h.pick;
     assert.is_true(f is (int) -> int throws never)
 }
 
 test "an_inferred_bound_method_value_equals_the_written_instantiation" {
-    let h = InferredHolder {};
-    let f: (int) -> int throws never = h.pick;
+    own h = InferredHolder {};
+    own f: (int) -> int throws never = h.pick;
     assert.is_true(f == h.pick<int>);
     assert.is_true(!(f == h.pick<string>))
 }
 
 test "an_inferred_bound_method_value_seeds_its_own_type_argument" {
-    let h = InferredHolder {};
-    let f: (bool) -> string throws never = h.reflect_own;
+    own h = InferredHolder {};
+    own f: (bool) -> string throws never = h.reflect_own;
     assert.equal(f(true), "bool")
 }
 
 // A generic class's static method has no receiver to supply the class frame,
 // so the value carries it.
 test "an_inferred_generic_class_static_value_carries_the_class_frame" {
-    let f: (int) -> InferredBox<int> throws never = InferredBox.wrap;
+    own f: (int) -> InferredBox<int> throws never = InferredBox.wrap;
     assert.is_true(f is (int) -> InferredBox<int> throws never);
     assert.equal(f(5).v, 5)
 }
@@ -132,8 +132,8 @@ function inferred_choose_through<T extends InferredPicker>(t: T) -> (int) -> int
 }
 
 test "an_inferred_interface_method_value_has_its_specialized_type" {
-    let c = InferredChooser {};
-    let f: (int) -> int throws never = c.choose;
+    own c = InferredChooser {};
+    own f: (int) -> int throws never = c.choose;
     assert.is_true(f is (int) -> int throws never);
     assert.is_true(inferred_choose_through(c) is (int) -> int throws never)
 }

@@ -16,7 +16,7 @@ class Context {
     function root_cause(self) -> Context throws never {
         match (self.cause) {
             null => self,
-            let c: Context => c.root_cause(),
+            own c: Context => c.root_cause(),
         }
     }
 

@@ -27,10 +27,10 @@ type Item = Table
 /// `{ ... }`, and array-of-table entries — are `Table` values inside `items`.
 ///
 /// ```baml
-/// let config = baml.toml.Table.parse(source);
+/// own config = baml.toml.Table.parse(source);
 /// config.table("server").set("port", 3000);
 /// config.table("server").set("enabled", true);
-/// let text = config.to_string();
+/// own text = config.to_string();
 /// ```
 class Table {
     items: map<string, Item>,
@@ -51,7 +51,7 @@ class Table {
     /// Sets any TOML value: scalars, datetimes, arrays, or nested tables.
     function set(self, key: string, value: Item) -> void throws never {
         if (!self.items.has(key)) {
-            let renamed: map<string, string?> = self._renamed ?? map {};
+            own renamed: map<string, string?> = self._renamed ?? map {};
             renamed[key] = null;
             self._renamed = renamed;
         }
@@ -60,8 +60,8 @@ class Table {
 
     /// Removes and returns a value, or null when the key is absent.
     function remove(self, key: string) -> Item? throws never {
-        let removed = self.items.delete(key);
-        let renamed: map<string, string?> = self._renamed ?? map {};
+        own removed = self.items.delete(key);
+        own renamed: map<string, string?> = self._renamed ?? map {};
         renamed.delete(key);
         self._renamed = renamed;
         removed
@@ -71,9 +71,9 @@ class Table {
     /// value is not a table. Chain calls to work with nested configuration.
     function table(self, key: string) -> Table throws root.errors.InvalidArgument {
         match (self.items.get(key)) {
-            let child: Table => child,
+            own child: Table => child,
             null => {
-                let child = Table.new();
+                own child = Table.new();
                 self.set(key, child);
                 child
             },
@@ -98,10 +98,10 @@ class Table {
                 message: "TOML key already exists: " + to,
             };
         }
-        let value = self.items.delete(from) ?? root.sys.panic("TOML key disappeared during rename");
+        own value = self.items.delete(from) ?? root.sys.panic("TOML key disappeared during rename");
         self.items[to] = value;
-        let renamed: map<string, string?> = self._renamed ?? map {};
-        let original = if (renamed.has(from)) {
+        own renamed: map<string, string?> = self._renamed ?? map {};
+        own original = if (renamed.has(from)) {
             renamed.delete(from)
         } else {
             from
@@ -120,7 +120,7 @@ class Table {
     implements root.ToString {
         function to_string(self) -> string throws never {
             self._to_string_impl() catch (e) {
-                root.errors.InvalidArgument { message } => {
+                own root.errors.InvalidArgument { message } => {
                     root.sys.panic("TOML serialization: " + message)
                 },
             }
@@ -184,13 +184,13 @@ class Table {
 function table_from_json(j: root.json.json) -> Table throws root.json.DecodeError {
     match (j) {
         map<string, root.json.json> => {
-            let items: map<string, Item> = map {};
-            for (let (let key, let entry_value) in j.entries()) {
+            own items: map<string, Item> = map {};
+            for (own (key, entry_value) in j.entries()) {
                 items[key] = match (entry_value) {
                     null => {
                         continue;
                     },
-                    let item => item_from_json(item),
+                    own item => item_from_json(item),
                 };
             }
             Table { items: items }

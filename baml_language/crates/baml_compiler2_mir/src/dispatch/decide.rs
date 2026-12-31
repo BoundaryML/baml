@@ -63,7 +63,7 @@ pub(crate) struct Arm<'db> {
 /// - `Stays` when `receiver` stands for an open set of types: an interface
 ///   value, a type parameter, a projection, `unknown`; a type with type
 ///   variables that no unbounded explicit impl matches (above). Also, without
-///   it being established that they are open: a type bound by `let type`
+///   it being established that they are open: a type bound by `type`
 ///   (its value is exactly the bound type, but its slot exists only from its
 ///   binding to the end of its block, so a direct call, which loads its
 ///   callee's frame from the body's frame, cannot pass it; classed open as a
@@ -202,7 +202,7 @@ fn exact(params: &[ParamTy], member: &Ty<DeclName>) -> bool {
         | Ty::Never => false,
         other => panic!("internal compiler error: a dispatch on a value declared `{other:?}`"),
     };
-    // A type variable without a slot is a `let type` binding's.
+    // A type variable without a slot is a `type` binding's.
     exact
         && !baml_type::contains_ty_where(
             member,
@@ -387,7 +387,7 @@ fn decide_through<'db>(
 
 /// `template` as a type in a frame whose slots hold `params`, each slot read
 /// as its type variable. `None` when it reads a slot past them (one a
-/// `let type` binding adds while its block runs).
+/// `type` binding adds while its block runs).
 fn frame_ty<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     template: &TyTemplate,
@@ -436,7 +436,7 @@ pub(crate) fn operand_ty<'db>(
                         binding.file(db).source_root(db),
                     ),
                     baml_compiler2_hir::loc::DeclRef::External(binding) => (
-                        baml_compiler2_hir_ty::extern_loc::extern_let_row(db, binding)
+                        baml_compiler2_hir_ty::extern_loc::extern_global_row(db, binding)
                             .ty
                             .clone(),
                         binding.head(db).root(),

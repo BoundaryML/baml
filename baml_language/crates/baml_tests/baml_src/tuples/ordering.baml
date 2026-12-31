@@ -12,8 +12,8 @@ test "tuple_lt_decides_on_first_unequal_slot" {
 }
 
 function tc_ops() -> bool[] {
-    let a = (1, 2.5, true);
-    let b = (1, 2.5, false);
+    own a = (1, 2.5, true);
+    own b = (1, 2.5, false);
     [a > b, a >= b, a <= b, b < a, a >= a, a <= a, a > a]
 }
 
@@ -76,9 +76,9 @@ class TcRank {
 }
 
 function tc_custom_lt() -> bool[] {
-    let high = TcRank { rank: 9, label: "a" };
-    let low = TcRank { rank: 1, label: "z" };
-    let same = TcRank { rank: 9, label: "other" };
+    own high = TcRank { rank: 9, label: "a" };
+    own low = TcRank { rank: 1, label: "z" };
+    own same = TcRank { rank: 9, label: "other" };
     [(high, 0) < (low, 0), (low, 0) < (high, 0), (high, 0) < (same, 1), (high, 1) < (same, 0)]
 }
 
@@ -87,8 +87,8 @@ test "tuple_ordering_honors_custom_slot_compare" {
 }
 
 function tc_nested_custom() -> baml.ops.Ordering {
-    let a = (1, (TcRank { rank: 1, label: "a" }, "x"));
-    let b = (1, (TcRank { rank: 2, label: "b" }, "a"));
+    own a = (1, (TcRank { rank: 1, label: "a" }, "x"));
+    own b = (1, (TcRank { rank: 2, label: "b" }, "a"));
     a.cmp(b)
 }
 
@@ -136,7 +136,7 @@ test "tuples_sort_lexicographically" {
 
 
 function tc_search() -> (bool, int?, int?) {
-    let xs = [(1, 2), (3, 4), (1, 2)];
+    own xs = [(1, 2), (3, 4), (1, 2)];
     (xs.includes((1, 2)), xs.index_of((1, 2)), xs.last_index_of((1, 2)))
 }
 
@@ -145,7 +145,7 @@ test "list_search_finds_equal_tuples" {
 }
 
 function tc_search_miss() -> (bool, int?) {
-    let xs = [(1, 2)];
+    own xs = [(1, 2)];
     (xs.includes((2, 1)), xs.index_of((1, 3)))
 }
 
@@ -162,8 +162,8 @@ test "list_search_compares_nested_contents" {
 }
 
 function tc_search_custom() -> (bool, int?) {
-    let xs = [(TcRank { rank: 1, label: "a" }, 0), (TcRank { rank: 2, label: "b" }, 0)];
-    let probe = (TcRank { rank: 2, label: "different" }, 0);
+    own xs = [(TcRank { rank: 1, label: "a" }, 0), (TcRank { rank: 2, label: "b" }, 0)];
+    own probe = (TcRank { rank: 2, label: "different" }, 0);
     (xs.includes(probe), xs.index_of(probe))
 }
 
@@ -176,8 +176,8 @@ class TcNode {
 }
 
 function tc_cyclic_node() -> TcNode {
-    let children: TcNode[] = [];
-    let node = TcNode { next: (1, children) };
+    own children: TcNode[] = [];
+    own node = TcNode { next: (1, children) };
     children.push(node);
     node
 }
@@ -214,8 +214,8 @@ class TcHolder {
 }
 
 function tc_render_cyclic_override() -> string {
-    let holders: TcHolder[] = [];
-    let holder = TcHolder { shown: TcShown { items: (0, []) }, loop: ("x", holders) };
+    own holders: TcHolder[] = [];
+    own holder = TcHolder { shown: TcShown { items: (0, []) }, loop: ("x", holders) };
     holders.push(holder);
     string.from((holder, holder.shown))
 }
@@ -228,7 +228,7 @@ test "override_rendering_terminates_on_cycles_through_tuples" {
 }
 
 function tc_render_shared() -> string {
-    let shared = [1];
+    own shared = [1];
     string.from((shared, shared))
 }
 

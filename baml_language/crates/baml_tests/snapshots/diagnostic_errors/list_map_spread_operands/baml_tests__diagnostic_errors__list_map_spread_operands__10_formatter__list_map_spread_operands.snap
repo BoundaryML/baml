@@ -22,7 +22,7 @@ function nullable_list(xs: int[]?) -> int[] {
 }
 
 function nullable_list_without_expectation(xs: int[]?) -> int {
-    let ys = [1, ...xs];
+    own ys = [1, ...xs];
     ys.length()
 }
 

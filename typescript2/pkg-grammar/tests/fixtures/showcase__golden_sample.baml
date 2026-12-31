@@ -25,9 +25,9 @@ class Invoice {
 }
 
 // Clients are ordinary values, wrapped to add retries and fallbacks.
-const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
+global Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
 
-const Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
+global Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
 
 /// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
 function from_prompt(
@@ -62,7 +62,7 @@ function Extract(raw: string) -> Invoice {
     Extract_spec(raw).call()
 }
 
-const MAX_ATTEMPTS = 3;
+global MAX_ATTEMPTS = 3;
 
 class Queued {
 }
@@ -93,16 +93,16 @@ class Report {
 function status(job: Job) -> string {
     match (job) {
         Queued => "queued",
-        Retrying { attempt: let n } if n >= MAX_ATTEMPTS => "giving up",
-        Retrying { attempt: let n } => `retry ${n}`,
-        let d: Done => `done: ${d.invoice.vendor}`,
+        own Retrying { attempt: n } if n >= MAX_ATTEMPTS => "giving up",
+        own Retrying { attempt: n } => `retry ${n}`,
+        own d: Done => `done: ${d.invoice.vendor}`,
     }
 }
 
 function total(jobs: Job[]) -> float {
     jobs
         .filter_map((j) -> {
-            if let d: Done = j {
+            if own d: Done = j {
                 d.invoice
             } else {
                 null
@@ -120,8 +120,8 @@ function total(jobs: Job[]) -> float {
 }
 
 function extract_all(texts: string[]) -> Invoice[] {
-    let limit = baml.spawn.Limit.new(4);
-    let futures = texts.map((t) -> {
+    own limit = baml.spawn.Limit.new(4);
+    own futures = texts.map((t) -> {
         spawn with limit { Extract(t) }
     });
     await baml.future.all(futures)
@@ -134,10 +134,10 @@ function parse_count(text: string) -> int {
 }
 
 test "status and totals without calling the model" {
-    let reply = `{"seller": "Acme", "status": "final", "items": [], "note": null}`;
-    let inv = Extract_spec("raw").parse(reply);
+    own reply = `{"seller": "Acme", "status": "final", "items": [], "note": null}`;
+    own inv = Extract_spec("raw").parse(reply);
     inv.items.push(LineItem { name: "srv", amount: 900.0, priority: Priority.High });
-    let jobs: Job[] = [Queued {}, Retrying { attempt: 3 }, Done { invoice: inv }];
+    own jobs: Job[] = [Queued {}, Retrying { attempt: 3 }, Done { invoice: inv }];
     assert.equal(
         jobs.map((j) -> {
             status(j)

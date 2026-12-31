@@ -2,21 +2,21 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function f(client: Client, spec: Spec, items: Item[]) -> Out {
-    let agent = Agent.new(client = client, on_event = on_event)
+    own agent = Agent.new(client = client, on_event = on_event)
         .run(spec, $trace = trace._passthrough())
         .value;
-    let duration = baml.time.Duration.from_milliseconds(self.backoff.delay_ms(attempt, retry.cause))
+    own duration = baml.time.Duration.from_milliseconds(self.backoff.delay_ms(attempt, retry.cause))
         .as_seconds();
-    let thrown = baml.errors.UnknownError.with_message<never>(
+    own thrown = baml.errors.UnknownError.with_message<never>(
         error,
         "could not start the agent span at all",
     );
-    let field = root.internal
+    own field = root.internal
         ._media_of_kind(turn, shape.split(":").at(1) ?? "")
         .length()
         > 0
         && other;
-    let built = Agent.new(
+    own built = Agent.new(
         client = client,
         on_event = on_event,
         retries = 3,

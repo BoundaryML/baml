@@ -17,8 +17,8 @@ SourceFile@0..115
           token: Word "int" @16..19
     body: Block@20..115
       l: LBrace "{" @20..21
-      stmts: LetStmt@24..68
-        introducer: Let "let" @24..27
+      stmts: BindingStmt@24..68
+        introducer: Own "own" @24..27
         pattern: BindingPattern@28..29
           name: Name@28..29
             token: Word "a" @28..29
@@ -59,8 +59,8 @@ SourceFile@0..115
                 r: RParen ")" @65..66
           r: RBracket "]" @66..67
         semi: Semicolon ";" @67..68
-      stmts: LetStmt@71..109
-        introducer: Let "let" @71..74
+      stmts: BindingStmt@71..109
+        introducer: Own "own" @71..74
         pattern: BindingPattern@75..76
           name: Name@75..76
             token: Word "b" @75..76

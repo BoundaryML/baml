@@ -82,8 +82,8 @@ class SingleCursor<T> {
 // through the `Cursor<int>` interface. Exercises inferred static-ctor type args
 // AND a default method that builds a generic from the interface's `T`.
 function take_one_then_head() -> int throws never {
-    let cursor: Cursor<int> = ArrayCursor.of([10, 20, 30]);
-    let single: Cursor<int> = cursor.take_one();
+    own cursor: Cursor<int> = ArrayCursor.of([10, 20, 30]);
+    own single: Cursor<int> = cursor.take_one();
     single.head()
 }
 
@@ -128,7 +128,7 @@ class Cat {
 // `Dog.make(42)` infers `Dog<int>`; dispatched through `Animal` (which `Cat`
 // also implements) it must still pick `Dog`'s method.
 function inferred_static_ctor_speak() -> string {
-    let d: Animal = Dog.make(42);
+    own d: Animal = Dog.make(42);
     d.speak()
 }
 
@@ -171,7 +171,7 @@ class OneBag<T> {
 // `OneBag`) — different layouts, so the wrong arm panics rather than silently
 // returning a bad value.
 function inferred_static_ctor_first() -> int throws never {
-    let s: Bag<int> = ArrBag.make([5, 6, 7]);
+    own s: Bag<int> = ArrBag.make([5, 6, 7]);
     s.first()
 }
 
@@ -210,7 +210,7 @@ class OneNamed<T> {
 // `tname` is a default method dispatched through `Named<int>`; it must see
 // `T == int`, not `unknown`/`void`.
 function default_method_typevar_name() -> string throws never {
-    let s: Named<int> = ArrNamed<int> { arr: [5, 6, 7], idx: 0 };
+    own s: Named<int> = ArrNamed<int> { arr: [5, 6, 7], idx: 0 };
     s.tname()
 }
 
@@ -251,8 +251,8 @@ class Boxed<T> {
 }
 
 function class_method_builds_generic() -> int throws never {
-    let s: SrcWrap<int> = SrcWrap<int> { arr: [5, 6, 7], idx: 0 };
-    let w: Wrap<int> = s.boxed();
+    own s: SrcWrap<int> = SrcWrap<int> { arr: [5, 6, 7], idx: 0 };
+    own w: Wrap<int> = s.boxed();
     w.first()
 }
 
@@ -294,7 +294,7 @@ class StrCounter<T> {
 }
 
 function default_forward_reads_type_var() -> string {
-    let c: Counter<int> = IntCounter<int> { value: 7 };
+    own c: Counter<int> = IntCounter<int> { value: 7 };
     c.describe()
 }
 
@@ -332,7 +332,7 @@ class PlainThing {
 }
 
 function generic_behind_nongeneric_iface() -> string {
-    let d: Describable = TypedBox<int> { value: 42 };
+    own d: Describable = TypedBox<int> { value: 42 };
     d.describe()
 }
 
@@ -370,10 +370,10 @@ test "free_function_sees_inferred_type_arg" {
 // The inferred-ctor instance must pass a runtime `IsType ArrBag<int>` test —
 // NOT fall through to the wildcard arm.
 function inferred_ctor_instance_is_typed() -> int throws never {
-    let s: Bag<int> = ArrBag.make([5, 6, 7]);
+    own s: Bag<int> = ArrBag.make([5, 6, 7]);
     match (s) {
-        let a: ArrBag<int> => 1,
-        let o: OneBag<int> => 2,
+        own a: ArrBag<int> => 1,
+        own o: OneBag<int> => 2,
         _ => 9,
     }
 }
@@ -391,11 +391,11 @@ interface NextIter<T, E> {
   function next2(self) -> T | IterDone throws E
 
   function collect2(self) -> T[] throws E {
-    let out: T[] = [];
+    own out: T[] = [];
     while (true) {
       match (self.next2()) {
         IterDone => { break; },
-        let x: T => { out.push(x); }
+        own x: T => { out.push(x); }
       }
     }
     out
@@ -417,7 +417,7 @@ class ArrIter<T> {
         function next2(self) -> T | IterDone throws never {
             match (self.arr.at(self.idx)) {
                 null => IterDone {  },
-                let x: T => {
+                own x: T => {
                     self.idx += 1;
                     x
                 },
@@ -443,7 +443,7 @@ class LoneIter<T> {
 }
 
 function inferred_ctor_collect_count() -> int throws never {
-    let it: NextIter<int, never> = ArrIter.of([1, 2, 3]);
+    own it: NextIter<int, never> = ArrIter.of([1, 2, 3]);
     it.collect2().length()
 }
 
@@ -490,7 +490,7 @@ class EchoB {
 }
 
 function nested_self_inferred_binding() -> string throws never {
-    let e: SelfEcho = EchoA { n: 1 };
+    own e: SelfEcho = EchoA { n: 1 };
     e.nested_self_type()
 }
 
@@ -522,8 +522,8 @@ class ProbeB {
 }
 
 function interface_dispatch_inferred_method_type_arg() -> string {
-    let p: TypeProbe = ProbeA {  };
-    let x: int = 1;
+    own p: TypeProbe = ProbeA {  };
+    own x: int = 1;
     p.seen(x)
 }
 

@@ -11,13 +11,13 @@
 /// a limit on the damage when one repeats by accident.
 ///
 /// ```
-/// let rng = baml.random.SystemRandom.get();
-/// let key = baml.crypto.Aes256GcmSiv.random_key(rng);
-/// let cipher = baml.crypto.Aes256GcmSiv.new(key);
+/// own rng = baml.random.SystemRandom.get();
+/// own key = baml.crypto.Aes256GcmSiv.random_key(rng);
+/// own cipher = baml.crypto.Aes256GcmSiv.new(key);
 ///
-/// let nonce = rng.random(12);
-/// let sealed = cipher.encrypt(nonce, plaintext, aad);
-/// let opened = cipher.decrypt(nonce, sealed, aad);
+/// own nonce = rng.random(12);
+/// own sealed = cipher.encrypt(nonce, plaintext, aad);
+/// own opened = cipher.decrypt(nonce, sealed, aad);
 /// ```
 ///
 /// The nonce is not part of the ciphertext. Store or transmit it alongside.

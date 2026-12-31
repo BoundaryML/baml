@@ -5,8 +5,8 @@
 // point, so `grid[0].push(99)` resolves during the walk instead of
 // erroring before finish-time resolution.
 function grid_push() -> int[][] throws never {
-    let grid = baml.Array.generate(3, (r: int) -> int[] { baml.Array.filled(2, 0) });
-    let n = grid[0].push(99);
+    own grid = baml.Array.generate(3, (r: int) -> int[] { baml.Array.filled(2, 0) });
+    own n = grid[0].push(99);
      // ^ int
     grid
 }

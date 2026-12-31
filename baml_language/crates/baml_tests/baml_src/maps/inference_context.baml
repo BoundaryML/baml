@@ -19,8 +19,8 @@ test "erasing an empty map does not erase its hashable key type" {
                 { "capabilities": {} }
             }
             function used() -> unknown throws never {
-                let values = {};
-                let erased: unknown = values;
+                own values = {};
+                own erased: unknown = values;
                 values[1] = 2;
                 erased
             }

@@ -15,14 +15,14 @@
 /// inner runner reported failure, and it exercises runner composition.
 function expect_fail(inner: testing.TestRunner? = null) -> testing.TestRunner {
     (run_once) -> testing.TestReportThunk {
-        let wrapped = if let runner: testing.TestRunner = inner {
+        own wrapped = if own runner: testing.TestRunner = inner {
             runner(run_once)
         } else {
             run_once
         };
         () -> testing.TestReport {
-            let report = wrapped();
-            let outcome: testing.Outcome = if (report.outcome == "pass") {
+            own report = wrapped();
+            own outcome: testing.Outcome = if (report.outcome == "pass") {
                 "fail"
             } else {
                 "pass"
@@ -40,8 +40,8 @@ function expect_fail(inner: testing.TestRunner? = null) -> testing.TestRunner {
 /// failing testset, because a `TestSetRunner` is `throws never`.
 function expect_set_fail(inner: testing.TestSetRunner, ran: int) -> testing.TestSetRunner {
     (children) -> testing.TestSetReport {
-        let report = inner(children);
-        let outcome: testing.Outcome = if (report.outcome != "pass" && report.results.length() == ran) {
+        own report = inner(children);
+        own outcome: testing.Outcome = if (report.outcome != "pass" && report.results.length() == ran) {
             "pass"
         } else {
             "fail"
@@ -59,7 +59,7 @@ function expect_set_fail(inner: testing.TestSetRunner, ran: int) -> testing.Test
 }
 
 testset "retry" with testing.Sequential() {
-    let attempts = 0;
+    own attempts = 0;
 
     test "passes once an attempt succeeds" with testing.Retry(3) {
         attempts += 1;
@@ -72,7 +72,7 @@ testset "retry" with testing.Sequential() {
 }
 
 testset "retry exhausted" with testing.Sequential() {
-    let tries = 0;
+    own tries = 0;
 
     test "fails after max_attempts" with expect_fail(inner = testing.Retry(2)) {
         tries += 1;
@@ -87,7 +87,7 @@ testset "retry exhausted" with testing.Sequential() {
 // `Quorum(n, m)` runs the body `n` times and passes when at least `m` of those
 // runs passed — n is the run count, m the required passes.
 testset "quorum" with testing.Sequential() {
-    let runs = 0;
+    own runs = 0;
 
     test "passes when enough runs pass" with testing.Quorum(3, 2) {
         runs += 1;
@@ -101,7 +101,7 @@ testset "quorum" with testing.Sequential() {
 }
 
 testset "quorum shortfall" with testing.Sequential() {
-    let runs = 0;
+    own runs = 0;
 
     test "fails when too few runs pass" with expect_fail(inner = testing.Quorum(3, 3)) {
         runs += 1;
@@ -156,7 +156,7 @@ testset "fail fast stops at the first failure" with expect_set_fail(testing.Fail
 // Sequential runs children in registration order; each child records itself and
 // the last one checks the sequence.
 testset "sequential preserves order" with testing.Sequential() {
-    let order: string[] = [];
+    own order: string[] = [];
 
     test "first" {
         order.push("first");

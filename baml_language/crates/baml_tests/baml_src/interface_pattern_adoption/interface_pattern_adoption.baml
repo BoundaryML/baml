@@ -20,7 +20,7 @@ class IpaNamed {
 
 function ipa_class(x: IpaInt) -> int {
     match (x) {
-        IpaSrc { value } => value,
+        own IpaSrc { value } => value,
     }
 }
 
@@ -30,7 +30,7 @@ test "an interface pattern adopts the arguments a class implements it at" {
 
 function ipa_union(x: IpaNamed | string) -> int {
     match (x) {
-        IpaSrc { value } => value,
+        own IpaSrc { value } => value,
         _ => 0,
     }
 }
@@ -42,7 +42,7 @@ test "an interface pattern over a union reads a linked field" {
 
 function ipa_bound<T extends IpaSrc<int>>(x: T) -> int {
     match (x) {
-        IpaSrc { value } => value,
+        own IpaSrc { value } => value,
     }
 }
 
@@ -78,7 +78,7 @@ class IpaStringBox {
 
 function ipa_pinned(x: IpaIntBox | IpaStringBox) -> int {
     match (x) {
-        IpaBox<Item = int> { value } => value + 1,
+        own IpaBox<Item = int> { value } => value + 1,
         _ => 0,
     }
 }
@@ -90,7 +90,7 @@ test "an interface pattern's written pin types the field" {
 
 function ipa_adopted_pin(x: IpaIntBox | IpaOtherIntBox) -> int {
     match (x) {
-        IpaBox { value } => value + 1,
+        own IpaBox { value } => value + 1,
     }
 }
 
@@ -100,7 +100,7 @@ test "an interface pattern adopts the one pin its implementors share" {
 
 function ipa_existential_pin(x: IpaBox<Item = int>) -> int {
     match (x) {
-        IpaBox { value } => value + 1,
+        own IpaBox { value } => value + 1,
     }
 }
 
@@ -110,7 +110,7 @@ test "an interface pattern adopts an existential's pin" {
 
 function ipa_pinned_in_list(x: IpaIntBox[] | string[] | IpaStringBox[]) -> int {
     match (x) {
-        [IpaBox<Item = int> { value }] => value,
+        own [IpaBox<Item = int> { value }] => value,
         _ => 0,
     }
 }
@@ -130,7 +130,7 @@ function ipa_thrower(fail: bool) -> string throws IpaInt {
 
 function ipa_catch_arm(fail: bool) -> string {
     ipa_thrower(fail) catch (e) {
-        IpaSrc { value } => `src ${value}`,
+        own IpaSrc { value } => `src ${value}`,
     }
 }
 
@@ -141,13 +141,13 @@ test "an interface pattern in a catch arm adopts from the errors that reach it" 
 
 function ipa_first_int(x: IpaSrc<int>[] | IpaInt[]) -> int {
     match (x) {
-        [IpaInt { value }] => value,
+        own [IpaInt { value }] => value,
         _ => 0,
     }
 }
 
 test "a class sub-pattern claims the lists of an interface it implements" {
-    let sources: IpaSrc<int>[] = [IpaInt { value: 3 }];
+    own sources: IpaSrc<int>[] = [IpaInt { value: 3 }];
     assert.equal(ipa_first_int(sources), 3);
     assert.equal(ipa_first_int([IpaInt { value: 4 }]), 4)
 }

@@ -1,7 +1,7 @@
 function f() -> int {
-    let a = (1, "a");
-    let b = (1,);
-    let c = ((1, 2), (3,), [4]);
-    let d = (a, b)[0];
+    own a = (1, "a");
+    own b = (1,);
+    own c = ((1, 2), (3,), [4]);
+    own d = (a, b)[0];
     0
 }

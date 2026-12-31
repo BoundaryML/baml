@@ -218,7 +218,7 @@ mod ignore_directive_tests {
 
     #[test]
     fn directive_text_inside_a_string_does_not_disable_formatting() {
-        let source = "function main() -> string {\n  let marker = \"// baml-format: ignore\";\n  marker\n}\n\n\nclass A {}\n";
+        let source = "function main() -> string {\n  own marker = \"// baml-format: ignore\";\n  marker\n}\n\n\nclass A {}\n";
         let formatted = format(source, &FormatOptions::default())
             .expect("directive-like string content is ordinary source text");
         assert_ne!(formatted, source);
@@ -235,7 +235,7 @@ mod rejection_tests {
         let options = FormatOptions::default();
         for arrow in ["->", "=>"] {
             let source = format!(
-                "function apply() -> int {{\n    let add_one = (x: int) {arrow} x + 1\n    add_one(41)\n}}\n"
+                "function apply() -> int {{\n    own add_one = (x: int) {arrow} x + 1\n    add_one(41)\n}}\n"
             );
             assert!(
                 format(&source, &options).is_err(),
@@ -272,17 +272,17 @@ class Box {
 }
 
 function classify(v: int | string, xs: (int | string)[], b: Box) -> int {
-    let _ : int = 1;
-    let a = match (v) {
-        let _ : int => 1,
-        let _ : string => 2,
+    own _ : int = 1;
+    own a = match (v) {
+        own _ : int => 1,
+        own _ : string => 2,
     };
-    let c = match (xs) {
-        [let _ : int, ..] => 3,
-        let _ => 4,
+    own c = match (xs) {
+        [own _ : int, ..] => 3,
+        own _ => 4,
     };
-    let d = match (b) {
-        Box { value: let _ : string } => 5,
+    own d = match (b) {
+        Box { value: own _ : string } => 5,
         _ => 6,
     };
     a + c + d
@@ -294,18 +294,18 @@ class Box {
 }
 
 function classify(v: int | string, xs: (int | string)[], b: Box) -> int {
-    let _: int = 1;
-    let a = match (v) {
-        let _: int => 1,
-        let _: string => 2,
+    own _: int = 1;
+    own a = match (v) {
+        own _: int => 1,
+        own _: string => 2,
     };
-    let c = match (xs) {
-        [let _: int, ..] => 3,
-        let _ => 4,
+    own c = match (xs) {
+        [own _: int, ..] => 3,
+        own _ => 4,
     };
-    let d = match (b) {
+    own d = match (b) {
         Box {
-            value: let _: string,
+            value: own _: string,
         } => 5,
         _ => 6,
     };

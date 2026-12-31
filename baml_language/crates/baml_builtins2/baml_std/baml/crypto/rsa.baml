@@ -4,8 +4,8 @@
 /// sign messages with `sign`:
 ///
 /// ```
-/// let signer = baml.crypto.RsaSha256.from_pkcs8_pem(pem);
-/// let sig = signer.sign(signing_input.to_utf8());
+/// own signer = baml.crypto.RsaSha256.from_pkcs8_pem(pem);
+/// own sig = signer.sign(signing_input.to_utf8());
 /// ```
 ///
 /// Signatures are deterministic (RFC 8017 §8.2.1): signing the same message

@@ -70,16 +70,16 @@ test "generic method values follow the same realization rule" {
                     function same<T>(self, value: T) -> T { value }
                 }
                 function demo(box: Box) -> string[] {
-                    let copy = box.same;
-                    let number = copy(7);
-                    let word = copy("eight");
+                    own copy = box.same;
+                    own number = copy(7);
+                    own word = copy("eight");
                     [number.to_string(), word]
                 }
             `,
         },
         root.compiler.ExactDiagnostic {
             code: "E0001",
-            message: "generic function `same` needs concrete type arguments before it can be stored in `copy`. Specialize it explicitly, for example `box.same<int>`. Or write the concrete function type after the binding name: `let copy: (value: int) -> int throws never = box.same`. Calling `box.same(...)` directly works only when that call's arguments or expected result determine every type argument",
+            message: "generic function `same` needs concrete type arguments before it can be stored in `copy`. Specialize it explicitly, for example `box.same<int>`. Or write the concrete function type after the binding name: `own copy: (value: int) -> int throws never = box.same`. Calling `box.same(...)` directly works only when that call's arguments or expected result determine every type argument",
         },
     )
 }
@@ -115,14 +115,14 @@ test "qualified method value recommends its available annotation spelling" {
                     }
                 }
                 function demo() -> string {
-                    let stamp = (Plate<int> as Embosser).emboss;
+                    own stamp = (Plate<int> as Embosser).emboss;
                     stamp(7)
                 }
             `,
         },
         root.compiler.ExactDiagnostic {
             code: "E0001",
-            message: "generic function `emboss` needs concrete type arguments before it can be stored in `stamp`. This reference form cannot take type arguments as a stored value; choose concrete types for U with a function type annotation instead. Or write the concrete function type after the binding name: `let stamp: (u: int) -> string throws never = (Plate<int> as Embosser).emboss`. Calling `(Plate<int> as Embosser).emboss(...)` directly works only when that call's arguments or expected result determine every type argument",
+            message: "generic function `emboss` needs concrete type arguments before it can be stored in `stamp`. This reference form cannot take type arguments as a stored value; choose concrete types for U with a function type annotation instead. Or write the concrete function type after the binding name: `own stamp: (u: int) -> string throws never = (Plate<int> as Embosser).emboss`. Calling `(Plate<int> as Embosser).emboss(...)` directly works only when that call's arguments or expected result determine every type argument",
         },
     )
 }
@@ -140,7 +140,7 @@ test "qualified method value compiles with a concrete annotation" {
                     }
                 }
                 function demo() -> string {
-                    let stamp: (int) -> string throws never = (Plate<int> as Embosser).emboss;
+                    own stamp: (int) -> string throws never = (Plate<int> as Embosser).emboss;
                     stamp(7)
                 }
             `,

@@ -73,10 +73,10 @@ test "role_construction_isolation" {
 // `${role("...")}` markers split the content into chat messages: expect a
 // system message "You are helpful." then a user message "Hi World!".
 function pt_role_messages_fn() -> string {
-    let name = "World"
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
-    let render = ai.prompt`${role("system")}You are helpful.${role("user")}Hi ${name}!`
+    own name = "World"
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
+    own render = ai.prompt`${role("system")}You are helpful.${role("user")}Hi ${name}!`
     render(ctx).text()
 }
 
@@ -90,10 +90,10 @@ test "prompt_tag_builds_promptast_with_role_messages" {
 // Ergonomic fallback: bare `prompt`...`` resolves to `ai.prompt`
 // (no `ai.` qualifier needed). Same assembly as the qualified form.
 function pt_unqualified_prompt_fn() -> string {
-    let name = "World"
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
-    let render = prompt`${role("system")}You are helpful.${role("user")}Hi ${name}!`
+    own name = "World"
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
+    own render = prompt`${role("system")}You are helpful.${role("user")}Hi ${name}!`
     render(ctx).text()
 }
 
@@ -113,13 +113,13 @@ test "unqualified_prompt_tag_resolves_to_baml_llm_prompt" {
 // `prompt` form is byte-identical to the ordinary-string form (which was never
 // broken). The helper renders both and returns them joined by a sentinel.
 function pt_class_array_interp_fn() -> string {
-    let p = Point { x: 1, y: 2 }
-    let xs = [10, 20, 30]
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "system", allowed_roles: ["system"] }
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
-    let render = prompt`Point ${p} list ${xs}`
-    let from_prompt = render(ctx).text()
-    let from_string = `Point ${p} list ${xs}`
+    own p = Point { x: 1, y: 2 }
+    own xs = [10, 20, 30]
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "system", allowed_roles: ["system"] }
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
+    own render = prompt`Point ${p} list ${xs}`
+    own from_prompt = render(ctx).text()
+    own from_string = `Point ${p} list ${xs}`
     from_prompt + " <=> " + from_string
 }
 
@@ -137,10 +137,10 @@ test "prompt_interpolates_class_and_array_like_ordinary_string" {
 // `prompt` exactly as it is in an ordinary backtick string — a sys-op-level
 // structural renderer could not do this. `${role(...)}` still splits messages.
 function pt_tostring_override_fn() -> string {
-    let v = Labeled { tag: "hi" }
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "system", allowed_roles: ["system", "user"] }
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
-    let render = prompt`${role("system")}head ${v}${role("user")}tail ${v}`
+    own v = Labeled { tag: "hi" }
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "system", allowed_roles: ["system", "user"] }
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
+    own render = prompt`${role("system")}head ${v}${role("user")}tail ${v}`
     render(ctx).text()
 }
 
@@ -164,7 +164,7 @@ function pt_media_bundle_fn() -> MediaBundle {
 }
 
 function pt_media_string_interp_fn() -> string {
-    let picture = image.from_url("https://example.com/picture.png", "image/png")
+    own picture = image.from_url("https://example.com/picture.png", "image/png")
     `Image ${picture}`
 }
 
@@ -176,20 +176,20 @@ test "ordinary_string_interpolation_keeps_media_tostring_behavior" {
 }
 
 function pt_nested_media_fn() -> string {
-    let bundle = pt_media_bundle_fn()
-    let envelope = MediaEnvelope {
+    own bundle = pt_media_bundle_fn()
+    own envelope = MediaEnvelope {
         primary: bundle,
         gallery: [bundle],
         lookup: { "copy": bundle },
     }
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
-    let render = prompt`${role("user")}Inspect ${envelope}`
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
+    own render = prompt`${role("user")}Inspect ${envelope}`
     render(ctx).text()
 }
 
 test "prompt_preserves_media_nested_in_classes_arrays_and_maps" {
-    let rendered = pt_nested_media_fn()
+    own rendered = pt_nested_media_fn()
     assert.contains(rendered, "[user]\nInspect MediaEnvelope")
     assert.contains(rendered, "primary: MediaBundle")
     assert.contains(rendered, "gallery: [MediaBundle")
@@ -202,13 +202,13 @@ test "prompt_preserves_media_nested_in_classes_arrays_and_maps" {
 }
 
 function pt_nested_tostring_and_media_fn() -> string {
-    let value = LabeledMedia {
+    own value = LabeledMedia {
         label: Labeled { tag: "hi" },
         picture: image.from_url("https://example.com/picture.png", "image/png"),
     }
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
-    let render = prompt`${value}`
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
+    own render = prompt`${value}`
     render(ctx).text()
 }
 
@@ -220,12 +220,12 @@ test "prompt_preserves_nested_tostring_overrides_beside_media" {
 }
 
 function pt_parent_tostring_owns_media_fn() -> string {
-    let value = RedactedMedia {
+    own value = RedactedMedia {
         picture: image.from_url("https://example.com/secret.png", "image/png"),
     }
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
-    let render = prompt`${value}`
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
+    own render = prompt`${value}`
     render(ctx).text()
 }
 
@@ -239,10 +239,10 @@ test "prompt_parent_tostring_override_owns_media_subtree" {
 // Build the same schema handle the orchestrator supplies and assert the
 // assembled prompt embeds its rendered schema.
 function pt_ctx_output_format_fn() -> string {
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
-    let of = ai.internal.build_output_format(Person.type())
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: of }
-    let render = ai.prompt`Answer using this schema:
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
+    own of = ai.internal.build_output_format(Person.type())
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: of }
+    own render = ai.prompt`Answer using this schema:
 ${ctx.output_format()}`
     render(ctx).text()
 }
@@ -313,7 +313,7 @@ function pt_spec_prompt_messages_fn() -> ai.PromptMessage[] {
 }
 
 test "spec_prompt_render_preserves_structural_messages" {
-    let messages = pt_spec_prompt_messages_fn()
+    own messages = pt_spec_prompt_messages_fn()
     assert.equal(messages.length(), 2)
     assert.equal(messages[0].role, "system")
     assert.equal(messages[0].content, "Follow the rules.")
@@ -326,7 +326,7 @@ function pt_render_prompt_messages_fn() -> ai.PromptMessage[] {
 }
 
 test "render_prompt_companion_returns_promptast_messages" {
-    let messages = pt_render_prompt_messages_fn()
+    own messages = pt_render_prompt_messages_fn()
     assert.equal(messages.length(), 2)
     assert.equal(messages[0].role, "system")
     assert.equal(messages[0].content, "Follow the rules.")
@@ -335,7 +335,7 @@ test "render_prompt_companion_returns_promptast_messages" {
 }
 
 function pt_render_prompt_media_fn() -> string {
-    let photo = image.from_url("https://example.com/render-photo.png", "image/png")
+    own photo = image.from_url("https://example.com/render-photo.png", "image/png")
     PtStructuredImage_render_prompt(photo = photo).messages()[0].content
 }
 
@@ -366,7 +366,7 @@ function PtStructuredImage_render_prompt(photo: image) -> ai.Prompt {
 }
 
 function pt_spec_prompt_media_fn() -> string {
-    let photo = image.from_url("https://example.com/spec-photo.png", "image/png")
+    own photo = image.from_url("https://example.com/spec-photo.png", "image/png")
     PtStructuredImage_spec(photo = photo).prompt().messages()[0].content
 }
 
@@ -386,10 +386,10 @@ test "spec_prompt_render_keeps_media_in_promptast" {
 // a method call on a body-param inside a template, and an io-function with
 // optional params called with most omitted.
 function pt_output_format_prefix_fn() -> string {
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
-    let rt = Person.type()
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(rt) }
-    let render = ai.prompt`${ctx.output_format(prefix = "Use this exact schema:")}`
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
+    own rt = Person.type()
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(rt) }
+    own render = ai.prompt`${ctx.output_format(prefix = "Use this exact schema:")}`
     render(ctx).text()
 }
 
@@ -408,10 +408,10 @@ test "prompt_interpolates_ctx_output_format_options" {
 // `quote_class_fields = true` is provided while `prefix` (and everything
 // before it) is omitted. Must render the schema, not panic.
 function pt_output_format_omitted_leading_fn() -> string {
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
-    let rt = Person.type()
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(rt) }
-    let render = ai.prompt`${ctx.output_format(quote_class_fields = true)}`
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
+    own rt = Person.type()
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(rt) }
+    own render = ai.prompt`${ctx.output_format(quote_class_fields = true)}`
     render(ctx).text()
 }
 
@@ -424,10 +424,10 @@ test "prompt_output_format_omits_leading_optional_arg" {
 // `render_null_as = "omit"` replaces the default `string or null` rendering of
 // the optional `nickname` field with `string or omit`.
 function pt_output_format_null_as_omit_fn() -> string {
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
-    let rt = PersonNick.type()
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(rt) }
-    let render = ai.prompt`${ctx.output_format(render_null_as = "omit")}`
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] }
+    own rt = PersonNick.type()
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(rt) }
+    own render = ai.prompt`${ctx.output_format(render_null_as = "omit")}`
     render(ctx).text()
 }
 
@@ -440,7 +440,7 @@ test "prompt_output_format_can_render_null_as_omit" {
 
 // B-626: provider construction reads no credentials, so a declared client
 // with no `api_key` renders its function's prompt offline.
-const PtNoKeyClient = openai.ResponsesClient.new(model = "gpt-4o-mini")
+global PtNoKeyClient = openai.ResponsesClient.new(model = "gpt-4o-mini")
 
 function PtNoKeyExtract_spec(raw: string) -> ai.FunctionSpec<Person> {
     ai.FunctionSpec<Person> {

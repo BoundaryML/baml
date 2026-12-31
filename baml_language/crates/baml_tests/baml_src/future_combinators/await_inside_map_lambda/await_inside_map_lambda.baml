@@ -15,8 +15,8 @@ function three() -> int {
 }
 
 function main() -> int {
-    let fs = [spawn { one() }, spawn { two() }, spawn { three() }];
-    let rs = fs.map((f) -> {
+    own fs = [spawn { one() }, spawn { two() }, spawn { three() }];
+    own rs = fs.map((f) -> {
         await f
     });
     rs[0] * 100 + rs[1] * 10 + rs[2]

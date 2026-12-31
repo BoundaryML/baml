@@ -1,4 +1,4 @@
 function f(xs: int[]) -> int {
-    let []: int[] = xs;
+    own []: int[] = xs;
     0
 }

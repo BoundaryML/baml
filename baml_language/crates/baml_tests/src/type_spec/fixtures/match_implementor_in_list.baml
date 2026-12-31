@@ -6,15 +6,15 @@ class Rock { weight: int }
 
 function lists(x: Animal[] | Dog[] | Rock[]) -> int {
     match (x) {
-        [Dog { name }] => { x; 1 },
-//                          ^ user.Dog[] | user.Animal[]
+        own [Dog { name }] => { x; 1 },
+//                              ^ user.Dog[] | user.Animal[]
         _ => 2,
     }
 }
 
 function tuples(x: (Animal, int) | (Dog, string) | (Rock, bool)) -> int {
     match (x) {
-        (Dog { name }, let second) => { second; 1 },
+        own (Dog { name }, second) => { second; 1 },
 //                                      ^^^^^^ int | string
         _ => 2,
     }

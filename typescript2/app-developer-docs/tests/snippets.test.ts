@@ -154,14 +154,14 @@ test('the canonical BAML grammar produces highlighted light and dark tokens', as
 
 test('indented excerpts preserve relative indentation on every line', () => {
   const parsed = parseBamlSource(
-    'function main() -> int {\n    // docs:start block\n    let remaining = {\n        let limit = 8_000;\n        limit - 512\n    };\n    // docs:end block\n    remaining\n}',
+    'function main() -> int {\n    // docs:start block\n    own remaining = {\n        own limit = 8_000;\n        limit - 512\n    };\n    // docs:end block\n    remaining\n}',
     'block.baml',
   );
   assert.equal(
     parsed.regions.get('block'),
-    'let remaining = {\n    let limit = 8_000;\n    limit - 512\n};',
+    'own remaining = {\n    own limit = 8_000;\n    limit - 512\n};',
   );
-  assert.match(parsed.source, /\n {4}let remaining/);
+  assert.match(parsed.source, /\n {4}own remaining/);
 });
 
 test('nested regions keep the enclosing example and inner excerpt in sync', () => {

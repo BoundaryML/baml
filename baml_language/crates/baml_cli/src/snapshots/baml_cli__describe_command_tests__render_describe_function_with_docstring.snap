@@ -6,7 +6,7 @@ function ExtractPoint  funcs.baml:3-6
 
 /// Extract a point from text.
 function ExtractPoint(text: string) -> Point {
-    let result = Point { x: 0, y: 0 };
+    own result = Point { x: 0, y: 0 };
     return result;
 }
 

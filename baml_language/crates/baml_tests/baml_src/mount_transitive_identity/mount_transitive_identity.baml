@@ -23,7 +23,7 @@ function mti_lib() -> reflect.Package throws unknown {
 
 // The same edge name, a different package behind it.
 function mti_lib2() -> reflect.Package throws unknown {
-    let other = reflect.Package.compile({ "x.baml": `class Err { code: int }` });
+    own other = reflect.Package.compile({ "x.baml": `class Err { code: int }` });
     reflect.Package.compile(
         { "l2.baml": `function nothing() -> other_ref.Err? { null }` },
         packages = { "inner": other, "other_ref": other },
@@ -45,21 +45,21 @@ function mti_consumer_lib2_first() -> reflect.Package throws unknown {
 }
 
 function mti_probe(c1: reflect.Package, src: string) -> string throws unknown {
-    let c2 = reflect.Package.compile({ "c2.baml": src }, packages = { "c1": c1 }) catch (e) {
+    own c2 = reflect.Package.compile({ "c2.baml": src }, packages = { "c1": c1 }) catch (e) {
         reflect.errors.CompilationError => { return "COMPILE " + e.diagnostics[0].code }
     };
-    let run = c2.get_function<() -> string>("root.run");
+    own run = c2.get_function<() -> string>("root.run");
     "RAN " + run()
 }
 
 test "the real Err's field reads through two levels of consumers" {
-    let src = `function run() -> string { c1.h().to_string() catch (e) { _ => e.message } }`;
+    own src = `function run() -> string { c1.h().to_string() catch (e) { _ => e.message } }`;
     assert.equal(mti_probe(mti_consumer_lib_first(), src), "RAN real")
     assert.equal(mti_probe(mti_consumer_lib2_first(), src), "RAN real")
 }
 
 test "the other package's same-named Err is not this one" {
-    let src = `function run() -> string { c1.h().to_string() catch (e) { _ => e.code.to_string() } }`;
+    own src = `function run() -> string { c1.h().to_string() catch (e) { _ => e.code.to_string() } }`;
     assert.equal(mti_probe(mti_consumer_lib_first(), src), "COMPILE E0007")
     assert.equal(mti_probe(mti_consumer_lib2_first(), src), "COMPILE E0007")
 }

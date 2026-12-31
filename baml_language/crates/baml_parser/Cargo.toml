@@ -20,6 +20,7 @@ workspace = true
 [dependencies]
 baml_base = { workspace = true, features = [ "salsa" ] }
 baml_syntax = { workspace = true }
+baml_words = { workspace = true }
 bitflags = { workspace = true }
 salsa = { workspace = true }
 text-size = { workspace = true }

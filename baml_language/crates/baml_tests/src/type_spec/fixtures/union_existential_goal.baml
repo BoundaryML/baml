@@ -30,7 +30,7 @@ function ug_get<T>(b: UgBox<T>) -> T throws never {
 }
 
 function ug_use(v: int | string) -> int throws never {
-    let n = ug_get(v);
+    own n = ug_get(v);
      // ^ int
     n
 }

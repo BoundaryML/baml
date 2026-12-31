@@ -11,8 +11,8 @@ function late(ms: int) -> string {
 }
 
 function count_up(n: int) -> int throws never {
-    let i = 0;
-    let s = 0;
+    own i = 0;
+    own s = 0;
     while (i < n) {
         s += i % 7;
         i += 1;

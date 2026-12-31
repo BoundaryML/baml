@@ -18,26 +18,26 @@ function draw(rng: Rng, n: int) -> int {
 }
 
 function setup() -> string[] {
-  let rng = Rng { seed: 23 };
-  let words = ["agent", "tool", "result", "latency", "token", "stream", "retry", "model", "prompt", "cache", "session", "vector"];
-  let types = ["message", "tool_call", "tool_result", "status"];
-  let roles = ["user", "assistant", "system"];
-  let tools = ["search", "calculator", "browser", "shell"];
-  let lines: string[] = [];
-  for (let i = 0; i < 2000; i += 1) {
-    let kind = draw(rng, 4);
-    let parts: string[] = [];
-    let length = 0;
+  own rng = Rng { seed: 23 };
+  own words = ["agent", "tool", "result", "latency", "token", "stream", "retry", "model", "prompt", "cache", "session", "vector"];
+  own types = ["message", "tool_call", "tool_result", "status"];
+  own roles = ["user", "assistant", "system"];
+  own tools = ["search", "calculator", "browser", "shell"];
+  own lines: string[] = [];
+  for (own i = 0; i < 2000; i += 1) {
+    own kind = draw(rng, 4);
+    own parts: string[] = [];
+    own length = 0;
     while (length < 290) {
-      let word = words[draw(rng, 12)];
+      own word = words[draw(rng, 12)];
       parts.push(word);
       length += word.length() + 1;
     }
-    let content = "\"" + parts.join(" ") + "\"";
+    own content = "\"" + parts.join(" ") + "\"";
     if (draw(rng, 3) == 0) { content = "\"" + parts.join(" ") + "\\n\\\"done\\\"\""; }
     if (kind == 3) { content = "null"; }
-    let role = if (kind == 0) { "\"" + roles[draw(rng, 3)] + "\"" } else { "null" };
-    let line = "{\"id\":\"evt_" + i.to_string() + "_" + draw(rng, 1000000).to_string() + "\"";
+    own role = if (kind == 0) { "\"" + roles[draw(rng, 3)] + "\"" } else { "null" };
+    own line = "{\"id\":\"evt_" + i.to_string() + "_" + draw(rng, 1000000).to_string() + "\"";
     line = line + ",\"session_id\":\"sess_" + draw(rng, 50).to_string() + "\"";
     line = line + ",\"event_type\":\"" + types[kind] + "\"";
     line = line + ",\"role\":" + role;
@@ -51,10 +51,10 @@ function setup() -> string[] {
 }
 
 function run(lines: string[]) -> int {
-  let check = 0;
-  for (let line in lines) {
-    let e = baml.json.decode<Event>(line);
-    let h = e.created_at % 100000 + e.id.length() + e.session_id.length() + e.event_type.length();
+  own check = 0;
+  for (own line in lines) {
+    own e = baml.json.decode<Event>(line);
+    own h = e.created_at % 100000 + e.id.length() + e.session_id.length() + e.event_type.length();
     h += (e.role ?? "x").length() + (e.content ?? "nu").length() + (e.tool_name ?? "abc").length();
     check = (check + h) % 1000000007;
   }

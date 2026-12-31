@@ -19,7 +19,7 @@ function car_throws(x: int) -> int throws string {
 // On throw the wildcard arm runs and `return -1` exits `catch_arm_returns`
 // early; otherwise the catch yields the base value and execution continues.
 function catch_arm_returns(x: int) -> int {
-    let v = car_throws(x) catch (e) {
+    own v = car_throws(x) catch (e) {
         _ => return -1,
     };
     v + 100
@@ -38,8 +38,8 @@ test "catch_arm_braceless_return_skipped_when_no_throw" {
 // A typed catch arm value mixed with an early `return`: the `never`-typed
 // `return` arm unifies with the `int` arm, so the catch result stays `int`.
 function catch_arm_return_mixed(x: int) -> int {
-    let v = car_throws(x) catch (e) {
-        let s: string => return s.length(),
+    own v = car_throws(x) catch (e) {
+        own s: string => return s.length(),
     };
     v + 100
 }
@@ -55,7 +55,7 @@ test "catch_arm_braceless_return_mixed_arm_types" {
 // already worked).
 
 function match_arm_returns(x: int) -> int {
-    let v = match (x) {
+    own v = match (x) {
         0 => return -1,
         _ => x,
     };

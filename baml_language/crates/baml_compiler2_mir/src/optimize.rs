@@ -972,7 +972,7 @@ fn exact_type_fits(wanted: &DeclRuntimeTy, held: &DeclRuntimeTy) -> Option<bool>
 ///
 /// A copy in a block that `inline` expansion copied in is not judged: the callee's type
 /// parameters are replaced by the call's types, which can make such a
-/// narrowing impossible (`let s: string = x` for an `x: T` called at `int`).
+/// narrowing impossible (`own s: string = x` for an `x: T` called at `int`).
 /// The type test that guards it then never passes, so the copy never runs.
 fn verify_operand_types<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
@@ -1055,7 +1055,7 @@ fn verify_operand_types<'db>(
 /// says `null` only of a local that may hold `null`.
 ///
 /// A type variable in a local's type is one of `generics`, the enclosing
-/// function's frame, or a block-scoped `let type` binding. The type
+/// function's frame, or a block-scoped `type` binding. The type
 /// parameters of a callee copied in mean nothing here.
 ///
 /// `null` as a declared type has been the placeholder for a type lowering
@@ -1687,7 +1687,7 @@ function write_nested(o: Outer) -> int {
 }
 
 function scalar_replaced_alias() -> int {
-    let o = Outer { inner: Inner { x: 1 } };
+    own o = Outer { inner: Inner { x: 1 } };
     o.inner = Inner { x: 2 };
     o.inner.x
 }

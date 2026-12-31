@@ -1,7 +1,7 @@
 function setup() -> int[] {
-  let seed = 3;
-  let out: int[] = [];
-  for (let i = 0; i < 8192; i += 1) {
+  own seed = 3;
+  own out: int[] = [];
+  for (own i = 0; i < 8192; i += 1) {
     seed = seed * 16807 % 2147483647;
     out.push(seed % 1000);
   }
@@ -9,14 +9,14 @@ function setup() -> int[] {
 }
 
 function iterate(xs: int[]) -> int {
-  let total = 0;
-  for (let v in xs) { total += v; }
+  own total = 0;
+  for (own v in xs) { total += v; }
   total
 }
 
 function indexed(xs: int[]) -> int {
-  let total = 0;
-  let i = 0;
+  own total = 0;
+  own i = 0;
   while (i < xs.length()) {
     total += xs[i];
     i += 1;
@@ -25,8 +25,8 @@ function indexed(xs: int[]) -> int {
 }
 
 function rebuild(xs: int[]) -> int {
-  let ys: int[] = [];
-  let j = 0;
+  own ys: int[] = [];
+  own j = 0;
   while (j < xs.length()) {
     ys.push(xs[j]);
     j += 1;

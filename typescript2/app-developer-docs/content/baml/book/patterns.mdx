@@ -1,6 +1,6 @@
 ---
 title: Patterns, matching, and destructuring
-description: Chapter 22 · Take values apart with patterns in `let`, `match`, `if let`, and loops.
+description: Chapter 22 · Take values apart with patterns in variable declarations, `match`, `if`, and loops.
 breadcrumbs:
   - href: /baml
     label: BAML
@@ -11,7 +11,7 @@ breadcrumbs:
 
 A pattern describes the shape of a value and names the parts you need. Use one to read the token counts out of a model reply, check that a command has the arguments a tool expects, or choose a branch for each kind of agent event.
 
-BAML uses the same patterns in `let`, `match`, `if let`, `while let`, and `for`. The examples assume you know classes, enums, unions, and arrays, and that you have seen a `match` expression. For variables and reassignment, see [Common programming concepts](/baml/book/common-programming-concepts).
+BAML uses the same patterns in `own` statements, `match`, `if`, `while`, and `for`. The examples assume you know classes, enums, unions, and arrays, and that you have seen a `match` expression. For variables and reassignment, see [Common programming concepts](/baml/book/common-programming-concepts).
 
 ## Run the examples
 
@@ -27,15 +27,16 @@ Each example includes the test shown in its listing. Run it with `baml test`.
 
 ## Destructure a class
 
-Every `let` statement already uses a pattern: `let total = 0;` binds the whole value to one name. A class pattern names the fields to read:
+Every `own` statement already uses a pattern: `own total = 0;` binds the whole value to one name. A class pattern names the fields to read:
 
 <BamlProject id="listing-22-01" file="baml_src/main.baml" regions={["all"]} />
 
-The pattern in `cost` has three parts:
+The pattern in `cost` has four parts:
 
+- `own` in front covers the whole pattern, so `input` and `completion` are both new variables.
 - `Reply { usage: … }` matches a `Reply` and reads its `usage` field. A field you don't mention, such as `text`, is ignored.
-- `Usage { input, output: let completion }` matches the nested `Usage`. `input` is shorthand for `input: let input`, so it binds a variable with the field's name.
-- `output: let completion` binds the `output` field to a different name.
+- `Usage { input, output: completion }` matches the nested `Usage`. `input` is shorthand for `input: input`, so it binds a variable with the field's name.
+- `output: completion` binds the `output` field to a different name.
 
 The pattern can't fail: every `Reply` has a `usage`, and every `Usage` has both fields. A pattern that always matches is *irrefutable*.
 
@@ -45,9 +46,9 @@ An array pattern lists the elements by position. Use `..` to match any number of
 
 <BamlProject id="listing-22-02" file="baml_src/main.baml" regions={["all"]} />
 
-`[let tool, let argument, ..]` matches an array with at least two elements. An array can be shorter than its pattern, so the pattern is *refutable*: it can fail to match. A refutable pattern in a `let` needs an `else` block, and the block must leave the function, for example with `return` or `throw`. `["search"]` takes the `else` branch.
+`own [tool, argument, ..]` matches an array with at least two elements. An array can be shorter than its pattern, so the pattern is *refutable*: it can fail to match. A refutable pattern in an `own` statement needs an `else` block, and the block must leave the function, for example with `return` or `throw`. `["search"]` takes the `else` branch.
 
-`let … else` works for any refutable pattern. With a `Usage | null` value, `let Usage { input } = value else { return 0; };` reads `input` and handles `null` in one statement.
+`own … else` works for any refutable pattern. With a `Usage | null` value, `own Usage { input } = value else { return 0; };` reads `input` and handles `null` in one statement.
 
 ## Destructure into existing variables
 
@@ -55,19 +56,19 @@ The left side of `=` is an expression, not a pattern. You can assign to a variab
 
 <BamlProject id="no-listing-22-01-assign-into-array-literal" file="baml_src/main.baml" regions={["all"]} />
 
-This example intentionally fails `baml check` with `E0010`: `[tool, argument]` is an array literal, and a literal isn't a place to store a value. To destructure, use `let`.
+This example intentionally fails `baml check` with `E0010`: `[tool, argument]` is an array literal, and a literal isn't a place to store a value. To destructure, use `own`.
 
-A `let` binds new variables. When it's in the same block as the variables it names, the new bindings replace the old ones for the rest of the block. `advance` returns the next position and a label:
+An `own` statement binds new variables. When it's in the same block as the variables it names, the new bindings replace the old ones for the rest of the block. `advance` returns the next position and a label:
 
 <BamlProject id="listing-22-03" file="baml_src/main.baml" regions={["all", "same-scope"]} />
 
-The second `let` rebinds `position` and binds `label`. Code after it reads the new values.
+The second `own` rebinds `position` and binds `label`. Code after it reads the new values.
 
-A `let` inside a nested block, such as a loop body, binds variables that end with that block. The variables outside it keep their values. To update an outer variable, destructure into a new name and assign it:
+An `own` statement inside a nested block, such as a loop body, binds variables that end with that block. The variables outside it keep their values. To update an outer variable, destructure into a new name and assign it:
 
 <BamlProject id="listing-22-03" file="baml_src/main.baml" regions={["loop"]} />
 
-`position: let next` binds the new position as `next`, and `position = next` stores it in the variable the loop condition reads. Writing `let Step { position, label } = …` inside the loop would bind a new `position` that disappears at the end of each iteration, and the loop would never end.
+`position: next` binds the new position as `next`, and `position = next` stores it in the variable the loop condition reads. Writing `own Step { position, label } = …` inside the loop would bind a new `position` that disappears at the end of each iteration, and the loop would never end.
 
 ## Choose a branch with `match`
 
@@ -75,19 +76,19 @@ A `match` tries each arm's pattern in order and runs the first one that matches.
 
 <BamlProject id="listing-22-04" file="baml_src/main.baml" regions={["all"]} />
 
-The arms use these patterns:
+Here, an arm that binds variables starts with `own`, which covers the arm's whole pattern. An arm without `own`, such as `Outcome.Done` or `int`, only tests the value. The arms use these patterns:
 
 | Pattern | Matches |
 | --- | --- |
 | `name: "search" \| "lookup"` | A `name` field equal to either string. `\|` separates alternatives. |
-| `args: [let query, ..]` | An `args` array with at least one element, binding the first. |
+| `args: [query, ..]` | An `args` array with at least one element, binding the first. |
 | `args: []` | An empty `args` array. |
-| `ToolCall { name }` | Any remaining `ToolCall`. |
+| `own ToolCall { name }` | Any remaining `ToolCall`, binding its `name`. |
 | `Outcome.Done` | One enum variant. |
-| `let tokens: int if tokens > 1_000` | An `int`, bound as `tokens`, for which the guard after `if` is true. |
+| `own tokens: int if tokens > 1_000` | An `int`, bound as `tokens`, for which the guard after `if` is true. |
 | `int` | Any remaining `int`. |
 
-Order matters. `ToolCall { name }` matches every `ToolCall`, so it must come after the more specific `ToolCall` arms.
+Order matters. `own ToolCall { name }` matches every `ToolCall`, so it must come after the more specific `ToolCall` arms.
 
 A `match` must handle every value its input can hold. If you remove an arm that nothing else covers, `baml check` reports the missing case:
 
@@ -95,9 +96,9 @@ A `match` must handle every value its input can hold. If you remove an arm that 
 
 This example intentionally fails with `E0062`: no arm matches `Outcome.Cancelled`. A guarded arm doesn't count toward this check, because its guard can be false. That is why the example keeps an unguarded `int` arm after the guarded one.
 
-## Test one pattern with `if let`
+## Test one pattern with `if`
 
-Use `if let` when you care about one shape and want a fallback for everything else:
+Use `if` with a pattern when you care about one shape and want a fallback for everything else:
 
 <BamlProject id="listing-22-05" file="baml_src/main.baml" regions={["all"]} />
 
@@ -109,9 +110,9 @@ A `for` loop's variable is a pattern, so you can destructure each element:
 
 <BamlProject id="listing-22-06" file="baml_src/main.baml" regions={["for"]} />
 
-The pattern in a `for` loop must match every element. To skip elements that don't match, test them with `if let` or `match` inside the loop.
+The pattern in a `for` loop must match every element. To skip elements that don't match, test them with `match`, or `if` with a pattern, inside the loop.
 
-`while let` repeats while its pattern matches. It's useful for following a chain of optional values:
+`while` with a pattern repeats while the pattern matches. It's useful for following a chain of optional values:
 
 <BamlProject id="listing-22-06" file="baml_src/main.baml" regions={["while"]} />
 
@@ -121,15 +122,19 @@ Each iteration binds `name` and `next` from `current`. When `current` becomes `n
 
 | Pattern | Matches | Binds |
 | --- | --- | --- |
-| `let x` | Any value | `x` |
-| `let x: T` | A value of type `T` | `x`, as `T` |
+| `own x` | Any value | `x` |
+| `own x: T` | A value of type `T` | `x`, as `T` |
 | `_` | Any value | Nothing |
 | `42`, `"search"`, `true`, `null` | That value | Nothing |
 | `Outcome.Done` | That enum variant | Nothing |
 | `int`, `ToolCall` | A value of that type | Nothing |
-| `ToolCall { name, args: p }` | A `ToolCall` whose `args` match `p` | `name`, plus what `p` binds |
+| `own ToolCall { name, args: p }` | A `ToolCall` whose `args` match `p` | `name`, plus what `p` binds |
 | `[p1, p2]` | An array of exactly two elements | What `p1` and `p2` bind |
 | `[p1, ..]`, `[.., p1]` | An array with at least one element | What `p1` binds |
 | `p1 \| p2` | A value that matches either pattern | The names both alternatives bind |
+
+`own` in front covers the whole pattern, including every `|` alternative. Each bare name inside is a new variable: `own [first, second]` binds both elements. To check a type there, write it after a colon: `own [first, _: int]`.
+
+Without `own` in front, a bare name is a type to check, and each variable needs its own `own`: `[own first, int]`. The field shorthand `{ name }` works only with `own` in front of the class.
 
 In a `match` arm, add `if condition` after the pattern to require a condition as well.

@@ -161,7 +161,7 @@ impl InferenceContext<'_> {
                 BodyOwnerId::ClassTags(_)
                 | BodyOwnerId::EnumTags(_)
                 | BodyOwnerId::FunctionTags(_) => ReturnContext::TagArgument,
-                BodyOwnerId::Let(_) => ReturnContext::GlobalInitializer {
+                BodyOwnerId::Global(_) => ReturnContext::GlobalInitializer {
                     name: self.global_initializer()?,
                 },
             },

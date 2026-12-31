@@ -6,6 +6,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved name: `undefined_in_body`
    ╭─[main.baml:7:24]
- 7 │     let task = spawn { undefined_in_body + baml };
+ 7 │     own task = spawn { undefined_in_body + baml };
    ·                        ─────────────────
    ╰────

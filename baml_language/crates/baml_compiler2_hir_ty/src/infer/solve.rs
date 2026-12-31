@@ -3,7 +3,7 @@
 use super::*;
 
 impl InferenceContext<'_> {
-    /// The element a `for (let x in coll)` loop yields for a non-list
+    /// The element a `for (own x in coll)` loop yields for a non-list
     /// collection: the projection `(coll as baml.iter.Iterable).Item`,
     /// so param-env bounds on a rigid `T` and `implements` blocks on
     /// classes both answer.
@@ -663,7 +663,7 @@ impl InferenceContext<'_> {
                 // A failed post-hoc bound reports at the expr that
                 // deposited it (check_expr's anchor rides the pair, and
                 // a bound flushed from a class's ledger carries the
-                // anchor it was deposited with): `let m = []; m = {}`
+                // anchor it was deposited with): `own m = []; m = {}`
                 // retires `map <: list` here, the only place both sides
                 // are ground. A pair a pattern walk deposited has no
                 // anchor and still drops. The quiescence tiering makes

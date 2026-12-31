@@ -1,14 +1,14 @@
-const PROJECT_DIR = "project-dir";
+global PROJECT_DIR = "project-dir";
 
-const OUTPUT_FORMAT = "output-format";
+global OUTPUT_FORMAT = "output-format";
 
 // The CLI's other global options that take a value. The wrapper never
 // reads them; it declares them to find the command that follows them.
-const CLI_VALUE_OPTIONS = ["output-preset", "color", "hyperlinks", "diagnostic-format"];
+global CLI_VALUE_OPTIONS = ["output-preset", "color", "hyperlinks", "diagnostic-format"];
 
 // The CLI commands telemetry may name. Any other forwarded command is
 // recorded as plain `baml`, so a typo or a private name is never sent.
-const CLI_COMMANDS = [
+global CLI_COMMANDS = [
     "check",
     "run",
     "test",
@@ -34,7 +34,7 @@ const CLI_COMMANDS = [
     "telemetry",
 ];
 
-const ROOT_HELP = `
+global ROOT_HELP = `
     BAML
 
     Usage: baml [--project-dir <path>] <command> [args...]
@@ -62,11 +62,11 @@ enum OutputFormat {
     Json,
 }
 
-const WRAPPER_COMMANDS = ["toolchain", "self", "self-update"];
+global WRAPPER_COMMANDS = ["toolchain", "self", "self-update"];
 
 class WrapperCli {
     function command() -> root.clap.Command {
-        let command = root.clap.Command.new("baml")
+        own command = root.clap.Command.new("baml")
             .override_help(ROOT_HELP)
             .external_subcommand_passthrough(true)
             .disable_help_subcommand(true)
@@ -196,8 +196,8 @@ class WrapperCli {
         match (matches.get_one(OUTPUT_FORMAT) ?? "text") {
             "text" => OutputFormat.Text,
             "json" => OutputFormat.Json,
-            let other: string => {
-                let command = WrapperCli.command();
+            own other: string => {
+                own command = WrapperCli.command();
                 command.build();
                 throw root.clap.Error.invalid_value(
                     command,
@@ -209,7 +209,7 @@ class WrapperCli {
     }
 
     function help_for(names: string[]) -> string throws root.clap.Error {
-        let shown = WrapperCli.command().try_get_matches_from(
+        own shown = WrapperCli.command().try_get_matches_from(
             names.concat(["--help"]),
         ) catch (display) {
             root.clap.Error => {
@@ -220,20 +220,20 @@ class WrapperCli {
             },
         };
         match (shown) {
-            let text: string => text,
+            own text: string => text,
             _ => ROOT_HELP,
         }
     }
 
     function command_name(args: string[]) -> string {
-        let parsed = WrapperCli.command().try_get_matches_from(args) catch (error) {
+        own parsed = WrapperCli.command().try_get_matches_from(args) catch (error) {
             root.clap.Error => error,
         };
         match (parsed) {
-            let error: root.clap.Error => WrapperCli._name_of(error.command_path, false),
-            let matches: root.clap.ArgMatches => match (matches.sub) {
+            own error: root.clap.Error => WrapperCli._name_of(error.command_path, false),
+            own matches: root.clap.ArgMatches => match (matches.sub) {
                 null => "baml",
-                let sub: root.clap.SubCommand => {
+                own sub: root.clap.SubCommand => {
                     if (!sub.matches.is_external()) {
                         WrapperCli._name_of(matches.subcommand_path(), false)
                     } else if (sub.name == "help") {
@@ -257,7 +257,7 @@ class WrapperCli {
     function _name_of(path: string[], external: bool) -> string {
         match (path.at(0)) {
             null => "baml",
-            let command: string => {
+            own command: string => {
                 if (external || !WRAPPER_COMMANDS.includes(command)) {
                     if (CLI_COMMANDS.includes(command)) {
                         `baml ${command}`

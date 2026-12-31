@@ -16,7 +16,7 @@ function make(x: int) -> Point { Point { x: x } }
 function read(p: Point) -> int { p.x }
 function keep(ps: Point[], p: Point) -> Point[] { ps.push(p); ps }
 function run() -> int {
-    let kept = keep([], make(1));
+    own kept = keep([], make(1));
     read(make(2)) + kept.length()
 }
 ";

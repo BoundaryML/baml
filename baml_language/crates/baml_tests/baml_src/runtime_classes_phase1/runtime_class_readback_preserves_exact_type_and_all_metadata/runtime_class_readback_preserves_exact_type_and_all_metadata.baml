@@ -1,12 +1,12 @@
 function main() -> bool {
-    let literal = reflect.Literal.new("fixed");
-    let schema = reflect.Class.new(
+    own literal = reflect.Literal.new("fixed");
+    own schema = reflect.Class.new(
         "Schema",
         {
             "tag": literal,
         },
     );
-    let field = schema.fields()[0];
+    own field = schema.fields()[0];
     field.name == "tag"
         && field.type == literal.as_type()
         && field.docstring() == null

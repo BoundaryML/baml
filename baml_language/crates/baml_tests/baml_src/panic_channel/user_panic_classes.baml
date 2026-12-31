@@ -41,7 +41,7 @@ function divide_ints(a: int, b: int) -> int throws never {
 }
 
 function index_past_end() -> int throws never {
-    let arr = [1, 2, 3];
+    own arr = [1, 2, 3];
     arr[10]
 }
 
@@ -53,7 +53,7 @@ function user_panic_skips_wildcard() -> int {
             _ => -1,
         }
     } catch (e) {
-        let p: UserPanic => p.code,
+        own p: UserPanic => p.code,
     }
 }
 
@@ -67,7 +67,7 @@ function user_panic_skips_catch_all() -> int {
             _ => -1,
         }
     } catch (e) {
-        let p: UserPanic => p.code,
+        own p: UserPanic => p.code,
     }
 }
 
@@ -79,7 +79,7 @@ test "catch_all does not swallow a user panic" {
 
 function user_panic_by_class() -> int {
     raise_user_panic(22) catch (e) {
-        let p: UserPanic => p.code,
+        own p: UserPanic => p.code,
     }
 }
 
@@ -131,7 +131,7 @@ function user_box_panic_skips_wildcard() -> int {
             _ => -1,
         }
     } catch (e) {
-        let bp: UserBoxPanic<int> => bp.value,
+        own bp: UserBoxPanic<int> => bp.value,
     }
 }
 
@@ -182,7 +182,7 @@ test "baml.sys.panic is caught by a baml.panics.Panic arm" {
 }
 
 function cancellation_by_interface() -> int {
-    let fut = spawn {
+    own fut = spawn {
         baml.sys.sleep(baml.time.Duration.from_seconds(10));
         0
     };
@@ -199,7 +199,7 @@ test "awaiting a cancelled future is caught by a baml.panics.Panic arm" {
 // --- Panics across spawn/await ----------------------------------------------
 
 function user_panic_through_await() -> int {
-    let fut = spawn {
+    own fut = spawn {
         raise_user_panic(71)
     };
     {
@@ -207,7 +207,7 @@ function user_panic_through_await() -> int {
             _ => -1,
         }
     } catch (e) {
-        let p: UserPanic => p.code,
+        own p: UserPanic => p.code,
     }
 }
 
@@ -216,10 +216,10 @@ test "a user panic in a spawned task propagates through await as a panic" {
 }
 
 function user_panic_settles_as_panicked() -> bool {
-    let fut = spawn {
+    own fut = spawn {
         raise_user_panic(72)
     };
-    let outcomes = await baml.future.all_settled([fut]);
+    own outcomes = await baml.future.all_settled([fut]);
     match (outcomes[0]) {
         baml.future.Panicked => true,
         _ => false,
@@ -233,17 +233,17 @@ test "all_settled records a user panic as Panicked" {
 // --- Reflection -------------------------------------------------------------
 
 test "a user panic class implements baml.panics.Panic" {
-    let panic_ty = reflect.Type.of<baml.panics.Panic>();
+    own panic_ty = reflect.Type.of<baml.panics.Panic>();
     assert.is_true(reflect.Type.of<UserPanic>().implements(panic_ty))
 }
 
 test "a stdlib panic class implements baml.panics.Panic" {
-    let panic_ty = reflect.Type.of<baml.panics.Panic>();
+    own panic_ty = reflect.Type.of<baml.panics.Panic>();
     assert.is_true(reflect.Type.of<baml.panics.DivisionByZero>().implements(panic_ty))
 }
 
 test "a class without the marker does not implement baml.panics.Panic" {
-    let panic_ty = reflect.Type.of<baml.panics.Panic>();
+    own panic_ty = reflect.Type.of<baml.panics.Panic>();
     assert.is_true(!reflect.Type.of<UserError>().implements(panic_ty))
 }
 
@@ -252,10 +252,10 @@ test "a class without the marker does not implement baml.panics.Panic" {
 // interface requires it.
 function panic_witness_error() -> string {
     {
-        let _ = reflect.Interface.implementation<baml.panics.Panic>();
+        own _ = reflect.Interface.implementation<baml.panics.Panic>();
         "unexpected_ok"
     } catch (e) {
-        let err: reflect.errors.CompilationError => err.message,
+        own err: reflect.errors.CompilationError => err.message,
     }
 }
 
@@ -265,10 +265,10 @@ test "reflection refuses a run-time baml.panics.Panic witness" {
 
 function user_in_class_only_witness_error() -> string {
     {
-        let _ = reflect.Interface.implementation<UserSecretMarker>();
+        own _ = reflect.Interface.implementation<UserSecretMarker>();
         "unexpected_ok"
     } catch (e) {
-        let err: reflect.errors.CompilationError => err.message,
+        own err: reflect.errors.CompilationError => err.message,
     }
 }
 
@@ -278,10 +278,10 @@ test "reflection refuses a run-time witness for a user in_class_only interface" 
 
 function panic_requiring_extends_error() -> string {
     {
-        let _ = reflect.Class.extends<UserDomainPanic>("DynamicPanic", {});
+        own _ = reflect.Class.extends<UserDomainPanic>("DynamicPanic", {});
         "unexpected_ok"
     } catch (e) {
-        let err: reflect.errors.CompilationError => err.message,
+        own err: reflect.errors.CompilationError => err.message,
     }
 }
 

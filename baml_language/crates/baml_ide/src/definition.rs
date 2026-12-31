@@ -62,8 +62,8 @@ function foo(r: SentimentResponse) -> string {
         let test = CursorTest::new(
             r#"
 function example() -> string {
-    let x = "hello"
-    let y = <[CURSOR]x
+    own x = "hello"
+    own y = <[CURSOR]x
     y
 }
 "#,
@@ -184,7 +184,7 @@ function get_name(p: Person) -> string {
             r#"
 function example() -> string {
     {
-        let inner = "value"
+        own inner = "value"
         <[CURSOR]inner
     }
 }
@@ -571,7 +571,7 @@ class IoError {
 }
 
 function respond(message: string, e: IoError) -> string {
-    let note = `error: ${e.<[CURSOR]message}`
+    own note = `error: ${e.<[CURSOR]message}`
     message
 }
 "#,
@@ -591,7 +591,7 @@ class IoError {
 }
 
 function respond(message: string, e: IoError) -> string {
-    let note = e.message
+    own note = e.message
     <[CURSOR]message
 }
 "#,
@@ -619,7 +619,7 @@ class Widget {
             "main.baml",
             r#"
 function build() -> int {
-    let w: root.util.Wid<[CURSOR]get = root.util.Widget { size: 1 }
+    own w: root.util.Wid<[CURSOR]get = root.util.Widget { size: 1 }
     w.size
 }
 "#,
@@ -638,7 +638,7 @@ function build() -> int {
         let test = CursorTest::new(
             r#"
 function get(url: string) -> string {
-    let body = baml.http.fet<[CURSOR]ch(url)
+    own body = baml.http.fet<[CURSOR]ch(url)
     "done"
 }
 "#,

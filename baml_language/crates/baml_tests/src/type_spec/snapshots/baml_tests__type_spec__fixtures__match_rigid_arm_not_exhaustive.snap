@@ -8,7 +8,7 @@ expression: outcome.dump
 500..539 'match ...=> x }': !error
 507..518 'h.items.pop': (self: T[]) -> T | null throws never
 507..520 'h.items.pop()': T | null
-524..532 'let x: T': T
+524..532 'own x: T': T
 531..532 'T': T
 536..537 'x': T
 629..630 'r': !error

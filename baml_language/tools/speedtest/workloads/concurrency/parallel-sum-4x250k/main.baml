@@ -1,6 +1,6 @@
 function sum_range(start: int, end: int) -> int {
-  let s = 0;
-  let i = start;
+  own s = 0;
+  own i = start;
   while i < end {
     s += i;
     i += 1;
@@ -8,9 +8,9 @@ function sum_range(start: int, end: int) -> int {
   s
 }
 function main() -> int {
-  let a = spawn { sum_range(0, 250000) };
-  let b = spawn { sum_range(250000, 500000) };
-  let c = spawn { sum_range(500000, 750000) };
-  let d = spawn { sum_range(750000, 1000000) };
+  own a = spawn { sum_range(0, 250000) };
+  own b = spawn { sum_range(250000, 500000) };
+  own c = spawn { sum_range(500000, 750000) };
+  own d = spawn { sum_range(750000, 1000000) };
   (await a) + (await b) + (await c) + (await d)
 }

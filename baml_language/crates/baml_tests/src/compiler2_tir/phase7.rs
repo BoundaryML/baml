@@ -90,7 +90,7 @@ fn early_return_narrowing_matrix() {
   if (b == null) {
     return a;
   }
-  let result = a;
+  own result = a;
   return result;
 }"#,
         ),
@@ -110,12 +110,12 @@ fn early_return_narrowing_matrix() {
 fn narrowed_value_consumer_matrix() {
     insta::assert_snapshot!(render_labeled_cases(&[
         (
-            "narrowed_type_captured_in_let_binding",
+            "narrowed_type_captured_in_binding",
             r#"function f(x: int?) -> int {
   if (x == null) {
     return 0;
   }
-  let y = x;
+  own y = x;
   return y;
 }"#,
         ),
@@ -167,7 +167,7 @@ fn assignment_before_shadow_survives_scope_restore() {
         r#"function f(x: int?) -> int {
   {
     x = 1;
-    let x: string = "shadow";
+    own x: string = "shadow";
     x;
   };
   return x;
@@ -190,9 +190,9 @@ fn inner_declared_type_does_not_leak_after_shadow() {
     let file = db.file(
         "test.baml",
         r#"function f() -> int {
-  let x: int = 1;
+  own x: int = 1;
   {
-    let x: string = "shadow";
+    own x: string = "shadow";
     x;
   };
   x = 2;
@@ -216,7 +216,7 @@ fn assignment_uses_declared_type_after_narrowing() {
     let file = db.file(
         "test.baml",
         r#"function f() -> int? {
-  let x: int? = 1;
+  own x: int? = 1;
   if (x != null) {
     x = null;
   };
@@ -264,7 +264,7 @@ fn captured_local_is_not_narrowed() {
 class Foo { field: int }
 
 function f(x: Foo | int) -> int {
-  let task = spawn { x = 0; };
+  own task = spawn { x = 0; };
   match (x) {
     Foo => x.field,
     int => x,
@@ -287,7 +287,7 @@ fn captured_local_is_not_narrowed_by_condition() {
         "test.baml",
         r#"
 function f(x: int?) -> int {
-  let task = spawn { x = null; };
+  own task = spawn { x = null; };
   if (x != null) {
     return x;
   }
@@ -361,8 +361,8 @@ fn uncaptured_snapshot_of_captured_local_is_narrowed() {
 class Foo { field: int }
 
 function f(x: Foo | int) -> int {
-  let task = spawn { x = 0; };
-  let snapshot = x;
+  own task = spawn { x = 0; };
+  own snapshot = x;
   match (snapshot) {
     Foo => snapshot.field,
     int => snapshot,
@@ -390,7 +390,7 @@ class Foo { field: Bar | int }
 function f(x: Foo | int) -> int {
   match (x) {
     Foo => {
-      let Foo { field } = x;
+      own Foo { field } = x;
       match (field) {
         Bar => field.value,
         int => field,

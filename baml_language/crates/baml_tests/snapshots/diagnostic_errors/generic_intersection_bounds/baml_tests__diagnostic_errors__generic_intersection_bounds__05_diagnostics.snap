@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `OnlyNamed` does not implement interface `Sized`
     ╭─[generic_intersection_bounds.baml:47:13]
- 47 │     let f = describe<OnlyNamed>
+ 47 │     own f = describe<OnlyNamed>
     ·             ───────────────────
     ╰────
 
@@ -30,7 +30,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `OnlyNamed` does not implement interface `Sized`
     ╭─[generic_intersection_bounds.baml:57:13]
- 57 │     let h = Holder<OnlyNamed> { item: OnlyNamed { name: "n" } }
+ 57 │     own h = Holder<OnlyNamed> { item: OnlyNamed { name: "n" } }
     ·             ───────────────────────────────────────────────────
     ╰────
 
@@ -38,7 +38,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `OnlyNamed` does not satisfy the bound `Sized` required by the blanket `implements` rule
     ╭─[generic_intersection_bounds.baml:72:24]
- 72 │     let p: Printable = OnlyNamed { name: "n" }
+ 72 │     own p: Printable = OnlyNamed { name: "n" }
     ·                        ───────────────────────
     ╰────
 

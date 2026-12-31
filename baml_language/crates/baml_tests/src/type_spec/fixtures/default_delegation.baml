@@ -17,7 +17,7 @@ class DfBox {
 
     implements DfShape {
         function describe(self) -> string throws never {
-            let base = default.label();
+            own base = default.label();
              // ^^^^ string
             base + "!"
         }
@@ -34,7 +34,7 @@ interface DfTag {
 class DfWrap {
     implements DfTag {
         function tag(self) -> string throws never {
-            let t = default.tag();
+            own t = default.tag();
              // ^ string
             t + "!"
         }

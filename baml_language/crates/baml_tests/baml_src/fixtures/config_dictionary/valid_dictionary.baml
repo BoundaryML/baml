@@ -1,7 +1,7 @@
 // Exercise nested maps, arrays, backtick strings, quoted keys, and comments
 // between entries in map literals.
 
-const MyClient = openai.ResponsesClient.new(
+global MyClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",

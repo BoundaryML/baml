@@ -9,7 +9,7 @@
 // `R`/`E3` through the `Iterable<Item = R, Error = E3>` expectation
 // (an Implements goal confirmed by the `T[]` impl).
 function iac_chain() -> int[] throws never {
-    let mapped = baml.iter.ArrayIterator.new([1, 2, 3, 4]).filter((x: int) -> bool {
+    own mapped = baml.iter.ArrayIterator.new([1, 2, 3, 4]).filter((x: int) -> bool {
      // ^^^^^^ int[]
         x % 2 == 0
     }).map((x: int) -> int {
@@ -19,7 +19,7 @@ function iac_chain() -> int[] throws never {
 }
 
 function iac_flat() -> int[] throws never {
-    let flattened = baml.iter.ArrayIterator.new([1, 2, 3]).flat_map((x: int) -> baml.iter.Iterable<Item = int, Error = never> {
+    own flattened = baml.iter.ArrayIterator.new([1, 2, 3]).flat_map((x: int) -> baml.iter.Iterable<Item = int, Error = never> {
      // ^^^^^^^^^ int[]
         [x, x + 10]
     }).collect();

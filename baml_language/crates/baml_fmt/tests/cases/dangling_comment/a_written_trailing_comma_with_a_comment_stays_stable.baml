@@ -10,9 +10,9 @@ test "t" with a, b, // c
 }
 
 function f() -> int {
-    let h = spawn with a, b // c
+    own h = spawn with a, b // c
     , { 1 };
-    let i = [
+    own i = [
         - // c8
         x // c11
     ];

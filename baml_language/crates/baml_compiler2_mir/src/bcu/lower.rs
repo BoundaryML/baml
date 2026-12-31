@@ -13,8 +13,8 @@ use baml_bcu::{
 };
 use baml_compiler2_hir::{
     contributions::Definition,
-    item_data::{function_data, let_source_map},
-    loc::{FunctionLoc, LetLoc},
+    item_data::{function_data, global_source_map},
+    loc::{FunctionLoc, GlobalLoc},
     package::{is_served_from_interface, lang_roots, package_functions, visible_packages},
 };
 use baml_compiler2_hir_ty::package_interface::interface_digest;
@@ -334,14 +334,14 @@ fn build_package_local_inner(
         });
     }
 
-    let local_let_count = interner.local_lets.len();
-    let mut local_globals = Vec::with_capacity(local_let_count);
-    for idx in 0..local_let_count {
-        let (binding, head) = interner.local_lets[idx].clone();
+    let local_global_count = interner.local_globals.len();
+    let mut local_globals = Vec::with_capacity(local_global_count);
+    for idx in 0..local_global_count {
+        let (binding, head) = interner.local_globals[idx].clone();
         let ty = global_runtime_type(db, binding).ok_or_else(|| MirInternalError {
             message: format!(
                 "the checker recorded no type for global `{}`",
-                crate::definition_display_name(db, Definition::Let(binding))
+                crate::definition_display_name(db, Definition::Global(binding))
             ),
             span: None,
         })?;
@@ -349,7 +349,7 @@ fn build_package_local_inner(
         let file_id = interner.intern_file(binding.file(db));
         let range = binding
             .file(db)
-            .written_range(db, let_source_map(db, binding).span);
+            .written_range(db, global_source_map(db, binding).span);
         let span = Some(BcuSpan::new(
             file_id,
             u32::from(range.start()),
@@ -484,7 +484,7 @@ fn lower_one_local_func<'db>(
 ) -> Result<LocalFunc, MirInternalError> {
     enum Step<'db> {
         Declared(FunctionLoc<'db>),
-        GlobalInit(LetLoc<'db>, GlobalId),
+        GlobalInit(GlobalLoc<'db>, GlobalId),
         PackageInit,
         TagThunk {
             owner: TypeDefId,

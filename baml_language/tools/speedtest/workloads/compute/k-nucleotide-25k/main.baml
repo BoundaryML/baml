@@ -1,7 +1,7 @@
 function dna(n: int) -> string {
-  let seed = 42;
-  let out: string[] = [];
-  for (let i = 0; i < n; i += 1) {
+  own seed = 42;
+  own out: string[] = [];
+  for (own i = 0; i < n; i += 1) {
     seed = (seed * 3877 + 29573) % 139968;
     if (seed < 42000) { out.push("a"); }
     else if (seed < 70000) { out.push("c"); }
@@ -11,26 +11,26 @@ function dna(n: int) -> string {
   out.join("")
 }
 function count(seq: string, k: int) -> map<string, int> {
-  let counts: map<string, int> = {};
-  let last = seq.length() - k;
-  for (let i = 0; i <= last; i += 1) {
-    let key = seq.slice(i, i + k);
+  own counts: map<string, int> = {};
+  own last = seq.length() - k;
+  for (own i = 0; i <= last; i += 1) {
+    own key = seq.slice(i, i + k);
     counts[key] = (counts.get(key) ?? 0) + 1;
   }
   counts
 }
 function main() -> int {
-  let seq = dna(25000);
-  let check = 0;
-  for (let k in [1, 2, 3, 4, 6, 12, 18]) {
-    let counts = count(seq, k);
-    let most = 0;
-    for (let v in counts.values()) {
+  own seq = dna(25000);
+  own check = 0;
+  for (own k in [1, 2, 3, 4, 6, 12, 18]) {
+    own counts = count(seq, k);
+    own most = 0;
+    for (own v in counts.values()) {
       if (v > most) { most = v; }
     }
     check = check * 31 + counts.length() * 1000 + most;
     check = check % 1000000007;
   }
-  let probe = count(seq, 3);
+  own probe = count(seq, 3);
   check + (probe.get("ggt") ?? 0) + (count(seq, 6).get("ggtatt") ?? 0)
 }

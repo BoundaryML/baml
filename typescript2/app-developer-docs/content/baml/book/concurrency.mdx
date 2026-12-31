@@ -258,11 +258,11 @@ Here, `throws EmptyPathList | _` promises that `EmptyPathList` is part of the fu
 The parts of a spawn statement have distinct roles:
 
 ```text
-let notes_future = spawn "read notes.md" { baml.fs.read(notes_path) };
+own notes_future = spawn "read notes.md" { baml.fs.read(notes_path) };
     └─────┬────┘   └─┬─┘ └──────┬──────┘   └─────────────┬─────────────┘
     returned Future  starts  diagnostic name             task body
 
-let notes = await notes_future;
+own notes = await notes_future;
     └─┬──┘   └─┬─┘ └─────┬────┘
     string    waits     Future
 ```

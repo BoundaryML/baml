@@ -37,8 +37,8 @@ impl FormatNode for SourceFile {
             if index > 0 {
                 let id = item.node_id();
                 let blank_before = f.comments.gap_before_node(f.tree, id).has_blank_line();
-                let grouped_globals = matches!(item, AnyItem::Let(_))
-                    && matches!(items[index - 1], AnyItem::Let(_))
+                let grouped_globals = matches!(item, AnyItem::Global(_))
+                    && matches!(items[index - 1], AnyItem::Global(_))
                     && !blank_before;
                 let comments_hug_previous = !blank_before
                     && f.comments

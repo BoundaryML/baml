@@ -1,10 +1,10 @@
 /// Logs what a function returns.
 macro function logged(f: ast.Function, level: int = 1) -> ast.Item[] {
-    let label = f.name.to_string();
-    let body = f.body;
+    own label = f.name.to_string();
+    own body = f.body;
     [
         f.with_body(quote {
-            let result = $body;
+            own result = $body;
             log.info(`${$label} returned ${result}`);
             result
         }),
@@ -23,7 +23,7 @@ class Order {
 
     #[logged]
     function label(self) -> string {
-        let quote = "x";
+        own quote = "x";
         quote
     }
 }
@@ -47,7 +47,7 @@ interface Named {
 implements Named for Order {
     #[same]
     function name(self) -> string {
-        let object = quote { a: 1 };
+        own object = quote { a: 1 };
         match (quote { 1 }) { _ => "c" }
     }
 }

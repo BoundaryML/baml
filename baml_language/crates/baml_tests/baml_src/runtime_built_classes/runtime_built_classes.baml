@@ -3,7 +3,7 @@
 // its own type.
 
 function decoded_regex() -> string {
-    let built = baml.json.decode<baml.regex.Regex>("{}") catch (e) {
+    own built = baml.json.decode<baml.regex.Regex>("{}") catch (e) {
         _ => {
             return "refused";
         },
@@ -12,7 +12,7 @@ function decoded_regex() -> string {
 }
 
 function yaml_semaphore() -> string {
-    let built = baml.yaml.decode<baml.sync.Semaphore>("{}") catch (e) {
+    own built = baml.yaml.decode<baml.sync.Semaphore>("{}") catch (e) {
         _ => {
             return "refused";
         },
@@ -21,7 +21,7 @@ function yaml_semaphore() -> string {
 }
 
 function json_to_semaphore() -> string {
-    let built = baml.json.to<baml.sync.Semaphore>({}) catch (e) {
+    own built = baml.json.to<baml.sync.Semaphore>({}) catch (e) {
         _ => {
             return "refused";
         },
@@ -30,7 +30,7 @@ function json_to_semaphore() -> string {
 }
 
 function parsed_hasher() -> string {
-    let built = sap.parse<baml.hash.DefaultHasher>("{}") catch (e) {
+    own built = sap.parse<baml.hash.DefaultHasher>("{}") catch (e) {
         _ => {
             return "refused";
         },
@@ -39,7 +39,7 @@ function parsed_hasher() -> string {
 }
 
 function coerced_regex() -> string {
-    let built = sap.coerce<baml.regex.Regex>({}) catch (e) {
+    own built = sap.coerce<baml.regex.Regex>({}) catch (e) {
         _ => {
             return "refused";
         },
@@ -48,7 +48,7 @@ function coerced_regex() -> string {
 }
 
 function csv_regex() -> string {
-    let built = baml.csv.decode<baml.regex.Regex>("a\n1\n") catch (e) {
+    own built = baml.csv.decode<baml.regex.Regex>("a\n1\n") catch (e) {
         _ => {
             return "refused";
         },
@@ -61,7 +61,7 @@ class HoldsRegex {
 }
 
 function decoded_holder() -> string {
-    let built = baml.json.decode<HoldsRegex>("{\"r\": {}}") catch (e) {
+    own built = baml.json.decode<HoldsRegex>("{\"r\": {}}") catch (e) {
         _ => {
             return "refused";
         },
@@ -83,12 +83,12 @@ test "parsers refuse a class only the runtime builds" {
 }
 
 test "a parse picks the arm JSON can build" {
-    let parsed: baml.regex.Regex | string = sap.parse<baml.regex.Regex | string>("{}");
+    own parsed: baml.regex.Regex | string = sap.parse<baml.regex.Regex | string>("{}");
     assert.equal(parsed is string, true)
 }
 
 function schema_of_holder() -> string {
-    let schema = baml.json.schema(reflect.Type.of<HoldsRegex>()) catch (e) {
+    own schema = baml.json.schema(reflect.Type.of<HoldsRegex>()) catch (e) {
         _ => {
             return "refused";
         },
@@ -102,14 +102,14 @@ test "a schema refuses a class only the runtime builds" {
 
 function cache_arm(u: unknown) -> string {
     match (u) {
-        let c: sap._ParseCache<string> => "string cache",
-        let c: sap._ParseCache<int> => "int cache",
+        own c: sap._ParseCache<string> => "string cache",
+        own c: sap._ParseCache<int> => "int cache",
         _ => "other",
     }
 }
 
 test "a generic rust_type instance is a member of its own type" {
-    let cache = sap._new_parse_cache<int>();
+    own cache = sap._new_parse_cache<int>();
     assert.equal(cache_arm(cache), "int cache");
     assert.equal(cache_arm(baml.deep_copy(cache)), "int cache");
     assert.equal(cache_arm(1), "other");

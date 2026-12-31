@@ -1,11 +1,11 @@
 1:1-77       "// Hover-fence fragment shapes: member lines, bare owner/receiver types, and" source.baml comment.line.double-slash.baml
-2:1-77       "// a `let` binding, exactly as the LSP emits them inside ```baml fences. Not" source.baml comment.line.double-slash.baml
-3:1-77       "// valid top-level BAML — this fixture locks the fence-fragment friendliness" source.baml comment.line.double-slash.baml
+2:1-77       "// `global` and `own` bindings, exactly as the LSP emits them inside ```baml" source.baml comment.line.double-slash.baml
+3:1-89       "// fences. Not valid top-level BAML — this fixture locks the fence-fragment friendliness" source.baml comment.line.double-slash.baml
 4:1-75       "// rules (member-fragment / type-fragment). It lives under `fragments/` so" source.baml comment.line.double-slash.baml
 5:1-74       "// the tree-sitter port's whole-file parse gate (top-level `*.baml` only)" source.baml comment.line.double-slash.baml
 6:1-72       "// skips it while the recursive TextMate/hljs harnesses still cover it." source.baml comment.line.double-slash.baml
 7:1-33       "// A real hover fence is its own" source.baml comment.line.double-slash.baml
-8:1-77       "// one-fragment document; here the multi-line `let` context sits last so the" source.baml comment.line.double-slash.baml
+8:1-77       "// one-fragment document; here the multi-line `own` context sits last so the" source.baml comment.line.double-slash.baml
 9:1-68       "// `$`-terminated fragment lines above it stay at the root context." source.baml comment.line.double-slash.baml
 10:1-5       "asdf"             source.baml meta.member-fragment.baml variable.other.property.baml
 10:5-6       ":"                source.baml meta.member-fragment.baml punctuation.separator.colon.baml
@@ -67,7 +67,11 @@
 23:20-25     "Store"            source.baml meta.associated-type.baml meta.type-reference.baml entity.name.type.baml
 23:26-27     "="                source.baml meta.associated-type.baml keyword.operator.assignment.baml
 23:28-34     "string"           source.baml meta.associated-type.baml support.type.primitive.baml
-24:1-4       "let"              source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
-24:5-10      "turns"            source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
-24:10-11     ":"                source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml punctuation.separator.colon.baml
-24:12-15     "int"              source.baml meta.statement.let.baml meta.pattern.statement.baml support.type.primitive.baml
+24:1-7       "global"           source.baml meta.statement.global.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+24:8-13      "limit"            source.baml meta.statement.global.baml meta.pattern.binding.baml variable.other.binding.baml
+24:13-14     ":"                source.baml meta.statement.global.baml meta.pattern.binding.baml punctuation.separator.colon.baml
+24:15-18     "int"              source.baml meta.statement.global.baml meta.pattern.binding.baml support.type.primitive.baml
+25:1-4       "own"              source.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+25:5-10      "turns"            source.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+25:10-11     ":"                source.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml punctuation.separator.colon.baml
+25:12-15     "int"              source.baml meta.statement.binding.baml meta.pattern.statement.baml support.type.primitive.baml

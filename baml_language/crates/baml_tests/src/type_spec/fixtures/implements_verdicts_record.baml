@@ -24,8 +24,8 @@ function show_it<T extends Show>(t: T) -> string throws never {
 }
 
 function not_iterable() -> int throws never {
-    let total = 0;
-    for (let x in 5) {
+    own total = 0;
+    for (own x in 5) {
  //               ^ implements: 5 is not iterable
         total += 1;
     }

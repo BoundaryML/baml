@@ -169,8 +169,8 @@ function apply_generic<T>(x: T, f: (T) -> T) -> T {
 }
 
 function map_generic<T, U>(xs: T[], f: (T) -> U) -> U[] {
-  let out: U[] = [];
-  for (let x in xs) {
+  own out: U[] = [];
+  for (own x in xs) {
     out.push(f(x));
   }
   out

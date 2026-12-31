@@ -4,7 +4,7 @@
 
 // Stronger model, reserved for judging — you want the grader to be at least
 // as capable as the model being graded.
-const Grader = anthropic.Client.new(model = "claude-sonnet-4-6", api_key = env.ANTHROPIC_API_KEY);
+global Grader = anthropic.Client.new(model = "claude-sonnet-4-6", api_key = env.ANTHROPIC_API_KEY);
 
 // ---------------------------------------------------------------------------
 // LLM-as-judge: a second model grades the first model's answer.
@@ -15,7 +15,7 @@ class Judgement {
 }
 
 function judge(text: string, label: Label) -> Judgement {
-    let client = Grader;
+    own client = Grader;
     run(client, prompt`
         A sentiment classifier labeled this text as "${label}":
 
@@ -32,7 +32,7 @@ function judge(text: string, label: Label) -> Judgement {
 // Synthetic test data: ask a model to invent scenarios with a known answer.
 // ---------------------------------------------------------------------------
 function generate_examples(label: Label, n: int) -> string[] {
-    let client = Mini;
+    own client = Mini;
     run(client, prompt`
         Write exactly ${n} short, realistic product-review sentences whose
         sentiment is clearly ${label}. Vary the products and phrasing, and
@@ -67,12 +67,12 @@ function load_cases(path: string) -> Case[] {
 function slug(text: string) -> string {
     // Walk UTF-8 bytes rather than chars: char_at panics near multibyte
     // characters on this toolchain, and we only keep ASCII anyway.
-    let bytes = text.to_lower_case().to_utf8();
-    let out = "";
-    let i = 0;
+    own bytes = text.to_lower_case().to_utf8();
+    own out = "";
+    own i = 0;
     while (i < bytes.length() && out.length() < 48) {
-        let b = bytes.at(i) ?? 0;
-        let keep = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 32;
+        own b = bytes.at(i) ?? 0;
+        own keep = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 32;
         if (keep) {
             out = out + string.from_code_points([b]);
         };
@@ -90,9 +90,9 @@ function case_name(i: int, c: Case) -> string {
 }
 
 function case_names() -> string[] {
-    let names: string[] = [];
-    let i = 0;
-    for (let c in load_cases(cases_path())) {
+    own names: string[] = [];
+    own i = 0;
+    for (own c in load_cases(cases_path())) {
         i = i + 1;
         names.push(case_name(i, c));
     }
@@ -100,8 +100,8 @@ function case_names() -> string[] {
 }
 
 function case_for(name: string) -> Case {
-    let i = 0;
-    for (let c in load_cases(cases_path())) {
+    own i = 0;
+    for (own c in load_cases(cases_path())) {
         i = i + 1;
         if (name == case_name(i, c)) {
             return c;
@@ -111,7 +111,7 @@ function case_for(name: string) -> Case {
 }
 
 function fetch_cases(url: string) -> Case[] {
-    let res = baml.http.fetch(url);
+    own res = baml.http.fetch(url);
     if (!res.ok()) {
         throw "HTTP " + baml.unstable.string(res.status_code) + " from " + url;
     };
@@ -122,16 +122,16 @@ function fetch_cases(url: string) -> Case[] {
 // of the cases file, exit. Reuses root.server.build_response for the HTTP
 // framing. Spawned by the from_api testset so the test is self-contained.
 function serve_cases_once(addr: string) -> null {
-    let listener = baml.net.TcpListener.bind(addr);
-    let sock = listener.accept();
-    let _req = sock.read() catch_all (e) {
+    own listener = baml.net.TcpListener.bind(addr);
+    own sock = listener.accept();
+    own _req = sock.read() catch_all (e) {
         _ => "",
     };
-    let body = baml.fs.read(cases_path());
-    let _w = sock.write(root.server.build_response(body).to_utf8()) catch_all (e) {
+    own body = baml.fs.read(cases_path());
+    own _w = sock.write(root.server.build_response(body).to_utf8()) catch_all (e) {
         _ => 0,
     };
-    let _c = sock.close() catch_all (e) {
+    own _c = sock.close() catch_all (e) {
         _ => null,
     };
     null

@@ -33,7 +33,7 @@ function optional_field(value: StructuralNameFields?) -> int? throws never {
 }
 
 test "fields win over implicit structural methods" {
-    let value = StructuralNameFields {
+    own value = StructuralNameFields {
         eq: 7,
         neq: "field",
         to_string: "text",
@@ -63,20 +63,20 @@ class StructuralCallbackFields {
 }
 
 function call_callback_view(value: StructuralCallbackView) -> string throws never {
-    let callback = (value).eq;
+    own callback = (value).eq;
     assert.equal(callback(7), "callback")
     assert.equal((value.to_json)(), 42)
     (value.eq)(7)
 }
 
 test "function fields retain their values and call signatures" {
-    let value = StructuralCallbackFields {
+    own value = StructuralCallbackFields {
         eq: (other: int) -> string throws never { "callback" },
         to_json: () -> int throws never { 42 },
     };
-    let path_method = value.eq;
-    let expression_method = (value).eq;
-    let json_method = (value).to_json;
+    own path_method = value.eq;
+    own expression_method = (value).eq;
+    own json_method = (value).to_json;
     assert.equal(path_method(7), "callback")
     assert.equal(expression_method(7), "callback")
     assert.equal(json_method(), 42)

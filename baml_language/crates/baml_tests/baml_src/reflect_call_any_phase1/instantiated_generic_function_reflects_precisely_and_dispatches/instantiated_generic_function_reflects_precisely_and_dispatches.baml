@@ -5,12 +5,12 @@ function ident<T>(x: T) -> T throws never {
 function main() -> string throws never {
     // An instantiated generic callable carries its realized frame, so its
     // signature reconstructs at that instantiation rather than coarsely.
-    let f: reflect.AnyFunction = ident<int>;
-    let sig = reflect.signature(f);
-    let r = reflect.call_any(f, { "x": 42 }) catch (e) {
+    own f: reflect.AnyFunction = ident<int>;
+    own sig = reflect.signature(f);
+    own r = reflect.call_any(f, { "x": 42 }) catch (e) {
         _ => -1
     };
-    let called = "no";
+    own called = "no";
     if (r is int) {
         called = r.to_string()
     }

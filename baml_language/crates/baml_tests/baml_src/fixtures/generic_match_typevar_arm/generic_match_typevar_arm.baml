@@ -1,4 +1,4 @@
-// B-634 (resolved): a generic `match` arm `let s: Opt<T>` (where `T` is the
+// B-634 (resolved): a generic `match` arm `own s: Opt<T>` (where `T` is the
 // enclosing function's type var) lowers its runtime type-test so the frame
 // type-arg `T` is a `TypeArgRef`, compared *invariantly* by the canonical
 // algebra. A widened reified `T` still matches a narrower value arg through union
@@ -16,7 +16,7 @@ class Non {}
 
 function unwrap_or<T>(o: Opt<T> | Non, default: T) -> T {
   match (o) {
-    let s: Opt<T> => s.value,
+    own s: Opt<T> => s.value,
     _ => default,
   }
 }

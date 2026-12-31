@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[catch_function_value_effects.baml:15:30]
- 15 │             let probe: int = error;
+ 15 │             own probe: int = error;
     ·                              ──┬──
     ·                                ╰── expected `int`, found `string`
     ╰────
@@ -15,7 +15,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[catch_function_value_effects.baml:26:30]
- 26 │             let probe: int = error;
+ 26 │             own probe: int = error;
     ·                              ──┬──
     ·                                ╰── expected `int`, found `string | baml.errors.Timeout`
     ╰────
@@ -24,7 +24,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[catch_function_value_effects.baml:36:30]
- 36 │             let probe: int = error;
+ 36 │             own probe: int = error;
     ·                              ──┬──
     ·                                ╰── expected `int`, found `unknown`
     ╰────
@@ -41,7 +41,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[catch_function_value_effects.baml:56:30]
- 56 │             let probe: int = error;
+ 56 │             own probe: int = error;
     ·                              ──┬──
     ·                                ╰── expected `int`, found `string | baml.errors.Timeout`
     ╰────
@@ -50,7 +50,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[catch_function_value_effects.baml:72:30]
- 72 │             let probe: int = error;
+ 72 │             own probe: int = error;
     ·                              ──┬──
     ·                                ╰── expected `int`, found `string`
     ╰────

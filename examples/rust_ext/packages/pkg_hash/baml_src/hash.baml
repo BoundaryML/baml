@@ -13,7 +13,7 @@ function main(input: string = "hello baml") -> string {
 }
 
 test "pkg_hash computes deterministic sha256 digests" {
-    let digest = sha256_hex("hello");
+    own digest = sha256_hex("hello");
     assert.equal(
         digest,
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",

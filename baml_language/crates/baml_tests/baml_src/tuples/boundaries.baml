@@ -32,7 +32,7 @@ class TpjOverride {
 }
 
 function tpj_nested_override() -> int {
-    let decoded = baml.json.decode<(int, (TpjOverride, bool))>(`[1, [{"n": 1}, true]]`);
+    own decoded = baml.json.decode<(int, (TpjOverride, bool))>(`[1, [{"n": 1}, true]]`);
     decoded.0 + decoded.1.0.n
 }
 
@@ -41,12 +41,12 @@ test "tuple_json_nested_from_json" {
 }
 
 function tpj_sap_tuple_first() -> bool {
-    let parsed: unknown = sap.parse<(int, int) | int[]>(`[1, 1]`);
+    own parsed: unknown = sap.parse<(int, int) | int[]>(`[1, 1]`);
     parsed is (int, int)
 }
 
 function tpj_sap_list_first() -> bool {
-    let parsed: unknown = sap.parse<int[] | (int, int)>(`[1, 1]`);
+    own parsed: unknown = sap.parse<int[] | (int, int)>(`[1, 1]`);
     reflect.Type.of_value(parsed) == reflect.Type.of<(int, int)>()
 }
 

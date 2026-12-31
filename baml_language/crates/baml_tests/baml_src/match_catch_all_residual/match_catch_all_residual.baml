@@ -2,8 +2,8 @@
 //
 // The scrutinee's own binding already read as the residual in such an arm
 // (B-774). The arm's own binding did not: it kept the full scrutinee type, so
-// `null => .., let hook => hook(n)` was E0006 on an optional function type,
-// and `let rest => rest.b` was E0007 after arms for `null` and `A`. A function
+// `null => .., own hook => hook(n)` was E0006 on an optional function type,
+// and `own rest => rest.b` was E0007 after arms for `null` and `A`. A function
 // type made the gap visible, because no shorter arm pattern exists for it.
 //
 // Every case body is a top-level function; a `test` block only asserts.
@@ -23,7 +23,7 @@ class McrHolder {
     function call(self, n: int) -> string {
         match (self.hook) {
             null => "none",
-            let hook => hook(n),
+            own hook => hook(n),
         }
     }
 }
@@ -33,54 +33,54 @@ function mcr_decimal(n: int) -> string throws never {
 }
 
 function mcr_call_with_hook() -> string {
-    let holder = McrHolder { hook: mcr_decimal, item: null };
+    own holder = McrHolder { hook: mcr_decimal, item: null };
     holder.call(7)
 }
 
 function mcr_call_without_hook() -> string {
-    let holder = McrHolder { hook: null, item: null };
+    own holder = McrHolder { hook: null, item: null };
     holder.call(7)
 }
 
 function mcr_parameter(item: McrA | McrB | null) -> string {
     match (item) {
         null => "none",
-        let a: McrA => "a",
-        let rest => rest.b,
+        own a: McrA => "a",
+        own rest => rest.b,
     }
 }
 
 function mcr_local(n: int) -> int {
-    let item: McrA? = if (n > 0) {
+    own item: McrA? = if (n > 0) {
         McrA { a: n }
     } else {
         null
     };
     match (item) {
         null => 0,
-        let found => found.a,
+        own found => found.a,
     }
 }
 
 function mcr_field_path(holder: McrHolder) -> string {
     match (holder.item) {
         null => "none",
-        let a: McrA => "a",
-        let rest => rest.b,
+        own a: McrA => "a",
+        own rest => rest.b,
     }
 }
 
 function mcr_function_parameter(hook: ((int) -> string throws never)?, n: int) -> string {
     match (hook) {
         null => "none",
-        let known => known(n),
+        own known => known(n),
     }
 }
 
 function mcr_string(text: string?) -> int {
     match (text) {
         null => -1,
-        let known => known.length(),
+        own known => known.length(),
     }
 }
 
@@ -88,10 +88,10 @@ function mcr_string(text: string?) -> int {
 // catch-all binding still holds every member.
 function mcr_after_guard(item: McrA | McrB) -> int {
     match (item) {
-        let a: McrA if a.a > 0 => 1,
-        let rest => match (rest) {
-            let a: McrA => 2,
-            let b: McrB => 3,
+        own a: McrA if a.a > 0 => 1,
+        own rest => match (rest) {
+            own a: McrA => 2,
+            own b: McrB => 3,
         },
     }
 }
@@ -100,7 +100,7 @@ function mcr_after_guard(item: McrA | McrB) -> int {
 function mcr_chain(item: McrA?) -> int {
     match (item) {
         null => 0,
-        let outer: let inner => outer.a + inner.a,
+        own outer: own inner => outer.a + inner.a,
     }
 }
 
@@ -109,7 +109,7 @@ function mcr_chain(item: McrA?) -> int {
 function mcr_binding_is_a_local(item: McrA?) -> int {
     match (item) {
         null => 0,
-        let found => {
+        own found => {
             found = McrA { a: found.a + 1 };
             found.a
         },

@@ -19,7 +19,7 @@ test "hash compiler accepts recursive data, generic fields, and universal types"
                 require_equals(node, state);
                 require_equals(tree, state);
                 require_equals([1, 2], state);
-                let values: map<string, int> = { "a": 1 };
+                own values: map<string, int> = { "a": 1 };
                 values.hash(state)
             }
         `,
@@ -31,9 +31,9 @@ test "hash compiler accepts method references and rejects bare inherent hash" {
         "references.baml": `
             class Point { x: int }
             function references(value: Point, state: baml.hash.Hasher) -> void throws never {
-                let member = value.hash;
+                own member = value.hash;
                 member(state);
-                let qualified: (Point, baml.hash.Hasher) -> void throws never = Point.hash;
+                own qualified: (Point, baml.hash.Hasher) -> void throws never = Point.hash;
                 qualified(value, state);
                 baml.ops.Equals.hash(value, state);
             }
@@ -72,7 +72,7 @@ test "hash compiler accepts explicit Equals providing both eq and hash" {
 }
 
 test "hash compiler accepts opaque, callable, type, generic, and rust_type fields" {
-    for (let field_type in ["unknown", "(int) -> int throws never", "reflect.Type", "T", "baml.regex.Regex", "baml.sync.Semaphore"]) {
+    for (own field_type in ["unknown", "(int) -> int throws never", "reflect.Type", "T", "baml.regex.Regex", "baml.sync.Semaphore"]) {
         root.compiler.AssertCompiles({
             "universal.baml": `
                 class Box<T> { value: ${field_type} }
@@ -118,7 +118,7 @@ test "hash compiler rejects custom Equals missing hash or missing eq (all-or-not
 }
 
 test "hash compiler accepts types from mounted packages universally" {
-    let dependency = root.compiler.CompileFixturePackage({
+    own dependency = root.compiler.CompileFixturePackage({
         "models.baml": `
             class Structural {
                 value: int,

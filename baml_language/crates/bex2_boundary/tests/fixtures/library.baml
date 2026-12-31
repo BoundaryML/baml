@@ -43,8 +43,8 @@ function exits(code: int) -> int {
 }
 
 function spin(n: int) -> int throws never {
-    let i = 0;
-    let s = 0;
+    own i = 0;
+    own s = 0;
     while (i < n) {
         s += i % 7;
         i += 1;
@@ -55,7 +55,7 @@ function spin(n: int) -> int throws never {
 // Computes until `t` is cancelled. It never waits, so a sync call of it holds
 // its guest until then.
 function spin_until(t: baml.spawn.CancelToken) -> int throws never {
-    let i = 0;
+    own i = 0;
     while (!t.is_cancelled()) {
         i += 1;
     }
@@ -68,7 +68,7 @@ function nap(ms: int) -> int {
 }
 
 function nap_catch(ms: int) -> string {
-    let r = {
+    own r = {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
         "slept"
     } catch_all_panics (e) {
@@ -78,18 +78,18 @@ function nap_catch(ms: int) -> string {
 }
 
 function fanout(n: int) -> int {
-    let fs: baml.future.Future<int, never>[] = [];
-    let i = 0;
+    own fs: baml.future.Future<int, never>[] = [];
+    own i = 0;
     while (i < n) {
-        let k = i;
+        own k = i;
         fs.push(spawn {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
             k
         });
         i += 1;
     }
-    let total = 0;
-    let j = 0;
+    own total = 0;
+    own j = 0;
     while (j < n) {
         total += await fs[j];
         j += 1;
@@ -100,18 +100,18 @@ function fanout(n: int) -> int {
 // `n` tasks that each sleep `ms`, awaited in order: the call parks on its
 // first child at once, whatever `n` is (`sleeping_call_times_out`).
 function fanout_sleep(n: int, ms: int) -> int {
-    let fs: baml.future.Future<int, never>[] = [];
-    let i = 0;
+    own fs: baml.future.Future<int, never>[] = [];
+    own i = 0;
     while (i < n) {
-        let k = i;
+        own k = i;
         fs.push(spawn {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
             k
         });
         i += 1;
     }
-    let total = 0;
-    let j = 0;
+    own total = 0;
+    own j = 0;
     while (j < n) {
         total += await fs[j];
         j += 1;
@@ -122,8 +122,8 @@ function fanout_sleep(n: int, ms: int) -> int {
 function apply(f: (int) -> int, x: int) -> int { f(x) }
 
 function call_many(f: (int) -> int, n: int) -> int {
-    let i = 0;
-    let s = 0;
+    own i = 0;
+    own s = 0;
     while (i < n) {
         s += f(i);
         i += 1;
@@ -132,13 +132,13 @@ function call_many(f: (int) -> int, n: int) -> int {
 }
 
 function call_in_task(f: (int) -> int, x: int) -> int {
-    let fut = spawn { f(x) };
+    own fut = spawn { f(x) };
     await fut
 }
 
 function call_catch(f: (int) -> int) -> string {
-    let r = {
-        let _ = f(1);
+    own r = {
+        own _ = f(1);
         "no"
     } catch (e) {
         _ => "caught",
@@ -147,13 +147,13 @@ function call_catch(f: (int) -> int) -> string {
 }
 
 function two_hosts(f: (int) -> int throws never) -> int {
-    let a = spawn { f(1) };
-    let b = spawn { f(2) };
+    own a = spawn { f(1) };
+    own b = spawn { f(2) };
     (await a) + (await b)
 }
 
 function call_later(f: (int) -> int throws never, ms: int) -> int {
-    let _t = spawn {
+    own _t = spawn {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
         f(1)
     };
@@ -161,10 +161,10 @@ function call_later(f: (int) -> int throws never, ms: int) -> int {
 }
 
 function churn(n: int) -> int throws never {
-    let i = 0;
-    let total = 0;
+    own i = 0;
+    own total = 0;
     while (i < n) {
-        let xs = [i, i + 1, i + 2];
+        own xs = [i, i + 1, i + 2];
         total += xs.length();
         i += 1;
     }

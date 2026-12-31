@@ -2,7 +2,7 @@
 // Each source stays isolated because the fixtures intentionally reuse declaration names.
 
 function AssertNoInterfaceErrors(files: map<string, string>) -> void throws never {
-    let interface_codes = [
+    own interface_codes = [
         "E0112",
         "E0113",
         "E0114",
@@ -25,8 +25,8 @@ function AssertNoInterfaceErrors(files: map<string, string>) -> void throws neve
         "E0131",
         "E0132",
     ];
-    let diagnostics = root.compiler.CompileDiagnostics(files);
-    let interface_diagnostics = diagnostics.filter((diagnostic) -> bool {
+    own diagnostics = root.compiler.CompileDiagnostics(files);
+    own interface_diagnostics = diagnostics.filter((diagnostic) -> bool {
         interface_codes.includes(diagnostic.code)
     });
     assert.equal(interface_diagnostics.length(), 0)
@@ -433,7 +433,7 @@ test "out_of_body_method_callable_on_instance" {
                     function describe(self) -> string { return self.make }
                 }
                 function run_describe() -> string {
-                    let c = Car { make: "Toyota" }
+                    own c = Car { make: "Toyota" }
                     return c.upcast<Describable>().describe()
                 }
             `,
@@ -454,8 +454,8 @@ test "same_interface_assignment_is_ok" {
                     }
                 }
                 function ok() -> string {
-                    let a: Animal = Dog {}
-                    let b: Animal = a
+                    own a: Animal = Dog {}
+                    own b: Animal = a
                     return b.speak()
                 }
             `,
@@ -699,7 +699,7 @@ test "namespaced_class_can_implement_root_qualified_interface" {
         {
             "main.baml": `
                 function main() -> string {
-                    let d = root.pets.Dog {}
+                    own d = root.pets.Dog {}
                     return d.describe()
                 }
             `,
@@ -727,7 +727,7 @@ test "namespaced_class_method_body_resolves_root_qualified_interface_type" {
         {
             "main.baml": `
                 function main() -> string {
-                    let d = root.pets.Dog {}
+                    own d = root.pets.Dog {}
                     return d.greet()
                 }
             `,
@@ -809,7 +809,7 @@ test "ambiguous_method_namespace_qualified_fix_compiles" {
                     }
                 }
                 function main() -> string {
-                    let p = Parrot {}
+                    own p = Parrot {}
                     return p.upcast<root.zoo.Animal>().speak()
                 }
             `,
@@ -829,7 +829,7 @@ test "wf3_impl_type_param_in_interface_args_is_accepted" {
                     function tag(self) -> string { return "h" }
                 }
                 function main() -> string {
-                    let a: Tagged<int> = Holder { v: 1 }
+                    own a: Tagged<int> = Holder { v: 1 }
                     return a.tag()
                 }
             `,
@@ -840,7 +840,7 @@ test "wf3_impl_type_param_in_interface_args_is_accepted" {
 test "wf3_pure_diamond_single_method_across_namespaces_no_false_ambiguity" {
     root.compiler.AssertCompiles(
         {
-            "main.baml": `function main() -> string { let w = root.b.W {} return w.f() }`,
+            "main.baml": `function main() -> string { own w = root.b.W {} return w.f() }`,
             "a/a.baml": `interface Base { function f(self) -> string throws never }`,
             "b/b.baml": `
                 interface Derived requires root.a.Base {}
@@ -856,7 +856,7 @@ test "wf3_pure_diamond_single_method_across_namespaces_no_false_ambiguity" {
 test "wf3_three_level_requires_chain_single_method_no_false_ambiguity" {
     root.compiler.AssertCompiles(
         {
-            "main.baml": `function main() -> string { let w = root.c.W {} return w.f() }`,
+            "main.baml": `function main() -> string { own w = root.c.W {} return w.f() }`,
             "a/a.baml": `interface A { function f(self) -> string throws never }`,
             "b/b.baml": `interface B requires root.a.A {}`,
             "c/c.baml": `
@@ -1053,7 +1053,7 @@ test "bound_member_shadows_the_one_it_requires" {
                 function first<T extends baml.iter.Iterator>(it: T) -> T.Item? throws T.Error {
                     match (it.next()) {
                         baml.iter.Done => null,
-                        let item: T.Item => item,
+                        own item: T.Item => item,
                     }
                 }
             `,
@@ -1068,12 +1068,12 @@ test "mounted_impl_applies_to_a_type_not_yet_inferred" {
         {
             "mounted_impl_applies_to_a_type_not_yet_inferred.baml": `
                 function first() -> int? {
-                    let xs = [];
-                    let it = xs.iter();
+                    own xs = [];
+                    own it = xs.iter();
                     xs.push(1);
                     match (it.next()) {
                         baml.iter.Done => null,
-                        let i: int => i,
+                        own i: int => i,
                     }
                 }
             `,

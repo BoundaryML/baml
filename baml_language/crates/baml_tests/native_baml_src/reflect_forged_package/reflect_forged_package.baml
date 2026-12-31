@@ -9,9 +9,9 @@ function package_find_class(p: reflect.Package) -> (reflect.Class | reflect.Gene
 function package_classes(p: reflect.Package) -> map<string, reflect.Class | reflect.GenericClass> { p.classes() }
 
 test "a hand-built package panics on find_class" {
-    assert.is_true({ let _ = package_find_class(reflect.Package { _inner: 123 }); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = package_find_class(reflect.Package { _inner: 123 }); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a hand-built package panics on classes" {
-    assert.is_true({ let _ = package_classes(reflect.Package { _inner: "bogus" }); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = package_classes(reflect.Package { _inner: "bogus" }); false } catch (e) { baml.panics.Panic => true })
 }

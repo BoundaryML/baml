@@ -18,13 +18,13 @@ test "t" with
 }
 
 function f() -> int {
-    let h = spawn with
+    own h = spawn with
         a,
         b, // c
     {
         1
     };
-    let i = [
+    own i = [
         // c8
         -x, // c11
     ];

@@ -7,17 +7,17 @@ function CreateMapJSON() -> map<string, string> {
 }
 
 function UseMap() -> string {
-    let map = CreateMap();
+    own map = CreateMap();
     map["hello"]
 }
 
 function UseMapNoKey() -> string {
-    let map = CreateMapJSON();
+    own map = CreateMapJSON();
     map["world"]
 }
 
 function UseMapContains() -> string {
-    let map = CreateMapJSON();
+    own map = CreateMapJSON();
     if (map.has("hello")) {
         map["hello"]
     } else {
@@ -26,6 +26,6 @@ function UseMapContains() -> string {
 }
 
 function Len() -> int {
-    let map = CreateMap();
+    own map = CreateMap();
     map.length()
 }

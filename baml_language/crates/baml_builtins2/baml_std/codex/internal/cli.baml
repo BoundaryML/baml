@@ -4,19 +4,19 @@
 /// its $defs lift to the envelope root so its $refs stay valid. Strict mode
 /// has no free-form object, so a call carries its arguments as a JSON string.
 function envelope_schema(final_schema: json) -> json {
-    let final_root: map<string, json> = final_schema else {
+    own final_root: map<string, json> = final_schema else {
         throw _reject("the structured output schema is not an object");
     };
-    let final_body: map<string, json> = {};
-    let definitions: json = null;
-    for (let (let key, let value) in final_root.entries()) {
+    own final_body: map<string, json> = {};
+    own definitions: json = null;
+    for (own (key, value) in final_root.entries()) {
         if (key == "$defs") {
             definitions = value;
         } else {
-            let _ = final_body.set(key, value);
+            own _ = final_body.set(key, value);
         }
     }
-    let call: json = {
+    own call: json = {
         "type": "object",
         "properties": {
             "id": { "type": "string" },
@@ -26,26 +26,26 @@ function envelope_schema(final_schema: json) -> json {
         "required": ["id", "name", "arguments"],
         "additionalProperties": false,
     };
-    let final_arm: json = {
+    own final_arm: json = {
         "type": "object",
         "properties": { "final": final_body },
         "required": ["final"],
         "additionalProperties": false,
     };
-    let calls_arm: json = {
+    own calls_arm: json = {
         "type": "object",
         "properties": { "calls": { "type": "array", "items": call } },
         "required": ["calls"],
         "additionalProperties": false,
     };
-    let envelope: map<string, json> = {
+    own envelope: map<string, json> = {
         "type": "object",
         "properties": { "outcome": { "anyOf": [final_arm, calls_arm] } },
         "required": ["outcome"],
         "additionalProperties": false,
     };
     if (definitions != null) {
-        let _ = envelope.set("$defs", definitions);
+        own _ = envelope.set("$defs", definitions);
     }
     envelope
 }
@@ -62,7 +62,7 @@ function tool_protocol(tb: ai.tools.Toolbox) -> string {
 /// stdin (the trailing `-`). The equals form of --image keeps that variadic
 /// option from swallowing the `-`.
 function command_args(c: root.CodexClient, schema_path: string, images: string[]) -> string[] {
-    let args: string[] = [
+    own args: string[] = [
         "exec",
         "--json",
         "--ephemeral",
@@ -72,7 +72,7 @@ function command_args(c: root.CodexClient, schema_path: string, images: string[]
         "--sandbox",
         c.sandbox,
     ];
-    if let model: string = c.model {
+    if own model: string = c.model {
         args.push("--model");
         args.push(model);
     }
@@ -83,7 +83,7 @@ function command_args(c: root.CodexClient, schema_path: string, images: string[]
     if (!c.user_config) {
         args.push("--ignore-user-config");
     }
-    for (let (let name, let config) in c.mcp_servers.entries()) {
+    for (own (name, config) in c.mcp_servers.entries()) {
         args.push("--config");
         args.push(
             `mcp_servers.${_server_key(name)}=${toml_value(_approved(config))}`,
@@ -91,7 +91,7 @@ function command_args(c: root.CodexClient, schema_path: string, images: string[]
     }
     args.push("--output-schema");
     args.push(schema_path);
-    for (let image in images) {
+    for (own image in images) {
         args.push(`--image=${image}`);
     }
     args.push("-");
@@ -102,15 +102,15 @@ function command_args(c: root.CodexClient, schema_path: string, images: string[]
 /// cannot answer an approval prompt, so attaching a server implies allowing
 /// its tools, unless the config sets its own `default_tools_approval_mode`.
 function _approved(config: json) -> json {
-    let table: map<string, json> = config else {
+    own table: map<string, json> = config else {
         throw _reject("a codex MCP server config must be an object");
     };
     if (table.has("default_tools_approval_mode")) {
         return table;
     }
-    let approved: map<string, json> = { "default_tools_approval_mode": "approve" };
-    for (let (let key, let value) in table.entries()) {
-        let _ = approved.set(key, value);
+    own approved: map<string, json> = { "default_tools_approval_mode": "approve" };
+    for (own (key, value) in table.entries()) {
+        own _ = approved.set(key, value);
     }
     approved
 }
@@ -118,7 +118,7 @@ function _approved(config: json) -> json {
 /// (internal) An MCP server name as a --config path segment. Codex splits the
 /// path on dots without unquoting, so only a TOML bare key is safe.
 function _server_key(name: string) -> string {
-    let unsafe = name.is_empty()
+    own unsafe = name.is_empty()
         || name.chars().some((ch: string) -> bool {
             !(ch.is_ascii_alphanumeric() || ch == "_" || ch == "-")
         });
@@ -136,18 +136,18 @@ function _server_key(name: string) -> string {
 function toml_value(value: json) -> string {
     match (value) {
         null => throw _reject("codex MCP server config cannot hold null: TOML has no null"),
-        let s: string => baml.json.stringify(s),
-        let b: bool => if (b) { "true" } else { "false" },
-        let i: int => i.to_string(),
-        let n: bigint => n.to_string(),
-        let f: float => baml.json.stringify(f),
-        let items: json[] => {
-            let parts: string[] = items.map((item: json) -> string { toml_value(item) });
+        own s: string => baml.json.stringify(s),
+        own b: bool => if (b) { "true" } else { "false" },
+        own i: int => i.to_string(),
+        own n: bigint => n.to_string(),
+        own f: float => baml.json.stringify(f),
+        own items: json[] => {
+            own parts: string[] = items.map((item: json) -> string { toml_value(item) });
             `[${parts.join(", ")}]`
         },
-        let table: map<string, json> => {
-            let parts: string[] = [];
-            for (let (let key, let entry) in table.entries()) {
+        own table: map<string, json> => {
+            own parts: string[] = [];
+            for (own (key, entry) in table.entries()) {
                 parts.push(`${baml.json.stringify(key)} = ${toml_value(entry)}`);
             }
             `{${parts.join(", ")}}`
@@ -198,18 +198,18 @@ function fold_event(state: RunState, raw: json) -> void {
 }
 
 function _write_prompt(p: baml.sys.Subprocess, prompt: string) -> string? {
-    let stdin = p.stdin ?? baml.sys.panic("stdin is not piped");
+    own stdin = p.stdin ?? baml.sys.panic("stdin is not piped");
     defer { stdin.close() }
     stdin.write(prompt);
     null
 }
 
 function _read_events(p: baml.sys.Subprocess, content: bool) -> RunState {
-    let state = new_run_state();
-    for (let line in (p.stdout ?? baml.sys.panic("stdout is not piped")).lines()) {
-        let trimmed = line.trim();
+    own state = new_run_state();
+    for (own line in (p.stdout ?? baml.sys.panic("stdout is not piped")).lines()) {
+        own trimmed = line.trim();
         if (trimmed.length() > 0) {
-            let raw = baml.json.parse(trimmed) catch_all (e) {
+            own raw = baml.json.parse(trimmed) catch_all (e) {
                 _ => {
                     throw ai.errors.InvalidResponse {
                         provider: "codex",
@@ -227,7 +227,7 @@ function _read_events(p: baml.sys.Subprocess, content: bool) -> RunState {
 }
 
 function _log_event(raw: json, content: bool) -> void {
-    let kind = baml.json.path_or<string>(raw, ".type", "?");
+    own kind = baml.json.path_or<string>(raw, ".type", "?");
     match (kind) {
         "item.started" | "item.updated" => {
             log.debug(
@@ -250,8 +250,8 @@ function _log_event(raw: json, content: bool) -> void {
 }
 
 function _item_summary(raw: json, content: bool) -> string {
-    let item_type = baml.json.path_or<string>(raw, ".item.type", "?");
-    let field = match (item_type) {
+    own item_type = baml.json.path_or<string>(raw, ".item.type", "?");
+    own field = match (item_type) {
         "agent_message" | "reasoning" => ".item.text",
         "command_execution" => ".item.command",
         "web_search" => ".item.query",
@@ -282,12 +282,12 @@ function _parse_answer(text: string) -> json {
 }
 
 function envelope_content(answer: string, turn_index: int) -> ai.content.ModelBlock[] {
-    let outcome = baml.json.path_or<json>(_parse_answer(answer), ".outcome", null);
-    let content: ai.content.ModelBlock[] = [];
-    if let calls: json[] = baml.json.path_or<json[]?>(outcome, ".calls", null) {
-        for (let (let i, let raw_call) in calls.enumerate()) {
-            let encoded = baml.json.path_or<string>(raw_call, ".arguments", "{}");
-            let args = baml.json.to<map<string, unknown>>(_parse_answer(encoded)) catch_all (e) {
+    own outcome = baml.json.path_or<json>(_parse_answer(answer), ".outcome", null);
+    own content: ai.content.ModelBlock[] = [];
+    if own calls: json[] = baml.json.path_or<json[]?>(outcome, ".calls", null) {
+        for (own (i, raw_call) in calls.enumerate()) {
+            own encoded = baml.json.path_or<string>(raw_call, ".arguments", "{}");
+            own args = baml.json.to<map<string, unknown>>(_parse_answer(encoded)) catch_all (e) {
                 _ => {
                     throw ai.errors.ParseFailed {
                         provider: "codex",
@@ -310,9 +310,9 @@ function envelope_content(answer: string, turn_index: int) -> ai.content.ModelBl
 }
 
 function _stop_reason(content: ai.content.ModelBlock[]) -> ai.content.StopReason {
-    for (let block in content) {
+    for (own block in content) {
         match (block) {
-            let call: ai.content.ToolUse => {
+            own call: ai.content.ToolUse => {
                 return ai.content.StopReason.ToolUse;
             },
             _ => null,
@@ -322,31 +322,31 @@ function _stop_reason(content: ai.content.ModelBlock[]) -> ai.content.StopReason
 }
 
 function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
-    let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
-    let structured = openai.internal.structured_output(input.output_type, "codex");
-    let has_tools = !input.toolbox.is_empty();
-    let schema = if (has_tools) {
+    own prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
+    own structured = openai.internal.structured_output(input.output_type, "codex");
+    own has_tools = !input.toolbox.is_empty();
+    own schema = if (has_tools) {
         envelope_schema(structured.schema)
     } else {
         structured.schema
     };
-    let suffix = ai.internal.transcript(input.journal);
+    own suffix = ai.internal.transcript(input.journal);
     if (has_tools) {
         suffix.push(tool_protocol(input.toolbox));
     }
 
-    let dir = ai.internal.make_input_dir("codex");
+    own dir = ai.internal.make_input_dir("codex");
     defer { ai.internal.remove_input_dir(dir) }
-    let schema_path = baml.path.join([dir, "output-schema.json"]);
+    own schema_path = baml.path.join([dir, "output-schema.json"]);
     baml.fs.write(schema_path, baml.json.stringify(schema));
-    let prompt_files = prompt_input(ai.internal.harness_parts(prompt, suffix), dir);
-    let args = command_args(c, schema_path, prompt_files.images);
+    own prompt_files = prompt_input(ai.internal.harness_parts(prompt, suffix), dir);
+    own args = command_args(c, schema_path, prompt_files.images);
 
     log.info(
         `codex invoke: model=${c.model ?? "(default)"} stdin_chars=${prompt_files.text.length()} images=${prompt_files.images.length()} baml_tools=${input.toolbox.list().length()}`,
     );
-    let started = baml.time.Instant.now();
-    let p = baml.sys.subprocess(
+    own started = baml.time.Instant.now();
+    own p = baml.sys.subprocess(
         c.executable,
         args = args,
         stdin = "pipe",
@@ -364,16 +364,16 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         },
     };
     defer { ai.internal.reap(p) }
-    let input_error: string? = null;
-    let state = baml.future.with_timeout(baml.time.Duration.from_milliseconds(c.timeout_ms), () -> {
+    own input_error: string? = null;
+    own state = baml.future.with_timeout(baml.time.Duration.from_milliseconds(c.timeout_ms), () -> {
         // The prompt goes on stdin while stdout drains concurrently: either
         // pipe can exceed its buffer.
-        let writer = spawn {
+        own writer = spawn {
             _write_prompt(p, prompt_files.text) catch_all (e) {
                 _ => e.to_string(),
             }
         };
-        let state = _read_events(p, c.capture_wire);
+        own state = _read_events(p, c.capture_wire);
         // A result counts only once the whole prompt was written, so wait for
         // the writer (within this timeout). Its failures are reported after
         // the CLI's own exit status and turn errors.
@@ -382,8 +382,8 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         };
         state
     });
-    let exit = p.wait(timeout = baml.time.Duration.from_milliseconds(c.timeout_ms)) catch_all (e) {
-        let timeout: baml.errors.Timeout => throw timeout,
+    own exit = p.wait(timeout = baml.time.Duration.from_milliseconds(c.timeout_ms)) catch_all (e) {
+        own timeout: baml.errors.Timeout => throw timeout,
         _ => {
             throw ai.errors.NetworkFailure {
                 status_code: null,
@@ -394,7 +394,7 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         },
     };
     // A failed turn also exits nonzero; its message says more than the code.
-    if let failure: string = state.failure {
+    if own failure: string = state.failure {
         throw ai.errors.ProviderError {
             provider: "codex",
             message: failure,
@@ -412,7 +412,7 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
             raw_body: null,
         };
     }
-    if let error: string = input_error {
+    if own error: string = input_error {
         throw ai.errors.NetworkFailure {
             status_code: null,
             provider: "codex",
@@ -423,7 +423,7 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
     // Only turn.completed confirms the answer: a stream can carry a message
     // and then fail before the turn ends.
     if (!state.completed) {
-        let reason = if let error: string = state.last_error {
+        own reason = if own error: string = state.last_error {
             `the Codex CLI stream ended before its turn completed: ${error}`
         } else {
             "the Codex CLI stream ended before its turn completed"
@@ -435,7 +435,7 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
             status_code: null,
         };
     }
-    let answer: string = state.message else {
+    own answer: string = state.message else {
         throw ai.errors.InvalidResponse {
             provider: "codex",
             message: "the Codex CLI finished its turn without an agent message",
@@ -444,10 +444,10 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         };
     };
 
-    let input_tokens = baml.json.path_or<int?>(state.usage, ".input_tokens", null);
-    let cached = baml.json.path_or<int?>(state.usage, ".cached_input_tokens", null);
-    let cache_write = baml.json.path_or<int?>(state.usage, ".cache_write_input_tokens", null);
-    let usage = ai.events.Usage {
+    own input_tokens = baml.json.path_or<int?>(state.usage, ".input_tokens", null);
+    own cached = baml.json.path_or<int?>(state.usage, ".cached_input_tokens", null);
+    own cache_write = baml.json.path_or<int?>(state.usage, ".cache_write_input_tokens", null);
+    own usage = ai.events.Usage {
         input_tokens: input_tokens,
         output_tokens: baml.json.path_or<int?>(state.usage, ".output_tokens", null),
         cached_input_tokens: cached,
@@ -460,13 +460,13 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         `codex result: input_tokens=${input_tokens ?? 0} output_tokens=${usage.output_tokens ?? 0}`,
     );
 
-    let content: ai.content.ModelBlock[] = if (has_tools) {
+    own content: ai.content.ModelBlock[] = if (has_tools) {
         envelope_content(answer, input.journal.entries().length())
     } else {
         [ai.content.Text { text: answer }]
     };
-    let stop = _stop_reason(content);
-    let call = ai.events.ModelCall {
+    own stop = _stop_reason(content);
+    own call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: c.provider(),
             model: c.model,
@@ -481,7 +481,7 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         http_response: null,
         sse_responses: null,
     };
-    let turn = ai.internal.with_own_call(
+    own turn = ai.internal.with_own_call(
         ai.ModelTurn {
             calls: [],
             child_turns: [],

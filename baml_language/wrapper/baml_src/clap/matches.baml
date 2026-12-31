@@ -13,7 +13,7 @@ class SubCommand {
     matches: ArgMatches,
 }
 
-const EXTERNAL_ID = "";
+global EXTERNAL_ID = "";
 
 class ArgMatches {
     args: map<string, MatchedArg>,
@@ -56,7 +56,7 @@ class ArgMatches {
 
     function subcommand_matches(self, name: string) -> ArgMatches? {
         match (self.sub) {
-            let sub: SubCommand if sub.name == name => sub.matches,
+            own sub: SubCommand if sub.name == name => sub.matches,
             _ => null,
         }
     }
@@ -72,7 +72,7 @@ class ArgMatches {
     function subcommand_path(self) -> string[] {
         match (self.sub) {
             null => [],
-            let sub: SubCommand => [sub.name].concat(sub.matches.subcommand_path()),
+            own sub: SubCommand => [sub.name].concat(sub.matches.subcommand_path()),
         }
     }
 }

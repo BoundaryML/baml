@@ -52,7 +52,7 @@ function g_maybe<T>(x: T?) -> T? {
 
 function g_tag<T>(x: T | string) -> string {
   match (x) {
-    let s: string => "string " + s,
+    own s: string => "string " + s,
     _ => "member",
   }
 }
@@ -99,8 +99,8 @@ function g_read_box(b: GBox<string>) -> string {
 
 // A Go function whose parameter and result types are type parameters.
 function g_map<T, U>(xs: T[], f: (T) -> U) -> U[] {
-  let out: U[] = [];
-  for (let i = 0; i < xs.length(); i += 1) {
+  own out: U[] = [];
+  for (own i = 0; i < xs.length(); i += 1) {
     out.push(f(xs[i]));
   }
   out
@@ -115,9 +115,9 @@ function g_apply_twice<T>(x: T, f: (T) -> T) -> T {
 // TestGenericUnionArm* in ../go/generics_test.go.
 function g_tag_kind<T>(x: T | string) -> string {
   match (x) {
-    let s: string => "string",
-    let i: int => "int",
-    let b: bool => "bool",
+    own s: string => "string",
+    own i: int => "int",
+    own b: bool => "bool",
     _ => "other",
   }
 }

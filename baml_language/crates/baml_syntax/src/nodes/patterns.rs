@@ -20,7 +20,7 @@ pub enum AnyPattern {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BindingPattern {
-    pub introducer: Option<Token![LetIntroducer]>,
+    pub introducer: Option<Token![BindingWord]>,
     pub name: Id<Name>,
     pub ascription: Option<PatternAscription>,
 }
@@ -33,14 +33,14 @@ pub struct PatternAscription {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WildcardPattern {
-    pub introducer: Option<Token![LetIntroducer]>,
+    pub introducer: Option<Token![BindingWord]>,
     pub underscore: Token!["_"],
     pub ascription: Option<PatternAscription>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DestructurePattern {
-    pub introducer: Option<Token![LetIntroducer]>,
+    pub introducer: Option<Token![BindingWord]>,
     pub path: Id<PathType>,
     pub l: Token!["{"],
     pub fields: Sep<Id<FieldPattern>, punct::Comma>,
@@ -55,6 +55,7 @@ pub struct FieldPattern {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ArrayPattern {
+    pub introducer: Option<Token![BindingWord]>,
     pub l: Token!["["],
     pub elements: Sep<AnyArrayPatternElement, punct::Comma>,
     pub r: Result<Token!["]"], Missing>,
@@ -81,6 +82,7 @@ pub struct TypePattern {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParenPattern {
+    pub introducer: Option<Token![BindingWord]>,
     pub l: Token!["("],
     pub inner: Result<AnyPattern, Missing>,
     pub r: Result<Token![")"], Missing>,
@@ -100,6 +102,7 @@ pub struct PatternArm {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TuplePattern {
+    pub introducer: Option<Token![BindingWord]>,
     pub l: Token!["("],
     pub elements: Sep<AnyPattern, punct::Comma>,
     pub r: Result<Token![")"], Missing>,

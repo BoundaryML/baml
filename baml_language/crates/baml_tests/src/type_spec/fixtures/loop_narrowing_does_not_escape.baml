@@ -6,8 +6,8 @@
 // them, so `best` is still `int | null` and the `?? 0` is required. TIR
 // leaked the body narrowing and typed `best` as int after the loop.
 function f(xs: int[], limit: int) -> int {
-    let best: int? = null;
-    for let x in xs {
+    own best: int? = null;
+    for own x in xs {
         best = x;
     }
     best ?? 0

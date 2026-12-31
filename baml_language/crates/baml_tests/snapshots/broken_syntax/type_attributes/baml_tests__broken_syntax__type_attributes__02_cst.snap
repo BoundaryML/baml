@@ -2,8 +2,8 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === bindings.baml ===
-SourceFile@70..172
-  items: FunctionDef@70..172
+SourceFile@70..168
+  items: FunctionDef@70..168
     kw: Function "function" @70..78
     name: Name@79..111
       token: Word "attribute_on_the_right_hand_side" @79..111
@@ -26,34 +26,33 @@ SourceFile@70..172
       ty: PathType@132..135
         head: Name@132..135
           token: Word "int" @132..135
-    body: Block@136..172
+    body: Block@136..168
       l: LBrace "{" @136..137
-      stmts: TypeBindingStmt@140..154
-        let_kw: Let "let" @140..143
-        type_kw: Type "type" @144..148
-        name: Name@149..150
-          token: Word "T" @149..150
-        eq: Equals "=" @151..152
-        init: PathExpr@153..154
-          head: Name@153..154
-            token: Word "t" @153..154
-      stmts: Bogus@155..156
-        tokens: At "@" @155..156
-      stmts: ExprStmt@156..166
-        expr: CallExpr@156..166
-          callee: PathExpr@156..161
-            head: Name@156..161
-              token: Word "alias" @156..161
-          args: ArgList@161..166
-            l: LParen "(" @161..162
-            args: Arg@162..165
-              value: StringLit@162..165
-                token: String "\"x\"" @162..165
-            r: RParen ")" @165..166
-      tail: LiteralExpr@169..170
-        token: Integer "1" @169..170
-      r: RBrace "}" @171..172
-error @155..156: expected expression, found '@'
+      stmts: TypeBindingStmt@140..150
+        kw: Type "type" @140..144
+        name: Name@145..146
+          token: Word "T" @145..146
+        eq: Equals "=" @147..148
+        init: PathExpr@149..150
+          head: Name@149..150
+            token: Word "t" @149..150
+      stmts: Bogus@151..152
+        tokens: At "@" @151..152
+      stmts: ExprStmt@152..162
+        expr: CallExpr@152..162
+          callee: PathExpr@152..157
+            head: Name@152..157
+              token: Word "alias" @152..157
+          args: ArgList@157..162
+            l: LParen "(" @157..158
+            args: Arg@158..161
+              value: StringLit@158..161
+                token: String "\"x\"" @158..161
+            r: RParen ")" @161..162
+      tail: LiteralExpr@165..166
+        token: Integer "1" @165..166
+      r: RBrace "}" @167..168
+error @151..152: expected expression, found '@'
 === nested.baml ===
 SourceFile@100..843
   items: ClassDef@100..121

@@ -2,27 +2,27 @@
 source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
-patterns — Where patterns appear: match arms, the `is` operator, and `if let`.
+patterns — Where patterns appear: match arms, the `is` operator, and `if own`.
 
 Syntax:
   // match — over values and/or types; first matching arm wins, must be exhaustive
   match (v) {
     0 => "zero",                          // literal value, no binding
     1 | 2 | 3 => "small",                 // or-pattern
-    let n: int if n < 0 => "neg",         // typed binding + guard
-    Rect { w: let w, h: let h } => w * h, // class destructure, bind fields
-    [let first, ..] => first,             // array: head + rest
-    let c: Circle => c.r,                 // typed binding (matches + narrows)
+    own n: int if n < 0 => "neg",         // typed binding + guard
+    own Rect { w, h: height } => w * height, // class destructure, bind fields
+    own [first, ..] => first,             // array: head + rest
+    own c: Circle => c.r,                 // typed binding (matches + narrows)
     _ => "other",                         // wildcard
   }
   
   // is — returns bool and narrows inside the branch
   if (v is Circle) { /* v is Circle here */ }
   
-  // if let — bind one pattern, else fall through
-  if let r: Rect = v { r.w } else if let c: Circle = v { c.r } else { 0 }
+  // if own — bind one pattern, else fall through
+  if own r: Rect = v { r.w } else if own c: Circle = v { c.r } else { 0 }
 
-Pattern forms: literals (`0`, `"ok"`); `let x` (bind), `let x: T` (bind +
+Pattern forms: literals (`0`, `"ok"`); `own x` (bind), `own x: T` (bind +
 narrow), `_` (wildcard); class destructure `T { field: <pattern> }`; array
 `[a, ..]` / `[.., z]`; or-patterns `A | B` (bindings must line up); guards
 `<pattern> if cond`. `match` must be exhaustive — a `_` arm is allowed only
@@ -30,5 +30,5 @@ when earlier arms leave a gap. Same topic: `baml describe match`.
 
 `is` narrows a local binding that no closure captures, also on the right
 side of `&&` / `||`. It does not narrow a field path or an index path:
-use `if let` or `match` for those. The rule and the reason are in
+use `if own` or `match` for those. The rule and the reason are in
 `baml describe is`.

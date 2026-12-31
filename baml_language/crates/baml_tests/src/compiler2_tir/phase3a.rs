@@ -48,12 +48,12 @@ fn prompt_template_failures_have_good_diagnostics() {
         // it matches plain `if`/`while`, which BAML does not bool-check.)
         (
             "for_non_iterable",
-            "prompt`${for (let x in 5)}${x}${endfor}`",
+            "prompt`${for (own x in 5)}${x}${endfor}`",
             "cannot iterate over type `5`",
         ),
         (
             "for_body_type_err",
-            r#"prompt`${for (let x in [1, 2])}${x + "a"}${endfor}`"#,
+            r#"prompt`${for (own x in [1, 2])}${x + "a"}${endfor}`"#,
             "operator `+`",
         ),
         (
@@ -128,7 +128,7 @@ fn nested_lambda_diagnostic_has_real_span() {
     // map (see `InferContext::freeze_diagnostic_spans_from`). Before the fix
     // this rendered as `!! 0..0: operator `+` ...`.
     let tir = tir_of(
-        "function f() -> () -> int throws never {\n  let g = () -> { let x: int = 5; let y: string = \"a\"; x + y }\n  g\n}\n",
+        "function f() -> () -> int throws never {\n  own g = () -> { own x: int = 5; own y: string = \"a\"; x + y }\n  g\n}\n",
     );
     let diag = tir
         .lines()
@@ -203,11 +203,11 @@ fn unresolved_variable() {
 }
 
 #[test]
-fn unresolved_variable_in_let() {
-    insta::assert_snapshot!(tir_of("function f() -> int { let x = unknown_thing; return x; }"), @"
+fn unresolved_variable_in_binding() {
+    insta::assert_snapshot!(tir_of("function f() -> int { own x = unknown_thing; return x; }"), @"
     function user.f() -> int throws never {
       { : never
-        let x = unknown_thing : !error
+        own x = unknown_thing : !error
         return x : !error
       }
       !! 30..43: unresolved name: `unknown_thing`
@@ -246,7 +246,7 @@ fn quoted_key_matching_value_name_is_not_property_shorthand() {
     let tir = tir_of(
         r#"
 function build(v: string?) -> map<string, string> {
-  if let other: string = v { { "key": key } } else { {} }
+  if own other: string = v { { "key": key } } else { {} }
 }
 "#,
     );
@@ -266,7 +266,7 @@ fn class_property_shorthand_suggests_a_pattern_binder() {
         r#"
 class Config { options: string }
 function build(v: string?) -> Config {
-  if let option: string = v { Config { options } } else { Config { options: "" } }
+  if own option: string = v { Config { options } } else { Config { options: "" } }
 }
 "#,
     );
@@ -304,7 +304,7 @@ fn class_property_shorthand_uses_the_value_expression_scope() {
         r#"
 class Config { options: string }
 function build(input: string?) -> Config {
-  if let option: string = input {
+  if own option: string = input {
     Config { options }
   } else {
     Config { options: "" }
@@ -317,7 +317,7 @@ function build(input: string?) -> Config {
             "property shorthand `options` requires an in-scope value named `options`. Did you \
              mean `options: option`?"
         ),
-        "expected the if-let binding in shorthand suggestions, got:\n{tir}"
+        "expected the `if own` binding in shorthand suggestions, got:\n{tir}"
     );
 }
 
@@ -409,7 +409,7 @@ fn inferred_object_rejects_explicit_unknown_class_field() {
         r#"
 class Config { goodField: int }
 function build() -> Config {
-  let config = Config { badField: 5 };
+  own config = Config { badField: 5 };
   config
 }
 "#,
@@ -500,7 +500,7 @@ fn optional_params_accept_omission_and_named_override() {
         r#"
 function search(query: string, max: int = 10) -> string { query }
 function f() -> string {
-    let a = search("cats")
+    own a = search("cats")
     return search("dogs", max = 5)
 }
 "#,
@@ -510,7 +510,7 @@ function f() -> string {
         tir.contains("function user.search(query: string, max: int = 10) -> string"),
         "{tir}"
     );
-    assert!(tir.contains("let a = search(\"cats\") : string"), "{tir}");
+    assert!(tir.contains("own a = search(\"cats\") : string"), "{tir}");
     assert!(
         tir.contains("return search(\"dogs\", max = 5) : string"),
         "{tir}"
@@ -528,14 +528,14 @@ class Box<T> {
 }
 
 function f() -> int {
-  let b = Box { value: 42 }
-  let get = b.unwrap
+  own b = Box { value: 42 }
+  own get = b.unwrap
   get()
 }
 "#,
     );
     assert!(
-        tir.contains("let b = Box { value: 42 } : user.Box"),
+        tir.contains("own b = Box { value: 42 } : user.Box"),
         "{tir}"
     );
     assert!(tir.contains("get() : int"), "{tir}");
@@ -612,7 +612,7 @@ function required_after_default(a: int = 1, b: int) -> int { b }
 fn optional_param_default_forward_reference_checks_lambda_bodies() {
     let tir = tir_of(
         r#"
-function lambda_capture_later_param(a: int = { let f = () -> int { b }; f() }, b: int = 1) -> int { a }
+function lambda_capture_later_param(a: int = { own f = () -> int { b }; f() }, b: int = 1) -> int { a }
 "#,
     );
     insta::assert_snapshot!(
@@ -669,9 +669,9 @@ fn unresolved_path_blames_the_segment_that_does_not_exist() {
 class Foo {
   function make() -> int throws never { 1 }
 }
-function after_static() -> void { let x = Foo.make.missing; }
-function after_class() -> void { let x = Foo.absent.other; }
-function whole_path() -> void { let x = nothing.at.all; }
+function after_static() -> void { own x = Foo.make.missing; }
+function after_class() -> void { own x = Foo.absent.other; }
+function whole_path() -> void { own x = nothing.at.all; }
 "#,
     );
     for name in ["missing", "absent", "nothing.at.all"] {
@@ -745,10 +745,10 @@ fn too_few_args() {
 
 #[test]
 fn calling_non_function() {
-    insta::assert_snapshot!(tir_of("function f() -> int { let x = 42; return x(1); }"), @"
+    insta::assert_snapshot!(tir_of("function f() -> int { own x = 42; return x(1); }"), @"
     function user.f() -> int throws never {
       { : never
-        let x = 42 : 42 -> int
+        own x = 42 : 42 -> int
         return x(1) : !error
       }
       !! 41..42: `int` is not a function and cannot be called
@@ -774,10 +774,10 @@ fn calling_class_as_function() {
 
 #[test]
 fn missing_return() {
-    insta::assert_snapshot!(tir_of("function f() -> int { let x = 1; }"), @"
+    insta::assert_snapshot!(tir_of("function f() -> int { own x = 1; }"), @"
     function user.f() -> int throws never {
       { : !error
-        let x = 1 : 1 -> int
+        own x = 1 : 1 -> int
       }
       !! 20..34: expected `int`, but this block ends without a value
     }
@@ -786,10 +786,10 @@ fn missing_return() {
 
 #[test]
 fn block_ending_in_stmt() {
-    insta::assert_snapshot!(tir_of("function f() -> string { let x = \"hello\"; }"), @r#"
+    insta::assert_snapshot!(tir_of("function f() -> string { own x = \"hello\"; }"), @r#"
     function user.f() -> string throws never {
       { : !error
-        let x = "hello" : "hello" -> string
+        own x = "hello" : "hello" -> string
       }
       !! 23..43: expected `string`, but this block ends without a value
     }
@@ -849,7 +849,7 @@ fn compound_assign_float_plus_string_is_rejected_in_tir() {
     let tir = tir_of(
         r#"
 function f() -> float {
-  let g = 3.5;
+  own g = 3.5;
   g += "add";
   g
 }
@@ -907,9 +907,9 @@ fn ordering_inferred_operands_uses_their_solved_types() {
         r#"
 function id<T>(x: T) -> T { x }
 function calls() -> bool { id(1) < id("a") }
-function pushed_before() -> bool { let xs = []; xs.push(1); xs[0] < "b" }
-function pushed_after() -> bool { let xs = []; let r = xs[0] < "c"; xs.push(1); r }
-function same() -> bool { let xs = []; xs.push(1); id(1) < id(2) && xs[0] < id(3) }
+function pushed_before() -> bool { own xs = []; xs.push(1); xs[0] < "b" }
+function pushed_after() -> bool { own xs = []; own r = xs[0] < "c"; xs.push(1); r }
+function same() -> bool { own xs = []; xs.push(1); id(1) < id(2) && xs[0] < id(3) }
 "#,
     );
     for rejected in ["`string`", "`\"b\"`", "`\"c\"`"] {
@@ -961,7 +961,7 @@ fn equality_disjoint_types_warns_always_false() {
 fn array_filled_with_mutable_literal_warns_aliasing() {
     let tir = tir_of(
         r#"function f() -> int {
-  let rows = baml.Array.filled(3, [0])
+  own rows = baml.Array.filled(3, [0])
   return rows.length()
 }"#,
     );
@@ -979,7 +979,7 @@ fn array_filled_with_mutable_literal_warns_aliasing() {
 fn array_filled_with_primitive_value_has_no_aliasing_warning() {
     let tir = tir_of(
         r#"function f() -> int {
-  let xs = baml.Array.filled(3, 0)
+  own xs = baml.Array.filled(3, 0)
   return xs.length()
 }"#,
     );
@@ -996,7 +996,7 @@ fn array_filled_with_map_literal_warns_aliasing() {
     // the same map, so it warns like the array-literal case.
     let tir = tir_of(
         r#"function f() -> int {
-  let rows = baml.Array.filled(3, {})
+  own rows = baml.Array.filled(3, {})
   return rows.length()
 }"#,
     );
@@ -1018,7 +1018,7 @@ fn array_filled_with_class_instance_literal_warns_aliasing() {
     let tir = tir_of(
         r#"class Cell { n: int }
 function f() -> int {
-  let rows = baml.Array.filled(3, Cell { n: 0 })
+  own rows = baml.Array.filled(3, Cell { n: 0 })
   return rows.length()
 }"#,
     );
@@ -1039,7 +1039,7 @@ fn array_filled_named_value_arg_warns_aliasing() {
     // positionally; the mutable-literal detection must handle that path too.
     let tir = tir_of(
         r#"function f() -> int {
-  let rows = baml.Array.filled(3, value = [0])
+  own rows = baml.Array.filled(3, value = [0])
   return rows.length()
 }"#,
     );
@@ -1147,11 +1147,11 @@ fn if_without_else_is_refused_where_optional_is_expected() {
 
 #[test]
 fn if_without_else_branch_cannot_produce_a_value() {
-    let output = tir_of("function f(x: bool) -> int { let y = if (x) { 5 }; return y ?? 0; }");
+    let output = tir_of("function f(x: bool) -> int { own y = if (x) { 5 }; return y ?? 0; }");
     insta::assert_snapshot!(output, @"
     function user.f(x: bool) -> int throws never {
       { : never
-        let y = : !error
+        own y = : !error
           if (x : bool) : !error
             { : 5
               5 : 5
@@ -1201,7 +1201,7 @@ fn match_catch_all() {
     let output = tir_of(
         r#"function f(x: int) -> int {
   return match (x) {
-    let y => y + 1
+    own y => y + 1
   };
 }"#,
     );
@@ -1417,11 +1417,11 @@ fn null_coalesce_with_variable_default() {
 #[test]
 fn null_coalesce_with_string() {
     let output =
-        tir_of(r#"function f(name: string?) -> string { let x = "Anonymous"; name ?? x }"#);
+        tir_of(r#"function f(name: string?) -> string { own x = "Anonymous"; name ?? x }"#);
     insta::assert_snapshot!(output, @r#"
     function user.f(name: string | null) -> string throws never {
       { : string
-        let x = "Anonymous" : "Anonymous" -> string
+        own x = "Anonymous" : "Anonymous" -> string
         name ?? x : string
       }
     }
@@ -1535,11 +1535,11 @@ fn void_function_bare_return() {
 
 #[test]
 fn non_void_lambda_bare_return_is_rejected() {
-    let output = tir_of("function f() -> bool { let g = () -> int { return; }; true }");
+    let output = tir_of("function f() -> bool { own g = () -> int { return; }; true }");
     insta::assert_snapshot!(output, @"
     function user.f() -> bool throws never {
       { : true
-        let g = : () -> int throws never
+        own g = : () -> int throws never
           () -> int { ... } : () -> int throws never
             {
               return
@@ -1595,14 +1595,14 @@ function f() -> bool {
 fn lambda_return_mismatch_uses_lambda_contract() {
     let output = tir_of(
         r#"function f() -> bool {
-  let g = () -> int { return "wrong" }
+  own g = () -> int { return "wrong" }
   true
 }"#,
     );
     insta::assert_snapshot!(output, @r#"
     function user.f() -> bool throws never {
       { : true
-        let g = : () -> int throws never
+        own g = : () -> int throws never
           () -> int { ... } : () -> int throws never
             {
               return "wrong"
@@ -1633,7 +1633,7 @@ fn void_function_result_is_the_unit_value() {
     let output = tir_of(
         r#"
 function g() -> void { }
-function f() -> int { let x = g(); 1 }
+function f() -> int { own x = g(); 1 }
 "#,
     );
     insta::assert_snapshot!(output, @"
@@ -1643,7 +1643,7 @@ function f() -> int { let x = g(); 1 }
     }
     function user.f() -> int throws never {
       { : 1
-        let x = g() : null
+        own x = g() : null
         1 : 1
       }
     }
@@ -1704,7 +1704,7 @@ function main() -> void {
 
 #[test]
 fn explicit_unknown_list_annotation_pins_element_type() {
-    // Regression (BEP-049 M5): `let xs: unknown[] = []` must honour the
+    // Regression (BEP-049 M5): `own xs: unknown[] = []` must honour the
     // explicit `unknown[]` annotation instead of starting an evolving
     // `never[]` that pins to the first pushed value's type. The built-in
     // `prompt` tag's `values` accumulator depends on this to hold a
@@ -1713,8 +1713,8 @@ fn explicit_unknown_list_annotation_pins_element_type() {
     let output = tir_of(
         r#"
 function main() -> int {
-  let xs: unknown[] = []
-  let r = ai.Role { name: "x", metadata: {} }
+  own xs: unknown[] = []
+  own r = ai.Role { name: "x", metadata: {} }
   xs.push(r)
   xs.push("hello")
   return 0

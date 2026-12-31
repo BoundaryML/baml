@@ -18,7 +18,7 @@ class Counter {
 }
 
 function LambdaDefault() -> int {
-    let f = (x: int = 1) -> int { x };
+    own f = (x: int = 1) -> int { x };
     f(2)
 }
 
@@ -27,6 +27,6 @@ function Filtered(query: string, filter: string? = null) -> int {
 }
 
 function OptionalNameMismatch() -> int {
-    let f: NamedLimit = Filtered;
+    own f: NamedLimit = Filtered;
     f("cats", limit = "recent")
 }

@@ -16,20 +16,20 @@ function and_index(a: bool, values: int[]) -> int {
 }
 
 function and_capture(a: bool) -> int {
-    let value = 0
-    let read = () => { value }
+    own value = 0
+    own read = () => { value }
     a && { value = 1; true }
     read()
 }
 
 function unused_division(x: int) -> int {
-    { let unused = 1 / x; 42 } catch (e) {
+    { own unused = 1 / x; 42 } catch (e) {
         baml.panics.DivisionByZero => 7
     }
 }
 
 function unused_index(values: int[], index: int) -> int {
-    { let unused = values[index]; 42 } catch (e) {
+    { own unused = values[index]; 42 } catch (e) {
         baml.panics.IndexOutOfBounds => 7
     }
 }

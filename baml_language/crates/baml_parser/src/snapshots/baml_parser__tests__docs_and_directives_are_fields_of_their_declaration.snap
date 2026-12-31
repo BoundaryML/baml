@@ -2,7 +2,7 @@
 source: crates/baml_parser/src/tests.rs
 expression: tree(text)
 ---
-SourceFile@16..273
+SourceFile@16..276
   items: FunctionDef@16..156
     docs: DocLine@16..25
       token: DocComment "/// Adds." @16..25
@@ -79,15 +79,15 @@ SourceFile@16..273
       head: Name@247..250
         token: Word "int" @247..250
     semi: Semicolon ";" @250..251
-  items: LetItem@252..273
+  items: GlobalItem@252..276
     docs: DocLine@252..262
       token: DocComment "/// global" @252..262
-    stmt: LetStmt@263..273
-      introducer: Let "let" @263..266
-      pattern: BindingPattern@267..268
-        name: Name@267..268
-          token: Word "g" @267..268
-      eq: Equals "=" @269..270
-      init: LiteralExpr@271..272
-        token: Integer "1" @271..272
-      semi: Semicolon ";" @272..273
+    stmt: BindingStmt@263..276
+      introducer: Global "global" @263..269
+      pattern: BindingPattern@270..271
+        name: Name@270..271
+          token: Word "g" @270..271
+      eq: Equals "=" @272..273
+      init: LiteralExpr@274..275
+        token: Integer "1" @274..275
+      semi: Semicolon ";" @275..276

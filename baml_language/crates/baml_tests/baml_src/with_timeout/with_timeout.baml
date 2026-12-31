@@ -39,7 +39,7 @@ test "with_timeout preserves body error" {
 // the body, so the caller wakes to both at once. The deadline leaves the body
 // time to start: a body cancelled before it starts never runs its cleanup.
 function with_timeout_caller_cancelled_at_deadline() -> string {
-    let callers: baml.future.Future<string, baml.errors.Io>[] = [];
+    own callers: baml.future.Future<string, baml.errors.Io>[] = [];
     callers.push(spawn {
         baml.future.with_timeout(baml.time.Duration.from_milliseconds(250), () -> string {
             defer {
@@ -119,12 +119,12 @@ function with_timeout_settle<T>(body: () -> T throws unknown) -> T | WithTimeout
 }
 
 test "with_timeout of a function value in a generic wrapper" {
-    let settled = with_timeout_settle(with_timeout_body_fails);
+    own settled = with_timeout_settle(with_timeout_body_fails);
     match (settled) {
-        let failure: WithTimeoutSettled => {
+        own failure: WithTimeoutSettled => {
             assert.equal(failure.detail, "WithTimeoutBodyError { code: 7 }")
         },
-        let value: string => assert.is_true(false),
+        own value: string => assert.is_true(false),
     }
 }
 

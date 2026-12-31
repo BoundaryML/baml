@@ -2,7 +2,7 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function D() -> string {
-    let x = `
+    own x = `
         first line
               second line
     `;

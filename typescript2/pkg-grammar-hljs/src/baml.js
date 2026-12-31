@@ -20,6 +20,7 @@ Notable BAML shapes this definition covers:
   - backtick strings `...` (1-3 tick levels) with ${ ... } interpolation
   - byte strings b"..." with \xHH escapes, raw strings r"..."
   - string escapes, matching the compiler
+  - `own` / `global` / `type` as keywords only where they start a binding
   - attributes @name(...) as meta
   - env.VAR environment references
   - int / float / bigint (42n) numeric literals
@@ -56,13 +57,10 @@ export default function baml(hljs) {
       'function',
       'test',
       'testset|3',
-      'type',
       'if',
       'else',
       'for',
       'while',
-      'let',
-      'const',
       'in',
       'break',
       'continue',
@@ -211,8 +209,49 @@ export default function baml(hljs) {
     scope: { 1: 'keyword', 3: 'title.class' },
   };
 
-  const TYPE_ALIAS_DECL = {
-    match: [/\btype\b/, /\s+/, IDENT],
+  // `own`, `global` and `type` are names unless a name follows them; `own` also
+  // starts a binding before a `(…)` or `[…]` that a binding can go on after.
+  // The words here can't be a name.
+  const RESERVED =
+    /(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-])/
+      .source;
+  const NAME = `(?!${RESERVED})${IDENT.source}`;
+  const WORD_START = /(?<![\w$-])/.source;
+
+  // Up to three groups in each other.
+  const group = (open, close) => {
+    const other = `[^${open}${close}]`;
+    let inner = `${other}*`;
+    for (let depth = 0; depth < 3; depth++) {
+      inner = `(?:${other}|${open}${inner}${close})*`;
+    }
+    return open + inner + close;
+  };
+  const GROUP = `(?:${group('\\(', '\\)')}|${group('\\[', '\\]')})`;
+
+  // A language definition doesn't know patterns from expressions, so before a
+  // `,`, a close or a `|` the space decides: `own (a)` binds, `own(a)` calls.
+  // `own[] =>` checks a type.
+  const OWN = {
+    match: new RegExp(
+      `${WORD_START}own(?!\\s*\\[\\s*\\]\\s*=>)(?=${[
+        `\\s+(?!as(?![\\w$-]))${NAME}`,
+        /\s+as\s*(?::|in\b|=(?![=>]))/.source,
+        `\\s*${GROUP}\\s*(?::|in\\b|if\\b|=(?!=))`,
+        `\\s+${GROUP}\\s*(?:[,)\\]}]|\\|(?!\\|))`,
+      ].join('|')})`,
+    ),
+    scope: 'keyword',
+  };
+
+  const GLOBAL = {
+    match: new RegExp(`${WORD_START}global(?=\\s+${NAME})`),
+    scope: 'keyword',
+  };
+
+  // An alias, or a type bound in a body.
+  const TYPE_BINDING = {
+    match: [new RegExp(`${WORD_START}type`), /\s+/, new RegExp(NAME)],
     scope: { 1: 'keyword', 3: 'title.class' },
   };
 
@@ -238,6 +277,8 @@ export default function baml(hljs) {
     BYTE_STRING,
     RAW_QUOTED_STRING,
     QUOTED_STRING,
+    TYPE_BINDING,
+    OWN,
     TUPLE_SLOT,
     NUMBER,
     ENV_VAR,
@@ -257,7 +298,9 @@ export default function baml(hljs) {
       ...BACKTICK_STRINGS,
       QUOTED_STRING,
       TYPE_DECL,
-      TYPE_ALIAS_DECL,
+      TYPE_BINDING,
+      OWN,
+      GLOBAL,
       FUNCTION_DECL,
       NAMED_BLOCK_DECL,
       ATTRIBUTE,

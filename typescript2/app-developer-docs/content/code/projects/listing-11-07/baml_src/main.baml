@@ -43,7 +43,7 @@ function notify_all(notifiers: Notifier[], message: string) -> string[] throws n
 }
 
 function main() -> string[] throws never {
-    let notifiers: Notifier[] = [
+    own notifiers: Notifier[] = [
         EmailNotifier { address: "dev@example.com" },
         SlackNotifier { room: "#deploys" },
         WebhookNotifier { url: "https://example.com/hooks/deploy" },

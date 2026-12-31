@@ -14,7 +14,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[narrowing_values.baml:56:25]
- 56 │         let s: string = x;
+ 56 │         own s: string = x;
     ·                         ┬
     ·                         ╰── expected `string`, found `Shade`
     ╰────
@@ -32,7 +32,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[narrowing_values.baml:96:23]
- 96 │         let a: true = x;
+ 96 │         own a: true = x;
     ·                       ┬
     ·                       ╰── expected `true`, found `bool`
     ╰────
@@ -41,7 +41,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[narrowing_values.baml:99:30]
- 99 │         let b: Shade.Light = c;
+ 99 │         own b: Shade.Light = c;
     ·                              ┬
     ·                              ╰── expected `Shade.Light`, found `Shade`
     ╰────
@@ -50,7 +50,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
      ╭─[narrowing_values.baml:102:22]
- 102 │         let d: int = n;
+ 102 │         own d: int = n;
      ·                      ┬
      ·                      ╰── expected `int`, found `int | null`
      ╰────
@@ -68,7 +68,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
      ╭─[narrowing_values.baml:119:26]
- 119 │             let a: int = n;
+ 119 │             own a: int = n;
      ·                          ┬
      ·                          ╰── expected `int`, found `int | string`
      ╰────

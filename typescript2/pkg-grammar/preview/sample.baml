@@ -4,6 +4,6 @@ class Resume {
 }
 
 function ExtractResume(text: string) -> Resume {
-  let prompt = `Extract from: ${text}`;
+  own prompt = `Extract from: ${text}`;
   sap.parse<Resume>(ask(prompt))
 }

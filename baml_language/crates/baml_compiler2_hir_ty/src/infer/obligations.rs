@@ -102,7 +102,7 @@ pub(super) struct RequiredFor {
 /// existential, `unknown`), none (`never`), or is a literal type, a subset of
 /// a concrete type rather than one: its values use the base type's members,
 /// but it is never a bound's type argument (the runtime's `bound_admits`
-/// judges a host's or a `let type`'s argument by the same rule).
+/// judges a host's or a `type`'s argument by the same rule).
 fn is_abstract_head(head: &InferTy) -> bool {
     let decided_elsewhere = matches!(
         head,
@@ -313,7 +313,7 @@ impl<'db> InferenceContext<'db> {
             self.report_operator_failure(at, interface, &lhs, rhs.as_ref());
         }
         // The demand on an open output can decide it before the operands are
-        // known (`let n: int = id(1.5) + 1`), and need not equal the result:
+        // known (`own n: int = id(1.5) + 1`), and need not equal the result:
         // it only has to admit it.
         if self.table.unify(out, &result).is_err() && !self.sub(&result, out) {
             let demanded = self.table.resolve_completely(out);

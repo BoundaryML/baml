@@ -52,7 +52,7 @@ fn parser_and_formatter_handle_default_implements_and_contextual_default() {
 
 default implements<T> Check for T {
     function check(self) -> int throws never {
-        let default = 42;
+        own default = 42;
         default
     }
 }
@@ -759,7 +759,7 @@ implements<T extends baml.ops.Compare> Check for Wrap<T> {
 }
 
 function run_tuple() -> string throws never {
-    let w = Wrap<(int, int)> { value: (1, 2) };
+    own w = Wrap<(int, int)> { value: (1, 2) };
     w.upcast<Check>().check()
 }
 "#,
@@ -942,8 +942,8 @@ implements<T> audit.MyCheck for Box<T> {
 }
 
 function f() -> unknown throws never {
-    let b = Box { items: [] };
-    let r = b.check();
+    own b = Box { items: [] };
+    own r = b.check();
     b.items.push(1);
     r
 }
@@ -1030,7 +1030,7 @@ fn env_default_shorthand_lowers_to_env_ref() {
     db.file(
         "main.baml",
         r#"
-const cfg = env.default;
+global cfg = env.default;
 
 function get_ref() -> baml.env.Ref throws never {
     cfg

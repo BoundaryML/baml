@@ -12,7 +12,7 @@ function f(c: baml.ops.Compare) -> baml.ops.Equals {
 // Join-observable: `Compare | Equals` collapses to Equals only if the
 // requires closure proves `Compare <: Equals`.
 function join_absorbs(c: baml.ops.Compare, e: baml.ops.Equals, b: bool) -> baml.ops.Equals {
-    let u = if (b) { c } else { e };
+    own u = if (b) { c } else { e };
      // ^ baml.ops.Equals
     u
 }

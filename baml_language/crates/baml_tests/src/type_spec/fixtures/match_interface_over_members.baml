@@ -8,9 +8,9 @@ class C { a: bool implements I {} }
 
 function interfaces(x: J | int) -> int {
     match (x) {
-        I { a } => 1,
-//          ^ bool
-        let n: int => n,
+        own I { a } => 1,
+//              ^ bool
+        own n: int => n,
     }
 }
 
@@ -18,7 +18,7 @@ function type_parameters<T extends I>(x: T | null) -> int {
     match (x) {
         null => 0,
         I { a: true } => 1,
-        I { a: let no } => 2,
+        own I { a: no } => 2,
 //                 ^^ bool
     }
 }
@@ -26,14 +26,14 @@ function type_parameters<T extends I>(x: T | null) -> int {
 function primitives(x: int | string) -> string {
     match (x) {
         K {} => "k",
-        let s: string => s,
+        own s: string => s,
 //                       ^ string
     }
 }
 
 // `a: false` is left.
 function still_missing(x: J | C | null) -> int {
-    let r = match (x) { null => 0, I { a: true } => 1 };
+    own r = match (x) { null => 0, I { a: true } => 1 };
      // ^ !error
           //^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ non-exhaustive
     r

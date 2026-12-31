@@ -8,15 +8,15 @@
 // terminators, and the trailing assignment in the innermost rhs block. Stack
 // carried, so `ok` gets no store_var/load_var.
 function chained_and(a: bool, b: bool, c: bool) -> bool {
-    let ok = a && b && c;
+    own ok = a && b && c;
     ok
 }
 
 // The short circuit's join is merged into the `if` join, which is also the use
 // block. The false edge of the `if` still reaches that block without pushing
-// anything, and `let x = false` defines `x` a second time, so `x` needs a slot.
+// anything, and `own x = false` defines `x` a second time, so `x` needs a slot.
 function conditional_short_circuit(a: bool, b: bool, cond: bool) -> bool {
-    let x = false;
+    own x = false;
     if (cond) {
         x = a && b
     }
@@ -26,9 +26,9 @@ function conditional_short_circuit(a: bool, b: bool, cond: bool) -> bool {
 // The same shape inside a loop, where stack-carrying `x` left one extra value
 // on the operand stack per iteration.
 function conditional_short_circuit_in_loop(items: int[], a: bool, b: bool) -> int {
-    let x = false;
-    let hits = 0;
-    for (let i in items) {
+    own x = false;
+    own hits = 0;
+    for (own i in items) {
         if (i > 0) {
             x = a && b
         }
@@ -39,13 +39,13 @@ function conditional_short_circuit_in_loop(items: int[], a: bool, b: bool) -> in
     hits
 }
 
-// Both arms assign `x` and fall through to its use, but `let x = 0` defines it
+// Both arms assign `x` and fall through to its use, but `own x = 0` defines it
 // once more outside them. Stack-carrying `x` pushed that initializer every
 // iteration with nothing to pop it.
 function initialized_local_in_branch_loop(items: int[]) -> int {
-    let total = 0;
-    for (let i in items) {
-        let x = 0;
+    own total = 0;
+    for (own i in items) {
+        own x = 0;
         if (i > 0) {
             x = 1
         } else {
@@ -59,7 +59,7 @@ function initialized_local_in_branch_loop(items: int[]) -> int {
 // One predecessor of the use is a ShortCircuit joining there, the other a plain
 // assignment: a mix that neither half of the old rule accepted on its own.
 function mixed_join(a: bool, b: bool, cond: bool) -> bool {
-    let x = if (cond) {
+    own x = if (cond) {
         a && b
     } else {
         false
@@ -77,11 +77,11 @@ class ShortCircuitBox {
 }
 
 function coalesced_lengths_compared_apart() -> bool {
-    let box = ShortCircuitBox { items: [], tags: { "a": 1 } };
-    let items: int[]? = box.items;
-    let tags: map<string, int>? = box.tags;
-    let items_ok = (items?.length() ?? -1) == 0;
-    let tags_ok = (tags?.length() ?? 0) == 1;
+    own box = ShortCircuitBox { items: [], tags: { "a": 1 } };
+    own items: int[]? = box.items;
+    own tags: map<string, int>? = box.tags;
+    own items_ok = (items?.length() ?? -1) == 0;
+    own tags_ok = (tags?.length() ?? 0) == 1;
     items_ok && tags_ok
 }
 

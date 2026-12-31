@@ -17,8 +17,8 @@
 // rejects the box. Receiver-position locals unbox fine.
 
 test "comparable_int_compare" {
-    let five: int = 5;
-    let three: int = 3;
+    own five: int = 5;
+    own three: int = 3;
     assert.is_true(five.compare(3) > 0);
     assert.is_true(three.compare(5) < 0);
     assert.is_true(three.compare(3) == 0)
@@ -28,9 +28,9 @@ test "comparable_string_compare" {
     // Annotated receivers widen the literal types ("a".compare("b") would
     // bind `Self` to the literal type "a" and reject "b"); literal arguments
     // widen into `Self` fine.
-    let a: string = "a";
-    let b: string = "b";
-    let aa: string = "aa";
+    own a: string = "a";
+    own b: string = "b";
+    own aa: string = "aa";
     assert.is_true(a.compare("b") < 0);
     assert.is_true(b.compare("a") > 0);
     assert.is_true(aa.compare("a") > 0);
@@ -38,8 +38,8 @@ test "comparable_string_compare" {
 }
 
 test "comparable_bigint_compare" {
-    let one: bigint = 1n;
-    let two: bigint = 2n;
+    own one: bigint = 1n;
+    own two: bigint = 2n;
     assert.is_true(two.compare(1n) > 0);
     assert.is_true(one.compare(2n) < 0);
     assert.is_true(two.compare(2n) == 0)
@@ -47,8 +47,8 @@ test "comparable_bigint_compare" {
 
 test "comparable_float_compare" {
     // Same literal-type widening dance as the string test above.
-    let lo: float = 1.5;
-    let hi: float = 2.5;
+    own lo: float = 1.5;
+    own hi: float = 2.5;
     assert.is_true(hi.compare(1.5) > 0);
     assert.is_true(lo.compare(2.5) < 0);
     assert.is_true(lo.compare(1.5) == 0)
@@ -58,7 +58,7 @@ test "comparable_float_compare" {
 // comparison no longer throws on NaN — `total_cmp` orders NaN after +inf
 // (`… < +inf < +NaN`) and equal to itself.
 test "comparable_float_nan_total_order" {
-    let one: float = 1.0;
+    own one: float = 1.0;
     assert.is_true(one.compare(float.nan()) < 0);
     assert.is_true(float.nan().compare(1.0) > 0);
     assert.is_true(float.nan().compare(float.inf()) > 0);
@@ -72,7 +72,7 @@ test "comparable_float_nan_total_order" {
 // two-`Self`-param interface method (`compare(self, other: Self)`) panics the
 // VM with "unreachable code executed". The same calls work from ordinary
 // functions. Workaround used throughout: construct instances at the call
-// boundary (inline arguments), never via test-block `let`.
+// boundary (inline arguments), never via test-block `own`.
 
 // Total-order user type: binds `type CompareError = never` and writes the
 // matching `throws never` (an omitted `throws` is inferred, not `never`, and
@@ -104,8 +104,8 @@ class ComparableFlaky {
         type CompareError = ComparableCompareError
 
         function compare(self, other: Self) -> int throws ComparableCompareError {
-            if let a: int = self.value {
-                if let b: int = other.value {
+            if own a: int = self.value {
+                if own b: int = other.value {
                     return a.compare(b)
                 }
             }
@@ -116,7 +116,7 @@ class ComparableFlaky {
 
 // The fallible comparator's happy path: both values present, delegates to
 // the builtin `int.compare` from inside the impl body. The catch value is
-// compared inline (a catch result stored in a test-block `let` stays boxed).
+// compared inline (a catch result stored in a test-block `own` stays boxed).
 test "comparable_user_class_fallible_happy_path" {
     assert.is_true((ComparableFlaky { value: 1 }.compare(ComparableFlaky { value: 2 }) catch (e) {
         ComparableCompareError => 99
@@ -124,8 +124,8 @@ test "comparable_user_class_fallible_happy_path" {
 }
 
 test "comparable_user_class_custom_cmperror_propagates" {
-    let msg = {
-        let v = ComparableFlaky { value: 1 }.compare(ComparableFlaky { value: null });
+    own msg = {
+        own v = ComparableFlaky { value: 1 }.compare(ComparableFlaky { value: null });
         "no throw"
     } catch (e) {
         ComparableCompareError => e.message
@@ -139,7 +139,7 @@ test "comparable_user_class_custom_cmperror_propagates" {
 // array receivers (`xs.sort()`).
 //
 // NB: these run the sort on a *local* receiver rather than through a
-// `sort_ints(xs)` helper. Passing a test-block `let` local to a function
+// `sort_ints(xs)` helper. Passing a test-block `own` local to a function
 // delivers it as `Null` inside the callee — a pre-existing VM quirk of `test`
 // blocks (see the `arrays.baml` header note), unrelated to sort. Param-receiver
 // dispatch itself works in real functions (Rust `phase3_*` tests). The helper
@@ -151,39 +151,39 @@ function sort_strings(xs: string[]) -> string[] throws never { xs.sort() }
 function sort_bigints(xs: bigint[]) -> bigint[] throws never { xs.sort() }
 
 test "sort_ints_in_place_returns_self" {
-    let xs = [3, 1, 2];
-    let result = xs.sort();
-    let expected = [1, 2, 3];
+    own xs = [3, 1, 2];
+    own result = xs.sort();
+    own expected = [1, 2, 3];
     assert.is_true(result == xs);
     assert.is_true(baml.deep_equals(xs, expected))
 }
 
 test "sort_empty_is_noop" {
-    let xs: int[] = [];
-    let result = xs.sort();
-    let expected: int[] = [];
+    own xs: int[] = [];
+    own result = xs.sort();
+    own expected: int[] = [];
     assert.is_true(result == xs);
     assert.is_true(baml.deep_equals(xs, expected))
 }
 
 test "sort_duplicates" {
-    let xs = [3, 1, 2, 1, 3];
+    own xs = [3, 1, 2, 1, 3];
     xs.sort();
-    let expected = [1, 1, 2, 3, 3];
+    own expected = [1, 1, 2, 3, 3];
     assert.is_true(baml.deep_equals(xs, expected))
 }
 
 test "sort_strings_match_sort" {
-    let xs = ["b", "a", "aa"];
+    own xs = ["b", "a", "aa"];
     xs.sort();
-    let expected = ["a", "aa", "b"];
+    own expected = ["a", "aa", "b"];
     assert.is_true(baml.deep_equals(xs, expected))
 }
 
 test "sort_bigints_match_sort" {
-    let xs = [3n, 1n, 2n];
+    own xs = [3n, 1n, 2n];
     xs.sort();
-    let expected = [1n, 2n, 3n];
+    own expected = [1n, 2n, 3n];
     assert.is_true(baml.deep_equals(xs, expected))
 }
 
@@ -193,25 +193,25 @@ function sort_floats(xs: float[]) -> float[] throws never {
 }
 
 test "sort_floats_match_sort" {
-    let xs = [2.5, 0.5, 1.5];
+    own xs = [2.5, 0.5, 1.5];
     xs.sort();
-    let expected = [0.5, 1.5, 2.5];
+    own expected = [0.5, 1.5, 2.5];
     assert.is_true(baml.deep_equals(xs, expected))
 }
 
 // DECISION TEST (02-plan Phase 3): NaN no longer throws — `total_cmp` is a
 // total order over all doubles, so NaN sorts deterministically after +inf.
 test "sort_floats_nan_sorts_last" {
-    let xs = [1.0, float.nan(), 0.5];
+    own xs = [1.0, float.nan(), 0.5];
     xs.sort();
     assert.is_true(baml.deep_equals(xs.length(), 3));
     assert.equal(xs.at(0), 0.5);
     assert.equal(xs.at(1), 1.0);
     // NaN != NaN under `==`; assert positionally via is_nan.
-    let last = xs.at(2);
+    own last = xs.at(2);
     match (last) {
         null => assert.is_true(false)
-        let f: float => assert.is_true(f.is_nan())
+        own f: float => assert.is_true(f.is_nan())
     }
 }
 
@@ -237,28 +237,28 @@ function sort_items(xs: SortableItem[]) -> SortableItem[] throws never {
 }
 
 test "sort_user_class_sorts_by_compare" {
-    let xs = [
+    own xs = [
         SortableItem { rank: 3, label: "c" },
         SortableItem { rank: 1, label: "a" },
         SortableItem { rank: 2, label: "b" }
     ];
-    let result = xs.sort();
+    own result = xs.sort();
     assert.is_true(result == xs);
-    let labels = xs.map((x: SortableItem) -> string { x.label });
-    let expected = ["a", "b", "c"];
+    own labels = xs.map((x: SortableItem) -> string { x.label });
+    own expected = ["a", "b", "c"];
     assert.is_true(baml.deep_equals(labels, expected))
 }
 
 test "sort_user_class_is_stable" {
-    let xs = [
+    own xs = [
         SortableItem { rank: 2, label: "a" },
         SortableItem { rank: 1, label: "b" },
         SortableItem { rank: 2, label: "c" },
         SortableItem { rank: 1, label: "d" }
     ];
     xs.sort();
-    let labels = xs.map((x: SortableItem) -> string { x.label });
-    let expected = ["b", "d", "a", "c"];
+    own labels = xs.map((x: SortableItem) -> string { x.label });
+    own expected = ["b", "d", "a", "c"];
     assert.is_true(baml.deep_equals(labels, expected))
 }
 
@@ -269,12 +269,12 @@ function sort_flaky(xs: ComparableFlaky[]) -> ComparableFlaky[] throws Comparabl
 }
 
 test "sort_fallible_comparator_throw_rolls_back" {
-    let xs = [
+    own xs = [
         ComparableFlaky { value: 3 },
         ComparableFlaky { value: null },
         ComparableFlaky { value: 1 }
     ];
-    let msg = {
+    own msg = {
         sort_flaky(xs);
         "no throw"
     } catch (e) {
@@ -282,21 +282,21 @@ test "sort_fallible_comparator_throw_rolls_back" {
     };
     assert.is_true(msg.matches("cannot compare null"));
     // rollback: original order intact
-    let vals = xs.map((x: ComparableFlaky) -> int {
-        if let v: int = x.value { v } else { -1 }
+    own vals = xs.map((x: ComparableFlaky) -> int {
+        if own v: int = x.value { v } else { -1 }
     });
-    let expected = [3, -1, 1];
+    own expected = [3, -1, 1];
     assert.is_true(baml.deep_equals(vals, expected))
 }
 
 test "sort_fallible_comparator_happy_path" {
-    let xs = [
+    own xs = [
         ComparableFlaky { value: 3 },
         ComparableFlaky { value: 1 },
         ComparableFlaky { value: 2 }
     ];
     // No-throw contract: all values present, so the comparator never fails.
-    // Asserted inline — a catch result stored in a test-block `let` stays
+    // Asserted inline — a catch result stored in a test-block `own` stays
     // boxed (same VM quirk as above) and `== false` would reject the box.
     assert.is_true(({
         sort_flaky(xs);
@@ -304,10 +304,10 @@ test "sort_fallible_comparator_happy_path" {
     } catch (e) {
         ComparableCompareError => true
     }) == false);
-    let vals = xs.map((x: ComparableFlaky) -> int {
-        if let v: int = x.value { v } else { -1 }
+    own vals = xs.map((x: ComparableFlaky) -> int {
+        if own v: int = x.value { v } else { -1 }
     });
-    let expected = [1, 2, 3];
+    own expected = [1, 2, 3];
     assert.is_true(baml.deep_equals(vals, expected))
 }
 
@@ -321,13 +321,13 @@ function sort_generic<U extends baml.Comparable>(xs: U[]) -> U[] throws U.Compar
 }
 
 function run_sort_generic_ints() -> int[] throws never {
-    let xs = [3, 1, 2];
+    own xs = [3, 1, 2];
     sort_generic(xs)
 }
 
 test "sort_generic_propagation" {
-    let result = run_sort_generic_ints();
-    let expected = [1, 2, 3];
+    own result = run_sort_generic_ints();
+    own expected = [1, 2, 3];
     assert.is_true(baml.deep_equals(result, expected))
 }
 
@@ -350,13 +350,13 @@ implements baml.Comparable for OutOfBodyScore {
 }
 
 test "sort_user_class_out_of_body_impl" {
-    let xs = [
+    own xs = [
         OutOfBodyScore { points: 3 },
         OutOfBodyScore { points: 1 },
         OutOfBodyScore { points: 2 }
     ];
     xs.sort();
-    let pts = xs.map((x: OutOfBodyScore) -> int { x.points });
-    let expected = [1, 2, 3];
+    own pts = xs.map((x: OutOfBodyScore) -> int { x.points });
+    own expected = [1, 2, 3];
     assert.is_true(baml.deep_equals(pts, expected))
 }

@@ -15,7 +15,7 @@ function fail(p: Parser, message: string) -> int {
 }
 function skip_ws(p: Parser) -> int {
   while (true) {
-    let c = current(p);
+    own c = current(p);
     if (c != 32 && c != 9 && c != 10 && c != 13) { break; }
     p.pos += 1;
   }
@@ -37,9 +37,9 @@ function read_digits(p: Parser) -> int {
   0
 }
 function read_number(p: Parser) -> JValue {
-  let start = p.pos;
+  own start = p.pos;
   read_char(p, 45);
-  let first = current(p);
+  own first = current(p);
   read_digits(p);
   if (first == 48 && p.pos - start > 1 + (if (p.cps[start] == 45) { 1 } else { 0 })) {
     fail(p, "leading zero");
@@ -52,7 +52,7 @@ function read_number(p: Parser) -> JValue {
   JNumber { text: p.text.slice(start, p.pos) }
 }
 function hex_value(p: Parser) -> int {
-  let c = current(p);
+  own c = current(p);
   p.pos += 1;
   if (c >= 48 && c <= 57) { return c - 48; }
   if (c >= 97 && c <= 102) { return c - 87; }
@@ -61,16 +61,16 @@ function hex_value(p: Parser) -> int {
 }
 function read_string(p: Parser) -> string {
   expect(p, 34, "string");
-  let parts: string[] = [];
-  let start = p.pos;
+  own parts: string[] = [];
+  own start = p.pos;
   while (true) {
-    let c = current(p);
+    own c = current(p);
     if (c == 34) { break; }
     if (c < 0) { fail(p, "unterminated string"); }
     if (c == 92) {
       parts.push(p.text.slice(start, p.pos));
       p.pos += 1;
-      let e = current(p);
+      own e = current(p);
       p.pos += 1;
       if (e == 34) { parts.push("\""); }
       else if (e == 92) { parts.push("\\"); }
@@ -81,7 +81,7 @@ function read_string(p: Parser) -> string {
       else if (e == 114) { parts.push("\r"); }
       else if (e == 116) { parts.push("\t"); }
       else if (e == 117) {
-        let cp = hex_value(p) * 4096 + hex_value(p) * 256 + hex_value(p) * 16 + hex_value(p);
+        own cp = hex_value(p) * 4096 + hex_value(p) * 256 + hex_value(p) * 16 + hex_value(p);
         parts.push(string.from_code_points([cp]));
       } else { fail(p, "bad escape"); }
       start = p.pos;
@@ -94,14 +94,14 @@ function read_string(p: Parser) -> string {
   parts.join("")
 }
 function read_literal(p: Parser, word: string, kind: int) -> JValue {
-  for (let c in word.to_code_points()) { expect(p, c, word); }
+  for (own c in word.to_code_points()) { expect(p, c, word); }
   JLiteral { kind: kind }
 }
 function read_value(p: Parser) -> JValue {
-  let c = current(p);
+  own c = current(p);
   if (c == 123) {
     p.pos += 1;
-    let obj = JObject { names: [], values: [] };
+    own obj = JObject { names: [], values: [] };
     skip_ws(p);
     if (read_char(p, 125)) { return obj; }
     while (true) {
@@ -119,7 +119,7 @@ function read_value(p: Parser) -> JValue {
   }
   if (c == 91) {
     p.pos += 1;
-    let arr = JArray { values: [] };
+    own arr = JArray { values: [] };
     skip_ws(p);
     if (read_char(p, 93)) { return arr; }
     while (true) {
@@ -140,9 +140,9 @@ function read_value(p: Parser) -> JValue {
   JLiteral { kind: 0 }
 }
 function parse(text: string) -> JValue {
-  let p = Parser { text: text, cps: text.to_code_points(), pos: 0 };
+  own p = Parser { text: text, cps: text.to_code_points(), pos: 0 };
   skip_ws(p);
-  let v = read_value(p);
+  own v = read_value(p);
   skip_ws(p);
   if (p.pos != p.cps.length()) { fail(p, "trailing input"); }
   v
@@ -150,14 +150,14 @@ function parse(text: string) -> JValue {
 function walk(v: JValue) -> int {
   match (v) {
     JObject => {
-      let h = v.names.length() * 7;
-      for (let n in v.names) { h += n.length(); }
-      for (let x in v.values) { h += walk(x); }
+      own h = v.names.length() * 7;
+      for (own n in v.names) { h += n.length(); }
+      for (own x in v.values) { h += walk(x); }
       h
     },
     JArray => {
-      let h = 3;
-      for (let x in v.values) { h += walk(x); }
+      own h = 3;
+      for (own x in v.values) { h += walk(x); }
       h
     },
     JString => 11 + v.value.length(),
@@ -166,16 +166,16 @@ function walk(v: JValue) -> int {
   }
 }
 function make_doc(n: int) -> string {
-  let seed = 5;
-  let records: string[] = [];
-  for (let i = 0; i < n; i += 1) {
+  own seed = 5;
+  own records: string[] = [];
+  for (own i = 0; i < n; i += 1) {
     seed = seed * 16807 % 2147483647;
-    let tags: string[] = [];
-    for (let k = 0; k < i % 5; k += 1) { tags.push("\"t" + (seed % (k + 3)).to_string() + "\""); }
-    let sign = if (i % 3 == 0) { "-" } else { "" };
-    let exp = if (i % 4 == 0) { "e+" + (i % 5).to_string() } else if (i % 4 == 1) { "E-" + (i % 3).to_string() } else { "" };
-    let parent = if (i % 4 == 0) { (i / 4).to_string() } else { "null" };
-    let active = if (i % 2 == 0) { "true" } else { "false" };
+    own tags: string[] = [];
+    for (own k = 0; k < i % 5; k += 1) { tags.push("\"t" + (seed % (k + 3)).to_string() + "\""); }
+    own sign = if (i % 3 == 0) { "-" } else { "" };
+    own exp = if (i % 4 == 0) { "e+" + (i % 5).to_string() } else if (i % 4 == 1) { "E-" + (i % 3).to_string() } else { "" };
+    own parent = if (i % 4 == 0) { (i / 4).to_string() } else { "null" };
+    own active = if (i % 2 == 0) { "true" } else { "false" };
     records.push("{\"id\": " + i.to_string() + ", \"name\": \"user_" + (seed % 10007).to_string() + "\", \"score\": " + sign
       + (seed % 1000).to_string() + "." + (seed % 10).to_string() + exp + ", \"tags\": [" + tags.join(", ") + "], \"active\": " + active
       + ", \"parent\": " + parent + ", \"bio\": \"line " + i.to_string() + "\\nwith \\\"quotes\\\", a tab\\tand caf\\u00e9 \\u2603 / slash \\\\ back\""
@@ -185,13 +185,13 @@ function make_doc(n: int) -> string {
 }
 
 function main() -> int {
-  let doc = make_doc(160);
-  let bad = ["{\"a\": tru}", "[1, 2", "{\"a\" 1}", "[01]", "\"unterminated", "{\"a\": -}"];
-  let total = 0;
-  for (let i = 0; i < 15; i += 1) {
+  own doc = make_doc(160);
+  own bad = ["{\"a\": tru}", "[1, 2", "{\"a\" 1}", "[01]", "\"unterminated", "{\"a\": -}"];
+  own total = 0;
+  for (own i = 0; i < 15; i += 1) {
     total += walk(parse(doc));
-    for (let b in bad) {
-      let r = parse(b) catch (e) { ParseError => JLiteral { kind: 1000 + e.offset } };
+    for (own b in bad) {
+      own r = parse(b) catch (e) { ParseError => JLiteral { kind: 1000 + e.offset } };
       total += walk(r);
     }
   }

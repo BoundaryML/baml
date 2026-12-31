@@ -14,8 +14,8 @@ class Policy {
     function fixed() -> trace.Options throws never { trace.timing() }
 }
 
-const POLICY = Policy {};
-const PICKER: Picker = POLICY;
+global POLICY = Policy {};
+global PICKER: Picker = POLICY;
 
 /// baml:$trace=POLICY.pick
 function method_of_a_value(value: int) -> int { value }

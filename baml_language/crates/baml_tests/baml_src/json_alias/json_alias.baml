@@ -23,35 +23,35 @@ test "field_of_type_json_lowers_cleanly" {
 
 // ─── 1.2 Union arm: null ─────────────────────────────────────────────────────
 
-test "let_json_null" {
+test "own_json_null" {
     assert.equal(null, null)
 }
 
 // ─── 1.3 Union arm: int ──────────────────────────────────────────────────────
 
-test "let_json_int" {
+test "own_json_int" {
     assert.equal(42, 42)
 }
 
 // ─── 1.4 Union arm: string ───────────────────────────────────────────────────
 
-test "let_json_string" {
+test "own_json_string" {
     assert.equal("hello", "hello")
 }
 
 // ─── 1.5 Union arm: array ────────────────────────────────────────────────────
 
 // Result is a json array of length 3. We use a helper to avoid local-boxing when
-// reading back through a `let`.
+// reading back through an `own`.
 function json_array_len() -> int {
-    let arr: json = [1, 2, 3];
+    own arr: json = [1, 2, 3];
     match (arr) {
-        let a: json[] => a.length()
+        own a: json[] => a.length()
         _ => -1
     }
 }
 
-test "let_json_array" {
+test "own_json_array" {
     assert.equal(json_array_len(), 3)
 }
 
@@ -60,14 +60,14 @@ test "let_json_array" {
 // Check that a json map with key "key" round-trips through a match.
 // We verify the map has exactly 1 entry (and that it typed as map<string,json>).
 function json_map_has_key() -> bool {
-    let m: json = {"key": "value"};
+    own m: json = {"key": "value"};
     match (m) {
-        let obj: map<string, json> => obj.length() == 1
+        own obj: map<string, json> => obj.length() == 1
         _ => false
     }
 }
 
-test "let_json_map" {
+test "own_json_map" {
     assert.is_true(json_map_has_key())
 }
 
@@ -76,7 +76,7 @@ class OptionalJsonField {
 }
 
 function nested_map_in_optional_json_field() -> bool {
-    let value = OptionalJsonField {
+    own value = OptionalJsonField {
         data: { "chat_template_kwargs": { "enable_thinking": false } },
     };
     baml.json.path<bool>(value.data, ".chat_template_kwargs.enable_thinking")
@@ -93,13 +93,13 @@ test "nested_map_literal_in_optional_json_field" {
 function match_json(j: json) -> string {
     match (j) {
         null => "null",
-        let b: bool => "bool",
-        let i: int => "int",
-        let bi: bigint => "bigint",
-        let f: float => "float",
-        let s: string => "string",
-        let arr: json[] => "array",
-        let obj: map<string, json> => "map"
+        own b: bool => "bool",
+        own i: int => "int",
+        own bi: bigint => "bigint",
+        own f: float => "float",
+        own s: string => "string",
+        own arr: json[] => "array",
+        own obj: map<string, json> => "map"
     }
 }
 
@@ -129,8 +129,8 @@ implements JsonTagged for JsonWrap<json> {
 }
 
 function json_wrap_tag() -> string {
-    let w = JsonWrap<json> { data: null }
-    let t: JsonTagged = w
+    own w = JsonWrap<json> { data: null }
+    own t: JsonTagged = w
     return t.tag()
 }
 
@@ -147,8 +147,8 @@ test "impl_on_recursive_alias_generic_arg_dispatches" {
 
 function json_kind(j: json) -> string {
     match (j) {
-        let object: map<string, json> => "map",
-        let items: json[] => "list",
+        own object: map<string, json> => "map",
+        own items: json[] => "list",
         _ => "scalar",
     }
 }
@@ -172,23 +172,23 @@ test "json_container_arms_match_each_kind" {
 
 function drop_nulls(j: json) -> json {
     match (j) {
-        let object: map<string, json> => {
-            let out: map<string, json> = {};
-            for (let key in object.keys()) {
-                let entry = object.get(key);
+        own object: map<string, json> => {
+            own out: map<string, json> = {};
+            for (own key in object.keys()) {
+                own entry = object.get(key);
                 match (entry) {
                     null => null,
                     _ => {
-                        let _ = out.set(key, drop_nulls(entry));
+                        own _ = out.set(key, drop_nulls(entry));
                         null
                     },
                 };
             }
             out
         },
-        let items: json[] => {
-            let out: json[] = [];
-            for (let item in items) {
+        own items: json[] => {
+            own out: json[] = [];
+            for (own item in items) {
                 out.push(drop_nulls(item));
             }
             out

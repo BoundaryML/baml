@@ -23,12 +23,12 @@ class Tool {
     /// (`_typed_arguments`), dispatches through reflection, which validates
     /// them, and JSON-serializes the result.
     function call(self, args: map<string, unknown>) -> string {
-        if let rh: (map<string, unknown>) -> string throws unknown = self.raw_handler {
+        if own rh: (map<string, unknown>) -> string throws unknown = self.raw_handler {
             return rh(args);
         }
-        if let h: reflect.AnyFunction = self.handler {
-            let value = reflect.call_any(h, _typed_arguments(self.name, h, args)) catch (e) {
-                let bad: reflect.InvalidArgumentError => {
+        if own h: reflect.AnyFunction = self.handler {
+            own value = reflect.call_any(h, _typed_arguments(self.name, h, args)) catch (e) {
+                own bad: reflect.InvalidArgumentError => {
                     throw baml.errors.InvalidArgument {
                         message: `invalid arguments for ${self.name}: ${bad.to_string()}`,
                     };
@@ -66,33 +66,33 @@ function _typed_arguments(
     handler: reflect.AnyFunction,
     args: map<string, unknown>,
 ) -> map<string, unknown> throws baml.errors.InvalidArgument {
-    let sig = reflect.signature(handler);
-    let fields: map<string, reflect.TypeView> = {};
-    let sent: map<string, baml.json.json> = {};
-    for (let param in sig.args.concat(sig.opts.values().collect())) {
+    own sig = reflect.signature(handler);
+    own fields: map<string, reflect.TypeView> = {};
+    own sent: map<string, baml.json.json> = {};
+    for (own param in sig.args.concat(sig.opts.values().collect())) {
         if (!args.has(param.name)) {
             continue;
         }
-        if let value: baml.json.json = args.get(param.name) {
-            let type Declared = param.type;
+        if own value: baml.json.json = args.get(param.name) {
+            type Declared = param.type;
             if (!(value is Declared) || sap._reads_shapes<Declared>()) {
-                let _ = fields.set(param.name, param.type);
-                let _ = sent.set(param.name, value);
+                own _ = fields.set(param.name, param.type);
+                own _ = sent.set(param.name, value);
             }
         }
     }
     if (fields.length() == 0) {
         return args;
     }
-    let parameters = reflect.Class.new("Arguments", fields) catch (e) {
+    own parameters = reflect.Class.new("Arguments", fields) catch (e) {
         reflect.errors.CompilationError => {
             throw baml.errors.InvalidArgument {
                 message: `invalid arguments for ${tool}: ${e.message}`,
             };
         },
     };
-    let type Arguments = parameters;
-    let aligned = sap.coerce<Arguments>(sent) catch (e) {
+    type Arguments = parameters;
+    own aligned = sap.coerce<Arguments>(sent) catch (e) {
         baml.errors.ParseError => {
             // The text goes back to the model, and it quotes the value that
             // did not align, whatever its size.
@@ -101,17 +101,17 @@ function _typed_arguments(
             };
         },
     };
-    let typed: map<string, unknown> = {};
-    for (let (let name, let entry_value) in args.entries()) {
-        let _ = typed.set(name, entry_value);
+    own typed: map<string, unknown> = {};
+    for (own (name, entry_value) in args.entries()) {
+        own _ = typed.set(name, entry_value);
     }
-    for (let name in fields.keys()) {
-        let value = reflect.Class.get_field<unknown>(aligned, name) catch (e) {
+    for (own name in fields.keys()) {
+        own value = reflect.Class.get_field<unknown>(aligned, name) catch (e) {
             reflect.errors.CompilationError => {
                 baml.sys.panic(`the aligned arguments of ${tool} have no field ${name}`)
             },
         };
-        let _ = typed.set(name, value);
+        own _ = typed.set(name, value);
     }
     typed
 }
@@ -123,9 +123,9 @@ function tool(
     description: string? = null,
     on_error: ErrorMode? = null,
 ) -> Tool {
-    let sig = reflect.signature(handler);
-    let resolved_name = name ?? sig.name;
-    if let n: string = resolved_name {
+    own sig = reflect.signature(handler);
+    own resolved_name = name ?? sig.name;
+    if own n: string = resolved_name {
         if (n == "__baml_return_output") {
             throw baml.errors.InvalidArgument {
                 message: "the tool name __baml_return_output is reserved",
@@ -177,8 +177,8 @@ class Toolbox {
 
     /// Rejects duplicate names, so a toolbox is well-formed on construction.
     function new(tools: Tool[]) -> Toolbox {
-        let names: string[] = [];
-        for (let t in tools) {
+        own names: string[] = [];
+        for (own t in tools) {
             if (names.includes(t.name)) {
                 throw baml.errors.InvalidArgument {
                     message: `duplicate tool name: ${t.name}`,

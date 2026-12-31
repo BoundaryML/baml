@@ -1,11 +1,11 @@
-// An arm that only binds (`_`, `let whole`) asks nothing of its scrutinee's
+// An arm that only binds (`_`, `own whole`) asks nothing of its scrutinee's
 // structure: it takes the value as it is, so a `match` made only of such arms
 // is typed before the scrutinee's type is settled, and what settles it may
 // come later.
 
 function mca_wildcard_before_the_push() -> int {
-    let xs = [];
-    let n = match (xs) {
+    own xs = [];
+    own n = match (xs) {
         _ => 0,
     };
     xs.push(1);
@@ -17,9 +17,9 @@ test "a wildcard-only match leaves an open scrutinee to be settled later" {
 }
 
 function mca_binding_before_the_push() -> int {
-    let xs = [];
-    let first = match (xs) {
-        let whole => whole,
+    own xs = [];
+    own first = match (xs) {
+        own whole => whole,
     };
     xs.push("s");
     first.length() + xs.length()
@@ -30,10 +30,10 @@ test "a binding arm takes the open scrutinee as it is" {
 }
 
 function mca_guarded(x: int) -> string {
-    let xs = [];
-    let kind = match (xs) {
+    own xs = [];
+    own kind = match (xs) {
         _ if x > 0 => "positive",
-        let whole => "other",
+        own whole => "other",
     };
     xs.push(x);
     kind

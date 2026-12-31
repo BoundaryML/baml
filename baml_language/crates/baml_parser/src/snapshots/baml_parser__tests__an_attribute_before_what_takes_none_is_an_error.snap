@@ -1,8 +1,8 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"@b\\ntype T = int\\ninterface I {\\n  @c\\n  function m(self) -> int\\n}\\nclass C {\\n  x: int\\n  @orphan\\n}\\n@d\\nlet g = 1;\\n@end\\n\")"
+expression: "tree(\"@b\\ntype T = int\\ninterface I {\\n  @c\\n  function m(self) -> int\\n}\\nclass C {\\n  x: int\\n  @orphan\\n}\\n@d\\nglobal g = 1;\\n@end\\n\")"
 ---
-SourceFile@0..112
+SourceFile@0..115
   items: TypeAliasDef@0..15
     docs: Attribute@0..2
       at: At "@" @0..1
@@ -58,27 +58,27 @@ SourceFile@0..112
       tokens: At "@" @84..85
       tokens: Word "orphan" @85..91
     r: RBrace "}" @92..93
-  items: LetItem@94..107
+  items: GlobalItem@94..110
     docs: Attribute@94..96
       at: At "@" @94..95
       path: DottedName@95..96
         head: Name@95..96
           token: Word "d" @95..96
-    stmt: LetStmt@97..107
-      introducer: Let "let" @97..100
-      pattern: BindingPattern@101..102
-        name: Name@101..102
-          token: Word "g" @101..102
-      eq: Equals "=" @103..104
-      init: LiteralExpr@105..106
-        token: Integer "1" @105..106
-      semi: Semicolon ";" @106..107
-  items: Bogus@108..112
-    tokens: At "@" @108..109
-    tokens: Word "end" @109..112
+    stmt: BindingStmt@97..110
+      introducer: Global "global" @97..103
+      pattern: BindingPattern@104..105
+        name: Name@104..105
+          token: Word "g" @104..105
+      eq: Equals "=" @106..107
+      init: LiteralExpr@108..109
+        token: Integer "1" @108..109
+      semi: Semicolon ";" @109..110
+  items: Bogus@111..115
+    tokens: At "@" @111..112
+    tokens: Word "end" @112..115
 ---
 InvalidSyntax { message: "attributes can only be attached to functions, classes, enums, class fields and enum variants", range: 0..2 }
 InvalidSyntax { message: "attributes can only be attached to functions, classes, enums, class fields and enum variants", range: 32..34 }
 InvalidSyntax { message: "attributes must directly precede the function, class, enum, field or variant they annotate", range: 84..91 }
 InvalidSyntax { message: "attributes can only be attached to functions, classes, enums, class fields and enum variants", range: 94..96 }
-InvalidSyntax { message: "attributes must directly precede the function, class, enum, field or variant they annotate", range: 108..112 }
+InvalidSyntax { message: "attributes must directly precede the function, class, enum, field or variant they annotate", range: 111..115 }

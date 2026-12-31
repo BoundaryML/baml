@@ -34,7 +34,7 @@ function HeadersWithWhitespace() -> string {
     //##  	Mixed Tabs And Spaces
     //###			All Tabs
 
-    let x = "whitespace test";
+    own x = "whitespace test";
 
     //# Trailing Spaces
     //## Multiple  Spaces  Between  Words
@@ -46,7 +46,7 @@ function HeadersAndComments() -> string {
     //# Header Before Comment
     // This is a regular comment
 
-    let x = "test";
+    own x = "test";
 
     // Comment before header
     //## Header After Comment
@@ -60,13 +60,13 @@ function HeadersAndComments() -> string {
 function HeadersInComplexNesting() -> string {
     //# Main Function
 
-    let result = {
+    own result = {
         //## Inside Block Expression
 
-        let inner = if (true) {
+        own inner = if (true) {
             //### Inside If True
 
-            let deep = {
+            own deep = {
                 //#### Very Deep Block
                 "deep value"
             };
@@ -111,7 +111,7 @@ function ConsecutiveHeaders() -> string {
 
 function HeadersAroundExpressions() -> string {
     //# Before Let
-    let x = 5;
+    own x = 5;
     //## After Let
 
     //### Before If
@@ -125,7 +125,7 @@ function HeadersAroundExpressions() -> string {
     //### After If
 
     //## Before For
-    for (let i in [1, 2, 3]) {
+    for (own i in [1, 2, 3]) {
         //### Inside For
         i
     }

@@ -15,7 +15,7 @@ use baml_compiler2_hir::{
     loc::FunctionLoc,
 };
 use baml_type::{DeclName, Ty};
-use baml_words::DROP_METHOD;
+use baml_words::{DROP_METHOD, OWN};
 use text_size::TextRange;
 
 use crate::render::{Spell, Viewpoint};
@@ -166,7 +166,7 @@ pub enum ReturnContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopHeaderSlot {
     WhileCondition,
-    WhileLetScrutinee,
+    WhileBindingScrutinee,
     ForUpdate,
 }
 
@@ -179,15 +179,15 @@ pub enum LoopControlBarrier {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IrrefutableContextKind {
-    Let,
-    ForLet,
+    Binding,
+    ForBinding,
 }
 
 impl IrrefutableContextKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Let => "let",
-            Self::ForLet => "for-let",
+            Self::Binding => "a binding",
+            Self::ForBinding => "a `for` loop",
         }
     }
 }
@@ -345,13 +345,13 @@ pub enum TirTypeError {
         name: Name,
         suggestions: Box<[Name]>,
     },
-    ComputedGenericArgumentRequiresLetType {
+    ComputedGenericArgumentRequiresTypeBinding {
         name: Name,
     },
-    BoundedLetTypeRequiresElse {
+    BoundedTypeBindingRequiresElse {
         name: Name,
     },
-    LetTypePendingOperand,
+    TypeBindingPendingOperand,
     MountedPackageCallUnsupported {
         path: Name,
     },
@@ -548,12 +548,12 @@ pub enum TirTypeError {
         class_name: Name,
     },
     /// A rest pattern (`..`) carries a sub-pattern that is not a binding: only
-    /// `..let r`, `.._`, bind chains and a final `: T` are allowed.
+    /// `..own r`, `.._`, bind chains and a final `: T` are allowed.
     RestSubPatternNotBinding,
-    RefutablePatternInLet {
+    RefutablePatternInBinding {
         context: IrrefutableContextKind,
     },
-    LetElseMustDiverge {
+    BindingElseMustDiverge {
         got: Ty,
     },
     DeferControlFlowEscape {
@@ -631,7 +631,7 @@ pub enum TirTypeError {
         value: Ty,
         kind: ScopedTypeEscapeKind,
     },
-    /// A generic function used as a value (`let f = identity`) with type
+    /// A generic function used as a value (`own f = identity`) with type
     /// arguments neither written nor inferable.
     GenericFunctionValueNotSpecialized {
         name: Name,
@@ -1109,13 +1109,13 @@ impl TirTypeError {
                         .text("?"),
                 };
             }
-            Self::ComputedGenericArgumentRequiresLetType { name } => {
-                runtime_type::computed_generic_argument_requires_let_type(name.as_str()).message
+            Self::ComputedGenericArgumentRequiresTypeBinding { name } => {
+                runtime_type::computed_generic_argument_requires_type_binding(name.as_str()).message
             }
-            Self::BoundedLetTypeRequiresElse { name } => {
-                runtime_type::bounded_let_type_requires_else(name.as_str()).message
+            Self::BoundedTypeBindingRequiresElse { name } => {
+                runtime_type::bounded_type_binding_requires_else(name.as_str()).message
             }
-            Self::LetTypePendingOperand => runtime_type::let_type_pending_operand().message,
+            Self::TypeBindingPendingOperand => runtime_type::type_binding_pending_operand().message,
             Self::UnresolvedPropertyShorthand { name, suggestions } => format!(
                 "property shorthand `{name}` requires an in-scope value named `{name}`{}",
                 did_you_mean(
@@ -1441,15 +1441,16 @@ impl TirTypeError {
             Self::GenericClassDestructureRequiresTypeArgs { class_name } => format!(
                 "generic class destructure `{class_name} {{ ... }}` must specify type arguments"
             ),
-            Self::RestSubPatternNotBinding => "rest pattern `..` can only carry a binding; \
-                 write `..let name` or `..let name: T[]`"
-                .to_string(),
-            Self::RefutablePatternInLet { context } => format!(
-                "refutable pattern in {} binding; refutable patterns belong in `match`",
+            Self::RestSubPatternNotBinding => format!(
+                "rest pattern `..` can only carry a binding; \
+                 write `..{OWN} name` or `..{OWN} name: T[]`"
+            ),
+            Self::RefutablePatternInBinding { context } => format!(
+                "refutable pattern in {}; refutable patterns belong in `match`",
                 context.as_str()
             ),
-            Self::LetElseMustDiverge { got } => format!(
-                "`let … else` requires a diverging else block \
+            Self::BindingElseMustDiverge { got } => format!(
+                "`{OWN} … else` requires a diverging else block \
                  (`return`, `throw`, `break`, or `continue`); got `{}`",
                 t(got)
             ),
@@ -1470,7 +1471,7 @@ impl TirTypeError {
             Self::LoopControlInLoopHeader { keyword, slot } => {
                 let slot = match slot {
                     LoopHeaderSlot::WhileCondition => "a `while` condition",
-                    LoopHeaderSlot::WhileLetScrutinee => "a `while let` scrutinee",
+                    LoopHeaderSlot::WhileBindingScrutinee => "the value a `while` takes apart",
                     LoopHeaderSlot::ForUpdate => "a `for` loop's update expression",
                 };
                 format!(
@@ -1597,16 +1598,16 @@ impl TirTypeError {
                 let annotate = match (binding_name, annotation_example, function_shape) {
                     (Some(binding), Some(example), _) => format!(
                         "Or write the concrete function type after the binding name: \
-                         `let {binding}: {example} = {reference}`. "
+                         `{OWN} {binding}: {example} = {reference}`. "
                     ),
                     (Some(binding), None, Some(shape)) => format!(
                         "Or write the concrete function type after the binding name, \
                          using `{shape}` as the shape and replacing {params} with the types \
-                         you want: `let {binding}: ... = {reference}`. "
+                         you want: `{OWN} {binding}: ... = {reference}`. "
                     ),
                     (None, Some(example), _) => format!(
                         "Bind it first with a concrete function type: \
-                         `let function_value: {example} = {reference}`. "
+                         `{OWN} function_value: {example} = {reference}`. "
                     ),
                     (None, None, Some(shape)) => format!(
                         "A concrete annotation can use `{shape}` as its shape; \
@@ -2207,7 +2208,7 @@ impl TirTypeError {
             Self::AssignmentToGlobal { name } => format!(
                 "cannot assign to global variable `{name}` — top-level bindings are set once, at \
                  startup, and shared by every call, so they cannot be reassigned; declare a local \
-                 (`let x = {name};`) to work with a copy of the binding, or change what it holds \
+                 (`{OWN} x = {name};`) to work with a copy of the binding, or change what it holds \
                  through its fields or elements"
             ),
             Self::ReturnOutsideFunctionBody { context } => {

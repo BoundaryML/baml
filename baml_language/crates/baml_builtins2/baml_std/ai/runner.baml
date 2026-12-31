@@ -83,8 +83,8 @@ class Agent {
         j: Journal,
     ) -> void {
         match (tb.get(call.name)) {
-            let t: root.tools.Tool => {
-                let outcome: string? = t.call(call.args) catch_all (e) {
+            own t: root.tools.Tool => {
+                own outcome: string? = t.call(call.args) catch_all (e) {
                     _ => {
                         j.append_all([
                             root.events.ToolFailed {
@@ -93,8 +93,8 @@ class Agent {
                             },
                         ]);
                         if ((t.on_error ?? self.tool_errors) == root.tools.ErrorMode.Raise) {
-                            let classified = match (e) {
-                                let f: root.errors.Failure => f,
+                            own classified = match (e) {
+                                own f: root.errors.Failure => f,
                                 _ => null,
                             };
                             throw root.errors.ToolFailedError {
@@ -108,7 +108,7 @@ class Agent {
                         }
                     },
                 };
-                if let output: string = outcome {
+                if own output: string = outcome {
                     j.append_all([root.events.ToolCompleted.new(call.id, output)]);
                 }
                 null
@@ -126,8 +126,8 @@ class Agent {
     }
 
     function _has_media_output<Out>(self, turn: ModelTurn) -> bool {
-        let shape = root.internal._media_shape(reflect.Type.of<Out>());
-        let form = shape.split(":").at(0) ?? "";
+        own shape = root.internal._media_shape(reflect.Type.of<Out>());
+        own form = shape.split(":").at(0) ?? "";
         if (form == "") {
             return false;
         }
@@ -141,20 +141,20 @@ class Agent {
     }
 
     function _media_value<Out>(self, turn: ModelTurn, provider: string) -> Out {
-        let t = reflect.Type.of<Out>();
-        let shape = root.internal._media_shape(t);
-        let form = shape.split(":").at(0) ?? "";
-        let kind = shape.split(":").at(1) ?? "";
-        let payload = match (form) {
+        own t = reflect.Type.of<Out>();
+        own shape = root.internal._media_shape(t);
+        own form = shape.split(":").at(0) ?? "";
+        own kind = shape.split(":").at(1) ?? "";
+        own payload = match (form) {
             "mixedlist" => {
-                let items: baml.json.json = root.internal._media_mixed_parts(turn);
+                own items: baml.json.json = root.internal._media_mixed_parts(turn);
                 items
             },
             "mixed" => {
-                let items = root.internal._media_mixed_parts(turn);
+                own items = root.internal._media_mixed_parts(turn);
                 if (items.length() == 1) {
-                    let only: baml.json.json = null;
-                    for (let i in items) {
+                    own only: baml.json.json = null;
+                    for (own i in items) {
                         only = i;
                     }
                     only
@@ -169,11 +169,11 @@ class Agent {
             },
             "list" => {
                 root.internal._media_reject_mixed(turn, kind, provider);
-                let items: baml.json.json = root.internal._media_of_kind(turn, kind);
+                own items: baml.json.json = root.internal._media_of_kind(turn, kind);
                 items
             },
             _ => {
-                let parts = root.internal._media_of_kind(turn, kind);
+                own parts = root.internal._media_of_kind(turn, kind);
                 root.internal._media_reject_mixed(turn, kind, provider);
                 if (parts.length() != 1) {
                     throw root.errors.ParseFailed {
@@ -185,8 +185,8 @@ class Agent {
                         },
                     };
                 }
-                let only: baml.json.json = null;
-                for (let p in parts) {
+                own only: baml.json.json = null;
+                for (own p in parts) {
                     only = p;
                 }
                 only
@@ -203,9 +203,9 @@ class Agent {
     }
 
     function _fits_without_text<Out>(self, turn: ModelTurn) -> bool? {
-        if let parsed: ParsedOutput = turn.parsed_output {
+        if own parsed: ParsedOutput = turn.parsed_output {
             return match (parsed.value) {
-                let value: Out => true,
+                own value: Out => true,
                 _ => false,
             };
         }
@@ -216,7 +216,7 @@ class Agent {
     }
 
     function _parse_text<Out>(self, candidate: string) -> ParsedOutput? {
-        let value = sap.parse<Out>(candidate) catch_all (e) {
+        own value = sap.parse<Out>(candidate) catch_all (e) {
             _ => {
                 return null;
             },
@@ -232,35 +232,35 @@ class Agent {
         total: root.events.ModelUsage[],
         attempts_left: int,
     ) -> _AcceptedTurn {
-        let turn = c.invoke(ModelTurnInput {
+        own turn = c.invoke(ModelTurnInput {
             prompt: spec.prompt_template,
             journal: j,
             toolbox: spec.tools(),
             output_type: spec.output_type(),
         });
-        let calls = turn.all_calls();
+        own calls = turn.all_calls();
         root.events.merge_usage(total, root.events.call_usage(calls));
-        let provider = turn.resolved_model?.provider ?? "unknown";
-        let batch: root.events.Event[] = [
+        own provider = turn.resolved_model?.provider ?? "unknown";
+        own batch: root.events.Event[] = [
             root.events.AssistantMessage {
                 content: turn.content,
                 resolved_model: turn.resolved_model,
                 requested_model: turn.requested_model,
             },
         ];
-        for (let call in calls) {
+        for (own call in calls) {
             batch.push(call);
         }
-        for (let u in turn.tool_uses()) {
+        for (own u in turn.tool_uses()) {
             batch.push(root.events.ToolRequested {
                 id: u.id,
                 name: u.name,
                 args: u.args,
             });
         }
-        let candidate = turn.terminal_text() ?? "";
-        let text_output: ParsedOutput? = null;
-        let accepted = if (
+        own candidate = turn.terminal_text() ?? "";
+        own text_output: ParsedOutput? = null;
+        own accepted = if (
             turn.tool_uses().length() > 0
                 || turn.stop_reason == root.content.StopReason.MaxTokens
                 || turn.stop_reason == root.content.StopReason.Refused
@@ -268,7 +268,7 @@ class Agent {
             true
         } else {
             match (self._fits_without_text<Out>(turn)) {
-                let fits: bool => fits,
+                own fits: bool => fits,
                 null => {
                     text_output = self._parse_text<Out>(candidate);
                     text_output != null
@@ -311,11 +311,11 @@ class Agent {
     }
 
     function _deliver(self, j: Journal, delivered: _Delivered) -> void {
-        let entries = j.entries();
-        if let cb: (root.events.Event) -> void throws never = self.on_event {
-            let i = delivered.count;
+        own entries = j.entries();
+        if own cb: (root.events.Event) -> void throws never = self.on_event {
+            own i = delivered.count;
             while (i < entries.length()) {
-                if let e: root.events.Event = entries.at(i) {
+                if own e: root.events.Event = entries.at(i) {
                     cb(e);
                 }
                 i = i + 1;
@@ -332,37 +332,37 @@ class Agent {
         delivered: _Delivered,
         schema_attempts: int,
     ) -> RunResult<Out> {
-        let steps = 0;
-        let total: root.events.ModelUsage[] = [];
-        let fail_counts: map<string, int> = {};
+        own steps = 0;
+        own total: root.events.ModelUsage[] = [];
+        own fail_counts: map<string, int> = {};
         while (steps < self.max_steps) {
-            let (let turn, let text_output) =
+            own (turn, text_output) =
                 self._attempt_turn<Out>(selected, spec, j, total, schema_attempts);
             steps = steps + 1;
             self._deliver(j, delivered);
-            let calls = turn.tool_uses();
+            own calls = turn.tool_uses();
             if (calls.length() > 0) {
-                let before = j.entries().length();
-                let futures = calls.map((call) -> {
+                own before = j.entries().length();
+                own futures = calls.map((call) -> {
                     spawn {
                         self._run_one_tool(spec.tools(), call, j)
                     }
                 });
-                let _ = await baml.future.all(futures);
+                own _ = await baml.future.all(futures);
                 self._deliver(j, delivered);
                 // Reporting a failure lets the model adapt; repeating the
                 // IDENTICAL failing call is futile, and each step can be
                 // expensive. Three identical failures end the run.
-                let entries = j.entries();
-                let i = before;
+                own entries = j.entries();
+                own i = before;
                 while (i < entries.length()) {
-                    if let f: root.events.ToolFailed = entries.at(i) {
-                        let failed_call =
+                    if own f: root.events.ToolFailed = entries.at(i) {
+                        own failed_call =
                             calls.find((one: root.content.ToolUse) -> { one.id == f.id });
-                        if let known: root.content.ToolUse = failed_call {
-                            let key = `${known.name}|${f.message}`;
-                            let n = (fail_counts.get(key) ?? 0) + 1;
-                            let _ = fail_counts.set(key, n);
+                        if own known: root.content.ToolUse = failed_call {
+                            own key = `${known.name}|${f.message}`;
+                            own n = (fail_counts.get(key) ?? 0) + 1;
+                            own _ = fail_counts.set(key, n);
                             if (n >= 3) {
                                 throw root.errors.ToolFailedError {
                                     id: known.id,
@@ -376,16 +376,16 @@ class Agent {
                     i = i + 1;
                 }
             } else {
-                let candidate = turn.terminal_text() ?? "";
+                own candidate = turn.terminal_text() ?? "";
                 // `_attempt_turn` accepted this turn for exactly one of three
                 // reasons: the provider decoded the output, the terminal text
                 // parsed (it kept that value), or the turn carries the media
                 // a media-shaped Out is built from. A media Out the turn
                 // produced no media for went through the text parse, which is
                 // how absence is expressed (`_fits_without_text`).
-                let provider = turn.resolved_model?.provider ?? "unknown";
-                let value = if let parsed: ParsedOutput = turn.parsed_output ?? text_output {
-                    let typed: Out = parsed.value else {
+                own provider = turn.resolved_model?.provider ?? "unknown";
+                own value = if own parsed: ParsedOutput = turn.parsed_output ?? text_output {
+                    own typed: Out = parsed.value else {
                         throw root.errors.ParseFailed {
                             provider: provider,
                             raw_output: candidate,
@@ -395,7 +395,7 @@ class Agent {
                 } else {
                     self._media_value<Out>(turn, provider)
                 };
-                let value_json = baml.json.stringify(value) catch_all (e) {
+                own value_json = baml.json.stringify(value) catch_all (e) {
                     _ => {
                         throw baml.errors.UnknownError.with_message<never>(
                             e,
@@ -431,15 +431,15 @@ class Agent {
 
         //baml:trace_passthrough
         function run<Out>(self, spec: FunctionSpec<Out>) -> RunResult<Out> {
-            let selected = self.client ?? spec.default_client;
-            let inputs: map<string, unknown> = {};
-            let arguments = spec.arguments();
-            for (let (let key, let entry_value) in arguments.entries()) {
+            own selected = self.client ?? spec.default_client;
+            own inputs: map<string, unknown> = {};
+            own arguments = spec.arguments();
+            for (own (key, entry_value) in arguments.entries()) {
                 inputs[key] = entry_value;
             }
             inputs["client"] = selected;
             inputs["on_event"] = self.on_event;
-            let span = trace._create_span(
+            own span = trace._create_span(
                 spec.target(),
                 inputs = inputs,
                 config = trace._passthrough(),
@@ -452,11 +452,11 @@ class Agent {
                 },
             };
             span.run(() -> {
-                let schema_attempts = self._validated_schema_attempts();
-                let j = Journal.new(spec);
-                let delivered = _Delivered { count: 0 };
+                own schema_attempts = self._validated_schema_attempts();
+                own j = Journal.new(spec);
+                own delivered = _Delivered { count: 0 };
                 self._deliver(j, delivered);
-                let result = self
+                own result = self
                     ._run_steps<Out>(selected, spec, j, delivered, schema_attempts) catch_all (e) {
                         _ => {
                             // A turn is on the record before it is judged, so the turn
@@ -472,8 +472,8 @@ class Agent {
                 span.finish(result.value);
                 result
             }) catch_all_panics (e, context) {
-                let e: trace.SpanError => {
-                    let error = baml.errors.UnknownError.with_message<never>(
+                own e: trace.SpanError => {
+                    own error = baml.errors.UnknownError.with_message<never>(
                         e,
                         "could not enter agent span",
                     );

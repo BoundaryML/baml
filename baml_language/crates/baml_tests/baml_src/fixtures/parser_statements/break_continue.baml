@@ -16,7 +16,7 @@ function simple_continue() -> int {
 
 // Break in for loop
 function break_in_for() -> int {
-  for (let i = 0; i < 10; i = i + 1) {
+  for (own i = 0; i < 10; i = i + 1) {
     break;
   };
   return 1;
@@ -24,7 +24,7 @@ function break_in_for() -> int {
 
 // Continue in for loop
 function continue_in_for() -> int {
-  for (let i = 0; i < 10; i = i + 1) {
+  for (own i = 0; i < 10; i = i + 1) {
     continue;
   };
   return 2;
@@ -44,9 +44,9 @@ function nested_break() -> int {
 // Break with locals in nested scope - verifies scope drops work
 function break_with_locals() -> int {
   while (true) {
-    let x = 1;
+    own x = 1;
     if (true) {
-      let y = 2;
+      own y = 2;
       break;  // Should pop y and x before jumping out
     };
   };
@@ -56,9 +56,9 @@ function break_with_locals() -> int {
 // Continue with locals - verifies scope drops for continue
 function continue_with_locals() -> int {
   while (true) {
-    let x = 1;
+    own x = 1;
     if (true) {
-      let y = 2;
+      own y = 2;
       continue;  // Should pop y and x before jumping back
     };
   };

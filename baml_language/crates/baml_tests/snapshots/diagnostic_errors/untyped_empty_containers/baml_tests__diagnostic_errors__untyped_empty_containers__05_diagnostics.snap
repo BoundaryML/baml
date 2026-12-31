@@ -16,7 +16,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × type annotations needed
   │ full type: `!error[]`
     ╭─[main.baml:16:18]
- 16 │     let values = [];
+ 16 │     own values = [];
     ·                  ──
     ╰────
 
@@ -25,7 +25,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × type annotations needed
   │ full type: `map<string, !error>`
     ╭─[main.baml:21:18]
- 21 │     let values = {};
+ 21 │     own values = {};
     ·                  ──
     ╰────
 
@@ -34,6 +34,6 @@ source: crates/baml_tests/src/generated_tests.rs
   × type annotations needed
   │ full type: `map<string, !error>`
     ╭─[main.baml:26:18]
- 26 │     let values = map {  };
+ 26 │     own values = map {  };
     ·                  ────────
     ╰────

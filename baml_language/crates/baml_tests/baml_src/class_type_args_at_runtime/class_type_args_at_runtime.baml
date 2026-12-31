@@ -25,7 +25,7 @@ class Foo<T> { value: T }
 // ─── Issue #2: method can read class-level type arg ───────────────────────────
 
 function method_sees_class_type_arg_int_fn() -> string {
-    let b: Box<int> = Box { value: 42 };
+    own b: Box<int> = Box { value: 42 };
     b.describe()
 }
 
@@ -34,7 +34,7 @@ test "method_sees_class_type_arg_int" {
 }
 
 function method_sees_class_type_arg_string_fn() -> string {
-    let b: Box<string> = Box { value: "hi" };
+    own b: Box<string> = Box { value: "hi" };
     b.describe()
 }
 
@@ -43,8 +43,8 @@ test "method_sees_class_type_arg_string" {
 }
 
 function method_sees_composite_class_type_arg_fn() -> string {
-    let inner: Box<int> = Box { value: 1 };
-    let outer: Box<Box<int>> = Box { value: inner };
+    own inner: Box<int> = Box { value: 1 };
+    own outer: Box<Box<int>> = Box { value: inner };
     outer.describe()
 }
 
@@ -122,8 +122,8 @@ test "is_type_bare_class_still_matches" {
 // ─── Closure inside method captures class T ──────────────────────────────────
 
 function closure_inside_method_captures_class_type_arg_fn() -> string {
-    let b: Box2<int> = Box2 { };
-    let describe = b.make_describer();
+    own b: Box2<int> = Box2 { };
+    own describe = b.make_describer();
     describe()
 }
 
@@ -132,15 +132,15 @@ test "closure_inside_method_captures_class_type_arg" {
 }
 
 function closure_inside_method_survives_gc_fn() -> string {
-    let b: Box2<int> = Box2 { };
-    let describe = b.make_describer();
+    own b: Box2<int> = Box2 { };
+    own describe = b.make_describer();
 
     // Trigger allocation pressure with many short-lived arrays so the
     // GC has chances to run and move objects, including the closure's
     // captured class type args.
-    let i = 0;
+    own i = 0;
     while (i < 500) {
-        let tmp = [i, i + 1, i + 2];
+        own tmp = [i, i + 1, i + 2];
         i = i + 1;
     }
 
@@ -153,7 +153,7 @@ test "closure_inside_method_survives_gc" {
 
 // ─── Repeated interface calls into a generic impl ────────────────────────────
 // After its first call, a dispatch site remembers the callee, and later calls'
-// frames share the impl's type arguments with that memo. A `let type` in the
+// frames share the impl's type arguments with that memo. A `type` in the
 // body writes the frame's type arguments; the write must stay in that call.
 // Two instantiations alternate at one site, and allocation in between gives
 // the collector chances to run while frames hold shared arguments.
@@ -167,18 +167,18 @@ class Tagged<T> {
 
     implements DescribesWith {
         function describe_with(self, extra: reflect.Type) -> string {
-            let before = reflect.Type.of<T>().to_string();
-            let type X = extra;
-            let tmp = [before, before];
+            own before = reflect.Type.of<T>().to_string();
+            type X = extra;
+            own tmp = [before, before];
             before + "/" + reflect.Type.of<X>().to_string() + "/" + reflect.Type.of<T>().to_string()
         }
     }
 }
 
 function repeated_generic_impl_calls_fn() -> string {
-    let items: DescribesWith[] = [Tagged<int> { value: 1 }, Tagged<string> { value: "a" }];
-    let out = "";
-    for (let i = 0; i < 6; i += 1) {
+    own items: DescribesWith[] = [Tagged<int> { value: 1 }, Tagged<string> { value: "a" }];
+    own out = "";
+    for (own i = 0; i < 6; i += 1) {
         out += items[i % 2].describe_with(bool.type()) + ";";
     }
     out
@@ -227,20 +227,20 @@ class HookBox<T> {
 }
 
 function generic_hooks_see_class_type_args_fn() -> string {
-    let log = HookLog { entries: [] };
-    let bi: HookBox<int> = HookBox { id: 7, value: 42, log: log };
-    let bs: HookBox<string> = HookBox { id: 8, value: "hi", log: log };
-    let s = `${bi},${bs}`;
-    let j = `${baml.json.stringify(bi)},${baml.json.stringify(bs)}`;
+    own log = HookLog { entries: [] };
+    own bi: HookBox<int> = HookBox { id: 7, value: 42, log: log };
+    own bs: HookBox<string> = HookBox { id: 8, value: "hi", log: log };
+    own s = `${bi},${bs}`;
+    own j = `${baml.json.stringify(bi)},${baml.json.stringify(bs)}`;
 
-    let m: map<HookBox<int>, int> = {};
-    let k1: HookBox<int> = HookBox { id: 5, value: 100, log: log };
-    let k2: HookBox<int> = HookBox { id: 5, value: 200, log: log };
+    own m: map<HookBox<int>, int> = {};
+    own k1: HookBox<int> = HookBox { id: 5, value: 100, log: log };
+    own k2: HookBox<int> = HookBox { id: 5, value: 200, log: log };
     m[k1] = 555;
-    let m_hit = m[k2];
-    let eq_ok = k1 == k2;
-    let has_eq = log.entries.some((e: string) -> bool { e == "eq:int" });
-    let has_hash = log.entries.some((e: string) -> bool { e == "hash:int" });
+    own m_hit = m[k2];
+    own eq_ok = k1 == k2;
+    own has_eq = log.entries.some((e: string) -> bool { e == "eq:int" });
+    own has_hash = log.entries.some((e: string) -> bool { e == "hash:int" });
     `${s}|${j}|${m_hit},${eq_ok},${has_eq},${has_hash}`
 }
 
@@ -262,7 +262,7 @@ class LaterTagged<T> {
 
     implements Pairable {
         function later(n: int, x: Self) -> string throws never {
-            let _ = x;
+            own _ = x;
             `${n}:${reflect.Type.of<T>().to_string()}`
         }
     }
@@ -273,8 +273,8 @@ function call_later_fn(p: Pairable, n: int) -> string throws never {
 }
 
 function non_first_self_generic_dispatch_fn() -> string {
-    let a: Pairable = LaterTagged<int> { value: 1 };
-    let b: Pairable = LaterTagged<string> { value: "x" };
+    own a: Pairable = LaterTagged<int> { value: 1 };
+    own b: Pairable = LaterTagged<string> { value: "x" };
     `${call_later_fn(a, 7)},${call_later_fn(b, 9)}`
 }
 
@@ -304,10 +304,10 @@ function parse_envelope<T>(raw: string) -> T {
 }
 
 function nested_generic_envelope_reflect_and_json_fn() -> string {
-    let e1 = baml.json.to<Envelope<Tag>>(baml.json.parse("{\"item\":1}"));
-    let e2 = parse_envelope<Envelope<Tag>>("{\"item\":2}");
-    let cls = reflect.Type.of<Envelope<Tag>>().as_class() ?? throw "Envelope<Tag> is a class";
-    let field_ty = cls.fields()[0].type.to_string();
+    own e1 = baml.json.to<Envelope<Tag>>(baml.json.parse("{\"item\":1}"));
+    own e2 = parse_envelope<Envelope<Tag>>("{\"item\":2}");
+    own cls = reflect.Type.of<Envelope<Tag>>().as_class() ?? throw "Envelope<Tag> is a class";
+    own field_ty = cls.fields()[0].type.to_string();
     `${e1.item.id}:${e1.item.note},${e2.item.id}:${e2.item.note}|${field_ty}`
 }
 

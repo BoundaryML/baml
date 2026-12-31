@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
 );
@@ -31,8 +31,8 @@ function Classify_render_prompt<T>(input: string) -> ai.Prompt {
 }
 
 function main() -> null {
-    let t = reflect.Enum.new("Category", ["RED"]);
-    let type T = t;
+    own t = reflect.Enum.new("Category", ["RED"]);
+    type T = t;
     Classify_stream<T>("sample");
     return null;
 }

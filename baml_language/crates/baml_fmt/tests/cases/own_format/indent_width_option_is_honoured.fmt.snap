@@ -1,0 +1,15 @@
+---
+source: crates/baml_fmt/tests/cases.rs
+---
+function f(a: int) -> int {
+  if (a > 0) {
+    own x = [
+      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
+      bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,
+      cccccccccccccccccccccccccccccccc,
+    ];
+    x.length()
+  } else {
+    0
+  }
+}

@@ -56,7 +56,7 @@ class ShadowFields {
 type Callback = (value: int) -> string throws never;
 
 function narrows_anyclass(v: unknown) -> bool throws never {
-    let c: reflect.AnyClass = v else { return false; };
+    own c: reflect.AnyClass = v else { return false; };
     c.type() == reflect.Type.of_value(v)
 }
 
@@ -87,8 +87,8 @@ test "primitives, enum values and containers do not narrow to AnyClass" {
 }
 
 test "requires AnyClass and a blanket impl bounded by AnyClass" {
-    let pt = Point { x: 7, y: "ok" };
-    let boxed = Box<Point> { value: pt };
+    own pt = Point { x: 7, y: "ok" };
+    own boxed = Box<Point> { value: pt };
     assert.equal(pt.tag(), "pt:7")
     assert.equal(boxed.wrapped(), "wrapped:" + own("Point"))
     assert.is_true(Point.type().implements(reflect.Type.of<Tagged>()))
@@ -97,8 +97,8 @@ test "requires AnyClass and a blanket impl bounded by AnyClass" {
 }
 
 test "a class's own fields shadow AnyClass methods until narrowed" {
-    let sf = ShadowFields { name: "fn", type: 42, attributes: "fa" };
-    let sf_any: reflect.AnyClass = sf else { throw "sf"; };
+    own sf = ShadowFields { name: "fn", type: 42, attributes: "fa" };
+    own sf_any: reflect.AnyClass = sf else { throw "sf"; };
     assert.equal(sf.name, "fn")
     assert.equal(sf.type, 42)
     assert.equal(sf.attributes, "fa")
@@ -108,18 +108,18 @@ test "a class's own fields shadow AnyClass methods until narrowed" {
 }
 
 test "AnyClass field access and its errors" {
-    let pt_any: reflect.AnyClass = Point { x: 7, y: "ok" } else { throw "pt"; };
-    let f_x = pt_any.find_field("x") ?? throw "x";
-    let type_side_field = (Point.type().as_class() ?? throw "pt_cls").fields()[0];
-    let get_miss = { let _ = pt_any.get<int>("nope"); false } catch (e) {
+    own pt_any: reflect.AnyClass = Point { x: 7, y: "ok" } else { throw "pt"; };
+    own f_x = pt_any.find_field("x") ?? throw "x";
+    own type_side_field = (Point.type().as_class() ?? throw "pt_cls").fields()[0];
+    own get_miss = { own _ = pt_any.get<int>("nope"); false } catch (e) {
         reflect.errors.NotFound => true,
         reflect.errors.TypeMismatch => false,
     };
-    let get_mismatch = { let _ = pt_any.get<string>("x"); false } catch (e) {
+    own get_mismatch = { own _ = pt_any.get<string>("x"); false } catch (e) {
         reflect.errors.TypeMismatch => true,
         reflect.errors.NotFound => false,
     };
-    let value_mismatch = { let _ = f_x.value<string>(); false } catch (e) {
+    own value_mismatch = { own _ = f_x.value<string>(); false } catch (e) {
         reflect.errors.TypeMismatch => true,
     };
     assert.is_true(pt_any.has_field("x"))
@@ -135,8 +135,8 @@ test "AnyClass field access and its errors" {
 }
 
 test "generic class instances through AnyClass" {
-    let box_i: reflect.AnyClass = Box<int> { value: 9 } else { throw "bi"; };
-    let box_s: reflect.AnyClass = Box<string> { value: "hi" } else { throw "bs"; };
+    own box_i: reflect.AnyClass = Box<int> { value: 9 } else { throw "bi"; };
+    own box_s: reflect.AnyClass = Box<string> { value: "hi" } else { throw "bs"; };
     assert.equal(box_i.name(), own("Box<int>"))
     assert.equal(box_s.name(), own("Box<string>"))
     assert.is_true(box_i.get_field("value").type == int.type())
@@ -146,18 +146,18 @@ test "generic class instances through AnyClass" {
 }
 
 test "class, field, enum and value metadata" {
-    let pt_any: reflect.AnyClass = Point { x: 7, y: "ok" } else { throw "pt"; };
-    let pt_alias = pt_any.tag<sap.Alias>();
-    let pt_desc = pt_any.tag<sap.Description>();
-    let f_x = pt_any.find_field("x") ?? throw "x";
-    let fx_alias = f_x.tag<sap.Alias>();
-    let fx_desc = f_x.tag<sap.Description>();
-    let en = Color.type().as_enum() ?? throw "en";
-    let en_alias = en.tag<sap.Alias>();
-    let en_desc = en.tag<sap.Description>();
-    let red = en.values()[0];
-    let red_alias = red.tag<sap.Alias>();
-    let red_desc = red.tag<sap.Description>();
+    own pt_any: reflect.AnyClass = Point { x: 7, y: "ok" } else { throw "pt"; };
+    own pt_alias = pt_any.tag<sap.Alias>();
+    own pt_desc = pt_any.tag<sap.Description>();
+    own f_x = pt_any.find_field("x") ?? throw "x";
+    own fx_alias = f_x.tag<sap.Alias>();
+    own fx_desc = f_x.tag<sap.Description>();
+    own en = Color.type().as_enum() ?? throw "en";
+    own en_alias = en.tag<sap.Alias>();
+    own en_desc = en.tag<sap.Description>();
+    own red = en.values()[0];
+    own red_alias = red.tag<sap.Alias>();
+    own red_desc = red.tag<sap.Description>();
     assert.equal(if (pt_alias != null) { pt_alias.name } else { null }, "point_alias")
     assert.equal(if (pt_desc != null) { pt_desc.text } else { null }, "2D point")
     assert.equal(pt_any.docstring(), "Point docs")

@@ -86,10 +86,10 @@ BAML's type system has the following properties:
    If they were not invariant, the following case would cause the type contract to be invalid:
    ```baml
    // THIS CODE IS FOR DEMONSTRATIVE PURPOSES; IT IS INVALID BAML
-   let a: int[] = [1, 2, 3];
-   let b: (int | string)[] = a; // if covariant, this would be valid
+   own a: int[] = [1, 2, 3];
+   own b: (int | string)[] = a; // if covariant, this would be valid
    b[1] = "hello"; // The type `int | string` allows `string`
-   let c: int = a[1]; // oops!!!!! it's actually a `string`
+   own c: int = a[1]; // oops!!!!! it's actually a `string`
    ```
    This is a major point in which TypeScript fails: it would permit the above unsound code, resulting in `c` having a potentially cascading type/state mismatch.
 2. Union members are covariant: all members are subtypes of the union (as are their subtypes).
@@ -107,7 +107,7 @@ BAML's type system has the following properties:
       //////// EXAMPLE CALLSITE ////////
       /// args of `foo` are more permissive to caller so it is valid:
       /// return type of `foo` is less expectant of caller so it is valid:
-      let a: (int) -> bool | float throws never = foo;
+      global a: (int) -> bool | float throws never = foo;
       ```
 
 ### BAML Subtyping Cases
@@ -122,7 +122,7 @@ Literals are subtypes which together comprise their concrete types:
 - `(Enum.VariantA | Enum.VariantB | ...) == Enum` (for each enum type)
   - So the variant of an enum that has only one is the enum: `Enum.Only == Enum`.
 
-A literal that an expression writes (`1`, `"a"`, `Color.Red`), or that a test leaves of a wider type, widens to its concrete type where it is bound without an annotation or becomes an element of a container: after `let c = Color.Red`, `c` is a `Color` and can be assigned `Color.Blue`. A literal type that an annotation names does not widen.
+A literal that an expression writes (`1`, `"a"`, `Color.Red`), or that a test leaves of a wider type, widens to its concrete type where it is bound without an annotation or becomes an element of a container: after `own c = Color.Red`, `c` is a `Color` and can be assigned `Color.Blue`. A literal type that an annotation names does not widen.
 
 Other subtypes:
 
@@ -160,7 +160,7 @@ type B = int | B[]
 
 ### Values and membership
 
-BAML values are finite object graphs and may be self-referential (`let a: A = []; a.push(a);` is valid for `type A = A[]`). Membership checking never recurses over a value: every value carries (can trivially reconstruct) its concrete run-time type — for example, a list holds its element type as metadata, and writes into it are statically checked against that element type — so a value `v` is a member of type `T` if and only if `v`'s concrete type is a subtype of `T`. All recursion in the system lives in the type-level subtyping relation, which is decided coinductively over regular trees.
+BAML values are finite object graphs and may be self-referential (`own a: A = []; a.push(a);` is valid for `type A = A[]`). Membership checking never recurses over a value: every value carries (can trivially reconstruct) its concrete run-time type — for example, a list holds its element type as metadata, and writes into it are statically checked against that element type — so a value `v` is a member of type `T` if and only if `v`'s concrete type is a subtype of `T`. All recursion in the system lives in the type-level subtyping relation, which is decided coinductively over regular trees.
 
 ### Productivity
 
@@ -188,19 +188,19 @@ Pattern matching ([BEP-015](https://beps.boundaryml.com/beps/15)) on types falls
 To check pattern fallibility/infallibility/exhaustiveness, BAML ensures that the union of the matched patterns represent a superset of the scrutinee's type, or defines a diverging path for fallible patterns if not.
 `match` also rejects arms that can provably never be reached. While these do not necessarily violate the type system, they are dead code that could be misleading. A `match` arm `A(N)` is unreachable if and only if `SCRUTINEE ∩ (A(0) ∪ A(1) ∪ ... ∪ A(N-1)) = SCRUTINEE ∩ (A(0) ∪ A(1) ∪ ... ∪ A(N-1) ∪ A(N))`. If we cannot prove either way, we err towards saying it is reachable (for example, we exclude all arms with an `if` expression-guard from consideration in reachability and say they do not contribute to exhaustiveness as we can make no guarantees about the evaluated expression).
 
-The same order gives a catch-all binding its type. A value reaches an arm only if no earlier arm took it, so a pattern that writes no type of its own (`let rest`, a chain of such bindings, `_`, and any of these as an alternative of an or-pattern) has the type `SCRUTINEE \ (A(0) ∪ A(1) ∪ ... ∪ A(N-1))`, where only the earlier arms that _consume_ their type count: an arm with no guard whose pattern accepts every value of the type it names (a type, `null`, a literal). An arm with a guard, or with a field or length constraint, takes nothing away, because a value of its type can still fall through to a later arm. A binding that writes a type (`let x: T`) keeps the type it wrote.
+The same order gives a catch-all binding its type. A value reaches an arm only if no earlier arm took it, so a pattern that writes no type of its own (`own rest`, a chain of such bindings, `_`, and any of these as an alternative of an or-pattern) has the type `SCRUTINEE \ (A(0) ∪ A(1) ∪ ... ∪ A(N-1))`, where only the earlier arms that _consume_ their type count: an arm with no guard whose pattern accepts every value of the type it names (a type, `null`, a literal). An arm with a guard, or with a field or length constraint, takes nothing away, because a value of its type can still fall through to a later arm. A binding that writes a type (`own x: T`) keeps the type it wrote.
 
 ```baml
 function describe(item: A | B | null) -> string {
     match (item) {
         null => "none",
-        let a: A => "a",
-        let rest => rest.b, // `rest` is a `B`
+        own a: A => "a",
+        own rest => rest.b, // `rest` is a `B`
     }
 }
 ```
 
-A `match` evaluates its scrutinee exactly once, and every arm tests and binds that one value. This holds for any scrutinee expression, including a field path, which is why `match` (and `if let`) may give a binding a narrower type where [flow narrowing](#flow-narrowing) of the scrutinee itself is not permitted.
+A `match` evaluates its scrutinee exactly once, and every arm tests and binds that one value. This holds for any scrutinee expression, including a field path, which is why `match` (and an `if` with a pattern) may give a binding a narrower type where [flow narrowing](#flow-narrowing) of the scrutinee itself is not permitted.
 
 ## Flow Narrowing
 
@@ -214,28 +214,28 @@ These expressions are tests of a binding `x`:
 - `x == S` and `x != S`, where `S` is a single value: `null`, `true`, `"a"`, `1`, `Color.Red`. Where only `S` itself can equal `S`, this is the test `x is S`. Two kinds of literal are excluded, and prove nothing: a variant of an enum that implements `baml.ops.Equals` itself (its `eq` may equate two variants), and a `float`.
 - `x` itself where a condition is expected (truthiness): when it is true, `x` loses the members that are always falsy (`null`, `false`, the zero and empty literals), and when it is false, the members that are always truthy.
 - `!` swaps the facts of its operand, and `&&` / `||` combine the facts of their operands (De Morgan).
-- `if let P = x`, `while let P = x` and `let P = x else { ... }` test `x is P`.
+- `if own P = x`, `while own P = x` and `own P = x else { ... }` test `x is own P`.
 
 A test keeps or rules out the _values_ of a type, not only the members of a union: `bool` is `true | false` and an enum is the union of its variants, so after `if (b is true) { return }` the binding `b` is `false`, and after `if (c is Color.Red) { return }` it is the other variants. A `catch` arm takes values from the errors it handles the same way. A test sees through type aliases. Where both a fact and a new test hold (`x is A | B && x is B | C`), the binding has the values both allow (`B`).
 
-The facts of a test hold in branches which are only reachable if the test passed, and the opposite facts in branches which are only reachable if the test failed. These include `if`/`else` bodies, loop bodies, `match` arms, the code after a `let ... else`, and the right operand of short-circuiting operators. A `match` arm is reached only by what the arms before it did not consume, so `null => ..., let a: A | null => ...` gives the scrutinee the type `A` in the second arm. This also accounts for diverging branches: the code after an `if`, a `match` or a `catch` has the facts that every path which completes agrees on, so if one branch cannot complete (it returns, throws, breaks or continues), the code after it has the facts of the others.
+The facts of a test hold in branches which are only reachable if the test passed, and the opposite facts in branches which are only reachable if the test failed. These include `if`/`else` bodies, loop bodies, `match` arms, the code after an `own ... else`, and the right operand of short-circuiting operators. A `match` arm is reached only by what the arms before it did not consume, so `null => ..., own a: A | null => ...` gives the scrutinee the type `A` in the second arm. This also accounts for diverging branches: the code after an `if`, a `match` or a `catch` has the facts that every path which completes agrees on, so if one branch cannot complete (it returns, throws, breaks or continues), the code after it has the facts of the others.
 
 ```baml
 function f(x: A | B | null, s: string?) -> bool {
-    let a = (x is A) && (x.a == 1);            // right operand: `x` is an `A`
-    let b = (s == null) || (s.length() == 0);  // right operand: `s` is a `string`
-    let c = (x != null) && (x is B || x.a == 1);
+    own a = (x is A) && (x.a == 1);            // right operand: `x` is an `A`
+    own b = (s == null) || (s.length() == 0);  // right operand: `s` is a `string`
+    own c = (x != null) && (x is B || x.a == 1);
     x.a                                    // error: `x` is `A | B | null` again
 }
 ```
 
 An assignment to the binding ends every fact about it. The assigned value is checked against the binding's declared type, never against the narrowed one, and the binding then has the type of the assigned value. A `defer` body runs when its block ends, so no fact from outside holds in it, and what it assigns ends the facts of the code after the block. A loop drops the facts about every binding that its body or header assigns before it types its condition and body. A right operand of `&&` / `||` / `??` / `?.` that assigns the binding leaves no fact about it for the code that follows: `x is A && { x = b; true }` proves nothing about `x`.
 
-An `is` test that can never hold, given the facts in force where it is evaluated, is dead code. In the condition of an `if`, a `while` or a `match` guard it is rejected, as an unreachable `match` arm is: in `if (x is A && x is B)` with unrelated classes `A` and `B`, the second test can never be true. Written as a value (`let b = x is B;`), the same test is permitted and is `false`.
+An `is` test that can never hold, given the facts in force where it is evaluated, is dead code. In the condition of an `if`, a `while` or a `match` guard it is rejected, as an unreachable `match` arm is: in `if (x is A && x is B)` with unrelated classes `A` and `B`, the second test can never be true. Written as a value (`own b = x is B;`), the same test is permitted and is `false`.
 
 ### What may be narrowed
 
-Only a **local binding** (a `let` or a parameter) that **no closure captures**. Nothing else is narrowed:
+Only a **local binding** (an `own` or a parameter) that **no closure captures**. Nothing else is narrowed:
 
 - a local that a closure or a `spawn` body uses, wherever that closure is written;
 - a field path (`h.v is A`), an index path (`xs[0] is A`), or a path through `?.`;
@@ -278,8 +278,8 @@ It may be helpful to think of it this way: function `bar` takes in three paramet
 When a type-parameter is constrained by interfaces, it gains the additional constraint that it must be a concrete type. The reasoning: say we have an interface `interface AdditiveIdentity requires Add { ... }`. Then the interface-existential type `dyn AdditiveIdentity` is a subtype of interface-existential `dyn baml.ops.Add` (all instances of types that implement `AdditiveIdentity` must implement `baml.ops.Add`). However, if we called `bar<dyn AdditiveIdentity>(...)` with `T=dyn AdditiveIdentity` then the operation `a + b` would be invalid: we cannot guarantee that `a` and `b` are the same concrete type. For example
 
 ```baml
-let a: dyn AdditiveIdentity = 3; // concrete type is `int`
-let b: dyn AdditiveIdentity = baml.time.Instant.from_seconds(30n); // concrete type is `baml.time.Instant`
+own a: dyn AdditiveIdentity = 3; // concrete type is `int`
+own b: dyn AdditiveIdentity = baml.time.Instant.from_seconds(30n); // concrete type is `baml.time.Instant`
 bar<dyn AdditiveIdentity>(a, b); // BAD: what is `int + baml.time.Instant`? There is no implementation of `baml.ops.Add` that does that.
 ```
 
@@ -295,7 +295,7 @@ In the following example, the unspecialized generic function `foo` uses unrealiz
 
 ```baml
 function foo<T>(a: T) -> Box<T> {
-	let out: Box<T> = Box { item: a };
+	own out: Box<T> = Box { item: a };
 	out
 }
 ```
@@ -346,9 +346,9 @@ class Ipsum<T> {
 }
 
 function foo<T extends Foo>() -> void {
-	let a: (int as Foo).Assoc; // fully realized at compile time
-	let b: T.Assoc; // type variable that must implement `Bar`, realized a run time from `T`
-	let c: (Ipsum<T> as Lorem<T>).Asdf.Assoc; // should be `T.Assoc`
+	own a: (int as Foo).Assoc; // fully realized at compile time
+	own b: T.Assoc; // type variable that must implement `Bar`, realized a run time from `T`
+	own c: (Ipsum<T> as Lorem<T>).Asdf.Assoc; // should be `T.Assoc`
 }
 ```
 
@@ -399,19 +399,19 @@ implement Foo for string {
 ////////
 
 function good() -> void {
-	let a: int = 1;
-	let b: int = 2;
-	let c: Foo = 3; // erased to existential-type
+	own a: int = 1;
+	own b: int = 2;
+	own c: Foo = 3; // erased to existential-type
 
 	a.one(); // ok
 	a.two(b); // ok: both `int`
 	c.one(); // ok: dynamic dispatch
 }
 function bad() -> void {
-	let a: int = 1;
-	let b: string = "b";
-	let c: Foo = a;
-	let d: Foo = b;
+	own a: int = 1;
+	own b: string = "b";
+	own c: Foo = a;
+	own d: Foo = b;
 
 	a.two(b); // bad: `Self` is `int` but we passed `string`
 	c.two(d); // bad: both `Foo`-typed but possibly different concrete types;
@@ -431,26 +431,26 @@ There are a few different positions where `Self` might be used, which have diffe
 Because type parameters are real run-time values, a body can introduce one of its own. Inside a function, lambda, or block body, the statement
 
 ```baml
-let type T = e;                             // `e: reflect.Type | reflect.TypeView`, evaluated once when the statement runs
+type T = e;                             // `e: reflect.Type | reflect.TypeView`, evaluated once when the statement runs
                                             // (not a class builder's pending type: bind the class `build()` returns)
-let type V extends I = e else { return x }; // bounded: each bound is checked when the statement runs,
+type V extends I = e else { return x }; // bounded: each bound is checked when the statement runs,
                                             // and a miss runs the diverging `else` block
 ```
 
 binds `T` as a **rigid type parameter of the enclosing frame** for the remainder of the block: the statement lifts the `type` value `e` evaluates to (for a `reflect.TypeView`, the one its `as_type()` returns) into the frame's type-argument slot for `T`. `T` is opaque to static checking. It is not an alias of `e`'s type, and beyond its declared bounds it carries no information.
 
 - Within its block, `T` behaves exactly as a declared generic parameter does: `f<T>(x)`, `Wrapper<T>`, `T[]`, annotations, and `reflect.Type.of<T>()` (which returns the bound value) all type-check statically. No use of `T` is checked at run time and no occurrence of `T` is widened.
-- Because `T` is rigid, a value has type `T` only if it came from a `T`-typed source. A literal or an `int` is not a `T`. The explicit downcast is `match (v) { let x: T => …, _ => … }` (or `v is T`), which tests membership against the bound type at run time, exactly as it would for any other generic parameter.
-- **Bounds.** `let type T extends I = e else { … };` (several bounds join with `&`, as on a generic parameter, and each must be an interface) gives `T` that bound conjunction exactly as `<T extends I>` does: `T` satisfies every bound its declared bounds satisfy (including through `requires`), a bounded slot (`f<U extends I>`) accepts it, and the members of `I` are accessible on values of type `T`. The evidence is a check the statement itself makes: when it runs, after binding the slot, it asks of the bound type exactly what a generic parameter's bound asks, for each declared bound in written order: the type must be concrete (not a union, an interface, `unknown` or `never`) and implement the interface at the bound's type arguments, with the associated types the bound pins (`I<Item = int>`) matching and the others free. A bound is a constraint, not an interface existential type: it need not pin every associated type, and the check never treats it as a type. A type it does pin must meet the bound the interface declares on that associated type, as on a generic parameter (E0001). A bounded `let type` must have an `else` block (E0111 without one), and a type that misses a bound runs it. The `else` block must diverge, as in `let … else`; neither it nor the bounds can name `T`. An unbounded `T` satisfies no bound: a bounded slot instantiated with it is an ordinary static obligation that fails.
+- Because `T` is rigid, a value has type `T` only if it came from a `T`-typed source. A literal or an `int` is not a `T`. The explicit downcast is `match (v) { own x: T => …, _ => … }` (or `v is T`), which tests membership against the bound type at run time, exactly as it would for any other generic parameter.
+- **Bounds.** `type T extends I = e else { … };` (several bounds join with `&`, as on a generic parameter, and each must be an interface) gives `T` that bound conjunction exactly as `<T extends I>` does: `T` satisfies every bound its declared bounds satisfy (including through `requires`), a bounded slot (`f<U extends I>`) accepts it, and the members of `I` are accessible on values of type `T`. The evidence is a check the statement itself makes: when it runs, after binding the slot, it asks of the bound type exactly what a generic parameter's bound asks, for each declared bound in written order: the type must be concrete (not a union, an interface, `unknown` or `never`) and implement the interface at the bound's type arguments, with the associated types the bound pins (`I<Item = int>`) matching and the others free. A bound is a constraint, not an interface existential type: it need not pin every associated type, and the check never treats it as a type. A type it does pin must meet the bound the interface declares on that associated type, as on a generic parameter (E0001). A bounded `let type` must have an `else` block (E0111 without one), and a type that misses a bound runs it. The `else` block must diverge, as in `let … else`; neither it nor the bounds can name `T`. An unbounded `T` satisfies no bound: a bounded slot instantiated with it is an ordinary static obligation that fails.
 - `T` is nameable only from its statement to the end of its block; a shadowed static name is restored at the closing brace.
 - Nothing typed by `T` may be observable outside the block. The binding statement re-executes on every pass through its block (a loop, a re-entered lambda) and rebinds the same parameter to a possibly different type, so a `T`-typed value that outlived its block could enter a container whose element type it no longer satisfies. Concretely:
-  - **The block's value.** A block whose value type mentions `T` is a compile error unless the block's expected type is ground, does not mention `T`, and admits the value (so a `-> unknown` body or `let v: unknown = { … }` is fine; a discarded value, such as a statement's, is fine too).
+  - **The block's value.** A block whose value type mentions `T` is a compile error unless the block's expected type is ground, does not mention `T`, and admits the value (so a `-> unknown` body or `own v: unknown = { … }` is fine; a discarded value, such as a statement's, is fine too).
   - **`return`.** A `return` leaves every block of its function or lambda at once, so a returned value whose type mentions `T` is judged at the `return` by the same rule against the frame's declared return type; a lambda whose return type is inferred cannot return a `T`.
   - **Flow narrowings** that mention `T` end at the closing brace.
   - **Thrown types.** A thrown type naming `T` that an inferred `throws` clause or an enclosing `catch` would publish is an error at the throw: catch it inside the block, or declare the clause. A declared clause - closed or partial - may name the thrown type's **nearest relaxation**, the closest type free of `T` that is still a supertype of it under the variance rules, and a name that already admits the thrown type publishes it whichever spelling was used. `T` itself relaxes to `unknown`; a union relaxes its members and simplifies (`T | int` is `unknown`); a function type keeps the direction for its return and throws and flips it for its parameters (`() -> T throws never` relaxes to `() -> unknown throws never`, `(T) -> void` to `(never) -> void`); an invariant constructor has nothing closer than `unknown` itself, so `T[]`, `Boom<T>`, and `Future<T, E>` relax to `unknown`, never to `unknown[]`. The relaxation is computed over the structural rules only: an interface existential that happens to be a closer supertype (a blanket implementation covering every `Boom<T>`) is not considered. A declared `throws unknown` is therefore precise when *something* thrown relaxes to exactly `unknown`, and imprecise (E0097) only when a closer relaxation covers everything thrown.
-  - **Inference variables.** The relaxation is never applied for the author: an unannotated slot, an inferred clause, or an outer inference variable does not silently take it, because the closest slot type is not determined in general (an outer `Wrapper<…>` committed by its own initializer has no argument that holds a `T[]`). A variable introduced outside the block is never solved to a type that mentions `T` (an outer `let xs = []` cannot become `T[]` through a `push` inside the block), and neither is one the block introduced *before* the binding statement, because a value's type is fixed when the value is created and `T`'s slot is bound only when the statement runs. A variable introduced after the statement that is still open at the closing brace is decided there, while `T` is still nameable: if its bounds name `T` it becomes `T` and is judged as the block's value is, and otherwise it moves out to the enclosing scope, where it can never become `T` (so a callee's still-open instantiation cannot carry a `T` bound out of the block to a later context, where a rigid `T` fits nothing and the conflict could no longer be reported).
+  - **Inference variables.** The relaxation is never applied for the author: an unannotated slot, an inferred clause, or an outer inference variable does not silently take it, because the closest slot type is not determined in general (an outer `Wrapper<…>` committed by its own initializer has no argument that holds a `T[]`). A variable introduced outside the block is never solved to a type that mentions `T` (an outer `own xs = []` cannot become `T[]` through a `push` inside the block), and neither is one the block introduced *before* the binding statement, because a value's type is fixed when the value is created and `T`'s slot is bound only when the statement runs. A variable introduced after the statement that is still open at the closing brace is decided there, while `T` is still nameable: if its bounds name `T` it becomes `T` and is judged as the block's value is, and otherwise it moves out to the enclosing scope, where it can never become `T` (so a callee's still-open instantiation cannot carry a `T` bound out of the block to a later context, where a rigid `T` fits nothing and the conflict could no longer be reported).
   - **Invariance is why erasure is not an option.** Generics are invariant, so a `Stream<T>` cannot leave as `Stream<unknown>` either; hand such a value to a host as `unknown`.
-- `let type` is legal only in a body. A static type binds as `let type T = reflect.Type.of<SomeType>();`.
+- `type T = value` with a `reflect.Type` value is legal only in a body. A static type binds as `type T = reflect.Type.of<SomeType>();`.
 
 ## Functions
 
@@ -513,9 +513,9 @@ function foo<T>(a: T) -> T { a }
 
 ////////
 
-let a = foo; // INVALID: `foo` is not a valid function reference
-let b = foo<int>; // ok: we have a valid realized type
-let c: (int) -> int = foo; // ok: we can infer the type parameter
+global a = foo; // INVALID: `foo` is not a valid function reference
+global b = foo<int>; // ok: we have a valid realized type
+global c: (int) -> int = foo; // ok: we can infer the type parameter
 ```
 
 Since we can infer the type parameter(s), this should usually not be a major syntax burden on users: the most common use cases involve passing a function-value as a predicate or callback into another function, from which the types can be inferred. If, at a later date, we determine that there is value in permitting unrealized function types, we should be able to do so purely additively.
@@ -533,7 +533,7 @@ However, interfaces are (technically) not themselves types. Instead, each interf
 
 Coherence: As specified in BEP-044, each concrete type can have at most one implementation of a given interface. Like Rust's [orphan rule](https://doc.rust-lang.org/reference/items/implementations.html#r-items.impl.trait.orphan-rule), BAML requires that either the interface or the implementing type be defined in the current package to allow out-of-body `implements` blocks.
 
-Like generic classes, generic interfaces must always have their type args explicitly specified unless in a position where they can unambiguously be inferred. If any generic args are specified, all non-defaulted generic args must be specified — except that an individual arg may be written as the `_` wildcard to infer just that position while keeping the rest explicit (e.g. `let fs: baml.future.Future<int, _>[] = [spawn { … }]` keeps the value type `int` explicit and infers the error type from the spawned body). A `_` is a real inference hole filled from context (the binding's initializer), not a synonym for the `unknown` top type: the filled-in type is exact, so it is not erased and downstream uses (such as `await`) see the precise type. `_` is only meaningful where the slot can be inferred from context (today: a `let` binding annotation and `throws`-clause members); it is not supported in positions with nothing to infer from, such as a bare function parameter or return type. Following Rust, in some places (e.g. whenever used as an interface-existential type), the associated types must also be specified. Naturally, type args/associated types with defaults may be omitted and will use said defaults.
+Like generic classes, generic interfaces must always have their type args explicitly specified unless in a position where they can unambiguously be inferred. If any generic args are specified, all non-defaulted generic args must be specified — except that an individual arg may be written as the `_` wildcard to infer just that position while keeping the rest explicit (e.g. `own fs: baml.future.Future<int, _>[] = [spawn { … }]` keeps the value type `int` explicit and infers the error type from the spawned body). A `_` is a real inference hole filled from context (the binding's initializer), not a synonym for the `unknown` top type: the filled-in type is exact, so it is not erased and downstream uses (such as `await`) see the precise type. `_` is only meaningful where the slot can be inferred from context (today: the annotation of an `own` binding and `throws`-clause members); it is not supported in positions with nothing to infer from, such as a bare function parameter or return type. Following Rust, in some places (e.g. whenever used as an interface-existential type), the associated types must also be specified. Naturally, type args/associated types with defaults may be omitted and will use said defaults.
 
 While BAML tries to be permissive in where it will do unambiguous type inference, it is best practice to always explicitly parameterize all types.
 
@@ -545,7 +545,7 @@ Examples:
 function items() -> baml.iter.Iterator<Item=int> {
 	// Type of `it` can be unambiguously inferred here,
 	// so type args/associated types may be omitted
-	let it: baml.iter.Iterator = [1, 2, 3].iter();
+	own it: baml.iter.Iterator = [1, 2, 3].iter();
 	it
 }
 
@@ -562,7 +562,7 @@ function add<O, T extends baml.ops.Add<O>>(
 function first<T extends baml.iter.Iterator>(it: T) -> T.Item? throws never {
 	match (it.next()) {
 		baml.iter.Done => null,
-		let item: T.Item => item,
+		own item: T.Item => item,
 	}
 }
 
@@ -572,7 +572,7 @@ function first_int<T extends baml.iter.Iterator<Item=int>>(
 ) -> int? throws never {
 	match (it.next()) {
 		baml.iter.Done => null,
-		let item: int => item,
+		own item: int => item,
 	}
 }
 

@@ -1,7 +1,7 @@
 // Isolated compile-success ports of Phase-1 Rust integration tests.
 
 test "phase3_out_of_body_impl_on_builtin_normalizes_to_never" {
-    let _ = root.mixed_phase1_support.compile(
+    own _ = root.mixed_phase1_support.compile(
         `
             interface Cmp2 {
                 type CE
@@ -53,7 +53,7 @@ test "phase3_out_of_body_impl_on_builtin_normalizes_to_never" {
 }
 
 test "phase3_out_of_body_impl_on_builtin_with_error_throws_it" {
-    let _ = root.mixed_phase1_support.compile(
+    own _ = root.mixed_phase1_support.compile(
         `
             interface Cmp2 {
                 type CE

@@ -16,7 +16,7 @@
 ///   }
 /// }
 ///
-/// let saved = cart.clone();
+/// own saved = cart.clone();
 /// cart.items.push("tea");   // `saved.items` is unchanged
 /// ```
 ///
@@ -81,8 +81,8 @@ implement<T extends Clone> Clone for T[] {
     ///
     /// # Examples
     /// ```baml
-    /// let rows = [[1], [2]];
-    /// let copy = rows.clone();
+    /// own rows = [[1], [2]];
+    /// own copy = rows.clone();
     /// rows[0].push(9);   // copy is still [[1], [2]]
     /// ```
     function clone(self) -> Self throws never {
@@ -96,19 +96,19 @@ implement<K extends Clone, V extends Clone> Clone for map<K, V> {
     ///
     /// # Examples
     /// ```baml
-    /// let stock = { "tea": [1, 2] };
-    /// let copy = stock.clone();
+    /// own stock = { "tea": [1, 2] };
+    /// own copy = stock.clone();
     /// stock["tea"].push(3);   // copy["tea"] is still [1, 2]
     /// ```
     function clone(self) -> Self throws never {
         // One read of the map, so a `clone` that writes to it changes nothing
         // here.
-        let entries = self._entries();
-        let keys = entries.0;
-        let values = entries.1;
-        let out: map<K, V> = {};
-        let n = keys.length();
-        let i = 0;
+        own entries = self._entries();
+        own keys = entries.0;
+        own values = entries.1;
+        own out: map<K, V> = {};
+        own n = keys.length();
+        own i = 0;
         while (i < n) {
             out.set(keys[i].clone(), values[i].clone());
             i += 1;

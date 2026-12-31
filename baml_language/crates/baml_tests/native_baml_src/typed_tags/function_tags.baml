@@ -27,7 +27,7 @@ class Audited {
 }
 
 function route_path(f: reflect.AnyFunction) -> string throws never {
-    let route = reflect.signature(f).tag<Route>();
+    own route = reflect.signature(f).tag<Route>();
     if (route == null) {
         return "<none>";
     }
@@ -85,28 +85,28 @@ class Handler {
 }
 
 test "function tags are read through its signature" {
-    let sig = reflect.signature(list_users);
+    own sig = reflect.signature(list_users);
     assert.equal(sig.name, "list_users");
     assert.equal(sig.docstring, "Lists users.");
     assert.equal(sig.has_tag<Route>(), true);
     assert.equal(sig.has_tag<Audited>(), true);
 
-    let route = sig.tag<Route>();
+    own route = sig.tag<Route>();
     if (route == null) {
         baml.sys.panic("expected Route on list_users");
     }
     assert.equal(route.path, "/users");
     assert.equal(route.verbs, ["GET", "HEAD"]);
 
-    let tags = sig.tags();
+    own tags = sig.tags();
     assert.equal(tags.length(), 2);
-    let order = match (tags[0]) {
-        let r: Route => r.path,
+    own order = match (tags[0]) {
+        own r: Route => r.path,
         _ => "wrong",
     };
     assert.equal(order, "/users");
-    let second = match (tags[1]) {
-        let a: Audited => true,
+    own second = match (tags[1]) {
+        own a: Audited => true,
         _ => false,
     };
     assert.equal(second, true);
@@ -116,7 +116,7 @@ test "function tags are read through its signature" {
 }
 
 test "function tag arguments default" {
-    let route = reflect.signature(defaulted_route).tag<Route>();
+    own route = reflect.signature(defaulted_route).tag<Route>();
     if (route == null) {
         baml.sys.panic("expected Route on defaulted_route");
     }
@@ -125,13 +125,13 @@ test "function tag arguments default" {
 }
 
 test "each function tag read is a fresh instance" {
-    let sig = reflect.signature(list_users);
-    let first = sig.tag<Route>();
+    own sig = reflect.signature(list_users);
+    own first = sig.tag<Route>();
     if (first == null) {
         baml.sys.panic("expected Route");
     }
     first.verbs.push("POST");
-    let again = sig.tag<Route>();
+    own again = sig.tag<Route>();
     if (again == null) {
         baml.sys.panic("expected Route");
     }
@@ -139,18 +139,18 @@ test "each function tag read is a fresh instance" {
 }
 
 test "functions without tags have none" {
-    let sig = reflect.signature(untagged);
+    own sig = reflect.signature(untagged);
     assert.equal(sig.has_tag<Route>(), false);
     assert.equal(sig.tag<Route>(), null);
     assert.equal(sig.tags().length(), 0);
 
-    let captured = 2;
-    let lambda = reflect.signature((x: int) -> int { x + captured });
+    own captured = 2;
+    own lambda = reflect.signature((x: int) -> int { x + captured });
     assert.equal(lambda.has_tag<Route>(), false);
     assert.equal(lambda.tag<Route>(), null);
     assert.equal(lambda.tags().length(), 0);
 
-    let manual = reflect.Signature {
+    own manual = reflect.Signature {
         args: [],
         opts: {},
         returns: int.type(),
@@ -161,7 +161,7 @@ test "functions without tags have none" {
 }
 
 test "methods and generic functions carry tags" {
-    let handler = Handler { prefix: "p" };
+    own handler = Handler { prefix: "p" };
     assert.equal(route_path(handler.handle), "/method");
     assert.equal(route_path(Handler.make), "/static");
     assert.equal(route_path(identity_of<int>), "/generic");
@@ -170,13 +170,13 @@ test "methods and generic functions carry tags" {
 }
 
 test "a method bound through an interface value carries its own tags" {
-    let greets: Greets = Handler { prefix: "p" };
+    own greets: Greets = Handler { prefix: "p" };
     assert.equal(route_path(greets.greet), "/default");
     assert.equal(route_path(greets.named), "/impl");
 }
 
 test "scion reflect.Package.compile preserves function tags" {
-    let dyn_pkg = reflect.Package.compile(
+    own dyn_pkg = reflect.Package.compile(
         { "dyn.baml": `
             class LocalTag {
                 note: string,
@@ -195,7 +195,7 @@ test "scion reflect.Package.compile preserves function tags" {
             }
 
             function dyn_note() -> string {
-                let tag = reflect.signature(dyn_handler).tag<LocalTag>();
+                own tag = reflect.signature(dyn_handler).tag<LocalTag>();
                 if (tag == null) {
                     return "<none>";
                 }
@@ -204,11 +204,11 @@ test "scion reflect.Package.compile preserves function tags" {
         ` },
         packages = { "host": reflect.Package.current() },
     );
-    let handler = dyn_pkg.get_function<(x: int) -> int>("root.dyn_handler");
+    own handler = dyn_pkg.get_function<(x: int) -> int>("root.dyn_handler");
     assert.equal(handler(1), 2);
     assert.equal(route_path(handler), "/dyn");
     assert.equal(reflect.signature(handler).tags().length(), 2);
-    let note = dyn_pkg.get_function<() -> string>("root.dyn_note");
+    own note = dyn_pkg.get_function<() -> string>("root.dyn_note");
     assert.equal(note(), "local");
 }
 
@@ -217,14 +217,14 @@ test "signatures of one function are equal" {
         reflect.signature(list_users) == reflect.signature(list_users),
         true,
     );
-    let first = Handler { prefix: "a" };
-    let second = Handler { prefix: "b" };
+    own first = Handler { prefix: "a" };
+    own second = Handler { prefix: "b" };
     assert.equal(
         reflect.signature(first.handle) == reflect.signature(second.handle),
         true,
     );
     // As they were before functions had tags: a signature is its contents.
-    let left = reflect.signature((x: int) -> int { x });
-    let right = reflect.signature((x: int) -> int { x });
+    own left = reflect.signature((x: int) -> int { x });
+    own right = reflect.signature((x: int) -> int { x });
     assert.equal(left == right, true);
 }

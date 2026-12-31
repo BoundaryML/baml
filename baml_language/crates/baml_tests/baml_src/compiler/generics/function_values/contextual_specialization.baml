@@ -6,12 +6,12 @@ test "explicit specialization and concrete annotation compile" {
                 function identity<T>(value: T) -> T { value }
 
                 function explicit() -> string {
-                    let copy = identity<string>;
+                    own copy = identity<string>;
                     copy("ok")
                 }
 
                 function annotated() -> string {
-                    let copy: StringCallback = identity;
+                    own copy: StringCallback = identity;
                     copy("ok")
                 }
             `,
@@ -25,8 +25,8 @@ test "direct calls may infer a fresh type on every call" {
             "case.baml": `
                 function identity<T>(value: T) -> T { value }
                 function direct_calls() -> string[] {
-                    let number = identity(7);
-                    let word = identity("eight");
+                    own number = identity(7);
+                    own word = identity("eight");
                     [number.to_string(), word]
                 }
             `,
@@ -84,20 +84,20 @@ test "a later use cannot retroactively specialize a stored value" {
                 function identity<T>(value: T) -> T { value }
                 function takes_string(cb: StringCallback) -> string { cb("ok") }
                 function demo() -> string {
-                    let copy = identity;
+                    own copy = identity;
                     takes_string(copy)
                 }
             `,
         },
         root.compiler.ExactDiagnostic {
             code: "E0001",
-            message: "generic function `identity` needs concrete type arguments before it can be stored in `copy`. Specialize it explicitly, for example `identity<string>`. Or write the concrete function type after the binding name: `let copy: (value: string) -> string throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument",
+            message: "generic function `identity` needs concrete type arguments before it can be stored in `copy`. Specialize it explicitly, for example `identity<string>`. Or write the concrete function type after the binding name: `own copy: (value: string) -> string throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument",
         },
     )
 }
 
 test "a lambda receives context from the function arm of a union" {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "case.baml": `
                 class Box { text: string }
@@ -129,7 +129,7 @@ test "a lambda receives context from the function arm of a union" {
 }
 
 test "union callback adapter selection is actual aware" {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "case.baml": `
                 type NarrowCallback = (x: int, b?: int) -> int throws never
@@ -183,13 +183,13 @@ test "union callback adapter selection is actual aware" {
             `,
         },
     );
-    let adapter_demo = package.get_function<() -> int>("root.adapter_demo");
+    own adapter_demo = package.get_function<() -> int>("root.adapter_demo");
     assert.equal(adapter_demo(), 16)
 
-    let concrete_union_demo = package.get_function<() -> int>("root.concrete_union_demo");
+    own concrete_union_demo = package.get_function<() -> int>("root.concrete_union_demo");
     assert.equal(concrete_union_demo(), 5)
 
-    let selection_demo = package.get_function<() -> int>("root.selection_demo");
+    own selection_demo = package.get_function<() -> int>("root.selection_demo");
     assert.equal(selection_demo(), 81)
 }
 
@@ -229,7 +229,7 @@ test "ambiguous callback union does not guess a specialization" {
         },
         root.compiler.ExactDiagnostic {
             code: "E0001",
-            message: "cannot determine every type argument for generic function `identity` from the expected function type. Specialize it explicitly, for example `identity<int>`. Bind it first with a concrete function type: `let function_value: (value: int) -> int throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument",
+            message: "cannot determine every type argument for generic function `identity` from the expected function type. Specialize it explicitly, for example `identity<int>`. Bind it first with a concrete function type: `own function_value: (value: int) -> int throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument",
         },
     )
 }

@@ -9,13 +9,13 @@ function thrower(n: int) -> int throws Boom | string {
 }
 
 function nested(n: int) -> string {
-  let log = "";
-  let i = 0;
+  own log = "";
+  own i = 0;
   while (i < n) {
     i += 1;
     if (i == 2) { continue; }
-    let r = {
-      let inner = {
+    own r = {
+      own inner = {
         thrower(i) catch (e) {
           Boom => { if (e.code > 6) { throw e; } 0 - e.code }
         }
@@ -33,10 +33,10 @@ function nested(n: int) -> string {
 }
 
 function defers(n: int) -> string {
-  let log = "";
+  own log = "";
   {
     defer { log = log + "A;" }
-    let i = 0;
+    own i = 0;
     while (i < n) {
       defer { log = log + `d${i};` }
       i += 1;
@@ -50,8 +50,8 @@ function defers(n: int) -> string {
 }
 
 function early_in_loop(xs: int[]) -> int {
-  for (let x in xs) {
-    for (let y in xs) {
+  for (own x in xs) {
+    for (own y in xs) {
       if (x * y == 12) { return x * 100 + y; }
     }
   }
@@ -59,10 +59,10 @@ function early_in_loop(xs: int[]) -> int {
 }
 
 function make_closures(n: int) -> (() -> int throws never)[] {
-  let out: (() -> int throws never)[] = [];
-  let i = 0;
+  own out: (() -> int throws never)[] = [];
+  own i = 0;
   while (i < n) {
-    let j = i;
+    own j = i;
     out.push(() -> int { j * j + i });
     i += 1;
   }
@@ -70,7 +70,7 @@ function make_closures(n: int) -> (() -> int throws never)[] {
 }
 
 function counter() -> (() -> int throws never) {
-  let c = 0;
+  own c = 0;
   () -> int { c += 1; c }
 }
 
@@ -90,13 +90,13 @@ function defaults(a: int, b: int = 5, c: string = "z") -> string {
 }
 
 function main() -> string {
-  let out = nested(12) + "\n";
+  own out = nested(12) + "\n";
   out = out + defers(6) + "\n";
   out = out + `${early_in_loop([1, 2, 3, 4, 5, 6])}\n`;
-  let cs = make_closures(5);
-  for (let c in cs) { out = out + `${c()},`; }
+  own cs = make_closures(5);
+  for (own c in cs) { out = out + `${c()},`; }
   out = out + "\n";
-  let ctr = counter();
+  own ctr = counter();
   ctr(); ctr();
   out = out + `${ctr()} ${rec_even(1001)} ${rec_odd(1001)} ${sum_to(100000, 0)}\n`;
   out = out + many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, "m", 1.5, true, null) + "\n";

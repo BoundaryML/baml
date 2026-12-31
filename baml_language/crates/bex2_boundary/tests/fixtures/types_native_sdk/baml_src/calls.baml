@@ -15,8 +15,8 @@ function apply_never(f: (int) -> int throws never, x: int) -> int {
 }
 
 function call_many(f: (int) -> int, n: int) -> int {
-  let i = 0;
-  let s = 0;
+  own i = 0;
+  own s = 0;
   while (i < n) {
     s += f(i);
     i += 1;
@@ -26,13 +26,13 @@ function call_many(f: (int) -> int, n: int) -> int {
 
 // The callback runs in a task the call spawned.
 function call_in_task(f: (int) -> int, x: int) -> int {
-  let fut = spawn { f(x) };
+  own fut = spawn { f(x) };
   await fut
 }
 
 // The callback runs after the call has returned.
 function call_later(f: (int) -> int, ms: int) -> int {
-  let _t = spawn {
+  own _t = spawn {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     f(ms)
   };
@@ -41,8 +41,8 @@ function call_later(f: (int) -> int, ms: int) -> int {
 
 // BAML code catches what the callback throws (a BamlError of MyError).
 function call_catch(f: (int) -> int throws MyError, x: int) -> string {
-  let r = {
-    let v = f(x);
+  own r = {
+    own v = f(x);
     `ok ${v}`
   } catch (e) {
     MyError => `caught ${e.code}`,
@@ -61,8 +61,8 @@ function make_adder(n: int) -> (int) -> int throws never {
 
 function make_greeter(greeting: string) -> (name: string, times: int) -> string throws never {
   (name: string, times: int) -> string {
-    let out = "";
-    for (let i = 0; i < times; i += 1) {
+    own out = "";
+    for (own i = 0; i < times; i += 1) {
       out = out + greeting + " " + name + ";";
     }
     out
@@ -80,7 +80,7 @@ function make_holder(f: (int) -> int throws never) -> Holder throws never {
 }
 
 function holder_run(h: Holder, x: int) -> int {
-  let g = h._f;
+  own g = h._f;
   g(x)
 }
 
@@ -123,7 +123,7 @@ class Counter {
 }
 
 function fail_unawaited(code: int) -> int {
-  let _f = spawn {
+  own _f = spawn {
     throw MyError { code: code, message: "lost" }
   };
   0
@@ -136,10 +136,10 @@ function collect() -> int {
 
 // Allocates enough to make the collector run.
 function churn(n: int) -> int {
-  let i = 0;
-  let total = 0;
+  own i = 0;
+  own total = 0;
   while (i < n) {
-    let xs = [i, i + 1, i + 2];
+    own xs = [i, i + 1, i + 2];
     total += xs.length();
     i += 1;
   }
@@ -152,8 +152,8 @@ function pick_lists(x: string[] | int[]) -> string[] | int[] {
 
 // BAML code catches a Python exception as baml.errors.HostCallable.
 function call_catch_host(f: (int) -> int throws baml.errors.HostCallable, x: int) -> string {
-  let r = {
-    let v = f(x);
+  own r = {
+    own v = f(x);
     `ok ${v}`
   } catch (e) {
     _ => "caught " + e.class_name + ": " + e.message,
@@ -172,8 +172,8 @@ function apply_dur(f: (baml.time.Duration, int) -> int, ms: int) -> int {
 }
 
 function dur_from_callback(f: (int) -> baml.time.Duration, x: int) -> string {
-  let d = f(x);
-  let e = f(x + 1);
+  own d = f(x);
+  own e = f(x + 1);
   baml.sys.sleep(d);
   baml.sys.sleep(e);
   "slept"
@@ -190,8 +190,8 @@ function make_dur_maker() -> (int) -> baml.time.Duration throws never {
 // A panic in BAML code the callback calls (a nested call) that the callback
 // does not handle.
 function apply_catch_all(f: (int) -> int, x: int) -> string {
-  let r = {
-    let v = f(x);
+  own r = {
+    own v = f(x);
     `ok ${v}`
   } catch (e) {
     _ => "caught",
@@ -201,12 +201,12 @@ function apply_catch_all(f: (int) -> int, x: int) -> string {
 
 // What BAML code sees of a host error.
 function host_error_fields(f: (int) -> int throws baml.errors.HostCallable, x: int) -> string {
-  let r = {
-    let v = f(x);
+  own r = {
+    own v = f(x);
     `ok ${v}`
   } catch (e) {
     _ => {
-      let tb = "none";
+      own tb = "none";
       if (e.traceback != null) { tb = "some"; }
       `${e.class_name}|${e.message}|${e.language}|${tb}`
     },
@@ -218,21 +218,21 @@ function host_error_fields(f: (int) -> int throws baml.errors.HostCallable, x: i
 // list under two list members, an empty map under two map members): a
 // callback's arguments and a function value's result.
 function lists_to_callback(f: (string[] | int[], map<string, int> | map<string, string>) -> int) -> int {
-  let xs: int[] = [];
-  let m: map<string, string> = {};
+  own xs: int[] = [];
+  own m: map<string, string> = {};
   f(xs, m) + f(["a"], {"k": 1})
 }
 
 function make_lists_fn() -> (bool) -> string[] | int[] throws never {
   (empty: bool) -> string[] | int[] {
-    let xs: int[] = [];
+    own xs: int[] = [];
     if (empty) { xs } else { [1, 2] }
   }
 }
 
 function make_maps_fn() -> (bool) -> map<string, int> | map<string, string> throws never {
   (empty: bool) -> map<string, int> | map<string, string> {
-    let m: map<string, string> = {};
+    own m: map<string, string> = {};
     if (empty) { m } else { {"k": "v"} }
   }
 }
@@ -244,14 +244,14 @@ function throw_err_or_str(k: int) -> int throws MyError | string {
 }
 
 function throw_lists(empty: bool) -> int throws string[] | int[] {
-  let xs: int[] = [];
+  own xs: int[] = [];
   if (empty) { throw xs }
   throw ["a"]
 }
 
 function make_thrower() -> (bool) -> int throws string[] | int[] throws never {
   (empty: bool) -> int throws string[] | int[] {
-    let xs: int[] = [];
+    own xs: int[] = [];
     if (empty) { throw xs }
     throw [1, 2]
   }
@@ -265,7 +265,7 @@ function cb_dur(f: (baml.time.Duration, int) -> int, ms: int) -> int {
 }
 
 function cb_dur_back(f: (baml.time.Duration) -> baml.time.Duration, ms: int) -> string {
-  let d = f(baml.time.Duration.from_milliseconds(ms));
+  own d = f(baml.time.Duration.from_milliseconds(ms));
   baml.sys.sleep(d);
   "slept"
 }
@@ -311,21 +311,21 @@ type ListsU = string[] | int[]
 type MapsU = map<string, string> | map<string, int>
 
 function cb_union_empty(f: (ListsU, MapsU) -> int, full: bool) -> int {
-  let xs: int[] = if (full) { [1, 2] } else { [] };
-  let m: map<string, int> = if (full) { {"a": 1} } else { {} };
+  own xs: int[] = if (full) { [1, 2] } else { [] };
+  own m: map<string, int> = if (full) { {"a": 1} } else { {} };
   f(xs, m)
 }
 
 function mk_union_list_fn() -> (bool) -> ListsU throws never {
   (full: bool) -> ListsU {
-    let xs: int[] = if (full) { [1, 2] } else { [] };
+    own xs: int[] = if (full) { [1, 2] } else { [] };
     xs
   }
 }
 
 function mk_union_map_fn() -> (bool) -> MapsU throws never {
   (full: bool) -> MapsU {
-    let m: map<string, int> = if (full) { {"a": 1} } else { {} };
+    own m: map<string, int> = if (full) { {"a": 1} } else { {} };
     m
   }
 }
@@ -362,10 +362,10 @@ function keep_dur_cb(f: (int) -> baml.time.Duration throws never) -> DurKeeper t
 }
 
 function run_dur_keeper(k: DurKeeper, n: int) -> int {
-  let g = k._f;
-  let i = 0;
+  own g = k._f;
+  own i = 0;
   while (i < n) {
-    let _d = g(i);
+    own _d = g(i);
     i += 1;
   }
   n

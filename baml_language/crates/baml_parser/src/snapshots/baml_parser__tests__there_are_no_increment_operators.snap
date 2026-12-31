@@ -1,6 +1,6 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"function f(x: int) -> int {\\n  let a = --x;\\n  let b = ++x;\\n  a\\n}\\n\")"
+expression: "tree(\"function f(x: int) -> int {\\n  own a = --x;\\n  own b = ++x;\\n  a\\n}\\n\")"
 ---
 SourceFile@0..63
   items: FunctionDef@0..63
@@ -25,8 +25,8 @@ SourceFile@0..63
           token: Word "int" @22..25
     body: Block@26..63
       l: LBrace "{" @26..27
-      stmts: LetStmt@30..42
-        introducer: Let "let" @30..33
+      stmts: BindingStmt@30..42
+        introducer: Own "own" @30..33
         pattern: BindingPattern@34..35
           name: Name@34..35
             token: Word "a" @34..35
@@ -39,8 +39,8 @@ SourceFile@0..63
               head: Name@40..41
                 token: Word "x" @40..41
         semi: Semicolon ";" @41..42
-      stmts: LetStmt@45..52
-        introducer: Let "let" @45..48
+      stmts: BindingStmt@45..52
+        introducer: Own "own" @45..48
         pattern: BindingPattern@49..50
           name: Name@49..50
             token: Word "b" @49..50

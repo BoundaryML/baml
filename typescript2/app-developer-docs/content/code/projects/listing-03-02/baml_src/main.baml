@@ -1,9 +1,9 @@
 // docs:start all
 function main() -> int {
     // docs:start shadow
-    let transcript = "  What is your refund policy?  ";
-    let transcript = transcript.trim();
-    let transcript = transcript.length();
+    own transcript = "  What is your refund policy?  ";
+    own transcript = transcript.trim();
+    own transcript = transcript.length();
     // docs:end shadow
     transcript
 }

@@ -10,7 +10,7 @@ class RawArgs {
     }
 
     function next(self, cursor: ArgCursor) -> ParsedArg? {
-        let arg = self.peek(cursor);
+        own arg = self.peek(cursor);
         if (arg != null) {
             cursor.index += 1;
         }
@@ -20,12 +20,12 @@ class RawArgs {
     function peek(self, cursor: ArgCursor) -> ParsedArg? {
         match (self.items.at(cursor.index)) {
             null => null,
-            let inner: string => ParsedArg { inner: inner },
+            own inner: string => ParsedArg { inner: inner },
         }
     }
 
     function remaining(self, cursor: ArgCursor) -> string[] {
-        let rest = self.items.slice(cursor.index, self.items.length());
+        own rest = self.items.slice(cursor.index, self.items.length());
         cursor.index = self.items.length();
         rest
     }
@@ -61,13 +61,13 @@ class ParsedArg {
         if (!self.is_long()) {
             return null;
         }
-        let body = self.inner.slice(2, self.inner.length());
+        own body = self.inner.slice(2, self.inner.length());
         match (body.index_of("=")) {
             null => LongFlag {
                 name: body,
                 value: null,
             },
-            let at: int => {
+            own at: int => {
                 LongFlag {
                     name: body.slice(0, at),
                     value: body.slice(at + 1, body.length()),
@@ -97,7 +97,7 @@ class ShortFlags {
     index: int,
 
     function next_flag(self) -> string? {
-        let flag = self.chars.at(self.index);
+        own flag = self.chars.at(self.index);
         if (flag != null) {
             self.index += 1;
         }
@@ -105,7 +105,7 @@ class ShortFlags {
     }
 
     function next_value(self) -> string? {
-        let rest = self.chars.slice(self.index, self.chars.length()).join("");
+        own rest = self.chars.slice(self.index, self.chars.length()).join("");
         self.index = self.chars.length();
         if (rest.is_empty()) {
             null

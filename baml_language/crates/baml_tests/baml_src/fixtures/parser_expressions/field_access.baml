@@ -1,15 +1,15 @@
 function FieldAccess(user: User) -> string {
   // Simple field access
-  let name = user.name;
+  own name = user.name;
 
   // Nested field access
-  let bio = user.profile.bio;
+  own bio = user.profile.bio;
 
   // Deep nesting
-  let theme = user.profile.settings.theme;
+  own theme = user.profile.settings.theme;
 
   // Field access then array index
-  let firstTag = user.tags[0];
+  own firstTag = user.tags[0];
 
   return theme;
 }

@@ -19,7 +19,7 @@ class Holder {
     function call(self, n: int) -> string throws never {
         match (self.hook) {
             null => "none",
-            let hook => hook(n),
+            own hook => hook(n),
              // ^^^^ (int) -> string throws never
         }
     }
@@ -28,17 +28,17 @@ class Holder {
 function parameter(item: A | B | null) -> string throws never {
     match (item) {
         null => "none",
-        let a: A => "a",
-        let rest => rest.b,
+        own a: A => "a",
+        own rest => rest.b,
          // ^^^^ user.B
     }
 }
 
 function local(n: int) -> int throws never {
-    let item: A? = if (n > 0) { A { a: n } } else { null };
+    own item: A? = if (n > 0) { A { a: n } } else { null };
     match (item) {
         null => 0,
-        let found => found.a,
+        own found => found.a,
          // ^^^^^ user.A
     }
 }
@@ -46,8 +46,8 @@ function local(n: int) -> int throws never {
 function field_path(holder: Holder) -> string throws never {
     match (holder.item) {
         null => "none",
-        let a: A => "a",
-        let rest => rest.b,
+        own a: A => "a",
+        own rest => rest.b,
          // ^^^^ user.B
     }
 }
@@ -55,18 +55,18 @@ function field_path(holder: Holder) -> string throws never {
 function function_parameter(hook: ((int) -> string throws never)?, n: int) -> string throws never {
     match (hook) {
         null => "none",
-        let known => known(n),
+        own known => known(n),
          // ^^^^^ (int) -> string throws never
     }
 }
 
 function guarded_arm_subtracts_nothing(item: A | B) -> int throws never {
     match (item) {
-        let a: A if a.a > 0 => 1,
-        let rest => match (rest) {
+        own a: A if a.a > 0 => 1,
+        own rest => match (rest) {
          // ^^^^ user.A | user.B
-            let a: A => 2,
-            let b: B => 3,
+            own a: A => 2,
+            own b: B => 3,
         },
     }
 }
@@ -77,7 +77,7 @@ function guarded_arm_subtracts_nothing(item: A | B) -> int throws never {
 function or_alternatives(item: A?) -> int throws never {
     match (item) {
         null => 0,
-        let first | let first => first.a,
+        own first | first => first.a,
          // ^^^^^ user.A
     }
 }
@@ -85,8 +85,8 @@ function or_alternatives(item: A?) -> int throws never {
 function typed_and_bare_alternatives(item: A | B | null) -> string throws never {
     match (item) {
         null => "none",
-        let a: A => "a",
-        (let rest: B) | (let rest) => rest.b,
+        own a: A => "a",
+        (own rest: B) | (own rest) => rest.b,
           // ^^^^ user.B
     }
 }
@@ -94,7 +94,7 @@ function typed_and_bare_alternatives(item: A | B | null) -> string throws never 
 function chained_binding(item: A?) -> int throws never {
     match (item) {
         null => 0,
-        let outer: let inner => outer.a + inner.a,
+        own outer: own inner => outer.a + inner.a,
          // ^^^^^ user.A
     }
 }

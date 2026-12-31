@@ -31,7 +31,7 @@ function TimeoutEcho(question: string, client: ai.Client? = null, on_event: ((ai
 }
 
 function _timeout_input() -> ai.ModelTurnInput {
-    let spec = TimeoutEcho_spec("hi");
+    own spec = TimeoutEcho_spec("hi");
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
@@ -60,7 +60,7 @@ function _timeout_label(timeout: baml.errors.Timeout) -> string {
 /// Drains a stream to its final text, or the label of what stopped it.
 function _drain(stream: ai.stream.TurnStream) -> string {
     `${stream.final_turn().terminal_text() ?? ""}` catch_all (e) {
-        let timeout: baml.errors.Timeout => _timeout_label(timeout),
+        own timeout: baml.errors.Timeout => _timeout_label(timeout),
         _ => `other:${e.to_string()}`,
     }
 }
@@ -69,10 +69,10 @@ function _drain(stream: ai.stream.TurnStream) -> string {
 
 // A bare Duration is the total; null leaves every deadline at its default.
 function llm_timeout_options_resolve() -> string {
-    let from_duration = ai.LlmTimeoutOptions._resolve(_ms(1500));
-    let from_null = ai.LlmTimeoutOptions._resolve(null);
-    let given = ai.LlmTimeoutOptions { stream_token_timeout: _ms(7) };
-    let from_options = ai.LlmTimeoutOptions._resolve(given);
+    own from_duration = ai.LlmTimeoutOptions._resolve(_ms(1500));
+    own from_null = ai.LlmTimeoutOptions._resolve(null);
+    own given = ai.LlmTimeoutOptions { stream_token_timeout: _ms(7) };
+    own from_options = ai.LlmTimeoutOptions._resolve(given);
     [
         `${from_duration.timeout?.to_milliseconds() ?? -1n}`,
         `${from_duration.connect_timeout == null}`,
@@ -90,8 +90,8 @@ test "llm_timeout_options_resolve" {
 
 // The two transport deadlines ride on the request itself.
 function llm_timeout_options_apply() -> string {
-    let options = ai.LlmTimeoutOptions { timeout: _ms(120000), connect_timeout: _ms(3000) };
-    let request = options._apply(baml.http.Request.from_url("http://localhost").set_method("POST"));
+    own options = ai.LlmTimeoutOptions { timeout: _ms(120000), connect_timeout: _ms(3000) };
+    own request = options._apply(baml.http.Request.from_url("http://localhost").set_method("POST"));
     `${request.timeout?.to_milliseconds() ?? -1n}|${request.connect_timeout?.to_milliseconds() ?? -1n}`
 }
 
@@ -118,14 +118,14 @@ function first_token_timeout_ignores_message_start() -> string {
             root.llm_mock.sse_event("message_stop", `{"type":"message_stop"}`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
                 timeout = ai.LlmTimeoutOptions { first_token_timeout: _ms(100) },
             );
             _drain(cl.invoke_stream(_timeout_input())) catch_all (e) {
-                let timeout: baml.errors.Timeout => _timeout_label(timeout),
+                own timeout: baml.errors.Timeout => _timeout_label(timeout),
                 _ => `other:${e.to_string()}`,
             }
         },
@@ -149,13 +149,13 @@ function first_token_timeout_ignores_empty_delta() -> string {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
                 timeout = ai.LlmTimeoutOptions { first_token_timeout: _ms(100) },
             );
             _drain(cl.invoke_stream(_timeout_input())) catch_all (e) {
-                let timeout: baml.errors.Timeout => _timeout_label(timeout),
+                own timeout: baml.errors.Timeout => _timeout_label(timeout),
                 _ => `other:${e.to_string()}`,
             }
         },
@@ -179,7 +179,7 @@ function first_token_timeout_ends_on_tool_input() -> string {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
                 // 5s to reach the tool input, which the mock sends immediately.
@@ -187,7 +187,7 @@ function first_token_timeout_ends_on_tool_input() -> string {
                 timeout = ai.LlmTimeoutOptions { first_token_timeout: _ms(5000) },
             );
             _drain(cl.invoke_stream(_timeout_input())) catch_all (e) {
-                let timeout: baml.errors.Timeout => _timeout_label(timeout),
+                own timeout: baml.errors.Timeout => _timeout_label(timeout),
                 _ => `other:${e.to_string()}`,
             }
         },
@@ -207,15 +207,15 @@ function stream_token_timeout_fires_between_deltas() -> string {
     root.llm_mock.mock_sse_serve(
         [_chat_delta("po"), _chat_delta("ng"), root.llm_mock.sse_data(`[DONE]`)],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
                 timeout = ai.LlmTimeoutOptions { timeout: _ms(60000), stream_token_timeout: _ms(100) },
             );
-            let stream = cl.invoke_stream(_timeout_input());
-            let first = match (stream.next()) {
-                let batch: string[] => batch.join(""),
-                let done: ai.stream.Done => "Done",
+            own stream = cl.invoke_stream(_timeout_input());
+            own first = match (stream.next()) {
+                own batch: string[] => batch.join(""),
+                own done: ai.stream.Done => "Done",
             };
             `${first}|${_drain(stream)}`
         },
@@ -233,13 +233,13 @@ function stream_token_timeout_waits_for_first_content() -> string {
     root.llm_mock.mock_sse_serve(
         [_chat_delta("po"), _chat_delta("ng"), root.llm_mock.sse_data(`[DONE]`)],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
                 timeout = ai.LlmTimeoutOptions { stream_token_timeout: _ms(1500) },
             );
             _drain(cl.invoke_stream(_timeout_input())) catch_all (e) {
-                let timeout: baml.errors.Timeout => _timeout_label(timeout),
+                own timeout: baml.errors.Timeout => _timeout_label(timeout),
                 _ => `other:${e.to_string()}`,
             }
         },
@@ -258,13 +258,13 @@ function stream_token_timeout_does_not_charge_slow_consumer() -> string {
     root.llm_mock.mock_sse_serve(
         [_chat_delta("po"), _chat_delta("ng"), root.llm_mock.sse_data(`[DONE]`)],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
                 timeout = ai.LlmTimeoutOptions { stream_token_timeout: _ms(1500) },
             );
-            let stream = cl.invoke_stream(_timeout_input());
-            let _ = stream.next();
+            own stream = cl.invoke_stream(_timeout_input());
+            own _ = stream.next();
             baml.sys.sleep(_ms(3000));
             _drain(stream)
         },
@@ -282,13 +282,13 @@ function zero_token_timeouts_are_unbounded() -> string {
     root.llm_mock.mock_sse_serve(
         [_chat_delta("po"), _chat_delta("ng"), root.llm_mock.sse_data(`[DONE]`)],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
                 timeout = ai.LlmTimeoutOptions { first_token_timeout: _ms(0), stream_token_timeout: _ms(-5) },
             );
             _drain(cl.invoke_stream(_timeout_input())) catch_all (e) {
-                let timeout: baml.errors.Timeout => _timeout_label(timeout),
+                own timeout: baml.errors.Timeout => _timeout_label(timeout),
                 _ => `other:${e.to_string()}`,
             }
         },
@@ -306,7 +306,7 @@ function zero_total_timeout_is_unbounded() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_json("pong"))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url(), timeout = _ms(0));
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url(), timeout = _ms(0));
             cl.invoke(_timeout_input()).terminal_text() ?? ""
         },
         response_delay_ms = 100,
@@ -325,7 +325,7 @@ function invoke_ignores_token_timeouts() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_json("pong"))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
                 timeout = ai.LlmTimeoutOptions { first_token_timeout: _ms(1), stream_token_timeout: _ms(1) },
@@ -344,7 +344,7 @@ test "invoke_ignores_token_timeouts" {
 
 function _invoke_label(client: ai.Client) -> string {
     `turn:${client.invoke(_timeout_input()).terminal_text() ?? ""}` catch_all (e) {
-        let timeout: baml.errors.Timeout => _timeout_label(timeout),
+        own timeout: baml.errors.Timeout => _timeout_label(timeout),
         _ => `other:${e.to_string()}`,
     }
 }
@@ -449,7 +449,7 @@ function gemini_stream_token_timeout() -> string {
             ),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = google.GeminiClient.new(
+            own cl = google.GeminiClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -459,7 +459,7 @@ function gemini_stream_token_timeout() -> string {
                 },
             );
             _drain(cl.invoke_stream(_timeout_input())) catch_all (e) {
-                let timeout: baml.errors.Timeout => _timeout_label(timeout),
+                own timeout: baml.errors.Timeout => _timeout_label(timeout),
                 _ => `other:${e.to_string()}`,
             }
         },
@@ -482,14 +482,14 @@ function fallback_advances_on_first_token_timeout() -> string {
             root.llm_mock.mock_sse_serve(
                 [_chat_delta("po"), _chat_delta("ng"), root.llm_mock.sse_data(`[DONE]`)],
                 (healthy: root.llm_mock.MockSseServer) -> {
-                    let first = openai.ChatClient.new(
+                    own first = openai.ChatClient.new(
                         api_key = "k",
                         base_url = stalled.base_url(),
                         timeout = ai.LlmTimeoutOptions { first_token_timeout: _ms(100) },
                     );
-                    let second = openai.ChatClient.new(api_key = "k", base_url = healthy.base_url());
-                    let fallback = ai.clients.Fallback { members: [first, second] };
-                    let text = _drain(fallback.invoke_stream(_timeout_input())) catch_all (e) {
+                    own second = openai.ChatClient.new(api_key = "k", base_url = healthy.base_url());
+                    own fallback = ai.clients.Fallback { members: [first, second] };
+                    own text = _drain(fallback.invoke_stream(_timeout_input())) catch_all (e) {
                         _ => `other:${e.to_string()}`,
                     };
                     `${text}|${stalled.request_count()}|${healthy.request_count()}`

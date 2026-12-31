@@ -30,7 +30,7 @@ function fs_invalid_mode_is_type_error() -> bool {
             {
                 "main.baml": `
                     function main() -> string {
-                        let file = baml.fs.open("not-opened.txt", "x");
+                        own file = baml.fs.open("not-opened.txt", "x");
                         file.text()
                     }
                 `,
@@ -46,7 +46,7 @@ test "fs_file_invalid_mode" {
 }
 
 function fs_open_nonexistent_file_fn() -> bool {
-    let path = fs_tmp("open_nonexistent") + "/nonexistent.txt";
+    own path = fs_tmp("open_nonexistent") + "/nonexistent.txt";
     {
         baml.fs.open(path, "r").text();
         false
@@ -64,10 +64,10 @@ test "fs_open_nonexistent_file" {
 // ============================================================================
 
 function fs_file_write_on_readonly_errors_fn() -> bool {
-    let path = fs_tmp("write_readonly.txt");
+    own path = fs_tmp("write_readonly.txt");
     baml.fs.write(path, "content");
-    let file = baml.fs.open(path, "r");
-    let msg = {
+    own file = baml.fs.open(path, "r");
+    own msg = {
         file.write("should fail");
         "no error thrown"
     } catch (e) {
@@ -86,7 +86,7 @@ test "fs_file_write_on_readonly_errors" {
 // ============================================================================
 
 function fs_remove_nonexistent_errors_fn() -> bool {
-    let path = fs_tmp("remove_nonexistent") + "/nope.txt";
+    own path = fs_tmp("remove_nonexistent") + "/nope.txt";
     {
         baml.fs.remove(path);
         false
@@ -105,16 +105,16 @@ test "fs_remove_nonexistent_errors" {
 // ============================================================================
 
 function fs_remove_on_directory_points_at_remove_dir_fn() -> bool {
-    let dir = fs_tmp("remove_on_dir");
+    own dir = fs_tmp("remove_on_dir");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let msg = {
+    own msg = {
         baml.fs.remove(dir);
         "no error thrown"
     } catch (e) {
         baml.errors.Io => e.message
     };
     // The directory must still be there — the failed remove left it untouched.
-    let still_there = baml.fs.exists(dir);
+    own still_there = baml.fs.exists(dir);
     baml.fs.remove_dir(dir);
     // Check the full phrase: "remove_dir" alone is a substring of
     // "remove_dir_all" and would be a vacuous assertion.
@@ -132,17 +132,17 @@ test "fs_remove_on_directory_points_at_remove_dir" {
 // ============================================================================
 
 function fs_remove_dir_on_nonempty_errors_fn() -> bool {
-    let dir = fs_tmp("remove_dir_nonempty");
+    own dir = fs_tmp("remove_dir_nonempty");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
     baml.fs.write(dir + "/file.txt", "x");
-    let threw = {
+    own threw = {
         baml.fs.remove_dir(dir);
         false
     } catch (e) {
         baml.errors.Io => true
     };
     // The directory and its contents survive the failed removal.
-    let survived = baml.fs.exists(dir + "/file.txt");
+    own survived = baml.fs.exists(dir + "/file.txt");
     baml.fs.remove_dir_all(dir);
     threw && survived
 }
@@ -156,7 +156,7 @@ test "fs_remove_dir_on_nonempty_errors" {
 // ============================================================================
 
 function fs_remove_dir_on_missing_errors_fn() -> bool {
-    let dir = fs_tmp("remove_dir_missing");
+    own dir = fs_tmp("remove_dir_missing");
     {
         baml.fs.remove_dir(dir);
         false
@@ -174,15 +174,15 @@ test "fs_remove_dir_on_missing_errors" {
 // ============================================================================
 
 function fs_remove_dir_on_file_errors_fn() -> bool {
-    let path = fs_tmp("remove_dir_on_file.txt");
+    own path = fs_tmp("remove_dir_on_file.txt");
     baml.fs.write(path, "x");
-    let threw = {
+    own threw = {
         baml.fs.remove_dir(path);
         false
     } catch (e) {
         baml.errors.Io => true
     };
-    let survived = baml.fs.exists(path);
+    own survived = baml.fs.exists(path);
     baml.fs.remove(path);
     threw && survived
 }
@@ -196,15 +196,15 @@ test "fs_remove_dir_on_file_errors" {
 // ============================================================================
 
 function fs_remove_dir_all_on_file_errors_fn() -> bool {
-    let path = fs_tmp("remove_dir_all_on_file.txt");
+    own path = fs_tmp("remove_dir_all_on_file.txt");
     baml.fs.write(path, "x");
-    let threw = {
+    own threw = {
         baml.fs.remove_dir_all(path);
         false
     } catch (e) {
         baml.errors.Io => true
     };
-    let survived = baml.fs.exists(path);
+    own survived = baml.fs.exists(path);
     baml.fs.remove(path);
     threw && survived
 }
@@ -221,9 +221,9 @@ test "fs_remove_dir_all_on_file_errors" {
 // than an error: `null` is reserved for end-of-file, so returning it here would
 // make "you asked for nothing" indistinguishable from "there is nothing left".
 function fs_file_read_negative_n_reads_empty_fn() -> uint8array? {
-    let path = fs_tmp("read_negative_n.txt");
+    own path = fs_tmp("read_negative_n.txt");
     baml.fs.write(path, "abc");
-    let f = baml.fs.open(path, "r");
+    own f = baml.fs.open(path, "r");
     defer { baml.fs.remove(path) }
     f.read(-1)
 }
@@ -233,9 +233,9 @@ test "fs_file_read_negative_n_reads_empty" {
 }
 
 function fs_file_read_zero_reads_empty_fn() -> uint8array? {
-    let path = fs_tmp("read_zero.txt");
+    own path = fs_tmp("read_zero.txt");
     baml.fs.write(path, "abc");
-    let f = baml.fs.open(path, "r");
+    own f = baml.fs.open(path, "r");
     defer { baml.fs.remove(path) }
     f.read(0)
 }
@@ -249,9 +249,9 @@ test "fs_file_read_zero_reads_empty" {
 // ============================================================================
 
 function fs_file_close_invalidates_handle_fn() -> bool {
-    let path = fs_tmp("close_invalidates.txt");
+    own path = fs_tmp("close_invalidates.txt");
     baml.fs.write(path, "content");
-    let f = baml.fs.open(path, "r");
+    own f = baml.fs.open(path, "r");
     f.close();
     defer { baml.fs.remove(path) }
     {
@@ -272,9 +272,9 @@ test "fs_file_close_invalidates_handle" {
 // ============================================================================
 
 function fs_write_wrapper_closes_on_error_fn() -> bool {
-    let dir = fs_tmp("write_wrapper_dir");
+    own dir = fs_tmp("write_wrapper_dir");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let threw = {
+    own threw = {
         baml.fs.write(dir, "oops");
         false
     } catch (e) {
@@ -295,7 +295,7 @@ test "fs_write_wrapper_closes_on_error" {
 // ============================================================================
 
 function fs_read_nonexistent_errors_fn() -> bool {
-    let path = fs_tmp("read_nonexistent") + "/missing.txt";
+    own path = fs_tmp("read_nonexistent") + "/missing.txt";
     {
         baml.fs.read(path);
         false
@@ -313,10 +313,10 @@ test "fs_read_nonexistent_errors" {
 // ============================================================================
 
 function fs_file_seek_negative_errors_fn() -> bool {
-    let path = fs_tmp("seek_negative.txt");
+    own path = fs_tmp("seek_negative.txt");
     baml.fs.write(path, "content");
-    let f = baml.fs.open(path, "r+");
-    let threw = {
+    own f = baml.fs.open(path, "r+");
+    own threw = {
         f.seek_from("start", -1);
         false
     } catch (e) {
@@ -335,7 +335,7 @@ test "fs_file_seek_negative_errors" {
 // ============================================================================
 
 function fs_read_dir_nonexistent_errors_fn() -> bool {
-    let dir = fs_tmp("read_dir_nonexistent") + "/no_such_dir";
+    own dir = fs_tmp("read_dir_nonexistent") + "/no_such_dir";
     {
         baml.fs.read_dir(dir);
         false
@@ -354,9 +354,9 @@ test "fs_read_dir_nonexistent_errors" {
 // ============================================================================
 
 function fs_read_dir_on_file_errors_fn() -> bool {
-    let path = fs_tmp("read_dir_on_file.txt");
+    own path = fs_tmp("read_dir_on_file.txt");
     baml.fs.write(path, "x");
-    let threw = {
+    own threw = {
         baml.fs.read_dir(path);
         false
     } catch (e) {
@@ -375,7 +375,7 @@ test "fs_read_dir_on_file_errors" {
 // ============================================================================
 
 function fs_mkdir_non_recursive_errors_when_parent_missing_fn() -> bool {
-    let dir = fs_tmp("mkdir_no_parent") + "/no/parent";
+    own dir = fs_tmp("mkdir_no_parent") + "/no/parent";
     {
         baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: false });
         false
@@ -393,9 +393,9 @@ test "fs_mkdir_non_recursive_errors_when_parent_missing" {
 // ============================================================================
 
 function fs_mkdir_non_recursive_errors_when_dir_exists_fn() -> bool {
-    let dir = fs_tmp("mkdir_exists");
+    own dir = fs_tmp("mkdir_exists");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let threw = {
+    own threw = {
         baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: false });
         false
     } catch (e) {
@@ -415,9 +415,9 @@ test "fs_mkdir_non_recursive_errors_when_dir_exists" {
 // ============================================================================
 
 function fs_mkdir_recursive_errors_when_leaf_is_file_fn() -> bool {
-    let path = fs_tmp("mkdir_leaf.txt");
+    own path = fs_tmp("mkdir_leaf.txt");
     baml.fs.write(path, "im a file");
-    let threw = {
+    own threw = {
         baml.fs.mkdir(path, baml.fs.MkdirOptions { recursive: true });
         false
     } catch (e) {

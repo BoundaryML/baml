@@ -6,7 +6,7 @@ class Config {
 }
 
 function broken(config: Config) -> bigint {
-    let pending = spawn { config.page_budget_ms + 1n };
+    own pending = spawn { config.page_budget_ms + 1n };
     await pending
 }
 

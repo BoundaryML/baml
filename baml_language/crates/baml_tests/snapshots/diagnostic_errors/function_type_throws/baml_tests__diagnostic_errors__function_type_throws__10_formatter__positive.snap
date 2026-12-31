@@ -18,7 +18,7 @@ function forward(cb: (value: int) -> int) -> int {
 }
 
 function chain(cb: (value: int) -> int) -> int {
-    let h = forward;
+    own h = forward;
     h(cb)
 }
 

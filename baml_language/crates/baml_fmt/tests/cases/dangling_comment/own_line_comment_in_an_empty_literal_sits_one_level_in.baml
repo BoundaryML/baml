@@ -1,14 +1,14 @@
 function f() -> int[] {
-    let a = [
+    own a = [
         // placeholder
     ];
-    let m = {
+    own m = {
         // placeholder
     };
-    let p = Point {
+    own p = Point {
         // placeholder
     };
-    let b = [
+    own b = [
         // leading
         1,
     ];

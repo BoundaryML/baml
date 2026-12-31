@@ -28,8 +28,8 @@ rust function wrong_entries(numbers: map<int, string>, times: int) -> int
 rust function keys(numbers: map<int, string>) -> int[]
 
 function change(numbers: map<int, string>, times: int) -> void {
-    for (let i = 0; i < times; i += 1) {
-        for (let key in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+    for (own i = 0; i < times; i += 1) {
+        for (own key in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
             numbers.set(key, `${key}`);
             numbers.delete(key - 3);
         }
@@ -50,7 +50,7 @@ rust function make_zeros(count: int) -> int
 testset "memory" {
     test "that cannot be had is a panic" {
         assert.equal(make_zeros(3), 3);
-        let length = { make_zeros(1152921504606846976) } catch_all_panics (e) {
+        own length = { make_zeros(1152921504606846976) } catch_all_panics (e) {
             _ => -1,
         };
         assert.equal(length, -1)
@@ -60,24 +60,24 @@ testset "memory" {
 testset "the stack" {
     test "has room for much more than a BAML task" {
         assert.equal(use_stack(1000), 1000);
-        let tasks = [1, 2, 3, 4].map((_) -> {
+        own tasks = [1, 2, 3, 4].map((_) -> {
             spawn {
                 use_stack(1000)
             }
         });
-        for (let task in tasks) {
+        for (own task in tasks) {
             assert.equal(await task, 1000);
         }
     }
     test "does not depend on how deep BAML is" {
-        let task = spawn { below(1000) };
+        own task = spawn { below(1000) };
         assert.equal(await task, 100)
     }
 }
 
 testset "a map" {
     test "gives the keys it has now, in the order they were added" {
-        let numbers: map<int, string> = { 3: "3", 1: "1", 2: "2" };
+        own numbers: map<int, string> = { 3: "3", 1: "1", 2: "2" };
         numbers.delete(1);
         numbers.set(4, "4");
         numbers.set(1, "1");
@@ -86,21 +86,21 @@ testset "a map" {
         assert.equal(keys(numbers), [])
     }
     test "can be read while other tasks change it" {
-        let numbers: map<int, string> = {};
-        let writers = [1, 2].map((_) -> {
+        own numbers: map<int, string> = {};
+        own writers = [1, 2].map((_) -> {
             spawn {
                 change(numbers, 3000)
             }
         });
-        let readers = [1, 2].map((_) -> {
+        own readers = [1, 2].map((_) -> {
             spawn {
                 wrong_entries(numbers, 300000)
             }
         });
-        for (let writer in writers) {
+        for (own writer in writers) {
             await writer;
         }
-        for (let reader in readers) {
+        for (own reader in readers) {
             assert.equal(await reader, 0);
         }
     }
@@ -108,7 +108,7 @@ testset "a map" {
 
 testset "Drop" {
     test "can wait for a lock that another Rust function holds" {
-        for (let _ in [1, 2, 3, 4, 5]) {
+        for (own _ in [1, 2, 3, 4, 5]) {
             Entry.add();
         }
         assert.equal(make_items(300000), 300000);
@@ -118,7 +118,7 @@ testset "Drop" {
     test "can panic" {
         Bomb.make();
         baml.sys.collect_garbage();
-        let result = { panic_with_bomb() } catch_all_panics (e) {
+        own result = { panic_with_bomb() } catch_all_panics (e) {
             _ => -1,
         };
         assert.equal(result, -1)

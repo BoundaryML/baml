@@ -304,7 +304,7 @@ using `[--function <name>] [-- <target-args>...]` (for example,
 # Evaluate a one-off expression (works without a project, or with --file / --project-dir;
 # also accepts `-e @file` or `-e -` for stdin):
 $BAML run -e '1 + 2'                                  # -> 3
-$BAML run -e 'let xs = [3, 1, 2]; xs.length()'        # -> 3
+$BAML run -e 'own xs = [3, 1, 2]; xs.length()'        # -> 3
 $BAML run -e 'string.from(6)'                         # -> "6"
 
 # Run a single named function in the loaded project:
@@ -377,8 +377,8 @@ $BAML test --profile <name>          # run a named profile from baml.toml (or --
 
 ```baml
 function sum_list(xs: int[]) -> string {
-  let total = 0;
-  for (let x in xs) {
+  own total = 0;
+  for (own x in xs) {
     total += x;
   }
   return "sum=" + string.from(total); // or `sum=${total}`
@@ -401,7 +401,7 @@ When unsure of any signature or keyword, run `baml describe`.
 2. **Expression-oriented blocks**: The last expression in a block is its value.
    Early returns use `return x;`. A `-> void` function or `test` body must end
    in a statement — add a trailing `;` if the last line produces a value.
-3. **Loops & branching**: `for (let x in xs)` iterates values and requires `let`.
+3. **Loops & branching**: `for (own x in xs)` iterates values and requires `own`.
    `if`, `match`, and blocks are expressions: `match (v) { 0 => "a", _ => "b" }`.
 4. **Conversions, indexing, closures, and maps**:
    - No implicit `int`→`string` coercion with `+` (`"n=" + 5` will not compile);

@@ -93,7 +93,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
     ╭─[main.baml:30:15]
- 30 │   let s = "bad\d";
+ 30 │   own s = "bad\d";
     ·               ─┬
     ·                ╰── unknown escape
     ╰────
@@ -102,7 +102,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid escape sequence b"\u{41}" - byte strings can't contain Unicode escapes; did you mean b"\x41" (UTF-8 bytes)?
     ╭─[main.baml:31:13]
- 31 │   let b = b"\u{41}é\x80";
+ 31 │   own b = b"\u{41}é\x80";
     ·             ───┬──
     ·                ╰── invalid escape
     ╰────
@@ -111,7 +111,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × non-ASCII character b"é" in byte string - did you mean b"\xC3\xA9" (UTF-8 bytes)?
     ╭─[main.baml:31:19]
- 31 │   let b = b"\u{41}é\x80";
+ 31 │   own b = b"\u{41}é\x80";
     ·                   ┬
     ·                   ╰── non-ASCII character
     ╰────
@@ -120,7 +120,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unknown escape sequence `\q` - did you mean `\\q` (escaped backslash)?
     ╭─[main.baml:32:15]
- 32 │   let t = `one\q${x}two\z${for (let y in [x])}in\xZZ ${y}${endfor}${"\d"}`;
+ 32 │   own t = `one\q${x}two\z${for (own y in [x])}in\xZZ ${y}${endfor}${"\d"}`;
     ·               ─┬
     ·                ╰── unknown escape
     ╰────
@@ -129,7 +129,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unknown escape sequence `\z` - did you mean `\\z` (escaped backslash)?
     ╭─[main.baml:32:24]
- 32 │   let t = `one\q${x}two\z${for (let y in [x])}in\xZZ ${y}${endfor}${"\d"}`;
+ 32 │   own t = `one\q${x}two\z${for (own y in [x])}in\xZZ ${y}${endfor}${"\d"}`;
     ·                        ─┬
     ·                         ╰── unknown escape
     ╰────
@@ -138,7 +138,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid escape sequence `\x` - `\x` must be followed by exactly two hex digits
     ╭─[main.baml:32:49]
- 32 │   let t = `one\q${x}two\z${for (let y in [x])}in\xZZ ${y}${endfor}${"\d"}`;
+ 32 │   own t = `one\q${x}two\z${for (own y in [x])}in\xZZ ${y}${endfor}${"\d"}`;
     ·                                                 ─┬
     ·                                                  ╰── invalid escape
     ╰────
@@ -147,7 +147,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
     ╭─[main.baml:32:70]
- 32 │   let t = `one\q${x}two\z${for (let y in [x])}in\xZZ ${y}${endfor}${"\d"}`;
+ 32 │   own t = `one\q${x}two\z${for (own y in [x])}in\xZZ ${y}${endfor}${"\d"}`;
     ·                                                                      ─┬
     ·                                                                       ╰── unknown escape
     ╰────
@@ -156,7 +156,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unknown escape sequence "\y" - did you mean "\\y" (escaped backslash) or r"\y" (raw string)?
     ╭─[main.baml:34:16]
- 34 │   let o = { "ke\y": 1 };
+ 34 │   own o = { "ke\y": 1 };
     ·                ─┬
     ·                 ╰── unknown escape
     ╰────

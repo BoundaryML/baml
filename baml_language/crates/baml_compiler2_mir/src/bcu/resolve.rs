@@ -8,8 +8,8 @@ use baml_compiler2_hir::{
     contributions::Definition,
     file_package::artifact_source_path,
     item_data::{
-        class_data, file_functions, file_impls, file_lets, function_data, impl_block_data,
-        interface_data, let_data, method_owner,
+        class_data, file_functions, file_globals, file_impls, function_data, global_data,
+        impl_block_data, interface_data, method_owner,
     },
     loc::{DeclRef, ImplLoc},
     package::{is_served_from_interface, package_items, visible_packages},
@@ -17,7 +17,7 @@ use baml_compiler2_hir::{
 use baml_compiler2_hir_ty::{
     extern_loc::{
         GlobalRef as HirGlobalRef, ImplIdentity, exported_impl_identity, extern_class_method,
-        extern_impl_block, extern_impl_method, extern_interface_method, mounted_let_named,
+        extern_impl_block, extern_impl_method, extern_interface_method, mounted_global_named,
     },
     lower::qualify_def,
     package_interface::{interface_digest, package_interface},
@@ -63,17 +63,21 @@ pub(super) fn resolve_global_by_decl<'db>(
 ) -> Option<HirGlobalRef<'db>> {
     let target_root = decl.root();
     if is_served_from_interface(db, target_root) {
-        return mounted_let_named(db, target_root, decl.namespace(), decl.name())
+        return mounted_global_named(db, target_root, decl.namespace(), decl.name())
             .map(DeclRef::External);
     }
-    if let Some(Definition::Let(let_loc)) =
+    if let Some(Definition::Global(global_loc)) =
         package_items(db, target_root).lookup_value(decl.namespace(), decl.name())
     {
-        return Some(DeclRef::Source(let_loc));
+        return Some(DeclRef::Source(global_loc));
     }
     for &file in target_root.files(db) {
-        for &binding in file_lets(db, file) {
-            let head = qualify_def(db, Definition::Let(binding), &let_data(db, binding).name);
+        for &binding in file_globals(db, file) {
+            let head = qualify_def(
+                db,
+                Definition::Global(binding),
+                &global_data(db, binding).name,
+            );
             if head == *decl {
                 return Some(DeclRef::Source(binding));
             }

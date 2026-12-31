@@ -91,7 +91,7 @@ pub(super) fn symbol_kind(kind: DefinitionKind) -> SymbolKind {
         DefinitionKind::Interface => SymbolKind::INTERFACE,
         DefinitionKind::TypeAlias => SymbolKind::OBJECT,
         DefinitionKind::Function => SymbolKind::FUNCTION,
-        DefinitionKind::Let => SymbolKind::CONSTANT,
+        DefinitionKind::Global => SymbolKind::CONSTANT,
         DefinitionKind::Field => SymbolKind::FIELD,
         DefinitionKind::AssociatedType => SymbolKind::TYPE_PARAMETER,
         DefinitionKind::Method => SymbolKind::METHOD,

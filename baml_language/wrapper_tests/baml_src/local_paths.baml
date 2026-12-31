@@ -1,8 +1,8 @@
 testset "local toolchain paths" {
-    let candidate = root.harness.Candidate.from_environment();
+    own candidate = root.harness.Candidate.from_environment();
 
     test "absolute local path is launched" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
 
@@ -11,7 +11,7 @@ testset "local toolchain paths" {
     }
 
     test "environment relative path resolves from cwd" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.cwd = `${fixture.root}/project/nested/deep`;
         fixture.env["BAML_TOOLCHAIN"] = `./build/baml-cli${fixture.suffix}`;
@@ -21,7 +21,7 @@ testset "local toolchain paths" {
     }
 
     test "project relative path resolves from project root" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.cwd = `${fixture.root}/project/nested/deep`;
         fixture.env["BAML_TOOLCHAIN"] = "";
@@ -32,7 +32,7 @@ testset "local toolchain paths" {
     }
 
     test "tilde path resolves from home" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = `~/build/baml-cli${fixture.suffix}`;
 
@@ -41,7 +41,7 @@ testset "local toolchain paths" {
     }
 
     test "local path supports spaces and unicode" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"]
             = `${fixture.root}/project/space ünicode/baml-cli${fixture.suffix}`;
@@ -51,7 +51,7 @@ testset "local toolchain paths" {
     }
 
     test "local path resolves parent components" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.cwd = `${fixture.root}/project/nested/deep`;
         fixture.env["BAML_TOOLCHAIN"] = `../../build/baml-cli${fixture.suffix}`;
@@ -61,7 +61,7 @@ testset "local toolchain paths" {
 
     if (candidate.supports([root.harness.Capability.Symlinks])) {
         test "parent components preserve symlink semantics" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.symlink("project/link", "outside/build");
             fixture.env["BAML_TOOLCHAIN"] = "./link/../build/baml-cli";
@@ -72,7 +72,7 @@ testset "local toolchain paths" {
     }
 
     test "relative paths written directly to user config resolve from each cwd" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = "";
         fixture.config(`./build/baml-cli${fixture.suffix}`);
@@ -84,7 +84,7 @@ testset "local toolchain paths" {
 
     if (candidate.supports([root.harness.Capability.Symlinks])) {
         test "symlink target is resolved for each launch" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.symlink("project/current", "project/build/baml-cli");
             fixture.env["BAML_TOOLCHAIN"] = `${fixture.root}/project/current`;
@@ -96,10 +96,10 @@ testset "local toolchain paths" {
     }
 
     test "missing local binary reports environment source" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = `${fixture.root}/missing/baml-cli`;
-        let output = fixture.manage(candidate, ["check"], success = false);
+        own output = fixture.manage(candidate, ["check"], success = false);
         root.harness.require(
             output.stderr.to_string().includes("BAML_TOOLCHAIN"),
             "stderr omitted the environment source",
@@ -112,7 +112,7 @@ testset "local toolchain paths" {
     }
 
     test "local directory is rejected as a binary" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = `${fixture.root}/project/build`;
         fixture.failed_check(candidate, diagnostic = "directory");
@@ -120,7 +120,7 @@ testset "local toolchain paths" {
     }
 
     test "local executable needs no managed version or channel state" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.remove(CHANNEL_STATE_FILE);
         fixture.remove("baml/toolchains");
@@ -136,7 +136,7 @@ testset "local toolchain paths" {
 
     if (candidate.supports([root.harness.Capability.Windows])) {
         test "windows backslash path is launched" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["BAML_TOOLCHAIN"]
                 = `${fixture.root}/project/build/baml-cli.exe`.replace_all("/", "\\");
@@ -145,7 +145,7 @@ testset "local toolchain paths" {
         }
 
         test "windows local path infers executable suffix" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.env["BAML_TOOLCHAIN"] = `${fixture.root}/project/build/baml-cli`;
             fixture.check(candidate, PROJECT_TOOLCHAIN_IDENTITY);

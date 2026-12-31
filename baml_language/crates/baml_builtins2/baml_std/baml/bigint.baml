@@ -168,7 +168,7 @@ class Bigint {
     /// bigint.random(10n, 0n)         // throws — lower > upper
     ///
     /// // Reproducible: the same seed replays the same values.
-    /// let rng = baml.random.Xoshiro256PlusPlus.new(seed = my_seed);
+    /// own rng = baml.random.Xoshiro256PlusPlus.new(seed = my_seed);
     /// bigint.random(0n, 10n, rng = rng)
     /// ```
     function random(
@@ -185,8 +185,8 @@ class Bigint {
                     + ")",
             };
         }
-        let width = bigint._random_byte_count(lower, upper);
-        let r = bigint._random_in_range(rng.random(width), lower, upper);
+        own width = bigint._random_byte_count(lower, upper);
+        own r = bigint._random_in_range(rng.random(width), lower, upper);
         while (r == upper) {
             r = bigint._random_in_range(rng.random(width), lower, upper);
         }

@@ -4,7 +4,7 @@
 /// A zero or negative `Duration` means no limit, on any field.
 ///
 /// ```baml
-/// let client = openai.ChatClient.new(
+/// own client = openai.ChatClient.new(
 ///     model = "gpt-4o-mini",
 ///     timeout = ai.LlmTimeoutOptions {
 ///         timeout: baml.time.Duration.from_seconds(120),
@@ -37,8 +37,8 @@ class LlmTimeoutOptions {
         throws never
     {
         match (timeout) {
-            let options: LlmTimeoutOptions => options,
-            let total: baml.time.Duration => {
+            own options: LlmTimeoutOptions => options,
+            own total: baml.time.Duration => {
                 LlmTimeoutOptions {
                     timeout: total,
                     connect_timeout: null,

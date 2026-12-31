@@ -4,7 +4,7 @@ class RecordingHasher {
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array) -> void throws never {
-            for (let byte in bytes.to_array()) {
+            for (own byte in bytes.to_array()) {
                 self.bytes.push(byte);
             }
             self.writes += 1;
@@ -15,13 +15,13 @@ class RecordingHasher {
 }
 
 function feed<T extends baml.ops.Equals>(value: T) -> int[] throws never {
-    let state = RecordingHasher { bytes: [], writes: 0 };
+    own state = RecordingHasher { bytes: [], writes: 0 };
     value.hash(state);
     state.bytes
 }
 
 function digest<T extends baml.ops.Equals>(value: T) -> int throws never {
-    let state = baml.hash.DefaultHasher.new();
+    own state = baml.hash.DefaultHasher.new();
     value.hash(state);
     state.finish()
 }
@@ -69,8 +69,8 @@ test "type tags lengths and positions frame structural bytes" {
 }
 
 test "map bytes ignore insertion order" {
-    let a: map<string, int[]> = { "z": [3, 4], "a": [1, 2] };
-    let b: map<string, int[]> = { "a": [1, 2], "z": [3, 4] };
+    own a: map<string, int[]> = { "z": [3, 4], "a": [1, 2] };
+    own b: map<string, int[]> = { "a": [1, 2], "z": [3, 4] };
     assert.equal(a, b)
     assert.equal(feed(a), feed(b))
     assert.equal(digest(a), digest(b))
@@ -90,15 +90,15 @@ class Key {
 }
 
 test "nested custom hash and user hasher suspend and resume" {
-    let a = Key { id: 7, ignored: "left" };
-    let b = Key { id: 7, ignored: "right" };
+    own a = Key { id: 7, ignored: "left" };
+    own b = Key { id: 7, ignored: "right" };
     assert.equal(feed(a), feed(b))
     assert.equal(feed(Data<Key> { first: a, rest: [a, b] }), feed(Data<Key> { first: b, rest: [b, a] }))
-    let left: map<string, Key> = { "x": a };
-    let right: map<string, Key> = { "x": b };
+    own left: map<string, Key> = { "x": a };
+    own right: map<string, Key> = { "x": b };
     assert.equal(feed(left), feed(right))
     assert.equal(digest(left), digest(right))
-    let state = RecordingHasher { bytes: [], writes: 0 };
+    own state = RecordingHasher { bytes: [], writes: 0 };
     [a, b].hash(state);
     assert.is_true(state.writes > 1)
     assert.equal(state.bytes, feed([a, b]))
@@ -118,17 +118,17 @@ class Node {
 }
 
 test "shared subtrees hash like duplicated equal subtrees" {
-    let shared = Node { value: 2, next: null };
-    let a = [shared, shared];
-    let b = [Node { value: 2, next: null }, Node { value: 2, next: null }];
+    own shared = Node { value: 2, next: null };
+    own a = [shared, shared];
+    own b = [Node { value: 2, next: null }, Node { value: 2, next: null }];
     assert.equal(a, b)
     assert.equal(feed(a), feed(b))
 }
 
 test "cyclic structural values panic" {
-    let node = Node { value: 1, next: null };
+    own node = Node { value: 1, next: null };
     node.next = node;
-    let caught = false;
+    own caught = false;
     {
         feed(node);
     } catch (error) {
@@ -163,16 +163,16 @@ test "universal default hashing works for types tuples closures and rust instanc
     assert.equal(digest((1, "a")), digest((1, "a")))
     assert.is_true(digest((1, "a")) != digest((2, "a")))
     // Closures have stable identity-based hashes across GC.
-    let f = (x: int) -> int throws never { x + 1 };
-    let g = (x: int) -> int throws never { x + 1 };
-    let hf1 = digest(f);
+    own f = (x: int) -> int throws never { x + 1 };
+    own g = (x: int) -> int throws never { x + 1 };
+    own hf1 = digest(f);
     baml.sys.collect_garbage();
     assert.equal(digest(f), hf1)
     assert.is_true(hf1 != digest(g))
     // Rust instances (DefaultHasher) have stable identity hashes across GC.
-    let h1 = baml.hash.DefaultHasher.new();
-    let h2 = baml.hash.DefaultHasher.new();
-    let hh1 = digest(h1);
+    own h1 = baml.hash.DefaultHasher.new();
+    own h2 = baml.hash.DefaultHasher.new();
+    own hh1 = digest(h1);
     baml.sys.collect_garbage();
     assert.equal(digest(h1), hh1)
     assert.is_true(hh1 != digest(h2))

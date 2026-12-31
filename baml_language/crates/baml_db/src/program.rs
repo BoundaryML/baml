@@ -566,9 +566,9 @@ mod tests {
         let nested = "testset \"outer\" {
             testset \"inner\" {
                 testset \"innermost\" {
-                    for (let i in [1, 2]) {
+                    for (own i in [1, 2]) {
                         test \"t\" + i.to_string() {
-                            let same = (n: int) -> int { n };
+                            own same = (n: int) -> int { n };
                             assert.equal(same(i), i)
                         }
                     }

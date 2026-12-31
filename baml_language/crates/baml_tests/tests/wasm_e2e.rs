@@ -499,16 +499,16 @@ fn e2e_wasm_http_server_apis_throw_host_unavailable() {
     let src = r#"
 function check_server_bind() -> string {
     baml.http.Server.bind("127.0.0.1:0") catch_all (e) {
-        let u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
+        own u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
         _ => { return "unexpected"; },
     };
     "no-panic"
 }
 
 function check_tls_config() -> string {
-    let empty = "".to_utf8();
+    own empty = "".to_utf8();
     baml.http.TlsConfig.new(empty, empty) catch_all (e) {
-        let u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
+        own u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
         _ => { return "unexpected"; },
     };
     "no-panic"
@@ -516,7 +516,7 @@ function check_tls_config() -> string {
 
 function check_streaming_response() -> string {
     baml.http.Response.new_streaming(200, { }) catch_all (e) {
-        let u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
+        own u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
         _ => { return "unexpected"; },
     };
     "no-panic"
@@ -633,12 +633,12 @@ function unreachable_leaf() -> int throws never {
 }
 
 function run_unreachable() -> string throws never {
-    let log: string[] = [];
-    let outcome = {
+    own log: string[] = [];
+    own outcome = {
         defer {
             log.push("defer_ran");
         }
-        let _ = unreachable_leaf();
+        own _ = unreachable_leaf();
         "ok"
     } catch_all_panics (e) {
         baml.panics.Unreachable => `caught:${e.message}`,

@@ -76,7 +76,7 @@ class SigHandler {
 function sig_static_hook_target(value: int) -> int { value }
 
 // A hook receives every argument of its target, defaulted ones included.
-const SigLocal = openai.ResponsesClient.new(model = "gpt-5.4-nano", api_key = "not-used");
+global SigLocal = openai.ResponsesClient.new(model = "gpt-5.4-nano", api_key = "not-used");
 function sig_llm_policy(text: string, client: ai.Client?, on_event: ((ai.events.Event) -> void)?, settings: trace.Settings) -> trace.Options throws never { trace.timing() }
 function SigDemo_spec(text: string) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {

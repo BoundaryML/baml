@@ -2,7 +2,7 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function f() -> int {
-    let t = (
+    own t = (
         some_long_identifier_number_one,
         some_long_identifier_number_two,
         some_long_identifier_number_three,

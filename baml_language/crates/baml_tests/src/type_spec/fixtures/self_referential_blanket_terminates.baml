@@ -14,7 +14,7 @@ class C {
 }
 
 function f(c: C, l: Loop, b: bool) -> unknown throws never {
-    let u = if (b) { c } else { l };
+    own u = if (b) { c } else { l };
      // ^ user.C | user.Loop
     u
 }

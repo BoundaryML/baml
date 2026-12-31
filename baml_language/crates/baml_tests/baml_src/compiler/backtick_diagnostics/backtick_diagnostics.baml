@@ -9,7 +9,7 @@ function prompt(body: string) -> string {
 function untagged(body: string) -> string {
     `
         function G() -> string {
-          let s = \`${body}\`;
+          own s = \`${body}\`;
           s
         }\n
     `
@@ -17,11 +17,11 @@ function untagged(body: string) -> string {
 
 test "unclosed for reports on prompt and untagged templates" {
     root.compiler.AssertHasMessage(
-        { "prompt.baml": prompt("${for (let x in [1])}${x}") },
+        { "prompt.baml": prompt("${for (own x in [1])}${x}") },
         "unclosed ${for}",
     );
     root.compiler.AssertHasMessage(
-        { "untagged.baml": untagged("${for (let x in [1])}${x}") },
+        { "untagged.baml": untagged("${for (own x in [1])}${x}") },
         "unclosed ${for}",
     )
 }
@@ -36,11 +36,11 @@ test "unclosed if reports on prompt and untagged templates" {
 
 test "for closed by endif names endfor on both template paths" {
     root.compiler.AssertHasMessage(
-        { "prompt.baml": prompt("${for (let x in [1])}${x}${endif}") },
+        { "prompt.baml": prompt("${for (own x in [1])}${x}${endif}") },
         "${endfor}",
     );
     root.compiler.AssertHasMessage(
-        { "untagged.baml": untagged("${for (let x in [1])}${x}${endif}") },
+        { "untagged.baml": untagged("${for (own x in [1])}${x}${endif}") },
         "${endfor}",
     )
 }
@@ -91,14 +91,14 @@ test "unresolved interpolation name reports on both paths" {
 }
 
 test "unresolved statement-only interpolation name reports" {
-    root.compiler.AssertHasMessage({ "untagged.baml": untagged("${ let a = nope }${a}") }, "nope")
+    root.compiler.AssertHasMessage({ "untagged.baml": untagged("${ own a = nope }${a}") }, "nope")
 }
 
 test "nullable interpolation keeps original diagnostic and suppresses synthetic call noise" {
-    let files = {
+    own files = {
         "main.baml": `
             function G(a: string?) -> string {
-              let s = \`\${a}\`;
+              own s = \`\${a}\`;
               s
             }
         `,
@@ -113,12 +113,4 @@ test "prompt empty interpolation reports a successful warning" {
         { "untagged.baml": untagged("x${}y") },
         "empty interpolation",
     )
-}
-
-test "const for binding reaches the ordinary const-to-let advisory" {
-    let files = { "prompt.baml": prompt("${for (const x in [1, 2])}${x}${endfor}") };
-    root.compiler.AssertSuccessHasMessage(files, "treated like `let`");
-    root.compiler.AssertSuccessLacksMessage(files, "unexpected");
-    root.compiler.AssertSuccessLacksMessage(files, "unclosed");
-    root.compiler.AssertSuccessLacksMessage(files, "stray")
 }

@@ -2,7 +2,7 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function f() -> Point {
-    let o = Point {
+    own o = Point {
         x: foo(
             a, // c
             b,

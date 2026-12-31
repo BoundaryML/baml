@@ -24,7 +24,7 @@ class OaAliased {
 }
 
 function oa_class_field(x: OaDog?, s: string, maybe: string?) -> void throws never {
-    let read = x?.name;
+    own read = x?.name;
      // ^^^^ string | null
     x?.name = s;
     x?.name = null;

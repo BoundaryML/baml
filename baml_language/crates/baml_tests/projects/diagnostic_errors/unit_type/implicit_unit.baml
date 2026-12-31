@@ -41,7 +41,7 @@ function body_int_after_unit() -> int {
 }
 
 function block_bound() -> int {
-  let x: int? = { side(); };
+  own x: int? = { side(); };
   1
 }
 
@@ -50,7 +50,7 @@ function block_argument() -> int {
 }
 
 function lambda_body() -> int {
-  let f = () -> int? { side(); };
+  own f = () -> int? { side(); };
   1
 }
 
@@ -72,13 +72,13 @@ function lone_if_body(c: bool) -> int? {
 }
 
 function lone_if_bound(c: bool) -> int {
-  let x: int? = if (c) { side(); };
+  own x: int? = if (c) { side(); };
   1
 }
 
 // The branch's value is not what is reported: the `if` itself is refused.
 function lone_if_with_value(c: bool) -> int {
-  let x: int? = if (c) { 1 };
+  own x: int? = if (c) { 1 };
   2
 }
 

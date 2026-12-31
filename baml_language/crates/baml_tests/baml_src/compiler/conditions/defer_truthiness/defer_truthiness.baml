@@ -1,11 +1,11 @@
 function compile(source: string) -> reflect.Package {
-    let package = reflect.Package.compile({ "main.baml": source });
+    own package = reflect.Package.compile({ "main.baml": source });
     assert.equal(package.diagnostics().length(), 0);
     package
 }
 
 test "deferred writes do not change conditions at registration" {
-    let package = compile(
+    own package = compile(
         `
             function main(flag: bool) -> int {
                 defer { flag = true; }
@@ -13,19 +13,19 @@ test "deferred writes do not change conditions at registration" {
             }
         `,
     );
-    let main = package.get_function<(bool) -> int>("root.main");
+    own main = package.get_function<(bool) -> int>("root.main");
     assert.equal(main(false), 0);
     assert.equal(main(true), 1);
 }
 
 test "deferred conditions do not use registration time facts" {
-    let package = compile(
+    own package = compile(
         `
             class Observed { value: int }
             function main() -> int {
-                let flag = true;
+                own flag = true;
                 flag = true;
-                let observed = Observed { value: 0 };
+                own observed = Observed { value: 0 };
                 {
                     defer {
                         if (flag) { observed.value = 1; } else { observed.value = 2; }
@@ -36,12 +36,12 @@ test "deferred conditions do not use registration time facts" {
             }
         `,
     );
-    let main = package.get_function<() -> int>("root.main");
+    own main = package.get_function<() -> int>("root.main");
     assert.equal(main(), 2);
 }
 
 test "nested scope deferred writes invalidate outer local facts" {
-    let package = compile(
+    own package = compile(
         `
             function main(flag: bool) -> int {
                 flag = true;
@@ -50,7 +50,7 @@ test "nested scope deferred writes invalidate outer local facts" {
             }
         `,
     );
-    let main = package.get_function<(bool) -> int>("root.main");
+    own main = package.get_function<(bool) -> int>("root.main");
     assert.equal(main(true), 0);
 }
 
@@ -76,7 +76,7 @@ test "tail less block with diverging defer still has never type" {
 }
 
 test "deferred writes in both branches stay invalidated after merging" {
-    let package = compile(
+    own package = compile(
         `
             function main(flag: bool, branch: bool) -> int {
                 flag = true;
@@ -89,13 +89,13 @@ test "deferred writes in both branches stay invalidated after merging" {
             }
         `,
     );
-    let main = package.get_function<(bool, bool) -> int>("root.main");
+    own main = package.get_function<(bool, bool) -> int>("root.main");
     assert.equal(main(true, true), 2);
     assert.equal(main(true, false), 2);
 }
 
 test "defer registration preserves current facts until scope exit" {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "main.baml": `
                 function main(flag: bool) -> int {
@@ -106,16 +106,16 @@ test "defer registration preserves current facts until scope exit" {
             `,
         },
     );
-    let diagnostics = package.diagnostics();
+    own diagnostics = package.diagnostics();
     assert.equal(diagnostics.length(), 1);
     assert.equal(diagnostics[0].code, "E0167");
     assert.is_true(diagnostics[0].headline.includes("always falsy"));
-    let main = package.get_function<(bool) -> int>("root.main");
+    own main = package.get_function<(bool) -> int>("root.main");
     assert.equal(main(true), 0);
 }
 
 test "catch arm deferred writes invalidate outer local facts" {
-    let package = compile(
+    own package = compile(
         `
             function main(flag: bool) -> int {
                 flag = true;
@@ -126,12 +126,12 @@ test "catch arm deferred writes invalidate outer local facts" {
             }
         `,
     );
-    let main = package.get_function<(bool) -> int>("root.main");
+    own main = package.get_function<(bool) -> int>("root.main");
     assert.equal(main(true), 0);
 }
 
 test "match arm deferred writes invalidate outer local facts" {
-    let package = compile(
+    own package = compile(
         `
             function main(flag: bool, branch: bool) -> int {
                 flag = true;
@@ -143,13 +143,13 @@ test "match arm deferred writes invalidate outer local facts" {
             }
         `,
     );
-    let main = package.get_function<(bool, bool) -> int>("root.main");
+    own main = package.get_function<(bool, bool) -> int>("root.main");
     assert.equal(main(true, true), 0);
     assert.equal(main(true, false), 1);
 }
 
 test "break does not apply false loop facts after deferred writes" {
-    let package = compile(
+    own package = compile(
         `
             class Marker {}
             function main(value: Marker?) -> bool {
@@ -162,6 +162,6 @@ test "break does not apply false loop facts after deferred writes" {
             function run() -> bool { main(Marker {}) }
         `,
     );
-    let run = package.get_function<() -> bool>("root.run");
+    own run = package.get_function<() -> bool>("root.run");
     assert.is_true(run());
 }

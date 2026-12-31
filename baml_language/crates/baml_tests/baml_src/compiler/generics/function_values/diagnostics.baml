@@ -7,16 +7,16 @@ test "bare generic function binding reports both concrete fixes" {
                 function identity<T>(value: T) -> T { value }
 
                 function polymorphic_value_examples() -> string[] {
-                    let copy = identity;
-                    let number = copy(7);
-                    let word = copy("eight");
+                    own copy = identity;
+                    own number = copy(7);
+                    own word = copy("eight");
                     [number.to_string(), word]
                 }
             `,
         },
         root.compiler.ExactDiagnostic {
             code: "E0001",
-            message: "generic function `identity` needs concrete type arguments before it can be stored in `copy`. Specialize it explicitly, for example `identity<int>`. Or write the concrete function type after the binding name: `let copy: (value: int) -> int throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument",
+            message: "generic function `identity` needs concrete type arguments before it can be stored in `copy`. Specialize it explicitly, for example `identity<int>`. Or write the concrete function type after the binding name: `own copy: (value: int) -> int throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument",
         },
     )
 }
@@ -29,14 +29,14 @@ test "multiple generic parameters produce an arity-correct diagnostic" {
             "case.baml": `
                 function project<A, B>(first: A, second: B, fallback: B) -> B { second }
                 function demo() -> bool {
-                    let project_value = project;
+                    own project_value = project;
                     true
                 }
             `,
         },
         root.compiler.ExactDiagnostic {
             code: "E0001",
-            message: "generic function `project` needs concrete type arguments before it can be stored in `project_value`. Specialize it explicitly, for example `project<int, int>`. Or write the concrete function type after the binding name: `let project_value: (first: int, second: int, fallback: int) -> int throws never = project`. Calling `project(...)` directly works only when that call's arguments or expected result determine every type argument",
+            message: "generic function `project` needs concrete type arguments before it can be stored in `project_value`. Specialize it explicitly, for example `project<int, int>`. Or write the concrete function type after the binding name: `own project_value: (first: int, second: int, fallback: int) -> int throws never = project`. Calling `project(...)` directly works only when that call's arguments or expected result determine every type argument",
         },
     )
 }
@@ -50,14 +50,14 @@ test "bounded generic diagnostic does not invent invalid type arguments" {
             "case.baml": `
                 function bounded<A, B extends baml.ops.Compare>(first: A, second: B) -> A { first }
                 function demo() -> bool {
-                    let bounded_value = bounded;
+                    own bounded_value = bounded;
                     true
                 }
             `,
         },
         root.compiler.ExactDiagnostic {
             code: "E0001",
-            message: "generic function `bounded` needs concrete type arguments before it can be stored in `bounded_value`. Specialize it explicitly by choosing concrete types for A, B; each type must satisfy its declared bounds. Or write the concrete function type after the binding name, using `(first: A, second: B) -> A throws never` as the shape and replacing A, B with the types you want: `let bounded_value: ... = bounded`. Calling `bounded(...)` directly works only when that call's arguments or expected result determine every type argument",
+            message: "generic function `bounded` needs concrete type arguments before it can be stored in `bounded_value`. Specialize it explicitly by choosing concrete types for A, B; each type must satisfy its declared bounds. Or write the concrete function type after the binding name, using `(first: A, second: B) -> A throws never` as the shape and replacing A, B with the types you want: `own bounded_value: ... = bounded`. Calling `bounded(...)` directly works only when that call's arguments or expected result determine every type argument",
         },
     )
 }
@@ -88,14 +88,14 @@ test "erased reflection function type does not specialize a generic value" {
             "case.baml": `
                 function ident<T>(x: T) -> T throws never { x }
                 function demo() -> bool {
-                    let f: reflect.AnyFunction = ident;
+                    own f: reflect.AnyFunction = ident;
                     true
                 }
             `,
         },
         root.compiler.ExactDiagnostic {
             code: "E0001",
-            message: "cannot determine every type argument for generic function `ident` from the expected function type. Specialize it explicitly, for example `ident<int>`. Or write the concrete function type after the binding name: `let f: (x: int) -> int throws never = ident`. Calling `ident(...)` directly works only when that call's arguments or expected result determine every type argument",
+            message: "cannot determine every type argument for generic function `ident` from the expected function type. Specialize it explicitly, for example `ident<int>`. Or write the concrete function type after the binding name: `own f: (x: int) -> int throws never = ident`. Calling `ident(...)` directly works only when that call's arguments or expected result determine every type argument",
         },
     )
 }
@@ -109,8 +109,8 @@ test "multiple bare bindings report distinct ordered diagnostics" {
             "case.baml": `
                 function identity<T>(value: T) -> T { value }
                 function demo() -> bool {
-                    let first = identity;
-                    let second = identity;
+                    own first = identity;
+                    own second = identity;
                     true
                 }
             `,
@@ -118,11 +118,11 @@ test "multiple bare bindings report distinct ordered diagnostics" {
         [
             root.compiler.ExactDiagnostic {
                 code: "E0001",
-                message: "generic function `identity` needs concrete type arguments before it can be stored in `first`. Specialize it explicitly, for example `identity<int>`. Or write the concrete function type after the binding name: `let first: (value: int) -> int throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument",
+                message: "generic function `identity` needs concrete type arguments before it can be stored in `first`. Specialize it explicitly, for example `identity<int>`. Or write the concrete function type after the binding name: `own first: (value: int) -> int throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument",
             },
             root.compiler.ExactDiagnostic {
                 code: "E0001",
-                message: "generic function `identity` needs concrete type arguments before it can be stored in `second`. Specialize it explicitly, for example `identity<int>`. Or write the concrete function type after the binding name: `let second: (value: int) -> int throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument",
+                message: "generic function `identity` needs concrete type arguments before it can be stored in `second`. Specialize it explicitly, for example `identity<int>`. Or write the concrete function type after the binding name: `own second: (value: int) -> int throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument",
             },
         ],
     )

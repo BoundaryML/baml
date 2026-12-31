@@ -1,6 +1,6 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "errors(\"function f(xs: int[], m: map<string, int>) -> int {\\n  let a = (...xs);\\n  let b = ...xs;\\n  let c = if (true) { ...m } else { m };\\n  let d = [..xs];\\n  1\\n}\\n\")"
+expression: "errors(\"function f(xs: int[], m: map<string, int>) -> int {\\n  own a = (...xs);\\n  own b = ...xs;\\n  own c = if (true) { ...m } else { m };\\n  own d = [..xs];\\n  1\\n}\\n\")"
 ---
 UnexpectedToken { expected: "expression", found: "'...'", range: 63..66 }
 UnexpectedToken { expected: "')'", found: "'...'", range: 63..66 }

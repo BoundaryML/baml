@@ -127,9 +127,9 @@ class ModelUsage {
 /// The usage `calls` reported, summed per model, in the order models first
 /// appear. A turn's total is `call_usage(turn.all_calls())`.
 function call_usage(calls: ModelCall[]) -> ModelUsage[] {
-    let out: ModelUsage[] = [];
-    for (let call in calls) {
-        if let u: Usage = call.usage {
+    own out: ModelUsage[] = [];
+    for (own call in calls) {
+        if own u: Usage = call.usage {
             merge_usage(out, [
                 ModelUsage {
                     resolved_model: call.resolved_model,
@@ -152,12 +152,12 @@ function usage_for(usage: ModelUsage[], model: ModelKey) -> Usage? {
 /// list. A nullable count stays null only when both sides are null. `into`
 /// keeps one entry per model, in the order models first appear.
 function merge_usage(into: ModelUsage[], from: ModelUsage[]) -> void {
-    for (let added in from) {
-        let existing = into.find((entry: ModelUsage) -> bool {
+    for (own added in from) {
+        own existing = into.find((entry: ModelUsage) -> bool {
             entry.resolved_model == added.resolved_model
         });
         match (existing) {
-            let entry: ModelUsage => {
+            own entry: ModelUsage => {
                 entry.usage = _sum_usage(entry.usage, added.usage);
                 null
             },
@@ -243,11 +243,11 @@ type Event = RunStarted
     | FinalProduced;
 
 /// Wrap a listener so a listener error can never fail or alter a run.
-/// A null listener stays null; callers `if let` and skip emission entirely.
+/// A null listener stays null; callers `if own` and skip emission entirely.
 /// `E` accepts fallible listeners (host callables included); the wrapper
 /// swallows whatever they throw, hence the `throws never` on the returned type.
 function guard<E>(listener: ((Event) -> void throws E)?) -> ((Event) -> void throws never)? {
-    if let cb: (Event) -> void throws E = listener {
+    if own cb: (Event) -> void throws E = listener {
         (e: Event) -> void {
             cb(e) catch_all (err) {
                 _ => {},

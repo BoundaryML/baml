@@ -151,7 +151,7 @@ fn declared_fn_name(func: &RawFunctionObject) -> Option<String> {
         FunctionIdentity::Lambda { .. }
         | FunctionIdentity::TaggedTemplateBody { .. }
         | FunctionIdentity::Init
-        | FunctionIdentity::InitLet(_)
+        | FunctionIdentity::InitGlobal(_)
         | FunctionIdentity::InitText => None,
     }
 }

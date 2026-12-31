@@ -31,16 +31,16 @@ function EchoOuter(o: Outer) -> Outer {
 }
 
 function SumList(xs: int[]) -> int {
-  let total = 0;
-  for (let x in xs) {
+  own total = 0;
+  for (own x in xs) {
     total = total + x;
   }
   total
 }
 
 function Doubles(m: map<string, int>) -> map<string, int> {
-  let out: map<string, int> = {};
-  for (let k in m.keys()) {
+  own out: map<string, int> = {};
+  for (own k in m.keys()) {
     out[k] = m[k] * 2;
   }
   out
@@ -59,7 +59,7 @@ function Thrower(n: int) -> int throws Boom {
 }
 
 function Panicker(n: int) -> int {
-  let xs = [1, 2];
+  own xs = [1, 2];
   n / 0
 }
 

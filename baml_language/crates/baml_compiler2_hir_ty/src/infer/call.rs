@@ -149,7 +149,7 @@ impl InferenceContext<'_> {
                 .lang_decl(baml_base::LangPackage::Reflect, &["class"], "PendingType")
                 .is_some_and(|pending| pending == *name));
         if pending_type {
-            self.report_error(operand, TirTypeError::LetTypePendingOperand);
+            self.report_error(operand, TirTypeError::TypeBindingPendingOperand);
             return;
         }
         // The operand contract is `reflect.Type | reflect.TypeView`: a kind
@@ -454,7 +454,7 @@ impl InferenceContext<'_> {
         let qualified = segments
             .split_last()
             .filter(|(_, qualifier)| !qualifier.is_empty());
-        let names_item = !local || self.qualified_path_root_is_top_level_let(segments);
+        let names_item = !local || self.qualified_path_root_is_global(segments);
         // `IqDescribable.describe(t)`: `Self`'s implements-bound becomes an
         // obligation the argument discharges.
         if names_item

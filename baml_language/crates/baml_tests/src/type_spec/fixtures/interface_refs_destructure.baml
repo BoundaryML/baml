@@ -18,8 +18,8 @@ class IqThing {
 }
 
 function iq_ref(t: IqThing) -> string throws never {
-    let describe = IqDescribable.describe;
-    let s = describe(t);
+    own describe = IqDescribable.describe;
+    own s = describe(t);
      // ^ string
     s
 }
@@ -40,7 +40,7 @@ class IqDog {
 
 function iq_destructure(a: IqAnimal) -> string throws never {
     match (a) {
-        IqAnimal { name } => name
+        own IqAnimal { name } => name
     }
 }
 

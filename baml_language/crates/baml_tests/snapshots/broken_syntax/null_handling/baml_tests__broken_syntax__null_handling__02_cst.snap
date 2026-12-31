@@ -197,8 +197,8 @@ SourceFile@343..9650
           token: Word "string" @924..930
     body: Block@931..2436
       l: LBrace "{" @931..932
-      stmts: LetStmt@1010..1028
-        introducer: Let "let" @1010..1013
+      stmts: BindingStmt@1010..1028
+        introducer: Own "own" @1010..1013
         pattern: BindingPattern@1014..1016
           name: Name@1014..1016
             token: Word "a1" @1014..1016
@@ -211,8 +211,8 @@ SourceFile@343..9650
           name: Name@1025..1027
             token: Word "id" @1025..1027
         semi: Semicolon ";" @1027..1028
-      stmts: LetStmt@1058..1087
-        introducer: Let "let" @1058..1061
+      stmts: BindingStmt@1058..1087
+        introducer: Own "own" @1058..1061
         pattern: BindingPattern@1062..1064
           name: Name@1062..1064
             token: Word "a2" @1062..1064
@@ -229,8 +229,8 @@ SourceFile@343..9650
           name: Name@1082..1086
             token: Word "name" @1082..1086
         semi: Semicolon ";" @1086..1087
-      stmts: LetStmt@1123..1163
-        introducer: Let "let" @1123..1126
+      stmts: BindingStmt@1123..1163
+        introducer: Own "own" @1123..1126
         pattern: BindingPattern@1127..1129
           name: Name@1127..1129
             token: Word "a3" @1127..1129
@@ -251,8 +251,8 @@ SourceFile@343..9650
           name: Name@1156..1162
             token: Word "street" @1156..1162
         semi: Semicolon ";" @1162..1163
-      stmts: LetStmt@1324..1352
-        introducer: Let "let" @1324..1327
+      stmts: BindingStmt@1324..1352
+        introducer: Own "own" @1324..1327
         pattern: BindingPattern@1328..1330
           name: Name@1328..1330
             token: Word "a4" @1328..1330
@@ -269,8 +269,8 @@ SourceFile@343..9650
           name: Name@1347..1351
             token: Word "name" @1347..1351
         semi: Semicolon ";" @1351..1352
-      stmts: LetStmt@1402..1440
-        introducer: Let "let" @1402..1405
+      stmts: BindingStmt@1402..1440
+        introducer: Own "own" @1402..1405
         pattern: BindingPattern@1406..1408
           name: Name@1406..1408
             token: Word "a5" @1406..1408
@@ -291,8 +291,8 @@ SourceFile@343..9650
           name: Name@1433..1439
             token: Word "street" @1433..1439
         semi: Semicolon ";" @1439..1440
-      stmts: LetStmt@1603..1642
-        introducer: Let "let" @1603..1606
+      stmts: BindingStmt@1603..1642
+        introducer: Own "own" @1603..1606
         pattern: BindingPattern@1607..1609
           name: Name@1607..1609
             token: Word "a6" @1607..1609
@@ -313,8 +313,8 @@ SourceFile@343..9650
           name: Name@1635..1641
             token: Word "street" @1635..1641
         semi: Semicolon ";" @1641..1642
-      stmts: LetStmt@1731..1761
-        introducer: Let "let" @1731..1734
+      stmts: BindingStmt@1731..1761
+        introducer: Own "own" @1731..1734
         pattern: BindingPattern@1735..1737
           name: Name@1735..1737
             token: Word "a7" @1735..1737
@@ -334,8 +334,8 @@ SourceFile@343..9650
           name: Name@1756..1760
             token: Word "name" @1756..1760
         semi: Semicolon ";" @1760..1761
-      stmts: LetStmt@1831..1862
-        introducer: Let "let" @1831..1834
+      stmts: BindingStmt@1831..1862
+        introducer: Own "own" @1831..1834
         pattern: BindingPattern@1835..1837
           name: Name@1835..1837
             token: Word "a8" @1835..1837
@@ -355,8 +355,8 @@ SourceFile@343..9650
               token: Word "name" @1856..1860
           r: RParen ")" @1860..1861
         semi: Semicolon ";" @1861..1862
-      stmts: LetStmt@1918..1955
-        introducer: Let "let" @1918..1921
+      stmts: BindingStmt@1918..1955
+        introducer: Own "own" @1918..1921
         pattern: BindingPattern@1922..1924
           name: Name@1922..1924
             token: Word "a9" @1922..1924
@@ -377,8 +377,8 @@ SourceFile@343..9650
           name: Name@1951..1954
             token: Word "zip" @1951..1954
         semi: Semicolon ";" @1954..1955
-      stmts: LetStmt@2016..2042
-        introducer: Let "let" @2016..2019
+      stmts: BindingStmt@2016..2042
+        introducer: Own "own" @2016..2019
         pattern: BindingPattern@2020..2023
           name: Name@2020..2023
             token: Word "a10" @2020..2023
@@ -492,8 +492,8 @@ SourceFile@343..9650
           token: Null "null" @2588..2592
     body: Block@2593..2646
       l: LBrace "{" @2593..2594
-      stmts: LetStmt@2599..2644
-        introducer: Let "let" @2599..2602
+      stmts: BindingStmt@2599..2644
+        introducer: Own "own" @2599..2602
         pattern: BindingPattern@2603..2606
           name: Name@2603..2606
             token: Word "a11" @2603..2606
@@ -585,8 +585,8 @@ SourceFile@343..9650
           token: Word "int" @2958..2961
     body: Block@2962..4405
       l: LBrace "{" @2962..2963
-      stmts: LetStmt@3048..3068
-        introducer: Let "let" @3048..3051
+      stmts: BindingStmt@3048..3068
+        introducer: Own "own" @3048..3051
         pattern: BindingPattern@3052..3054
           name: Name@3052..3054
             token: Word "b1" @3052..3054
@@ -601,8 +601,8 @@ SourceFile@343..9650
             token: Integer "0" @3065..3066
           r: RBracket "]" @3066..3067
         semi: Semicolon ";" @3067..3068
-      stmts: LetStmt@3118..3147
-        introducer: Let "let" @3118..3121
+      stmts: BindingStmt@3118..3147
+        introducer: Own "own" @3118..3121
         pattern: BindingPattern@3122..3124
           name: Name@3122..3124
             token: Word "b2" @3122..3124
@@ -621,8 +621,8 @@ SourceFile@343..9650
             token: Integer "0" @3144..3145
           r: RBracket "]" @3145..3146
         semi: Semicolon ";" @3146..3147
-      stmts: LetStmt@3234..3269
-        introducer: Let "let" @3234..3237
+      stmts: BindingStmt@3234..3269
+        introducer: Own "own" @3234..3237
         pattern: BindingPattern@3238..3240
           name: Name@3238..3240
             token: Word "b3" @3238..3240
@@ -645,8 +645,8 @@ SourceFile@343..9650
           name: Name@3263..3268
             token: Word "value" @3263..3268
         semi: Semicolon ";" @3268..3269
-      stmts: LetStmt@3312..3353
-        introducer: Let "let" @3312..3315
+      stmts: BindingStmt@3312..3353
+        introducer: Own "own" @3312..3315
         pattern: BindingPattern@3316..3318
           name: Name@3316..3318
             token: Word "b4" @3316..3318
@@ -673,8 +673,8 @@ SourceFile@343..9650
           name: Name@3347..3352
             token: Word "value" @3347..3352
         semi: Semicolon ";" @3352..3353
-      stmts: LetStmt@3388..3415
-        introducer: Let "let" @3388..3391
+      stmts: BindingStmt@3388..3415
+        introducer: Own "own" @3388..3391
         pattern: BindingPattern@3392..3394
           name: Name@3392..3394
             token: Word "b5" @3392..3394
@@ -689,8 +689,8 @@ SourceFile@343..9650
             token: String "\"total\"" @3406..3413
           r: RBracket "]" @3413..3414
         semi: Semicolon ";" @3414..3415
-      stmts: LetStmt@3441..3473
-        introducer: Let "let" @3441..3444
+      stmts: BindingStmt@3441..3473
+        introducer: Own "own" @3441..3444
         pattern: BindingPattern@3445..3447
           name: Name@3445..3447
             token: Word "b6" @3445..3447
@@ -709,8 +709,8 @@ SourceFile@343..9650
             token: String "\"main\"" @3465..3471
           r: RBracket "]" @3471..3472
         semi: Semicolon ";" @3472..3473
-      stmts: LetStmt@3526..3564
-        introducer: Let "let" @3526..3529
+      stmts: BindingStmt@3526..3564
+        introducer: Own "own" @3526..3529
         pattern: BindingPattern@3530..3532
           name: Name@3530..3532
             token: Word "b7" @3530..3532
@@ -733,8 +733,8 @@ SourceFile@343..9650
           name: Name@3558..3563
             token: Word "value" @3558..3563
         semi: Semicolon ";" @3563..3564
-      stmts: LetStmt@3640..3671
-        introducer: Let "let" @3640..3643
+      stmts: BindingStmt@3640..3671
+        introducer: Own "own" @3640..3643
         pattern: BindingPattern@3644..3646
           name: Name@3644..3646
             token: Word "b8" @3644..3646
@@ -756,8 +756,8 @@ SourceFile@343..9650
             token: Integer "0" @3668..3669
           r: RBracket "]" @3669..3670
         semi: Semicolon ";" @3670..3671
-      stmts: LetStmt@3676..3710
-        introducer: Let "let" @3676..3679
+      stmts: BindingStmt@3676..3710
+        introducer: Own "own" @3676..3679
         pattern: BindingPattern@3680..3682
           name: Name@3680..3682
             token: Word "b9" @3680..3682
@@ -783,8 +783,8 @@ SourceFile@343..9650
             l: LParen "(" @3707..3708
             r: RParen ")" @3708..3709
         semi: Semicolon ";" @3709..3710
-      stmts: LetStmt@3802..3842
-        introducer: Let "let" @3802..3805
+      stmts: BindingStmt@3802..3842
+        introducer: Own "own" @3802..3805
         pattern: BindingPattern@3806..3809
           name: Name@3806..3809
             token: Word "b10" @3806..3809
@@ -808,8 +808,8 @@ SourceFile@343..9650
               token: Word "value" @3835..3840
           r: RBracket "]" @3840..3841
         semi: Semicolon ";" @3841..3842
-      stmts: LetStmt@3891..3935
-        introducer: Let "let" @3891..3894
+      stmts: BindingStmt@3891..3935
+        introducer: Own "own" @3891..3894
         pattern: BindingPattern@3895..3898
           name: Name@3895..3898
             token: Word "b11" @3895..3898
@@ -840,8 +840,8 @@ SourceFile@343..9650
               token: Integer "0" @3932..3933
           r: RBracket "]" @3933..3934
         semi: Semicolon ";" @3934..3935
-      stmts: LetStmt@3989..4017
-        introducer: Let "let" @3989..3992
+      stmts: BindingStmt@3989..4017
+        introducer: Own "own" @3989..3992
         pattern: BindingPattern@3993..3996
           name: Name@3993..3996
             token: Word "b12" @3993..3996
@@ -996,8 +996,8 @@ SourceFile@343..9650
           token: Null "null" @4559..4563
     body: Block@4564..4600
       l: LBrace "{" @4564..4565
-      stmts: LetStmt@4570..4598
-        introducer: Let "let" @4570..4573
+      stmts: BindingStmt@4570..4598
+        introducer: Own "own" @4570..4573
         pattern: BindingPattern@4574..4577
           name: Name@4574..4577
             token: Word "b13" @4574..4577
@@ -1076,8 +1076,8 @@ SourceFile@343..9650
           token: Word "string" @4886..4892
     body: Block@4893..5815
       l: LBrace "{" @4893..4894
-      stmts: LetStmt@4990..5014
-        introducer: Let "let" @4990..4993
+      stmts: BindingStmt@4990..5014
+        introducer: Own "own" @4990..4993
         pattern: BindingPattern@4994..4996
           name: Name@4994..4996
             token: Word "c1" @4994..4996
@@ -1094,8 +1094,8 @@ SourceFile@343..9650
                 token: Integer "42" @5010..5012
             r: RParen ")" @5012..5013
         semi: Semicolon ";" @5013..5014
-      stmts: LetStmt@5096..5127
-        introducer: Let "let" @5096..5099
+      stmts: BindingStmt@5096..5127
+        introducer: Own "own" @5096..5099
         pattern: BindingPattern@5100..5102
           name: Name@5100..5102
             token: Word "c2" @5100..5102
@@ -1116,8 +1116,8 @@ SourceFile@343..9650
           name: Name@5120..5126
             token: Word "length" @5120..5126
         semi: Semicolon ";" @5126..5127
-      stmts: LetStmt@5321..5354
-        introducer: Let "let" @5321..5324
+      stmts: BindingStmt@5321..5354
+        introducer: Own "own" @5321..5324
         pattern: BindingPattern@5325..5327
           name: Name@5325..5327
             token: Word "c3" @5325..5327
@@ -1141,8 +1141,8 @@ SourceFile@343..9650
           name: Name@5347..5353
             token: Word "length" @5347..5353
         semi: Semicolon ";" @5353..5354
-      stmts: LetStmt@5420..5440
-        introducer: Let "let" @5420..5423
+      stmts: BindingStmt@5420..5440
+        introducer: Own "own" @5420..5423
         pattern: BindingPattern@5424..5426
           name: Name@5424..5426
             token: Word "c4" @5424..5426
@@ -1159,8 +1159,8 @@ SourceFile@343..9650
                 token: Integer "42" @5436..5438
             r: RParen ")" @5438..5439
         semi: Semicolon ";" @5439..5440
-      stmts: LetStmt@5503..5528
-        introducer: Let "let" @5503..5506
+      stmts: BindingStmt@5503..5528
+        introducer: Own "own" @5503..5506
         pattern: BindingPattern@5507..5509
           name: Name@5507..5509
             token: Word "c5" @5507..5509
@@ -1232,8 +1232,8 @@ SourceFile@343..9650
           token: Word "string" @6075..6081
     body: Block@6082..7698
       l: LBrace "{" @6082..6083
-      stmts: LetStmt@6151..6195
-        introducer: Let "let" @6151..6154
+      stmts: BindingStmt@6151..6195
+        introducer: Own "own" @6151..6154
         pattern: BindingPattern@6155..6157
           name: Name@6155..6157
             token: Word "d1" @6155..6157
@@ -1255,8 +1255,8 @@ SourceFile@343..9650
           rhs: StringLit@6183..6194
             token: String "\"Anonymous\"" @6183..6194
         semi: Semicolon ";" @6194..6195
-      stmts: LetStmt@6230..6306
-        introducer: Let "let" @6230..6233
+      stmts: BindingStmt@6230..6306
+        introducer: Own "own" @6230..6233
         pattern: BindingPattern@6234..6236
           name: Name@6234..6236
             token: Word "d2" @6234..6236
@@ -1296,8 +1296,8 @@ SourceFile@343..9650
           rhs: StringLit@6296..6305
             token: String "\"Unknown\"" @6296..6305
         semi: Semicolon ";" @6305..6306
-      stmts: LetStmt@6374..6423
-        introducer: Let "let" @6374..6377
+      stmts: BindingStmt@6374..6423
+        introducer: Own "own" @6374..6377
         pattern: BindingPattern@6378..6388
           name: Name@6378..6380
             token: Word "d3" @6378..6380
@@ -1325,8 +1325,8 @@ SourceFile@343..9650
             head: Name@6414..6422
               token: Word "fallback" @6414..6422
         semi: Semicolon ";" @6422..6423
-      stmts: LetStmt@6473..6542
-        introducer: Let "let" @6473..6476
+      stmts: BindingStmt@6473..6542
+        introducer: Own "own" @6473..6476
         pattern: BindingPattern@6477..6488
           name: Name@6477..6479
             token: Word "d4" @6477..6479
@@ -1368,8 +1368,8 @@ SourceFile@343..9650
             name: Name@6538..6541
               token: Word "zip" @6538..6541
         semi: Semicolon ";" @6541..6542
-      stmts: LetStmt@6575..6616
-        introducer: Let "let" @6575..6578
+      stmts: BindingStmt@6575..6616
+        introducer: Own "own" @6575..6578
         pattern: BindingPattern@6579..6581
           name: Name@6579..6581
             token: Word "d5" @6579..6581
@@ -1397,8 +1397,8 @@ SourceFile@343..9650
           rhs: LiteralExpr@6614..6615
             token: Integer "0" @6614..6615
         semi: Semicolon ";" @6615..6616
-      stmts: LetStmt@6823..6864
-        introducer: Let "let" @6823..6826
+      stmts: BindingStmt@6823..6864
+        introducer: Own "own" @6823..6826
         pattern: BindingPattern@6827..6829
           name: Name@6827..6829
             token: Word "d6" @6827..6829
@@ -1455,8 +1455,8 @@ SourceFile@343..9650
           rhs: StringLit@7042..7053
             token: String "\"no street\"" @7042..7053
         semi: Semicolon ";" @7053..7054
-      stmts: LetStmt@7338..7381
-        introducer: Let "let" @7338..7341
+      stmts: BindingStmt@7338..7381
+        introducer: Own "own" @7338..7341
         pattern: BindingPattern@7342..7344
           name: Name@7342..7344
             token: Word "d7" @7342..7344
@@ -1482,8 +1482,8 @@ SourceFile@343..9650
                 token: Word "fallback" @7371..7379
           r: RParen ")" @7379..7380
         semi: Semicolon ";" @7380..7381
-      stmts: LetStmt@7445..7465
-        introducer: Let "let" @7445..7448
+      stmts: BindingStmt@7445..7465
+        introducer: Own "own" @7445..7448
         pattern: BindingPattern@7449..7451
           name: Name@7449..7451
             token: Word "d8" @7449..7451
@@ -1497,8 +1497,8 @@ SourceFile@343..9650
           rhs: LiteralExpr@7463..7464
             token: Integer "0" @7463..7464
         semi: Semicolon ";" @7464..7465
-      stmts: LetStmt@7526..7563
-        introducer: Let "let" @7526..7529
+      stmts: BindingStmt@7526..7563
+        introducer: Own "own" @7526..7529
         pattern: BindingPattern@7530..7532
           name: Name@7530..7532
             token: Word "d9" @7530..7532
@@ -1520,8 +1520,8 @@ SourceFile@343..9650
           rhs: LiteralExpr@7558..7562
             token: Null "null" @7558..7562
         semi: Semicolon ";" @7562..7563
-      stmts: LetStmt@7635..7680
-        introducer: Let "let" @7635..7638
+      stmts: BindingStmt@7635..7680
+        introducer: Own "own" @7635..7638
         pattern: BindingPattern@7639..7642
           name: Name@7639..7642
             token: Word "d10" @7639..7642
@@ -1599,8 +1599,8 @@ SourceFile@343..9650
           token: Word "string" @7968..7974
     body: Block@7975..9459
       l: LBrace "{" @7975..7976
-      stmts: LetStmt@8029..8082
-        introducer: Let "let" @8029..8032
+      stmts: BindingStmt@8029..8082
+        introducer: Own "own" @8029..8032
         pattern: BindingPattern@8033..8035
           name: Name@8033..8035
             token: Word "e1" @8033..8035
@@ -1626,8 +1626,8 @@ SourceFile@343..9650
           rhs: StringLit@8072..8081
             token: String "\"unknown\"" @8072..8081
         semi: Semicolon ";" @8081..8082
-      stmts: LetStmt@8157..8201
-        introducer: Let "let" @8157..8160
+      stmts: BindingStmt@8157..8201
+        introducer: Own "own" @8157..8160
         pattern: BindingPattern@8161..8163
           name: Name@8161..8163
             token: Word "e2" @8161..8163
@@ -1656,8 +1656,8 @@ SourceFile@343..9650
               token: Integer "0" @8198..8199
           r: RBracket "]" @8199..8200
         semi: Semicolon ";" @8200..8201
-      stmts: LetStmt@8259..8363
-        introducer: Let "let" @8259..8262
+      stmts: BindingStmt@8259..8363
+        introducer: Own "own" @8259..8262
         pattern: BindingPattern@8263..8265
           name: Name@8263..8265
             token: Word "e3" @8263..8265
@@ -1767,8 +1767,8 @@ SourceFile@343..9650
           rhs: LiteralExpr@8554..8555
             token: Integer "1" @8554..8555
         semi: Semicolon ";" @8555..8556
-      stmts: LetStmt@8608..8675
-        introducer: Let "let" @8608..8611
+      stmts: BindingStmt@8608..8675
+        introducer: Own "own" @8608..8611
         pattern: BindingPattern@8612..8614
           name: Name@8612..8614
             token: Word "e5" @8612..8614
@@ -1814,8 +1814,8 @@ SourceFile@343..9650
           name: Name@8669..8674
             token: Word "value" @8669..8674
         semi: Semicolon ";" @8674..8675
-      stmts: LetStmt@8716..8770
-        introducer: Let "let" @8716..8719
+      stmts: BindingStmt@8716..8770
+        introducer: Own "own" @8716..8719
         pattern: BindingPattern@8720..8722
           name: Name@8720..8722
             token: Word "e6" @8720..8722
@@ -2001,8 +2001,8 @@ SourceFile@343..9650
           token: Null "null" @9603..9607
     body: Block@9608..9650
       l: LBrace "{" @9608..9609
-      stmts: LetStmt@9614..9648
-        introducer: Let "let" @9614..9617
+      stmts: BindingStmt@9614..9648
+        introducer: Own "own" @9614..9617
         pattern: BindingPattern@9618..9620
           name: Name@9618..9620
             token: Word "e4" @9618..9620
