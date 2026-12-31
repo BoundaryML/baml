@@ -35,7 +35,7 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_abi::{
-    HookStepOut, OSWorker, RtPanic, VirtualFrameArgs, WellKnownClass, array_storage_data_ptr,
+    HookStepOut, OSWorker, RtPanic, VirtualFrameArgs, array_storage_data_ptr,
     rust_instance_to_value, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
 };
 use bex2_heap_types::{
@@ -526,32 +526,21 @@ unsafe fn hook_call(
     }
 }
 
-fn is_cancelled_exception(w: &OSWorker, exc: Value) -> bool {
-    let Some(cls) = w.runtime().well_known_class(WellKnownClass::Cancelled) else {
-        return false;
-    };
-    if unsafe { value_layout(exc) } != Some(ObjectLayout::Instance) {
-        return false;
-    }
-    let Some(obj) = exc.as_ptr() else {
-        return false;
-    };
-    let inst = unsafe { obj.cast::<InstanceObject>().as_ref() };
-    *inst.class() == cls
-}
-
-/// Shared resumable exception/value formatter that re-propagates `Cancelled`
+/// Shared resumable exception/value formatter that re-propagates panics (they
+/// skip every ordinary `catch`, so they must not become a JSON error)
 /// and falls back to a fixed message if formatting itself throws.
 enum HookFormatStart {
     Ready(String),
     NeedCall(HookCall, HookExceptionFormatter),
-    Cancelled,
+    /// The exception was a panic and is pending again.
+    Rethrown,
 }
 
 enum HookFormatResume {
     Ready(String),
     NeedCall(HookCall),
-    Cancelled,
+    /// Formatting itself panicked; the panic is pending again.
+    Rethrown,
 }
 
 struct HookExceptionFormatter {
@@ -567,9 +556,9 @@ impl HookExceptionFormatter {
         ctx: Value,
         fallback: &'static str,
     ) -> HookFormatStart {
-        if is_cancelled_exception(w, exc) {
+        if exc.is_panic() {
             w.rethrow_exception(exc, ctx);
-            return HookFormatStart::Cancelled;
+            return HookFormatStart::Rethrown;
         }
         Self::start(w, pool, exc, fallback)
     }
@@ -589,9 +578,9 @@ impl HookExceptionFormatter {
 
     fn resume(&mut self, w: &mut OSWorker, pool: &RootPool, hook_ret: Value) -> HookFormatResume {
         if let Some((exc, ctx)) = w.take_exception() {
-            if is_cancelled_exception(w, exc) {
+            if exc.is_panic() {
                 w.rethrow_exception(exc, ctx);
-                return HookFormatResume::Cancelled;
+                return HookFormatResume::Rethrown;
             }
             return HookFormatResume::Ready(self.fallback.to_string());
         }
@@ -1984,7 +1973,7 @@ impl MapOpDriver {
                     };
                     match fmt.resume(w, pool, ret) {
                         HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
-                        HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
+                        HookFormatResume::Rethrown => return DriverStep::Done(Value::NULL),
                         HookFormatResume::Ready(k_str) => {
                             w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
                             return DriverStep::Done(Value::NULL);
@@ -2019,7 +2008,7 @@ impl MapOpDriver {
                         self.phase = MapOpPhase::FormatMissingKey(fmt);
                         DriverStep::Call(c)
                     }
-                    HookFormatStart::Cancelled => DriverStep::Done(Value::NULL),
+                    HookFormatStart::Rethrown => DriverStep::Done(Value::NULL),
                 }
             }
             _ => unreachable!(),
@@ -2630,7 +2619,7 @@ impl JsonDecodeDriver {
         if let Some(returned) = returned {
             let outcome = if let Some(formatter) = &mut self.formatting {
                 match formatter.resume(w, pool, returned) {
-                    HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
+                    HookFormatResume::Rethrown => return DriverStep::Done(Value::NULL),
                     HookFormatResume::NeedCall(call) => return DriverStep::Call(call),
                     HookFormatResume::Ready(message) => Err(DecodeErr::new(message)),
                 }
@@ -2640,7 +2629,7 @@ impl JsonDecodeDriver {
                 } else {
                     let fallback = "from_json threw an exception";
                     match HookExceptionFormatter::start_caught(w, pool, exc, ctx, fallback) {
-                        HookFormatStart::Cancelled => return DriverStep::Done(Value::NULL),
+                        HookFormatStart::Rethrown => return DriverStep::Done(Value::NULL),
                         HookFormatStart::Ready(message) => Err(DecodeErr::new(message)),
                         HookFormatStart::NeedCall(call, formatter) => {
                             self.formatting = Some(formatter);
@@ -2799,7 +2788,7 @@ impl<S: JsonSink> JsonEncodeDriver<S> {
                     let fallback = "to_json threw an exception";
                     match HookExceptionFormatter::start_caught(w, pool, exc, ctx, fallback) {
                         HookFormatStart::Ready(msg) => HookFormatResume::Ready(msg),
-                        HookFormatStart::Cancelled => HookFormatResume::Cancelled,
+                        HookFormatStart::Rethrown => HookFormatResume::Rethrown,
                         HookFormatStart::NeedCall(c, fmt) => {
                             self.thrown = Some(fmt);
                             return DriverStep::Call(c);
@@ -2811,7 +2800,7 @@ impl<S: JsonSink> JsonEncodeDriver<S> {
                 };
                 match resumed {
                     HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
-                    HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
+                    HookFormatResume::Rethrown => return DriverStep::Done(Value::NULL),
                     HookFormatResume::Ready(msg) => Err(self.walk.hook_failed(w, pool, msg)),
                 }
             }

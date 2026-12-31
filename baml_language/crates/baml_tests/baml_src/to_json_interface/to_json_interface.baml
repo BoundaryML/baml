@@ -251,3 +251,26 @@ test "direct_to_json_method_is_banned" {
         ["to_json", "baml.ToJson"],
     )
 }
+
+// ─── errors and panics out of a to_json hook ──────────────────────────────────
+
+class ToJsonPanics {
+    id: int,
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json {
+            baml.sys.panic("to_json invariant broken")
+        }
+    }
+}
+
+function to_json_hook_panic() -> string {
+    baml.json.stringify([ToJsonPanics { id: 1 }]) catch (e) {
+        baml.json.SerializationError => `error: ${e.message}`,
+    } catch_all_panics (p) {
+        _ => "panic",
+    }
+}
+
+test "to_json_hook_panic_stays_a_panic" {
+    assert.equal(to_json_hook_panic(), "panic")
+}
