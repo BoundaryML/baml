@@ -24,8 +24,8 @@ use crate::{
         validate_native_help_params,
     },
     project_load::{
-        Source, not_in_a_project, resolve_standalone_file, validate_file_project_flags,
-        workspace_db,
+        ResolvedProject, Source, not_in_a_project, resolve_standalone_file,
+        validate_file_project_flags, workspace_db,
     },
     project_session::{CLI_OPT_LEVEL, ProjectSession},
     recipe::Recipe,
@@ -696,6 +696,9 @@ pub(crate) fn load_standalone_source(file_path: &Path) -> Result<(ProjectDatabas
 /// expression that doesn't compile there may still do with only the standard
 /// library, so a broken project doesn't get in the way of one that doesn't need
 /// it. If it compiles nowhere, the project's errors are for the caller to report.
+///
+/// One that can't name anything of the project means the same without it, which
+/// is tried first because it is faster.
 pub(crate) fn expression_db(
     file: Option<&Path>,
     project_dir: Option<&Path>,
@@ -712,31 +715,72 @@ pub(crate) fn expression_db(
     if let Some(file) = file {
         return add_to(load_standalone_source(file)?);
     }
-    let in_project = match ProjectSession::find_lenient(project_dir, name, "baml run") {
-        Ok(Some(session)) => Some(add_to((session.db, session.package))),
+    let mut project = match ProjectSession::read_lenient(project_dir, name, "baml run") {
         Ok(None) if name.is_some() => return Err(not_in_a_project(project_dir)?),
-        Ok(None) => None,
         Err(error) if name.is_some() => return Err(error),
-        Err(error) => Some(Err(error)),
+        read => read.transpose(),
     };
-    if let Some(Ok(loaded)) = &in_project
-        && compiles(loaded)
-    {
-        return in_project.expect("it was just matched");
-    }
-    let folder = match &in_project {
-        Some(Ok((db, package))) => db.root_directory(*package).to_path_buf(),
+    let (folder, alone_first) = match &project {
+        Some(Ok(project)) => (
+            project.package.root.clone(),
+            !may_refer_to(expression, project),
+        ),
         _ => {
             let folder = std::env::temp_dir().join("baml_expr");
             std::fs::create_dir_all(&folder).ok();
-            folder
+            (folder, true)
         }
     };
-    let alone = add_to(workspace_db(&folder))?;
-    match in_project {
-        Some(in_project) if !compiles(&alone) => in_project,
-        _ => Ok(alone),
+    let mut refused = None;
+    for alone in [alone_first, !alone_first] {
+        let loaded = if alone {
+            add_to(workspace_db(&folder))
+        } else if let Some(project) = project.take() {
+            project
+                .and_then(ProjectSession::from_resolved)
+                .and_then(|session| add_to((session.db, session.package)))
+        } else {
+            continue;
+        };
+        if loaded.as_ref().is_ok_and(compiles) {
+            return loaded;
+        }
+        if !alone || refused.is_none() {
+            refused = Some(loaded);
+        }
     }
+    refused.expect("it is always tried alone")
+}
+
+/// Whether `expression` may use something that `project` or a dependency defines,
+/// or ask about the program it is in. Without any of their words it can't: a
+/// package can only extend the types of another with names of its own. What macros
+/// make can have any name.
+fn may_refer_to(expression: &str, project: &ResolvedProject) -> bool {
+    fn words(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|char: char| !char.is_alphanumeric() && char != '_')
+            .filter(|word| !word.is_empty())
+    }
+    let tokens = baml_syntax::lexer::lex(expression);
+    let used: std::collections::HashSet<&str> = tokens
+        .iter()
+        .filter(|&token| !tokens.kind(token).is_trivia() && !tokens.kind(token).is_keyword())
+        .flat_map(|token| words(tokens.text(expression, token)))
+        .filter(|word| !word.starts_with(|char: char| char.is_ascii_digit()))
+        .collect();
+    if used.is_empty() {
+        return false;
+    }
+    let mut packages = project.dependencies.iter().chain([&project.package]);
+    used.contains("reflect")
+        || used.contains("testing")
+        || packages.any(|package| {
+            let mut aliases = package.dep_edges.iter();
+            aliases.any(|(alias, _)| used.contains(alias.as_str()))
+                || package.files.iter().any(|(_, source)| {
+                    source.contains("#[") || words(source).any(|word| used.contains(word))
+                })
+        })
 }
 
 /// Load expression source from -e argument: inline string, @file, or - for stdin.

@@ -2728,6 +2728,39 @@ fn run_expr_resolves_names_like_the_project() {
     assert_eq!(stdout.trim(), "project x", "{stderr}");
 }
 
+/// Also when nothing in the expression is the name of one of its functions.
+#[test]
+fn run_expr_sees_dependencies_and_what_extends_builtin_types() {
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = tmp.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("baml.workspace.toml", "");
+    write("packages/lib/baml.toml", "[package]\nname = \"lib\"\n");
+    write(
+        "packages/lib/baml_src/main.baml",
+        "function one() -> int {\n  1\n}\n",
+    );
+    write(
+        "packages/app/baml.toml",
+        "[package]\nname = \"app\"\n\n[dependencies]\ntools = { path = \"../lib\" }\n",
+    );
+    write(
+        "packages/app/baml_src/main.baml",
+        "interface Twice {\n  function twice(self) -> int throws never\n}\n\nimplements Twice for int {\n  function twice(self) -> int throws never {\n    self * 2\n  }\n}\n",
+    );
+    for (expression, expected) in [("tools.one()", "1"), ("(4).twice()", "8"), ("1 + 2", "3")] {
+        let args = ["run", "-e", expression, "--project-dir", "packages/app"];
+        let output = run_baml_cli(&common::baml_cli(), tmp.path(), &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{expression}: {stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.trim(), expected, "{expression}: {stderr}");
+    }
+}
+
 #[test]
 fn run_expr_passes_arguments_on() {
     let tmp = tempfile::tempdir().unwrap();

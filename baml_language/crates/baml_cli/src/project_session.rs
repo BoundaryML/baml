@@ -44,7 +44,11 @@ impl ProjectSession {
     }
 
     pub(crate) fn open_package(package: &Selected) -> Result<Self> {
-        Self::load(package, Loading::Strict)
+        Self::from_resolved(resolve_package(
+            package,
+            Loading::Strict,
+            &mut SourceCache::new(),
+        )?)
     }
 
     /// Lenient open for introspection commands (`describe`): never fails on a
@@ -56,27 +60,25 @@ impl ProjectSession {
         name: Option<&str>,
         command: &str,
     ) -> Result<Self> {
-        match Self::find_lenient(from, name, command)? {
-            Some(session) => Ok(session),
+        match Self::read_lenient(from, name, command)? {
+            Some(resolved) => Self::from_resolved(resolved),
             None if name.is_some() => Err(not_in_a_project(from)?),
             None => Self::projectless(from),
         }
     }
 
-    /// [`Self::open_lenient`], or `None` outside any project.
-    pub(crate) fn find_lenient(
+    /// The sources that [`Self::open_lenient`] would load, or `None` outside any
+    /// project.
+    pub(crate) fn read_lenient(
         from: Option<&Path>,
         name: Option<&str>,
         command: &str,
-    ) -> Result<Option<Self>> {
+    ) -> Result<Option<ResolvedProject>> {
         let Some(scope) = Scope::find(from, Loading::Lenient)? else {
             return Ok(None);
         };
-        Self::load(&scope.one(name, command)?, Loading::Lenient).map(Some)
-    }
-
-    fn load(package: &Selected, loading: Loading) -> Result<Self> {
-        Self::from_resolved(resolve_package(package, loading, &mut SourceCache::new())?)
+        let package = scope.one(name, command)?;
+        resolve_package(&package, Loading::Lenient, &mut SourceCache::new()).map(Some)
     }
 
     /// A session with the standard library and no package's code.
@@ -85,7 +87,7 @@ impl ProjectSession {
         Self::from_resolved(ResolvedProject::projectless(folder))
     }
 
-    fn from_resolved(resolved: ResolvedProject) -> Result<Self> {
+    pub(crate) fn from_resolved(resolved: ResolvedProject) -> Result<Self> {
         let (db, package) = build_db_from_sources(&resolved)?;
         Ok(Self {
             resolved,
