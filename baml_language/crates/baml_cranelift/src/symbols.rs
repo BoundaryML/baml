@@ -189,10 +189,15 @@ fn declare_bep092_fn<M: Module>(
 
 const P: ir::Type = types::I64;
 
+/// Generates [`RuntimeFuncs`] from [`baml_native_plan::with_runtime_imports!`].
+///
+/// `PackMain` (`baml_rt_main`) is handled separately by `CompiledSymbols::c_main_fn`,
+/// and `Stackless` rows are wasm only; both are skipped here. `NativeAsync` rows are `Option<Rt<_>>`.
 macro_rules! define_cranelift_runtime_funcs {
     (@ty Always $ret:ident) => { Rt<ret::$ret> };
     (@ty NativeAsync $ret:ident) => { Option<Rt<ret::$ret>> };
     (@ty PackMain $ret:ident) => { () };
+    (@ty Stackless $ret:ident) => { () };
 
     (@decl Always $module:ident $c_conv:ident $cond:ident $sym:literal ($($p:ident),*) -> ($($r:ident),*) [$ret:ident] $kind:ident) => {
         Rt(
@@ -229,14 +234,19 @@ macro_rules! define_cranelift_runtime_funcs {
     (@decl PackMain $module:ident $c_conv:ident $cond:ident $sym:literal ($($p:ident),*) -> ($($r:ident),*) [$ret:ident] $kind:ident) => {
         ()
     };
+    (@decl Stackless $module:ident $c_conv:ident $cond:ident $sym:literal ($($p:ident),*) -> ($($r:ident),*) [$ret:ident] $kind:ident) => {
+        ()
+    };
 
     (@get Always $e:expr) => { Some(&*$e) };
     (@get NativeAsync $e:expr) => { $e.as_deref() };
     (@get PackMain $e:expr) => { None };
+    (@get Stackless $e:expr) => { None };
 
     (@field Always $field:ident) => { Some(stringify!($field)) };
     (@field NativeAsync $field:ident) => { Some(stringify!($field)) };
     (@field PackMain $field:ident) => { None };
+    (@field Stackless $field:ident) => { None };
 
     (@lookup Always $e:expr, $sym:literal) => { &*$e };
     (@lookup NativeAsync $e:expr, $sym:literal) => {
@@ -244,6 +254,9 @@ macro_rules! define_cranelift_runtime_funcs {
     };
     (@lookup PackMain $e:expr, $sym:literal) => {
         panic!("runtime helper `{}` is PackMain, not in RuntimeFuncs", $sym)
+    };
+    (@lookup Stackless $e:expr, $sym:literal) => {
+        panic!("runtime helper `{}` is Stackless, not in RuntimeFuncs", $sym)
     };
 
     ($(

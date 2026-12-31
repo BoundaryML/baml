@@ -9,12 +9,11 @@ use std::{
     time::Duration,
 };
 
-use baml_native_rt::{Any, AsyncCx, AsyncRoot, BigInt, Shared, ValueKind};
+use ::http::{HeaderName, HeaderValue};
+use baml_native_rt::{AsyncCx, AsyncRoot, Shared};
 use bex2_async_io::{
     AsyncTcpStream, ConnectDeadline, MaybeTlsStream, NativeTaskHandle, TlsStream,
-    proxy::{
-        ProxyMatcher, establish_http_proxy_tunnel, format_host_port, resolve_proxy, sanitize_url,
-    },
+    proxy::{ProxyMatcher, establish_http_proxy_tunnel, format_host_port, resolve_proxy},
     server_name_from_host, spawn_native,
 };
 use hyper::{
@@ -25,24 +24,16 @@ use rustls::{ClientConfig, RootCertStore};
 use tungstenite::{
     Error as WsError, HandshakeError, Message as WsMessage, WebSocket as TungsteniteWs,
     client::IntoClientRequest as _,
-    protocol::{CloseFrame, Role, frame::coding::CloseCode},
+    protocol::{CloseFrame, Role, WebSocketConfig, frame::coding::CloseCode},
 };
 
 use crate::{
-    bindings::{
-        AsyncGcThrow, AsyncPanic, OwnedThrow,
-        errors::{InvalidArgument, Io, Timeout},
-        http::_Upgraded,
-        panics::Unreachable,
-        ws::{CloseEvent, ConnectError, WebSocket as WebSocketBindings},
-    },
-    check_close_args, close_event, duration_to_owned, optional_timeout_from_le_bytes,
-    redact_ws_url, validate_ws_headers, validate_ws_url,
+    Handshake, MAX_MESSAGE_BYTES, WsConnectError, WsEvent,
+    bindings::{AsyncPanic, http::_Upgraded, panics::Unreachable},
+    natives::Payload,
 };
 
 const MAX_INCOMING_QUEUE: usize = 64;
-
-pub struct Natives;
 
 static WS_TLS_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 
@@ -154,7 +145,7 @@ impl<S: HyperWrite + Unpin> io::Write for AsyncIoBridge<S> {
 
 type SendResultState = (Option<Result<(), String>>, Option<Waker>);
 
-struct SendResultSlot {
+pub(crate) struct SendResultSlot {
     done: Mutex<SendResultState>,
 }
 
@@ -176,7 +167,7 @@ impl SendResultSlot {
         }
     }
 
-    async fn wait(&self) -> Result<(), String> {
+    pub(crate) async fn wait(&self) -> Result<(), String> {
         poll_fn(|cx| {
             let mut g = self.done.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(res) = g.0.take() {
@@ -194,15 +185,13 @@ struct OutgoingItem {
     ack: Arc<SendResultSlot>,
 }
 
-enum WsNextItem {
-    Text(String),
-    Binary(Vec<u8>),
-    Close(CloseEvent::Owned),
+fn close_event(code: u16, reason: String) -> WsEvent {
+    WsEvent::Close { code, reason }
 }
 
 struct WsChannelInner {
     outgoing: VecDeque<OutgoingItem>,
-    incoming: VecDeque<Result<WsNextItem, String>>,
+    incoming: VecDeque<Result<WsEvent, String>>,
     driver_waker: Option<Waker>,
     reader_wakers: VecDeque<(u64, Waker)>,
     next_reader_id: u64,
@@ -215,7 +204,7 @@ struct WsChannelInner {
 /// `run_ws_driver` task. Does NOT hold `NativeTaskHandle` (`NB-64`: zero `Arc` cycle!).
 pub(crate) struct WebSocketShared {
     chan: Mutex<WsChannelInner>,
-    close: OnceLock<CloseEvent::Owned>,
+    close: OnceLock<WsEvent>,
 }
 
 /// Exclusive user-facing handle owning the driver's [`NativeTaskHandle`] (`NB-64`).
@@ -291,11 +280,11 @@ impl WebSocketHandle {
 }
 
 impl WebSocketShared {
-    fn record_close(&self, ev: CloseEvent::Owned) -> &CloseEvent::Owned {
+    fn record_close(&self, ev: WsEvent) -> &WsEvent {
         self.close.get_or_init(|| ev)
     }
 
-    fn finish_driver(&self, close_ev: CloseEvent::Owned, final_err: Option<String>) {
+    fn finish_driver(&self, close_ev: WsEvent, final_err: Option<String>) {
         let ev = self.record_close(close_ev).clone();
         let (pending_sends, reader_wakers) = {
             let mut g = self.chan.lock().unwrap_or_else(PoisonError::into_inner);
@@ -304,7 +293,7 @@ impl WebSocketShared {
             if let Some(err) = final_err {
                 g.incoming.push_back(Err(err));
             } else {
-                g.incoming.push_back(Ok(WsNextItem::Close(ev)));
+                g.incoming.push_back(Ok(ev));
             }
             let sends: Vec<OutgoingItem> = g.outgoing.drain(..).collect();
             let readers: Vec<Waker> = g.reader_wakers.drain(..).map(|(_, w)| w).collect();
@@ -346,7 +335,7 @@ const CLOSE_REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } el
 
 fn finish_close(
     state: &WebSocketShared,
-    close: CloseEvent::Owned,
+    close: WsEvent,
     in_flight_ack: Option<Arc<SendResultSlot>>,
     flushed: bool,
 ) {
@@ -366,7 +355,9 @@ async fn run_ws_driver(
 ) {
     let mut pending_flush = false;
     let mut in_flight_ack: Option<Arc<SendResultSlot>> = None;
-    let mut closing: Option<(CloseEvent::Owned, Pin<Box<bex2_async_io::BexSleep>>)> = None;
+    // The peer's close and the time left to reply, while the reply to it is
+    // still being written.
+    let mut closing: Option<(WsEvent, Pin<Box<bex2_async_io::BexSleep>>)> = None;
 
     poll_fn(|cx| {
         if state
@@ -515,7 +506,7 @@ async fn run_ws_driver(
                         let waker = {
                             let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
                             g.incoming
-                                .push_back(Ok(WsNextItem::Text(text.as_str().to_string())));
+                                .push_back(Ok(WsEvent::Text(text.as_str().to_string())));
                             g.reader_wakers.pop_front().map(|(_, w)| w)
                         };
                         if let Some(w) = waker {
@@ -526,7 +517,7 @@ async fn run_ws_driver(
                     Ok(WsMessage::Binary(bytes)) => {
                         let waker = {
                             let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
-                            g.incoming.push_back(Ok(WsNextItem::Binary(bytes.to_vec())));
+                            g.incoming.push_back(Ok(WsEvent::Binary(bytes.to_vec())));
                             g.reader_wakers.pop_front().map(|(_, w)| w)
                         };
                         if let Some(w) = waker {
@@ -614,38 +605,6 @@ async fn run_ws_driver(
     .await;
 }
 
-pub mod ws {
-    use super::WebSocketHandle;
-
-    pub(crate) enum WebSocketInner {
-        Os(WebSocketHandle),
-        Host(crate::web::Socket),
-    }
-
-    pub struct WebSocket {
-        pub(crate) inner: WebSocketInner,
-    }
-
-    impl WebSocket {
-        pub(crate) fn new(inner: WebSocketHandle) -> Self {
-            Self {
-                inner: WebSocketInner::Os(inner),
-            }
-        }
-
-        pub(crate) fn from_host(inner: crate::web::Socket) -> Self {
-            Self {
-                inner: WebSocketInner::Host(inner),
-            }
-        }
-    }
-}
-
-enum WsConnectError {
-    Io(String),
-    Timeout { message: String, duration: Duration },
-}
-
 async fn perform_client_handshake(
     request: tungstenite::handshake::client::Request,
     transport: WsTransport,
@@ -660,7 +619,7 @@ async fn perform_client_handshake(
     poll_fn(|cx| {
         let res = if let Some((req, mut io)) = pending_start.take() {
             io.set_cx(cx);
-            tungstenite::client(req, io)
+            tungstenite::client::client_with_config(req, io, Some(ws_config()))
         } else if let Some(mut mid) = mid_opt.take() {
             mid.get_mut().get_mut().set_cx(cx);
             mid.handshake()
@@ -684,36 +643,45 @@ async fn perform_client_handshake(
     .await
 }
 
+/// One limit however the message is framed, since a host's `WebSocket` does not
+/// show the frames.
+fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES))
+}
+
 struct WsTransportOptions {
     proxy_matcher: ProxyMatcher,
     tls_config: Option<Arc<ClientConfig>>,
 }
 
-async fn connect_ws_inner_with_options(
-    url_str: String,
-    headers: Vec<(String, String)>,
+async fn open_connection(
+    open: &Handshake,
     options: WsTransportOptions,
-) -> Result<crate::ws::WebSocket, String> {
+) -> Result<WebSocketHandle, String> {
     baml_native_rt::sysop::require(baml_native_rt::sysop::WEBSOCKET, "websocket")?;
-    let (parsed, use_tls, host) = validate_ws_url(&url_str)?;
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if use_tls { 443 } else { 80 });
+    let (url, host) = (&open.url, open.url.host());
+    let use_tls = url.scheme() == "wss";
+    let port = url.port().unwrap_or(if use_tls { 443 } else { 80 });
 
-    let clean_url = sanitize_url(&parsed);
-    let mut request = clean_url
-        .as_str()
+    let mut request = url
+        .request_target()
         .into_client_request()
-        .map_err(|error| format!("invalid WebSocket URL '{clean_url}': {error}"))?;
-
-    let validated = validate_ws_headers(&headers, &parsed)?;
-    let caller_proxy_auth = validated.proxy_auth;
-    for (name, value) in validated.headers {
-        request.headers_mut().insert(name, value);
+        .map_err(|error| format!("invalid WebSocket URL '{url}': {error}"))?;
+    for (name, value) in &open.headers {
+        let invalid =
+            |error: &dyn std::fmt::Display| format!("invalid WebSocket header '{name}': {error}");
+        request.headers_mut().insert(
+            HeaderName::from_bytes(name.as_bytes()).map_err(|e| invalid(&e))?,
+            HeaderValue::from_str(value).map_err(|e| invalid(&e))?,
+        );
     }
 
-    let target_addr = format_host_port(&host, port);
-    let proxy = resolve_proxy(&parsed, &options.proxy_matcher)
+    let target_addr = format_host_port(host, port);
+    let proxy = url::Url::parse(url.as_str())
+        .map_err(|e| e.to_string())
+        .and_then(|url| resolve_proxy(&url, &options.proxy_matcher))
         .map_err(|e| format!("WebSocket proxy configuration failed: {e}"))?;
     let tcp_addr = proxy
         .as_ref()
@@ -745,7 +713,8 @@ async fn connect_ws_inner_with_options(
     };
 
     if let Some(proxy_cfg) = proxy.as_ref() {
-        let proxy_auth = caller_proxy_auth
+        let proxy_auth = open
+            .proxy_authorization
             .as_deref()
             .or(proxy_cfg.basic_auth.as_deref());
         establish_http_proxy_tunnel(&mut proxy_io, &target_addr, proxy_auth)
@@ -754,7 +723,7 @@ async fn connect_ws_inner_with_options(
     }
 
     let transport = if use_tls {
-        let server_name = server_name_from_host(&host)
+        let server_name = server_name_from_host(host)
             .map_err(|e| format!("WebSocket invalid TLS server name '{host}': {e}"))?;
         let tls_cfg = options
             .tls_config
@@ -771,43 +740,37 @@ async fn connect_ws_inner_with_options(
     let ws = perform_client_handshake(request, Box::new(transport))
         .await
         .map_err(|e| format!("WebSocket connect failed: {e}"))?;
-    Ok(crate::ws::WebSocket::new(WebSocketHandle::new_with_ws(ws)))
+    Ok(WebSocketHandle::new_with_ws(ws))
 }
 
-async fn connect_ws_async_with_options(
+async fn connect_with_options(
     url: String,
     headers: Vec<(String, String)>,
-    limit_opt: Option<Duration>,
+    limit: Option<Duration>,
     options: WsTransportOptions,
-) -> Result<crate::ws::WebSocket, WsConnectError> {
-    let fut = connect_ws_inner_with_options(url.clone(), headers, options);
-    let res = match limit_opt {
-        Some(duration) => match ConnectDeadline::start(duration).run(fut).await {
+) -> Result<WebSocketHandle, WsConnectError> {
+    let open = Handshake::new(&url, &headers).map_err(WsConnectError::Io)?;
+    let connecting = open_connection(&open, options);
+    let opened = match limit {
+        Some(duration) => match ConnectDeadline::start(duration).run(connecting).await {
             Ok(result) => result,
-            Err(_) => {
-                let shown = validate_ws_url(&url)
-                    .map_or_else(|_| String::new(), |(parsed, ..)| redact_ws_url(&parsed));
-                return Err(WsConnectError::Timeout {
-                    message: format!("Connecting WebSocket to '{shown}' timed out"),
-                    duration,
-                });
-            }
+            Err(_) => return Err(WsConnectError::timed_out(&open.url, duration)),
         },
-        None => fut.await,
+        None => connecting.await,
     };
-    res.map_err(WsConnectError::Io)
+    opened.map_err(WsConnectError::Io)
 }
 
-async fn connect_ws_async(
+pub(crate) async fn connect(
     url: String,
     headers: Vec<(String, String)>,
-    limit_opt: Option<Duration>,
-) -> Result<crate::ws::WebSocket, WsConnectError> {
+    limit: Option<Duration>,
+) -> Result<WebSocketHandle, WsConnectError> {
     let options = WsTransportOptions {
         proxy_matcher: ProxyMatcher::from_env(),
         tls_config: None,
     };
-    connect_ws_async_with_options(url, headers, limit_opt, options).await
+    connect_with_options(url, headers, limit, options).await
 }
 
 struct NextWsFrameFuture {
@@ -816,7 +779,7 @@ struct NextWsFrameFuture {
 }
 
 impl std::future::Future for NextWsFrameFuture {
-    type Output = Result<WsNextItem, String>;
+    type Output = Result<WsEvent, String>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -849,7 +812,7 @@ impl std::future::Future for NextWsFrameFuture {
                 .get()
                 .cloned()
                 .unwrap_or_else(|| close_event(1006, String::new()));
-            return Poll::Ready(Ok(WsNextItem::Close(close)));
+            return Poll::Ready(Ok(close));
         }
         if let Some(id) = this.reader_id {
             if let Some((_, existing)) = g.reader_wakers.iter_mut().find(|(wid, _)| *wid == id) {
@@ -899,230 +862,82 @@ impl Drop for NextWsFrameFuture {
     }
 }
 
-async fn next_ws_frame(inner: Arc<WebSocketShared>) -> Result<WsNextItem, String> {
-    NextWsFrameFuture {
-        inner,
-        reader_id: None,
-    }
-    .await
-}
-
-async fn send_ws_frame(inner: Arc<WebSocketShared>, frame: WsMessage) -> Result<(), String> {
-    let ack = SendResultSlot::new();
-    let driver_waker = {
-        let mut g = inner.chan.lock().unwrap_or_else(PoisonError::into_inner);
-        if g.send_closed {
-            return Err("WebSocket send failed: the connection is closed".to_string());
+impl WebSocketHandle {
+    pub(crate) async fn next(&self) -> Result<WsEvent, String> {
+        NextWsFrameFuture {
+            inner: Arc::clone(&self.shared),
+            reader_id: None,
         }
-        g.outgoing.push_back(OutgoingItem {
-            msg: frame,
-            ack: Arc::clone(&ack),
-        });
-        g.driver_waker.take()
-    };
-    if let Some(w) = driver_waker {
-        w.wake();
+        .await
     }
-    ack.wait().await
-}
 
-impl crate::bindings::ws::Rust for Natives {
-    #[allow(clippy::unused_async_trait_impl)]
-    async fn _accept_upgraded<'s>(
-        cx: &mut AsyncCx<'s>,
-        conn: AsyncRoot<'s, _Upgraded::Instance>,
-    ) -> Result<AsyncRoot<'s, WebSocketBindings::Instance>, AsyncPanic<'s>> {
-        let io = cx.with_gc(|gc| {
-            gc.rust_arc::<UpgradedConn>(&conn)
-                .get()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-        });
-        let Some(io) = io else {
-            return Err(AsyncPanic::Unreachable(cx.with_gc(|gc| {
-                gc.alloc_async(Unreachable::Owned {
-                    message: "baml.ws._accept_upgraded: the connection was already taken"
-                        .to_string(),
-                })
-            })));
+    pub(crate) fn queue(&self, payload: Payload<'_>) -> Result<Arc<SendResultSlot>, String> {
+        self.shared.queue(match payload {
+            Payload::Text(text) => WsMessage::text(text),
+            Payload::Binary(bytes) => WsMessage::binary(bytes.to_vec()),
+        })
+    }
+
+    pub(crate) async fn close(&self, code: u16, reason: String) {
+        let frame = CloseFrame {
+            code: CloseCode::from(code),
+            reason: reason.into(),
         };
-        let ws = TungsteniteWs::from_raw_socket(
-            AsyncIoBridge::new(Box::new(io) as WsTransport),
-            Role::Server,
-            None,
-        );
-        let socket = crate::ws::WebSocket::new(WebSocketHandle::new_with_ws(ws));
-        Ok(cx.with_gc(|gc| {
-            let local = WebSocketBindings::instance(gc, socket);
-            gc.promote(local)
-        }))
-    }
-
-    async fn _connect(
-        url: String,
-        headers: Vec<(String, String)>,
-        timeout_nanos: BigInt,
-    ) -> Result<crate::ws::WebSocket, ConnectError> {
-        let limit = optional_timeout_from_le_bytes(&timeout_nanos.0);
-
-        match baml_native_rt::sysop::policy(baml_native_rt::sysop::WEBSOCKET) {
-            baml_native_rt::sysop::Policy::Native => match connect_ws_async(url, headers, limit)
-                .await
-            {
-                Ok(ws) => Ok(ws),
-                Err(WsConnectError::Io(message)) => Err(ConnectError::Io(Io::Owned { message })),
-                Err(WsConnectError::Timeout { message, duration }) => {
-                    Err(ConnectError::Timeout(Timeout::Owned {
-                        message,
-                        duration: Some(duration_to_owned(duration)),
-                        timeout_type: "timeout".to_string(),
-                    }))
-                }
-            },
-            baml_native_rt::sysop::Policy::HostDelegated => {
-                match crate::web::connect(url, headers, limit).await {
-                    Ok(ws) => Ok(crate::ws::WebSocket::from_host(ws.inner)),
-                    Err(crate::web::WsConnectError::Io(message)) => {
-                        Err(ConnectError::Io(Io::Owned { message }))
-                    }
-                    Err(crate::web::WsConnectError::Timeout { message, duration }) => {
-                        Err(ConnectError::Timeout(Timeout::Owned {
-                            message,
-                            duration: Some(duration_to_owned(duration)),
-                            timeout_type: "timeout".to_string(),
-                        }))
-                    }
-                    Err(crate::web::WsConnectError::Unavailable) => Err(ConnectError::Panic(
-                        crate::bindings::OwnedPanic::HostUnavailable(
-                            crate::bindings::panics::HostUnavailable::Owned {
-                                resource: "websocket".to_string(),
-                                message: "baml.ws.connect needs a WebSocket implementation, and \
-                                          this host has none"
-                                    .to_string(),
-                            },
-                        ),
-                    )),
-                }
-            }
-            baml_native_rt::sysop::Policy::Denied => Err(ConnectError::Io(Io::Owned {
-                message: "sysop 'websocket' is disabled by host policy".to_string(),
-            })),
+        // Closing a closed connection does nothing.
+        if let Ok(ack) = self.shared.queue(WsMessage::Close(Some(frame))) {
+            let _ = ack.wait().await;
         }
     }
 }
 
-impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
-    async fn send<'s>(
-        &self,
-        cx: &mut AsyncCx<'s>,
-        data: AsyncRoot<'s, Any>,
-    ) -> Result<(), AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
-        match &self.inner {
-            ws::WebSocketInner::Os(handle) => {
-                let frame = cx.with_gc(|gc| match gc.borrow(&data).kind() {
-                    ValueKind::Str(s) => Ok(WsMessage::text(s.to_owned())),
-                    ValueKind::Bytes(bytes) => Ok(WsMessage::binary(bytes.to_vec())),
-                    _ => {
-                        Err("WebSocket send failed: data must be string or uint8array".to_string())
-                    }
-                });
-
-                let frame = match frame {
-                    Ok(frame) => frame,
-                    Err(message) => {
-                        return Err(AsyncGcThrow::Error(
-                            cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
-                        ));
-                    }
-                };
-
-                match send_ws_frame(Arc::clone(&handle.shared), frame).await {
-                    Ok(()) => Ok(()),
-                    Err(message) => Err(AsyncGcThrow::Error(
-                        cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
-                    )),
-                }
+impl WebSocketShared {
+    /// Hands `msg` to the driver, which completes the slot once it is written.
+    fn queue(&self, msg: WsMessage) -> Result<Arc<SendResultSlot>, String> {
+        let ack = SendResultSlot::new();
+        let driver_waker = {
+            let mut g = self.chan.lock().unwrap_or_else(PoisonError::into_inner);
+            if g.send_closed {
+                return Err("WebSocket send failed: the connection is closed".to_string());
             }
-            ws::WebSocketInner::Host(socket) => {
-                let res = cx.with_gc(|gc| match gc.borrow(&data).kind() {
-                    ValueKind::Str(s) => socket.send(false, s.as_bytes()),
-                    ValueKind::Bytes(bytes) => socket.send(true, &bytes),
-                    _ => {
-                        Err("WebSocket send failed: data must be string or uint8array".to_string())
-                    }
-                });
-                res.map_err(|message| {
-                    AsyncGcThrow::Error(cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })))
-                })
-            }
+            g.outgoing.push_back(OutgoingItem {
+                msg,
+                ack: Arc::clone(&ack),
+            });
+            g.driver_waker.take()
+        };
+        if let Some(w) = driver_waker {
+            w.wake();
         }
+        Ok(ack)
     }
+}
 
-    async fn next<'s>(
-        &self,
-        cx: &mut AsyncCx<'s>,
-    ) -> Result<AsyncRoot<'s, Any>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
-        match &self.inner {
-            ws::WebSocketInner::Os(handle) => match next_ws_frame(Arc::clone(&handle.shared)).await
-            {
-                Ok(WsNextItem::Text(text)) => Ok(cx.with_gc(|gc| gc.alloc_async(text).into_any())),
-                Ok(WsNextItem::Binary(bytes)) => {
-                    Ok(cx.with_gc(|gc| gc.alloc_async(bytes).into_any()))
-                }
-                Ok(WsNextItem::Close(close)) => {
-                    Ok(cx.with_gc(|gc| gc.alloc_async(close).into_any()))
-                }
-                Err(message) => Err(AsyncGcThrow::Error(
-                    cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
-                )),
-            },
-            ws::WebSocketInner::Host(socket) => match socket.next().await {
-                Ok(crate::web::WsEvent::Text(text)) => {
-                    Ok(cx.with_gc(|gc| gc.alloc_async(text).into_any()))
-                }
-                Ok(crate::web::WsEvent::Binary(bytes)) => {
-                    Ok(cx.with_gc(|gc| gc.alloc_async(bytes).into_any()))
-                }
-                Ok(crate::web::WsEvent::Close { code, reason }) => {
-                    let close = close_event(code, reason);
-                    Ok(cx.with_gc(|gc| gc.alloc_async(close).into_any()))
-                }
-                Err(message) => Err(AsyncGcThrow::Error(
-                    cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
-                )),
-            },
-        }
-    }
-
-    async fn close(
-        &self,
-        code: i64,
-        reason: String,
-    ) -> Result<(), OwnedThrow<InvalidArgument::Owned>> {
-        match &self.inner {
-            ws::WebSocketInner::Os(handle) => {
-                let close_code =
-                    CloseCode::from(check_close_args(code, &reason).map_err(|message| {
-                        OwnedThrow::Error(InvalidArgument::Owned { message })
-                    })?);
-
-                let _ = send_ws_frame(
-                    Arc::clone(&handle.shared),
-                    WsMessage::Close(Some(CloseFrame {
-                        code: close_code,
-                        reason: reason.into(),
-                    })),
-                )
-                .await;
-
-                Ok(())
-            }
-            ws::WebSocketInner::Host(socket) => socket
-                .close(code, &reason)
-                .map_err(|message| OwnedThrow::Error(InvalidArgument::Owned { message })),
-        }
-    }
+/// Takes the connection `baml.http.Server` upgraded. Each can be taken once.
+pub(crate) fn accept_upgraded<'s>(
+    cx: &mut AsyncCx<'s>,
+    conn: &AsyncRoot<'s, _Upgraded::Instance>,
+) -> Result<WebSocketHandle, AsyncPanic<'s>> {
+    let io = cx.with_gc(|gc| {
+        gc.rust_arc::<UpgradedConn>(conn)
+            .get()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    });
+    let Some(io) = io else {
+        return Err(AsyncPanic::Unreachable(cx.with_gc(|gc| {
+            gc.alloc_async(Unreachable::Owned {
+                message: "baml.ws._accept_upgraded: the connection was already taken".to_string(),
+            })
+        })));
+    };
+    // The server already answered the handshake, so the socket starts open.
+    let ws = TungsteniteWs::from_raw_socket(
+        AsyncIoBridge::new(Box::new(io) as WsTransport),
+        Role::Server,
+        Some(ws_config()),
+    );
+    Ok(WebSocketHandle::new_with_ws(ws))
 }
 
 #[cfg(all(test, unix))]
@@ -1145,7 +960,11 @@ mod tests {
     use bex2_scheduler::{BexScheduler, task_sleep_ns};
 
     use super::*;
-    use crate::bindings::ws::WebSocket::Rust as _;
+    use crate::{bindings::ws::WebSocket::Rust as _, natives::Socket};
+
+    async fn send(shared: &WebSocketShared, msg: WsMessage) -> Result<(), String> {
+        shared.queue(msg)?.wait().await
+    }
 
     static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
     static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
@@ -1403,7 +1222,7 @@ mod tests {
             assert!(connection_dropped(&gate).await, "the driver kept running");
             assert_eq!(gate.lock().unwrap().written, [0x88, 2, code[0], code[1]]);
             let close = socket.shared.close.get().expect("the close is recorded");
-            assert_eq!(close.code, 1000);
+            assert!(matches!(close, WsEvent::Close { code: 1000, .. }));
         });
     }
 
@@ -1416,7 +1235,7 @@ mod tests {
             assert!(!gate.lock().unwrap().dropped, "the reply got no time");
             assert!(connection_dropped(&gate).await, "the driver kept running");
             let close = socket.shared.close.get().expect("the close is recorded");
-            assert_eq!(close.code, 1000);
+            assert!(matches!(close, WsEvent::Close { code: 1000, .. }));
         });
     }
 
@@ -1430,7 +1249,7 @@ mod tests {
             let sent_bg = Arc::clone(&sent);
             let shared = Arc::clone(&socket.shared);
             let _send = spawn_native(async move {
-                let result = send_ws_frame(shared, WsMessage::Text("hi".into())).await;
+                let result = send(&shared, WsMessage::Text("hi".into())).await;
                 *sent_bg.lock().unwrap() = Some(result);
             });
             bex2_async_io::sleep(Duration::from_millis(100)).await;
@@ -1496,7 +1315,7 @@ mod tests {
             });
 
             let url = format!("ws://{addr}/ws");
-            let client = connect_ws_async_with_options(
+            let client = connect_with_options(
                 url,
                 Vec::new(),
                 Some(Duration::from_secs(5)),
@@ -1507,44 +1326,43 @@ mod tests {
             )
             .await
             .unwrap_or_else(|_| panic!("WS connect failed"));
+            let client = crate::ws::WebSocket {
+                inner: Socket::Os(client),
+            };
+            let Socket::Os(socket) = &client.inner else {
+                panic!("expected OS WebSocket")
+            };
 
             assert!(client.close(1006, String::new()).await.is_err());
             assert!(client.close(1000, "x".repeat(124)).await.is_err());
 
-            let client_shared = match &client.inner {
-                ws::WebSocketInner::Os(h) => Arc::clone(&h.shared),
-                ws::WebSocketInner::Host(_) => panic!("expected OS WebSocket"),
-            };
-
-            send_ws_frame(Arc::clone(&client_shared), WsMessage::text("hello ws"))
+            send(&socket.shared, WsMessage::text("hello ws"))
                 .await
                 .unwrap();
-            match next_ws_frame(Arc::clone(&client_shared)).await.unwrap() {
-                WsNextItem::Text(t) => assert_eq!(t, "hello ws"),
+            match socket.next().await.unwrap() {
+                WsEvent::Text(t) => assert_eq!(t, "hello ws"),
                 _ => panic!("expected text frame"),
             }
 
-            send_ws_frame(
-                Arc::clone(&client_shared),
-                WsMessage::binary(vec![1_u8, 2, 3]),
-            )
-            .await
-            .unwrap();
-            match next_ws_frame(Arc::clone(&client_shared)).await.unwrap() {
-                WsNextItem::Binary(b) => assert_eq!(b, vec![1_u8, 2, 3]),
+            send(&socket.shared, WsMessage::binary(vec![1_u8, 2, 3]))
+                .await
+                .unwrap();
+            match socket.next().await.unwrap() {
+                WsEvent::Binary(b) => assert_eq!(b, vec![1_u8, 2, 3]),
                 _ => panic!("expected binary frame"),
             }
 
             client.close(1000, "bye".to_string()).await.unwrap();
-            match next_ws_frame(Arc::clone(&client_shared)).await.unwrap() {
-                WsNextItem::Close(ev) => {
-                    assert_eq!(ev.code, 1000);
-                    assert_eq!(ev.reason, "bye");
+            match socket.next().await.unwrap() {
+                WsEvent::Close { code, reason } => {
+                    assert_eq!(code, 1000);
+                    assert_eq!(reason, "bye");
                 }
                 _ => panic!("expected close event"),
             }
-            match next_ws_frame(Arc::clone(&client_shared)).await.unwrap() {
-                WsNextItem::Close(ev) => assert_eq!(ev.code, 1000),
+            // Repeated next after close returns the same CloseEvent.
+            match socket.next().await.unwrap() {
+                WsEvent::Close { code, .. } => assert_eq!(code, 1000),
                 _ => panic!("expected repeated close event"),
             }
 
@@ -1591,7 +1409,9 @@ mod tests {
             });
 
             let proxy_url = format!("http://puser:ppass@{proxy_addr}");
-            let _ = connect_ws_async_with_options(
+            // 1. Caller Proxy-Authorization wins on CONNECT and is stripped from upgrade;
+            //    URL userinfo synthesizes Authorization on upgrade.
+            let _ = connect_with_options(
                 "ws://wsuser:wspass@origin.ws:8080/chat".to_string(),
                 vec![(
                     "Proxy-Authorization".to_string(),
@@ -1605,7 +1425,8 @@ mod tests {
             )
             .await;
 
-            let _ = connect_ws_async_with_options(
+            // 2. Proxy URL Basic auth used on CONNECT; explicit Authorization overrides URL userinfo.
+            let _ = connect_with_options(
                 "ws://wsuser:wspass@origin.ws:8080/override".to_string(),
                 vec![("Authorization".to_string(), "Bearer override".to_string())],
                 Some(Duration::from_secs(5)),

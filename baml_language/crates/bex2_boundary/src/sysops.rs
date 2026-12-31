@@ -217,12 +217,14 @@ impl SysopHost for BoundarySysopHost {
         self.emit(SysopKind::WebSocket, verb::WS_SEND, 0, payload)
     }
 
-    fn ws_close(&self, socket: u32, code: u16, reason: &str) {
+    fn ws_close(&self, socket: u32, code: u16, reason: &str) -> bool {
         let mut payload = Vec::with_capacity(6 + reason.len());
         payload.extend_from_slice(&socket.to_le_bytes());
         payload.extend_from_slice(&code.to_le_bytes());
         payload.extend_from_slice(reason.as_bytes());
+        // An SDK does not say which codes it can send.
         let _ = self.emit(SysopKind::WebSocket, verb::WS_CLOSE, 0, payload);
+        true
     }
 
     fn ws_release(&self, socket: u32) {

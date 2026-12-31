@@ -27,7 +27,7 @@ function install_atomic_replacement_fn() -> InstallAtomicOutcome {
         baml.fs.lock(lock, 0);
         false
     } catch (e) {
-        baml.errors.Io { message } => message.includes("Timed out waiting for filesystem lock")
+        baml.errors.Io { message } => message == "Timed out waiting for filesystem lock"
     };
     baml.fs.write_atomic(path, b"old");
     baml.fs.write_atomic(path, b"new");

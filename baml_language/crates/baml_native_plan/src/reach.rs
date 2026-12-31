@@ -13,8 +13,8 @@ use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalFunc, LocalInterfaceDecl, LocalTypeDecl, TypeDefId,
     WellKnownType, mangle_rust_free_fn, mangle_rust_method,
     mir::{
-        AggregateKind, AllocHeapOp, CellId, Constant, FuncUse, FunctionOrigin, GlobalUse,
-        InlineHeapOp, IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind,
+        AggregateKind, CallHeapOp, CellId, Constant, FallibleHeapOp, FuncUse, FunctionOrigin,
+        GlobalUse, IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind,
         MirVisitor, Operand, Place, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue, StatementKind,
         SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
@@ -1187,24 +1187,32 @@ fn array_dest_elems<'b>(
     body: &'b MirFunctionBody,
     type_param_names: &'b [String],
 ) -> impl Iterator<Item = TyTemplate> + 'b {
-    body.blocks
+    let literals = body
+        .blocks
         .iter()
         .flat_map(|bb| &bb.statements)
-        .filter_map(move |stmt| match &stmt.kind {
+        .filter_map(|stmt| match &stmt.kind {
             StatementKind::Assign {
                 destination,
                 value:
                     Rvalue::Aggregate {
                         kind: AggregateKind::Array,
                         ..
-                    }
-                    | Rvalue::Heap {
-                        op: InlineHeapOp::Alloc(AllocHeapOp::ArrayFilled),
-                        ..
                     },
-            } => dest_list_elem_template(body, destination, type_param_names),
+            } => Some(destination),
             _ => None,
-        })
+        });
+    let filled = body.blocks.iter().filter_map(|bb| match &bb.terminator {
+        Some(Terminator::HeapCall {
+            op: CallHeapOp::Fallible(FallibleHeapOp::ArrayFilled),
+            destination,
+            ..
+        }) => Some(destination),
+        _ => None,
+    });
+    literals
+        .chain(filled)
+        .filter_map(move |dest| dest_list_elem_template(body, dest, type_param_names))
 }
 
 /// Canonicalizes union members: nested unions and optionals are flattened in

@@ -237,7 +237,7 @@ pub fn decode_reply(
 //
 // The decoder, the encoder and the scanner recurse once per nesting level of
 // the value (at most 256, the format's limit). A BAML task's stack is small
-// (256 KiB by default) and a debug build's frames are large, so a value nested
+// (1 MiB or less by default) and a debug build's frames are large, so a value nested
 // a few dozen levels deep would overflow it. Deep work runs instead on a
 // large stack of this thread's own (16 MiB, demand-paged, a guard page
 // below), entered with the crate's stack switch: the decoder and the scanner

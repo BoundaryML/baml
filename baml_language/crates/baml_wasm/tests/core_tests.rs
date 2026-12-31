@@ -19,6 +19,7 @@ use wasm_encoder::{Instruction, ValType};
 fn test_layout() -> WorkerLayout {
     WorkerLayout {
         stack_limit: u32::try_from(bex2_abi::OS_WORKER_STACK_LIMIT_OFFSET).unwrap(),
+        stack_floor: u32::try_from(bex2_abi::OS_WORKER_STACK_FLOOR_OFFSET).unwrap(),
         top_fp: u32::try_from(bex2_abi::OS_WORKER_TOP_FP_OFFSET).unwrap(),
         status: u32::try_from(bex2_abi::OS_WORKER_STATUS_OFFSET).unwrap(),
         resume_value: u32::try_from(bex2_abi::OS_WORKER_RESUME_VALUE_OFFSET).unwrap(),

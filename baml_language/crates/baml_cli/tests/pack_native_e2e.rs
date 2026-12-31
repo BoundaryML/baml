@@ -1,12 +1,15 @@
 mod common;
 
+#[path = "common/json_args_cases.rs"]
+#[cfg_attr(windows, allow(dead_code))]
+mod json_args_cases;
 #[path = "common/native.rs"]
 mod native;
 
 use std::{
     fs,
     io::ErrorKind,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
     thread,
     time::Duration,
@@ -18,6 +21,7 @@ fn run_native_binary(bin: &Path, args: &[&str]) -> Output {
     Command::new(bin)
         .args(args)
         .env("BAML_TELEMETRY", "off")
+        .env_remove("BAML_CLI_OUTPUT_FORMAT")
         .output()
         .expect("spawn native packed binary")
 }
@@ -85,6 +89,50 @@ function main(name: string, times: int = 2, excited: bool = false) -> string thr
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Linx3!");
+}
+
+fn build_json_args_native(dir: &Path, source: &str, functions: &[&str]) -> PathBuf {
+    let built = ensure_native_built();
+    let src = dir.join("app.baml");
+    fs::write(&src, source).unwrap();
+    let bin = dir.join("app");
+    let mut args = vec!["build", "--file", src.to_str().unwrap()];
+    args.extend(functions.iter().flat_map(|f| ["-f", *f]));
+    args.extend(["-o", bin.to_str().unwrap()]);
+    let out = baml_cli_cmd(&built.baml_cli, &args).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    bin
+}
+
+/// The same table as `pack_wasm_e2e::json_args_match_native`.
+#[test]
+fn pack_native_json_args_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = build_json_args_native(
+        tmp.path(),
+        json_args_cases::SOURCE,
+        json_args_cases::FUNCTIONS,
+    );
+    json_args_cases::check_all(|function, json| {
+        run_native_binary(&bin, &[function, "--json-args", json])
+    });
+}
+
+/// The same table as `pack_wasm_e2e::json_args_hooks_match_native`. The hooks
+/// print, which waits, and nothing can wait on x64 Windows yet
+/// (`bex2_scheduler::switch`).
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn pack_native_json_args_hooks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = build_json_args_native(
+        tmp.path(),
+        json_args_cases::HOOKS_SOURCE,
+        json_args_cases::HOOKS_FUNCTIONS,
+    );
+    json_args_cases::check_hooks(|function, json| {
+        run_native_binary(&bin, &[function, "--json-args", json])
+    });
 }
 
 #[test]

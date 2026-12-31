@@ -588,8 +588,11 @@ pub struct WorkerRuntimeHeader {
     pub top_fp: AbiUsize,
     pub fuel: i32,
     pub _pad1: u32,
+    /// Lowest address of the running task's linear-memory stack (`OSWorker` offset +272).
+    /// `stack_limit` may lie above it: see `baml_rt_stack_suspend`. Unused on native targets.
+    pub stack_floor: AbiUsize,
     /// Arguments and type arguments of the indirect call this worker is about to make
-    /// (`OSWorker` offset +272; trailing target-sized Rust fields start here).
+    /// (`OSWorker` offset +280; trailing target-sized Rust fields start here).
     ///
     /// Not GC-traced: compiled code passes pointers into it straight to a trampoline, which
     /// loads every argument before it can allocate, suspend, or make another call. Living
@@ -714,6 +717,9 @@ pub const OS_WORKER_RESUME_VALUE_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, resume_value);
 pub const OS_WORKER_TOP_FP_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, top_fp);
 pub const OS_WORKER_FUEL_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, fuel);
+/// Lowest address of the running wasm task's stack.
+pub const OS_WORKER_STACK_FLOOR_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, stack_floor);
 
 const _: () = assert!(offset_of!(Mutator<WorkerRuntimeHeader>, header) == 0);
 const _: () = assert!(size_of::<OSWorker>() == size_of::<Mutator<WorkerRuntimeHeader>>());
@@ -749,9 +755,10 @@ const _: () = assert!(OS_WORKER_SUSPENDING_OFFSET == 97);
 const _: () = assert!(OS_WORKER_RESUME_VALUE_OFFSET == 240);
 const _: () = assert!(OS_WORKER_TOP_FP_OFFSET == 256);
 const _: () = assert!(OS_WORKER_FUEL_OFFSET == 264);
+const _: () = assert!(OS_WORKER_STACK_FLOOR_OFFSET == 272);
 const _: () = assert!(align_of::<OSWorker>() == 128);
-// All compiled-code-visible fields live before `call_args` at offset 224 inside `WorkerRuntimeHeader`.
-const _: () = assert!(offset_of!(WorkerRuntimeHeader, call_args) == 224);
+// All compiled-code-visible fields live before `call_args` at offset 232 inside `WorkerRuntimeHeader`.
+const _: () = assert!(offset_of!(WorkerRuntimeHeader, call_args) == 232);
 
 impl OSWorker {
     pub fn new(runtime: Arc<Runtime>) -> Box<Self> {
@@ -824,6 +831,7 @@ impl OSWorker {
             top_fp: AbiUsize::ZERO,
             fuel: 0,
             _pad1: 0,
+            stack_floor: AbiUsize::ZERO,
             call_args: Vec::new(),
             direct_task_id: 0,
             type_template_cache: FxHashMap::default(),
@@ -1033,6 +1041,17 @@ impl OSWorker {
     pub fn alloc_array_val(&mut self, cap: usize, elem_ty: ThinPtr<TypeObject>) -> Value {
         let arr = self.alloc_array_with_capacity(elem_ty, cap);
         unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) }
+    }
+
+    /// [`Self::alloc_array_val`], or `None` if `cap` elements do not fit in the heap.
+    #[inline]
+    pub fn try_alloc_array_val(
+        &mut self,
+        cap: usize,
+        elem_ty: ThinPtr<TypeObject>,
+    ) -> Option<Value> {
+        let arr = self.try_alloc_array_with_capacity(elem_ty, cap)?;
+        Some(unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) })
     }
 
     #[inline]

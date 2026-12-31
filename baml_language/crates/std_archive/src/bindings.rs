@@ -18,29 +18,32 @@ pub use ::std_common_bindings::*;
 pub mod archive {
     pub use ::std_common_bindings::archive::*;
     pub trait Rust {
-        fn extract(
+        fn _extract(
             data: ::std::vec::Vec<u8>,
             format: crate::bindings::archive::Format,
             destination: ::std::string::String,
+            max_expanded_bytes: i64,
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<
                 (),
                 crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
             >,
         > + ::core::marker::Send;
-        fn read_file(
+        fn _read_file(
             data: ::std::vec::Vec<u8>,
             format: crate::bindings::archive::Format,
             name: ::std::string::String,
+            max_expanded_bytes: i64,
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<
                 ::std::vec::Vec<u8>,
                 crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
             >,
         > + ::core::marker::Send;
-        fn entries(
+        fn _entries(
             data: ::std::vec::Vec<u8>,
             format: crate::bindings::archive::Format,
+            max_expanded_bytes: i64,
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<
                 ::std::vec::Vec<::std::string::String>,

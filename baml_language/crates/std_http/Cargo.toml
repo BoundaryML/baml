@@ -18,6 +18,7 @@ workspace = true
 [dependencies]
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
+std_net_policy = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 bex2_async_io = { workspace = true, features = [ "tls", "hyper", "proxy" ] }
@@ -32,7 +33,6 @@ hyper-util = { workspace = true, features = [ "client-legacy", "server-auto", "h
 rustls = { workspace = true, features = [ "aws_lc_rs", "std", "tls12" ] }
 rustls-native-certs = { workspace = true }
 rustls-pki-types = { workspace = true }
-serde_json = { workspace = true }
 tokio = { workspace = true, features = [ "sync" ] }
 tokio-util = { workspace = true }
 tower-service = { workspace = true }
@@ -48,6 +48,7 @@ bex2_netpoll = { workspace = true }
 bex2_runtime = { workspace = true }
 bex2_scheduler = { workspace = true }
 rustls-pemfile = { workspace = true }
+serde_json = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = true
