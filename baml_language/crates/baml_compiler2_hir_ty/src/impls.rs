@@ -702,25 +702,47 @@ pub fn impl_views_for_type(
     concrete: &baml_type::Ty,
     include_default: impl Fn(&DeclName) -> bool,
 ) -> Vec<baml_type::Interface> {
-    views_for_type(db, viewer, concrete, include_default, |resolved| {
+    let all = impls_for_type(db, viewer, concrete);
+    views_for_type(db, viewer, concrete, all, include_default, |resolved| {
         resolved.implemented_view(db)
     })
 }
 
-/// [`impl_views_for_type`] from the blocks' headers alone: what each block
-/// implements, without the associated types it binds.
-pub(crate) fn impl_headers_for_type(
+/// What `concrete` implements among the interfaces that declare the associated
+/// type `member`, from the blocks' headers alone: without the associated types
+/// they bind.
+///
+/// A block of an interface that does not declare `member` is ruled out by the
+/// interface's name and its header is not read. So such a header may mention
+/// `concrete`'s `member`: `implements Conv<Foo.Item> for Foo` beside
+/// `implements Iter for Foo { type Item = int; }`.
+pub(crate) fn impl_headers_declaring(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     concrete: &baml_type::Ty,
-    include_default: impl Fn(&DeclName) -> bool,
+    member: &Name,
 ) -> Vec<baml_type::Interface> {
+    let declaring = impls_for_type_declaring(db, viewer, concrete, member);
     views_for_type(
         db,
         viewer,
         concrete,
-        include_default,
+        declaring,
+        |interface| declares_associated_type(db, interface, member),
         ResolvedImpl::implemented,
+    )
+}
+
+fn declares_associated_type(
+    db: &dyn baml_compiler2_hir::Db,
+    interface: &DeclName,
+    member: &Name,
+) -> bool {
+    crate::interfaces::interface_declares_member(
+        db,
+        interface,
+        member,
+        crate::interfaces::MemberNamespace::Type,
     )
 }
 
@@ -728,6 +750,7 @@ fn views_for_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     concrete: &baml_type::Ty,
+    resolved: Vec<ResolvedImpl<'db>>,
     include_default: impl Fn(&DeclName) -> bool,
     view: impl Fn(&ResolvedImpl<'db>) -> InferInterface,
 ) -> Vec<baml_type::Interface> {
@@ -737,7 +760,7 @@ fn views_for_type<'db>(
     let Some(interned) = try_interned_ty(concrete) else {
         return Vec::new();
     };
-    let mut views: Vec<_> = impls_for_type(db, viewer, concrete)
+    let mut views: Vec<_> = resolved
         .into_iter()
         .map(|resolved| {
             baml_type::Interface::try_from(&view(&resolved))
@@ -845,16 +868,41 @@ pub fn impls_for_type<'db>(
     // Widen BEFORE the memo key is built, so both spellings share one
     // cache entry instead of the literal interning a second, empty one.
     // An enum variant likewise implements what its enum does.
-    if let baml_type::Ty::Literal(literal, _) = concrete {
-        let widened =
-            baml_type::Ty::from_primitive(baml_type::PrimitiveType::from_literal(literal));
-        return impls_for_type(db, viewer, &widened);
+    let key = ImplTypeKey::new(db, viewer, receiver_base(concrete));
+    concrete_member_impls(db, impls_for_type_cached(db, key))
+}
+
+/// [`impls_for_type`] among the blocks whose interface declares the associated
+/// type `member`. The header of any other block is not read.
+fn impls_for_type_declaring<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+    concrete: &baml_type::Ty,
+    member: &Name,
+) -> Vec<ResolvedImpl<'db>> {
+    let key = ImplMemberKey::new(db, viewer, receiver_base(concrete), member.clone());
+    concrete_member_impls(db, impls_declaring_cached(db, key))
+}
+
+/// The type whose blocks a value of type `concrete` uses: a literal's
+/// primitive, a variant's enum, and otherwise `concrete`.
+fn receiver_base(concrete: &baml_type::Ty) -> baml_type::Ty {
+    match concrete {
+        baml_type::Ty::Literal(literal, _) => {
+            baml_type::Ty::from_primitive(baml_type::PrimitiveType::from_literal(literal))
+        }
+        baml_type::Ty::EnumVariant(name, _) => baml_type::Ty::Enum(name.clone()),
+        _ => concrete.clone(),
     }
-    if let baml_type::Ty::EnumVariant(name, _) = concrete {
-        return impls_for_type(db, viewer, &baml_type::Ty::Enum(name.clone()));
-    }
-    let key = ImplTypeKey::new(db, viewer, concrete.clone());
-    impls_for_type_cached(db, key)
+}
+
+/// The memoized candidates that give a concrete receiver its members, with
+/// their headers.
+fn concrete_member_impls<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    cached: &[CachedResolvedImpl<'db>],
+) -> Vec<ResolvedImpl<'db>> {
+    cached
         .iter()
         .map(|cached| ResolvedImpl {
             block: cached.block,
@@ -948,9 +996,54 @@ fn impls_for_type_cached<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     type_key: ImplTypeKey<'db>,
 ) -> Vec<CachedResolvedImpl<'db>> {
+    assemble_impls(db, type_key.viewer(db), type_key.concrete(db), |_| true)
+}
+
+/// As [`ImplTypeKey`], for the blocks whose interface declares one associated
+/// type.
+#[salsa::interned]
+struct ImplMemberKey<'db> {
+    #[returns(clone)]
+    viewer: baml_base::SourceRoot,
+    #[returns(ref)]
+    concrete: baml_type::Ty,
+    #[returns(ref)]
+    member: Name,
+}
+
+fn impls_declaring_cycle_result<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _key: ImplMemberKey<'db>,
+) -> Vec<CachedResolvedImpl<'db>> {
+    Vec::new()
+}
+
+/// [`impls_for_type_cached`] among the blocks whose interface declares the
+/// key's associated type.
+#[salsa::tracked(returns(ref), cycle_result = impls_declaring_cycle_result)]
+fn impls_declaring_cached<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    key: ImplMemberKey<'db>,
+) -> Vec<CachedResolvedImpl<'db>> {
+    let member = key.member(db);
+    assemble_impls(db, key.viewer(db), key.concrete(db), |interface| {
+        declares_associated_type(db, interface, member)
+    })
+}
+
+/// The blocks `viewer` can see that apply to `concrete`, among those of the
+/// interfaces `wanted` keeps. The header of a block that the name of its
+/// interface rules out is not read.
+fn assemble_impls<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+    concrete: &baml_type::Ty,
+    wanted: impl Fn(&DeclName) -> bool,
+) -> Vec<CachedResolvedImpl<'db>> {
     // The matcher's working vocabulary is interned: the plain key and each
     // candidate's plain pattern enter it here (total ingestion).
-    let concrete = interned_ty(type_key.concrete(db));
+    let concrete = interned_ty(concrete);
     // Judged on the interned form (an O(1) flag) and memoized with the rest
     // of the scan: an error-carrying goal proves nothing.
     if concrete.has_error() {
@@ -960,11 +1053,13 @@ fn impls_for_type_cached<'db>(
     let concrete = expand_alias_head(&concrete, &eq);
     let concrete_head = ImplForHead::of(&concrete);
     let mut out = Vec::new();
-    for &package in baml_compiler2_hir::package::visible_packages(db, type_key.viewer(db)) {
+    for &package in baml_compiler2_hir::package::visible_packages(db, viewer) {
         // `package_impl_index` visits every source & mounted impl in `package`,
         // preserving full Salsa invalidation dependencies while narrowing the
         // candidate scan to matching concrete heads + wildcard/blanket impls.
-        for (block, facts) in package_impl_candidates(db, package, None, concrete_head.as_ref()) {
+        for (block, facts) in
+            package_impl_candidates_naming(db, package, &wanted, concrete_head.as_ref())
+        {
             // An impl whose parameters the receiver leaves undetermined is
             // selected only by a goal that names the interface.
             let Some(bindings) = match_impl_params(db, facts, &concrete, &[], &eq) else {
@@ -1242,6 +1337,28 @@ fn package_impl_candidates<'db>(
         .filter(move |(_, header)| {
             interface.is_none_or(|interface| header.interface.name == *interface)
         })
+}
+
+/// The blocks in `package`, with their headers, of the interfaces `wanted`
+/// keeps, that may apply to a type with this head (any, for `None`), in
+/// declaration order. A block whose interface the index knows by name, and
+/// `wanted` drops, is ruled out before its header is read.
+fn package_impl_candidates_naming<'a, 'db: 'a>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    package: baml_base::SourceRoot,
+    wanted: &'a impl Fn(&DeclName) -> bool,
+    for_head: Option<&'a ImplForHead>,
+) -> impl Iterator<Item = (ImplRef<'db>, &'db ImplHeader)> + 'a {
+    package_impl_index(db, package)
+        .blocks
+        .iter()
+        .filter(move |indexed| match (&indexed.for_head, for_head) {
+            (Some(have), Some(want)) => have == want,
+            (Some(_), None) | (None, _) => true,
+        })
+        .filter(move |indexed| indexed.interface.as_ref().is_none_or(wanted))
+        .filter_map(move |indexed| Some((indexed.block, impl_header(db, indexed.block)?)))
+        .filter(move |(_, header)| wanted(&header.interface.name))
 }
 
 pub(crate) fn exported_impl_facts(row: &crate::package_interface::ExportedImpl) -> ImplHeader {

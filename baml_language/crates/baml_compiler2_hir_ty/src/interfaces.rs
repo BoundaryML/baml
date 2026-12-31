@@ -1341,7 +1341,7 @@ fn determine_concrete(
     let mut declarers: Vec<baml_type::Interface> = Vec::new();
     let declares = |name: &DeclName| interface_declares_member(db, name, member, ns);
     let implemented = match ns {
-        MemberNamespace::Type => crate::impls::impl_headers_for_type(db, viewer, base, declares),
+        MemberNamespace::Type => crate::impls::impl_headers_declaring(db, viewer, base, member),
         MemberNamespace::Value => crate::impls::impl_views_for_type(db, viewer, base, declares),
     };
     for interface in implemented {

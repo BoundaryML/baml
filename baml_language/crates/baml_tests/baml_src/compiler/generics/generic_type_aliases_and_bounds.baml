@@ -665,3 +665,40 @@ test "a bound an alias argument fails is one error in an annotation with an infe
     ` });
     assert.equal(diags.map((diag) -> string { diag.code }), ["E0001"]);
 }
+
+test "a class's associated type may be in the header of its block for another interface" {
+    // `Foo.Item` is found among the blocks of the interfaces that declare
+    // `Item`. A block of `Conv` is not one, so its header is not read.
+    for (
+        let declarations in [
+            "implement Conv<Foo.Item> for Foo {}",
+            "implement Conv<A> for Foo {} type A = Foo.Item | string;",
+            "type A = Foo.Item | string; implement Conv<A> for Foo {}",
+            // The alias is lowered before any block is asked about.
+            "type A = Foo.Item | string; implement Conv<A> for Foo {} function f(x: A) -> int throws never { 1 }",
+            "type A = Foo.Item | string; implement Conv<A> for Foo {} class Holder { a: A }",
+            "implement<T extends Conv<Foo.Item>> Conv<string> for Box<T> {}",
+        ]
+    ) {
+        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+            interface Iter { type Item; }
+            interface Conv<T> {}
+            class Foo { n: int }
+            class Box<T> { v: T }
+            implement Iter for Foo { type Item = int; }
+            ${declarations}
+        ` });
+        assert.equal(diags.map((diag) -> string { diag.code }), []);
+    }
+
+    // BUG: the block that binds `Item` may not mention it in its own header,
+    // though `Lexer.Item` is `int` whatever `Streams<S>` is:
+    //
+    //     interface Streams<T> { type Item; }
+    //     class Lexer { n: int }
+    //     type S = Lexer.Item | string
+    //     implement Streams<S> for Lexer { type Item = int; }
+    //
+    // That is E0002 and E0001, and with `function f(x: S)` beside it the
+    // compiler panics on a query cycle, so it cannot be a case here.
+}
