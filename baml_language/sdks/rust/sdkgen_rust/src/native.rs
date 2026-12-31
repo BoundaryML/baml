@@ -32,34 +32,20 @@ use crate::{
     unions::{self, UnionArmKind, UnionEnum},
 };
 
-/// The tables `_native.rs` carries, filled while emitting.
 #[derive(Default)]
 pub(crate) struct Tables {
-    /// Qualified library names of the classes and enums with a type number.
     types: Vec<String>,
-    /// The same types by their pool names, for their shapes.
     type_names: Vec<Name>,
     type_index: HashMap<Name, usize>,
-    /// (qualified library name, shape, of the program's own package) per
-    /// called function, by number.
     functions: RefCell<Vec<(String, String, bool)>>,
-    /// Fields of every class crossing by its fields, and the variants of
-    /// every enum, for shapes.
     class_fields: HashMap<Name, Vec<ClassProperty>>,
     enum_variants: HashMap<Name, Vec<String>>,
-    /// Classes that cross as a handle (`ClassCrossing::Opaque`).
     opaque: std::collections::HashSet<Name>,
-    /// The type parameters of every generic class, in order.
     class_params: HashMap<Name, Vec<String>>,
-    /// Every name declared as a type parameter (of a function, a method or
-    /// a class). A union generic over any other name is generic over a
-    /// callback's error type (an effect parameter), read inline.
     type_param_names: std::collections::HashSet<String>,
 }
 
 impl Tables {
-    /// Number every emitted class that crosses by its fields, and every
-    /// emitted enum, in name order.
     pub(crate) fn new(analysis: &Analysis, pool: &baml_sdkgen_types::SymbolPool) -> Self {
         let mut names: Vec<&Name> = analysis
             .emitted
@@ -144,7 +130,6 @@ impl Tables {
             .unwrap_or_else(|| panic!("native back end: `{name}` has no type number"))
     }
 
-    /// The type parameters of class `name` (empty when it is not generic).
     pub(crate) fn class_params(&self, name: &Name) -> &[String] {
         self.class_params.get(name).map_or(&[], Vec::as_slice)
     }
@@ -156,22 +141,14 @@ impl Tables {
     }
 }
 
-/// `baml.errors.HostCallable`: the runtime's own type, not generated.
 pub(crate) fn is_host_callable(name: &Name) -> bool {
     name.to_string() == "baml.errors.HostCallable"
 }
 
-/// Whether a class crosses as a handle on the native back end: an opaque
-/// class (a `rust class`) only. Its fields cannot be read; the SDK holds
-/// the handle. Every other class crosses by its fields, underscore fields
-/// included.
 pub(crate) fn native_opaque(name: &Name, analysis: &Analysis) -> bool {
     !is_host_callable(name) && analysis.native.opaque.contains(name)
 }
 
-/// The name the library reports for a function, class or enum: the
-/// qualified name without the root package (`ns.Name`), and with the
-/// package for any other (`baml.time.Duration`).
 pub(crate) fn library_name(name: &Name) -> String {
     baml_sdkgen_types::describe_name(name)
 }
@@ -190,7 +167,6 @@ thread_local! {
     static SELF_ALIASES: RefCell<Vec<Name>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Runs `f` with the recursive alias `name` being expanded.
 fn expanding<T>(name: &Name, f: impl FnOnce() -> T) -> T {
     SELF_ALIASES.with(|aliases| aliases.borrow_mut().push(name.clone()));
     let out = f();
@@ -198,8 +174,6 @@ fn expanding<T>(name: &Name, f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// Whether the recursive alias `name` is being expanded (a reference to it
-/// is then a self-reference).
 fn is_expanding(name: &Name) -> bool {
     SELF_ALIASES.with(|aliases| aliases.borrow().contains(name))
 }
@@ -224,7 +198,6 @@ fn reaches_other_recursive(name: &Name, analysis: &Analysis) -> bool {
     found
 }
 
-/// Resolve aliases (but not `json`) to the type they stand for.
 fn resolve<'a>(ty: &'a Ty, analysis: &'a Analysis) -> &'a Ty {
     let mut ty = ty;
     let mut steps = 0;
@@ -240,8 +213,6 @@ fn resolve<'a>(ty: &'a Ty, analysis: &'a Analysis) -> &'a Ty {
     ty
 }
 
-/// Whether `ty` is `baml.json.json` (directly or through user aliases):
-/// `baml_bridge::Json`, with its own codecs (`baml_native::json`).
 fn is_json(ty: &Ty, analysis: &Analysis) -> bool {
     matches!(resolve(ty, analysis), Ty::TypeAlias(name) if translate_ty::is_canonical_json(name))
 }
@@ -251,14 +222,10 @@ fn is_json(ty: &Ty, analysis: &Analysis) -> bool {
 /// canonical order (`baml_native::json` reads the member numbers so).
 const JSON_SHAPE: &str = "<bool|int|float|string|bigint|unknown[]|map<string,unknown>>?";
 
-/// Whether a type can cross on the native back end.
 pub(crate) fn check(ty: &Ty, analysis: &Analysis) -> Result<(), Unsupported> {
     check_in(ty, analysis, &mut std::collections::HashSet::new())
 }
 
-/// [`check`], through the fields of the classes a type reaches (each once),
-/// so a union or function that reaches a class the library cannot carry is
-/// skipped too, and never gets codecs that would not compile.
 fn check_in(
     ty: &Ty,
     analysis: &Analysis,
@@ -297,8 +264,6 @@ fn check_in(
             for arg in args {
                 check_in(arg, analysis, seen)?;
             }
-            // The runtime's own types: a host value, and the host error BAML
-            // makes from a callback's exception.
             if is_host_callable(name) || analysis.crossing(name) == Some(ClassCrossing::HostValue) {
                 return Ok(());
             }
@@ -313,7 +278,6 @@ fn check_in(
             if !analysis.is_emitted(name) {
                 return Err(unsupported(format!("`{name}` is skipped")));
             }
-            // A handle: nothing of it is read.
             if native_opaque(name, analysis) {
                 return Ok(());
             }
@@ -332,8 +296,6 @@ fn check_in(
             Ok(())
         }
         Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => Ok(()),
-        // An alias left unresolved here was skipped (a recursive alias is
-        // skipped too, with its own warning): say so, not why.
         Ty::TypeAlias(name) if !analysis.is_emitted(name) => {
             Err(unsupported(format!("references skipped type `{name}`")))
         }
@@ -353,21 +315,15 @@ fn check_in(
         Ty::Media(kind) => Err(unsupported(format!(
             "media ({kind}) does not compile natively yet"
         ))),
-        // A function value inside another value: its handle, callable from
-        // the host (`BamlFunction::call`) and sent back as itself.
         Ty::Function { .. } => exact_function(ty, false, analysis).map_err(unsupported),
         Ty::Future(..) => Err(unsupported("futures need handles")),
         Ty::Interface(..) => Err(unsupported("interfaces")),
-        // A type parameter of a generic function or class: the library
-        // instantiates the function with the Rust type the caller gives it.
         Ty::TypeVar(_) => Ok(()),
         Ty::Type | Ty::Resource | Ty::PromptAst | Ty::Never => {
             Err(unsupported(format!("`{ty}` needs a handle")))
         }
     }
 }
-
-// ───────────── shapes ─────────────
 
 thread_local! {
     /// The type parameters in scope while a shape is written (a generic
@@ -376,7 +332,6 @@ thread_local! {
     static SHAPE_PARAMS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Runs `f` with `params` as the type parameters shapes name.
 fn with_shape_params<R>(params: &[String], f: impl FnOnce() -> R) -> R {
     let saved = SHAPE_PARAMS.with(|p| std::mem::replace(&mut *p.borrow_mut(), params.to_vec()));
     let out = f();
@@ -413,8 +368,6 @@ fn function_shape_in(params: &[(&str, &Ty, bool)], ret: &Ty, analysis: &Analysis
     out
 }
 
-/// A class's or enum's own shape, checked against the library at load:
-/// the fields with their names and types, or the variants in order.
 pub(crate) fn type_shape(name: &Name, analysis: &Analysis) -> String {
     with_shape_params(analysis.native.class_params(name), || {
         type_shape_in(name, analysis)
@@ -441,8 +394,6 @@ fn type_shape_in(name: &Name, analysis: &Analysis) -> String {
     out
 }
 
-/// A literal as both shape writers spell it: a string in Rust's `Debug`
-/// form, a number or a bool as written.
 fn literal_shape(lit: &baml_base::Literal) -> String {
     match lit {
         baml_base::Literal::String(s) => format!("{:?}", s.as_str()),
@@ -495,16 +446,12 @@ fn canonical_sort<'t, T>(members: &mut [T], ty_of: impl Fn(&T) -> &'t Ty, analys
     });
 }
 
-/// What makes two union members the same type for the library: its shape,
-/// with aliases looked through (an enum variant is its enum's type there).
 fn member_key(ty: &Ty, analysis: &Analysis) -> String {
     let mut out = String::new();
     write_shape(&mut out, ty, analysis);
     out
 }
 
-/// Whether a union admits `null`: a `null` member, or a member that is a
-/// nullable union (through an alias).
 pub(crate) fn union_has_null(items: &[Ty], analysis: &Analysis) -> bool {
     items.iter().any(|item| match resolve(item, analysis) {
         Ty::Null => true,
@@ -529,13 +476,9 @@ fn option_payload(ty: &Ty, analysis: &Analysis) -> bool {
     matches!(resolve(ty, analysis), Ty::Union(inner) if unions::strip_null(inner).1)
 }
 
-/// A function type's throws: `never`, `unknown` for one written without a
-/// `throws` clause (its effect parameter), or a type.
 fn write_throws_shape(out: &mut String, throws: &Ty, analysis: &Analysis) {
     match throws {
         Ty::Never => out.push_str("never"),
-        // A type parameter in scope (`throws E` with `E` the function's):
-        // its position, as anywhere else.
         Ty::TypeVar(v) if SHAPE_PARAMS.with(|p| p.borrow().iter().any(|n| n == v.as_str())) => {
             write_shape(out, throws, analysis);
         }
@@ -580,7 +523,6 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
         Ty::Class(name, _) if analysis.crossing(name) == Some(ClassCrossing::HostValue) => {
             out.push_str("hostvalue");
         }
-        // An instantiated generic class: `@Name<A,B>`.
         Ty::Class(name, args) if !args.is_empty() => {
             let _ = write!(out, "@{}<", library_name(name));
             for (i, arg) in args.iter().enumerate() {
@@ -607,7 +549,6 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
                 None => out.push_str("unknown"),
             }
         }
-        // A type parameter: its position in the scope (`$0`).
         Ty::TypeVar(v) => {
             match SHAPE_PARAMS.with(|p| p.borrow().iter().position(|n| n == v.as_str())) {
                 Some(i) => {
@@ -689,9 +630,6 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
     }
 }
 
-/// An expression building `ty`'s type as `describe` writes it (classes and
-/// enums by qualified name; a type parameter `T` from `T::baml_type()`):
-/// what a generic function is instantiated with.
 pub(crate) fn type_json(ty: &Ty, analysis: &Analysis) -> TokenStream {
     let simple = |kind: &str| quote! { crate::baml_bridge::serde_json::json!({ "kind": #kind }) };
     match resolve(ty, analysis) {
@@ -783,8 +721,6 @@ pub(crate) fn type_json(ty: &Ty, analysis: &Analysis) -> TokenStream {
             let members = items.iter().map(|t| type_json(t, analysis));
             quote! { crate::baml_bridge::union_type(::std::vec![#(#members),*]) }
         }
-        // Not a type a generic function can be instantiated with: the
-        // library refuses it by name.
         other => {
             let kind = format!("{other}");
             quote! { crate::baml_bridge::serde_json::json!({ "kind": #kind }) }
@@ -792,10 +728,6 @@ pub(crate) fn type_json(ty: &Ty, analysis: &Analysis) -> TokenStream {
     }
 }
 
-// ───────────── codecs ─────────────
-
-/// The value `place` (a `&T` expression) points to, for a `Copy` scalar:
-/// `&self.x` becomes `self.x`, anything else `*place`.
 fn deref(place: &TokenStream) -> TokenStream {
     let mut tokens = place.clone().into_iter();
     match tokens.next() {
@@ -804,8 +736,6 @@ fn deref(place: &TokenStream) -> TokenStream {
     }
 }
 
-/// `place` as a method receiver: a leading `&` dropped (method calls borrow
-/// on their own), parenthesized unless it is then a plain path.
 fn recv(place: &TokenStream) -> TokenStream {
     let tokens: Vec<proc_macro2::TokenTree> = place.clone().into_iter().collect();
     let rest: &[proc_macro2::TokenTree] = match tokens.first() {
@@ -825,7 +755,6 @@ fn recv(place: &TokenStream) -> TokenStream {
     }
 }
 
-/// The typed form, host → library, of `place` (an expression of type `&T`).
 pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStream {
     let analysis = ctx.analysis;
     let v = deref(place);
@@ -960,7 +889,6 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
                         }
                     }
                 }
-                // `T?`: a presence byte, then `T`.
                 ([only], true) => {
                     let inner = encode(only, &quote! { __some }, ctx);
                     quote! {
@@ -971,8 +899,6 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
                     }
                 }
                 ([only], false) => encode(only, place, ctx),
-                // A union is self-describing from host to library (a union
-                // with a nullable member writes its own presence byte first).
                 (_, false) => quote! { crate::baml_bridge::codec::Encode::encode(#place, __w); },
                 (_, true) => quote! {
                     match #place {
@@ -1063,7 +989,6 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
         Ty::Class(..) | Ty::Enum(_) => {
             quote! { crate::baml_bridge::codec::Decode::decode(__r)? }
         }
-        // A function value BAML returned: its handle.
         Ty::Function { .. } => quote! { crate::baml_bridge::BamlFunction::decode(__r)? },
         Ty::Never => quote! {
             ::core::result::Result::<::core::convert::Infallible, crate::baml_bridge::DecodeError>::Err(
@@ -1108,12 +1033,9 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
             let (arms, had_null) = unions::strip_null(items);
             match (arms.as_slice(), had_null) {
                 ([], _) => quote! { () },
-                // `T?` with `T` a type parameter: `Option<T>`'s impl (one
-                // presence byte however nullable `T` is).
                 ([only], true) if matches!(resolve(only, analysis), Ty::TypeVar(_)) => {
                     quote! { crate::baml_bridge::codec::Decode::decode(__r)? }
                 }
-                // `json?`: BAML null is `None`, as today.
                 ([only], true) if is_json(only, analysis) => quote! {{
                     let __json = crate::baml_bridge::decode_json(__r)?;
                     if __json.is_null() { ::std::option::Option::None } else { ::std::option::Option::Some(__json) }
@@ -1209,7 +1131,6 @@ fn literal(lit: &baml_base::Literal) -> TokenStream {
     }
 }
 
-/// The self-describing form, host → library, of `place` (`&T`).
 pub(crate) fn encode_dynamic(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStream {
     let analysis = ctx.analysis;
     let v = deref(place);
@@ -1354,9 +1275,6 @@ fn thrown_core(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
         Some(quote! { <#rust as crate::baml_bridge::codec::FromDynamic>::from_dynamic(__r)? })
     };
     Some(match resolve(ty, analysis) {
-        // The runtime's types, a handle class, and a callback's error type
-        // (the effect of a function type written without `throws`) read
-        // themselves.
         Ty::Class(name, _)
             if is_host_callable(name)
                 || analysis.crossing(name) == Some(ClassCrossing::HostValue)
@@ -1421,7 +1339,6 @@ fn thrown_core(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
             quote! { __r.bigint()? },
         ),
         Ty::Null => read(quote! { crate::baml_bridge::tag::NULL }, quote! { () }),
-        // A literal: its tag, then the value must be the literal's.
         Ty::Literal(lit, ..) => {
             let (tag, matches) = match lit {
                 baml_base::Literal::String(s) => {
@@ -1526,7 +1443,6 @@ fn thrown_core(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
                 }
             }
         }
-        // `null` among the flat members (written, or behind an alias).
         Ty::Union(items)
             if (unions::strip_null(items).1
                 || ctx.unions.flat(items).is_some_and(|flat| flat.nullable))
@@ -1552,10 +1468,7 @@ fn thrown_core(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
     })
 }
 
-/// [`thrown_at`] for a union's members other than `null` (as written).
 fn thrown_union(arms: &[Ty], path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
-    // Written arms that flatten to one member (`A9 | bool` with
-    // `A9 = bool?`) are that member.
     if let Some(flat) = ctx.unions.flat(arms)
         && let [only] = flat.members.as_slice()
     {
@@ -1582,7 +1495,6 @@ fn thrown_union(arms: &[Ty], path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream>
                     quote! { crate::#(#mods::)*#ident::<#(#params),*> }
                 }
             };
-            // In the order the union is written (rule 9).
             let tries = union_enum
                 .trial_order
                 .iter()
@@ -1629,7 +1541,6 @@ fn thrown_union(arms: &[Ty], path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream>
     })
 }
 
-/// Whether a type is a union of two or more flat members.
 fn multi_member(ty: &Ty, analysis: &Analysis) -> bool {
     match resolve(ty, analysis) {
         Ty::Union(items) => flat_arms(&unions::strip_null(items).0, analysis).len() >= 2,
@@ -1651,7 +1562,6 @@ fn kept_member(kept: &Ty, read: &TokenStream, path: &str, ctx: &TyCtx<'_>) -> To
         },
         _ => (kept.clone(), false),
     };
-    // `unknown` and a type variable read themselves (never a member form).
     if matches!(resolve(&inner, analysis), Ty::Unknown | Ty::TypeVar(_))
         || is_json(&inner, analysis)
     {
@@ -1732,8 +1642,6 @@ fn thrown_member(
                 for (j, member) in members.iter().enumerate() {
                     let ju = u32::try_from(j).expect("union arity fits u32");
                     let value = match resolve(member, analysis) {
-                        // `unknown`'s typed form is self-describing: a type
-                        // variable (a callback's error) reads itself.
                         Ty::TypeVar(_) if matches!(resolve(ty, analysis), Ty::TypeVar(_)) => {
                             let Ok(rust) = translate_ty::translate(ty, ctx) else {
                                 return TokenStream::new();
@@ -1778,8 +1686,6 @@ fn thrown_member(
 fn union_path(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
     let ident = idents::ident(&union_enum.rust_name);
     let mods = ctx.leaf.iter().map(|seg| idents::ident(seg));
-    // A union with a type-variable arm (a callback's error, `int | E`) is
-    // generic over it; the binding has the same parameter in scope.
     let params: Vec<_> = union_enum
         .generic_params
         .iter()
@@ -1792,9 +1698,6 @@ fn union_path(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
     }
 }
 
-// ───────────── types ─────────────
-
-/// The codec impls of a class crossing by its fields.
 pub(crate) fn class_impls(
     name: &Name,
     properties: &[ClassProperty],
@@ -1804,8 +1707,6 @@ pub(crate) fn class_impls(
     let ident = idents::ident(analysis.names.type_name(name));
     let k = analysis.native.type_number(name);
     let qualified = library_name(name);
-    // A generic class: `impl<T: BamlValue> … for Box<T>`, its fields of
-    // type `T` read and written through `T`'s own impls.
     let params: Vec<proc_macro2::Ident> = analysis
         .native
         .class_params(name)
@@ -1994,7 +1895,6 @@ pub(crate) fn opaque_class(
     }
 }
 
-/// The codec impls of an enum: the variant's index in declaration order.
 pub(crate) fn enum_impls(name: &Name, enum_: &Enum, analysis: &Analysis) -> TokenStream {
     let fqn = name.to_string();
     let ident = idents::ident(analysis.names.type_name(name));
@@ -2129,9 +2029,6 @@ fn generic_union_impls(
     };
     quote! {
         impl #impl_generics #ident #ty_generics {
-            /// The value after its presence byte (if the union has one) and
-            /// before its member number, as laid out for these type
-            /// arguments.
             #[doc(hidden)]
             fn __decode_present(
                 __layout: &crate::baml_bridge::UnionLayout,
@@ -2141,8 +2038,6 @@ fn generic_union_impls(
                 Self::__decode_number(__layout, __number, __r)
             }
 
-            /// The value of member `__number`: the first arm, in written
-            /// order, that has that member.
             #[doc(hidden)]
             fn __decode_number(
                 __layout: &crate::baml_bridge::UnionLayout,
@@ -2182,7 +2077,6 @@ fn generic_union_impls(
                 let __layout = #layout_or_err;
                 let __start = __r.position();
                 if __layout.nullable() && !__r.bool()? {
-                    // Null: the first optional arm's own null.
                     __r.seek(__start);
                     let __arm = __layout.null_arm();
                     return ::std::result::Result::Ok(match __arm {
@@ -2256,7 +2150,6 @@ fn generic_union_impls(
 
         impl #impl_generics crate::baml_bridge::codec::Union for #ident #ty_generics {
             fn encode_present(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
-                // A nullable layout writes its own presence byte.
                 if !#layout.is_ok_and(|__layout| __layout.nullable()) {
                     __w.bool(true);
                 }
@@ -2347,9 +2240,6 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
     }
 }
 
-/// The plain self-describing form of a recursive alias's enum, where the
-/// library describes the alias as `unknown` (its self-references): each
-/// member's own self-describing value, without the member form.
 fn plain_encoder(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
     let ident = idents::ident(&union_enum.rust_name);
     let arms = union_enum.arms.iter().map(|arm| {
@@ -2367,8 +2257,6 @@ fn plain_encoder(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
     });
     quote! {
         impl #ident {
-            /// The value self-describing without naming its member, as the
-            /// library reads a recursive alias's reference to itself.
             #[doc(hidden)]
             pub fn __encode_plain(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
                 if !__w.enter() {
@@ -2446,9 +2334,6 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
         .iter()
         .filter_map(|&index| member_types.get(index))
         .collect();
-    // A generic union whose arms are all plain payloads is laid out at run
-    // time, per instantiation (`baml_bridge::UnionLayout`): arms that become
-    // the same type are one member, an optional arm makes it nullable.
     if !params.is_empty()
         && union_enum.arms.iter().all(|arm| match &arm.kind {
             UnionArmKind::Payload(ty) => !nullable_member(ty, analysis),
@@ -2486,8 +2371,6 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
             },
         )
     };
-    // A member that is a nullable union (`OIS` in `OIS | bool`) makes the
-    // union carry its own presence byte; its null is that member's `None`.
     let wire_optional = union_enum.arms.iter().any(|arm| match &arm.kind {
         UnionArmKind::Payload(ty) => nullable_member(ty, analysis),
         UnionArmKind::Literal(_) => false,
@@ -2498,7 +2381,6 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
     // `type A9 = bool | null`), `describe` lists that type and the typed
     // form is that type's, not self-describing.
     let mut single_arms = Vec::new();
-    // The patterns of a null value (a nullable member's own null).
     let mut null_arms = Vec::new();
     let presence = if wire_optional {
         quote! { __w.bool(true); }
@@ -2524,7 +2406,6 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
         })
         .collect();
     let mut flat: Vec<&str> = Vec::new();
-    // Per arm: (index in the union's list, index in the arm's own list).
     let mut owned: Vec<Vec<(u32, u32)>> = vec![Vec::new(); union_enum.arms.len()];
     // Members are numbered in the canonical order (rule 9), the order the
     // library numbers them in wherever the union is written.
@@ -2553,12 +2434,8 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
             }
         }
     }
-    // The member form (tag 16, host → library): per arm, its index in the
-    // flat list and its typed value.
     let mut member_arms = Vec::new();
     let mut member_value_arms = Vec::new();
-    // The self-describing form, library → host: the first arm the value
-    // is (a callback's argument, a function value's result).
     let mut from_dyn_arms = Vec::new();
     for (k, arm) in union_enum.arms.iter().enumerate() {
         let variant = idents::ident(&arm.variant);
@@ -2595,8 +2472,6 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
             }
         }
     }
-    // A value that fits several arms is matched to the first of them in the
-    // order the union is written (rule 9).
     let from_dyn_arms: Vec<TokenStream> = union_enum
         .trial_order
         .iter()
@@ -2625,8 +2500,6 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
                         }
                     }
                 });
-                // Every member is one type: the member's own typed form,
-                // after the presence byte it writes.
                 single_arms.push(quote! {
                     Self::#variant(__value) => { crate::baml_bridge::codec::Encode::encode(__value, __w); }
                 });
@@ -2703,8 +2576,6 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
         }
     }
     let arity = flat.len();
-    // A union whose members are all one type for the library is that type:
-    // no member index.
     let read_index = if arity == 1 {
         quote! { 0 }
     } else {
@@ -2815,9 +2686,6 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
 
         impl #impl_generics crate::baml_bridge::codec::Encode for #ident #ty_generics {
             const NULLABLE: bool = #wire_optional;
-            /// From host to library a union names its member (tag 16 and the
-            /// index in its flat member list, after its own presence byte when
-            /// a member is nullable).
             fn encode(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
                 #refuse_encode
                 #encode_body
@@ -2885,16 +2753,11 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
     }
 }
 
-// ───────────── functions ─────────────
-
-/// One parameter of a native binding.
 pub(crate) struct Param<'a> {
     pub(crate) ident: proc_macro2::Ident,
     pub(crate) baml_name: &'a str,
     pub(crate) ty: &'a Ty,
     pub(crate) has_default: bool,
-    /// How the binding holds it: `&param` for a plain value, a `Borrow`
-    /// call for a class parameter, the converted union value for a union.
     pub(crate) value: TokenStream,
 }
 
@@ -2905,8 +2768,6 @@ pub(crate) struct Bodies {
     pub(crate) call_with: TokenStream,
 }
 
-/// The bodies of a function's bindings: register the function in the table,
-/// then encode, call and decode.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn function_bodies(
     library_fqn: &str,
@@ -2921,7 +2782,6 @@ pub(crate) fn function_bodies(
     ctx: &TyCtx<'_>,
 ) -> Bodies {
     let analysis = ctx.analysis;
-    // A method of a generic class takes `self` as `Class<T, …>`.
     let receiver_ty = receiver.as_ref().map(|(class, _)| {
         let args: Vec<Ty> = analysis
             .native
@@ -2968,7 +2828,6 @@ pub(crate) fn function_bodies(
             p.ident.clone()
         }
     };
-    // The call's options (timeout, cancel tokens), from `BamlOptions`.
     let call_options = quote::format_ident!("__baml_call_options");
     let mut binds = Vec::new();
     let mut writes = Vec::new();
@@ -2994,7 +2853,6 @@ pub(crate) fn function_bodies(
             }
         };
         if let Ty::Function { .. } = p.ty {
-            // A Rust closure: registered as a host function for this call.
             writes.push(quote! { __w.present(); __w.host_fn(#arg); });
             continue;
         }
@@ -3016,7 +2874,6 @@ pub(crate) fn function_bodies(
     let filtered = throws.and_then(|ty| unions::filter_throws_type(ty, analysis));
     let read_thrown = filtered.as_ref().and_then(|ty| thrown(ty, ctx));
     let thrown_value = read_thrown.unwrap_or_else(|| quote! { ::std::option::Option::None });
-    // A nominal result decodes through its own impl, already a `Result`.
     let ret_body = match resolve(ret, analysis) {
         Ty::Class(..) | Ty::Enum(_) | Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => {
             quote! { crate::baml_bridge::codec::Decode::decode(__r) }
@@ -3027,7 +2884,6 @@ pub(crate) fn function_bodies(
             quote! { crate::baml_bridge::codec::Decode::decode(__r) }
         }
         _ => {
-            // `Ok(r.i64()?)` is `r.i64()`.
             let tokens: Vec<proc_macro2::TokenTree> = ret_value.clone().into_iter().collect();
             let simple_try = matches!(tokens.last(), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == '?')
                 && !tokens.iter().any(|t| matches!(t, proc_macro2::TokenTree::Group(g) if g.delimiter() == proc_macro2::Delimiter::Brace))
@@ -3095,9 +2951,6 @@ pub(crate) fn function_bodies(
     Bodies { call, call_with }
 }
 
-// ───────────── crate files ─────────────
-
-/// `src/_native.rs`: the program tables and the library slot.
 pub(crate) fn render_native_module(analysis: &Analysis, lib_name: &str) -> String {
     let tables = &analysis.native;
     let functions = tables.functions.borrow();
@@ -3116,8 +2969,6 @@ pub(crate) fn render_native_module(analysis: &Analysis, lib_name: &str) -> Strin
     crate::render_rust_file(
         crate::RUST_BANNER,
         quote! {
-            //! The tables the runtime links to the loaded library's ids, and
-            //! the library this SDK calls, loaded on first use.
 
             static PROGRAM: crate::baml_bridge::Program = crate::baml_bridge::Program {
                 functions: &[#(#function_entries),*],
@@ -3175,11 +3026,7 @@ pub(crate) fn render_native_module(analysis: &Analysis, lib_name: &str) -> Strin
     )
 }
 
-/// The root items the native back end declares in place of the bridge's
-/// invocation facade: `BamlOptions` with the per-call timeout.
 pub(crate) fn root_items(analysis: &Analysis) -> TokenStream {
-    // `cancel(token)` as today, when the program has `baml.spawn.CancelToken`
-    // (every program does, through the standard library).
     let token = analysis
         .emitted
         .iter()
@@ -3266,8 +3113,6 @@ pub(crate) fn root_items(analysis: &Analysis) -> TokenStream {
     }
 }
 
-/// Every native skip reason a function signature can have, or `None` when
-/// the function can be generated.
 pub(crate) fn function_skip(
     function: &baml_sdkgen_types::Function,
     local: bool,
@@ -3280,7 +3125,6 @@ pub(crate) fn function_skip(
     // "not available natively" otherwise.
     let _ = (local, is_method, receiver_generic);
     for arg in &function.arguments {
-        // A callback: a whole parameter of a function type.
         if let Ty::Function { .. } = &arg.ty {
             if arg.default.is_some() {
                 return Some(format!(
@@ -3307,7 +3151,6 @@ pub(crate) fn function_skip(
             ));
         }
     }
-    // A function value: the whole result of a function type.
     if let Ty::Function { .. } = &function.return_type {
         if let Err(reason) = exact_function(&function.return_type, false, analysis) {
             return Some(format!("return: native back end: {reason}"));
@@ -3372,16 +3215,10 @@ fn mentions_host_callable(ty: &Ty, analysis: &Analysis) -> bool {
     }
 }
 
-/// How a literal union member reads and writes itself in the self-describing
-/// form, and its `describe` type.
 struct LiteralCodec {
-    /// Its tag (`tag::STRING`, `tag::INT`, ...).
     tag: TokenStream,
-    /// Writing its value after the tag (and its typed form alone).
     write: TokenStream,
-    /// Whether the value after the tag is it.
     read_is: TokenStream,
-    /// Its type, as `describe` writes it.
     type_json: TokenStream,
 }
 
@@ -3429,9 +3266,6 @@ fn literal_codec(literal: &baml_base::Literal) -> LiteralCodec {
     }
 }
 
-/// The native codecs of a recursive alias's struct (`pub struct Nested(pub
-/// Vec<Nested>)`): its body's, with the alias's own references inside it
-/// self-describing, as the library describes them.
 pub(crate) fn newtype_impls(
     name: &Name,
     ident: &proc_macro2::Ident,
@@ -3451,8 +3285,6 @@ pub(crate) fn newtype_impls(
         };
         quote! {
             impl #ident {
-                /// The value self-describing, as the library reads the
-                /// alias's reference to itself.
                 #[doc(hidden)]
                 pub fn __encode_plain(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
                     if !__w.enter() {
@@ -3501,9 +3333,6 @@ pub(crate) fn newtype_impls(
     })
 }
 
-/// A recursive alias's reference to itself, written self-describing
-/// without the member form: its enum's (or struct's) plain encoder; `null`
-/// itself when the alias is an optional of its union.
 fn plain_encode(name: &Name, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStream {
     let analysis = ctx.analysis;
     let path = translate_ty::type_path(name, analysis);

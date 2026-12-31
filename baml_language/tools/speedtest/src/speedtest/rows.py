@@ -22,8 +22,8 @@ class Row:
     key: str
     label: str
     family: str
-    kind: str                       # "baml" | "python" | "node" | "bun" | "go"
-    telemetry: str | None = None    # BAML_TELEMETRY for BAML rows
+    kind: str
+    telemetry: str | None = None
 
     @property
     def is_baml(self):
@@ -31,13 +31,10 @@ class Row:
 
     @property
     def is_compiled(self):
-        """Whether the row runs an executable the runner builds per workload."""
         return self.kind in ("baml", "go")
 
     def command(self, workload, artifact, jobs, warmup):
         if self.is_baml:
-            # A packed executable prints its result as text by default; the
-            # harness reads one JSON report line.
             return [str(artifact), "--jobs", str(jobs), "--warmup", str(warmup), "--output-format", "json"]
         if self.kind == "go":
             return [str(artifact), str(jobs), str(warmup)]
@@ -88,7 +85,6 @@ def go_env():
 
 
 def toolchain_version(kind):
-    """Version string of a reference toolchain, or None when it is not installed."""
     if kind == "go":
         env = go_env()
         r = subprocess.run(["go", "version"], capture_output=True, text=True, env=env) if env else None
@@ -101,7 +97,6 @@ def toolchain_version(kind):
 
 
 def resolve(keys, telemetry=False):
-    """Rows for ``keys`` (default set when empty), plus every telemetry level when asked."""
     keys = list(keys or DEFAULT)
     if telemetry:
         keys = [r.key for r in ROWS if r.is_baml] + [k for k in keys if not BY_KEY.get(k, ROWS[0]).is_baml]

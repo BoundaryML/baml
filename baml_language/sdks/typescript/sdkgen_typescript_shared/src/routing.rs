@@ -22,15 +22,12 @@ use std::path::PathBuf;
 
 use baml_sdkgen_types::Name;
 
-/// Leaf directory path under `baml_sdk/`. Empty segments means the root
-/// leaf (i.e. `baml_sdk/index.ts`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct LeafPath {
     pub(crate) segments: Vec<String>,
 }
 
 impl LeafPath {
-    /// Build the leaf's `index.ts` path, relative to `baml_sdk/`.
     #[cfg(test)]
     pub(crate) fn init_ts(&self) -> PathBuf {
         let mut p = PathBuf::new();
@@ -41,27 +38,16 @@ impl LeafPath {
         p
     }
 
-    /// Whether this is the root leaf (`baml_sdk/index.ts`).
     #[cfg(test)]
     pub(crate) fn is_root(&self) -> bool {
         self.segments.is_empty()
     }
 }
 
-/// Sanitize a path segment so it's a usable module/file identifier.
-/// JavaScript has many reserved words, but unlike Python's `assert` the
-/// segments we emit today (`import * as <seg> from "./<seg>/index.js"`,
-/// directory names) tolerate contextual keywords like `assert`, so this
-/// is a no-op pass-through for now. The function exists so Phase 4 / 6
-/// can extend the sanitization set cheaply if a vendor package or
-/// namespace named after a hard JS keyword shows up.
 fn sanitize_module_segment(seg: &str) -> String {
     seg.to_string()
 }
 
-/// Route a pool entry to its leaf `index.ts` directory (under `baml_sdk/`).
-///
-/// Routing depends only on the symbol's package + namespace path.
 pub(crate) fn route(name: &Name) -> LeafPath {
     LeafPath {
         segments: baml_sdkgen_types::namespace_segments(name)
@@ -131,10 +117,6 @@ mod tests {
 
     #[test]
     fn assert_package_segment_passes_through() {
-        // Unlike Python (where `assert` collides with a keyword and is
-        // renamed to `assert_`), `import * as assert from "./assert/index.js"` is
-        // legal TypeScript because `assert` is only a contextual keyword.
-        // The segment passes through unchanged.
         let lp = route(&name("assert", &[], "is_true"));
         assert_eq!(
             lp.segments,
@@ -144,10 +126,6 @@ mod tests {
 
     #[test]
     fn keyword_does_not_collide() {
-        // Pins the no-op identity behavior of `sanitize_module_segment`
-        // for a non-keyword segment (the TypeScript analog of Python's
-        // `assert_namespace_segment_is_sanitized`, which has no JS
-        // equivalent today).
         let lp = route(&name("user", &["helpers"], "Foo"));
         assert_eq!(lp.segments, vec!["helpers".to_string()]);
     }

@@ -1,7 +1,3 @@
-// Octane Splay: a top-down splay tree of 2,000 nodes, each carrying a payload
-// tree of 31 objects (int arrays and strings), under 4,000 insert/remove
-// modifications. A large live heap with steady churn, plus pointer-heavy
-// tree rotations.
 class Payload { left: Payload?, right: Payload?, array: int[], text: string }
 class SplayNode { key: int, value: Payload, left: SplayNode?, right: SplayNode? }
 class SplayTree { top: SplayNode?, seed: int }

@@ -1,24 +1,3 @@
-//! The native back end (`backend = "native"`, Node only): the SDK calls the
-//! program compiled to a shared library (`baml pack --native --shared`)
-//! through its C functions, with koffi, instead of the bridge runtime.
-//!
-//! Classes, enums, aliases, names and layout come from the shared code
-//! unchanged. This module adds:
-//!
-//! - `_baml_rt.ts` (errors, byte writer and reader, the self-describing
-//!   form), `_baml_ffi.ts` (the C functions behind one small interface, so
-//!   another FFI can be added later) and `_baml_native.ts` (loading, calls,
-//!   the event pump, cancellation, statuses to errors). The same files for
-//!   every program, generated into the package rather than published as a
-//!   package of their own: koffi is the only dependency, and runtime and
-//!   codecs cannot drift apart.
-//! - `_baml_codecs.ts`: one encoder and one decoder per class and enum the
-//!   supported functions reach, a self-describing encoder per union, and an
-//!   argument encoder and result decoder per function.
-//! - a body for each function the library can run, in place of today's
-//!   `defineFunction(...)`. The others keep that call, which the native
-//!   runtime turns into a function throwing `NativeUnavailableError`.
-
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
@@ -42,76 +21,37 @@ use crate::{
     ts_string,
 };
 
-/// What the native back end knows while rendering.
 pub(crate) struct NativeCtx {
     pub(crate) plan: NativePlan,
-    /// Supported free functions, by FQN, to their index in `FUNCS`.
     pub(crate) function_index: BTreeMap<String, usize>,
-    /// `(FQN, describe name, parameter count)` in index order.
     functions: Vec<(String, String, usize)>,
     class_index: HashMap<(Name, Vec<NTy>), usize>,
     enum_index: HashMap<Name, usize>,
-    /// FQN of every function and method → whether it is the project's own.
     local: HashMap<String, bool>,
-    /// FQNs of the methods of interface implementations (any package): the
-    /// runtime gives their own reason when one cannot run.
     exported: std::collections::HashSet<String>,
-    /// Classes whose generated class has instance methods (set up by its
-    /// constructor, so decoding must run it).
     with_instance_methods: std::collections::HashSet<Name>,
-    /// Every function type a supported function takes or returns whole,
-    /// and every site of it (describe name, parameter index or `None` for
-    /// the result).
     fn_specs: Vec<NFn>,
     fn_sites: Vec<Vec<(String, Option<usize>)>>,
-    /// What the generated module calls each class, enum, handle class,
-    /// union, function type and function.
     names: Names,
-    /// The per-type codecs the generated module defines beyond classes,
-    /// handles and unions: their names by type, and those still to be
-    /// written. Also every module-level name taken so far.
     codecs: RefCell<TypeCodecs>,
 }
 
-/// Readable names, from the BAML names (the rules of the Python back end).
-/// A class `Person` of the project is `Person` (the host class, bound at
-/// load), `Person_tag` (its self-describing prefix), `e_Person` /
-/// `d_Person` (its codecs), and `Person_types` for an instance of a generic
-/// class (`Box_int`); an enum `Color` is `Color_variants`, `Color_index`,
-/// `Color_tag`; a handle class `Counter`, `Counter_tag`, `e_Counter`,
-/// `d_Counter`; a union encoder names its members (`e_union_int_string`), a
-/// function type its signature (`fn_int_to_string`), a function's call its
-/// BAML name (`call_birthday`, `call_Counter_bump`). The conflict rule: an
-/// item of another package, or whose short name another one shares, takes
-/// its qualified name (`baml_errors_HostCallable`); a name already taken (a
-/// fixed name of the module, a JavaScript keyword or global, an earlier
-/// item) moves to the next candidate (the qualified name, then the one with
-/// its package), and a number is appended only when no name is left.
 #[derive(Default)]
 struct Names {
-    /// Per class of the plan (an instance of a generic class included).
     class: Vec<String>,
     enums: Vec<String>,
     handle: Vec<String>,
-    /// Per union of the plan: its self-describing encoder.
     union: Vec<String>,
-    /// Per function type: the base of its `fnSpec` and writers.
     func: Vec<String>,
-    /// Per supported function: its call (`functionSpec`).
     call: Vec<String>,
 }
 
-/// The names one class, enum, handle class, function type or function
-/// defines, `@` standing for its base.
 const CLASS_KINDS: &[&str] = &["@", "@_tag", "e_@", "d_@", "@_types"];
 const ENUM_KINDS: &[&str] = &["@_variants", "@_index", "@_tag"];
 const HANDLE_KINDS: &[&str] = &["@", "@_tag", "e_@", "d_@"];
 const FN_KINDS: &[&str] = &["@", "@_result", "@_throws", "@_args"];
 const CALL_KINDS: &[&str] = &["@", "@_async"];
 
-/// JavaScript's reserved words and the globals the generated code (or a
-/// reader) relies on: neither a module-level name nor a temporary takes
-/// one.
 const JS_RESERVED_AND_GLOBALS: &[&str] = &[
     "arguments",
     "await",
@@ -214,15 +154,10 @@ const JS_RESERVED_AND_GLOBALS: &[&str] = &[
     "namespace",
 ];
 
-/// The fixed parameters and locals of the generated codecs and of
-/// `bindClasses`: a temporary never takes one, nor does a module-level
-/// name (`bindClasses` assigns module-level names next to its locals).
 const CODEC_LOCALS: &[&str] = &[
     "v", "w", "r", "i", "e", "o", "xs", "first", "start", "t", "d", "st", "byName", "k",
 ];
 
-/// One generated codec per distinct type: every function's parameters and
-/// result name these, and so does each union decoder inside a class.
 #[derive(Default)]
 struct TypeCodecs {
     names: HashMap<(bool, String), String>,
@@ -235,8 +170,6 @@ enum Codec {
     Dec(NTy),
 }
 
-/// Names `_baml_codecs.ts` imports or defines besides its per-type codecs:
-/// a generated codec never takes one.
 const CODECS_MODULE_NAMES: &[&str] = &[
     "ArgError",
     "Reader",
@@ -299,8 +232,6 @@ const CODECS_MODULE_NAMES: &[&str] = &[
     "bindClasses",
 ];
 
-/// The function types inside `t` (not `t` itself when `whole`), through
-/// containers, unions and class fields.
 fn nested_functions(
     plan: &NativePlan,
     t: &NTy,
@@ -349,8 +280,6 @@ fn nested_functions(
 
 impl NativeCtx {
     pub(crate) fn build(pool: &SymbolPool, exported: &[baml_sdkgen_types::ExportedMethod]) -> Self {
-        // TypeScript implements everything the library has. Python does too;
-        // the switch is per generator, so each says what its runtime handles.
         let plan =
             NativePlan::build_with_exports(pool, baml_sdkgen_types::NativeCaps::ALL, exported);
         let mut functions = Vec::new();
@@ -381,7 +310,6 @@ impl NativeCtx {
                     .map(|m| format!("{}.{}", m.class, m.function.name)),
             )
             .collect();
-        // Free functions and methods, by FQN (methods as `<class>.<name>`).
         for (fqn, f) in &plan.functions {
             if let Ok(f) = f {
                 function_index.insert(fqn.clone(), functions.len());
@@ -494,8 +422,6 @@ impl NativeCtx {
         };
         let mut ctx = ctx;
         ctx.name_items();
-        // Every type at a function boundary, named once, in function order;
-        // then every union a decoder meets.
         for (fqn, _, _) in &ctx.functions {
             let f = ctx.plan.function(fqn).expect("supported").clone();
             for (_, t) in &f.params {
@@ -522,7 +448,6 @@ impl NativeCtx {
         ctx
     }
 
-    /// Registers the decoder of every union in `t`.
     fn name_unions(&self, t: &NTy, seen: &mut HashSet<usize>) {
         match t {
             NTy::Optional(inner) | NTy::List(inner) => self.name_unions(inner, seen),
@@ -547,9 +472,6 @@ impl NativeCtx {
         }
     }
 
-    /// Names each class, enum, handle class, union, function type and
-    /// function (see `Names`), in that order: the earlier kinds get the
-    /// plainer names.
     fn name_items(&mut self) {
         let plan = &self.plan;
         let mut short: HashMap<String, HashSet<&Name>> = HashMap::new();
@@ -562,8 +484,6 @@ impl NativeCtx {
         {
             short.entry(n.name().to_string()).or_default().insert(n);
         }
-        // The short name of the project's own item no other item shares,
-        // else the qualified one, else the one with its package.
         let candidates = |n: &Name| -> Vec<String> {
             let mut c = Vec::new();
             if n.is_local() && short[&n.name().to_string()].len() == 1 {
@@ -597,8 +517,6 @@ impl NativeCtx {
             .iter()
             .map(|h| take(&mut taken, &candidates(h), HANDLE_KINDS))
             .collect();
-        // An instance of a generic class: the class's name and its
-        // arguments (`Box_int`).
         for (i, c) in plan.classes.iter().enumerate() {
             if !c.args.is_empty() {
                 let args: Vec<String> = c
@@ -628,8 +546,6 @@ impl NativeCtx {
             .map(|sig| {
                 let id = |t: &NTy| names.ty_ident(plan, &self.class_index, &self.enum_index, t);
                 let base = id(&NTy::Function(Box::new(sig.clone())));
-                // Two function types with one signature differ in what
-                // they throw, or in their parameters' names.
                 let throws = match &sig.throws {
                     NThrows::Undeclared => None,
                     NThrows::Never => Some("throws_never".to_string()),
@@ -665,7 +581,6 @@ impl NativeCtx {
         self.codecs.borrow_mut().taken = taken;
     }
 
-    /// The generated module's encoder of type `t` (typed form).
     pub(crate) fn enc_of(&self, t: &NTy) -> String {
         match t {
             NTy::Int => "e_int".into(),
@@ -687,7 +602,6 @@ impl NativeCtx {
         }
     }
 
-    /// The generated module's decoder of shape `t` (`(r) => value`).
     pub(crate) fn dec_of(&self, t: &NTy) -> String {
         match t {
             NTy::Int => "d_int".into(),
@@ -709,7 +623,6 @@ impl NativeCtx {
         }
     }
 
-    /// The host class binding of class `n` with arguments `a`.
     fn class_name(&self, n: &Name, a: &[NTy]) -> &str {
         &self.names.class[self.class_index[&(n.clone(), a.to_vec())]]
     }
@@ -728,7 +641,6 @@ impl NativeCtx {
         &self.names.handle[i]
     }
 
-    /// The function type `sig`'s base name.
     fn fn_name(&self, sig: &NFn) -> &str {
         let k = self
             .fn_specs
@@ -738,7 +650,6 @@ impl NativeCtx {
         &self.names.func[k]
     }
 
-    /// Type `t` as identifier characters, from the BAML names in it.
     fn ty_ident(&self, t: &NTy) -> String {
         match t {
             NTy::Function(sig) if self.fn_specs.contains(sig) => self.fn_name(sig).to_string(),
@@ -748,9 +659,6 @@ impl NativeCtx {
         }
     }
 
-    /// The codec named for a type: `identity` tells types apart (union
-    /// members in their order as written, which is part of the type here),
-    /// `readable` gives the name.
     fn codec_name(&self, prefix: &str, identity: String, readable: &str, what: Codec) -> String {
         let enc = prefix == "e_";
         let mut c = self.codecs.borrow_mut();
@@ -763,7 +671,6 @@ impl NativeCtx {
         name
     }
 
-    /// Whether `n` is a module-level name of the generated module.
     fn is_global(&self, n: &str) -> bool {
         self.codecs.borrow().taken.contains(n)
     }
@@ -777,7 +684,6 @@ impl NativeCtx {
         }
     }
 
-    /// `(fqn, local, reason)` of each function left to a throwing binding.
     pub(crate) fn unsupported(&self) -> Vec<(String, bool, String)> {
         self.plan
             .skipped()
@@ -789,8 +695,6 @@ impl NativeCtx {
     }
 }
 
-/// The relative prefix from a file `depth` directories below the SDK root
-/// back to the root (`./`, `../`, ...).
 fn root_prefix(depth: usize) -> String {
     if depth == 0 {
         "./".to_string()
@@ -799,7 +703,6 @@ fn root_prefix(depth: usize) -> String {
     }
 }
 
-/// The banner of a native-back-end file.
 pub(crate) const BANNER: &str = "\
 /* eslint-disable */
 // prettier-ignore
@@ -816,10 +719,6 @@ pub(crate) const BANNER: &str = "\
 
 ";
 
-/// The loader and the error classes the root re-exports, in place of the
-/// engine start. The error classes are exported where the root does not
-/// declare the name itself; `initNative` is reserved (a root function of that
-/// name is renamed, see [`reserve_root_names`]).
 pub(crate) fn root_preamble(taken: &std::collections::BTreeSet<String>) -> String {
     // A class, enum or alias the program names `initNative` keeps its name
     // (renaming a type would break every reference to it); the loader takes
@@ -875,9 +774,6 @@ const ROOT_ERRORS: &[&str] = &[
     "BamlClientError",
     "BamlRefusedError",
     "NativeUnavailableError",
-    // Not an error class: today's type token class (`BamlType.from(...)`),
-    // which a native SDK's users import from the root (there is no bridge
-    // package to import it from).
     "BamlType",
     "BamlImage",
     "BamlAudio",
@@ -885,8 +781,6 @@ const ROOT_ERRORS: &[&str] = &[
     "BamlPdf",
 ];
 
-/// Renames a root function whose name the native root exports itself
-/// (`initNative`), so the export stays the documented loader.
 pub(crate) fn reserve_root_names(body: &mut LeafBody, kids: &std::collections::BTreeSet<String>) {
     if !body.leaf.segments.is_empty() {
         return;
@@ -916,7 +810,6 @@ pub(crate) fn bound_names(
     out
 }
 
-/// `base`, or `base` with `_` appended until no bound name takes it.
 fn free_name(base: &str, taken: &std::collections::BTreeSet<String>) -> String {
     let mut name = base.to_string();
     while taken.contains(&name) {
@@ -925,7 +818,6 @@ fn free_name(base: &str, taken: &std::collections::BTreeSet<String>) -> String {
     name
 }
 
-/// Imports a leaf with native function bodies needs.
 pub(crate) fn leaf_imports(depth: usize) -> String {
     let p = root_prefix(depth);
     format!(
@@ -933,9 +825,6 @@ pub(crate) fn leaf_imports(depth: usize) -> String {
     )
 }
 
-/// The right-hand side of a function binding the library can run, in place
-/// of `defineFunction(...)`; `sig` is the binding's surface type. `None`
-/// when it cannot run natively.
 pub(crate) fn render_function(
     f: &TypeScriptFunction,
     sig: &str,
@@ -954,9 +843,6 @@ pub(crate) fn render_function(
     ))
 }
 
-/// The right-hand side of a method binding the library can run, in place of
-/// `defineFunction(...)` (static) or `defineInstanceFunction(...).bind(this)`
-/// (instance: the class-field arrow function reads `this`, the receiver).
 pub(crate) fn render_method(
     m: &crate::emit::method::TypeScriptMethodBinding,
     sig: &str,
@@ -985,11 +871,6 @@ fn native_body(
     receiver: bool,
     sig: &str,
 ) -> String {
-    // The parameters are typed by `sig` (an arrow function asserted to a
-    // function type takes its parameter types from it). Reuse the signature
-    // allocator so reserved words and collisions (e.g. `default` and
-    // `default_`) get unique identifiers in both the arrow parameters and
-    // forwarded arguments.
     let required_refs: Vec<&str> = required.iter().map(String::as_str).collect();
     let required = crate::leaf::safe_required_param_names(&required_refs, true);
     let mut params: Vec<String> = required.clone();
@@ -1005,7 +886,6 @@ fn native_body(
         args.push(format!("$rt.own($opts, {})", ts_string(name)));
     }
     let fqn = ts_string(baml_fqn);
-    // More than two arguments travel as one array (see `functionSpec`).
     let args = if args.len() > 2 {
         format!("[{}]", args.join(", "))
     } else {
@@ -1013,15 +893,11 @@ fn native_body(
     };
     let sep = if args.is_empty() { "" } else { ", " };
     let params = params.join(", ");
-    // Option keys the function does not declare are an error, as on the
-    // default back end.
     let keys: Vec<String> = optional.iter().map(|n| ts_string(n)).collect();
     // The options and their `$baml` controls are read and checked before the
     // arguments are encoded: once the bytes are written, no user code (a
     // getter that calls BAML) may run before they reach the library.
     let ctl = format!("$rt.controls($opts, [{}], {fqn})", keys.join(", "));
-    // An async binding is an async function: a refused option or argument
-    // is a rejected promise, as any other failure.
     let (spec, kw) = match mode {
         SyncAsync::Sync => (format!("$c.{call}"), ""),
         SyncAsync::Async => (format!("$c.{call}_async"), "async "),
@@ -1035,7 +911,6 @@ fn native_body(
     }
 }
 
-/// Renders `_baml_codecs.ts`.
 pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBody>) -> String {
     let plan = &ctx.plan;
     let mut classes: HashMap<&Name, (&LeafPath, &TypeScriptClass)> = HashMap::new();
@@ -1053,7 +928,6 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             }
         }
     }
-    // One namespace import per leaf that holds a class or enum.
     let mut modules: BTreeMap<&LeafPath, String> = BTreeMap::new();
     let mut leaves: Vec<&LeafPath> = classes
         .values()
@@ -1062,7 +936,6 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         .collect();
     leaves.sort();
     leaves.dedup();
-    // Named after the namespace they hold (`mod_root`, `mod_baml_errors`).
     {
         let mut taken = ctx.codecs.borrow_mut();
         for leaf in leaves {
@@ -1112,7 +985,6 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          function setKey(m: Record<string, unknown>, k: string, v: unknown): void {\n  if (k === \"__proto__\") Object.defineProperty(m, k, { value: v, enumerable: true, writable: true, configurable: true });\n  else m[k] = v;\n}\n\n",
     );
 
-    // Functions.
     out.push_str("/** Supported functions, by `describe` name; the index is the generated id. */\nexport const FUNCS: readonly string[] = [\n");
     for (_, dname, _) in &ctx.functions {
         writeln!(out, "  {},", ts_string(dname)).unwrap();
@@ -1132,15 +1004,12 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         }
     }
     out.push_str("};\n\n");
-    // Generic functions the library runs once instantiated: their `describe`
-    // names (`defineFunction` binds them through `baml_lib_instantiate`).
     out.push_str("/** FQN -> `describe` name of a generic function the library instantiates. */\nexport const GENERIC: Readonly<Record<string, string>> = {\n");
     for (fqn, dname) in &plan.generic {
         writeln!(out, "  {}: {},", ts_string(fqn), ts_string(dname)).unwrap();
     }
     out.push_str("};\n\n");
 
-    // Every class and enum of the SDK, for self-described values.
     let mut names: Vec<(String, String, String)> = Vec::new();
     for (name, (leaf, c)) in &classes {
         names.push((
@@ -1179,9 +1048,6 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("};\n\n");
 
-    // Generated own instance-method field names for non-opaque classes, so
-    // fallback encoding excludes them from layout checks and fallback decoding
-    // constructs those classes to initialize bound methods.
     let mut class_methods: Vec<(String, Vec<String>)> = classes
         .iter()
         .filter(|(_, (_, c))| {
@@ -1210,7 +1076,6 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("};\n\n");
 
-    // Host classes and enums, bound when the library loads.
     let nm = &ctx.names;
     for (i, c) in plan.classes.iter().enumerate() {
         let me = &nm.class[i];
@@ -1238,8 +1103,6 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         .unwrap();
     }
     out.push_str("\nfunction bindClasses(st: State, byName: Map<string, any>): void {\n  let t: number | null;\n  let d: any;\n");
-    // Classes whose values are handles: the host class, and (when the library
-    // lists it as opaque) the tag 10 prefix of the self-describing form.
     for (i, h) in plan.handles.iter().enumerate() {
         let Some((leaf, tc)) = classes.get(h) else {
             continue;
@@ -1318,8 +1181,6 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         )
         .unwrap();
     }
-    // An instance of a generic class carries its type arguments as today's
-    // back end gives them (`$types`, non-enumerable), bound once here.
     for (i, c) in plan.classes.iter().enumerate() {
         if c.args.is_empty() {
             continue;
@@ -1351,7 +1212,6 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     for (i, c) in plan.classes.iter().enumerate() {
         g.class_codec(i, c);
     }
-    // Opaque classes: the handle, in the typed form.
     for (h, me) in plan.handles.iter().zip(&ctx.names.handle) {
         let what = ts_string(h.name());
         writeln!(
@@ -1363,21 +1223,15 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     for i in 0..plan.unions.len() {
         g.union_encoder(i);
     }
-    // Function types: how a host function's result and thrown value are
-    // written, and a function value's arguments (all self-describing).
     for (k, sig) in ctx.fn_specs.iter().enumerate() {
         g.fn_spec(k, sig);
     }
-    // Per-type codecs: every type at a function boundary (and every union
-    // a decoder meets), one encoder or decoder each, shared by every use.
-    // A union's member numbers follow canonical Rule 9 wire order directly.
     while let Some((name, what)) = ctx.take_pending() {
         match what {
             Codec::Enc(t) => g.type_encoder(&name, &t),
             Codec::Dec(d) => g.type_decoder(&name, &d),
         }
     }
-    // Each function's call (sync and async), from its types' codecs.
     for (fi, (fqn, _, _)) in ctx.functions.iter().enumerate() {
         g.function_spec(fi, fqn);
     }
@@ -1396,7 +1250,6 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     out
 }
 
-/// RFC 8259 JSON string literal for `SHAPES`.
 fn json_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -1543,8 +1396,6 @@ fn ts_reach_from(
     }
 }
 
-/// JSON shape table checked against `describe` when the library loads, using
-/// [`ts_shape_key`] so generic class arguments participate in compatibility checks.
 fn ts_shapes_json(
     plan: &NativePlan,
     function_describe_name: impl Fn(&str) -> Option<String>,
@@ -1601,8 +1452,6 @@ fn ts_shapes_json(
     )
 }
 
-/// `x` as identifier characters: ASCII letters, digits and single
-/// underscores (`baml.errors.HostCallable` → `baml_errors_HostCallable`).
 fn ident_part(x: &str) -> String {
     let mut out = String::new();
     for ch in x.chars() {
@@ -1621,9 +1470,6 @@ fn ident_part(x: &str) -> String {
     out
 }
 
-/// The first base of `candidates` none of whose names (`kinds`, `@` for
-/// the base) is taken, else the last candidate with the first number that
-/// frees them all; its names are then taken.
 fn take(taken: &mut HashSet<String>, candidates: &[String], kinds: &[&str]) -> String {
     let make = |base: &str| -> Vec<String> { kinds.iter().map(|k| k.replace('@', base)).collect() };
     let free = |base: &str, taken: &HashSet<String>| make(base).iter().all(|n| !taken.contains(n));
@@ -1647,10 +1493,6 @@ fn take(taken: &mut HashSet<String>, candidates: &[String], kinds: &[&str]) -> S
 }
 
 impl Names {
-    /// Type `t` as identifier characters: a class, enum or handle class by
-    /// its name here (one not named yet by its own short name), the rest by
-    /// their structure (`list_int`, `map_string_Person`, `union_int_string`,
-    /// `fn_int_to_string`).
     fn ty_ident(
         &self,
         plan: &NativePlan,
@@ -1725,7 +1567,6 @@ impl Names {
     }
 }
 
-/// `v` is one of the bigint literals `vals` (decimal).
 fn bigint_lit_test(v: &str, vals: &[String]) -> String {
     vals.iter()
         .map(|n| format!("{v} === {n}n"))
@@ -1746,13 +1587,9 @@ fn ts_literal(lit: &Literal) -> String {
 struct Gen<'a> {
     ctx: &'a NativeCtx,
     out: String,
-    /// The temporaries of the function being written.
     locals: HashSet<String>,
 }
 
-/// The name of a part of the value `hint` names: `item`, `key`, `value`,
-/// `item_0` of the codec's whole value, else `<hint>_<part>` (`tags_item`,
-/// `pair_0`).
 fn child(hint: &str, part: &str) -> String {
     if hint != "v" && hint != "result" {
         format!("{hint}_{part}")
@@ -1763,8 +1600,6 @@ fn child(hint: &str, part: &str) -> String {
     }
 }
 
-/// Whether `expr` is a plain identifier (a parameter or a local), which a
-/// codec can read twice without evaluating anything again.
 fn is_ident(expr: &str) -> bool {
     !expr.is_empty()
         && expr
@@ -1773,14 +1608,10 @@ fn is_ident(expr: &str) -> bool {
 }
 
 impl Gen<'_> {
-    /// Starts a function: no temporaries yet.
     fn begin(&mut self) {
         self.locals.clear();
     }
 
-    /// A new temporary named after what it holds: `hint` itself (a field,
-    /// a parameter, `tags_item`), else `hint_`, else numbered. Never a
-    /// module-level name, a keyword or global, or a fixed local.
     fn var(&mut self, hint: &str) -> String {
         let mut base = ident_part(hint);
         if base.starts_with(|c: char| c.is_ascii_digit()) {
@@ -1809,8 +1640,6 @@ impl Gen<'_> {
         name
     }
 
-    /// `expr` itself when it is a plain identifier, else a new `const`
-    /// holding it (read once: a getter runs once).
     fn hold(&mut self, expr: &str, hint: &str, ind: usize) -> String {
         if is_ident(expr) {
             expr.to_string()
@@ -1821,17 +1650,12 @@ impl Gen<'_> {
         }
     }
 
-    /// Runs `f` with the temporaries as they are now, and restores them
-    /// after: one member of a union does not see another's.
     fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
         let locals = self.locals.clone();
         f(self);
         self.locals = locals;
     }
 
-    /// `f`'s statements at `ind + 1` inside `try`; a refusal leaving them
-    /// runs `handler` (which adds where it happened to the error) and is
-    /// thrown on. Nothing when `f` writes nothing.
     fn guarded(&mut self, ind: usize, handler: &str, f: impl FnOnce(&mut Self, usize)) {
         let start = self.out.len();
         self.line(ind, "try {");
@@ -1856,7 +1680,6 @@ impl Gen<'_> {
         self.ctx.enum_index[n]
     }
 
-    /// The SDK's indexes of the variants `vals` of enum `n`, as a JS array.
     fn enum_lit_indexes(&self, n: &Name, vals: &[String]) -> String {
         let variants = &self.ctx.plan.enums[self.enum_idx(n)].variants;
         let ix: Vec<String> = vals
@@ -1867,8 +1690,6 @@ impl Gen<'_> {
         format!("[{}]", ix.join(", "))
     }
 
-    /// Writes the index of an enum variant `expr` that must be one of `vals`
-    /// (the library reads any variant: the host checks it).
     fn enum_lit_write(&mut self, n: &Name, vals: &[String], expr: &str, hint: &str, ind: usize) {
         let me = self.ctx.enum_name(n).to_string();
         let what = ts_string(&n.to_string());
@@ -1892,8 +1713,6 @@ impl Gen<'_> {
         self.line(ind, &format!("w.u32({k});"));
     }
 
-    /// A read bound to a local at once, so bytes are read in order whatever
-    /// the caller does with the expression.
     fn bind(&mut self, ind: usize, hint: &str, expr: &str) -> String {
         let v = self.var(hint);
         self.line(ind, &format!("const {v} = {expr};"));
@@ -1926,8 +1745,6 @@ impl Gen<'_> {
                     ts_string(&format!("a {}", c.name.name()))
                 ),
             );
-            // A plain object stands for the class only with the class's
-            // fields: another key is refused, as today.
             let keys: Vec<String> = c.fields.iter().map(|(n, _)| ts_string(n)).collect();
             self.line(
                 1,
@@ -1957,7 +1774,6 @@ impl Gen<'_> {
             vals.push(self.dec(t, n, 1));
         }
         if self.ctx.with_instance_methods.contains(&c.name) {
-            // Instance methods are fields the constructor sets up.
             let init: Vec<String> = c
                 .fields
                 .iter()
@@ -1969,9 +1785,6 @@ impl Gen<'_> {
                 &format!("const o = new {me}({{ {} }});", init.join(", ")),
             );
         } else {
-            // Built without the constructor (`Object.assign(this, init)`):
-            // the fields are set in declaration order on an object of the
-            // class.
             self.line(1, &format!("const o = Object.create({me}.prototype);"));
             for ((n, _), v) in c.fields.iter().zip(&vals) {
                 self.line(1, &format!("o[{}] = {v};", ts_string(n)));
@@ -1987,8 +1800,6 @@ impl Gen<'_> {
         self.out.push_str("}\n\n");
     }
 
-    /// Statements writing `expr` (of shape `t`) in the typed form to `w`;
-    /// temporaries are named after `hint`.
     fn enc(&mut self, t: &NTy, expr: &str, hint: &str, ind: usize) {
         match t {
             NTy::Int => self.line(ind, &format!("w.i64({expr});")),
@@ -1997,8 +1808,6 @@ impl Gen<'_> {
             NTy::String => self.line(ind, &format!("w.str({expr});")),
             NTy::Bytes => self.line(ind, &format!("w.bytesValue({expr});")),
             NTy::Bigint => self.line(ind, &format!("w.bigint({expr});")),
-            // The library reads any bigint here: the literal is checked on
-            // this side, as today's back end does.
             NTy::BigintLit(vals) => {
                 let x = self.hold(expr, hint, ind);
                 let test = bigint_lit_test(&x, vals);
@@ -2020,7 +1829,6 @@ impl Gen<'_> {
             ),
             NTy::Literal(lit) => {
                 let x = self.hold(expr, hint, ind);
-                // An int literal takes the bigint of its value too, as `int`.
                 let test = match lit {
                     Literal::Int(n) => format!("{x} !== {n} && {x} !== {n}n"),
                     _ => format!("{x} !== {}", ts_literal(lit)),
@@ -2060,8 +1868,6 @@ impl Gen<'_> {
                         "if (!Array.isArray({l})) throw new ArgError(\"expected an array\");"
                     ),
                 );
-                // A list of ints, floats or booleans: one writer method
-                // (room reserved once; each element checked as alone).
                 let method = match **inner {
                     NTy::Int => Some("i64List"),
                     NTy::Float => Some("f64List"),
@@ -2079,7 +1885,6 @@ impl Gen<'_> {
                 let e = self.var(&child(&l, "item"));
                 self.line(ind, &format!("const {count} = {l}.length;"));
                 self.line(ind, &format!("w.u32({count});"));
-                // The index outlives the loop: a refusal says which item.
                 self.line(ind, &format!("let {idx} = 0;"));
                 self.guarded(ind, &format!("atIndex(e, {idx})"), |g, ind| {
                     g.line(ind, &format!("for (; {idx} < {count}; {idx}++) {{"));
@@ -2096,7 +1901,6 @@ impl Gen<'_> {
                 self.line(ind, &format!("const {keys} = Object.keys({m});"));
                 self.line(ind, &format!("w.u32({keys}.length);"));
                 self.line(ind, &format!("for (const {kk} of {keys}) {{"));
-                // Object keys are strings; an int-keyed map converts back.
                 let key_expr = match **k {
                     NTy::Int | NTy::Float => format!("Number({kk})"),
                     _ => kk.clone(),
@@ -2138,7 +1942,6 @@ impl Gen<'_> {
                 let f = self.ctx.fn_name(sig);
                 self.line(ind, &format!("encFn({expr}, w, {f});"));
             }
-            // Tag 17 and the token, in typed positions too.
             NTy::HostValue => self.line(ind, &format!("hostValueBytes({expr}, w);")),
             NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
                 self.line(ind, "throw new ArgError(\"unsupported native value shape\");");
@@ -2146,9 +1949,6 @@ impl Gen<'_> {
         }
     }
 
-    /// A function type's writers and its `fnSpec`: a host function's result
-    /// and thrown value, and a function value's arguments (all
-    /// self-describing).
     fn fn_spec(&mut self, k: usize, sig: &NFn) {
         let me = self.ctx.names.func[k].clone();
         self.begin();
@@ -2174,8 +1974,6 @@ impl Gen<'_> {
         .unwrap();
         self.line(1, &format!("w.u32({});", sig.params.len()));
         for (j, (n, t)) in sig.params.iter().enumerate() {
-            // As the closure's own messages and the stubs name an unnamed
-            // parameter: by its position.
             let pname = n.clone().unwrap_or_else(|| format!("arg{j}"));
             self.guarded(
                 1,
@@ -2220,8 +2018,6 @@ impl Gen<'_> {
         .unwrap();
     }
 
-    /// Statements writing `expr` in the self-describing form, given that
-    /// its value has shape `t`.
     fn sd(&mut self, t: &NTy, expr: &str, hint: &str, ind: usize) {
         match t {
             // The library takes no value here: anything but null must be
@@ -2393,14 +2189,10 @@ impl Gen<'_> {
         }
     }
 
-    /// The host-side test that `v` is a value of member shape `t` (see the
-    /// Python back end: an exact pass, then a widening one).
     fn test(&self, t: &NTy, exact: bool, v: &str, deep: bool) -> Option<String> {
         Some(match t {
             NTy::Null => format!("({v} === null || {v} === undefined)"),
             NTy::Bool => format!("typeof {v} === \"boolean\""),
-            // A bigint in the i64 range is an int too (the widening pass), as
-            // today's SDK takes it for `int` in any position.
             NTy::Int => {
                 if exact {
                     format!("(typeof {v} === \"number\" && Number.isInteger({v}))")
@@ -2437,8 +2229,6 @@ impl Gen<'_> {
                     // The prototype decides, never an own `constructor`.
                     format!("{v} instanceof {me}")
                 } else {
-                    // A plain object literal stands for a class (as on the
-                    // default back end) when it has every required field.
                     let i = self.ctx.class_index[&(n.clone(), targs.clone())];
                     let required: Vec<String> = self.ctx.plan.classes[i]
                         .fields
@@ -2474,8 +2264,6 @@ impl Gen<'_> {
             NTy::Map(_, val) => {
                 let x = format!("{v}_");
                 let base = format!(
-                    // A plain object, with or without a prototype (decoded
-                    // maps have none).
                     "({v} !== null && typeof {v} === \"object\" && !Array.isArray({v}) && !({v} instanceof Uint8Array) && (Object.getPrototypeOf({v}) === Object.prototype || Object.getPrototypeOf({v}) === null))"
                 );
                 match self.test(val, exact, &x, false) {
@@ -2509,18 +2297,12 @@ impl Gen<'_> {
         )
         .unwrap();
         if self.ctx.plan.unions[i].json {
-            // `baml.json.json`: json kinds only, string keys, no NaN or
-            // infinity, as today's back end checks.
             self.line(1, "checkJson(v);");
         }
         self.line(1, "const start = w.p;");
         self.line(1, "let first: Error | null = null;");
         let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
         let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
-        // Today's JavaScript SDK lets a tuple member take an array before a
-        // list member does (`bridge_encode`: JavaScript has no tuples): so
-        // tuple members are tried first, and written with tag 9, which tells
-        // the library it is the tuple.
         let order: Vec<(usize, &NTy)> = members
             .iter()
             .enumerate()
@@ -2545,11 +2327,6 @@ impl Gen<'_> {
                 let Some(test) = self.test(m, exact, "v", deep) else {
                     continue;
                 };
-                // The test looks at the outer shape; a member whose contents
-                // do not fit throws while it is written, and the next member
-                // is tried from the same position (a list against a tuple, a
-                // map against a class), as today's SDK picks the first member
-                // the value fits.
                 self.line(1, &format!("if ({test}) {{"));
                 self.line(2, "try {");
                 if matches!(m, NTy::Function(_)) {
@@ -2584,8 +2361,6 @@ impl Gen<'_> {
         self.out.push_str("}\n\n");
     }
 
-    /// Statements reading a value of shape `shape`; returns the expression
-    /// holding it, a local named after `hint`.
     fn dec(&mut self, shape: &NTy, hint: &str, ind: usize) -> String {
         match shape {
             NTy::Null => "null".into(),
@@ -2616,7 +2391,6 @@ impl Gen<'_> {
                 let c = self.var(&child(&v, "count"));
                 let j = self.var(&child(&v, "index"));
                 self.line(ind, &format!("const {c} = r.u32();"));
-                // No prototype, as today's SDK: `m["constructor"]` is undefined.
                 self.line(
                     ind,
                     &format!("const {v}: Record<string, any> = Object.create(null);"),
@@ -2635,7 +2409,6 @@ impl Gen<'_> {
                     .map(|(j, t)| {
                         let h = child(hint, &j.to_string());
                         let x = self.dec(t, &h, ind);
-                        // A constant item (null, a literal) needs no local.
                         if self.locals.contains(&x) {
                             x
                         } else {
@@ -2643,7 +2416,6 @@ impl Gen<'_> {
                         }
                     })
                     .collect();
-                // Marked as a tuple: sent back self-described, it is one.
                 format!("tupleValue([{}])", xs.join(", "))
             }
             NTy::Union(_) => {
@@ -2679,14 +2451,9 @@ impl Gen<'_> {
         }
     }
 
-    /// `call_<function>` and `call_<function>_async`: a function's call,
-    /// from its parameters' and result's codecs (see `functionSpec`).
     fn function_spec(&mut self, fi: usize, fqn: &str) {
         let f = self.ctx.plan.function(fqn).expect("supported").clone();
         let encs: Vec<String> = f.params.iter().map(|(_, t)| self.ctx.enc_of(t)).collect();
-        // How an omitted argument is written: absent for a defaulted one (its
-        // default applies) and a required one (the library refuses it); a
-        // present null for an optional or `unknown` one, as today.
         let absent: Vec<&str> = f
             .params
             .iter()
@@ -2715,7 +2482,6 @@ impl Gen<'_> {
         .unwrap();
     }
 
-    /// A generated encoder of type `t`: the typed form, straight-line.
     fn type_encoder(&mut self, name: &str, t: &NTy) {
         self.begin();
         writeln!(
@@ -2728,8 +2494,6 @@ impl Gen<'_> {
         self.out.push_str("}\n");
     }
 
-    /// A generated decoder of shape `d`; a union reads its canonical Rule 9
-    /// member number and decodes that member.
     fn type_decoder(&mut self, name: &str, d: &NTy) {
         self.begin();
         writeln!(
@@ -2765,9 +2529,6 @@ impl Gen<'_> {
     }
 }
 
-/// Today's type token of a type argument (`"int"`, `{ tuple: [...] }`, a
-/// class), as a generic instance's `$types` holds it; `None` when there is
-/// none (the instance then has no `$types`).
 fn ts_type_token(ctx: &NativeCtx, t: &NTy) -> Option<String> {
     let plan = &ctx.plan;
     Some(match t {
@@ -2969,7 +2730,6 @@ mod tests {
             ),
             "{codecs}"
         );
-        // No numbered name a reader meets.
         for bad in ["e_c0", "d_c0", "C0", "s_u0", "M0", "S0", "f1", "v1", "o3"] {
             assert!(
                 !codecs.contains(&format!("{bad} ")) && !codecs.contains(&format!("{bad}(")),
@@ -2982,19 +2742,14 @@ mod tests {
     fn union_is_written_self_described_and_read_per_occurrence() {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.ts");
-        // Members in order; one whose contents do not fit is rolled back.
         assert!(codecs.contains(
             "function e_union_int_string(v: any, w: Writer): void { // int | string\n  const start = w.p;\n  let first: Error | null = null;\n  if ((typeof v === \"number\" && Number.isInteger(v))) {\n    try {\n      w.u8(2); w.i64(v);\n"
         ), "{codecs}");
         assert!(codecs.contains("      w.p = start;\n"), "{codecs}");
-        // The result union has its own decoder, member numbers fixed here
-        // in the order written; the runtime checks the library's order.
         assert!(codecs.contains("function d_union_int_string(r: Reader): any { // union(int|string)\n  const i = r.u32();\n  if (i === 0) {\n"), "{codecs}");
         assert!(!codecs.contains("UD["), "{codecs}");
     }
 
-    /// A stub's parameters are the BAML names; a JavaScript reserved word
-    /// takes a trailing `_`.
     #[test]
     fn stub_parameters_are_the_baml_names() {
         let mut pool = pool();
@@ -3032,10 +2787,6 @@ mod tests {
         );
     }
 
-    /// A pool with what the capabilities make available: a class with a
-    /// static and an instance method, an opaque class, a function taking a
-    /// callback over it, one returning a function value, and a union of a
-    /// list and a tuple.
     fn calls_pool() -> SymbolPool {
         let mut pool = pool();
         let counter = || Ty::Class(name("Counter"), Box::new([]));
@@ -3155,14 +2906,11 @@ mod tests {
     fn handles_function_types_and_unions_have_codecs() {
         let sdk = generate(&calls_pool());
         let codecs = file(&sdk, "_baml_codecs.ts");
-        // An opaque class's value is a handle owned by an object of its class.
         assert!(codecs.contains("handleObj(Tok, r.u64())"), "{codecs}");
         assert!(
             codecs.contains("registry.handleClass.set(d.id, Tok);"),
             "{codecs}"
         );
-        // A callback over it: a JS function or a function value, with the
-        // function type's writers (the handle is self-described: tag 10).
         assert!(
             codecs.contains("encFn(v, w, fn_Tok_int_to_int);"),
             "{codecs}"
@@ -3172,7 +2920,6 @@ mod tests {
             codecs.contains("closure(fn_Tok_int_to_int, r.u64())"),
             "{codecs}"
         );
-        // A tuple member takes an array before a list member (today's JS rule).
         let lt = &codecs[codecs
             .find("// list(int) | tuple(int,int)")
             .expect("lt union")..];
@@ -3280,7 +3027,6 @@ mod tests {
         let sdk = generate(&pool);
         let root = file(&sdk, "index.ts");
         let codecs = file(&sdk, "_baml_codecs.ts");
-        // Static method exposes class type param `T` in `$types`.
         assert!(
             root.contains("static static_echo = defineFunction(")
                 && root.contains("$types?: { T?: BamlType | BamlTypeToken }"),
@@ -3292,12 +3038,10 @@ mod tests {
             root.contains("$types?: { U?: BamlType | BamlTypeToken }"),
             "{root}"
         );
-        // `registry.classMethods` records generated instance methods for fallback paths.
         assert!(
             codecs.contains("\"GenericBox\": [\"inst_pair\"],"),
             "{codecs}"
         );
-        // `SHAPES` includes generic arguments (`class:GenericBox<int>`).
         assert!(codecs.contains("class:GenericBox<int>"), "{codecs}");
     }
 

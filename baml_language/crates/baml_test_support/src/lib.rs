@@ -1,6 +1,3 @@
-//! The stdlib interface slice this crate's test helpers splice in, computed
-//! once at build time by `build.rs`.
-
 use std::sync::LazyLock;
 
 use baml_db::{ProjectDatabase, stdlib_prefix::decode_artifact, testing};
@@ -19,17 +16,14 @@ static PREFIX: LazyLock<StdlibPrefix> = LazyLock::new(|| {
     )
 });
 
-/// The build-time stdlib interface slice, decoded once per process on first use.
 pub fn prefix() -> &'static StdlibPrefix {
     &PREFIX
 }
 
-/// Set up a test database from BAML source code.
 pub fn setup_test_db(source: &str) -> ProjectDatabase {
     testing::setup_test_db_with_prefix(prefix(), source)
 }
 
-/// [`setup_test_db`] for a project of several files.
 pub fn setup_multi_file_db(files: &[(&str, &str)]) -> ProjectDatabase {
     testing::setup_multi_file_db_with_prefix(prefix(), files)
 }

@@ -1,5 +1,3 @@
-//! Focused tests for `baml_compiler2_hir_ty` declaration lowering (S4).
-
 #[cfg(test)]
 mod tests {
     use baml_compiler2_hir_ty::lower::{
@@ -69,7 +67,6 @@ function f(
                 "user.Status.Active",
                 "int | null",
                 "map<string, bool>",
-                // Arity recovery: bare generic head pads with the sentinel.
                 "user.Box<!error>",
             ]
         );
@@ -172,7 +169,6 @@ function f(
             ["user.util.Helper", "baml.future.Future<int, never>"]
         );
 
-        // Inside the namespace, the bare name resolves namespace-relative.
         let util_file = db.file(
             "util/use.baml",
             "function g(h: Helper) -> int throws never { 1 }",

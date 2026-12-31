@@ -1,5 +1,3 @@
-//! String literals for Python and JavaScript source generation.
-
 use std::fmt::Write as _;
 
 /// Quote with the common Python/JavaScript escape syntax, preserving Unicode.

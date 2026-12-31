@@ -1,10 +1,3 @@
-//! Emitter-internal representation of Python-side symbols.
-//!
-//! These types describe what the emitter will render to Python, as
-//! opposed to `baml_sdkgen_types` which describes BAML-side input
-//! symbols. The split is deliberate — G3/G4/G5 will grow detail
-//! fields on these types without touching the input IR.
-
 pub(crate) mod class;
 pub(crate) mod enum_;
 pub(crate) mod function;
@@ -30,9 +23,6 @@ use crate::{
     routing::LeafPath,
 };
 
-/// Emitter-internal representation of one rendered Python symbol.
-/// One variant per Python-side symbol kind the emitter will ever
-/// produce. Built from `SymbolPool` entries during the render walk.
 pub(crate) enum EmittedSymbol {
     Class(PyClass),
     Enum(PyEnum),
@@ -41,7 +31,6 @@ pub(crate) enum EmittedSymbol {
 }
 
 impl EmittedSymbol {
-    /// The Python identifier this symbol binds.
     pub(crate) fn py_name(&self) -> &str {
         match self {
             EmittedSymbol::Class(c) => &c.py_name,
@@ -52,9 +41,6 @@ impl EmittedSymbol {
     }
 }
 
-/// Build-time sort key. Tuple of `(source_file_path, span_start)`
-/// derived from a `Symbol`'s `Origin`. Used to order symbols within a
-/// leaf in source-declaration order.
 pub(crate) type SortKey = (String, u32);
 
 fn sync_async(client_mode: ClientMode) -> SyncAsync {
@@ -88,8 +74,6 @@ pub(crate) fn build_emitted(
         match symbol {
             Symbol::Class(c) => {
                 let sort_key = origin_key(&c.origin);
-                // Streams, function specs, media and prompts keep their own
-                // host types, chosen by name when the leaf renders.
                 let body = match c.crossing {
                     ClassCrossing::Opaque => PyClassBody::Opaque,
                     // A host's own value crosses as the runtime's handle type
@@ -115,9 +99,6 @@ pub(crate) fn build_emitted(
                             .collect(),
                     ),
                 };
-                // The class's pool key Display form is already the
-                // method-FQN root (`<pkg>.<ns…>.<ClassName>`). Methods
-                // append `.<method_bare>`.
                 let class_fqn_root = key.to_string();
                 let static_methods = expand_methods(
                     &c.static_methods,
@@ -327,10 +308,6 @@ fn expand_function(
     ));
 }
 
-/// Collect the unqualified leaf names of the thrown types in a `throws` `Ty`,
-/// in source order, de-duping exact-equal names (32d). Class/Enum/TypeAlias
-/// contribute their unqualified leaf name; a union contributes each member's;
-/// an optional unwraps; anything else (primitives) contributes nothing.
 fn collect_raises_names(
     throws: Option<&baml_sdkgen_types::Ty>,
     names: &PythonNames,

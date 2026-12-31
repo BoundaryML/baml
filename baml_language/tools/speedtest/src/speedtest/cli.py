@@ -1,4 +1,3 @@
-"""CLI entry point for speedtest: subcommand dispatch."""
 
 import argparse
 import sys
