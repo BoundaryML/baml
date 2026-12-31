@@ -1,7 +1,6 @@
 //! Publisher-owned recording policy carried by packed binaries and generated bridges.
 //!
-//! Each producer reads its own manifest table. The engine reads the explicitly
-//! permitted recording variable at startup, by default the standard one.
+//! Each producer reads its own manifest table.
 //!
 //! ```toml
 //! [telemetry.build]
@@ -11,12 +10,10 @@
 //! [telemetry.build.env_var_names]
 //! BAML_TELEMETRY = "ACME_TELEMETRY"
 //! ```
-use std::{ffi::OsString, fmt, fmt::Write as _};
+use std::{fmt, fmt::Write as _};
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
-
-use crate::mode::AutoTelemetryLevel;
 
 #[derive(
     Clone,
@@ -37,32 +34,6 @@ pub enum RecordingLevel {
     #[default]
     Medium,
     High,
-}
-
-impl RecordingLevel {
-    pub fn auto_level(self) -> Option<AutoTelemetryLevel> {
-        match self {
-            Self::Off => None,
-            Self::Low => Some(AutoTelemetryLevel::Low),
-            Self::Medium => Some(AutoTelemetryLevel::Medium),
-            Self::High => Some(AutoTelemetryLevel::High),
-        }
-    }
-
-    fn parse(value: &str, default: Self) -> Option<Self> {
-        match baml_env::parse_bool(value) {
-            Some(true) => Some(default),
-            Some(false) => Some(Self::Off),
-            None => baml_env::parse_choice(
-                value,
-                &[
-                    ("low", Self::Low),
-                    ("medium", Self::Medium),
-                    ("high", Self::High),
-                ],
-            ),
-        }
-    }
 }
 
 #[derive(
@@ -159,16 +130,6 @@ impl fmt::Debug for EmbeddedCredential {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EmbeddedIngestion {
     pub api_key: EmbeddedCredential,
-}
-
-/// The embedded key is never reused when the caller selects a destination.
-#[derive(Debug, PartialEq, Eq)]
-pub enum IngestionSelection<'a> {
-    Embedded(&'a EmbeddedIngestion),
-    Caller {
-        project: Option<String>,
-        api_key: Option<String>,
-    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -516,65 +477,6 @@ impl ArtifactTelemetry {
         Ok(policy)
     }
 
-    pub fn select_ingestion_with(
-        &self,
-        mut read: impl FnMut(&str) -> Option<OsString>,
-    ) -> Result<IngestionSelection<'_>, PolicyError> {
-        let names = match &self.destination_overrides {
-            DestinationOverrides::Default if self.embedded.is_none() => {
-                Some(("BOUNDARY_PROJECT", "BOUNDARY_API_KEY"))
-            }
-            DestinationOverrides::Named { project, api_key } => {
-                Some((project.as_str(), api_key.as_str()))
-            }
-            DestinationOverrides::Default | DestinationOverrides::Disabled => None,
-        };
-        let read_value = |read: &mut dyn FnMut(&str) -> Option<OsString>, name: &str| {
-            baml_env::string_from(name, read(name)).map_err(|error| PolicyError(error.to_string()))
-        };
-        let (project, api_key) = if let Some((project, api_key)) = names {
-            (
-                read_value(&mut read, project)?,
-                read_value(&mut read, api_key)?,
-            )
-        } else {
-            (None, None)
-        };
-        if project.is_none()
-            && api_key.is_none()
-            && let Some(embedded) = &self.embedded
-        {
-            return Ok(IngestionSelection::Embedded(embedded));
-        }
-        // A supplied key owns its destination; an omitted project can be inferred
-        // from its fixed ingestion scope instead of borrowing the publisher's target.
-        let project = project.or_else(|| {
-            if api_key.is_none() {
-                self.project.clone()
-            } else {
-                None
-            }
-        });
-        Ok(IngestionSelection::Caller { project, api_key })
-    }
-
-    pub fn resolve_level(&self) -> Option<AutoTelemetryLevel> {
-        self.resolve_level_with(baml_env::os_var)
-    }
-
-    /// The variable an end user sets the recording level with.
-    /// A destination binding owns its name and cannot also control recording.
-    pub fn recording_control_envvar(&self) -> Option<&str> {
-        let name = self
-            .recording_level_envvar
-            .as_deref()
-            .unwrap_or(crate::mode::ENV_VAR);
-        (valid_envvar(name)
-            && !same_envvar(name, "BOUNDARY_API_URL")
-            && !self.destination_uses(name))
-        .then_some(name)
-    }
-
     fn destination_uses(&self, name: &str) -> bool {
         match &self.destination_overrides {
             DestinationOverrides::Named { project, api_key } => {
@@ -585,41 +487,6 @@ impl ArtifactTelemetry {
             }
             DestinationOverrides::Default | DestinationOverrides::Disabled => false,
         }
-    }
-
-    /// Inject the environment for tests and hosts; no process-wide mutation is needed.
-    /// Never fails, so a control cannot stop the program: empty is unset and a
-    /// malformed value is off.
-    pub fn resolve_level_with(
-        &self,
-        mut read: impl FnMut(&str) -> Option<OsString>,
-    ) -> Option<AutoTelemetryLevel> {
-        let name = self
-            .recording_level_envvar
-            .as_deref()
-            .unwrap_or(crate::mode::ENV_VAR);
-        // A bridge generated on a case-sensitive host may be loaded on Windows,
-        // where differently cased names alias. Destination ownership still wins
-        // over the implicit standard binding in that case.
-        if same_envvar(name, crate::mode::ENV_VAR) && self.destination_uses(name) {
-            return self.recording_level.auto_level();
-        }
-        // Deserialized metadata can bypass manifest validation. Fail closed
-        // without interpreting a destination/key as a recording level.
-        self.recording_control_envvar()?;
-        let level = match baml_env::string_from(name, read(name)) {
-            Ok(None) => Some(self.recording_level),
-            Ok(Some(value)) => RecordingLevel::parse(&value, self.recording_level),
-            Err(_) => None,
-        };
-        level
-            .unwrap_or_else(|| {
-                tracing::debug!(
-                    "{name} is not off, low, medium, high or a boolean; recording is off"
-                );
-                RecordingLevel::Off
-            })
-            .auto_level()
     }
 }
 
@@ -836,41 +703,6 @@ api_ur = "https://api.cloud.boundaryml.com""#,
                 policy.recording_level_envvar.as_deref(),
                 Some(crate::mode::ENV_VAR)
             );
-            for (value, level) in [
-                ("off", None),
-                ("high", Some(AutoTelemetryLevel::High)),
-                ("", Some(AutoTelemetryLevel::Medium)),
-            ] {
-                assert_eq!(
-                    policy.resolve_level_with(|name| {
-                        assert_eq!(name, crate::mode::ENV_VAR);
-                        Some(value.into())
-                    }),
-                    level
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn unbound_policies_use_the_standard_variable() {
-        let policy = ArtifactTelemetry {
-            recording_level: RecordingLevel::Medium,
-            ..Default::default()
-        };
-        assert_eq!(policy.recording_level_envvar, None);
-        for (value, expected) in [
-            (None, Some(AutoTelemetryLevel::Medium)),
-            (Some("off"), None),
-            (Some(" False "), None),
-            (Some("invalid"), None),
-            (Some("high"), Some(AutoTelemetryLevel::High)),
-        ] {
-            let level = policy.resolve_level_with(|name| {
-                assert_eq!(name, crate::mode::ENV_VAR);
-                value.map(Into::into)
-            });
-            assert_eq!(level, expected, "{value:?}");
         }
     }
 
@@ -888,22 +720,18 @@ api_ur = "https://api.cloud.boundaryml.com""#,
                 let manifest: toml::Value = input.parse().unwrap();
                 let policy = ArtifactTelemetry::from_manifest(&manifest, kind).unwrap();
                 assert_eq!(policy.recording_level_envvar, None);
-                assert_eq!(
-                    policy.resolve_level_with(|_| panic!(
-                        "destination must not be read as a recording level"
-                    )),
-                    Some(AutoTelemetryLevel::Medium)
-                );
                 let manifest: toml::Value = format!("{input}\nBAML_TELEMETRY = \"ACME_TELEMETRY\"")
                     .parse()
                     .unwrap();
                 let policy = ArtifactTelemetry::from_manifest(&manifest, kind).unwrap();
                 assert_eq!(
-                    policy.resolve_level_with(|name| {
-                        assert_eq!(name, "ACME_TELEMETRY");
-                        Some("off".into())
-                    }),
-                    None
+                    policy.recording_level_envvar.as_deref(),
+                    Some("ACME_TELEMETRY")
+                );
+                assert_eq!(
+                    toml::from_str::<ArtifactTelemetry>(&toml::to_string(&policy).unwrap())
+                        .unwrap(),
+                    policy
                 );
             }
             let manifest: toml::Value = format!(
@@ -917,142 +745,15 @@ api_ur = "https://api.cloud.boundaryml.com""#,
     }
 
     #[test]
-    fn explicit_names_read_only_the_selected_variable_and_keep_unset_defaults() {
-        for name in ["BAML_TELEMETRY", "ACME_TELEMETRY"] {
-            let policy = ArtifactTelemetry {
-                recording_level_envvar: Some(name.into()),
-                ..Default::default()
-            };
-            for (value, level) in [
-                ("off", None),
-                ("low", Some(AutoTelemetryLevel::Low)),
-                ("medium", Some(AutoTelemetryLevel::Medium)),
-                ("high", Some(AutoTelemetryLevel::High)),
-            ] {
-                assert_eq!(
-                    policy.resolve_level_with(|read_name| {
-                        assert_eq!(read_name, name);
-                        Some(value.into())
-                    }),
-                    level
-                );
-            }
-            assert_eq!(
-                policy.resolve_level_with(|_| None),
-                Some(AutoTelemetryLevel::Medium)
-            );
-        }
-    }
-
-    #[test]
-    fn standard_destination_ownership_survives_cross_platform_metadata() {
-        for destination_name in ["BAML_TELEMETRY", "baml_telemetry"] {
-            let policy = ArtifactTelemetry {
-                recording_level_envvar: Some(crate::mode::ENV_VAR.into()),
-                destination_overrides: DestinationOverrides::Named {
-                    project: "ACME_PROJECT".into(),
-                    api_key: destination_name.into(),
-                },
-                ..Default::default()
-            };
-            let policy: ArtifactTelemetry =
-                toml::from_str(&toml::to_string(&policy).unwrap()).unwrap();
-            let owns_name = destination_name == crate::mode::ENV_VAR || cfg!(windows);
-            assert_eq!(
-                policy.resolve_level_with(|name| {
-                    assert!(!owns_name, "destination must not be interpreted as a level");
-                    assert_eq!(name, crate::mode::ENV_VAR);
-                    Some("off".into())
-                }),
-                if owns_name {
-                    Some(AutoTelemetryLevel::Medium)
-                } else {
-                    None
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn invalid_deserialized_bindings_disable_without_reading_credentials() {
-        for name in [
-            "",
-            "KEY=bad",
-            "1KEY",
-            "BOUNDARY_API_KEY",
-            "BOUNDARY_PROJECT",
-            "BOUNDARY_API_URL",
-        ] {
-            let policy = ArtifactTelemetry {
-                recording_level_envvar: Some(name.into()),
-                ..Default::default()
-            };
-            let policy: ArtifactTelemetry =
-                toml::from_str(&toml::to_string(&policy).unwrap()).unwrap();
-            assert_eq!(
-                policy.resolve_level_with(|_| panic!("invalid binding must not read environment")),
-                None
-            );
-        }
-    }
-
-    #[test]
-    fn recording_names_respect_the_effective_destination_not_unused_defaults() {
+    fn a_recording_name_may_be_an_unbound_destination_name() {
         for name in ["BOUNDARY_PROJECT", "BOUNDARY_API_KEY"] {
             let manifest: toml::Value =
                 format!("[telemetry.bridge.env_var_names]\nBAML_TELEMETRY = {name:?}")
                     .parse()
                     .unwrap();
-            let mut policy =
-                ArtifactTelemetry::from_manifest(&manifest, ArtifactKind::Bridge).unwrap();
-            assert_eq!(
-                policy.resolve_level_with(|_| panic!("caller destination owns the name")),
-                None
-            );
-            policy.embedded = Some(Box::new(EmbeddedIngestion {
-                api_key: EmbeddedCredential::new("bdry_secret_fixture".into()),
-            }));
-            assert_eq!(
-                policy.resolve_level_with(|actual| {
-                    assert_eq!(actual, name);
-                    Some("high".into())
-                }),
-                Some(AutoTelemetryLevel::High)
-            );
-            assert_eq!(policy.resolve_level_with(|_| Some("off".into())), None);
+            let policy = ArtifactTelemetry::from_manifest(&manifest, ArtifactKind::Bridge).unwrap();
+            assert_eq!(policy.recording_level_envvar.as_deref(), Some(name));
         }
-    }
-
-    #[test]
-    fn runtime_values_never_fail_and_unrecognized_values_record_nothing() {
-        let policy = ArtifactTelemetry {
-            recording_level: RecordingLevel::High,
-            recording_level_envvar: Some("ACME_TELEMETRY".into()),
-            ..Default::default()
-        };
-        let unset = Some(AutoTelemetryLevel::High);
-        for (values, level) in [
-            (&["", "  ", "true", "1", "yes", "on", " On "][..], unset),
-            (&["off", "false", "0", "no", "OFF", " False "], None),
-            (&["low", " LOW "], Some(AutoTelemetryLevel::Low)),
-            (&["medium", "Medium"], Some(AutoTelemetryLevel::Medium)),
-            (&["hgih", "auto", "local", "cloud", "2"], None),
-        ] {
-            for value in values {
-                assert_eq!(
-                    policy.resolve_level_with(|_| Some(value.into())),
-                    level,
-                    "{value:?}"
-                );
-            }
-        }
-        #[cfg(unix)]
-        assert_eq!(
-            policy.resolve_level_with(|_| Some(std::os::unix::ffi::OsStringExt::from_vec(vec![
-                0xff
-            ]))),
-            None
-        );
     }
 
     #[test]
@@ -1166,95 +867,6 @@ on_initial_telemetry_failure = "required""#,
 #[cfg(test)]
 mod ingestion_tests {
     use super::*;
-    fn embedded() -> EmbeddedIngestion {
-        EmbeddedIngestion {
-            api_key: EmbeddedCredential::new("bdry_secret_embedded".into()),
-        }
-    }
-    #[test]
-    fn embedded_defaults_and_legacy_disabled_bindings_do_not_read_ambient_destination() {
-        for overrides in [
-            DestinationOverrides::Default,
-            DestinationOverrides::Disabled,
-        ] {
-            let mut policy = ArtifactTelemetry {
-                destination_overrides: overrides,
-                ..Default::default()
-            };
-            policy.embedded = Some(Box::new(embedded()));
-            assert_eq!(
-                policy
-                    .select_ingestion_with(|_| panic!("publisher credentials are fixed"))
-                    .unwrap(),
-                IngestionSelection::Embedded(policy.embedded.as_deref().unwrap())
-            );
-        }
-    }
-    #[test]
-    fn explicit_bindings_select_caller_credentials_without_reusing_embedded_key() {
-        let mut policy = ArtifactTelemetry {
-            project: Some("publisher/app".into()),
-            destination_overrides: DestinationOverrides::Named {
-                project: "ACME_PROJECT".into(),
-                api_key: "ACME_KEY".into(),
-            },
-            ..Default::default()
-        };
-        policy.embedded = Some(Box::new(embedded()));
-        for (project, key, expected_project) in [
-            (
-                Some("customer/app"),
-                Some("bdry_secret_customer"),
-                Some("customer/app"),
-            ),
-            (Some("customer/app"), None, Some("customer/app")),
-            (None, Some("bdry_secret_customer"), None),
-            (None, Some("local"), None),
-        ] {
-            assert_eq!(
-                policy
-                    .select_ingestion_with(|name| match name {
-                        "ACME_PROJECT" => project.map(Into::into),
-                        "ACME_KEY" => key.map(Into::into),
-                        _ => panic!("unpermitted variable {name}"),
-                    })
-                    .unwrap(),
-                IngestionSelection::Caller {
-                    project: expected_project.map(Into::into),
-                    api_key: key.map(Into::into)
-                }
-            );
-        }
-        assert_eq!(
-            policy.select_ingestion_with(|_| None).unwrap(),
-            IngestionSelection::Embedded(policy.embedded.as_deref().unwrap())
-        );
-    }
-    #[test]
-    fn ordinary_artifacts_use_standard_bindings_and_manifest_project() {
-        let policy = ArtifactTelemetry {
-            project: Some("org/app".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            policy.select_ingestion_with(|_| None).unwrap(),
-            IngestionSelection::Caller {
-                project: Some("org/app".into()),
-                api_key: None
-            }
-        );
-        assert_eq!(
-            policy
-                .select_ingestion_with(
-                    |name| (name == "BOUNDARY_API_KEY").then(|| "bdry_secret_customer".into())
-                )
-                .unwrap(),
-            IngestionSelection::Caller {
-                project: None,
-                api_key: Some("bdry_secret_customer".into())
-            }
-        );
-    }
     #[test]
     fn destination_bindings_are_a_pair_and_errors_are_actionable() {
         for kind in [ArtifactKind::Pack, ArtifactKind::Bridge] {
@@ -1282,24 +894,6 @@ mod ingestion_tests {
                     )
                 );
             }
-        }
-    }
-    #[test]
-    fn empty_destination_values_mean_unset() {
-        let policy = ArtifactTelemetry {
-            project: Some("org/app".into()),
-            ..Default::default()
-        };
-        for value in ["", "  "] {
-            assert_eq!(
-                policy
-                    .select_ingestion_with(|_| Some(value.into()))
-                    .unwrap(),
-                IngestionSelection::Caller {
-                    project: Some("org/app".into()),
-                    api_key: None
-                }
-            );
         }
     }
 }

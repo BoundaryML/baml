@@ -1420,7 +1420,6 @@ dependencies = [
 name = "btel_settings"
 version = "0.0.0-beta"
 dependencies = [
- "baml_env",
  "borsh",
  "btel-core",
  "serde",
@@ -1428,7 +1427,6 @@ dependencies = [
  "strsim",
  "thiserror",
  "toml",
- "tracing",
 ]
 
 [[package]]

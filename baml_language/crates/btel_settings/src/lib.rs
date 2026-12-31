@@ -1,6 +1,5 @@
 //! One source for telemetry configuration, defaults, tuning constants and limits.
 //! Compile-time choices stay constants; runtime settings are instance-owned.
-//! The mode environment variable is read once per engine, never per record.
 //! No mutable global configuration or per-record settings lookup.
 //!
 //! # Start here
