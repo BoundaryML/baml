@@ -1018,3 +1018,147 @@ fn generic_union_exact_leaf_dispatch_preserves_int_over_float_widening() {
         Ok(Some(FloatOrT::T(json!("hello"))))
     );
 }
+
+#[test]
+fn decode_batch_releases_unadopted_handles_on_failure_and_preserves_adopted() {
+    use std::sync::Mutex;
+
+    use crate::{Handle, codec::Decode, error::Error, tag, wire};
+
+    static RELEASED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn mock_release(id: u64) -> i32 {
+        RELEASED.lock().unwrap().push(id);
+        0
+    }
+
+    fn push_ref_handle(buf: &mut Vec<u8>, hid: u64, kind: u8) {
+        buf.push(tag::REF_HANDLE);
+        buf.extend_from_slice(&hid.to_le_bytes());
+        buf.push(kind);
+        buf.extend_from_slice(&0u32.to_le_bytes());
+    }
+
+    fn push_string(buf: &mut Vec<u8>, s: &str) {
+        buf.push(tag::STRING);
+        buf.extend_from_slice(&u32::try_from(s.len()).unwrap().to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    }
+
+    let linked = linked(r#"{"format": 7, "functions": [], "types": []}"#);
+    linked.set_test_field_get_hooks_for_tests(None, Some(mock_release));
+
+    // 1. List slice batch [101, 102, 101]: first handle rejected before adoption.
+    // Every occurrence (including duplicate ID 101) must be released once.
+    RELEASED.lock().unwrap().clear();
+    let mut list_buf = Vec::new();
+    list_buf.extend_from_slice(&3u32.to_le_bytes());
+    push_ref_handle(&mut list_buf, 101, 1);
+    push_ref_handle(&mut list_buf, 102, 1);
+    push_ref_handle(&mut list_buf, 101, 1);
+
+    let err: Result<Vec<String>, Error> = wire::decode_batch(&list_buf, &linked, 1, |r, count| {
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            out.push(String::decode(r)?);
+        }
+        Ok(out)
+    });
+    assert!(err.is_err());
+    assert_eq!(*RELEASED.lock().unwrap(), vec![101, 102, 101]);
+
+    // 2. List slice batch [201, 202, 201]: first element adopted, second rejected before adoption.
+    // First drops via `out`, second & third (including duplicate 201) drop via BatchHandleGuard.
+    RELEASED.lock().unwrap().clear();
+    let mut list_buf2 = Vec::new();
+    list_buf2.extend_from_slice(&3u32.to_le_bytes());
+    push_ref_handle(&mut list_buf2, 201, 1);
+    push_ref_handle(&mut list_buf2, 202, 1);
+    push_ref_handle(&mut list_buf2, 201, 1);
+
+    let err: Result<Vec<Handle>, Error> = wire::decode_batch(&list_buf2, &linked, 1, |r, count| {
+        let mut out = Vec::with_capacity(count);
+        for idx in 0..count {
+            let tag = r.u8()?;
+            assert_eq!(tag, tag::REF_HANDLE);
+            let id_pos = r.position();
+            let hid = r.u64()?;
+            let _kind = r.u8()?;
+            let _rtid = r.u32()?;
+            if idx == 1 {
+                return Err(Error::Decode(DecodeError::WrongType {
+                    expected: "accepted",
+                    got: "rejected",
+                }));
+            }
+            out.push(r.adopt_handle(id_pos, hid)?);
+        }
+        Ok(out)
+    });
+    assert!(err.is_err());
+    let mut got = RELEASED.lock().unwrap().clone();
+    got.sort_unstable();
+    assert_eq!(got, vec![201, 201, 202]);
+
+    // 3. Map entries batch [("a", 301), ("b", 302), ("c", 303)]:
+    // first entry adopted, second value rejected before adoption -> all 3 released once each.
+    RELEASED.lock().unwrap().clear();
+    let mut map_buf = Vec::new();
+    map_buf.extend_from_slice(&3u32.to_le_bytes());
+    push_string(&mut map_buf, "a");
+    push_ref_handle(&mut map_buf, 301, 2);
+    push_string(&mut map_buf, "b");
+    push_ref_handle(&mut map_buf, 302, 2);
+    push_string(&mut map_buf, "c");
+    push_ref_handle(&mut map_buf, 303, 2);
+
+    let err: Result<Vec<(String, Handle)>, Error> =
+        wire::decode_batch(&map_buf, &linked, 2, |r, count| {
+            let mut out = Vec::with_capacity(count);
+            for idx in 0..count {
+                let k = String::decode(r)?;
+                let tag = r.u8()?;
+                assert_eq!(tag, tag::REF_HANDLE);
+                let id_pos = r.position();
+                let hid = r.u64()?;
+                let _kind = r.u8()?;
+                let _rtid = r.u32()?;
+                if idx == 1 {
+                    return Err(Error::Decode(DecodeError::WrongType {
+                        expected: "accepted",
+                        got: "rejected",
+                    }));
+                }
+                out.push((k, r.adopt_handle(id_pos, hid)?));
+            }
+            Ok(out)
+        });
+    assert!(err.is_err());
+    let mut got = RELEASED.lock().unwrap().clone();
+    got.sort_unstable();
+    assert_eq!(got, vec![301, 302, 303]);
+
+    // 4. Success path: adopted handles remain live until returned values are dropped.
+    RELEASED.lock().unwrap().clear();
+    let ok: Vec<(String, Handle)> = wire::decode_batch(&map_buf, &linked, 2, |r, count| {
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            let k = String::decode(r)?;
+            let tag = r.u8()?;
+            assert_eq!(tag, tag::REF_HANDLE);
+            let id_pos = r.position();
+            let hid = r.u64()?;
+            let _kind = r.u8()?;
+            let _rtid = r.u32()?;
+            out.push((k, r.adopt_handle(id_pos, hid)?));
+        }
+        Ok::<_, Error>(out)
+    })
+    .unwrap();
+    assert!(RELEASED.lock().unwrap().is_empty());
+    drop(ok);
+    let mut got = RELEASED.lock().unwrap().clone();
+    got.sort_unstable();
+    assert_eq!(got, vec![301, 302, 303]);
+}

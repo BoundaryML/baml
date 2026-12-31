@@ -596,6 +596,10 @@ pub struct Reader<'a> {
     /// value is read twice): one owner per encoded handle occurrence
     /// (keyed by wire byte offset and handle id), shared between passes.
     handles: Option<&'a std::cell::RefCell<std::collections::HashMap<(usize, u64), Handle>>>,
+    /// Optional per-occurrence adoption tracker used by batch decoders
+    /// (`ListRef::slice`, `MapRef::keys`, `MapRef::entries`, JSON list/map)
+    /// to release any unadopted handle wire counts if decoding stops early.
+    adopted_offsets: Option<&'a std::cell::RefCell<std::collections::HashSet<(usize, u64)>>>,
     /// Offset of the handle adopted by this reader when `handles` is `None`
     /// (zero-allocation tracking for single-slot cleanup on decode failure).
     adopted_pos: std::cell::Cell<Option<usize>>,
@@ -609,6 +613,7 @@ impl<'a> Reader<'a> {
             pos: 0,
             linked,
             handles: None,
+            adopted_offsets: None,
             adopted_pos: std::cell::Cell::new(None),
         }
     }
@@ -619,6 +624,15 @@ impl<'a> Reader<'a> {
         handles: &'a std::cell::RefCell<std::collections::HashMap<(usize, u64), Handle>>,
     ) -> Self {
         self.handles = Some(handles);
+        self
+    }
+
+    /// Records every `(byte_offset, handle_id)` adopted through this reader.
+    pub(crate) fn with_adopted_tracker(
+        mut self,
+        adopted_offsets: &'a std::cell::RefCell<std::collections::HashSet<(usize, u64)>>,
+    ) -> Self {
+        self.adopted_offsets = Some(adopted_offsets);
         self
     }
 
@@ -711,6 +725,9 @@ impl<'a> Reader<'a> {
         }
         let release = self.linked.release_fn();
         let load = self.linked.load_id();
+        if let Some(tracker) = self.adopted_offsets {
+            tracker.borrow_mut().insert((pos, id));
+        }
         Ok(match self.handles {
             Some(handles) => handles
                 .borrow_mut()
@@ -890,4 +907,172 @@ impl<'a> Reader<'a> {
     pub fn seek(&mut self, pos: usize) {
         self.pos = pos.min(self.buf.len());
     }
+}
+
+/// Scans a single flat Format v7 slot in `buf` starting at `*pos`, appending
+/// every `(id_byte_offset, handle_id)` wire handle occurrence to `out`.
+fn scan_slot_handles(
+    buf: &[u8],
+    pos: &mut usize,
+    out: &mut Vec<(usize, u64)>,
+    depth: usize,
+) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    let Some(&t) = buf.get(*pos) else {
+        return false;
+    };
+    *pos += 1;
+    let skip = |pos: &mut usize, n: usize| -> bool {
+        let Some(end) = pos.checked_add(n) else {
+            return false;
+        };
+        if end > buf.len() {
+            return false;
+        }
+        *pos = end;
+        true
+    };
+    let read_u32 = |pos: &mut usize| -> Option<u32> {
+        let end = pos.checked_add(4)?;
+        let bytes: [u8; 4] = buf.get(*pos..end)?.try_into().ok()?;
+        *pos = end;
+        Some(u32::from_le_bytes(bytes))
+    };
+    let read_u64 = |pos: &mut usize| -> Option<u64> {
+        let end = pos.checked_add(8)?;
+        let bytes: [u8; 8] = buf.get(*pos..end)?.try_into().ok()?;
+        *pos = end;
+        Some(u64::from_le_bytes(bytes))
+    };
+    let skip_bytes = |pos: &mut usize| -> bool {
+        let Some(n) = read_u32(pos) else {
+            return false;
+        };
+        skip(pos, n as usize)
+    };
+    match t {
+        tag::NULL | tag::OMITTED => true,
+        tag::BOOL => skip(pos, 1),
+        tag::INT | tag::FLOAT | tag::HOST_FN | tag::HOST_VALUE => skip(pos, 8),
+        tag::STRING | tag::BYTES | tag::TYPE => skip_bytes(pos),
+        tag::BIGINT => skip(pos, 1) && skip_bytes(pos),
+        tag::ENUM => skip(pos, 8),
+        tag::UNLISTED_ENUM => skip_bytes(pos) && skip_bytes(pos),
+        tag::HANDLE => {
+            let id_pos = *pos;
+            let Some(hid) = read_u64(pos) else {
+                return false;
+            };
+            if hid != 0 {
+                out.push((id_pos, hid));
+            }
+            true
+        }
+        tag::REF_HANDLE => {
+            let id_pos = *pos;
+            let Some(hid) = read_u64(pos) else {
+                return false;
+            };
+            if !skip(pos, 5) {
+                return false;
+            }
+            if hid != 0 {
+                out.push((id_pos, hid));
+            }
+            true
+        }
+        tag::PANIC_RECORD => {
+            if !skip_bytes(pos) {
+                return false;
+            }
+            let Some(n) = read_u32(pos) else {
+                return false;
+            };
+            for _ in 0..n {
+                if !skip_bytes(pos) || !scan_slot_handles(buf, pos, out, depth + 1) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Scans a count-prefixed batch (`u32 count`, then `count * slots_per_item`
+/// flat slots) and returns every `(id_byte_offset, handle_id)` occurrence.
+fn scan_batch_handles(buf: &[u8], slots_per_item: usize) -> Vec<(usize, u64)> {
+    let mut out = Vec::new();
+    let Some(header) = buf.get(0..4) else {
+        return out;
+    };
+    let count = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    let Some(total_slots) = count.checked_mul(slots_per_item) else {
+        return out;
+    };
+    let mut pos = 4;
+    for _ in 0..total_slots {
+        if !scan_slot_handles(buf, &mut pos, &mut out, 0) {
+            break;
+        }
+    }
+    out
+}
+
+/// RAII cleanup guard that releases every wire handle occurrence in a
+/// count-prefixed batch that was not adopted by `Reader::adopt_handle`.
+struct BatchHandleGuard<'a> {
+    linked: &'a Linked,
+    wire_handles: Vec<(usize, u64)>,
+    adopted: &'a std::cell::RefCell<std::collections::HashSet<(usize, u64)>>,
+}
+
+impl Drop for BatchHandleGuard<'_> {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if self.wire_handles.is_empty() {
+            return;
+        }
+        let Some(release) = self.linked.release_fn() else {
+            return;
+        };
+        let adopted = self.adopted.borrow();
+        for &(pos, hid) in &self.wire_handles {
+            if !adopted.contains(&(pos, hid)) {
+                // SAFETY: releasing a raw wire handle occurrence that was never
+                // adopted into an owning `Handle`.
+                unsafe {
+                    release(hid);
+                }
+            }
+        }
+    }
+}
+
+/// Decodes a count-prefixed batch of flat slots (`ListRef::slice`,
+/// `MapRef::keys`, `MapRef::entries`, JSON list/map readers), guaranteeing that
+/// every unadopted wire handle occurrence is released if decoding stops early
+/// or leaves handles unconsumed while preserving all already-adopted handles.
+pub(crate) fn decode_batch<T, E>(
+    buf: &[u8],
+    linked: &Arc<Linked>,
+    slots_per_item: usize,
+    decode: impl FnOnce(&mut Reader<'_>, usize) -> Result<T, E>,
+) -> Result<T, E>
+where
+    E: From<DecodeError>,
+{
+    let adopted = std::cell::RefCell::new(std::collections::HashSet::new());
+    let _guard = BatchHandleGuard {
+        linked,
+        wire_handles: scan_batch_handles(buf, slots_per_item),
+        adopted: &adopted,
+    };
+    let mut r = Reader::new(buf, linked).with_adopted_tracker(&adopted);
+    let count = r.count()?;
+    let val = decode(&mut r, count)?;
+    r.finish()?;
+    Ok(val)
 }

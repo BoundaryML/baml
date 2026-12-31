@@ -957,14 +957,13 @@ impl<T: Decode> ListRef<T> {
     pub fn slice(&self, start: usize, end: usize) -> Result<Vec<T>, Error> {
         let _window = super::host::Window::open();
         let bytes = self.inner.list_slice_bytes(start as u64, end as u64)?;
-        let mut r = Reader::new(&bytes, &self.inner.linked);
-        let count = r.count()?;
-        let mut items = Vec::with_capacity(r.capacity(count));
-        for _ in 0..count {
-            items.push(T::decode(&mut r)?);
-        }
-        r.finish()?;
-        Ok(items)
+        super::wire::decode_batch(&bytes, &self.inner.linked, 1, |r, count| {
+            let mut items = Vec::with_capacity(r.capacity(count));
+            for _ in 0..count {
+                items.push(T::decode(r)?);
+            }
+            Ok(items)
+        })
     }
 }
 
@@ -1313,14 +1312,13 @@ impl<K: DecodeMapKey, V> MapRef<K, V> {
                 (api.map_keys)(self.inner.id(), out, cap, len, take_id)
             },
         )?;
-        let mut r = Reader::new(&bytes, &self.inner.linked);
-        let count = r.count()?;
-        let mut out = Vec::with_capacity(r.capacity(count));
-        for _ in 0..count {
-            out.push(K::decode_map_key(&mut r)?);
-        }
-        r.finish()?;
-        Ok(out)
+        super::wire::decode_batch(&bytes, &self.inner.linked, 1, |r, count| {
+            let mut out = Vec::with_capacity(r.capacity(count));
+            for _ in 0..count {
+                out.push(K::decode_map_key(r)?);
+            }
+            Ok(out)
+        })
     }
 }
 
@@ -1328,16 +1326,15 @@ impl<K: DecodeMapKey, V: Decode> MapRef<K, V> {
     pub fn entries(&self) -> Result<Vec<(K, V)>, Error> {
         let _window = super::host::Window::open();
         let bytes = self.inner.map_entries_bytes()?;
-        let mut r = Reader::new(&bytes, &self.inner.linked);
-        let count = r.count()?;
-        let mut out = Vec::with_capacity(r.capacity(count));
-        for _ in 0..count {
-            let k = K::decode_map_key(&mut r)?;
-            let v = V::decode(&mut r)?;
-            out.push((k, v));
-        }
-        r.finish()?;
-        Ok(out)
+        super::wire::decode_batch(&bytes, &self.inner.linked, 2, |r, count| {
+            let mut out = Vec::with_capacity(r.capacity(count));
+            for _ in 0..count {
+                let k = K::decode_map_key(r)?;
+                let v = V::decode(r)?;
+                out.push((k, v));
+            }
+            Ok(out)
+        })
     }
 }
 

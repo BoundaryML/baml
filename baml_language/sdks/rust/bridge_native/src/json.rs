@@ -115,13 +115,13 @@ fn from_handle_with(
                         .map_err(|_| DecodeError::NotJson {
                             got: "unreadable list",
                         })?;
-                let mut r = Reader::new(&bytes, obj.linked());
-                let n = r.count()?;
-                let mut out = Vec::with_capacity(r.capacity(n));
-                for _ in 0..n {
-                    out.push(decode_json_with(&mut r, visiting)?);
-                }
-                Ok(Json::Array(out))
+                super::wire::decode_batch(&bytes, obj.linked(), 1, |r, n| {
+                    let mut out = Vec::with_capacity(r.capacity(n));
+                    for _ in 0..n {
+                        out.push(decode_json_with(r, visiting)?);
+                    }
+                    Ok(Json::Array(out))
+                })
             })();
             visiting.remove(&id);
             res
@@ -135,20 +135,20 @@ fn from_handle_with(
                 let bytes = obj.map_entries_bytes().map_err(|_| DecodeError::NotJson {
                     got: "unreadable map",
                 })?;
-                let mut r = Reader::new(&bytes, obj.linked());
-                let n = r.count()?;
-                let mut out = JsonMap::new();
-                for _ in 0..n {
-                    let k = decode_dynamic(&mut r)?;
-                    let Value::String(key) = k else {
-                        return Err(DecodeError::NotJson {
-                            got: "a map with a key that is not a string",
-                        });
-                    };
-                    let v = decode_json_with(&mut r, visiting)?;
-                    out.insert(key, v);
-                }
-                Ok(Json::Object(out))
+                super::wire::decode_batch(&bytes, obj.linked(), 2, |r, n| {
+                    let mut out = JsonMap::new();
+                    for _ in 0..n {
+                        let k = decode_dynamic(r)?;
+                        let Value::String(key) = k else {
+                            return Err(DecodeError::NotJson {
+                                got: "a map with a key that is not a string",
+                            });
+                        };
+                        let v = decode_json_with(r, visiting)?;
+                        out.insert(key, v);
+                    }
+                    Ok(Json::Object(out))
+                })
             })();
             visiting.remove(&id);
             res
