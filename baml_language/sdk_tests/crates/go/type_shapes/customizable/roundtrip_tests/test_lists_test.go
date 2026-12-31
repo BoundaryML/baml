@@ -31,10 +31,10 @@ func Test_round_trip_optional_strings(t *testing.T) {
 }
 
 func Test_round_trip_union_list(t *testing.T) {
-	want := []baml_sdk.StringOrInt{
-		baml_sdk.NewStringOrIntFromInt(1),
-		baml_sdk.NewStringOrIntFromString("two"),
-		baml_sdk.NewStringOrIntFromInt(3),
+	want := []baml_sdk.IntOrString{
+		baml_sdk.NewIntOrStringFromInt(1),
+		baml_sdk.NewIntOrStringFromString("two"),
+		baml_sdk.NewIntOrStringFromInt(3),
 	}
 	got, err := baml_sdk.ListsRoundTripUnionList(context.Background(), want)
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -47,9 +47,9 @@ func Test_round_trip_list_container(t *testing.T) {
 	want := baml_sdk.ListsListContainer{
 		Ints:            []int64{1, 2},
 		OptionalStrings: []*string{nil, &z},
-		UnionList: []baml_sdk.StringOrInt{
-			baml_sdk.NewStringOrIntFromInt(1),
-			baml_sdk.NewStringOrIntFromString("x"),
+		UnionList: []baml_sdk.IntOrString{
+			baml_sdk.NewIntOrStringFromInt(1),
+			baml_sdk.NewIntOrStringFromString("x"),
 		},
 	}
 	got, err := baml_sdk.ListsRoundTripListContainer(context.Background(), want)

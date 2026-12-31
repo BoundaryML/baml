@@ -27,12 +27,12 @@ func Test_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class(t
 	email := baml_sdk.ComplexModelsContactMethod{Label: "email", Value: "ada@example.com", Verified: true}
 	phone := baml_sdk.ComplexModelsContactMethod{Label: "phone", Value: "+1-555-0100", Verified: false}
 	notes := "first invoice"
-	cardPayment := baml_sdk.NewComplexModelsCardPaymentOrComplexModelsWirePaymentFromComplexModelsCardPayment(
+	cardPayment := baml_sdk.NewCardPaymentOrWirePaymentFromCardPayment(
 		baml_sdk.ComplexModelsCardPayment{Brand: "visa", Last4: "4242", BillingAddress: home},
 	)
 	invoice := baml_sdk.ComplexModelsInvoice{
 		Id:     "inv-001",
-		Status: baml_sdk.NewStringLiteral5cbcfd2eOrStringLiteralfe755c90OrStringLiteral04192b60FromStringLiteral04192b60(),
+		Status: baml_sdk.NewDraftOrPaidOrSentFromSent(),
 		Items: []baml_sdk.ComplexModelsLineItem{{
 			Sku:        "sdk-pro",
 			Quantity:   2,
@@ -43,7 +43,7 @@ func Test_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class(t
 		Payment: &cardPayment,
 		Notes:   &notes,
 	}
-	wirePayment := baml_sdk.NewComplexModelsCardPaymentOrComplexModelsWirePaymentFromComplexModelsWirePayment(
+	wirePayment := baml_sdk.NewCardPaymentOrWirePaymentFromWirePayment(
 		baml_sdk.ComplexModelsWirePayment{
 			BankName:    "Boundary Bank",
 			RoutingCode: "110000000",
@@ -51,7 +51,7 @@ func Test_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class(t
 	)
 	wireInvoice := baml_sdk.ComplexModelsInvoice{
 		Id:     "inv-002",
-		Status: baml_sdk.NewStringLiteral5cbcfd2eOrStringLiteralfe755c90OrStringLiteral04192b60FromStringLiteralfe755c90(),
+		Status: baml_sdk.NewDraftOrPaidOrSentFromPaid(),
 		Items: []baml_sdk.ComplexModelsLineItem{{
 			Sku:        "sdk-enterprise",
 			Quantity:   1,
@@ -61,7 +61,7 @@ func Test_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class(t
 		}},
 		Payment: &wirePayment,
 	}
-	featured := baml_sdk.NewStringOrComplexModelsInvoiceOrComplexModelsPostalAddressFromComplexModelsInvoice(invoice)
+	featured := baml_sdk.NewInvoiceOrPostalAddressOrStringFromInvoice(invoice)
 	want := baml_sdk.ComplexModelsComplexProfile{
 		Id:   "profile-001",
 		Tier: baml_sdk.ComplexModelsAccountTierEnterprise,
@@ -75,21 +75,21 @@ func Test_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class(t
 		AuditTrail: []baml_sdk.ComplexModelsAuditEvent{
 			{
 				Actor:   "system",
-				Action:  baml_sdk.NewStringLiterala512fd49OrStringLiterala18c08cfOrStringLiteral72bb2bacFromStringLiterala18c08cf(),
+				Action:  baml_sdk.NewApprovedOrCreatedOrUpdatedFromCreated(),
 				Context: map[string]string{"source": "fixture"},
 			},
 			{
 				Actor:   "reviewer",
-				Action:  baml_sdk.NewStringLiterala512fd49OrStringLiterala18c08cfOrStringLiteral72bb2bacFromStringLiterala512fd49(),
+				Action:  baml_sdk.NewApprovedOrCreatedOrUpdatedFromApproved(),
 				Context: map[string]string{"level": "2", "region": "us"},
 			},
 		},
 		Metadata: map[string]string{"cohort": "beta", "owner_kind": "internal"},
 		Featured: &featured,
-		Flags: []baml_sdk.StringOrIntOrBool{
-			baml_sdk.NewStringOrIntOrBoolFromInt(7),
-			baml_sdk.NewStringOrIntOrBoolFromString("manual-review"),
-			baml_sdk.NewStringOrIntOrBoolFromBool(true),
+		Flags: []baml_sdk.BoolOrIntOrString{
+			baml_sdk.NewBoolOrIntOrStringFromInt(7),
+			baml_sdk.NewBoolOrIntOrStringFromString("manual-review"),
+			baml_sdk.NewBoolOrIntOrStringFromBool(true),
 		},
 	}
 
