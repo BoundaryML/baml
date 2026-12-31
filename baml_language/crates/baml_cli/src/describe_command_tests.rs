@@ -1532,6 +1532,25 @@ fn truncated_bodies_keep_annotated_blocks_and_mark_every_gap() {
     );
 }
 
+/// `skipped 1 lines` would take as much room as the line.
+#[test]
+fn truncated_bodies_never_skip_a_single_line() {
+    let body = [
+        "/// Docs.",
+        "function f() -> int {",
+        "    let a = 1;",
+        "    //# important",
+        "    let b = 2;",
+        "",
+        "    let c = 3;",
+        "}",
+    ];
+    assert_eq!(
+        truncate_body(&body, 6),
+        [&body[..5], &["[... skipped 3 lines ...]"]].concat()
+    );
+}
+
 /// The signature shows however long the docs above it are.
 #[test]
 fn truncated_bodies_keep_the_declaration_under_long_docs() {

@@ -1685,6 +1685,12 @@ pub(crate) fn truncate_body(lines: &[&str], available: usize) -> Vec<String> {
             break;
         }
     }
+    // A marker takes the room of the one line that it would stand for.
+    for i in 0..keep.len() {
+        if (i == 0 || keep[i - 1]) && keep.get(i + 1).copied().unwrap_or(true) {
+            keep[i] = true;
+        }
+    }
 
     let mut shown = Vec::new();
     let mut skipped = 0;
