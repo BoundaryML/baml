@@ -9,7 +9,7 @@ from concurrent.futures import ProcessPoolExecutor
 from checker import Checker, LEVELS, DOC
 import interp
 from interp import execute
-from syntax import parse, ParseError
+from syntax import parse, ParseError, templates
 PP = parse('''
 class Cart { mut items: int[] name: string }
 class View { mut items: int[] }
@@ -127,13 +127,8 @@ run(f, mut xs);|many(mut f);|once_(own f);|once_(() -> |own xs| { archive(own xs
 xs.push(1);|print(xs);|print(f);|print(g);|drop f;|drop xs;|archive(own xs);|borrow A = xs;|borrow mut A = xs;|f.push(1);|scope { spawn { f(xs); }; xs.push(1); }|scope { spawn |mut xs| { f(mut xs, 1); }; print(ys); }|if (coin()) { BODY }|while (coin()) { BODY }|{ BODY }'''
 H = ANY3 + 'function anym(mut f: AnyFunction) -> void { match (f) { borrow mut g: MutFunction => { g(); g(); }, borrow g: SharedFunction => { g(); }, _ => {} } }\nfunction setu(mut a: AnyFunction) -> void { a = () -> { print(1); }; }\nfunction setuo(mut a: AnyFunction, own ys: int[]) -> void { a = () -> |own ys| { archive(own ys); }; }\n' + 'function set1(mut a: once () -> void) -> void { a = () -> { print(1); }; }\nfunction setm(mut a: OnceFunction, own ys: int[]) -> void { a = () -> |own ys| { archive(own ys); }; }\nfunction set0(mut a: SharedFunction) -> void { a = looks; }\n'
 def alphabet():
-    out, cur, d = [], '', 0
-    for ch in AL.replace('\n', '|'):
-        d += (ch == '{') - (ch == '}')
-        if ch == '|' and d == 0 and not cur.endswith('-> ') and not (cur.count('|') % 2): out.append(cur); cur = ''
-        else: cur += ch
     r = []
-    for a in out + [cur]: r += [a.replace(' A ', f' {n} ').replace(' A:', f' {n}:') for n in ('fg' if ' A' in a and 'Any' not in a.split(' A')[0][-1:] and (' A ' in a or ' A:' in a) else 'f')]
+    for a in templates(AL): r += [a.replace(' A ', f' {n} ').replace(' A:', f' {n}:') for n in ('fg' if ' A' in a and 'Any' not in a.split(' A')[0][-1:] and (' A ' in a or ' A:' in a) else 'f')]
     return list(dict.fromkeys(r))
 A = alphabet()
 def tree(k, inner=False):
@@ -187,4 +182,4 @@ if __name__ == '__main__':
         c = Checker(s, PP); e = c.check(GT); r = c.perms and list(c.perms.values())[-1]
         if e and 'later in a loop' != name or not r or r[0] != lv or r[1] != on or bool(r[2]) != bool(why): n += 1; print('WRONG permission', name, r, e)
     interp.Interp.unchecked = True; u = [k for k, (s, ok) in T.items() if ok and wrong(s)]; interp.Interp.unchecked = False
-    print(f'{len(T) + len(P)} programs, {n} wrong; without the run-time check these go wrong: {u}')
+    print(f'{len(T) + len(P)} programs, {n} wrong; without the run-time check these go wrong: {u}'); sys.exit(bool(n))

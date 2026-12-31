@@ -1,6 +1,6 @@
 """In what order each class's `drop` runs: python3 torder.py"""
 import sys
-from interp import Interp, Obj, Bad
+from interp import Interp, Bad
 
 T = 'implements baml.Drop { function drop(last self) -> void throws never { print(self.id); } } }\n'
 PRE = ('class A { id: int\n ' + T + 'class Two { first: A\n second: A }\nclass Out { id: int\n first: A\n second: A\n ' + T
@@ -17,15 +17,21 @@ CASES = {
     'called as a method': (f'own o = Out {{ id: 0, first: {A(1)}, second: {A(2)} }};\no.drop();\nown p = {A(3)};\ndrop p;', [0, 1, 2, 3]),
     'called on one path': (f'own o = {A(1)};\nif (true) {{ o.drop(); }}\nown p = {A(2)};\ndrop p;', [1, 2]),
     'called on something new': (f'{A(1)}.drop();\nown p = {A(2)};\ndrop p;', [1, 2]),
+    'the rest of a list, after a break': (f'own l = [{A(1)}, {A(2)}, {A(3)}];\nfor (own x in l) {{ break; }}\nown p = {A(4)};\ndrop p;', [1, 2, 3, 4]),
+    'the rest of a list, after a return': (f'function f(own l: A[]) -> void {{ own q = {A(4)}; for (own x in l) {{ if (x.id > 1) {{ return; }} }} }}\nf([{A(1)}, {A(2)}, {A(3)}]);', [1, 2, 3, 4]),
+    'the rest of a list, after a throw': (f'{{ own q = {A(4)}; for (own x in [{A(1)}, {A(2)}]) {{ throw "a"; }} }} catch {{ own p = {A(5)}; }}', [1, 2, 4, 5]),
+    'a whole list, loop done': (f'for (own x in [{A(1)}, {A(2)}]) {{ }}\nown p = {A(3)};', [1, 2, 3]),
+    'what a list pattern skips': (f'match ([{A(1)}, {A(2)}, {A(3)}]) {{ own [a, ..] => {{ drop a; }}, _ => {{ }} }}\nown p = {A(4)};', [2, 3, 1, 4]),
+    'a value nobody kept': (f'[{A(1)}, {A(2)}];\nown p = {A(3)};', [1, 2, 3]),
+    'a value nobody kept, then a throw': (f'function f(a: A) -> void {{ throw "a"; }}\n{{ own q = {A(2)}; f({A(1)}); }} catch {{ own p = {A(3)}; }}', [1, 2, 3]),
     'under borrow': (f'borrow o = Two {{ second: {A(2)}, first: {A(1)} }};\ndrop o;', [1, 2]),
 }
 
 
 class Seen(Interp):
-    def cleanup(self, slot, via=None):
-        v = slot.v
-        if not slot.dead and isinstance(v, Obj) and 'id' in v.f: self.seen.append(v.f['id'].v)
-        super().cleanup(slot, via)
+    def ev(self, e):
+        if e.k == 'call' and e.f == 'print' and e.args[0][1].k == 'field': self.seen.append(self.val(e.args[0][1]))        # `print(self.id)`, inside a `drop`
+        return super().ev(e)
 
 
 if __name__ == '__main__':
