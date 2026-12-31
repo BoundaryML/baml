@@ -235,16 +235,17 @@ impl RealizedTy {
                 for m in members {
                     collect_flat(m, &mut raw);
                 }
-                // Deduplicate with `strict_eq` (a true equivalence relation:
-                // reflexive, symmetric, and transitive) so canonicalization is
-                // 100% independent of both member order and nesting/grouping.
+                // Sort raw members deterministically BEFORE deduplication so the
+                // representative chosen for each strict-equivalence class (e.g.
+                // functions with swapped optional param order) never depends on
+                // input order.
+                raw.sort();
                 let mut flat: Vec<RealizedTy> = Vec::with_capacity(raw.len());
                 for m in raw {
                     if !flat.iter().any(|existing| existing.strict_eq(&m)) {
                         flat.push(m);
                     }
                 }
-                flat.sort();
                 match flat.len() {
                     0 => RealizedTy::Never,
                     1 => flat.pop().unwrap(),
@@ -617,11 +618,84 @@ where
     true
 }
 
+fn head_specificity(ty: &RealizedTy) -> usize {
+    fn head_score(h: &WireHead) -> usize {
+        usize::from(h.type_tag != 0) * 2 + usize::from(h.describe_type_id.is_some())
+    }
+    match ty {
+        RealizedTy::Class(h, args) => {
+            head_score(h) + args.iter().map(head_specificity).sum::<usize>()
+        }
+        RealizedTy::Interface(h, gens, assoc) => {
+            head_score(h)
+                + gens.iter().map(head_specificity).sum::<usize>()
+                + assoc
+                    .iter()
+                    .map(|(_, t)| head_specificity(t))
+                    .sum::<usize>()
+        }
+        RealizedTy::Enum(h) | RealizedTy::EnumVariant(h, _) | RealizedTy::TypeAlias(h) => {
+            head_score(h)
+        }
+        RealizedTy::List(e) => head_specificity(e),
+        RealizedTy::Map { key, value } => head_specificity(key) + head_specificity(value),
+        RealizedTy::Union(ms) | RealizedTy::Tuple(ms) => ms.iter().map(head_specificity).sum(),
+        RealizedTy::Function {
+            params,
+            ret,
+            throws,
+        } => {
+            params
+                .iter()
+                .map(|p| head_specificity(&p.ty))
+                .sum::<usize>()
+                + head_specificity(ret)
+                + head_specificity(throws)
+        }
+        RealizedTy::Future(v, t) => head_specificity(v) + head_specificity(t),
+        _ => 0,
+    }
+}
+
+/// During loose (host-vs-runtime) comparison, drops a less-specific member when
+/// it unambiguously matches a unique more-specific member in the same union
+/// (e.g. `Class(id=1, "Foo") | Class("Foo")` compares equal to `Class(id=1, "Foo")`),
+/// while keeping ambiguous tagless heads that collide with multiple conflicting
+/// concrete heads.
+fn collapse_redundant_for_loose_cmp(members: &mut Vec<&RealizedTy>) {
+    if members.len() <= 1 {
+        return;
+    }
+    let specs: Vec<usize> = members.iter().map(|m| head_specificity(m)).collect();
+    let keep: Vec<bool> = members
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let more_specific_matches = members
+                .iter()
+                .enumerate()
+                .filter(|&(j, other)| j != i && specs[j] > specs[i] && other.exact_eq(m))
+                .count();
+            more_specific_matches != 1
+        })
+        .collect();
+    let mut idx = 0;
+    members.retain(|_| {
+        let k = keep[idx];
+        idx += 1;
+        k
+    });
+}
+
 fn match_union_sets_eq(lhs: &RealizedTy, rhs: &RealizedTy, strict_heads: bool) -> bool {
     let mut a_members = Vec::new();
     let mut b_members = Vec::new();
     flatten_union_members(lhs, &mut a_members);
     flatten_union_members(rhs, &mut b_members);
+    if !strict_heads {
+        collapse_redundant_for_loose_cmp(&mut a_members);
+        collapse_redundant_for_loose_cmp(&mut b_members);
+    }
     bipartite_perfect_match(&a_members, &b_members, |a, b| {
         a.eq_with_head_mode(b, strict_heads)
     })
@@ -632,6 +706,8 @@ fn match_union_sets(actual: &RealizedTy, expected: &RealizedTy) -> bool {
     let mut b_members = Vec::new();
     flatten_union_members(actual, &mut a_members);
     flatten_union_members(expected, &mut b_members);
+    collapse_redundant_for_loose_cmp(&mut a_members);
+    collapse_redundant_for_loose_cmp(&mut b_members);
     bipartite_perfect_match(&a_members, &b_members, |a, b| a.matches_expected(b))
 }
 
@@ -2263,5 +2339,38 @@ mod tests {
         assert_eq!(u_b, u_c);
         assert_eq!(u_a, u_nested);
         assert!(matches!(&u_a, RealizedTy::Union(ms) if ms.len() == 3));
+
+        // Deterministic representative for equivalent functions in opposite union orders.
+        let opt = |name: &str, ty: RealizedTy| FunctionParamTy {
+            name: Some(name.to_string()),
+            ty,
+            mode: FunctionParamMode::Optional,
+        };
+        let fn_f = RealizedTy::Function {
+            params: Box::new([opt("a", RealizedTy::Int), opt("b", RealizedTy::String)]),
+            ret: Box::new(RealizedTy::Null),
+            throws: Box::new(RealizedTy::Never),
+        };
+        let fn_g = RealizedTy::Function {
+            params: Box::new([opt("b", RealizedTy::String), opt("a", RealizedTy::Int)]),
+            ret: Box::new(RealizedTy::Null),
+            throws: Box::new(RealizedTy::Never),
+        };
+        assert_eq!(
+            RealizedTy::Union(Box::new([fn_f.clone(), fn_g.clone(), RealizedTy::Null]))
+                .canonicalize(),
+            RealizedTy::Union(Box::new([fn_g, fn_f, RealizedTy::Null])).canonicalize(),
+        );
+
+        // Redundant unambiguous host/runtime union still compares equal to the single type.
+        let by_id = RealizedTy::Class(WireHead::new(0, Some(1), "Foo"), Box::new([]));
+        let by_name = RealizedTy::Class(WireHead::new(0, None, "Foo"), Box::new([]));
+        let u_redundant = RealizedTy::Union(Box::new([by_id.clone(), by_name])).canonicalize();
+        assert!(u_redundant.exact_eq(&by_id));
+        assert!(by_id.exact_eq(&u_redundant));
+        assert!(
+            RealizedTy::List(Box::new(u_redundant))
+                .matches_expected(&RealizedTy::List(Box::new(by_id)))
+        );
     }
 }

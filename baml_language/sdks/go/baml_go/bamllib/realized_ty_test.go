@@ -897,4 +897,31 @@ func TestUnionCanonicalizeOrderIndependentWithTaglessCollision(t *testing.T) {
 	if got := RTList(RTUnion(RTInt(), RTString())).String(); got != "(int | string)[]" {
 		t.Fatalf("List(Union) String() = %q, want %q", got, "(int | string)[]")
 	}
+
+	// Deterministic representative for equivalent functions in opposite union orders.
+	strPtr := func(s string) *string { return &s }
+	fnF := RTFunction([]FunctionParamTy{
+		{Name: strPtr("a"), Ty: RTInt(), Mode: FunctionParamOptional},
+		{Name: strPtr("b"), Ty: RTString(), Mode: FunctionParamOptional},
+	}, RTNull(), RTNever())
+	fnG := RTFunction([]FunctionParamTy{
+		{Name: strPtr("b"), Ty: RTString(), Mode: FunctionParamOptional},
+		{Name: strPtr("a"), Ty: RTInt(), Mode: FunctionParamOptional},
+	}, RTNull(), RTNever())
+	uFG := RTUnion(fnF, fnG, RTNull())
+	uGF := RTUnion(fnG, fnF, RTNull())
+	if uFG.canonicalKey() != uGF.canonicalKey() {
+		t.Fatalf("equivalent function union representative depended on input order: %s vs %s", uFG.canonicalKey(), uGF.canonicalKey())
+	}
+
+	// Redundant unambiguous host/runtime union still compares equal to the single type.
+	byID := RTClassByID(1, "Foo")
+	byName := RTClass(WireHead{QualifiedName: "Foo"})
+	uRedundant := RTUnion(byID, byName)
+	if !uRedundant.Equal(byID) || !byID.Equal(uRedundant) {
+		t.Fatalf("expected Union(ClassByID(1,Foo), Class(Foo)) to Equal ClassByID(1,Foo)")
+	}
+	if !RTList(uRedundant).MatchesExpected(RTList(byID)) {
+		t.Fatalf("expected List(Union(ClassByID(1,Foo), Class(Foo))) to match List(ClassByID(1,Foo))")
+	}
 }
