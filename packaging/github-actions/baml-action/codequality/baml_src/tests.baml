@@ -45,8 +45,8 @@ function names(changes: FunctionChange[]) -> string[] {
 
 testset "compare" {
     test "unchanged reports nothing" {
-        own r = report_of([fn_report("a", cognitive = 3n)]);
-        own comparison = Comparison.new(r, r);
+        let r = report_of([fn_report("a", cognitive = 3n)]);
+        let comparison = Comparison.new(r, r);
         assert.equal(comparison.worse, []);
         assert.equal(comparison.better, []);
         assert.equal(comparison.added, []);
@@ -55,7 +55,7 @@ testset "compare" {
     }
 
     test "one row per function with every changed metric" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of([fn_report("a", cognitive = 2n, nesting = 1n, exits = 3n)]),
             report_of([fn_report("a", cognitive = 5n, nesting = 2n, exits = 1n)]),
         );
@@ -72,7 +72,7 @@ testset "compare" {
     }
 
     test "only improvements is better" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of([fn_report("a", cognitive = 5n)]),
             report_of([fn_report("a", cognitive = 1n)]),
         );
@@ -81,7 +81,7 @@ testset "compare" {
     }
 
     test "worse sorted by relative increase" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of([fn_report("small", cognitive = 10n), fn_report("big", cognitive = 1n)]),
             report_of([fn_report("small", cognitive = 12n), fn_report("big", cognitive = 4n)]),
         );
@@ -89,7 +89,7 @@ testset "compare" {
     }
 
     test "worse sorted by the largest metric increase" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of(
                 [
                     fn_report("steady", cognitive = 10n, nesting = 1n),
@@ -107,7 +107,7 @@ testset "compare" {
     }
 
     test "increase from zero is worse" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of([fn_report("a", cognitive = 0n)]),
             report_of([fn_report("a", cognitive = 1n)]),
         );
@@ -118,7 +118,7 @@ testset "compare" {
     }
 
     test "same name in different files are different functions" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of([fn_report("a", file = "x.baml", cognitive = 1n)]),
             report_of(
                 [
@@ -137,7 +137,7 @@ testset "compare" {
     }
 
     test "added and removed" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of([fn_report("gone")]),
             report_of([fn_report("fresh", cognitive = 4n)]),
         );
@@ -152,8 +152,8 @@ testset "compare" {
     }
 
     test "npath beyond float range" {
-        own huge = 10n.pow(400n);
-        own comparison = Comparison.new(
+        let huge = 10n.pow(400n);
+        let comparison = Comparison.new(
             report_of([fn_report("a", npath = huge), fn_report("b", npath = 2n)]),
             report_of([fn_report("a", npath = huge * 3n), fn_report("b", npath = 4n)]),
         );
@@ -163,7 +163,7 @@ testset "compare" {
 
 testset "parse_report" {
     test "decodes npath exactly and ignores other fields" {
-        own report = Report.parse(
+        let report = Report.parse(
             `{"functions": [{"name": "a", "file": "baml_src\\\\main.baml", "start_line": 1, "end_line": 3, "lines": 3, "params": 0, "cognitive": 0, "cyclomatic": 1, "npath": 123456789012345678901234567890, "nesting": 0, "exits": 1, "fan_in": 0, "fan_out": 0}], "files": []}`,
         );
         assert.equal(report.functions[0].npath, 123456789012345678901234567890n);
@@ -173,7 +173,7 @@ testset "parse_report" {
 
 testset "render" {
     test "significant functions are one row each, worse first" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of(
                 [
                     fn_report(
@@ -199,7 +199,7 @@ testset "render" {
                 ],
             ),
         );
-        own body = render(comparison, test_context());
+        let body = render(comparison, test_context());
         assert.is_true(
             body.starts_with(
                 "<!-- baml-action:codequality:. -->\n**1 function got worse**, 1 got better.\n",
@@ -215,7 +215,7 @@ testset "render" {
     }
 
     test "headline" {
-        own one = report_of([fn_report("a", cognitive = 5n)]);
+        let one = report_of([fn_report("a", cognitive = 5n)]);
         assert.equal(Comparison.new(one, one).headline(), "**No function changed complexity.**");
         assert.equal(
             Comparison.new(one, report_of([fn_report("a", cognitive = 1n)])).headline(),
@@ -239,18 +239,18 @@ testset "render" {
     }
 
     test "small changes are left out" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of([fn_report("small", cognitive = 2n), fn_report("big", cognitive = 2n)]),
             report_of([fn_report("small", cognitive = 4n), fn_report("big", cognitive = 5n)]),
         );
-        own body = render(comparison, test_context());
+        let body = render(comparison, test_context());
         assert.contains(body, "**2 functions got worse**.");
         assert.contains(body, "[`big`]");
         assert.is_true(!body.includes("[`small`]"))
     }
 
     test "no table when nothing changed significantly" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of([fn_report("a", cognitive = 2n)]),
             report_of([fn_report("a", cognitive = 3n)]),
         );
@@ -258,10 +258,10 @@ testset "render" {
     }
 
     test "project prefix in links and marker" {
-        own ctx = test_context();
+        let ctx = test_context();
         ctx.project_prefix = "services/agent/";
         ctx.project = "services/agent";
-        own body = render(
+        let body = render(
             Comparison.new(report_of([fn_report("a")]), report_of([fn_report("a", cognitive = 5n)])),
             ctx,
         );
@@ -273,46 +273,46 @@ testset "render" {
     }
 
     test "unmeasured base" {
-        own body = render(Unmeasured {}, test_context());
+        let body = render(Unmeasured {}, test_context());
         assert.contains(body, "Could not measure `canary`");
         assert.is_true(!body.includes("What these mean"))
     }
 
     test "rows are capped" {
-        own count = MAX_ROWS + 3;
-        own base = report_of(
+        let count = MAX_ROWS + 3;
+        let base = report_of(
             baml.Array.generate(count, (i) -> {
                 fn_report(`f${i}`, cognitive = 1n)
             }),
         );
-        own head = report_of(
+        let head = report_of(
             baml.Array.generate(count, (i) -> {
                 fn_report(`f${i}`, cognitive = 5n)
             }),
         );
-        own body = render(Comparison.new(base, head), test_context());
+        let body = render(Comparison.new(base, head), test_context());
         assert.contains(body, "...and 3 more.");
         assert.equal(body.split("\n| [`f").length() - 1, MAX_ROWS)
     }
 }
 
 testset "render_reports" {
-    own head = `{"functions": [{"name": "a", "file": "baml_src/main.baml", "start_line": 1, "end_line": 3, "cognitive": 0, "cyclomatic": 1, "npath": 1, "nesting": 0, "exits": 1}], "files": []}`;
+    let head = `{"functions": [{"name": "a", "file": "baml_src/main.baml", "start_line": 1, "end_line": 3, "cognitive": 0, "cyclomatic": 1, "npath": 1, "nesting": 0, "exits": 1}], "files": []}`;
 
     test "unchanged" {
-        own rendered = render_reports(head, head, test_context());
+        let rendered = render_reports(head, head, test_context());
         assert.equal(rendered.changed, false);
         assert.contains(rendered.body, "**No function changed complexity.**")
     }
 
     test "missing base is unmeasured" {
-        own rendered = render_reports(null, head, test_context());
+        let rendered = render_reports(null, head, test_context());
         assert.is_true(rendered.changed);
         assert.contains(rendered.body, "Could not measure")
     }
 
     test "garbage base is unmeasured" {
-        own rendered = render_reports("error: not json", head, test_context());
+        let rendered = render_reports("error: not json", head, test_context());
         assert.is_true(rendered.changed);
         assert.contains(rendered.body, "Could not measure")
     }
@@ -331,7 +331,7 @@ function file_report(file: string, lines: bigint) -> FileReport {
 
 testset "summary" {
     test "summarize" {
-        own summary = (
+        let summary = (
             Report {
                 functions: [
                     fn_report("a", cognitive = 3n, nesting = 1n, npath = 3n),
@@ -348,7 +348,7 @@ testset "summary" {
     }
 
     test "count reads as baml codequality writes it" {
-        own max_u64 = 18446744073709551615n;
+        let max_u64 = 18446744073709551615n;
         assert.equal(
             [
                 0n,
@@ -371,7 +371,7 @@ testset "summary" {
 
 testset "radar" {
     test "radar shows health relative to the base and capped" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of([fn_report("a", cognitive = 4n, npath = 20n, nesting = 1n)]),
             report_of([fn_report("a", cognitive = 8n, npath = 2n, nesting = 0n)]),
         );
@@ -379,7 +379,7 @@ testset "radar" {
         assert.equal(RadarAxis.of(comparison, Metric.NPath).health, 1000n);
         assert.equal(RadarAxis.of(comparison, Metric.Nesting).health, null);
         assert.equal(RadarAxis.of(comparison, Metric.Exits).health, 100n);
-        own body = render(comparison, test_context());
+        let body = render(comparison, test_context());
         assert.contains(
             body,
             `  axis cognitive["Readable 50%"], cyclomatic["Few branches 100%"], npath["Few paths 1,000%"], nesting["Flat >300%"], exits["Few exits 100%"]`,
@@ -390,7 +390,7 @@ testset "radar" {
     }
 
     test "radar leaves room above the base" {
-        own comparison = Comparison.new(
+        let comparison = Comparison.new(
             report_of([fn_report("a", cognitive = 4n)]),
             report_of([fn_report("a", cognitive = 8n)]),
         );
@@ -398,7 +398,7 @@ testset "radar" {
     }
 
     test "no radar when no average moved or the base had no functions" {
-        own same = report_of([fn_report("a", cognitive = 3n)]);
+        let same = report_of([fn_report("a", cognitive = 3n)]);
         assert.is_true(!render(Comparison.new(same, same), test_context()).includes("mermaid"));
         assert.is_true(
             !render(Comparison.new(report_of([]), same), test_context()).includes("mermaid"),
@@ -438,7 +438,7 @@ testset "ratio" {
     }
 
     test "rejects a denominator below one" {
-        own rejected = Ratio.new(1n, 0n) catch (e) {
+        let rejected = Ratio.new(1n, 0n) catch (e) {
             baml.errors.InvalidArgument => null
         };
         assert.equal(rejected, null)
@@ -452,7 +452,7 @@ testset "ratio" {
 
 testset "context" {
     test "new trims trailing slashes and normalizes the prefix" {
-        own ctx = Context.new(
+        let ctx = Context.new(
             "https://github.com//",
             "acme/app",
             "a41c9e2",

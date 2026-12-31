@@ -121,8 +121,7 @@ class PlainDateTime {
     }
 
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        own (days, time_ns) =
-            _split_civil_nanos(self._nanoseconds, "PlainDateTime.to_string");
+        own (days, time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.to_string");
         _format_date(days, "PlainDateTime.to_string") + "T" + _format_clock(time_ns)
     }
 

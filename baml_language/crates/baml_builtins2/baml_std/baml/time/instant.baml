@@ -124,10 +124,7 @@ class Instant {
     }
 
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        own (days, time_ns) = _split_civil_nanos(
-            self._nanoseconds,
-            "Instant.to_string",
-        ) catch (_) {
+        own (days, time_ns) = _split_civil_nanos(self._nanoseconds, "Instant.to_string") catch (_) {
             root.errors.InvalidArgument => {
                 throw root.errors.InvalidArgument {
                     message: "Could not serialize Instant with year out of Rfc3339 timestamp range.",

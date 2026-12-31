@@ -408,8 +408,7 @@ class _JsonInhabitance {
                 }
             },
             own _: reflect.Function => _JsonNodeNoJson {},
-            own _: reflect.Interface
-                | reflect.GenericInterface | reflect.GenericClass => {
+            own _: reflect.Interface | reflect.GenericInterface | reflect.GenericClass => {
                 match (self.opaque.get(ty)) {
                     _JsonStatus.NoJson => _JsonNodeNoJson {},
                     _JsonStatus.Empty => _JsonNodeNever {},
@@ -955,13 +954,12 @@ function _of_json_discover(
                 own _ = analysis.opaque.set(ty, st);
             }
         },
-        own _: reflect.Interface | reflect.GenericInterface | reflect.GenericClass =>
-            {
-                if (!analysis.opaque.has(ty)) {
-                    own st = _of_opaque_status_for_reader(ty, analysis.reader);
-                    own _ = analysis.opaque.set(ty, st);
-                }
-            },
+        own _: reflect.Interface | reflect.GenericInterface | reflect.GenericClass => {
+            if (!analysis.opaque.has(ty)) {
+                own st = _of_opaque_status_for_reader(ty, analysis.reader);
+                own _ = analysis.opaque.set(ty, st);
+            }
+        },
         own enm: reflect.Enum => {
             if (analysis.enum_index.has(ty) || analysis.variants.has(ty)) {
                 return;

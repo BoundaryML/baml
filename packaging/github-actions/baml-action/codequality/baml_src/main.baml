@@ -6,10 +6,10 @@ class Rendered {
 /// Unparseable base text means the base could not be measured, not that the
 /// action failed; unparseable head text is an error.
 function render_reports(base_text: string?, head_text: string, ctx: Context) -> Rendered {
-    own head = Report.parse(head_text);
-    own outcome: Outcome = match (base_text) {
+    let head = Report.parse(head_text);
+    let outcome: Outcome = match (base_text) {
         null => Unmeasured {},
-        own text: string => {
+        let text: string => {
             Comparison.new(Report.parse(text), head) catch (e) {
                 baml.json.ParseError => Unmeasured {},
                 baml.json.DecodeError => Unmeasured {},
@@ -20,7 +20,7 @@ function render_reports(base_text: string?, head_text: string, ctx: Context) -> 
         body: render(outcome, ctx),
         changed: match (outcome) {
             Unmeasured => true,
-            own c: Comparison => c.changed(),
+            let c: Comparison => c.changed(),
         },
     }
 }
@@ -44,8 +44,8 @@ function main(
     project_prefix: string = "",
     project: string = ".",
 ) -> void {
-    own ctx = Context.new(server_url, repo, head_sha, base_label, project_prefix, project);
-    own rendered = render_reports(read_if_exists(base), baml.fs.read(head), ctx);
+    let ctx = Context.new(server_url, repo, head_sha, base_label, project_prefix, project);
+    let rendered = render_reports(read_if_exists(base), baml.fs.read(head), ctx);
     baml.fs.write(out, rendered.body);
     baml.io.println(
         if (rendered.changed) {

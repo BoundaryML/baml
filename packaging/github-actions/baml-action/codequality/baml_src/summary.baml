@@ -24,7 +24,7 @@ class Ratio {
         if (denominator < 1n) {
             throw baml.errors.InvalidArgument { message: `ratio denominator ${denominator} is not positive` }
         }
-        own divisor = gcd(numerator.abs(), denominator);
+        let divisor = gcd(numerator.abs(), denominator);
         Ratio { numerator: numerator / divisor, denominator: denominator / divisor }
     }
 
@@ -51,29 +51,29 @@ class Scale {
     suffix: string,
 }
 
-global SCALES: Scale[] = [
+const SCALES: Scale[] = [
     Scale { exponent: 6, suffix: "M" },
     Scale { exponent: 9, suffix: "B" },
     Scale { exponent: 12, suffix: "T" },
 ];
 
 function count(n: bigint) -> string {
-    own digits = n.to_string();
-    own length = digits.length();
+    let digits = n.to_string();
+    let length = digits.length();
     if (length <= 3) {
         return digits;
     }
     if (length <= 6) {
         return `${digits.slice(0, length - 3)},${digits.slice(length - 3, length)}`;
     }
-    own scale = SCALES.find((s) -> {
+    let scale = SCALES.find((s) -> {
         length <= s.exponent + 3
     });
     if (scale) {
-        own tenths = tenths_of(n, scale.exponent);
+        let tenths = tenths_of(n, scale.exponent);
         return `${tenths / 10n}.${tenths % 10n}${scale.suffix}`;
     }
-    own tenths = tenths_of(n, length - 1);
+    let tenths = tenths_of(n, length - 1);
     // Rounding can carry into a new digit: `9.96e18` reads `1.0e19`.
     if (tenths >= 100n) {
         return `1.0e${length}`;
@@ -82,7 +82,7 @@ function count(n: bigint) -> string {
 }
 
 function tenths_of(n: bigint, exponent: int) -> bigint {
-    own unit = 10n.pow(exponent - 1 + 0n);
+    let unit = 10n.pow(exponent - 1 + 0n);
     (n + unit / 2n) / unit
 }
 

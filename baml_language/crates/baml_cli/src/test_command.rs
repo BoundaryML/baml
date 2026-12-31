@@ -2267,7 +2267,7 @@ fn render_workspace_native_harness(entries: &[(&str, &str, bool)]) -> String {
 
     let mut body = String::new();
     for (idx, &(edge_name, fn_name, stop_on_failure)) in entries.iter().enumerate() {
-        let _ = writeln!(body, "    global __r_{idx} = {edge_name}.{fn_name}();");
+        let _ = writeln!(body, "    own __r_{idx} = {edge_name}.{fn_name}();");
         let _ = writeln!(body, "    __parts.push(__r_{idx}.0);");
         if stop_on_failure {
             let _ = writeln!(
@@ -2879,6 +2879,7 @@ args = ["--color", "never", "--log", "warn"]
             !src.contains("replace"),
             "native test driver must never pull in std_regex via string.replace:\n{src}"
         );
+        assert!(baml_parser::parse(&src).errors.is_empty(), "{src}");
     }
 
     #[test]
@@ -2975,6 +2976,7 @@ args = ["--color", "never", "--log", "warn"]
         assert!(src.contains("if (__r_0.1) { return __parts.join(\"\\n\"); }"));
         assert!(src.contains("__baml_ws_pkg_1.__baml_native_test_driver__()"));
         assert!(!src.contains("if (__r_1.1)"));
+        assert!(baml_parser::parse(&src).errors.is_empty(), "{src}");
     }
 
     #[test]
