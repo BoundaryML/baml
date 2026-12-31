@@ -30,7 +30,7 @@ use crate::{
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
     sync::{CancelNode, ChannelWaiter, Ticket},
-    sync_primitives::{AtomicPtr as LinkPtr, AtomicU32, WakeFlag},
+    sync_primitives::{AtomicPtr as LinkPtr, AtomicU32, AtomicU64 as TaskState, WakeFlag},
 };
 
 pub const TASK_FREE: u32 = 0;
@@ -665,7 +665,6 @@ pub enum ActiveWait {
     Sleep {
         deadline_ns: u64,
         timer: Option<TimerHandle>,
-        shielded: bool,
     },
     AsyncOp {
         op_ptr: *mut c_void,
@@ -758,7 +757,7 @@ macro_rules! bex_task {
         pub struct BexTask {
             $($(#[$meta])* pub $field: $ty,)*
             /// Packed atomic `(state: u32, generation: u32)` preventing TOCTOU / ABA in `wake_task`.
-            pub state_and_gen: AtomicU64,
+            pub state_and_gen: TaskState,
             /// Dense slab index (`0..MAX_TASK_SLAB_CHUNKS * TASKS_PER_SLAB`).
             pub slab_index: u32,
             /// Set to `true` when an external BEP-092 async waker wakes this task.
@@ -779,7 +778,7 @@ macro_rules! bex_task {
             pub fn new_free(slab_index: u32) -> Self {
                 Self {
                     $($field: Default::default(),)*
-                    state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
+                    state_and_gen: TaskState::new(pack_state_gen(TASK_FREE, 1)),
                     slab_index,
                     io_notified: WakeFlag::new(),
                     cancel: CancelNode::new(ptr::null_mut()),
@@ -874,6 +873,8 @@ bex_task! {
     pub admission: Option<Arc<Ticket>>,
     pub atomic_lock_depth: u32,
     pub active_wait: ActiveWait,
+    /// Whether that wait goes on when the task is cancelled.
+    pub wait_shielded: bool,
     pub active_async_op: *mut c_void,
     pub resume: TaskResume,
     pub on_done: Option<Box<dyn FnOnce() + Send>>,
