@@ -54,7 +54,14 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
         }
         Ty::Never => TranslatedType::bare("never"),
         Ty::Type => TranslatedType::bare("BamlType"),
-        Ty::Resource | Ty::PromptAst | Ty::Future(..) => TranslatedType::bare("unknown"),
+        Ty::Resource | Ty::PromptAst => TranslatedType::bare("unknown"),
+        Ty::Future(ok, _) => {
+            let inner = translate_ty(ok, ctx);
+            TranslatedType {
+                expr: format!("_FutureRef<{}>", inner.expr),
+                imports: inner.imports,
+            }
+        }
 
         Ty::Literal(Literal::Int(value), ..) => TranslatedType::bare(format!("{value}")),
         Ty::Literal(Literal::Bigint(value), ..) => TranslatedType::bare(format!("{value}n")),
@@ -255,6 +262,193 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
     }
 }
 
+/// Translate a BAML type for the native Bridge3 single-type handle-only SDK.
+///
+/// Every non-function type has the exact same TypeScript type on both input and output:
+/// - `class Person` -> `Person` (live `_BamlRef` subclass, no `Ref` suffix)
+/// - `string` -> `string`, `uint8array` -> `Uint8Array`, `bigint` -> `bigint`
+/// - `T[]` -> `_ListRef<T>`, `map<K, V>` -> `_MapRef<K, V>`, `(T1, T2)` -> `_TupleRef<[T1, T2]>`
+/// - `Future<T, E>` -> `_FutureRef<T>`
+///
+/// `is_output` only affects `Ty::Function`:
+/// - `true` (returned BAML closure): `(((...) => Promise<R>) & { callSync(...): R })`
+/// - `false` (host callback passed to BAML): `(...) => R | Promise<R>`
+pub(crate) fn translate_native_ty(ty: &Ty, ctx: &TranslateCtx, is_output: bool) -> TranslatedType {
+    match ty {
+        Ty::Int | Ty::Float => TranslatedType::bare("number"),
+        Ty::Bigint => TranslatedType::bare("bigint"),
+        Ty::String => TranslatedType::bare("string"),
+        Ty::Bool => TranslatedType::bare("boolean"),
+        Ty::Null => TranslatedType::bare("null"),
+        Ty::Uint8Array => TranslatedType::bare("Uint8Array"),
+        Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
+        | Ty::Interface(..)
+        | Ty::Resource
+        | Ty::PromptAst => TranslatedType::bare("unknown"),
+        Ty::Never => TranslatedType::bare("never"),
+        Ty::Type => TranslatedType::bare("BamlType"),
+
+        Ty::Literal(Literal::Int(value), ..) => TranslatedType::bare(format!("{value}")),
+        Ty::Literal(Literal::Bigint(value), ..) => TranslatedType::bare(format!("{value}n")),
+        Ty::Literal(Literal::String(value), ..) => TranslatedType::bare(ts_string(value)),
+        Ty::Literal(Literal::Bool(true), ..) => TranslatedType::bare("true"),
+        Ty::Literal(Literal::Bool(false), ..) => TranslatedType::bare("false"),
+        Ty::Literal(Literal::Float(_), ..) => TranslatedType::bare("number"),
+
+        Ty::Media(MediaKind::Image) => media_ref("Image", ctx),
+        Ty::Media(MediaKind::Audio) => media_ref("Audio", ctx),
+        Ty::Media(MediaKind::Video) => media_ref("Video", ctx),
+        Ty::Media(MediaKind::Pdf) => media_ref("Pdf", ctx),
+        Ty::Media(MediaKind::Generic) => TranslatedType::bare("unknown"),
+
+        Ty::List(inner) => {
+            let t = translate_native_ty(inner, ctx, true);
+            TranslatedType {
+                expr: format!("_ListRef<{}>", t.expr),
+                imports: t.imports,
+            }
+        }
+        Ty::Map { key, value, .. } => {
+            let kt = translate_native_ty(key, ctx, true);
+            let vt = translate_native_ty(value, ctx, true);
+            let mut imports = kt.imports;
+            imports.extend(vt.imports);
+            TranslatedType {
+                expr: format!("_MapRef<{}, {}>", kt.expr, vt.expr),
+                imports,
+            }
+        }
+        Ty::Tuple(items) => {
+            let mut imports = BTreeSet::new();
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    let t = translate_native_ty(item, ctx, true);
+                    imports.extend(t.imports);
+                    t.expr
+                })
+                .collect();
+            TranslatedType {
+                expr: format!("_TupleRef<[{}]>", parts.join(", ")),
+                imports,
+            }
+        }
+        Ty::Future(ok, _) => {
+            let t = translate_native_ty(ok, ctx, true);
+            TranslatedType {
+                expr: format!("_FutureRef<{}>", t.expr),
+                imports: t.imports,
+            }
+        }
+        Ty::Class(name, args) => {
+            if is_reflect_kind_type(name) {
+                return TranslatedType::bare("BamlType");
+            }
+            if matches!(ctx.crossing(name), Some(ClassCrossing::HostValue)) {
+                debug_assert!(args.is_empty(), "`{name}` takes no type arguments");
+                return TranslatedType::bare("_BamlHandle");
+            }
+            let mut result = render_name_ref(name, ctx);
+            if !args.is_empty() {
+                let mut arg_imports = BTreeSet::new();
+                let arg_strs: Vec<String> = args
+                    .iter()
+                    .map(|a| {
+                        let t = translate_native_ty(a, ctx, true);
+                        arg_imports.extend(t.imports);
+                        t.expr
+                    })
+                    .collect();
+                result.expr = format!("{}<{}>", result.expr, arg_strs.join(", "));
+                result.imports.extend(arg_imports);
+            }
+            result
+        }
+        Ty::Enum(name) => render_name_ref(name, ctx),
+        Ty::EnumVariant(name, variant) => {
+            let mut result = render_name_ref(name, ctx);
+            result.expr.push('.');
+            result.expr.push_str(variant.as_str());
+            result
+        }
+        Ty::TypeAlias(name) => render_name_ref(name, ctx),
+        Ty::TypeVar(name) => TranslatedType::bare(name.as_str().to_string()),
+        Ty::Union(items) => {
+            let mut imports = BTreeSet::new();
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    let t = translate_native_ty(item, ctx, is_output);
+                    imports.extend(t.imports);
+                    if matches!(item, Ty::Function { .. }) || t.expr.contains("=>") {
+                        format!("({})", t.expr)
+                    } else {
+                        t.expr
+                    }
+                })
+                .collect();
+            TranslatedType {
+                expr: parts.join(" | "),
+                imports,
+            }
+        }
+        Ty::Function { params, ret, .. } => {
+            let param_names: Vec<String> = params
+                .iter()
+                .enumerate()
+                .map(|(idx, p)| {
+                    p.name
+                        .as_ref()
+                        .map_or_else(|| format!("arg{idx}"), |n| n.as_str().to_string())
+                })
+                .collect();
+            let param_refs: Vec<&str> = param_names.iter().map(String::as_str).collect();
+            let projected = crate::leaf::safe_required_param_names(&param_refs, false);
+            if is_output {
+                // Returned BAML closure: async callable + `.callSync(...)`.
+                let ret_t = translate_native_ty(ret, ctx, true);
+                let mut imports = ret_t.imports;
+                let mut args_parts = Vec::new();
+                for (safe, p) in projected.into_iter().zip(params.iter()) {
+                    let pt = translate_native_ty(&p.ty, ctx, false);
+                    imports.extend(pt.imports);
+                    args_parts.push(format!("{safe}: {}", pt.expr));
+                }
+                let args = args_parts.join(", ");
+                let r = ret_t.expr;
+                TranslatedType {
+                    expr: format!("((({args}) => Promise<{r}>) & {{ callSync({args}): {r} }})"),
+                    imports,
+                }
+            } else {
+                // Host callback passed to BAML: receives live native values, returns sync or Promise.
+                let ret_t = translate_native_ty(ret, ctx, false);
+                let mut imports = ret_t.imports;
+                let mut positional = Vec::new();
+                for (safe, p) in projected.into_iter().zip(params.iter()) {
+                    let pt = translate_native_ty(&p.ty, ctx, true);
+                    imports.extend(pt.imports);
+                    positional.push(format!("{safe}: {}", pt.expr));
+                }
+                let r = ret_t.expr;
+                let ret_expr = if matches!(ret.as_ref(), Ty::Function { .. }) {
+                    format!("({r})")
+                } else {
+                    r
+                };
+                TranslatedType {
+                    expr: format!(
+                        "({}) => {ret_expr} | Promise<{ret_expr}>",
+                        positional.join(", ")
+                    ),
+                    imports,
+                }
+            }
+        }
+    }
+}
+
 fn is_reflect_kind_type(name: &Name) -> bool {
     const KINDS: &[&str] = &[
         "Array",
@@ -422,6 +616,8 @@ pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType
 fn map_expr(key: &Ty, key_expr: &str, value_expr: &str) -> String {
     if key_expr == "string" {
         format!("{{ [key: string]: {value_expr} }}")
+    } else if key_expr == "boolean" {
+        format!("{{ true?: {value_expr}; false?: {value_expr} }}")
     } else if matches!(key, Ty::TypeVar(_)) {
         format!("{{ [key in {key_expr} & string]?: {value_expr} }}")
     } else {
@@ -1131,5 +1327,59 @@ mod tests {
         for case in &cases {
             assert_ty(case);
         }
+    }
+
+    #[test]
+    fn translate_native_ty_uses_single_handle_types_for_input_and_output() {
+        let person = class_ty(name("user", &[], "Person"), vec![]);
+        let cases: &[(&str, Ty, &str)] = &[
+            ("string", Ty::String, "string"),
+            ("uint8array", Ty::Uint8Array, "Uint8Array"),
+            ("bigint", Ty::Bigint, "bigint"),
+            ("class", person.clone(), "Person"),
+            ("list_string", list(boxed(Ty::String)), "_ListRef<string>"),
+            ("list_class", list(boxed(person.clone())), "_ListRef<Person>"),
+            (
+                "map_opt_class",
+                Ty::Map {
+                    key: boxed(Ty::String),
+                    value: boxed(union(vec![person.clone(), Ty::Null])),
+                },
+                "_MapRef<string, Person | null>",
+            ),
+            (
+                "tuple",
+                Ty::Tuple(vec![Ty::Int, Ty::String].into()),
+                "_TupleRef<[number, string]>",
+            ),
+            (
+                "future",
+                Ty::Future(boxed(person.clone()), boxed(Ty::Never)),
+                "_FutureRef<Person>",
+            ),
+        ];
+        for (label, ty, expected) in cases {
+            assert_eq!(
+                translate_native_ty(ty, &ctx(&[]), false).expr,
+                *expected,
+                "input mismatch for {label}"
+            );
+            assert_eq!(
+                translate_native_ty(ty, &ctx(&[]), true).expr,
+                *expected,
+                "output mismatch for {label}"
+            );
+        }
+
+        // Callbacks (input) vs returned closures (output)
+        let cb = callable(vec![callable_param(person)], boxed(Ty::Null));
+        assert_eq!(
+            translate_native_ty(&cb, &ctx(&[]), false).expr,
+            "(arg0: Person) => null | Promise<null>"
+        );
+        assert_eq!(
+            translate_native_ty(&cb, &ctx(&[]), true).expr,
+            "(((arg0: Person) => Promise<null>) & { callSync(arg0: Person): null })"
+        );
     }
 }

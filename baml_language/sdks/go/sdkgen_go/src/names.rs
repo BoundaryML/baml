@@ -362,6 +362,7 @@ pub(crate) struct GoUnionArmNames {
     wrapper: GoName,
     constructor: GoName,
     kind_constant: GoName,
+    #[allow(dead_code)]
     as_method: GoName,
 }
 
@@ -370,20 +371,8 @@ impl GoUnionNames {
         &self.type_name
     }
 
-    pub(crate) fn variant_name(&self) -> &GoName {
-        &self.variant_name
-    }
-
-    pub(crate) fn kind_name(&self) -> &GoName {
-        &self.kind_name
-    }
-
     pub(crate) fn arm(&self, ty: &GoTy) -> &GoUnionArmNames {
         &self.arms[ty]
-    }
-
-    pub(crate) fn deprecated(&self) -> Option<&GoDeprecatedUnionNames> {
-        self.deprecated.as_ref()
     }
 }
 
@@ -394,14 +383,6 @@ impl GoUnionArmNames {
 
     pub(crate) fn constructor(&self) -> &GoName {
         &self.constructor
-    }
-
-    pub(crate) fn kind_constant(&self) -> &GoName {
-        &self.kind_constant
-    }
-
-    pub(crate) fn as_method(&self) -> &GoName {
-        &self.as_method
     }
 }
 
@@ -735,20 +716,6 @@ impl GoNames {
         self.unions
             .get(&(package.clone(), key.clone()))
             .expect("typed union name was not registered during allocation")
-    }
-
-    pub(crate) fn try_union(
-        &self,
-        package: &baml_base::Name,
-        key: &GoUnionKey,
-    ) -> Option<&GoUnionNames> {
-        self.unions.get(&(package.clone(), key.clone()))
-    }
-
-    pub(crate) fn tuple(&self, package: &baml_base::Name, key: &GoTupleKey) -> &GoName {
-        self.tuples
-            .get(&(package.clone(), key.clone()))
-            .expect("tuple name was not registered during allocation")
     }
 
     pub(crate) fn callback_options(
@@ -1479,6 +1446,7 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
             .join("Or"),
         GoTy::Tuple(key) => tuple_type_component(key, names),
         GoTy::Function(_) => "Function".into(),
+        GoTy::Future { value } => format!("Future{}", union_type_component(value, names)),
         GoTy::Unsupported => "Unsupported".into(),
     }
 }
@@ -1546,6 +1514,10 @@ fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
         }
         GoTy::Stream { value } => {
             hash.byte(24);
+            hash_go_ty(hash, value);
+        }
+        GoTy::Future { value } => {
+            hash.byte(25);
             hash_go_ty(hash, value);
         }
         GoTy::TypeVar(name) => {
