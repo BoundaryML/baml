@@ -382,6 +382,14 @@ impl<'db> AliasOnlyFacts<'db> {
     pub(crate) fn new(db: &'db dyn baml_compiler2_hir::Db) -> AliasOnlyFacts<'db> {
         AliasOnlyFacts(crate::facts::Facts::judging(db, FxHashMap::default()))
     }
+
+    /// `ty` with its projections reduced: rustc's associated-type normalization
+    /// during winnowing. A requested pin `Output = string` must meet an impl's
+    /// `type Output = T.Item` by VALUE once the match binds `T`, and this
+    /// context's equality cannot project.
+    fn reduce_projections(&self, ty: &Ty) -> Ty {
+        reduce_closed_projections(&self.0, ty, 8)
+    }
 }
 
 impl TypeContext for AliasOnlyFacts<'_> {
@@ -955,7 +963,7 @@ fn impls_for_type_cached<'db>(
         for (block, facts) in package_impl_candidates(db, package, None, concrete_head.as_ref()) {
             // An impl whose parameters the receiver leaves undetermined is
             // selected only by a goal that names the interface.
-            let Some(bindings) = match_impl_params(db, facts, &concrete, &[], &eq) else {
+            let Some(bindings) = match_impl_params(facts, &concrete, &[], &eq) else {
                 continue;
             };
             if bounds_hold(
@@ -1864,7 +1872,7 @@ fn match_impl_head<'db>(
     let resolved = ResolvedImpl {
         block,
         facts,
-        bindings: match_impl_params(db, facts, concrete, &interface.generics, eq)?,
+        bindings: match_impl_params(facts, concrete, &interface.generics, eq)?,
     };
     // Every pin the REQUEST carries must equal what this impl realizes
     // for that member (`resolved_pin`). A member neither bound nor defaulted
@@ -1874,8 +1882,8 @@ fn match_impl_head<'db>(
         // Normalize-then-compare (the confirmation road's discipline): the
         // impl's binding may be a projection over the now-bound params (`type
         // Output = T.Item`) that only meets `Output = string` by VALUE.
-        let supplied = reduce_ground_projections(db, &supplied);
-        let requested = reduce_ground_projections(db, requested);
+        let supplied = eq.reduce_projections(&supplied);
+        let requested = eq.reduce_projections(requested);
         if !eq_admitted(&supplied, &requested, eq) {
             return None;
         }
@@ -1887,7 +1895,6 @@ fn match_impl_head<'db>(
 /// interface arguments `args`: [`match_impl_subject`] for a receiver the impl
 /// may apply to, with no parameter left undetermined.
 fn match_impl_params(
-    db: &dyn baml_compiler2_hir::Db,
     facts: &ImplHeader,
     concrete: &Ty,
     args: &[Ty],
@@ -1902,7 +1909,7 @@ fn match_impl_params(
     {
         return None;
     }
-    let bindings = match_impl_subject(db, facts, concrete, args, eq)?;
+    let bindings = match_impl_subject(facts, concrete, args, eq)?;
     // A parameter that nothing matched determines has no value here, so the
     // impl has no instantiation.
     if facts
@@ -1918,7 +1925,6 @@ fn match_impl_params(
 /// The one binding set under which an impl's for-target and every interface
 /// argument match.
 fn match_impl_subject(
-    db: &dyn baml_compiler2_hir::Db,
     facts: &ImplHeader,
     concrete: &Ty,
     args: &[Ty],
@@ -1934,8 +1940,8 @@ fn match_impl_subject(
         return None;
     }
     for (pattern, target) in facts.interface.generics.iter().zip(args) {
-        let pattern = reduce_ground_projections(db, pattern);
-        let target = reduce_ground_projections(db, target);
+        let pattern = eq.reduce_projections(pattern);
+        let target = eq.reduce_projections(target);
         if !match_pattern(&pattern, &target, &params, &mut bindings, eq) {
             return None;
         }
@@ -1955,8 +1961,7 @@ pub(crate) fn first_failing_bound(
     let head = ImplForHead::of(&expand_alias_head(concrete, &eq));
     let subject = std::iter::once(concrete).chain(&interface.generics);
     for (_, facts) in impl_candidates(db, subject, &interface.name, head.as_ref()) {
-        let Some(bindings) = match_impl_subject(db, facts, concrete, &interface.generics, &eq)
-        else {
+        let Some(bindings) = match_impl_subject(facts, concrete, &interface.generics, &eq) else {
             continue;
         };
         for (param, bounds) in &facts.generic_params {
@@ -2007,23 +2012,6 @@ pub(crate) fn reduce_alias_value(
     ClosedTy::try_from(&reduced)
         .unwrap_or_else(|_| unreachable!("reduction of a closed type is closed"))
         .to_plain()
-}
-
-/// Fuel-bounded projection reduction over GROUND types for the registry
-/// matcher - rustc's associated-type normalization during winnowing,
-/// recursion-limited: a requested pin `Output = string` must meet an
-/// impl's `type Output = T.Item` by VALUE once the match binds `T`, and
-/// the alias-only equivalence cannot project. Var-carrying input returns
-/// unchanged (the oracle's plain conversion erases inference vars).
-pub(crate) fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
-    if ty.has_infer() {
-        return ty.clone();
-    }
-    reduce_closed_projections(
-        &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
-        ty,
-        8,
-    )
 }
 
 pub(crate) fn ty_contains_alias(ty: &Ty) -> bool {
@@ -2486,7 +2474,6 @@ pub(crate) fn head_matches(
 /// that instead ASKS "does this reference discharge that requirement" wants
 /// this one.
 pub(crate) fn head_satisfies(
-    db: &dyn baml_compiler2_hir::Db,
     have: &InferInterface,
     want: &InferInterface,
     eq: &AliasOnlyFacts<'_>,
@@ -2494,8 +2481,8 @@ pub(crate) fn head_satisfies(
     have.name == want.name
         && have.generics.len() == want.generics.len()
         && have.generics.iter().zip(&want.generics).all(|(a, b)| {
-            let a = reduce_ground_projections(db, a);
-            let b = reduce_ground_projections(db, b);
+            let a = eq.reduce_projections(a);
+            let b = eq.reduce_projections(b);
             eq_admitted(&a, &b, eq)
         })
         && want.associated_types.iter().all(|(name, want_pin)| {
@@ -2511,8 +2498,8 @@ pub(crate) fn head_satisfies(
                 // which meets a wanted `Item = int` by VALUE and never by
                 // spelling. Comparing syntactically rejects every Self-pinned
                 // `requires` edge in the stdlib.
-                let have_pin = reduce_ground_projections(db, have_pin);
-                let want_pin = reduce_ground_projections(db, want_pin);
+                let have_pin = eq.reduce_projections(have_pin);
+                let want_pin = eq.reduce_projections(want_pin);
                 eq_admitted(&have_pin, &want_pin, eq)
             })
         })
@@ -2598,7 +2585,7 @@ pub fn interface_requires(
     let eq = AliasOnlyFacts::new(db);
     direct_requires_closure(db, sub, self_ty)
         .iter()
-        .any(|required| head_satisfies(db, required, sup, &eq))
+        .any(|required| head_satisfies(required, sup, &eq))
 }
 
 /// Drops each of `found` that another one requires: an interface shadows

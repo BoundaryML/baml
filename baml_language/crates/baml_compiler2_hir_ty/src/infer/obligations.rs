@@ -1132,7 +1132,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(references) = self.own_references(ty) {
             let eq = crate::impls::AliasOnlyFacts::new(self.db);
             return references.iter().any(|have| {
-                crate::impls::head_satisfies(self.db, have, interface, &eq)
+                crate::impls::head_satisfies(have, interface, &eq)
                     || crate::impls::interface_requires(self.db, have, interface, ty)
             });
         }
