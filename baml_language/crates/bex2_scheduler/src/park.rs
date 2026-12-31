@@ -484,6 +484,10 @@ impl Watchdog {
     }
 }
 
+/// Turning the stack over early keeps `outlet_len` near the length of the whole queue, so
+/// that workers take batches and need the lock less often.
+const REFILL_BELOW: usize = 64;
+
 #[repr(align(128))]
 struct OwnCacheLine<T>(T);
 
@@ -491,7 +495,7 @@ struct OwnCacheLine<T>(T);
 /// yield, and what does not fit into a worker's own deque.
 ///
 /// Adding a task never waits for a lock. It goes on top of a stack linked through the
-/// tasks, which a worker turns over into `outlet` once that is empty.
+/// tasks, which a worker turns over into `outlet` once that runs low.
 pub struct GlobalQueue {
     intake: OwnCacheLine<AtomicPtr<u8>>,
     outlet: OwnCacheLine<Mutex<VecDeque<RunItem>>>,
@@ -566,21 +570,20 @@ impl GlobalQueue {
             return None;
         }
         let mut outlet = self.outlet.0.lock();
-        if outlet.is_empty() {
-            if self.intake.0.load(Ordering::Relaxed).is_null() {
-                return None;
-            }
-            self.outlet_len.0.store(1, Ordering::Relaxed);
-            // Newest first, so each one goes in front of those before it. Release shows
-            // the new `outlet_len` to whoever finds the stack empty.
+        if outlet.len() < REFILL_BELOW && !self.intake.0.load(Ordering::Relaxed).is_null() {
+            let start = outlet.len();
+            self.outlet_len.0.store(start.max(1), Ordering::Relaxed);
+            // Release shows the new `outlet_len` to whoever finds the stack empty.
             let mut next = self.intake.0.swap(ptr::null_mut(), Ordering::AcqRel);
             while let Some(item) = RunItem::from_raw(next) {
                 // SAFETY: the swap took over the whole list, and none of it runs yet.
                 next = unsafe { item.next_queued() }.load(Ordering::Relaxed);
-                outlet.push_front(item);
+                outlet.push_back(item);
             }
+            // The stack had the newest item on top.
+            outlet.make_contiguous()[start..].reverse();
         }
-        let first = outlet.pop_front();
+        let first = outlet.pop_front()?;
         for _ in 0..max_extra {
             if !outlet.front().is_some_and(|&item| take_extra(item)) {
                 break;
@@ -588,7 +591,7 @@ impl GlobalQueue {
             outlet.pop_front();
         }
         self.outlet_len.0.store(outlet.len(), Ordering::Release);
-        first
+        Some(first)
     }
 }
 
