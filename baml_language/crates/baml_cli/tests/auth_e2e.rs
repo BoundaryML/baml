@@ -9,6 +9,8 @@ use serde_json::Value;
 #[derive(Default)]
 struct MockState {
     auth_polls: Mutex<u32>,
+    /// How far this machine's clock runs ahead of the gateway's, in seconds.
+    clock_ahead: u64,
     reject_logout: Mutex<bool>,
     refreshes: Mutex<u32>,
     refreshed_email: Mutex<Option<String>>,
@@ -87,7 +89,7 @@ fn respond(
             "200 OK",
             format!(
                 r#"{{"deviceCode":"dc_1","userCode":"RRGQ-BJVS","verificationUri":"{base}/device","expiresAt":{},"intervalSeconds":1}}"#,
-                now() + 300,
+                now() + 300 - state.clock_ahead,
             ),
         ),
         "/v1/auth/device/poll" => {
@@ -216,6 +218,19 @@ Boundary request failed with HTTP 500 Internal Server Error"#
         out.trim(),
         r#"error: not logged in; run `baml cloud auth login`"#
     );
+}
+
+/// The gateway decides when a login code expires, not this machine's clock.
+#[test]
+fn login_works_when_the_local_clock_is_ahead() {
+    let base = spawn_mock(Arc::new(MockState {
+        clock_ahead: 3600,
+        ..MockState::default()
+    }));
+    let home = tempfile::tempdir().unwrap();
+    let (ok, out) = run_baml(home.path(), &base, &["cloud", "auth", "login", "--no-open"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("logged in as user@example.com"), "{out}");
 }
 
 fn status_command(

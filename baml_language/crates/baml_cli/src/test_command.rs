@@ -256,8 +256,8 @@ struct ParsedProfileArgs {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TestOutputOverrides {
     pub(crate) preset: Option<crate::output::OutputPreset>,
-    pub(crate) color: Option<crate::output::ColorChoice>,
-    pub(crate) hyperlinks: Option<crate::output::HyperlinkChoice>,
+    pub(crate) color: Option<crate::output::When>,
+    pub(crate) hyperlinks: Option<crate::output::When>,
     pub(crate) diagnostic_format: Option<crate::output::DiagnosticFormatChoice>,
 }
 
@@ -2751,10 +2751,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(
-            globals.output.color,
-            Some(crate::output::ColorChoice::Never)
-        );
+        assert_eq!(globals.output.color, Some(crate::output::When::Never));
         assert_eq!(
             globals.output.diagnostic_format,
             Some(crate::output::DiagnosticFormatChoice::Concise)
@@ -2811,10 +2808,7 @@ args = ["--color", "never", "--log", "warn"]
                 std::path::Path::new("/project"),
             )
             .unwrap();
-        assert_eq!(
-            invocation.output.color,
-            Some(crate::output::ColorChoice::Always)
-        );
+        assert_eq!(invocation.output.color, Some(crate::output::When::Always));
         assert_eq!(invocation.logs, LogFilter::Debug);
     }
 

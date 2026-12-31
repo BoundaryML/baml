@@ -14,17 +14,15 @@ use crate::{
 };
 
 /// `baml __flush-telemetry` — the hidden entry point for the detached
-/// child process that drains the on-disk telemetry queue (see
-/// `telemetry::queue`). Spawned automatically on command exit and on the
-/// 10-minute rotation timer; never invoked by humans. Takes no arguments:
-/// the child sweeps the whole queue directory, so it also drains any
-/// backlog left by earlier invocations whose sends failed.
+/// process that sends what [`telemetry`] has queued. Every recorded invocation
+/// starts one; never invoked by humans. Takes no arguments: it goes through the
+/// whole queue, including what earlier invocations could not send.
 #[derive(Args, Debug)]
 pub(crate) struct FlushTelemetryArgs {}
 
 impl FlushTelemetryArgs {
     pub(crate) fn run(&self) -> Result<ExitCode> {
-        telemetry::run_flush_child();
+        telemetry::run_sender();
         Ok(ExitCode::Success)
     }
 }
@@ -98,24 +96,26 @@ impl Command for TelemetryArgs {
     type Output = TelemetryStatus;
 
     fn run(&self, _cx: &CommandContext) -> Result<Outcome<TelemetryStatus>> {
-        let t = telemetry::Telemetry::load();
+        let config = telemetry::config_path();
         let reporter = crate::reporter::Reporter::new();
-        let was_enabled = t.is_enabled();
+        let was_enabled = telemetry::is_enabled();
         let save = |enabled: bool| {
-            t.set_enabled(enabled).with_context(|| {
+            telemetry::set_enabled(enabled).with_context(|| {
                 format!(
                     "could not save the telemetry preference to {}",
-                    t.config_path().display()
+                    config.display()
                 )
             })
         };
         match self.command.unwrap_or(TelemetryCommand::Status) {
             TelemetryCommand::Status => {}
             TelemetryCommand::Enable => {
-                reporter.status("Saved", save(true)?.display().to_string());
+                save(true)?;
+                reporter.status("Saved", config.display().to_string());
             }
             TelemetryCommand::Disable if was_enabled => {
-                reporter.status("Saved", save(false)?.display().to_string());
+                save(false)?;
+                reporter.status("Saved", config.display().to_string());
             }
             // `DO_NOT_TRACK` can mask an enabled preference, so the opt-out
             // is still written.
@@ -125,10 +125,9 @@ impl Command for TelemetryArgs {
             }
         }
 
-        let t = telemetry::Telemetry::load();
         Ok(Outcome::ok(TelemetryStatus {
-            enabled: t.is_enabled(),
-            config: t.config_path().to_path_buf(),
+            enabled: telemetry::is_enabled(),
+            config,
         }))
     }
 }

@@ -130,29 +130,38 @@ pub(crate) fn write<T: Report>(format: OutputFormat, value: &T) -> anyhow::Resul
     if value.is_silent() {
         return Ok(());
     }
-    let mut out = io::stdout().lock();
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    match write_to(&mut out, format, value) {
+        // The reader has all it wants: `baml describe | head`.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+fn write_to<T: Report>(out: &mut impl Write, format: OutputFormat, value: &T) -> io::Result<()> {
     match format {
-        OutputFormat::Text => value.text(&mut out, &super::stdout_style())?,
+        OutputFormat::Text => value.text(out, &super::stdout_style())?,
         OutputFormat::Json => {
-            serde_json::to_writer_pretty(&mut out, value)?;
+            serde_json::to_writer_pretty(&mut *out, value)?;
             writeln!(out)?;
         }
         OutputFormat::Jsonl if T::JSONL => {
             for line in value.jsonl() {
-                serde_json::to_writer(&mut out, &line)?;
+                serde_json::to_writer(&mut *out, &line)?;
                 writeln!(out)?;
             }
         }
         OutputFormat::Jsonl => {
-            serde_json::to_writer(&mut out, value)?;
+            serde_json::to_writer(&mut *out, value)?;
             writeln!(out)?;
         }
     }
-    out.flush()?;
-    Ok(())
+    out.flush()
 }
 
-fn jsonl_unsupported() -> ExitCode {
+/// Refuses `--output-format jsonl` for a result that is not a sequence, before
+/// the command does anything.
+pub(crate) fn jsonl_unsupported() -> ExitCode {
     crate::reporter::print_error(
         "`--output-format jsonl` is only supported by `test` and `recordings query`; use `json`",
     );

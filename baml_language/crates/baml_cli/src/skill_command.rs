@@ -5,13 +5,17 @@ use std::{
     process,
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::Serialize;
 
 use crate::output::{Command, CommandContext, Outcome, Report, Style};
 
 pub(crate) const SKILL_NAME: &str = "baml-core";
+/// Codex and OpenCode read `.agents/skills`; Claude Code reads `.claude/skills`.
+pub(crate) const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
+/// The copy that messages point at.
+pub(crate) const SKILL_REL_PATH: &str = ".agents/skills/baml-core/SKILL.md";
 pub(crate) const SKILL_TEMPLATE: &str = include_str!("../../../../skills/baml-core/SKILL.md");
 const TOOLCHAIN_VERSION_PLACEHOLDER: &str = "{{BAML_TOOLCHAIN_VERSION}}";
 
@@ -31,12 +35,6 @@ Examples:
   Add the bundled skill in a specific project:
     baml skill add --project-dir ./my-project")]
 pub(crate) struct SkillAddArgs {}
-
-#[derive(Debug)]
-struct Skill<'a> {
-    name: &'a str,
-    content: &'a str,
-}
 
 #[derive(Debug, Serialize)]
 pub(crate) struct SkillAdded {
@@ -58,14 +56,7 @@ impl Command for SkillAddArgs {
             Some(dir) => explicit_install_root(dir)?,
             None => detect_install_root()?,
         };
-        let content = rendered_skill()?;
-        install_skills(
-            &root,
-            &[Skill {
-                name: SKILL_NAME,
-                content: &content,
-            }],
-        )?;
+        install_skill(&root, &rendered_skill()?)?;
         crate::skill_check::clear_counter_for_dir(&root);
         let skills = SKILLS_DIRS
             .iter()
@@ -187,140 +178,80 @@ fn user_home_dir() -> Option<PathBuf> {
         .and_then(|home| home.canonicalize().ok())
 }
 
-/// Claude Code reads `.claude/skills`; Codex and OpenCode read `.agents/skills`.
-const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
-
-fn install_skills(root: &Path, skills: &[Skill<'_>]) -> Result<()> {
-    for dir in SKILLS_DIRS {
-        install_skills_to(root, PathBuf::from(dir), skills)?;
-    }
-    Ok(())
-}
-
-fn install_skills_to(
-    root: &Path,
-    relative_skills_dir: PathBuf,
-    skills: &[Skill<'_>],
-) -> Result<()> {
-    let skills_dir = root.join(relative_skills_dir);
-    fs::create_dir_all(&skills_dir)
-        .with_context(|| format!("failed to create {}", skills_dir.display()))?;
-
-    let tmp_dir = skills_dir.join(format!(".baml-skill-add-{}", std::process::id()));
-    if tmp_dir.exists() {
-        fs::remove_dir_all(&tmp_dir)
-            .with_context(|| format!("failed to remove stale {}", tmp_dir.display()))?;
-    }
-    fs::create_dir_all(&tmp_dir)
-        .with_context(|| format!("failed to create {}", tmp_dir.display()))?;
-
-    let result = (|| -> Result<()> {
-        for skill in skills {
-            let skill_dir = tmp_dir.join(skill.name);
-            fs::create_dir_all(&skill_dir)
-                .with_context(|| format!("failed to create {}", skill_dir.display()))?;
-            write_atomic(&skill_dir.join("SKILL.md"), skill.content)?;
-        }
-
-        for skill in skills {
-            replace_skill_dir(&skills_dir, &tmp_dir, skill)?;
-        }
-        Ok(())
-    })();
-
-    let cleanup = fs::remove_dir_all(&tmp_dir);
-    match (result, cleanup) {
-        (Err(err), _) => Err(err),
-        (Ok(()), Err(err)) if err.kind() != std::io::ErrorKind::NotFound => {
-            Err(err).context("failed to clean up temporary BAML agent skill directory")
-        }
-        (Ok(()), _) => Ok(()),
-    }
-}
-
-/// Directory (inside each skills dir) where the previous version of a skill
-/// is kept when an install replaces it. One slot per skill: each install
-/// overwrites the slot with the version it just replaced. The name doesn't
-/// clash with real skills because archived copies sit one level deeper than
-/// the `<skills>/<name>/SKILL.md` layout agent harnesses discover.
+/// Where the skill is kept when a newer one replaces it: only the version before.
+/// One level deeper than `<skills>/<name>/SKILL.md`, so that agents do not find it.
 const OLD_SKILLS_DIR: &str = "baml-old_skills";
 
-fn replace_skill_dir(skills_dir: &Path, tmp_dir: &Path, skill: &Skill<'_>) -> Result<()> {
-    let final_dir = skills_dir.join(skill.name);
-    let next_dir = tmp_dir.join(skill.name);
-    let mut archive = None;
-
-    if final_dir.exists() {
-        let archive_dir = skills_dir.join(OLD_SKILLS_DIR).join(skill.name);
-        if archive_dir.exists() {
-            fs::remove_dir_all(&archive_dir).with_context(|| {
-                format!("failed to clear old-skill slot {}", archive_dir.display())
-            })?;
-        }
-        if let Some(parent) = archive_dir.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
-        }
-        fs::rename(&final_dir, &archive_dir).with_context(|| {
-            format!(
-                "failed to archive existing {} into {}",
-                final_dir.display(),
-                archive_dir.display()
-            )
-        })?;
-        archive = Some(archive_dir);
+fn install_skill(root: &Path, content: &str) -> Result<()> {
+    for dir in SKILLS_DIRS {
+        let skills_dir = root.join(dir);
+        fs::create_dir_all(&skills_dir)
+            .with_context(|| format!("failed to create {}", skills_dir.display()))?;
+        // A new folder, so nothing already in the project redirects the write.
+        let staging = tempfile::Builder::new()
+            .prefix(".baml-skill-add-")
+            .tempdir_in(&skills_dir)
+            .with_context(|| format!("failed to write to {}", skills_dir.display()))?;
+        let next = staging.path().join(SKILL_NAME);
+        write_skill(&next, content)?;
+        replace_skill(&skills_dir, &next)?;
     }
-
-    if let Err(err) = fs::rename(&next_dir, &final_dir) {
-        let mut error = anyhow!(err).context(format!(
-            "failed to install {} into {}",
-            skill.name,
-            final_dir.display()
-        ));
-        if let Some(archive_dir) = archive {
-            if final_dir.exists() {
-                error = error.context(format!(
-                    "previous {} skill remains at {}",
-                    skill.name,
-                    archive_dir.display()
-                ));
-            } else if let Err(restore_err) = fs::rename(&archive_dir, &final_dir) {
-                error = error.context(format!(
-                    "failed to restore previous {} skill from {} to {}: {restore_err}",
-                    skill.name,
-                    archive_dir.display(),
-                    final_dir.display()
-                ));
-            }
-        }
-        return Err(error);
-    }
-
     Ok(())
 }
 
-fn write_atomic(path: &Path, content: &str) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    {
-        let mut file = fs::File::create(&tmp)
-            .with_context(|| format!("failed to create {}", tmp.display()))?;
-        file.write_all(content.as_bytes())
-            .with_context(|| format!("failed to write {}", tmp.display()))?;
-        file.sync_all()
-            .with_context(|| format!("failed to sync {}", tmp.display()))?;
+fn write_skill(dir: &Path, content: &str) -> Result<()> {
+    fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    let file = dir.join("SKILL.md");
+    fs::write(&file, content).with_context(|| format!("failed to write {}", file.display()))
+}
+
+/// Move the skill folder `next` into place, and the one there into the archive.
+fn replace_skill(skills_dir: &Path, next: &Path) -> Result<()> {
+    let current = skills_dir.join(SKILL_NAME);
+    let archive_dir = skills_dir.join(OLD_SKILLS_DIR);
+    let archived = archive_dir.join(SKILL_NAME);
+    let replaces = current.exists();
+    if replaces {
+        if archived.exists() {
+            fs::remove_dir_all(&archived).with_context(|| {
+                format!("failed to clear old-skill slot {}", archived.display())
+            })?;
+        }
+        fs::create_dir_all(&archive_dir)
+            .with_context(|| format!("failed to create {}", archive_dir.display()))?;
+        fs::rename(&current, &archived).with_context(|| {
+            format!(
+                "failed to archive existing {} into {}",
+                current.display(),
+                archived.display()
+            )
+        })?;
     }
-    fs::rename(&tmp, path).with_context(|| format!("failed to replace {}", path.display()))?;
-    Ok(())
+    fs::rename(next, &current).map_err(|error| {
+        let error = anyhow::Error::from(error).context(format!(
+            "failed to install {SKILL_NAME} into {}",
+            current.display()
+        ));
+        match replaces.then(|| fs::rename(&archived, &current)) {
+            Some(Err(restore)) => error.context(format!(
+                "failed to restore previous {SKILL_NAME} skill from {} to {}: {restore}",
+                archived.display(),
+                current.display()
+            )),
+            _ => error,
+        }
+    })
+}
+
+/// [`SKILL_REL_PATH`] in `root`, with the platform's separators.
+pub(crate) fn skill_path(root: &Path) -> PathBuf {
+    root.join(Path::new(SKILL_REL_PATH).components().collect::<PathBuf>())
 }
 
 fn success_message(root: &Path) -> String {
     let version = baml_version::CANONICAL_VERSION;
-    let joined_skill = root
-        .join(".agents")
-        .join("skills")
-        .join(SKILL_NAME)
-        .join("SKILL.md");
-    let skill_path = dunce::simplified(&joined_skill);
+    let skill_path = skill_path(root);
+    let skill_path = dunce::simplified(&skill_path);
     let root = dunce::simplified(root);
     format!(
         "Installed the BAML skill bundled with this toolchain ({version}) in {}:\n  .agents/skills/baml-core/SKILL.md\n  .claude/skills/baml-core/SKILL.md\n\nReplaced skills are kept in baml-old_skills/ next to the new one.\n\nNote for AI agents: already-running sessions do not auto-load newly added skills.\nRead {} now before writing or editing BAML code — this toolchain's syntax, stdlib, and semantics differ significantly from older BAML versions and model training data.",
@@ -354,14 +285,7 @@ mod tests {
         fs::write(&unrelated, "other").unwrap();
 
         let content = rendered_skill().unwrap();
-        install_skills(
-            tmp.path(),
-            &[Skill {
-                name: SKILL_NAME,
-                content: &content,
-            }],
-        )
-        .unwrap();
+        install_skill(tmp.path(), &content).unwrap();
 
         for skills_dir in [".agents/skills", ".claude/skills"] {
             assert_eq!(
@@ -381,16 +305,7 @@ mod tests {
     #[test]
     fn old_skill_archive_keeps_only_the_previous_version() {
         let tmp = tempfile::tempdir().unwrap();
-        let install = |content| {
-            install_skills(
-                tmp.path(),
-                &[Skill {
-                    name: SKILL_NAME,
-                    content,
-                }],
-            )
-            .unwrap();
-        };
+        let install = |content| install_skill(tmp.path(), content).unwrap();
 
         install("v1");
         install("v2");
@@ -407,7 +322,28 @@ mod tests {
                     .unwrap(),
                 "v2"
             );
+            let mut left: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            left.sort();
+            assert_eq!(left, [SKILL_NAME, OLD_SKILLS_DIR]);
         }
+    }
+
+    /// A copy that cannot be written leaves the installed skill as it was.
+    #[test]
+    fn a_failed_install_restores_the_previous_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skills_dir = tmp.path().join(".agents/skills");
+        write_skill(&skills_dir.join(SKILL_NAME), "v1").unwrap();
+
+        replace_skill(&skills_dir, &skills_dir.join("missing")).unwrap_err();
+
+        assert_eq!(
+            fs::read_to_string(skills_dir.join(SKILL_NAME).join("SKILL.md")).unwrap(),
+            "v1"
+        );
     }
 
     #[test]

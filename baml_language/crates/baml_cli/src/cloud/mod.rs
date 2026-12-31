@@ -10,10 +10,10 @@ use serde::Serialize;
 
 use crate::{
     ExitCode,
+    cloud_config::{Boundary, login_endpoint},
     output::{
-        Command, CommandContext, Outcome, Report, Style,
+        CommandContext, OutputFormat, Report, Style, jsonl_unsupported,
         layout::{self, Column, Fields, Table},
-        run_command,
     },
 };
 
@@ -175,6 +175,7 @@ fn resolve<'s>(
 pub(crate) struct Cloud<'a> {
     pub client: bcs_api::CloudClient,
     api: bcs_api::Endpoint,
+    format: OutputFormat,
     scope: &'a CloudScope,
     selection: Selection,
     session: OnceCell<Session>,
@@ -182,24 +183,27 @@ pub(crate) struct Cloud<'a> {
 
 impl<'a> Cloud<'a> {
     fn connect(cx: &CommandContext, scope: &'a CloudScope) -> Result<Self> {
-        let root = crate::project_load::find_project_root_from(cx.project_dir.as_deref())?;
-        let settings = match root.as_deref() {
-            Some(root) => crate::cloud_config::Boundary::read(root)?,
-            None => crate::cloud_config::Boundary::default(),
-        };
+        let settings = Boundary::discover(cx.project_dir.as_deref())?;
         let api = settings.endpoint()?;
         let services = bcs_api::services_endpoint(&api)?;
         let login = bcs_api::store(&api)
             .read()?
             .ok_or(bcs_api::Error::MissingCredentials)?;
-        let default_project = baml_env::string_var("BOUNDARY_PROJECT")?.or(settings.project);
+        let default = settings.default_project()?.map(|(project, _)| project);
         Ok(Self {
             client: bcs_api::CloudClient::new(services, bcs_api::Client::new(api.clone())?, login),
             api,
+            format: cx.format,
             scope,
-            selection: scope.selection(default_project.as_deref()),
+            selection: scope.selection(default.as_deref()),
             session: OnceCell::new(),
         })
+    }
+
+    /// Print a command's result.
+    fn show(&self, report: &impl Report) -> Result<ExitCode> {
+        crate::output::write(self.format, report)?;
+        Ok(ExitCode::Success)
     }
 
     pub(crate) fn studio(&self) -> Result<Option<Studio>> {
@@ -278,94 +282,81 @@ impl Studio {
     }
 }
 
-fn select_environment<'p>(project: &'p Project, name: Option<&str>) -> Result<&'p Environment> {
-    let available = || names(project.environments.iter().map(|e| e.name.as_str()));
-    match name {
-        Some(name) => project
-            .environments
-            .iter()
-            .find(|environment| environment.id == name || environment.name == name)
-            .with_context(|| {
-                format!(
-                    "project `{}` has no environment `{name}`; it has: {}",
-                    project.name,
-                    available()
-                )
-            }),
-        None => match project.environments.as_slice() {
-            [environment] => Ok(environment),
-            [] => bail!(
-                "project `{}` has no environments; create one with `baml cloud envs create`",
-                project.name
-            ),
-            _ => bail!(
-                "project `{}` has several environments; pick one with --env: {}",
-                project.name,
-                available()
-            ),
-        },
-    }
+/// What an error says when [`pick`] finds no one item.
+struct PickErrors {
+    /// `name` is not among the items; the name and then `offer` follow.
+    no_such: String,
+    offer: &'static str,
+    none: String,
+    /// More than one, and no name; the items follow.
+    several: String,
 }
 
-fn select_organization<'s>(session: &'s Session, name: Option<&str>) -> Result<&'s Organization> {
-    let organizations = &session.organizations;
-    let available = || {
-        names(
-            organizations
-                .iter()
-                .map(|org| org.slug.as_deref().unwrap_or(&org.id)),
-        )
-    };
-    match name {
-        Some(name) => organizations
+/// The one of `items` that `name` names, by the ID or name `key` gives, or the
+/// only one there is.
+fn pick<'t, T>(
+    items: &'t [T],
+    name: Option<&str>,
+    key: impl Fn(&'t T) -> (&'t str, &'t str),
+    errors: PickErrors,
+) -> Result<&'t T> {
+    let available = || names(items.iter().map(|item| key(item).1));
+    match (name, items) {
+        (Some(name), _) => items
             .iter()
-            .find(|org| org.id == name || org.slug.as_deref() == Some(name))
+            .find(|item| key(item).0 == name || key(item).1 == name)
             .with_context(|| {
-                format!(
-                    "you do not belong to an organization `{name}`; yours: {}",
-                    available()
-                )
+                let PickErrors { no_such, offer, .. } = &errors;
+                format!("{no_such} `{name}`; {offer}: {}", available())
             }),
-        None => match organizations.as_slice() {
-            [organization] => Ok(organization),
-            [] => bail!(
-                "you do not belong to an organization; create one with `baml cloud orgs create`"
-            ),
-            _ => bail!(
-                "you belong to several organizations; pick one with --org: {}",
-                available()
-            ),
-        },
+        (None, [item]) => Ok(item),
+        (None, []) => bail!(errors.none),
+        (None, _) => bail!("{}: {}", errors.several, available()),
     }
+}
+fn select_organization<'s>(session: &'s Session, name: Option<&str>) -> Result<&'s Organization> {
+    pick(
+        &session.organizations,
+        name,
+        |org| (&org.id, org.slug.as_deref().unwrap_or(&org.id)),
+        PickErrors {
+            no_such: "you do not belong to an organization".to_owned(),
+            offer: "yours",
+            none: "you do not belong to an organization; create one with `baml cloud orgs create`"
+                .to_owned(),
+            several: "you belong to several organizations; pick one with --org".to_owned(),
+        },
+    )
 }
 
 fn select_project<'s>(organization: &'s Organization, name: Option<&str>) -> Result<&'s Project> {
-    let available = || names(organization.projects.iter().map(|p| p.name.as_str()));
-    match name {
-        Some(name) => organization
-            .projects
-            .iter()
-            .find(|project| project.id == name || project.name == name)
-            .with_context(|| {
-                format!(
-                    "organization `{}` has no project `{name}`; it has: {}",
-                    organization.name,
-                    available()
-                )
-            }),
-        None => match organization.projects.as_slice() {
-            [project] => Ok(project),
-            [] => bail!(
-                "organization `{}` has no projects; create one with `baml cloud projects create`",
-                organization.name
-            ),
-            _ => bail!(
-                "organization `{}` has several projects; pick one with --project: {}",
-                organization.name,
-                available()
-            ),
+    let owner = format!("organization `{}`", organization.name);
+    pick(
+        &organization.projects,
+        name,
+        |project| (&project.id, &project.name),
+        PickErrors {
+            no_such: format!("{owner} has no project"),
+            offer: "it has",
+            none: format!("{owner} has no projects; create one with `baml cloud projects create`"),
+            several: format!("{owner} has several projects; pick one with --project"),
         },
-    }
+    )
+}
+
+fn select_environment<'p>(project: &'p Project, name: Option<&str>) -> Result<&'p Environment> {
+    let owner = format!("project `{}`", project.name);
+    pick(
+        &project.environments,
+        name,
+        |environment| (&environment.id, &environment.name),
+        PickErrors {
+            no_such: format!("{owner} has no environment"),
+            offer: "it has",
+            none: format!("{owner} has no environments; create one with `baml cloud envs create`"),
+            several: format!("{owner} has several environments; pick one with --env"),
+        },
+    )
 }
 
 fn names<'n>(names: impl Iterator<Item = &'n str>) -> String {
@@ -377,42 +368,27 @@ fn names<'n>(names: impl Iterator<Item = &'n str>) -> String {
     }
 }
 
-pub(crate) trait CloudCommand {
-    type Output: Report;
-    fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>>;
-}
-
-struct Scoped<'a, C> {
-    command: &'a C,
-    scope: &'a CloudScope,
-}
-
-impl<C: CloudCommand> Command for Scoped<'_, C> {
-    type Output = C::Output;
-
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<C::Output>> {
-        self.command.run(&Cloud::connect(cx, self.scope)?)
-    }
-}
-
-pub(crate) fn run<C: CloudCommand>(
-    command: &C,
+fn run(
     cx: &CommandContext,
     scope: &CloudScope,
+    command: impl FnOnce(&Cloud<'_>) -> Result<ExitCode>,
 ) -> Result<ExitCode> {
     use bcs_api::diagnostics::{Context, CredentialSource, Operation, Outcome as Failure};
-    run_command(&Scoped { command, scope }, cx).map_err(|error| {
-        match error.downcast::<bcs_api::Error>() {
+    if cx.format == OutputFormat::Jsonl {
+        return Ok(jsonl_unsupported());
+    }
+    Cloud::connect(cx, scope)
+        .and_then(|cloud| command(&cloud))
+        .map_err(|error| match error.downcast::<bcs_api::Error>() {
             Ok(source) => Context {
-                endpoint: crate::cloud_config::login_endpoint(cx.project_dir.as_deref()).ok(),
+                endpoint: login_endpoint(cx.project_dir.as_deref()).ok(),
                 source: CredentialSource::SavedLogin,
                 operation: Operation::Management,
             }
             .report(source, Failure::CloudCommandFailed)
             .into(),
             Err(error) => error,
-        }
-    })
+        })
 }
 
 pub(crate) trait Row: Serialize {
@@ -423,9 +399,9 @@ pub(crate) trait Row: Serialize {
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-pub(crate) struct Listing<T>(pub Vec<T>);
+pub(crate) struct Listing<'a, T>(pub &'a [T]);
 
-impl<T: Row> Report for Listing<T> {
+impl<T: Row> Report for Listing<'_, T> {
     fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
         if self.0.is_empty() {
             return layout::hint(out, style, &format!("No {}.", T::PLURAL));
@@ -442,9 +418,9 @@ pub(crate) trait Item: Serialize {
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-pub(crate) struct Detail<T>(pub T);
+pub(crate) struct Detail<'a, T>(pub &'a T);
 
-impl<T: Item> Report for Detail<T> {
+impl<T: Item> Report for Detail<'_, T> {
     fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
         let fields = self
             .0

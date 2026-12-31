@@ -258,6 +258,17 @@ pub fn bool_var(name: &str) -> Result<Option<bool>, EnvError> {
     bool_from(name, env::var_os(name))
 }
 
+/// Whether this runs in CI. Services set `CI` to `true` or to their own name, so
+/// anything but an explicit "no" counts.
+pub fn is_ci() -> bool {
+    raw_var("CI").is_some_and(|value| is_ci_value(&value))
+}
+
+fn is_ci_value(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty() && parse_bool(value) != Some(false)
+}
+
 pub fn string_from(name: &str, raw: Option<OsString>) -> Result<Option<String>, EnvError> {
     let Some(raw) = raw else { return Ok(None) };
     let value = raw.into_string().map_err(|_| EnvError::NotUnicode {
@@ -342,5 +353,15 @@ mod tests {
         assert!(os_var("CARGO_MANIFEST_DIR").is_some());
         assert!(raw_var("CARGO_MANIFEST_DIR").is_some());
         assert_eq!(raw_var("BAML_ENV_TEST_NEVER_SET"), None);
+    }
+
+    #[test]
+    fn ci_value_parser_treats_truthy_values_as_ci() {
+        for truthy in ["true", "TRUE", "1", "yes", "on", "GitHub Actions", " true "] {
+            assert!(is_ci_value(truthy), "{truthy:?} should be truthy");
+        }
+        for falsy in ["", "   ", "0", "false", "FALSE", "no", "off", " false "] {
+            assert!(!is_ci_value(falsy), "{falsy:?} should be falsy");
+        }
     }
 }

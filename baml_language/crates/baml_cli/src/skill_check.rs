@@ -22,12 +22,31 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{output::AgentSkillCheckPolicy, skill_command::SKILL_NAME};
+use crate::{
+    project_load::{find_project_root_from, resolve_search_start},
+    skill_command::{SKILL_NAME, SKILL_REL_PATH, SKILLS_DIRS, skill_path},
+};
 
 const WARN_LIMIT: usize = 3;
 const WINDOW_SECS: u64 = 10 * 60;
 const STATE_VERSION: u32 = 1;
-const SKILL_REL_PATH: &str = ".agents/skills/baml-core/SKILL.md";
+
+/// What happens without the matching skill.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Policy {
+    Require,
+    WarnThenRequire,
+}
+
+/// `None` skips the check. Only who runs the command counts, not how they asked
+/// for its output.
+fn policy(is_ci: bool, running_in_agent: bool) -> Option<Policy> {
+    match (is_ci, running_in_agent) {
+        (true, _) => None,
+        (false, true) => Some(Policy::Require),
+        (false, false) => Some(Policy::WarnThenRequire),
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SkillStatus {
@@ -60,61 +79,46 @@ enum HitOutcome {
 }
 
 pub(crate) fn check(project: Option<&Path>) -> anyhow::Result<()> {
-    let policy = crate::output::agent_skill_check();
-    if policy == AgentSkillCheckPolicy::Off {
+    let running_in_agent = baml_env::agent::detect()?.is_some();
+    let Some(policy) = policy(baml_env::is_ci(), running_in_agent) else {
         return Ok(());
-    }
-
-    let resolved_project = match project {
-        Some(project) => crate::project_load::find_project_root_from(Some(project))?,
-        None => None,
     };
-    let search_target = resolved_project.as_deref().or(project);
+
+    let root = match (find_project_root_from(project), project) {
+        (Ok(root), _) => root,
+        (Err(error), Some(_)) => return Err(error),
+        (Err(_), None) => None,
+    };
     let (status, found_dir) = project_skill_status(project)?;
-    let counter_dir = counter_dir_for(search_target);
+    let counter_dir = root
+        .clone()
+        .or_else(|| project.map(Path::to_path_buf))
+        .or_else(|| std::env::current_dir().ok());
 
-    if status == SkillStatus::Current {
-        if let Some(dir) = counter_dir.as_deref() {
-            clear_counter_for_dir(dir);
+    // Where `baml skill add` should install: over the stale copy itself, so that
+    // no second copy shadows it, or into the project `--project-dir` named.
+    let target = match status {
+        SkillStatus::Current => {
+            if let Some(dir) = &counter_dir {
+                clear_counter_for_dir(dir);
+            }
+            return Ok(());
+        }
+        SkillStatus::Mismatched { .. } => Some(found_dir.as_path()),
+        SkillStatus::Missing => project.map(|project| root.as_deref().unwrap_or(project)),
+    };
+
+    if policy == Policy::WarnThenRequire
+        && let Some(dir) = &counter_dir
+        && let HitOutcome::Warn { attempt } =
+            record_missing_hit_in(&state_dir(), dir, now_unix_secs())
+    {
+        if let Some(message) = skill_warning_message(&status, attempt, target) {
+            crate::reporter::print_warning(message);
         }
         return Ok(());
     }
-
-    // For a mismatched skill, point `baml skill add --project-dir` at the exact
-    // folder where that stale skill lives so it is replaced in place rather than
-    // shadowed by a second copy. For a missing skill, target the resolved
-    // project root when `--project-dir` was supplied.
-    let guidance_project = match &status {
-        SkillStatus::Mismatched { .. } if !found_dir.as_os_str().is_empty() => {
-            Some(found_dir.as_path())
-        }
-        _ => search_target,
-    };
-
-    match policy {
-        AgentSkillCheckPolicy::Off => Ok(()),
-        AgentSkillCheckPolicy::Require => {
-            anyhow::bail!("{}", skill_error_message(&status, guidance_project))
-        }
-        AgentSkillCheckPolicy::WarnThenRequire => {
-            let outcome = match counter_dir.as_deref() {
-                Some(dir) => record_missing_hit_in(&state_dir(), dir, now_unix_secs()),
-                None => HitOutcome::Error,
-            };
-            match outcome {
-                HitOutcome::Warn { attempt } => {
-                    if let Some(message) = skill_warning_message(&status, attempt, guidance_project)
-                    {
-                        crate::reporter::print_warning(format_args!("{message}"));
-                    }
-                    Ok(())
-                }
-                HitOutcome::Error => {
-                    anyhow::bail!("{}", skill_error_message(&status, guidance_project))
-                }
-            }
-        }
-    }
+    anyhow::bail!("{}", skill_error_message(&status, target))
 }
 
 pub(crate) fn clear_counter_for_dir(dir: &Path) {
@@ -234,20 +238,6 @@ fn record_missing_hit_in(state_dir: &Path, dir: &Path, now_secs: u64) -> HitOutc
     }
 }
 
-fn counter_dir_for(project: Option<&Path>) -> Option<PathBuf> {
-    let raw = match project {
-        Some(project) => crate::project_load::find_project_root_from(Some(project))
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| project.to_path_buf()),
-        None => crate::project_load::find_project_root_from(None)
-            .ok()
-            .flatten()
-            .or_else(|| std::env::current_dir().ok())?,
-    };
-    Some(dunce::canonicalize(&raw).unwrap_or(raw))
-}
-
 fn skill_add_command(project: Option<&Path>) -> String {
     match project {
         Some(path) => {
@@ -270,14 +260,7 @@ fn skill_add_command(project: Option<&Path>) -> String {
 
 fn skill_file_hint(project: Option<&Path>) -> String {
     match project {
-        Some(path) => {
-            let joined = path
-                .join(".agents")
-                .join("skills")
-                .join(SKILL_NAME)
-                .join("SKILL.md");
-            dunce::simplified(&joined).display().to_string()
-        }
+        Some(path) => dunce::simplified(&skill_path(path)).display().to_string(),
         None => SKILL_REL_PATH.to_string(),
     }
 }
@@ -340,7 +323,7 @@ fn version_mismatch(installed: Option<&str>) -> String {
 
 fn project_skill_status(project: Option<&Path>) -> anyhow::Result<(SkillStatus, PathBuf)> {
     let mut dir = match project {
-        Some(project) => crate::project_load::resolve_search_start(Some(project))?,
+        Some(project) => resolve_search_start(Some(project))?,
         None => match std::env::current_dir() {
             Ok(dir) => dir,
             Err(_) => return Ok((SkillStatus::Missing, PathBuf::new())),
@@ -349,8 +332,7 @@ fn project_skill_status(project: Option<&Path>) -> anyhow::Result<(SkillStatus, 
     let home = baml_env::os_var("HOME").map(PathBuf::from);
 
     loop {
-        let statuses = [".agents/skills", ".claude/skills"]
-            .map(|relative| installed_skill_status(&dir.join(relative)));
+        let statuses = SKILLS_DIRS.map(|relative| installed_skill_status(&dir.join(relative)));
         if let Some(outdated) = statuses
             .iter()
             .find(|status| matches!(status, SkillStatus::Mismatched { .. }))
@@ -401,6 +383,15 @@ fn installed_toolchain_version(path: &Path) -> std::io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_policy_follows_who_runs_the_command() {
+        assert_eq!(policy(false, false), Some(Policy::WarnThenRequire));
+        assert_eq!(policy(false, true), Some(Policy::Require));
+        for running_in_agent in [false, true] {
+            assert_eq!(policy(true, running_in_agent), None);
+        }
+    }
 
     #[test]
     fn warning_and_error_messages_explain_why_and_never_advertise_bypass() {

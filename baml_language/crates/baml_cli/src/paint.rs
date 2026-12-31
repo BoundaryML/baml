@@ -11,7 +11,7 @@ use baml_ide::{
     DefinitionKind, ModifierSet, SemanticToken, SemanticTokenType, metrics::written_declaration,
     semantic_highlight_style, semantic_tokens,
 };
-use console::Style;
+use console::{Color, Style};
 use text_size::{TextRange, TextSize};
 
 fn style_for(token_type: SemanticTokenType, modifiers: ModifierSet) -> Style {
@@ -97,7 +97,8 @@ fn highlight_str(text: &str) -> String {
     styled_from_tokens(text, 0, &toks)
 }
 
-fn classify_fragment(text: &str) -> Result<Vec<SemanticToken>, Vec<baml_parser::ParseError>> {
+/// The fragment's tokens, or `None` if it does not parse.
+fn classify_fragment(text: &str) -> Option<Vec<SemanticToken>> {
     thread_local! {
         static SCRATCH_DB: RefCell<(ProjectDatabase, baml_db::SourceRoot)> = RefCell::new({
             let mut db = ProjectDatabase::new();
@@ -117,13 +118,12 @@ fn classify_fragment(text: &str) -> Result<Vec<SemanticToken>, Vec<baml_parser::
                 text,
             )
             .unwrap_or_else(|e| unreachable!("the fragment is in its root: {e}"));
-        let errors = baml_parser::typed_parse_errors(db, file);
-        if !errors.is_empty() {
-            return Err(errors.to_vec());
+        if !baml_parser::typed_parse_errors(db, file).is_empty() {
+            return None;
         }
         let mut toks = semantic_tokens(db, file).clone();
         toks.sort_by_key(|t| t.range.start());
-        Ok(toks)
+        Some(toks)
     })
 }
 
@@ -184,18 +184,8 @@ fn fragment_spans(
     fragment_len: usize,
 ) -> Result<Vec<HighlightSpan>, DiagnosticMessageHighlightError> {
     let fragment_end = fragment_start + fragment_len;
-    let tokens = match classify_fragment(source) {
-        Ok(tokens) => tokens,
-        Err(errors) => {
-            let fragment = &source[fragment_start..fragment_end];
-            report_diagnostic_highlight_error(format_args!(
-                "semantic highlighting skipped for invalid fragment {fragment:?} (parse_errors={}, first_error={:?}); rendering this diagnostic without color",
-                errors.len(),
-                errors.first(),
-            ));
-            return Err(DiagnosticMessageHighlightError);
-        }
-    };
+    // Messages also quote tokens, such as `;`, that are not code by themselves.
+    let tokens = classify_fragment(source).ok_or(DiagnosticMessageHighlightError)?;
     Ok(tokens
         .into_iter()
         .filter_map(|token| {
@@ -212,11 +202,6 @@ fn fragment_spans(
             })
         })
         .collect())
-}
-
-#[allow(clippy::print_stderr)]
-fn report_diagnostic_highlight_error(args: std::fmt::Arguments<'_>) {
-    eprintln!("error rendering diagnostics: {args}");
 }
 
 fn fragment_text_size(size: usize) -> TextSize {
@@ -274,12 +259,16 @@ fn file_uri(path: &Path) -> String {
     s
 }
 
+/// A report's `text` is handed the one for stdout; [`Painter::stderr`] is the
+/// one for everything else. Call sites never branch on color, and no stream gets
+/// codes because its sibling is a terminal.
 pub struct Painter {
     color: bool,
     hyperlinks: bool,
 }
 
 impl Painter {
+    /// Built by the output module only, from each stream's resolved policy.
     pub(crate) fn new(color: bool, hyperlinks: bool) -> Self {
         Self { color, hyperlinks }
     }
@@ -292,18 +281,26 @@ impl Painter {
         style.force_styling(self.color).apply_to(text).to_string()
     }
 
+    /// A section header or status verb, in the brand purple.
     pub fn accent(&self, text: impl std::fmt::Display) -> String {
-        self.apply(crate::reporter::accent_style(), text)
+        const PURPLE: Color = Color::TrueColor(0xA8, 0x55, 0xF7);
+        self.apply(Style::new().fg(PURPLE).bold(), text)
     }
 
     pub fn dim(&self, text: impl std::fmt::Display) -> String {
-        self.apply(crate::reporter::secondary_style(), text)
+        self.apply(Style::new().dim(), text)
     }
 
     pub fn good(&self, text: impl std::fmt::Display) -> String {
         self.apply(Style::new().green().bold(), text)
     }
 
+    /// A warning's label.
+    pub fn warn(&self, text: impl std::fmt::Display) -> String {
+        self.apply(Style::new().yellow().bold(), text)
+    }
+
+    /// An error's label, or a state that is off or failing.
     pub fn bad(&self, text: impl std::fmt::Display) -> String {
         self.apply(Style::new().red().bold(), text)
     }
@@ -497,7 +494,7 @@ mod tests {
     };
     use baml_ide::{ModifierSet, SemanticTokenType};
 
-    use super::{Highlighter, MessageHighlighter, highlight_str, style_for};
+    use super::{Highlighter, MessageHighlighter, Painter, highlight_str, style_for};
 
     #[derive(Debug, PartialEq)]
     enum Sgr {
@@ -550,6 +547,18 @@ mod tests {
     const BOLD: Sgr = Sgr::Attr(1);
     const ITALIC: Sgr = Sgr::Attr(3);
     const YELLOW: Sgr = Sgr::Attr(33);
+
+    #[test]
+    fn shared_styles_use_brand_accent_and_default_secondary_text() {
+        let painter = Painter::new(true, false);
+        let accent = painter.accent("accent");
+        assert!(accent.contains("\x1b[38;2;168;85;247m"), "{accent:?}");
+        assert!(!accent.contains("\x1b[38;5;"), "{accent:?}");
+
+        let secondary = painter.dim("secondary");
+        assert!(secondary.contains("\x1b[2m"), "{secondary:?}");
+        assert!(!secondary.contains("\x1b[38;"), "{secondary:?}");
+    }
 
     #[test]
     fn variable_keeps_default_foreground() {

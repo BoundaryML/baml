@@ -3,18 +3,12 @@ use std::{
     io::{self, Write},
 };
 
-use console::Alignment;
+pub(crate) use console::Alignment as Align;
 
 use super::Style;
 
 const INDENT: &str = "  ";
 const GAP: &str = "  ";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Align {
-    Left,
-    Right,
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Column {
@@ -79,11 +73,7 @@ impl<'a> Table<'a> {
                 .zip(&*self.columns)
                 .zip(&widths)
                 .map(|((cell, column), &width)| {
-                    let align = match column.align {
-                        Align::Left => Alignment::Left,
-                        Align::Right => Alignment::Right,
-                    };
-                    console::pad_str(cell, width, align, None).into_owned()
+                    console::pad_str(cell, width, column.align, None).into_owned()
                 })
                 .collect();
             padded.join(GAP).trim_end().to_owned()
@@ -126,7 +116,7 @@ impl Fields {
             .max()
             .unwrap_or(0);
         for (label, value) in &self.fields {
-            let label = console::pad_str(label, label_width, Alignment::Left, None);
+            let label = console::pad_str(label, label_width, Align::Left, None);
             writeln!(out, "{indent}{}{GAP}{}", style.dim(label), value)?;
         }
         Ok(())

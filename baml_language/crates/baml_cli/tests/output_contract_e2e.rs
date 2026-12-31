@@ -6,9 +6,14 @@ use std::{
 };
 
 fn baml(dir: &Path, args: &[&str]) -> Output {
+    command(dir, args).output().expect("spawn baml-cli")
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
-    Command::new(common::baml_cli())
+    let mut command = Command::new(common::baml_cli());
+    command
         .args(args)
         .current_dir(dir)
         .env("HOME", dir)
@@ -17,9 +22,8 @@ fn baml(dir: &Path, args: &[&str]) -> Output {
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BOUNDARY_API_KEY", "local")
         .env("DO_NOT_TRACK", "1")
-        .env_remove("BAML_LOG")
-        .output()
-        .expect("spawn baml-cli")
+        .env_remove("BAML_LOG");
+    command
 }
 
 fn project(source: &str) -> tempfile::TempDir {
@@ -263,4 +267,78 @@ fn test_exit_codes_are_the_common_ones() {
         baml(empty.path(), &["test", "--list"]).status.code(),
         Some(0)
     );
+}
+
+/// `baml describe baml | head`: a reader that stops early is not a failure.
+#[cfg(unix)]
+#[test]
+fn a_reader_that_stops_early_is_not_an_error() {
+    use std::io::Read as _;
+
+    let dir = project(SOURCE);
+    for format in ["text", "json"] {
+        let mut child = command(dir.path(), &["describe", "baml", "--output-format", format])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Far less than the report, which also overflows the pipe's buffer.
+        let mut start = [0; 16];
+        child.stdout.take().unwrap().read_exact(&mut start).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{format}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{format}");
+    }
+}
+
+/// Each stream's color follows that stream: `baml check 2>err.txt` at a color
+/// terminal writes no escape codes to the file.
+#[cfg(unix)]
+#[test]
+#[allow(unsafe_code)] // std cannot open a terminal.
+fn redirected_status_lines_are_plain_while_stdout_is_a_terminal() {
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+
+    let dir = project(SOURCE);
+    let (mut controller, mut terminal) = (0, 0);
+    // SAFETY: both pointers are valid for the call, and the rest may be null.
+    let opened = unsafe {
+        libc::openpty(
+            &raw mut controller,
+            &raw mut terminal,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0);
+    // SAFETY: `openpty` succeeded, so this owns two open descriptors.
+    let (_controller, terminal) = unsafe {
+        (
+            OwnedFd::from_raw_fd(controller),
+            OwnedFd::from_raw_fd(terminal),
+        )
+    };
+    let output = command(dir.path(), &["check"])
+        .env("TERM", "xterm-256color")
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .stdout(terminal)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Checking"), "{stderr:?}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}
+
+/// Messages quote tokens such as `;` that are not code by themselves. That is
+/// no reason to report a problem with rendering them.
+#[test]
+fn a_colored_syntax_error_prints_only_itself() {
+    let dir = project("function f() -> int { let x = ; 1 }\n");
+    let output = baml(dir.path(), &["check", "--color", "always"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unexpected token"), "{stderr}");
+    assert!(!stderr.contains("error rendering diagnostics"), "{stderr}");
 }

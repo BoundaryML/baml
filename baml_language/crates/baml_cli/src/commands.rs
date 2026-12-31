@@ -18,7 +18,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use crate::{
     ExitCode,
     cloud::CloudScope,
-    output::{run_command, run_raw},
+    output::{CommandContext, run_command, run_raw},
     recordings::{Backend, Query, RecordingsCommands},
 };
 
@@ -206,9 +206,8 @@ pub(crate) enum Commands {
     #[command(name = "mir", about = "Print the MIR of BAML code", hide = true)]
     Mir(crate::mir_command::MirArgs),
 
-    // The detached telemetry flush child (see `telemetry::queue`). Spawned
-    // by the CLI itself on exit / rotation; hidden from help but callable
-    // by name.
+    // Sends the queued telemetry (see `telemetry`). Started by the CLI itself;
+    // hidden from help but callable by name.
     #[command(
         name = "__flush-telemetry",
         about = "(internal) drain the on-disk telemetry queue",
@@ -368,32 +367,32 @@ impl RuntimeCli {
         }
         crate::reporter::init(self.global.quiet);
 
-        // The detached telemetry flush child must run before (and without)
-        // `record_invocation` below: recording its own invocation would
-        // seal a new queue file on drop and spawn another child, forever.
+        // The telemetry sender runs before (and without) `record_invocation`
+        // below: recording its own invocation would start another one, forever.
         if let Commands::FlushTelemetry(args) = &self.command {
             return args.run();
         }
         crate::output::init(self.output)?;
-        let cx = crate::output::context(self.output.format, self.global.project_dir.clone());
+        let cx = CommandContext {
+            project_dir: self.global.project_dir.clone(),
+            format: self.output.format,
+        };
 
         if self.command.requires_agent_skill() {
             crate::skill_check::check(cx.project_dir.as_deref())?;
         }
 
-        // Fire anonymous, best-effort telemetry for this invocation. The
-        // event is appended to an on-disk queue (one atomic write); on drop
-        // of the guard (after the match below returns) the queue file is
-        // sealed and a detached child process delivers it after this
-        // process has already exited. It never fails or delays the command.
-        // `help` only renders text, so it is not recorded.
-        let _telemetry = (!matches!(self.command, Commands::Help(_))).then(|| {
+        let cx = &cx;
+        let record_invocation = || {
             crate::telemetry::record_invocation(
                 self.invoked_subcommand.as_deref().unwrap_or("unknown"),
-            )
-        });
+            );
+        };
+        // `help` only renders text, so it is not recorded.
+        if !matches!(self.command, Commands::Help(_) | Commands::Telemetry(_)) {
+            record_invocation();
+        }
 
-        let cx = &cx;
         match &self.command {
             Commands::New(args) => run_command(args, cx),
             Commands::Init(args) => run_command(args, cx),
@@ -428,7 +427,13 @@ impl RuntimeCli {
             Commands::Logout(args) => crate::auth::AuthCommands::run_one(args, cx),
             Commands::Ide(crate::ide_command::IdeCommand::Install(args)) => run_command(args, cx),
             Commands::Skill(crate::skill_command::SkillCommand::Add(args)) => run_command(args, cx),
-            Commands::Telemetry(args) => run_command(args, cx),
+            Commands::Telemetry(args) => {
+                let result = run_command(args, cx);
+                // Under the preference it leaves behind, so opting out is not
+                // itself reported.
+                record_invocation();
+                result
+            }
             Commands::Help(args) => run_command(args, cx),
             Commands::LanguageServer(args) => run_raw(args, cx),
             Commands::Mir(args) => run_command(args, cx),
@@ -622,10 +627,7 @@ mod tests {
         let Commands::Test(args) = parse(&["baml", "test", "--color", "always"]).command else {
             panic!("expected test command")
         };
-        assert_eq!(
-            args.cli_output.color,
-            Some(crate::output::ColorChoice::Always)
-        );
+        assert_eq!(args.cli_output.color, Some(crate::output::When::Always));
     }
 
     #[test]
@@ -817,11 +819,8 @@ mod tests {
         ]);
 
         assert_eq!(cli.output.preset, crate::output::OutputPreset::Human);
-        assert_eq!(cli.output.color, Some(crate::output::ColorChoice::Never));
-        assert_eq!(
-            cli.output.hyperlinks,
-            Some(crate::output::HyperlinkChoice::Always)
-        );
+        assert_eq!(cli.output.color, Some(crate::output::When::Never));
+        assert_eq!(cli.output.hyperlinks, Some(crate::output::When::Always));
         assert_eq!(
             cli.output.diagnostic_format,
             Some(crate::output::DiagnosticFormatChoice::Agent)
