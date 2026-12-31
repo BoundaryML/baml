@@ -142,8 +142,8 @@ impl ValueParts {
 /// Program global initialization routine called once before invoking user entrypoints.
 pub type ProgramInitFn = unsafe extern "C" fn(worker: *mut c_void);
 
-/// Compiled C-ABI cleanup hook adapter (`ClassObject::cleanup`).
-pub type CleanupFn = unsafe extern "C" fn(worker: *mut c_void, instance_ptr: *mut u8);
+/// Compiled C-ABI drop hook adapter (`ClassObject::drop_hook`).
+pub type DropHookFn = unsafe extern "C" fn(worker: *mut c_void, instance_ptr: *mut u8);
 
 /// Status returned by resumable runtime helpers (`baml_rt_*_start` and
 /// `baml_rt_driver_resume`) indicating whether execution finished or needs a
@@ -348,13 +348,13 @@ pub const VIRTUAL_FRAME_ARGS_SPILLED_OFFSET: usize = offset_of!(VirtualFrameArgs
 
 /// Reserved method names in [`ClassObject::methods`] for compiled C-ABI hook adapters.
 ///
-/// All non-cleanup hooks share the uniform [`TrampolineFn`] calling convention.
+/// All non-drop hooks share the uniform [`TrampolineFn`] calling convention.
 pub const CLASS_HOOK_FROM_JSON: &str = "$hook.from_json";
 pub const CLASS_HOOK_TO_JSON: &str = "$hook.to_json";
 pub const CLASS_HOOK_EQ: &str = "$hook.eq";
 pub const CLASS_HOOK_HASH: &str = "$hook.hash";
 pub const CLASS_HOOK_TO_STRING: &str = "$hook.to_string";
-pub const CLASS_HOOK_CLEANUP: &str = "$hook.cleanup";
+pub const CLASS_HOOK_DROP: &str = "$hook.drop";
 
 /// Looks up a compiled C-ABI hook entry point by reserved method name in
 /// `cls.methods()`, returning its raw non-null code pointer.
@@ -376,16 +376,16 @@ pub unsafe fn lookup_class_hook_ptr(cls: Ref<'_, ClassObject>, name: &str) -> Op
     None
 }
 
-/// Looks up the compiled [`CleanupFn`] hook at `method_idx` in `cls.methods()`.
+/// Looks up the compiled [`DropHookFn`] hook at `method_idx` in `cls.methods()`.
 #[inline]
-pub unsafe fn lookup_class_cleanup(
+pub unsafe fn lookup_class_drop_hook(
     cls: Ref<'_, ClassObject>,
     method_idx: u32,
-) -> Option<CleanupFn> {
+) -> Option<DropHookFn> {
     let methods = unsafe { cls.methods().as_slice_unchecked() };
     let fn_ptr = &methods.get(method_idx as usize)?.value;
     let p = unsafe { fn_ptr.as_ref().entry.as_ptr().as_ptr().cast_const() };
-    Some(unsafe { core::mem::transmute::<*const u8, CleanupFn>(p) })
+    Some(unsafe { core::mem::transmute::<*const u8, DropHookFn>(p) })
 }
 
 // ============================================================================

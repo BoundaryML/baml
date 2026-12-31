@@ -22,7 +22,7 @@ pub use backend::StackfulInitOutcome;
 use backend::{BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes};
 use bex2_abi::{
     FUTURE_PENDING, OSWorker, RtPanic, Runtime, WellKnownClass, array_storage_data_ptr,
-    instance_slots_ptr, lookup_class_cleanup, value_as_raw_ptr, value_layout,
+    instance_slots_ptr, lookup_class_drop_hook, value_as_raw_ptr, value_layout,
 };
 use bex2_heap::{OnGcCompleteHook, RootVisitor, StackMaps, instance_to_value};
 use bex2_heap_types::{
@@ -132,7 +132,7 @@ struct FinalizerState {
     /// Serializes one-time lazy allocation of `task`.
     init_lock: Mutex<()>,
     /// `true` ONLY while `run_finalizer_queue` is parking/parked on `ActiveWait::FinalizerQueue`,
-    /// preventing spurious wakeups while `run_finalizer_queue` is suspended inside a `cleanup()` body.
+    /// preventing spurious wakeups while `run_finalizer_queue` is suspended inside a `drop()` body.
     parked_on_queue: AtomicBool,
     /// Tasks parked in `baml.sys.collect_garbage()` waiting for `completed_epoch >= target_epoch`.
     waiters: Mutex<Vec<FinalizerEpochWaiter>>,
@@ -330,7 +330,7 @@ pub type DiagnosticWriterFn = fn(line: &str);
 static DIAGNOSTIC_WRITER: RwLock<Option<DiagnosticWriterFn>> = RwLock::new(None);
 
 /// Routes scheduler diagnostics (an uncaught exception swallowed in a
-/// `baml.Cleanup` hook) to `writer`, or to the process's standard error with
+/// `baml.Drop` hook) to `writer`, or to the process's standard error with
 /// `None`, the default. `bex2_runtime` registers its output writer here, so
 /// on wasm the message reaches the embedder's stderr stream.
 pub fn set_diagnostic_writer(writer: Option<DiagnosticWriterFn>) {
@@ -1708,7 +1708,7 @@ impl BexScheduler {
     ///
     /// Fast path is lock-free and zero-allocation: ONLY calls `wake_task(run_finalizer_queue, gen)`
     /// when `parked_on_queue.swap(false, SeqCst)` was `true`, preventing spurious wakeups
-    /// while `run_finalizer_queue` is suspended inside a `cleanup()` body.
+    /// while `run_finalizer_queue` is suspended inside a `drop()` body.
     pub fn wake_finalizer_task(&self) {
         if !self.shutdown.load(Ordering::Acquire) {
             self.ensure_workers_started();
@@ -3546,7 +3546,7 @@ impl BexScheduler {
         }
     }
 
-    /// Runs on `OSWorker.scheduler_sp` between consecutive `baml.Cleanup` invocations
+    /// Runs on `OSWorker.scheduler_sp` between consecutive `baml.Drop` invocations
     /// on the single persistent `run_finalizer_queue` task (`PARK_OP_FINALIZER_NEXT`).
     fn handle_finalizer_next(&self, task: *mut BexTask) -> StepNext {
         // SAFETY: Exclusive runnable ownership of `run_finalizer_queue`.
@@ -3554,7 +3554,7 @@ impl BexScheduler {
         debug_assert!(t.is_finalizer);
 
         if t.active_finalizer_epoch != 0 {
-            // `NB-27`: Swallow and log any uncaught exception from a `cleanup()` hook
+            // `NB-27`: Swallow and log any uncaught exception from a `drop()` hook
             // so `run_finalizer_queue` never dies or poisons subsequent finalizers.
             let swallowed_exc = t.has_exception != 0;
             if swallowed_exc {
@@ -3566,7 +3566,7 @@ impl BexScheduler {
             t.transfer_target = Value::NULL;
             t.transfer_ctx = Value::NULL;
 
-            // Release any `baml.sync.atomic` locks leaked by an aborted `cleanup()` hook.
+            // Release any `baml.sync.atomic` locks leaked by an aborted `drop()` hook.
             if t.atomic_lock_depth > 0 {
                 let task_gen = t.generation(Ordering::Acquire);
                 t.atomic_lock_depth = 0;
@@ -3585,9 +3585,7 @@ impl BexScheduler {
                 // Best-effort diagnostic after state cleanup & epoch completion so a
                 // panicking writer can never abort finalizer progress or starve GC.
                 let _ = catch_unwind_swallow(|| {
-                    write_diagnostic(
-                        "baml: uncaught exception inside baml.Cleanup hook (swallowed)",
-                    );
+                    write_diagnostic("baml: uncaught exception inside baml.Drop hook (swallowed)");
                 });
             }
         }
@@ -3633,14 +3631,14 @@ impl BexScheduler {
             while let Some(item) = fq.pop() {
                 let already_cleaned = unsafe { item.instance.cast::<Object>().as_ref() }
                     .flags()
-                    .contains(ObjectHeaderFlags::CLEANED_UP);
+                    .contains(ObjectHeaderFlags::DROP_HOOK_STARTED);
                 if already_cleaned {
                     self.complete_finalizer_epoch(item.epoch);
                     continue;
                 }
                 let cls_ref = unsafe { item.instance.as_ref().class().as_ref() };
-                let Some(cleanup_fn) =
-                    (unsafe { lookup_class_cleanup(cls_ref, item.cleanup_method_index) })
+                let Some(drop_hook_fn) =
+                    (unsafe { lookup_class_drop_hook(cls_ref, item.drop_method_index) })
                 else {
                     self.complete_finalizer_epoch(item.epoch);
                     continue;
@@ -3650,8 +3648,8 @@ impl BexScheduler {
                 // reloads the fresh GC-forwarded pointer on resume even across migrations/GCs.
                 t.boot_receiver = unsafe { instance_to_value(item.instance) };
                 t.active_finalizer_epoch = item.epoch;
-                // SAFETY: `run_finalizer_queue` has a valid `SwitchFrame`; passes `cleanup_fn` in `x0`/`rax`.
-                unsafe { t.set_switch_frame_raw_result(cleanup_fn as usize, 0) };
+                // SAFETY: `run_finalizer_queue` has a valid `SwitchFrame`; passes `drop_hook_fn` in `x0`/`rax`.
+                unsafe { t.set_switch_frame_raw_result(drop_hook_fn as usize, 0) };
                 return StepNext::ContinueSameTask;
             }
 
@@ -3698,7 +3696,7 @@ impl BexScheduler {
         force_major_gc(worker);
         worker.in_native(|| self.runtime.heap.user_drops.finish());
 
-        // Inside `run_finalizer_queue` or any transitive child spawned by a `cleanup()` hook:
+        // Inside `run_finalizer_queue` or any transitive child spawned by a `drop()` hook:
         // return immediately to avoid self-deadlock / transitive child deadlock.
         if in_finalizer_scope {
             // SAFETY: `task` has a valid `SwitchFrame`.

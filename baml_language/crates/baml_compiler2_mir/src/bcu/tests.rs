@@ -587,7 +587,7 @@ function wrap_tag(s: string) -> Tagged {
     );
 
     // Package A (workspace app, multi-file, depends on lib): exercises all
-    // BAML features: attrs, cleanup, generics, enums, interfaces + defaults
+    // BAML features: attrs, drop, generics, enums, interfaces + defaults
     // + out-of-body implements, recursive alias, lambdas/closures, globals
     // + `$init`, `test` blocks, stdlib calls, and transitive types.
     let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("lib", pkg_b)]);
@@ -610,8 +610,8 @@ class Resource<T> {
     self.id
   }
 
-  implements baml.Cleanup {
-    function cleanup(self) -> null throws never {
+  implements baml.Drop {
+    function drop(self) -> null throws never {
       null
     }
   }
@@ -717,7 +717,7 @@ test "smoke_test" {
                     "expected local implements rules"
                 );
 
-                // Verify Resource class metadata (`@alias`, `@json.rename`, `@trace.redact`, `cleanup`).
+                // Verify Resource class metadata (`@alias`, `@json.rename`, `@trace.redact`, `drop`).
                 let resource = module
                     .type_defs
                     .locals()
@@ -728,7 +728,7 @@ test "smoke_test" {
                     panic!("Resource should be a class");
                 };
                 assert_eq!(class.generic_param_count, 1);
-                assert!(class.cleanup.is_some(), "Resource has cleanup finalizer");
+                assert!(class.drop_hook.is_some(), "Resource has drop finalizer");
                 assert_eq!(class.fields[0].alias.as_deref(), Some("resource_id"));
                 assert_eq!(class.fields[0].json_rename.as_deref(), Some("resourceId"));
                 assert!(class.fields[1].redact, "secret has @trace.redact");

@@ -158,7 +158,7 @@ The rest of the language:
 ## Concurrency and resources
 
 - **Concurrency = green threads.** `spawn { … }` returns a `Future`; `await` collects it. Combine many with `baml.future.all` / `all_settled` / `race` / `any`. `all_settled` returns `Success<T>`, `Failure<E>`, or `Panicked` for each input; input cancellation is a `Panicked` outcome. A task that throws or panics with nobody awaiting it is still reported: it fails `baml test` (as `testing::unhandled_spawn_error`) and `baml run`. Configure a spawn with a `with` clause: `spawn with limit, token { … }`. Each value listed is a `baml.spawn.Modifier` that transforms the plan the spawn builds, left to right. `baml.sync.Semaphore.new(n)` caps concurrency (excess spawns queue; a running task takes a slot with `sem.with(fn)`), `baml.spawn.CancelToken.new()` makes a token: `tok.cancel()` cancels every task spawned `with tok`, and awaiting one throws `baml.panics.Cancelled` (catchable); `tok.is_cancelled()` checks it, and `CancelToken.any([a, b])` fires when any input fires (cancelling it doesn't cancel the inputs). `baml.spawn.Root.new()` detaches the task from its spawner's cancellation. Use it to parallelize LLM and HTTP calls. Tasks run in parallel even between awaits, so guard an object's own state with `baml.sync.atomic(self, () -> { ... })`, or several objects at once with `baml.sync.atomic([a, b], ...)` (re-entrant; only other `atomic` blocks on the same key are excluded, code outside them is not protected). `baml describe spawn` / `baml describe baml.sync` / `baml describe baml.future`.
-- **Resource safety.** `defer { … }` runs a block at scope exit, LIFO, on *every* path (return / throw / panic / fall-through), like Go. A class method named `function cleanup(self) -> void` is a **finalizer**: it runs at most once per instance whether you call it, `defer` it, or the GC reclaims it.
+- **Resource safety.** `defer { … }` runs a block at scope exit, LIFO, on *every* path (return / throw / panic / fall-through), like Go. A class method named `function drop(self) -> void` is a **finalizer**: it runs at most once per instance whether you call it, `defer` it, or the GC reclaims it.
 
 ## Tracing
 
@@ -658,14 +658,14 @@ test "patterns" {
 }
 ```
 
-### Example 5: resource safety + structured concurrency (defer, cleanup, error context, spawn options, futures, while-let)
+### Example 5: resource safety + structured concurrency (defer, drop, error context, spawn options, futures, while-let)
 
 ```baml
 class DbConn {
     log: string[],
-    // `cleanup` is a magic method (recognized by name): runs at most once per
+    // `drop` is a magic method (recognized by name): runs at most once per
     // instance - whether called explicitly, deferred, or reclaimed by the GC.
-    function cleanup(self) -> void {
+    function drop(self) -> void {
         self.log.push("closed");
     }
 }
@@ -673,7 +673,7 @@ class DbConn {
 function use_conn() -> string[] {
     let c = DbConn { log: [] };
     {
-        defer { c.cleanup() } // deferred blocks run LIFO at scope exit,
+        defer { c.drop() } // deferred blocks run LIFO at scope exit,
         defer { c.log.push("commit") } // on every path (return / throw / fall-through)
         c.log.push("query")
     };

@@ -1421,7 +1421,7 @@ impl<'db> ModuleInterner<'db> {
             let func_id = self.intern_func(DeclRef::Source(method));
             methods.push((function_data(db, method).name.clone(), func_id));
         }
-        let cleanup = layout::class_cleanup_method(db, class_loc)
+        let drop_hook = layout::class_drop_method(db, class_loc)
             .filter(|&method| !owns_no_slot(db, method))
             .map(|method| self.intern_func(DeclRef::Source(method)));
 
@@ -1439,7 +1439,7 @@ impl<'db> ModuleInterner<'db> {
             generic_param_count: u32::try_from(class.generic_params.len())
                 .expect("generic_param_count fits u32"),
             methods,
-            cleanup,
+            drop_hook,
             tags: class_tags,
         }
     }

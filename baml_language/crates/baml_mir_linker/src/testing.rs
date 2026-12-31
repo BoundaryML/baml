@@ -403,7 +403,7 @@ pub fn class_decl(fields: Vec<LocalClassField>) -> LocalClassDecl {
         rust: None,
         generic_param_count: 0,
         methods: Vec::new(),
-        cleanup: None,
+        drop_hook: None,
         tags: Vec::new(),
     }
 }

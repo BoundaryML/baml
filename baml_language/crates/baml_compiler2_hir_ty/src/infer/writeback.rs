@@ -562,7 +562,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(body) = body {
             reachability::add_diagnostics(&self, body, &result, &mut diags);
         }
-        self.cleanup_reference_diagnostics(&result, &mut diags);
+        self.drop_reference_diagnostics(&result, &mut diags);
         // By anchor for determinism; the check layer re-sorts globally by
         // span.
         let place = |d: &TirDiagnostic| match d.primary {
@@ -872,12 +872,12 @@ impl<'db> InferenceContext<'db> {
         })
     }
 
-    /// Bans user calls of and references to `baml.Cleanup.cleanup` in every
+    /// Bans user calls of and references to `baml.Drop.drop` in every
     /// dispatch form (direct, optional, bound method value, class-static
     /// UFCS, interface-qualified, generic bound, intermediate path
     /// segments). The garbage collector's own finalizer dispatch goes
     /// through no expression.
-    fn cleanup_reference_diagnostics(
+    fn drop_reference_diagnostics(
         &self,
         result: &WorkingResult<'db>,
         diags: &mut Vec<TirDiagnostic<'db>>,
@@ -891,11 +891,8 @@ impl<'db> InferenceContext<'db> {
             .iter()
             .flat_map(|(expr, path)| path.resolutions().map(|resolution| (*expr, resolution)));
         for (expr, resolution) in members.chain(segments) {
-            if is_cleanup_method_resolution(self.db, resolution) {
-                diags.push(TirDiagnostic::error(
-                    expr,
-                    TirTypeError::ExplicitCleanupCall,
-                ));
+            if is_drop_method_resolution(self.db, resolution) {
+                diags.push(TirDiagnostic::error(expr, TirTypeError::ExplicitDropCall));
             }
         }
     }

@@ -1,5 +1,5 @@
 //! CLIF generators for anchor stubs, uniform C-ABI trampolines, class hook
-//! adapters (`FromJson`, `ToJson`, `Eq`, `ToString`, `Cleanup`), and
+//! adapters (`FromJson`, `ToJson`, `Eq`, `ToString`, `Drop`), and
 //! `baml_program_init`.
 //!
 //! Every C->BAML entry stub pushes a stack-allocated [`AnchorSegment`] onto
@@ -33,7 +33,7 @@ use crate::{
     rodata::RuntimeTable,
     symbols::{
         CallValAbiClifExt, CompiledSymbols, RuntimeCallSpec, ScalarAbiClifExt, c_main_sig,
-        cleanup_hook_sig, program_init_sig, trampoline_sig,
+        drop_hook_sig, program_init_sig, trampoline_sig,
     },
 };
 
@@ -887,24 +887,24 @@ fn push_hook_type_args(
     }
 }
 
-/// Builds a C-ABI `CleanupFn` adapter:
+/// Builds a C-ABI `DropHookFn` adapter:
 /// `extern "C" fn(mutator: *mut c_void, obj: *mut u8)`.
 ///
 /// Validates `callee_spec.arity >= 1` and pads any extra defaulted parameters
 /// with `Value::OMITTED`.
-/// How [`build_cleanup_hook_adapter`] computes the receiver instance's `Value` header.
+/// How [`build_drop_hook_adapter`] computes the receiver instance's `Value` header.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum CleanupHeader {
+pub(crate) enum DropHookHeader {
     Static(u64),
     ScionSlot { tag_slot: DataId, is_panic: bool },
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_cleanup_hook_adapter(
+pub(crate) fn build_drop_hook_adapter(
     adapter_cl_id: CraneliftFuncId,
     callee_spec: &CompiledFuncSpec,
     self_kind: HookSelfKind,
-    header: CleanupHeader,
+    header: DropHookHeader,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fb_ctx: &mut FunctionBuilderContext,
@@ -913,9 +913,9 @@ pub(crate) fn build_cleanup_hook_adapter(
     if callee_spec.arity() < 1 {
         return Err(UnsupportedMir {
             function: callee_spec.display_name.clone(),
-            construct: "ClassHookAdapter(Cleanup)".to_string(),
+            construct: "ClassHookAdapter(Drop)".to_string(),
             detail: format!(
-                "cleanup class hook requires arity >= 1, got {}",
+                "drop class hook requires arity >= 1, got {}",
                 callee_spec.arity()
             ),
         });
@@ -923,14 +923,14 @@ pub(crate) fn build_cleanup_hook_adapter(
 
     Ok(define_stub(
         adapter_cl_id,
-        cleanup_hook_sig(symbols.c_conv),
+        drop_hook_sig(symbols.c_conv),
         fb_ctx,
         frontend_config,
         |func| {
             let (callee_ref, unknown_ty_src) = import_callee(func, callee_spec, reach, symbols);
             let tag_gv = match header {
-                CleanupHeader::Static(_) => None,
-                CleanupHeader::ScionSlot { tag_slot, .. } => {
+                DropHookHeader::Static(_) => None,
+                DropHookHeader::ScionSlot { tag_slot, .. } => {
                     Some(symbols.decls.import_data_in_func(tag_slot, func))
                 }
             };
@@ -945,8 +945,10 @@ pub(crate) fn build_cleanup_hook_adapter(
             let zero = builder.ins().iconst(types::I64, 0);
             // Exact nominal class `Value` header including `IS_PANIC` (`NB-43`).
             let inst_hdr = match header {
-                CleanupHeader::Static(bits) => builder.ins().iconst(types::I64, bits.cast_signed()),
-                CleanupHeader::ScionSlot { is_panic, .. } => {
+                DropHookHeader::Static(bits) => {
+                    builder.ins().iconst(types::I64, bits.cast_signed())
+                }
+                DropHookHeader::ScionSlot { is_panic, .. } => {
                     let gv = tag_gv.expect("tag_gv imported for ScionSlot");
                     let addr = builder.ins().symbol_value(types::I64, gv);
                     let raw_tag = builder

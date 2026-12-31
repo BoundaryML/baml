@@ -22,7 +22,7 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_abi::{
-    BigintOp, CLASS_HOOK_CLEANUP, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH,
+    BigintOp, CLASS_HOOK_DROP, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH,
     CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING, EXPORT_TABLE_VERSION, ExportTable, ExportedFunc,
     ExportedParam, HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_SINGLE,
     PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, RtPanic, Runtime, StaticClassDesc,
@@ -139,7 +139,7 @@ unsafe fn drive_resumable_test(
 struct TestMeta {
     // Classes
     node_class: ThinPtr<ClassObject>,
-    cleanup_class: ThinPtr<ClassObject>,
+    drop_hook_class: ThinPtr<ClassObject>,
     custom_class: ThinPtr<ClassObject>,
     throwing_err_class: ThinPtr<ClassObject>,
     parse_err_class: ThinPtr<ClassObject>,
@@ -206,7 +206,7 @@ fn meta() -> &'static TestMeta {
 
         // Indices into `classes`:
         const CLS_NODE: u32 = 0;
-        const CLS_CLEANUP: u32 = 1;
+        const CLS_DROP_HOOK: u32 = 1;
         const CLS_CUSTOM: u32 = 2;
         const CLS_THROWING_ERR: u32 = 3;
         const CLS_PARSE_ERR: u32 = 4;
@@ -216,7 +216,7 @@ fn meta() -> &'static TestMeta {
         const CLS_TIMING: u32 = 8;
 
         // Indices into `fn_ptrs` and `functions`:
-        const FN_CLEANUP: u32 = 0;
+        const FN_DROP_HOOK: u32 = 0;
         const FN_CUSTOM_FROM_JSON: u32 = 1;
         const FN_CUSTOM_TO_JSON: u32 = 2;
         const FN_THROWING_FROM_JSON: u32 = 3;
@@ -224,7 +224,7 @@ fn meta() -> &'static TestMeta {
         const FN_NODE_DESCRIBE: u32 = 5;
 
         let fn_ptrs: [*const u8; 6] = [
-            test_instance_cleanup as *const u8,
+            test_instance_drop_hook as *const u8,
             custom_from_json_with_gc as *const u8,
             custom_to_json as *const u8,
             throwing_from_json as *const u8,
@@ -276,13 +276,13 @@ fn meta() -> &'static TestMeta {
                     ],
                     ..Default::default()
                 },
-                // 1: test.Resource (with cleanup hook)
+                // 1: test.Resource (with drop hook)
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Resource".to_owned(),
                     type_tag: 101,
-                    methods: vec![(CLASS_HOOK_CLEANUP.to_owned(), FN_CLEANUP)],
-                    cleanup: Some(0),
+                    methods: vec![(CLASS_HOOK_DROP.to_owned(), FN_DROP_HOOK)],
+                    drop_hook: Some(0),
                     ..Default::default()
                 },
                 // 2: test.Custom { tag: string } with from_json + to_json hooks
@@ -451,8 +451,8 @@ fn meta() -> &'static TestMeta {
             functions: vec![
                 StaticFuncDesc {
                     pkg_idx: 0,
-                    name: "resource_cleanup".to_owned(),
-                    entry_fn_ptr_idx: FN_CLEANUP,
+                    name: "resource_drop".to_owned(),
+                    entry_fn_ptr_idx: FN_DROP_HOOK,
                     ..Default::default()
                 },
                 StaticFuncDesc {
@@ -567,7 +567,7 @@ fn meta() -> &'static TestMeta {
 
         TestMeta {
             node_class: class_slots[CLS_NODE as usize].expect("Node class"),
-            cleanup_class: class_slots[CLS_CLEANUP as usize].expect("Resource class"),
+            drop_hook_class: class_slots[CLS_DROP_HOOK as usize].expect("Resource class"),
             custom_class: class_slots[CLS_CUSTOM as usize].expect("Custom class"),
             throwing_err_class: class_slots[CLS_THROWING_ERR as usize].expect("BadErr class"),
             parse_err_class: class_slots[CLS_PARSE_ERR as usize].expect("ParseError class"),
@@ -860,7 +860,7 @@ fn p0_1_slice_tight_space_never_overflows() {
 }
 
 // ============================================================================
-// 2. StackMaps, MapIndex, Hashing, Exhaustive Tags, Cleanup, String/Bytes Ops
+// 2. StackMaps, MapIndex, Hashing, Exhaustive Tags, Drop Hooks, String/Bytes Ops
 // ============================================================================
 
 #[test]
@@ -1176,42 +1176,42 @@ fn large_string_slice_small_and_bytes_ops_interoperate_seamlessly() {
     });
 }
 
-static CLEANUP_CALLS: AtomicUsize = AtomicUsize::new(0);
-static CLEANUP_NON_NULL_WORKER: AtomicUsize = AtomicUsize::new(0);
+static DROP_HOOK_CALLS: AtomicUsize = AtomicUsize::new(0);
+static DROP_HOOK_NON_NULL_WORKER: AtomicUsize = AtomicUsize::new(0);
 
-unsafe extern "C" fn test_instance_cleanup(worker_raw: *mut c_void, _obj: *mut u8) {
-    CLEANUP_CALLS.fetch_add(1, Ordering::SeqCst);
+unsafe extern "C" fn test_instance_drop_hook(worker_raw: *mut c_void, _obj: *mut u8) {
+    DROP_HOOK_CALLS.fetch_add(1, Ordering::SeqCst);
     if !worker_raw.is_null() {
-        CLEANUP_NON_NULL_WORKER.fetch_add(1, Ordering::SeqCst);
+        DROP_HOOK_NON_NULL_WORKER.fetch_add(1, Ordering::SeqCst);
         let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
-        let _ = w.alloc_string_val("cleanup-ran");
+        let _ = w.alloc_string_val("drop-ran");
     }
 }
 
 #[test]
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
+fn p0_10_drop_hook_fn_receives_valid_worker_on_gc_and_drop() {
     let m = meta();
-    let before = CLEANUP_CALLS.load(Ordering::SeqCst);
-    let before_non_null = CLEANUP_NON_NULL_WORKER.load(Ordering::SeqCst);
+    let before = DROP_HOOK_CALLS.load(Ordering::SeqCst);
+    let before_non_null = DROP_HOOK_NON_NULL_WORKER.load(Ordering::SeqCst);
     {
         let mut w = OSWorker::with_initial_heap_size(1, StackMaps::empty(), ptr::null(), 4096);
         let sched = bex2_runtime::BexScheduler::with_worker_count(Arc::clone(w.runtime()), 1);
-        let live = unsafe { w.alloc_instance_val(m.cleanup_class) };
+        let live = unsafe { w.alloc_instance_val(m.drop_hook_class) };
         w.set_global(0, live);
-        let _dead = unsafe { w.alloc_instance_val(m.cleanup_class) };
+        let _dead = unsafe { w.alloc_instance_val(m.drop_hook_class) };
 
         // `Mutator::collect` enqueues onto `FinalizerQueue` and NEVER runs BAML code synchronously.
         w.collect(0);
-        assert_eq!(CLEANUP_CALLS.load(Ordering::SeqCst) - before, 0);
+        assert_eq!(DROP_HOOK_CALLS.load(Ordering::SeqCst) - before, 0);
         let target = w.heap().finalizer_queue().enqueued_epoch();
         assert_eq!(target, 1);
 
         // `run_finalizer_queue` drains the revived dead instance with a valid live `OSWorker`.
         assert!(sched.drain_finalizers_until(&mut w, target, std::time::Duration::from_secs(5)));
-        assert_eq!(CLEANUP_CALLS.load(Ordering::SeqCst) - before, 1);
+        assert_eq!(DROP_HOOK_CALLS.load(Ordering::SeqCst) - before, 1);
         assert_eq!(
-            CLEANUP_NON_NULL_WORKER.load(Ordering::SeqCst) - before_non_null,
+            DROP_HOOK_NON_NULL_WORKER.load(Ordering::SeqCst) - before_non_null,
             1
         );
 
@@ -1219,9 +1219,9 @@ fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
         sched.drain_all_finalizers_for_exit(&mut w);
         sched.detach();
     }
-    assert_eq!(CLEANUP_CALLS.load(Ordering::SeqCst) - before, 2);
+    assert_eq!(DROP_HOOK_CALLS.load(Ordering::SeqCst) - before, 2);
     assert_eq!(
-        CLEANUP_NON_NULL_WORKER.load(Ordering::SeqCst) - before_non_null,
+        DROP_HOOK_NON_NULL_WORKER.load(Ordering::SeqCst) - before_non_null,
         2
     );
 }
@@ -3118,11 +3118,11 @@ fn string_slice_ascii_utf8_and_string_chars_under_gc() {
 }
 
 #[test]
-fn layer1_hardening_bytes_cow_vtable_deep_copy_and_cleanup_begin() {
+fn layer1_hardening_bytes_cow_vtable_deep_copy_and_drop_begin() {
     use std::sync::Mutex;
 
     use bex2_heap_types::{BytesObject, ObjectHeaderFlags};
-    use bex2_runtime::ops::{baml_rt_cleanup_begin, bytes_sort, deep_copy};
+    use bex2_runtime::ops::{baml_rt_drop_begin, bytes_sort, deep_copy};
     use bex2_scheduler::extract_rust_handle_arc;
 
     #[derive(Clone)]
@@ -3205,17 +3205,17 @@ fn layer1_hardening_bytes_cow_vtable_deep_copy_and_cleanup_begin() {
     let a2 = extract_rust_handle_arc::<u64>(nc_copy).unwrap();
     assert!(Arc::ptr_eq(&a1, &a2));
 
-    // 3. `NB-19` `baml_rt_cleanup_begin` atomic latch on `ObjectHeaderFlags::CLEANED_UP`.
+    // 3. `NB-19` `baml_rt_drop_begin` atomic latch on `ObjectHeaderFlags::DROP_HOOK_STARTED`.
     let inst = unsafe { w.alloc_instance_val(meta().node_class) };
     let r_inst = w.push_root(inst);
     let (ih, ip) = value_to_parts(w.get_root(r_inst));
-    assert_eq!(unsafe { baml_rt_cleanup_begin(ih, ip) }, 1);
+    assert_eq!(unsafe { baml_rt_drop_begin(ih, ip) }, 1);
     assert!(
         unsafe { w.get_root(r_inst).as_ptr().unwrap().as_ref() }
             .flags()
-            .contains(ObjectHeaderFlags::CLEANED_UP)
+            .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
     );
-    assert_eq!(unsafe { baml_rt_cleanup_begin(ih, ip) }, 0);
+    assert_eq!(unsafe { baml_rt_drop_begin(ih, ip) }, 0);
 
     w.pop_roots_to(0);
     w.collect(0);

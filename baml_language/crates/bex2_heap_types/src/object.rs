@@ -89,14 +89,14 @@ impl ObjectHeader {
             .fetch_and(ObjectHeaderFlags::LOCKED.complement(), Ordering::Release);
     }
 
-    /// Atomically sets [`ObjectHeaderFlags::CLEANED_UP`] and returns `true` iff
+    /// Atomically sets [`ObjectHeaderFlags::DROP_HOOK_STARTED`] and returns `true` iff
     /// this call transitioned the flag from unset to set (run-once finalizer latch).
     #[inline]
-    pub fn begin_cleanup(&self) -> bool {
+    pub fn begin_drop_hook(&self) -> bool {
         !self
             .flags
-            .fetch_or(ObjectHeaderFlags::CLEANED_UP, Ordering::AcqRel)
-            .contains(ObjectHeaderFlags::CLEANED_UP)
+            .fetch_or(ObjectHeaderFlags::DROP_HOOK_STARTED, Ordering::AcqRel)
+            .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
     }
 }
 
@@ -178,7 +178,7 @@ bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct ObjectHeaderFlags: u8 {
         const SLICE_MARK = 1 << 0;
-        const CLEANED_UP = 1 << 1;
+        const DROP_HOOK_STARTED = 1 << 1;
         const LOCKED = 1 << 7;
     }
 }

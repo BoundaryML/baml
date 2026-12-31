@@ -90,7 +90,7 @@ struct LoopContext {
     /// depth) before jumping.
     defer_depth: usize,
     /// Depth of `keep_alive_stack` at loop entry. `break`/`continue` keep
-    /// loop-body `baml.Cleanup` locals alive up to the loop-exit jump.
+    /// loop-body `baml.Drop` locals alive up to the loop-exit jump.
     keep_alive_depth: usize,
     /// Depth of `temp_keep_alives` at loop entry.
     temp_keep_alive_depth: usize,
@@ -1485,13 +1485,13 @@ struct BodyState {
     /// never replays the parent's defers.
     defer_stack: Vec<ArmedDefer>,
     /// Stack of definitely-initialized locals in the current lexical scopes
-    /// whose type may hold a `baml.Cleanup` finalizer. Emitted via
+    /// whose type may hold a `baml.Drop` finalizer. Emitted via
     /// `IntrinsicOp::KeepAlive` on every scope exit so GC stack maps keep the
     /// local rooted until its lexical scope ends rather than dropping it at
     /// its last SSA field read.
     keep_alive_stack: Vec<Local>,
     /// Stack of anonymous expression temporaries whose type may hold a
-    /// `baml.Cleanup` finalizer (e.g. `TempFile.open()` in
+    /// `baml.Drop` finalizer (e.g. `TempFile.open()` in
     /// `fs.read(TempFile.open().path)`). Kept alive until the enclosing
     /// statement or conditional sub-expression branch ends.
     temp_keep_alives: Vec<Local>,
@@ -2531,18 +2531,18 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         local
     }
 
-    /// Whether a value of `ty` may hold a `baml.Cleanup` finalizer.
-    fn may_contain_cleanup(&self, ty: &RuntimeTy) -> bool {
-        self.ty_may_contain_cleanup(ty.as_ty(), &[], &mut FxHashSet::default())
+    /// Whether a value of `ty` may hold a `baml.Drop` finalizer.
+    fn may_contain_drop_hook(&self, ty: &RuntimeTy) -> bool {
+        self.ty_may_contain_drop_hook(ty.as_ty(), &[], &mut FxHashSet::default())
     }
 
-    /// [`Self::may_contain_cleanup`] of a type written in the scope of
+    /// [`Self::may_contain_drop_hook`] of a type written in the scope of
     /// `clean_params`, type parameters whose arguments hold no finalizer. Any
     /// other type variable may be anything.
     ///
     /// `visited` holds the classes this walk has entered. A `false` that met
     /// one of them says nothing on its own: only the whole walk's answer does.
-    fn ty_may_contain_cleanup(
+    fn ty_may_contain_drop_hook(
         &self,
         ty: &Tir2Ty,
         clean_params: &[ParamTy],
@@ -2568,7 +2568,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             Tir2Ty::Class(head, args) => {
                 if args
                     .iter()
-                    .any(|arg| self.ty_may_contain_cleanup(arg, clean_params, visited))
+                    .any(|arg| self.ty_may_contain_drop_hook(arg, clean_params, visited))
                 {
                     return true;
                 }
@@ -2588,7 +2588,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 let clean_params = &params[..args.len().min(params.len())];
                 layout::class_fields(self.db, class_ref)
                     .iter()
-                    .any(|(_, field)| self.ty_may_contain_cleanup(field, clean_params, visited))
+                    .any(|(_, field)| self.ty_may_contain_drop_hook(field, clean_params, visited))
             }
             Tir2Ty::List(_)
             | Tir2Ty::Map { .. }
@@ -2597,7 +2597,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             | Tir2Ty::Future(..) => {
                 let mut found = false;
                 ty.visit_children(&mut |child| {
-                    found = found || self.ty_may_contain_cleanup(child, clean_params, visited);
+                    found = found || self.ty_may_contain_drop_hook(child, clean_params, visited);
                 });
                 found
             }
@@ -2611,7 +2611,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     fn push_keep_alive(&mut self, local: Local) {
         let ty = self.local_decl_ty(local);
-        if self.may_contain_cleanup(&ty) && !self.state.keep_alive_stack.contains(&local) {
+        if self.may_contain_drop_hook(&ty) && !self.state.keep_alive_stack.contains(&local) {
             self.state.keep_alive_stack.push(local);
         }
     }
@@ -2665,7 +2665,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return;
         }
         let ty = self.local_decl_ty(local);
-        if self.may_contain_cleanup(&ty) && !self.state.temp_keep_alives.contains(&local) {
+        if self.may_contain_drop_hook(&ty) && !self.state.temp_keep_alives.contains(&local) {
             self.state.temp_keep_alives.push(local);
         }
     }
@@ -2686,7 +2686,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     /// Lower `f` inside a scoped temporary keep-alive frame, draining any
-    /// anonymous `baml.Cleanup` temporaries materialized inside `f` before
+    /// anonymous `baml.Drop` temporaries materialized inside `f` before
     /// returning (mirroring `self.shielded(...)` so conditional branches cannot
     /// leak branch-local temporaries across join points).
     fn with_temp_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> Lowered<T>) -> Lowered<T> {
@@ -4069,7 +4069,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         self.lower_default_parameter_prologue(func_data, parameter_defaults)?;
         self.lower_trace_hook_prologue(func_loc)?;
-        self.lower_cleanup_guard_prologue(func_loc, ret);
+        self.lower_drop_guard_prologue(func_loc, ret);
 
         // Lower root expression into return place
         let root_expr = self.body.root_expr;
@@ -4143,23 +4143,23 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     /// BEP-042 / BEP-093: emit the run-once guard prologue for a class's
-    /// in-body `implements baml.Cleanup { function cleanup(self) ... }` method:
+    /// in-body `implements baml.Drop { function drop(self) ... }` method:
     ///
     /// ```ignore
-    /// if (!baml._cleanup_begin(self)) { return null; }
+    /// if (!baml._drop_begin(self)) { return null; }
     /// ```
     ///
     /// Emitted in MIR lowering (after name resolution) so bare inherent
-    /// `cleanup` methods and methods of unrelated interfaces are never guarded.
-    fn lower_cleanup_guard_prologue(&mut self, function: FunctionLoc<'db>, ret: Local) {
-        if !baml_compiler2_hir_ty::layout::is_cleanup_finalizer(self.db, function) {
+    /// `drop` methods and methods of unrelated interfaces are never guarded.
+    fn lower_drop_guard_prologue(&mut self, function: FunctionLoc<'db>, ret: Local) {
+        if !baml_compiler2_hir_ty::layout::is_drop_finalizer(self.db, function) {
             return;
         }
         let Some(self_local) = self.self_local() else {
             return;
         };
         let Some(begin_fn) =
-            lang_function(self.db, baml_base::LangPackage::Baml, &[], "_cleanup_begin")
+            lang_function(self.db, baml_base::LangPackage::Baml, &[], "_drop_begin")
         else {
             return;
         };

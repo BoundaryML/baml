@@ -284,8 +284,8 @@ pub struct StaticClassDesc {
     /// Named class methods (including compiled hook adapters under `$hook.*`):
     /// `(method_name, func_idx_into_StaticProgramMetadata_functions)`.
     pub methods: Vec<(String, u32)>,
-    /// Optional index into [`Self::methods`] for `ClassObject::cleanup`.
-    pub cleanup: Option<u32>,
+    /// Optional index into [`Self::methods`] for `ClassObject::drop_hook`.
+    pub drop_hook: Option<u32>,
     /// Baked typed `@` tags on this class, in declaration order.
     pub tags: Vec<StaticTagDesc>,
 }

@@ -39,7 +39,7 @@ use crate::{
     rodata::{self, FuncStackMaps, instance_value_header},
     scion_module::ScionModule,
     symbols::{CompiledSymbols, RuntimeCallSpec},
-    trampoline::{self, CleanupHeader, HookSelfKind, TrampolineKind},
+    trampoline::{self, DropHookHeader, HookSelfKind, TrampolineKind},
 };
 
 /// What to build for a [`ScheduledJob`]'s `cl_func_id`.
@@ -47,7 +47,7 @@ enum CompileJob<'a> {
     MirFunc(CompiledFuncId),
     Trampoline(CompiledFuncId, TrampolineKind),
     AnchorStub(&'a RuntimeCallSpec),
-    CleanupHook(CompiledFuncId, HookSelfKind, CleanupHeader),
+    DropHook(CompiledFuncId, HookSelfKind, DropHookHeader),
     ProgramInit,
     ScionInit,
     CMain { rt_main: CraneliftFuncId },
@@ -326,12 +326,12 @@ fn build_jobs<'a>(
                 HookKind::FromJson => hook(HookSelfKind::None, 1),
                 HookKind::Eq | HookKind::Hash => hook(self_kind, 2),
                 HookKind::ToJson | HookKind::ToString => hook(self_kind, 1),
-                HookKind::Cleanup => CompileJob::CleanupHook(
+                HookKind::Drop => CompileJob::DropHook(
                     target,
                     self_kind,
                     match &symbols.scion {
-                        None => CleanupHeader::Static(instance_value_header(tid, is_panic)),
-                        Some(slots) => CleanupHeader::ScionSlot {
+                        None => DropHookHeader::Static(instance_value_header(tid, is_panic)),
+                        Some(slots) => DropHookHeader::ScionSlot {
                             tag_slot: slots.type_tag_slots[&tid],
                             is_panic,
                         },
@@ -457,8 +457,8 @@ fn compile_job(
         CompileJob::AnchorStub(spec) => {
             trampoline::build_anchor_stub(sched.cl_func_id, spec, symbols, fb_ctx, frontend_config)
         }
-        &CompileJob::CleanupHook(compiled_func_id, self_kind, header) => {
-            trampoline::build_cleanup_hook_adapter(
+        &CompileJob::DropHook(compiled_func_id, self_kind, header) => {
+            trampoline::build_drop_hook_adapter(
                 sched.cl_func_id,
                 &reach.funcs[compiled_func_id.as_usize()],
                 self_kind,

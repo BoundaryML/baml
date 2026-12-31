@@ -327,13 +327,13 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     );
                     push_indexed(&mut methods, (method_name.to_owned(), func_idx))
                 };
-                let mut cleanup: Option<u32> = None;
+                let mut drop_hook: Option<u32> = None;
                 if let Some(h) = class_hook_funcs.get(&tid) {
                     for (kind, hook) in HookKind::ALL.into_iter().zip(h) {
                         if let Some((_, adapter_fn)) = *hook {
                             let method_pos = push_method(kind.method(), adapter_fn);
-                            if kind == HookKind::Cleanup {
-                                cleanup = Some(method_pos);
+                            if kind == HookKind::Drop {
+                                drop_hook = Some(method_pos);
                             }
                         }
                     }
@@ -368,7 +368,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     is_panic: cls.is_panic,
                     fields,
                     methods,
-                    cleanup,
+                    drop_hook,
                     tags: Vec::new(),
                 });
             }

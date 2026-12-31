@@ -2778,17 +2778,17 @@ function plain(x: int) -> int throws never { x + 1 }
     expect_wait(&h, "via_interface");
     expect_wait(&h, "via_closure");
 
-    // A `cleanup` hook that sleeps runs during collections, which any
+    // A `drop` hook that sleeps runs during collections, which any
     // allocation can start: every function of such a program can wait.
-    // A cleanup hook is declared by implementing `baml.Cleanup` in the class
-    // body (a plain `cleanup` method is an ordinary method, which the
+    // A drop hook is declared by implementing `baml.Drop` in the class
+    // body (a plain `drop` method is an ordinary method, which the
     // runtime never calls).
     let src = r#"
 class Res {
     id: int,
 
-    implements baml.Cleanup {
-        function cleanup(self) -> null {
+    implements baml.Drop {
+        function drop(self) -> null {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
             null
         }
@@ -2799,7 +2799,7 @@ function make(n: int) -> int throws never {
     r.id
 }
 "#;
-    let h = Host::load(&pack_shared("boundary_wait_cleanup", src), false);
+    let h = Host::load(&pack_shared("boundary_wait_drop", src), false);
     assert_eq!(h.func("make")["may_wait"], true);
     if !cfg!(any(
         target_arch = "aarch64",

@@ -831,17 +831,17 @@ impl BexScheduler {
                 (*wp).set_resume_value(Value::NULL);
             }
             if unsafe { (*task).is_finalizer } {
-                // The finalizer task has no boot function: between cleanups it
+                // The finalizer task has no boot function: between drop hooks it
                 // parks on `PARK_OP_FINALIZER_NEXT`, which delivers the next
-                // cleanup function as a raw result.
-                let cleanup = unsafe { (*task).resume.take_raw() };
-                if cleanup != 0 {
-                    // SAFETY: `dispatch_or_park_finalizer` stored a `CleanupFn`.
-                    let cleanup: bex2_abi::CleanupFn = unsafe { std::mem::transmute(cleanup) };
+                // drop hook as a raw result.
+                let drop_hook = unsafe { (*task).resume.take_raw() };
+                if drop_hook != 0 {
+                    // SAFETY: `dispatch_or_park_finalizer` stored a `DropHookFn`.
+                    let drop_hook: bex2_abi::DropHookFn = unsafe { std::mem::transmute(drop_hook) };
                     let (_, instance) = value_to_parts(unsafe { (*task).boot_receiver });
                     #[allow(clippy::cast_possible_truncation)]
                     unsafe {
-                        cleanup(worker_ptr, instance as usize as *mut u8);
+                        drop_hook(worker_ptr, instance as usize as *mut u8);
                     }
                     if unsafe { (*wp).is_suspending() } {
                         unsafe {

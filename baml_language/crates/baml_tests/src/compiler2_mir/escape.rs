@@ -1132,14 +1132,14 @@ function main() -> int {
 
 #[test]
 fn fields_of_a_finalized_instance_are_shared() {
-    // The collector runs `cleanup` in a VM of its own once the instance is
+    // The collector runs `drop` in a VM of its own once the instance is
     // garbage, while `main` may still hold the array.
     assert_locality(
         r#"
 class Resource {
     log: int[],
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never { self.log.push(0); }
+    implements baml.Drop {
+        function drop(self) -> void throws never { self.log.push(0); }
     }
 }
 class Plain {
@@ -1171,8 +1171,8 @@ fn fields_of_a_finalized_instance_built_in_a_callee_are_shared() {
         r#"
 class Resource {
     log: int[],
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never { self.log.push(0); }
+    implements baml.Drop {
+        function drop(self) -> void throws never { self.log.push(0); }
     }
 }
 function abandon(log: int[]) -> void throws never {
@@ -1205,8 +1205,8 @@ class Box {
 }
 class Resource {
     items: int[],
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never { self.items.push(0); }
+    implements baml.Drop {
+        function drop(self) -> void throws never { self.items.push(0); }
     }
 }
 "#,

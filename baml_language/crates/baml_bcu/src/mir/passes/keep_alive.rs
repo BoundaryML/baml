@@ -10,15 +10,15 @@ use super::{
 };
 
 /// Simplify `IntrinsicOp::KeepAlive` barriers so they do not pin dead copies,
-/// constants, non-cleanup primitives, or inlined closures (and their captured
+/// constants, primitives without a drop hook, or inlined closures (and their captured
 /// cells):
-/// - Drop `KeepAlive` on constants and definitely-non-cleanup types.
+/// - Drop `KeepAlive` on constants and types that definitely hold no drop hook.
 /// - Forward `KeepAlive` through single-def copy/widen aliases to immutable
 ///   sources.
 /// - Forward `KeepAlive` on a single-def `MakeClosure` onto its captured
 ///   locals/cells (when no `FreshCell` can reallocate those cells afterwards),
 ///   so dead closures can be eliminated and their cells unboxed while still
-///   keeping any captured `Cleanup` values rooted.
+///   keeping any captured `baml.Drop` values rooted.
 /// - Deduplicate identical `KeepAlive` places within the same block.
 pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
     #[derive(Clone)]
@@ -245,7 +245,7 @@ pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
                     if let Some(places) = expanded {
                         for place in places {
                             if place_local(place).is_some_and(|l| {
-                                runtime_ty_cannot_contain_cleanup(&body.locals[l.0].ty)
+                                runtime_ty_cannot_contain_drop_hook(&body.locals[l.0].ty)
                             }) {
                                 continue;
                             }
@@ -259,7 +259,7 @@ pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
                                 });
                             }
                         }
-                    } else if !runtime_ty_cannot_contain_cleanup(&body.locals[cur.0].ty) {
+                    } else if !runtime_ty_cannot_contain_drop_hook(&body.locals[cur.0].ty) {
                         let place = Place::Local(cur);
                         if seen_places.insert(place.clone()) {
                             new_stmts.push(Statement {
@@ -274,7 +274,7 @@ pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
                 }
                 [Operand::Copy(place) | Operand::Move(place)] => {
                     if place_local(place)
-                        .is_some_and(|l| runtime_ty_cannot_contain_cleanup(&body.locals[l.0].ty))
+                        .is_some_and(|l| runtime_ty_cannot_contain_drop_hook(&body.locals[l.0].ty))
                     {
                         continue;
                     }
@@ -290,9 +290,9 @@ pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
 }
 
 /// Whether a value of `RuntimeTy` is guaranteed not to be (or transitively
-/// hold) an instance of a class implementing `baml.Cleanup`, purely from its
+/// hold) an instance of a class implementing `baml.Drop`, purely from its
 /// type structure without needing linked class tables.
-fn runtime_ty_cannot_contain_cleanup(ty: &RuntimeTy) -> bool {
+fn runtime_ty_cannot_contain_drop_hook(ty: &RuntimeTy) -> bool {
     match ty {
         RuntimeTy::Int
         | RuntimeTy::Bigint
@@ -309,14 +309,14 @@ fn runtime_ty_cannot_contain_cleanup(ty: &RuntimeTy) -> bool {
         | RuntimeTy::PromptAst
         | RuntimeTy::Never => true,
         RuntimeTy::Future(val, err) => {
-            runtime_ty_cannot_contain_cleanup(val) && runtime_ty_cannot_contain_cleanup(err)
+            runtime_ty_cannot_contain_drop_hook(val) && runtime_ty_cannot_contain_drop_hook(err)
         }
-        RuntimeTy::List(elem) => runtime_ty_cannot_contain_cleanup(elem),
+        RuntimeTy::List(elem) => runtime_ty_cannot_contain_drop_hook(elem),
         RuntimeTy::Map { key, value } => {
-            runtime_ty_cannot_contain_cleanup(key) && runtime_ty_cannot_contain_cleanup(value)
+            runtime_ty_cannot_contain_drop_hook(key) && runtime_ty_cannot_contain_drop_hook(value)
         }
         RuntimeTy::Tuple(elems) | RuntimeTy::Union(elems) => {
-            elems.iter().all(runtime_ty_cannot_contain_cleanup)
+            elems.iter().all(runtime_ty_cannot_contain_drop_hook)
         }
         RuntimeTy::Class(..)
         | RuntimeTy::Interface(..)

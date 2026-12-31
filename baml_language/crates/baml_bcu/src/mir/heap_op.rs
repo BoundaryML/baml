@@ -52,7 +52,7 @@ macro_rules! heap_op_table {
             /// Read-only, zero-allocation, infallible heap operation.
             ///
             /// Statically never allocates, never mutates, and never throws (even when
-            /// the program defines `baml.Cleanup` hooks).
+            /// the program defines `baml.Drop` hooks).
             Pure(PureHeapOp) {
                 StringLen = string_len(s) escape READS => [string_len(V(0))];
                 StringByteLen = string_byte_len(s) escape READS => [string_byte_len(V(0))];
@@ -74,7 +74,7 @@ macro_rules! heap_op_table {
             }
             /// Read-only on inputs, allocates on the GC heap, never throws on its own.
             ///
-            /// May trigger GC (and thus `baml.Cleanup` hooks if the program defines any).
+            /// May trigger GC (and thus `baml.Drop` hooks if the program defines any).
             Alloc(AllocHeapOp) {
                 StringChars = string_chars(s) escape FRESH => [string_chars(M, V(0))];
                 StringSlice = string_slice(s, start, end) escape FRESH => [string_slice(M, V(0), I(1), I(2))];
@@ -114,12 +114,12 @@ macro_rules! heap_op_table {
                 SyncExit = sync_exit(key) => [sync_exit(M, V(0))];
                 ChannelClose = channel_close(ch) => [channel_close(M, V(0))];
                 ChannelTrySend = channel_try_send(ch, val) => [channel_try_send_fast(M, V(0), V(1))];
-                CleanupBegin = cleanup_begin(obj) => [cleanup_begin(V(0))];
+                DropBegin = drop_begin(obj) => [drop_begin(V(0))];
                 PreserveErrorContext = preserve_error_context(err, ctx) => [preserve_error_context(M, V(0), V(1))];
             }
             /// In-place mutation that may also allocate on the GC heap; never throws on its own.
             ///
-            /// Has observable side effects and may trigger GC (and thus `baml.Cleanup` hooks).
+            /// Has observable side effects and may trigger GC (and thus `baml.Drop` hooks).
             InPlaceMutAlloc(InPlaceMutAllocHeapOp) {
                 ArrayPush = array_push(arr, item) escape STORES_ARG1 => [array_push(M, V(0), V(1))];
                 SyncEnter = sync_enter(key) => [sync_enter(M, V(0))];
@@ -330,7 +330,7 @@ macro_rules! heap_op_arity_and_display {
 heap_op_table!(define_heap_ops);
 
 impl InlineHeapOp {
-    /// True iff this op can allocate on the GC heap (and thus run `baml.Cleanup` hooks).
+    /// True iff this op can allocate on the GC heap (and thus run `baml.Drop` hooks).
     pub const fn may_gc(self) -> bool {
         matches!(self, Self::Alloc(_) | Self::InPlaceMutAlloc(_))
     }

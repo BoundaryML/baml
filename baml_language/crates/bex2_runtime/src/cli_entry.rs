@@ -300,7 +300,7 @@ pub unsafe fn run_packed_cli(
             unsafe {
                 report_exception(scheduler, worker, "initialization failed", exc, ctx, stderr);
             }
-            if worker.heap().has_cleanup_activity() {
+            if worker.heap().has_drop_hook_activity() {
                 scheduler.drain_all_finalizers_for_exit(worker);
             }
             return 1;
@@ -501,9 +501,9 @@ pub unsafe fn run_packed_cli(
         0
     };
 
-    // 5. Force final Major GC and drain all remaining non-`CLEANED_UP` instances
+    // 5. Force final Major GC and drain all remaining non-`DROP_HOOK_STARTED` instances
     //    on the live scheduler within one bounded shutdown timeout (`NB-49`).
-    if worker.heap().has_cleanup_activity() {
+    if worker.heap().has_drop_hook_activity() {
         scheduler.drain_all_finalizers_for_exit(worker);
     }
 

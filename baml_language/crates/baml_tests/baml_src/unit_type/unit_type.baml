@@ -190,25 +190,25 @@ test "values in statement positions are discarded" {
     assert.equal(log.entries, ["loop 1", "loop 2", "if", "deferred"])
 }
 
-// ---- `baml.Cleanup` accepts any spelling of the unit return type ---------------------
+// ---- `baml.Drop` accepts any spelling of the unit return type ---------------------
 
-class UnitNullCleanup {
+class UnitNullDrop {
     log: string[],
 
-    implements baml.Cleanup {
-        function cleanup(self) -> null {
+    implements baml.Drop {
+        function drop(self) -> null {
             self.log.push("cleaned");
         }
     }
 }
 
-function abandon_unit_null_cleanup(log: string[]) -> void {
-    let _r = UnitNullCleanup { log };
+function abandon_unit_null_drop(log: string[]) -> void {
+    let _r = UnitNullDrop { log };
 }
 
-test "cleanup declared with a null return is the finalizer and runs once" {
+test "drop declared with a null return is the finalizer and runs once" {
     let log: string[] = [];
-    abandon_unit_null_cleanup(log);
+    abandon_unit_null_drop(log);
     baml.sys.collect_garbage();
     baml.sys.collect_garbage();
     assert.equal(log, ["cleaned"])
@@ -216,23 +216,23 @@ test "cleanup declared with a null return is the finalizer and runs once" {
 
 type UnitFinalizerReturn = void;
 
-class UnitAliasCleanup {
+class UnitAliasDrop {
     log: string[],
 
-    implements baml.Cleanup {
-        function cleanup(self) -> UnitFinalizerReturn {
+    implements baml.Drop {
+        function drop(self) -> UnitFinalizerReturn {
             self.log.push("cleaned");
         }
     }
 }
 
-function abandon_unit_alias_cleanup(log: string[]) -> void {
-    let _r = UnitAliasCleanup { log };
+function abandon_unit_alias_drop(log: string[]) -> void {
+    let _r = UnitAliasDrop { log };
 }
 
-test "cleanup declared with an alias of the unit type is the finalizer too" {
+test "drop declared with an alias of the unit type is the finalizer too" {
     let log: string[] = [];
-    abandon_unit_alias_cleanup(log);
+    abandon_unit_alias_drop(log);
     baml.sys.collect_garbage();
     baml.sys.collect_garbage();
     assert.equal(log, ["cleaned"])

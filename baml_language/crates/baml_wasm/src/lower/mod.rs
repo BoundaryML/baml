@@ -497,7 +497,7 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
                     return true;
                 }
             }
-            HookKind::Eq | HookKind::Hash | HookKind::Cleanup => {}
+            HookKind::Eq | HookKind::Hash | HookKind::Drop => {}
         }
     }
     // Generic-class `FromJson` hooks and specialized/conditional `ToJson` /

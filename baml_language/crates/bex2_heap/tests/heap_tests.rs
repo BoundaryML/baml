@@ -47,7 +47,7 @@ fn build_test_class_in_arena(
     field_count: u16,
     kind: ClassKind,
     type_tag: TypeTag,
-    cleanup: Option<u32>,
+    drop_hook: Option<u32>,
 ) -> (ThinPtr<PackageArena>, ThinPtr<ClassObject>) {
     use baml_type::TyTemplate;
     use bex2_heap_types::{ClassField, ClassFieldAttributes};
@@ -72,7 +72,7 @@ fn build_test_class_in_arena(
         (&raw mut (*prefix).namespace_path).write(None);
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(cleanup.into());
+        (&raw mut (*prefix).drop_hook).write(drop_hook.into());
         (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
         (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
@@ -1099,11 +1099,11 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
 }
 
 // ============================================================================
-// 8. Cleanup-Instance Revival via ClassObject::cleanup: Option<u32>
+// 8. Drop-hook Instance Revival via ClassObject::drop_hook: Option<u32>
 // ============================================================================
 
 #[test]
-fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
+fn drop_hook_instances_revived_before_entomb_and_rooted_across_nested_gc() {
     static OWNED_DROPPED_COUNT: AtomicUsize = AtomicUsize::new(0);
     static NOTIFY_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -1148,12 +1148,12 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
             let dropped_flag = &*ri.as_ref().payload().data().cast::<AtomicBool>();
             assert!(
                 !dropped_flag.load(Ordering::SeqCst),
-                "RustInstanceObject referenced by queued finalizer must NOT be entombed before cleanup!"
+                "RustInstanceObject referenced by queued finalizer must NOT be entombed before its drop hook!"
             );
 
             let b_obj = bytes_val.as_ptr().unwrap().cast::<BytesObject>();
             let leased = b_obj.as_ref().clone_arc().unwrap();
-            assert_eq!(&*leased, b"cleanup-bytes-payload");
+            assert_eq!(&*leased, b"drop-bytes-payload");
         }
     }
 
@@ -1168,8 +1168,8 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
             .set_on_finalizers_enqueued(Some((on_enqueued, notify_ctx)));
     }
 
-    let (cls_arena, cleanup_class) = build_test_class_in_arena(
-        "CleanupResource",
+    let (cls_arena, drop_hook_class) = build_test_class_in_arena(
+        "DropResource",
         0,
         3,
         ClassKind::empty(),
@@ -1203,22 +1203,22 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
             mutator.alloc_rust_instance(ri_class, payload, &[])
         };
         let r_owned = mutator.push_root(unsafe { rust_instance_to_value(owned) });
-        let bytes = mutator.alloc_bytes(b"cleanup-bytes-payload");
+        let bytes = mutator.alloc_bytes(b"drop-bytes-payload");
         let cur_str = mutator.get_root(r_shared);
         let cur_owned = mutator.get_root(r_owned);
         let inst = unsafe {
-            mutator.alloc_instance(cleanup_class, &[], &[cur_str, cur_owned, val_obj(bytes)])
+            mutator.alloc_instance(drop_hook_class, &[], &[cur_str, cur_owned, val_obj(bytes)])
         };
         let inst_val = unsafe { instance_to_value(inst) };
         mutator.pop_roots_to(r_owned);
         mutator.push_root(inst_val);
     }
 
-    // Drop roots to both cleanup instances simultaneously, then run GC!
+    // Drop roots to both drop-hook instances simultaneously, then run GC!
     // GC enqueues both onto `heap.finalizer_queue` and fires `on_enqueued` once.
     mutator.pop_roots_to(mark_before_pair);
     let report = mutator.collect(0);
-    assert_eq!(report.stats.revived_cleanup_count, 2);
+    assert_eq!(report.stats.revived_drop_hook_count, 2);
     assert_eq!(NOTIFY_COUNT.load(Ordering::SeqCst), 1);
     assert_eq!(mutator.heap().finalizer_queue().enqueued_epoch(), 2);
     assert_eq!(mutator.heap().finalizer_queue().len(), 2);
@@ -1227,20 +1227,20 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
     // Pop the first queued finalizer, verify its fields, then trigger another GC
     // while the second finalizer stays rooted inside `heap.finalizer_queue`!
     let first = mutator.heap().finalizer_queue().pop().expect("first item");
-    assert_eq!(first.cleanup_method_index, 0);
+    assert_eq!(first.drop_method_index, 0);
     assert_eq!(first.epoch, 1);
     verify_fields(first.instance);
     mutator.heap().finalizer_queue().mark_completed(first.epoch);
 
     // First instance is now unreachable -> reclaimed; second stays rooted in FinalizerQueue!
     let report2 = mutator.collect(0);
-    assert_eq!(report2.stats.revived_cleanup_count, 0);
+    assert_eq!(report2.stats.revived_drop_hook_count, 0);
     assert_eq!(OWNED_DROPPED_COUNT.load(Ordering::SeqCst), 1);
     assert_eq!(mutator.heap().finalizer_queue().len(), 1);
 
     // Pop the second queued finalizer after GC relocation and verify all fields remain valid!
     let second = mutator.heap().finalizer_queue().pop().expect("second item");
-    assert_eq!(second.cleanup_method_index, 0);
+    assert_eq!(second.drop_method_index, 0);
     assert_eq!(second.epoch, 2);
     verify_fields(second.instance);
     mutator
