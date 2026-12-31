@@ -52,6 +52,18 @@ fn serve(mut stream: TcpStream) {
             _ => return,
         }
     }
+    // Read the body even where the answer does not need it: closing a socket that
+    // has unread bytes resets the connection on macOS and Windows.
+    let sent = String::from_utf8_lossy(&head)
+        .to_ascii_lowercase()
+        .split("content-length: ")
+        .nth(1)
+        .and_then(|rest| rest.lines().next()?.parse().ok())
+        .unwrap_or(0);
+    let mut received = vec![0; sent];
+    if stream.read_exact(&mut received).is_err() {
+        return;
+    }
     let number = |prefix| {
         path.strip_prefix(prefix)
             .and_then(|n| n.parse::<usize>().ok())
@@ -82,16 +94,6 @@ fn serve(mut stream: TcpStream) {
     } else if path == "/header" {
         header = "x-text: héllo ✓\r\n".to_string();
     } else {
-        let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
-        let sent = head
-            .split("content-length: ")
-            .nth(1)
-            .and_then(|rest| rest.lines().next()?.parse().ok())
-            .unwrap_or(0);
-        let mut received = vec![0; sent];
-        if stream.read_exact(&mut received).is_err() {
-            return;
-        }
         let method = line.split(' ').next().unwrap_or_default();
         body = format!("{method} {path} ").into_bytes();
         body.extend(received);
