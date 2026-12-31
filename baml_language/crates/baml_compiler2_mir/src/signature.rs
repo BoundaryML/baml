@@ -105,7 +105,7 @@ pub(crate) fn build_runtime_signature<'db>(
     func_loc: FunctionLoc<'db>,
     interner: &mut ModuleInterner<'db>,
 ) -> RuntimeSignature {
-    use baml_compiler2_hir::item_data::{MethodOwner, elaborated_function_data, method_owner};
+    use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
     use baml_compiler2_hir_ty::{lower, package_interface::reduce_ground_projections};
     use baml_type::Ty;
 
@@ -141,10 +141,7 @@ pub(crate) fn build_runtime_signature<'db>(
                 .first()
                 .expect("an interface method's frame starts with `Self`")
         });
-    let effects = elaborated_function_data(db, func_loc)
-        .synthetic_effect_params
-        .len();
-    let (written, effects) = frame.split_at(frame.len() - effects);
+    let (written, effects) = frame.split_at(frame.len() - func.synthetic_effect_params.len());
     let display_type_params = written[usize::from(interface_self.is_some())..]
         .iter()
         .map(|param| {
@@ -183,13 +180,13 @@ pub(crate) fn build_runtime_signature<'db>(
                     args: bound
                         .generics
                         .iter()
-                        .map(|ty| to_template(&reduce_ground_projections(db, ty, 8), interner))
+                        .map(|ty| to_template(&reduce_ground_projections(db, ty), interner))
                         .collect(),
                     assoc: bound
                         .associated_types
                         .iter()
                         .map(|(name, ty)| {
-                            let ty = reduce_ground_projections(db, ty, 8);
+                            let ty = reduce_ground_projections(db, ty);
                             (name.clone(), to_template(&ty, interner))
                         })
                         .collect(),
@@ -210,12 +207,12 @@ pub(crate) fn build_runtime_signature<'db>(
                 };
                 interface.to_ty()
             }
-            _ => reduce_ground_projections(db, &param.ty, 8),
+            _ => reduce_ground_projections(db, &param.ty),
         };
         param_types.push(to_template(&ty, interner));
         display_param_types.push(display(&ty));
     }
-    let return_type = reduce_ground_projections(db, &signature.ret, 8);
+    let return_type = reduce_ground_projections(db, &signature.ret);
 
     RuntimeSignature {
         param_names: signature

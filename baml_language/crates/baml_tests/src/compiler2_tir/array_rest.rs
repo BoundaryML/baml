@@ -97,7 +97,7 @@ function f(xs: (int | string)[]) -> int {
     );
 
     assert!(
-        output.contains("type mismatch"),
+        output.contains("`, found `"),
         "narrowing the rest slice is statically dead; must be diagnosed, got:\n{output}"
     );
 }
@@ -117,7 +117,7 @@ function f<T>(xs: T[]) -> int {
 "#,
     );
     assert!(
-        output.contains("expected T[], got int[]"),
+        output.contains("expected `T[]`, found `int[]`"),
         "an ascription that only some `T[]` satisfy must be rejected, got:\n{output}"
     );
 }
@@ -195,7 +195,7 @@ function f(xs: int[]) -> int {
         "`..int` reads element-wise but would type-check against the slice; reject it, got:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "the shape rejection must preempt the slice-type mismatch cascade, got:\n{output}"
     );
 }
@@ -311,7 +311,7 @@ function f() -> int {
     );
 
     assert!(
-        output.contains("type mismatch: expected int[], got int"),
+        output.contains("expected `int[]`, found `int`"),
         "the rest slice is int[]; ascribing int is a plain mismatch, got:\n{output}"
     );
     assert!(

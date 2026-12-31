@@ -203,7 +203,7 @@ function f(e: TimeoutError | OtherError) -> int {
 }"#,
     );
     assert!(
-        !output.contains("unresolved name: TimeoutError"),
+        !output.contains("unresolved name: `TimeoutError"),
         "bare type arm should not be treated as a value binding, got:\n{output}"
     );
     assert!(
@@ -224,7 +224,7 @@ fn impossible_typed_match_binding_reports_mismatch() {
 }"#,
     );
     assert!(
-        output.contains("type mismatch: expected int, got string"),
+        output.contains("expected `int`, found `string`"),
         "expected `let s: string` against int scrutinee to report a type mismatch, got:\n{output}"
     );
     assert!(
@@ -248,7 +248,7 @@ fn impossible_array_chain_match_arm_is_unreachable() {
 }"#,
     );
     assert!(
-        output.contains("type mismatch"),
+        output.contains("`, found `"),
         "expected `[]: string[]` against int[] scrutinee to produce a type mismatch, got:\n{output}"
     );
     assert!(
@@ -271,7 +271,7 @@ fn array_pattern_with_non_array_ascription_is_rejected() {
 }"#,
     );
     assert!(
-        output.contains("type mismatch"),
+        output.contains("`, found `"),
         "expected `[]: int` against int[] scrutinee to produce a type mismatch, got:\n{output}"
     );
 }
@@ -715,7 +715,7 @@ function f() -> int {
 }"#,
     );
     assert!(
-        output.contains("type mismatch")
+        output.contains("`, found `")
             && output.contains("HiddenHandler")
             && output.contains("throws string"),
         "expected alias-hidden callback surface to stay explicit-only, got:\n{output}"
@@ -738,7 +738,7 @@ function store() -> Holder {
 }"#,
     );
     assert!(
-        output.contains("type mismatch")
+        output.contains("`, found `")
             && output.contains("(value: int) -> int")
             && output.contains("throws string"),
         "expected stored callback surfaces to stay explicit-only, got:\n{output}"
@@ -756,7 +756,7 @@ fn function_type_throws_returned_closure_rejects_throwing_value() {
 }"#,
     );
     assert!(
-        output.contains("type mismatch")
+        output.contains("`, found `")
             && output.contains("(value: int) -> int")
             && output.contains("throws string"),
         "expected returned closure surface to stay explicit-only, got:\n{output}"
@@ -951,7 +951,7 @@ fn captured_scrutinee_in_int_literal_or_pattern_is_not_narrowed() {
 }"#,
     );
     assert!(
-        output.contains("type mismatch: expected 10 | 34 | 92, got int"),
+        output.contains("expected `10 | 34 | 92`, found `int`"),
         "captured local `b` must not be narrowed by match arms without rebinding, got:\n{output}"
     );
 }

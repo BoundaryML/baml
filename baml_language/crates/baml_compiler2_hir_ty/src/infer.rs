@@ -39,7 +39,7 @@ pub(crate) mod truthy;
 pub mod unify;
 mod writeback;
 
-use std::{cell::RefCell, sync::Arc};
+use std::sync::Arc;
 
 use baml_compiler2_ast::{
     ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprMember, PatId, Pattern,
@@ -201,13 +201,6 @@ fn syntactic_union(members: &[Ty]) -> Ty {
         |members| Ty::intern(InferTy::Union(members)),
     )
 }
-
-/// Reduction budget for the finalize-time projection pass: bounds a
-/// reduction CHAIN (`(A as I).X` -> `(B as J).Y` -> ...), the same
-/// discipline as the canonical walk's fuel. Any real chain is far
-/// shorter; a cyclic binding is a declaration-level error caught
-/// elsewhere.
-pub(crate) const PROJECTION_FINALIZE_FUEL: u32 = 32;
 
 /// Depth budget for the role-marker walk over an interpolated type; a
 /// recursive alias (`baml.json.json`) would otherwise never bottom out.
@@ -470,75 +463,12 @@ fn infer_callable_cycle_initial<'db>(
     InferenceResult::default()
 }
 
-type LetOwnerKey = (baml_base::SourceFile, u32);
-
-thread_local! {
-    static IN_FLIGHT_LET_OWNERS: RefCell<std::collections::HashSet<LetOwnerKey>> =
-        RefCell::new(std::collections::HashSet::new());
-}
-
-fn let_owner_key(
-    db: &dyn baml_compiler2_hir::Db,
-    let_binding: baml_compiler2_hir::loc::LetLoc<'_>,
-) -> LetOwnerKey {
-    (let_binding.file(db), let_binding.id(db).as_u32())
-}
-
-fn let_owner_is_in_flight(
-    db: &dyn baml_compiler2_hir::Db,
-    let_binding: baml_compiler2_hir::loc::LetLoc<'_>,
-) -> bool {
-    let key = let_owner_key(db, let_binding);
-    IN_FLIGHT_LET_OWNERS.with(|owners| owners.borrow().contains(&key))
-}
-
-struct InFlightLetOwner {
-    key: LetOwnerKey,
-    inserted: bool,
-}
-
-impl InFlightLetOwner {
-    fn enter(
-        db: &dyn baml_compiler2_hir::Db,
-        let_binding: baml_compiler2_hir::loc::LetLoc<'_>,
-    ) -> Self {
-        let key = let_owner_key(db, let_binding);
-        let inserted = IN_FLIGHT_LET_OWNERS.with(|owners| owners.borrow_mut().insert(key));
-        Self { key, inserted }
-    }
-}
-
-impl Drop for InFlightLetOwner {
-    fn drop(&mut self) {
-        if self.inserted {
-            IN_FLIGHT_LET_OWNERS.with(|owners| {
-                owners.borrow_mut().remove(&self.key);
-            });
-        }
-    }
-}
-
 fn infer_let_body_cycle_initial<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+    _db: &'db dyn baml_compiler2_hir::Db,
     _id: salsa::Id,
-    let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
+    _let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
 ) -> InferenceResult<'db> {
-    use crate::diagnostics::{DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError};
-
-    let mut result = InferenceResult::default();
-    let body = baml_compiler2_hir::body::let_body(db, let_binding);
-    if let baml_compiler2_hir::body::LetBody::Expr(body) = body.as_ref()
-        && let Some(root) = body.root_expr
-    {
-        result.type_of_expr.insert(root, baml_type::Ty::error());
-        result.diagnostics.push(TirDiagnostic {
-            error: TirTypeError::CannotInferType,
-            severity: DiagnosticSeverity::Error,
-            primary: DiagnosticLocation::Expr(root),
-            related: Vec::new(),
-        });
-    }
-    result
+    InferenceResult::default()
 }
 
 fn infer_callable_settle<'db>(
@@ -567,15 +497,14 @@ fn infer_function_body<'db>(
     infer_body_impl(db, BodyOwnerId::Function(function))
 }
 
-/// A top-level `let`'s inference. Mutually recursive lets are an error, so
-/// the cycle seed is error-typed; the in-flight set normally stops the
-/// recursion before Salsa has to recover.
+/// A top-level `let`'s inference. A read of a global whose type depends on
+/// itself has no type ([`crate::globals::global_value_type`]), so a cycle
+/// settles whatever it starts from.
 #[salsa::tracked(returns(ref), cycle_initial = infer_let_body_cycle_initial)]
 fn infer_let_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
 ) -> InferenceResult<'db> {
-    let _in_flight = InFlightLetOwner::enter(db, let_binding);
     infer_body_impl(db, BodyOwnerId::Let(let_binding))
 }
 
@@ -593,46 +522,38 @@ fn infer_parameter_defaults<'db>(
     infer_body_impl(db, BodyOwnerId::ParameterDefaults(function))
 }
 
-/// A class's typed-tag arguments, inferred as a body of their own.
+/// A declaration's typed-tag arguments, inferred as a body of their own.
+///
+/// The unit argument makes salsa intern the key: a tracked function of one
+/// argument needs a salsa struct, which `BodyOwnerId` is not.
 #[salsa::tracked(returns(ref))]
-fn infer_class_tags<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    class: baml_compiler2_hir::loc::ClassLoc<'db>,
-) -> InferenceResult<'db> {
-    let checked = crate::tags::checked_class_tags(db, class);
-    infer_tags(db, BodyOwnerId::ClassTags(class), &checked.arg_checks)
-}
-
-/// An enum's typed-tag arguments, inferred as a body of their own.
-#[salsa::tracked(returns(ref))]
-fn infer_enum_tags<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    enm: baml_compiler2_hir::loc::EnumLoc<'db>,
-) -> InferenceResult<'db> {
-    let checked = crate::tags::checked_enum_tags(db, enm);
-    infer_tags(db, BodyOwnerId::EnumTags(enm), &checked.arg_checks)
-}
-
-/// A function's typed-tag arguments, inferred as a body of their own.
-#[salsa::tracked(returns(ref))]
-fn infer_function_tags<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> InferenceResult<'db> {
-    let checked = crate::tags::checked_function_tags(db, function);
-    infer_tags(db, BodyOwnerId::FunctionTags(function), &checked.arg_checks)
-}
-
-/// Most declarations have no tag argument to check, and need no inference run.
 fn infer_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
-    arg_checks: &[(ExprId, baml_type::Ty)],
+    _unit: (),
 ) -> InferenceResult<'db> {
-    if arg_checks.is_empty() {
+    // Most declarations have no tag argument to check, and need no inference
+    // run.
+    if tag_arg_checks(db, owner).is_empty() {
         return InferenceResult::empty(baml_type::Ty::Never);
     }
     infer_body_impl(db, owner)
+}
+
+/// Each matched tag argument of `owner`, with its `build_tag` parameter's
+/// declared type. An owner that is not a declaration's tags has none.
+fn tag_arg_checks<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+) -> &'db [(ExprId, baml_type::Ty)] {
+    match owner {
+        BodyOwnerId::ClassTags(class) => &crate::tags::checked_class_tags(db, class).arg_checks,
+        BodyOwnerId::EnumTags(enm) => &crate::tags::checked_enum_tags(db, enm).arg_checks,
+        BodyOwnerId::FunctionTags(function) => {
+            &crate::tags::checked_function_tags(db, function).arg_checks
+        }
+        BodyOwnerId::Function(_) | BodyOwnerId::Let(_) | BodyOwnerId::ParameterDefaults(_) => &[],
+    }
 }
 
 /// The function whose environment `owner` types in: itself, or the one its
@@ -672,9 +593,9 @@ pub fn infer_body<'db>(
         BodyOwnerId::Function(function) => infer_function_body(db, function),
         BodyOwnerId::Let(let_binding) => infer_let_body(db, let_binding),
         BodyOwnerId::ParameterDefaults(function) => infer_parameter_defaults(db, function),
-        BodyOwnerId::ClassTags(class) => infer_class_tags(db, class),
-        BodyOwnerId::EnumTags(enm) => infer_enum_tags(db, enm),
-        BodyOwnerId::FunctionTags(function) => infer_function_tags(db, function),
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_) => {
+            infer_tags(db, owner, ())
+        }
     }
 }
 
@@ -727,68 +648,17 @@ pub fn checked_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
 ) -> Result<&'db CheckedInferenceResult<'db>, &'db UncheckedBody> {
-    match owner {
-        BodyOwnerId::Function(function) => checked_function_body(db, function),
-        BodyOwnerId::Let(let_binding) => checked_let_body(db, let_binding),
-        BodyOwnerId::ParameterDefaults(function) => checked_parameter_defaults(db, function),
-        BodyOwnerId::ClassTags(class) => checked_class_tags_body(db, class),
-        BodyOwnerId::EnumTags(enm) => checked_enum_tags_body(db, enm),
-        BodyOwnerId::FunctionTags(function) => checked_function_tags_body(db, function),
-    }
-    .as_ref()
+    checked_owner_body(db, owner, ()).as_ref()
 }
 
+/// The unit argument is for the reason [`infer_tags`] has one.
 #[salsa::tracked(returns(ref))]
-fn checked_function_body<'db>(
+fn checked_owner_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+    owner: BodyOwnerId<'db>,
+    _unit: (),
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_function_body(db, function))
-}
-
-#[salsa::tracked(returns(ref))]
-fn checked_let_body<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_let_body(db, let_binding))
-}
-
-#[salsa::tracked(returns(ref))]
-fn checked_parameter_defaults<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_parameter_defaults(db, function))
-}
-
-#[salsa::tracked(returns(ref))]
-fn checked_class_tags_body<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    class: baml_compiler2_hir::loc::ClassLoc<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_class_tags(db, class))
-}
-
-#[salsa::tracked(returns(ref))]
-fn checked_enum_tags_body<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    enm: baml_compiler2_hir::loc::EnumLoc<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_enum_tags(db, enm))
-}
-
-#[salsa::tracked(returns(ref))]
-fn checked_function_tags_body<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_function_tags(db, function))
-}
-
-fn checked_body_impl<'db>(
-    result: &InferenceResult<'db>,
-) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    let result = infer_body(db, owner);
     if result
         .diagnostics
         .iter()
@@ -814,8 +684,7 @@ fn infer_body_impl<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
 ) -> InferenceResult<'db> {
-    let body = baml_compiler2_hir::body::body(db, owner);
-    let expr_body = body.expr_body();
+    let expr_body = baml_compiler2_hir::body::body(db, owner);
     let mut lower = lower_ctx_for_file(db, owner.file(db));
     let mut param_tys = Vec::new();
     // A function's body and its parameter defaults share one environment.
@@ -899,14 +768,11 @@ fn infer_body_impl<'db>(
                 })
                 .collect()
         }
-        BodyOwnerId::ClassTags(class) => {
-            tag_roots(&crate::tags::checked_class_tags(db, class).arg_checks)
-        }
-        BodyOwnerId::EnumTags(enm) => {
-            tag_roots(&crate::tags::checked_enum_tags(db, enm).arg_checks)
-        }
-        BodyOwnerId::FunctionTags(function) => {
-            tag_roots(&crate::tags::checked_function_tags(db, function).arg_checks)
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_) => {
+            tag_arg_checks(db, owner)
+                .iter()
+                .map(|(arg, expected)| (*arg, Some(crate::impls::interned_ty(expected))))
+                .collect()
         }
     };
     if let Some(arena) = expr_body {
@@ -930,14 +796,6 @@ fn owner_throws_clause<'db>(
         },
         crate::lower::DeclaredThrows::Omitted => ThrowsClause::Inferred,
     }
-}
-
-/// Each matched tag argument, with its `build_tag` parameter's declared type.
-fn tag_roots(arg_checks: &[(ExprId, baml_type::Ty)]) -> Vec<(ExprId, Option<Ty>)> {
-    arg_checks
-        .iter()
-        .map(|(arg, expected)| (*arg, Some(crate::impls::interned_ty(expected))))
-        .collect()
 }
 
 /// What a written `Self` means in `function`'s body, when it is a concrete
@@ -964,7 +822,7 @@ fn invalid_trust_me_bro_body<'db>(
 ) -> Option<crate::diagnostics::TirDiagnostic<'db>> {
     use baml_compiler2_ast::{TemplateSegment, TemplateTag};
 
-    use crate::diagnostics::{DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError};
+    use crate::diagnostics::DiagnosticLocation;
 
     let is_plain_text = |expr: ExprId| match &body.exprs[expr] {
         Expr::Literal(Literal::String(_)) => true,
@@ -987,21 +845,20 @@ fn invalid_trust_me_bro_body<'db>(
     {
         return None;
     }
-    Some(TirDiagnostic {
-        error: TirTypeError::InvalidTrustMeBroBody {
+    let at = body.root_expr.map_or_else(
+        || {
+            DiagnosticLocation::Span(
+                baml_compiler2_hir::item_data::function_source_map(db, function).span,
+            )
+        },
+        DiagnosticLocation::Expr,
+    );
+    Some(TirDiagnostic::error(
+        at,
+        TirTypeError::InvalidTrustMeBroBody {
             message: "`//baml:trust_me_bro` function body must be a single string or plain backtick literal containing inline MIR".to_string(),
         },
-        severity: DiagnosticSeverity::Error,
-        primary: body.root_expr.map_or_else(
-            || {
-                DiagnosticLocation::Span(
-                    baml_compiler2_hir::item_data::function_source_map(db, function).span,
-                )
-            },
-            DiagnosticLocation::Expr,
-        ),
-        related: Vec::new(),
-    })
+    ))
 }
 
 /// Which bounded-var classes a finish-fixpoint round may commit: the
@@ -1273,10 +1130,6 @@ struct InferenceContext<'db> {
     /// overlap oracle's alias map enumerates its package plus the
     /// dependency closure).
     owner_file: baml_base::SourceFile,
-    /// A binding's runtime operand can be reached by more than one inference
-    /// road (for example the claim and body passes over a catch arm). Its
-    /// expression effects and diagnostics must still be inferred once.
-    validated_runtime_operands: FxHashSet<ExprId>,
     result: WorkingResult<'db>,
 }
 
@@ -1297,11 +1150,7 @@ impl<'db> InferenceContext<'db> {
             baml_compiler2_hir::body::body_scope(db, owner).map(|scope| scope.file_scope_id(db));
         InferenceContext {
             db,
-            facts: Facts::with_bounds(
-                db,
-                owner_file.source_root(db),
-                owner_declared_bounds(db, owner),
-            ),
+            facts: lower.facts(),
             index: baml_compiler2_hir::file_semantic_index(db, owner_file),
             owner_scope,
             lambda_params: FxHashMap::default(),
@@ -1341,7 +1190,6 @@ impl<'db> InferenceContext<'db> {
             spread_sites: FxHashMap::default(),
             unjudged_units: FxHashMap::default(),
             owner_file,
-            validated_runtime_operands: FxHashSet::default(),
             result: WorkingResult::default(),
         }
     }
@@ -1736,9 +1584,6 @@ impl RelaxationVariance {
 /// return and throws (`() -> T throws T` → `() -> unknown throws unknown`);
 /// any other constructor with a mention inside collapses whole (`T[]` →
 /// `unknown`).
-///
-/// This is what a clause outside the block may say about a value typed by
-/// the binding; it is never applied for the author - they write it.
 fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -> baml_type::Ty {
     use baml_type::Ty as Plain;
     if !mentions_scoped_param(ty) {
@@ -1780,6 +1625,13 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
     }
 }
 
+/// The closest type a `throws` clause outside the block of a `let type T = …`
+/// may name for a thrown `ty` that mentions `T`. It is never applied for the
+/// author - they write it.
+pub fn scoped_type_relaxation(ty: &baml_type::Ty) -> baml_type::Ty {
+    nearest_scoped_relaxation(ty, RelaxationVariance::Covariant)
+}
+
 /// The first block-scoped parameter (`let type T = …`) `ty` mentions, in walk
 /// order, that is `wanted`.
 fn first_scoped_param(
@@ -1799,23 +1651,6 @@ fn first_scoped_param(
         }
     });
     found
-}
-
-/// [`substitute_params`] over every type an interface constraint carries.
-fn substitute_interface_params(interface: &InferInterface, args: &[Ty]) -> InferInterface {
-    InferInterface::new(
-        interface.name.clone(),
-        interface
-            .generics
-            .iter()
-            .map(|ty| substitute_params(ty, args))
-            .collect(),
-        interface
-            .associated_types
-            .iter()
-            .map(|(name, ty)| (name.clone(), substitute_params(ty, args)))
-            .collect(),
-    )
 }
 
 /// An instance-accessed METHOD as a value is receiver-BOUND: the access
@@ -1867,23 +1702,6 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// [`Self::materialize_ty`] for an interface constraint.
-    fn materialize_interface(&mut self, iface: &InferInterface) -> baml_type::Interface {
-        baml_type::Interface::new(
-            iface.name.clone(),
-            iface
-                .generics
-                .iter()
-                .map(|ty| self.materialize_ty(ty))
-                .collect(),
-            iface
-                .associated_types
-                .iter()
-                .map(|(name, ty)| (name.clone(), self.materialize_ty(ty)))
-                .collect(),
-        )
-    }
-
     /// The finalized working result as the public plain one, the last step of
     /// `finish`: no interned handle escapes inference.
     fn materialize_result(&mut self, working: WorkingResult<'db>) -> InferenceResult<'db> {
@@ -1920,7 +1738,7 @@ fn generic_function_value_shape<'db>(
     receiver_is_bound: bool,
 ) -> Option<String> {
     let ty = generic_function_value_ty(db, callable, receiver_is_bound);
-    vp.source_text(&rendered_plain(&ty)).ok()
+    vp.source_text(&rendered_plain(&ty))
 }
 
 /// The expression that produces `expr`'s value: a block's final expression,

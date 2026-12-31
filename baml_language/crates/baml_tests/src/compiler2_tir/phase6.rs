@@ -257,7 +257,7 @@ function f(xs: int[]) -> int {
 "#,
     );
     assert!(
-        tir.contains("type mismatch: expected Array<int>, got int[]"),
+        tir.contains("expected `Array<int>`, found `int[]`"),
         "expected nominal user.Array<T> to stay distinct from builtin int[], got:\n{tir}"
     );
 }
@@ -336,7 +336,7 @@ function f(callback: ((x: int) -> int throws never)?) -> int? {
       { : never
         return callback?.("wrong") : int | null
       }
-      !! 87..94: type mismatch: expected int, got "wrong"
+      !! 87..94: expected `int`, found `"wrong"`
     }
     "#);
 }
@@ -364,7 +364,7 @@ function demo(cb: (((x: int) -> int throws never) -> int throws never)?) -> int?
             }
         cb?.(risky) : int | null
       }
-      !! 172..177: type mismatch: expected (x: int) -> int throws never, got (x: int) -> int throws string
+      !! 172..177: expected `(x: int) -> int throws never`, found `(x: int) -> int throws string`
     }
     lambda user.demo {
     }
@@ -449,7 +449,7 @@ function f(cb: ((x: int) -> int throws never)?) -> int {
       { : never
         return cb?.(1) : int | null
       }
-      !! 69..76: type mismatch: expected int, got int | null
+      !! 69..76: expected `int`, found `int | null`
     }
     ");
 }
@@ -483,7 +483,7 @@ function f() -> null {
 "#,
     );
     assert!(
-        output.contains("unresolved name: unknown_name"),
+        output.contains("unresolved name: `unknown_name"),
         "Expected unresolved-name diagnostic from argument inference, got:\n{output}"
     );
 }
@@ -520,7 +520,7 @@ function f() -> int {
         let cb = null : null
         return cb?.(1) : null | !error
       }
-      !! 52..54: `never` is not a function — it cannot be called
+      !! 52..54: `never` is not a function and cannot be called
     }
     ");
 }
@@ -545,7 +545,7 @@ function f() -> null {
         xs.push("a") : int
         return null : null
       }
-      !! 70..73: type mismatch: expected int, got "a"
+      !! 70..73: expected `int`, found `"a"`
     }
     "#);
 }
@@ -568,7 +568,7 @@ function f() -> null {
     );
     // hir_ty keeps literal grain in mismatch payloads (ruled render family).
     assert!(
-        tir.contains("type mismatch: expected int, got \"hello\""),
+        tir.contains("expected `int`, found `\"hello\"`"),
         "expected `x.push(\"hello\")` to be rejected after `x = []`; got:\n{tir}"
     );
 }
@@ -609,7 +609,7 @@ class Money { cents: bigint }
 function pay(items: Money[] = [Money { cents: 1 }]) -> int { 0 }
 "#,
     );
-    let count = tir.matches("expected bigint, got 1").count();
+    let count = tir.matches("expected `bigint`, found `1`").count();
     assert_eq!(
         count, 1,
         "param-default element mismatch must be reported once; got {count}:\n{tir}"
@@ -711,7 +711,7 @@ function f() -> null {
         xs.push("a") : int
         return null : null
       }
-      !! 68..71: type mismatch: expected int, got "a"
+      !! 68..71: expected `int`, found `"a"`
     }
     "#);
 }
@@ -1170,7 +1170,7 @@ function f(xs: int[]) -> string {
       { : never
         return xs.push(1) : int
       }
-      !! 46..56: type mismatch: expected string, got int
+      !! 46..56: expected `string`, found `int`
     }
     ");
 }
@@ -1189,7 +1189,7 @@ function f(xs: int[]?) -> string {
       { : never
         return xs?.push?.(1) : int | null
       }
-      !! 47..60: type mismatch: expected string, got int | null
+      !! 47..60: expected `string`, found `int | null`
     }
     ");
 }
@@ -1353,7 +1353,7 @@ function f() -> int {
         "expected indexed assignment to sync the let binding type, got:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "did not expect indexed assignment establishment to produce a mismatch, got:\n{output}"
     );
 }
@@ -1381,7 +1381,7 @@ function f() -> int {
         "expected parent xs binding to be established by parent push, got:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "lambda-local container establishment should not affect parent xs, got:\n{output}"
     );
 }
@@ -1408,7 +1408,7 @@ function f() -> int {
         "expected xs to be established by the first push in the loop body, got:\n{output}"
     );
     assert!(
-        output.contains("type mismatch: expected string, got 1"),
+        output.contains("expected `string`, found `1`"),
         "post-loop push should be checked against the loop-established element type, got:\n{output}"
     );
 }
@@ -1454,7 +1454,7 @@ function f(value: A | B) -> int {
     );
 
     assert!(
-        output.contains("Or-pattern alternatives bind `x` with conflicting types"),
+        output.contains("or-pattern binding `x` has conflicting types"),
         "same or-pattern binding name with incompatible types should be rejected, got:\n{output}"
     );
 }
@@ -1484,7 +1484,7 @@ function f() -> int {
         "unknown let-pattern field should include typo suggestion, got:\n{output}"
     );
     assert!(
-        !output.contains("unresolved name: valeu"),
+        !output.contains("unresolved name: `valeu"),
         "unknown field pattern should not cascade into unresolved binding errors, got:\n{output}"
     );
 }
@@ -1575,7 +1575,7 @@ function f(items: Item[]) -> int {
         "unknown for-binding field should include typo suggestion, got:\n{output}"
     );
     assert!(
-        !output.contains("unresolved name: valeu"),
+        !output.contains("unresolved name: `valeu"),
         "for-binding unknown fields should not cascade into unresolved-name diagnostics, got:\n{output}"
     );
 }

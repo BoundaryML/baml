@@ -846,7 +846,7 @@ impl Walk<'_> {
             }
             Some(_) if names.len() > 1 => {
                 let resolved = resolve_path_at(self.db, self.file, range.start(), &names);
-                classify::classify_resolved(&resolved).unwrap_or_else(|| {
+                classify::classify_resolved(self.db, self.file, &resolved).unwrap_or_else(|| {
                     // An unresolved qualified leaf: a verified enum variant (the
                     // prefix resolves to an enum and the leaf is one of its
                     // variants) is an `enumMember` — e.g. `Direction.North` in a
@@ -929,7 +929,8 @@ fn classify_type_token(
         return class;
     }
     let resolved = resolve_name_at(db, file, offset, &Name::new(name));
-    classify::classify_resolved(&resolved).unwrap_or_else(|| plain(SemanticTokenType::Type))
+    classify::classify_resolved(db, file, &resolved)
+        .unwrap_or_else(|| plain(SemanticTokenType::Type))
 }
 
 #[cfg(test)]
@@ -1079,6 +1080,29 @@ function f(t: reflect.Type) -> reflect.Type {
                 "missing `{expected}` in:\n{rendered}"
             );
         }
+    }
+
+    /// An item is the package's own however it is spelled: only another
+    /// package's is flagged `defaultLibrary`.
+    #[test]
+    fn a_qualified_path_to_an_own_item_is_not_library() {
+        let (db, file) = test_db(
+            "class Point { x: int }\n\nfunction f(p: root.Point) -> baml.iter.Range { return p }\n",
+        );
+        let rendered = render(&db, file, semantic_tokens(&db, file));
+        for expected in [
+            "class          \"Point\"",
+            "class          [defaultLibrary] \"Range\"",
+        ] {
+            assert!(
+                rendered.contains(expected),
+                "missing `{expected}` in:\n{rendered}"
+            );
+        }
+        assert!(
+            !rendered.contains("[defaultLibrary] \"Point\""),
+            "`root.Point` is this package's:\n{rendered}"
+        );
     }
 
     /// The names the grammar admits in a keyword's spelling are names: a

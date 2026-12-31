@@ -4,21 +4,6 @@ This directory contains modular setup actions for the BAML project. Each action 
 
 ## Available Actions
 
-### setup-node
-Sets up Node.js with pnpm for the root workspace.
-
-```yaml
-- name: Setup Node.js
-  uses: ./.github/actions/setup-node
-  with:
-    node-version: '20'              # Optional, default: '20'
-    pnpm-version: '9.12.0'          # Optional, default: '9.12.0'
-    install-dependencies: 'true'     # Optional, default: 'true'
-    frozen-lockfile: 'true'          # Optional, default: 'true'
-    enable-turbo-cache: 'true'       # Optional, default: 'true'
-    turbo-cache-path: '.turbo'       # Optional, default: '.turbo'
-```
-
 ### setup-node2
 Sets up Node.js 24 with pnpm for the `typescript2/` workspace.
 
@@ -50,30 +35,6 @@ Exports `BAML_GIT_SHA`, the checked-out commit that `baml_artifact` stamps into 
 
 ```yaml
 - uses: ./.github/actions/export-build-fingerprint
-```
-
-### setup-python
-Sets up Python with optional uv package manager.
-
-```yaml
-- name: Setup Python
-  uses: ./.github/actions/setup-python
-  with:
-    python-version: '3.13'          # Optional, default: '3.13'
-    use-uv: 'false'                 # Optional, default: 'false'
-    cache: 'true'                   # Optional, default: 'true'
-```
-
-### setup-go
-Sets up Go with optional `protoc-gen-go` and `goimports`.
-
-```yaml
-- name: Setup Go
-  uses: ./.github/actions/setup-go
-  with:
-    go-version: '1.26.10'           # Optional
-    install-protoc-gen-go: 'true'   # Optional
-    cache: 'true'                   # Optional, default: 'true'
 ```
 
 ### setup-mise

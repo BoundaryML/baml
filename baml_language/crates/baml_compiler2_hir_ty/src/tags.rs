@@ -17,10 +17,9 @@ use baml_compiler2_ast::{
 };
 use baml_compiler2_hir::{
     body::{self, BodyOwnerId},
-    file_package::file_package,
     item_data::{class_data, class_tags, enum_data, enum_tags, function_tags},
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, LetLoc},
-    package::{lang_roots, path_head},
+    package::lang_roots,
 };
 use baml_type::{
     DeclName, FunctionParamTy, LoweringTy, Ty,
@@ -125,8 +124,7 @@ impl<'db> ResolvedTag<'db> {
         };
         let (owner, expr) =
             resolve_static_const_expr(db, self.owner, expr_id, &mut FxHashSet::default())?;
-        let owner_body = body::body(db, owner);
-        let expr_body = owner_body.expr_body()?;
+        let expr_body = body::body(db, owner)?;
         match &expr_body.exprs[expr] {
             Expr::Literal(Literal::String(s)) => Some(s.clone()),
             Expr::Template {
@@ -155,8 +153,7 @@ fn resolve_static_const_expr<'db>(
     expr_id: ExprId,
     visited_lets: &mut FxHashSet<LetLoc<'db>>,
 ) -> Option<(BodyOwnerId<'db>, ExprId)> {
-    let owner_body = body::body(db, owner);
-    let expr_body = owner_body.expr_body()?;
+    let expr_body = body::body(db, owner)?;
     match &expr_body.exprs[expr_id] {
         Expr::Block {
             stmts,
@@ -171,7 +168,7 @@ fn resolve_static_const_expr<'db>(
                 return None;
             }
             let let_owner = BodyOwnerId::Let(let_loc);
-            let root_expr = body::body(db, let_owner).expr_body()?.root_expr?;
+            let root_expr = body::body(db, let_owner)?.root_expr?;
             let mut value = resolve_static_const_expr(db, let_owner, root_expr, visited_lets)?;
             for segment in &path[base.written_segments()..] {
                 value = resolve_object_field(db, value, segment, visited_lets)?;
@@ -197,8 +194,7 @@ fn resolve_object_field<'db>(
     field_name: &Name,
     visited_lets: &mut FxHashSet<LetLoc<'db>>,
 ) -> Option<(BodyOwnerId<'db>, ExprId)> {
-    let owner_body = body::body(db, owner);
-    let Expr::Object { members, .. } = &owner_body.expr_body()?.exprs[object] else {
+    let Expr::Object { members, .. } = &body::body(db, owner)?.exprs[object] else {
         return None;
     };
     members.iter().rev().find_map(|member| match member {
@@ -435,9 +431,8 @@ pub fn mounted_tag_classes(
     out
 }
 
-fn resolve_tag_class<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    owner: BodyOwnerId<'db>,
+fn resolve_tag_class(
+    db: &dyn baml_compiler2_hir::Db,
     ctx: &LowerCtx<'_>,
     tag: &TagAttr,
 ) -> Result<DeclName, Box<TirTypeError>> {
@@ -445,19 +440,19 @@ fn resolve_tag_class<'db>(
     if tag.path.is_empty() {
         return Err(Box::new(TirTypeError::UnknownTag { path }));
     }
-    let pkg = file_package(db, owner.file(db));
-    let head = path_head(db, pkg.root, &pkg.namespace_path, &tag.path);
-    Err(Box::new(match ctx.lower_type_path(head, &tag.path) {
-        LoweringTy::Class(class, _) if class_is_generic(db, &class) => {
-            TirTypeError::TagGenericClassNotAllowed { tag: class }
-        }
-        LoweringTy::Class(class, _) => return Ok(class),
-        // The type `unknown` is one of the types that are no class.
-        LoweringTy::Error | LoweringTy::Unknown if path != "unknown" => {
-            TirTypeError::UnknownTag { path }
-        }
-        _ => TirTypeError::TagNotAClass { path },
-    }))
+    Err(Box::new(
+        match ctx.lower_type_path(ctx.path_head(&tag.path), &tag.path) {
+            LoweringTy::Class(class, _) if class_is_generic(db, &class) => {
+                TirTypeError::TagGenericClassNotAllowed { tag: class }
+            }
+            LoweringTy::Class(class, _) => return Ok(class),
+            // The type `unknown` is one of the types that are no class.
+            LoweringTy::Error | LoweringTy::Unknown if path != "unknown" => {
+                TirTypeError::UnknownTag { path }
+            }
+            _ => TirTypeError::TagNotAClass { path },
+        },
+    ))
 }
 
 /// Checks the tag lists of one declaration, whose argument expressions share
@@ -502,7 +497,7 @@ impl<'a, 'db> TagChecker<'a, 'db> {
         let mut seen: FxHashSet<DeclName> = FxHashSet::default();
 
         for tag in raw_tags {
-            let tag_class = match resolve_tag_class(db, self.owner, &ctx, tag) {
+            let tag_class = match resolve_tag_class(db, &ctx, tag) {
                 Ok(class) => class,
                 Err(error) => {
                     self.diagnostics.push((tag.path_span, *error));
@@ -726,8 +721,7 @@ impl<'db> ConstCheck<'db> {
         }
         self.lets.insert(let_loc, false);
         let owner = BodyOwnerId::Let(let_loc);
-        let owner_body = body::body(self.db, owner);
-        let is_const = owner_body.expr_body().is_some_and(|body| {
+        let is_const = body::body(self.db, owner).is_some_and(|body| {
             body.root_expr.is_some_and(|root| {
                 let inference = infer_body(self.db, owner);
                 self.is_const(body, inference, baml_type::contains_error, root)

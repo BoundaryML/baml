@@ -157,7 +157,7 @@ impl<'db> Completions<'db> {
     /// parameter, or a dependency package's name.
     pub(super) fn add_scope_name(&mut self, entry: &ScopeName<'_>) {
         let (kind, is_local, is_own_package) = match &entry.kind {
-            ScopeNameKind::Local { .. } => (CompletionKind::Local, true, false),
+            ScopeNameKind::Local => (CompletionKind::Local, true, false),
             ScopeNameKind::Item(def) => (definition_kind(def.kind()), false, true),
             // A generic parameter is the type-side analogue of a local:
             // the reader (or the item they are inside) just declared it.
@@ -168,7 +168,7 @@ impl<'db> Completions<'db> {
             ScopeNameKind::Item(def) => render::definition(self.db, self.file, def),
             // A local's type is the inferred one, which hover already
             // renders; the list stays quiet rather than restating a guess.
-            ScopeNameKind::Local { .. } | ScopeNameKind::GenericParam | ScopeNameKind::Package => {
+            ScopeNameKind::Local | ScopeNameKind::GenericParam | ScopeNameKind::Package => {
                 (None, None)
             }
         };

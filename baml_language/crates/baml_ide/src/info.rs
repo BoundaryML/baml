@@ -23,13 +23,11 @@
 //! - `ResolvedName::Item(Definition::Let(_))` — builds `TypeInfo::OtherItem`
 //!   with the kind label the binding was written as (`client` or `let`).
 //!
-//! - `ResolvedName::Local { definition_site: Some(Parameter(idx)) }` — builds
+//! - `ResolvedName::Local { definition_site: Parameter(idx) }` — builds
 //!   `TypeInfo::LocalVar` with the parameter type from `function_signature`.
 //!
-//! - `ResolvedName::Local { definition_site: Some(Statement(stmt_id)) }` — builds
+//! - `ResolvedName::Local { definition_site: Statement(stmt_id) }` — builds
 //!   `TypeInfo::LocalVar` with the binding type from `infer_scope_types`.
-//!
-//! - `ResolvedName::Builtin(def)` — same as the matching `Item` case above.
 //!
 //! - `ResolvedName::Unknown` or cursor not on a WORD token — returns `None`.
 
@@ -696,13 +694,8 @@ fn local_target_type_info(
             let func = match owner {
                 BodyOwnerId::Function(func) if binding.scope == owner_scope => func,
                 _ => {
-                    let bindings = &index.scope_bindings[binding.scope.index() as usize];
-                    let (name, _) = bindings
-                        .params
-                        .iter()
-                        .find(|(_, param_idx)| *param_idx == idx)?;
                     return Some(TypeInfo::LocalVar {
-                        name: name.as_str().to_string(),
+                        name: index.binding_name(binding)?.as_str().to_string(),
                         ty: render::PENDING_INFERENCE.to_string(),
                         is_let: false,
                         owner: None,
@@ -728,10 +721,8 @@ fn local_target_type_info(
                 owner: None,
             })
         }
-        BindingKind::Local(idx) => {
-            let local = index.scope_bindings[binding.scope.index() as usize]
-                .bindings
-                .get(idx as usize)?;
+        BindingKind::Local(_) => {
+            let local = index.local_binding(binding)?;
             // `bind_pattern` is the per-name identity inference keys binding
             // types on; the ancestor-scope walk keeps `PatId` lookups inside
             // the use-site's own arena.
@@ -1899,10 +1890,9 @@ pub(crate) fn collect_type_surface<'db>(
                                 .render_for(reader, method_sig_style()),
                             docstring: None,
                             location: None,
-                            is_instance:
-                                baml_compiler2_hir_ty::package_interface::exported_takes_self(
-                                    exported,
-                                ),
+                            is_instance: baml_compiler2_hir_ty::callable::callable_takes_self(
+                                db, func,
+                            ),
                         }
                     }
                 })

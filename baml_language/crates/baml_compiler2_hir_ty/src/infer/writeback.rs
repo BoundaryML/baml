@@ -1,5 +1,7 @@
 //! `finish`: settling the table and writing the result.
 
+use baml_type::interned::InterfaceVocabulary as _;
+
 use super::*;
 use crate::diagnostics::{
     DiagnosticLocation, RelatedLocation, RelatedNote, TirDiagnostic, TirTypeError,
@@ -865,7 +867,11 @@ impl<'db> InferenceContext<'db> {
                 ty: self.materialize_ty(value),
             });
         }
-        let bound = self.first_failing_blanket_bound(value, interface)?;
+        let bound = crate::impls::first_failing_bound(
+            &self.facts,
+            value,
+            &InferInterface::of_ty(interface)?,
+        )?;
         Some(TirTypeError::BlanketBoundNotSatisfied {
             value_type: self.materialize_ty(value),
             bound,
@@ -1078,16 +1084,21 @@ impl<'db> InferenceContext<'db> {
                 arg,
                 bound,
                 required_for,
-            } => TirDiagnostic {
-                related: self.required_for_notes(expr, &required_for),
-                ..TirDiagnostic::error(
-                    expr,
-                    TirTypeError::BoundedTypeArgNotConcrete {
-                        arg: self.plain_finalized(&arg),
-                        bound: Box::new([self.materialize_interface(&bound)]),
-                    },
-                )
-            },
+            } => {
+                let bound = bound.map_types(|ty| self.finalize_ty(ty).into_ty());
+                let bound = baml_type::Interface::try_from(&bound)
+                    .unwrap_or_else(|_| unreachable!("a finalized type is closed"));
+                TirDiagnostic {
+                    related: self.required_for_notes(expr, &required_for),
+                    ..TirDiagnostic::error(
+                        expr,
+                        TirTypeError::BoundedTypeArgNotConcrete {
+                            arg: self.plain_finalized(&arg),
+                            bound: Box::new([bound]),
+                        },
+                    )
+                }
+            }
             PendingDiag::QualifierNotInterface { expr, target } => TirDiagnostic::error(
                 expr,
                 TirTypeError::InvalidInterfaceUpcastTarget {
@@ -1175,7 +1186,7 @@ impl<'db> InferenceContext<'db> {
                 // Insertable source: an example naming a package this
                 // package cannot spell is no example.
                 let annotation_example =
-                    annotation_ty.and_then(|ty| vp.source_text(&example_ty(&ty)).ok());
+                    annotation_ty.and_then(|ty| vp.source_text(&example_ty(&ty)));
                 TirDiagnostic::error(
                     expr,
                     TirTypeError::GenericFunctionValueNotSpecialized {
@@ -1198,17 +1209,6 @@ impl<'db> InferenceContext<'db> {
                 kind,
             } => {
                 let value = self.plain_finalized(&value);
-                // The thrown type is final here, so this is where the remedy
-                // the label names can be computed rather than described.
-                let kind = match kind {
-                    ScopedTypeEscapeKind::Thrown { .. } => ScopedTypeEscapeKind::Thrown {
-                        relaxation: Some(nearest_scoped_relaxation(
-                            &value,
-                            RelaxationVariance::Covariant,
-                        )),
-                    },
-                    other => other,
-                };
                 TirDiagnostic::error(
                     at,
                     TirTypeError::ScopedTypeEscapesBlock { name, value, kind },
@@ -1586,7 +1586,7 @@ impl<'db> InferenceContext<'db> {
         if erased.has_error() {
             return self.canonicalize_unions(&erased);
         }
-        self.canonicalize_unions(&self.reduce_projections(&erased, PROJECTION_FINALIZE_FUEL))
+        self.canonicalize_unions(&self.reduce_projections(&erased))
     }
 
     fn finalize_in_place(&mut self, ty: &mut Ty) {
@@ -1599,7 +1599,7 @@ impl<'db> InferenceContext<'db> {
     /// written order instead of applying union set algebra.
     fn finalize_emission_ty(&mut self, ty: &Ty) -> ClosedTy {
         let erased = erase_infer(&self.table.resolve_completely(ty));
-        self.reduce_projections(&erased, PROJECTION_FINALIZE_FUEL)
+        self.reduce_projections(&erased)
     }
 
     /// A type with every union node's SPELLING normalized: members resolved,
@@ -1659,33 +1659,7 @@ impl<'db> InferenceContext<'db> {
     /// `(IntStore as Store).Item` finalizes as `int`. Targeted rather than
     /// full canonicalization, which would also expand nominal aliases;
     /// renders keep those by design.
-    pub(super) fn reduce_projections(&self, ty: &ClosedTy, fuel: u32) -> ClosedTy {
-        if fuel == 0 || !ty.has_projection() {
-            return ty.clone();
-        }
-        let rebuilt = ty.map_children(|child| self.reduce_projections(child, fuel));
-        // Node-local normalization (rustc's lazy normalize): a ground
-        // projection reduces through the oracle. The closed descent means
-        // the plain image is total; destructuring it hands the oracle its
-        // native vocabulary in one step.
-        if let InferTy::AssociatedTypeProjection { .. } = rebuilt.kind()
-            && let baml_type::Ty::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-                ..
-            } = rebuilt.to_plain()
-            && let baml_type::normalize::ProjectionStep::Reduced(step) =
-                baml_type::normalize::TypeContext::project(
-                    &self.facts,
-                    &base,
-                    &interface,
-                    &member,
-                    fuel,
-                )
-        {
-            return self.reduce_projections(&ClosedTy::from_plain(&step), fuel - 1);
-        }
-        rebuilt
+    pub(super) fn reduce_projections(&self, ty: &ClosedTy) -> ClosedTy {
+        crate::impls::reduce_written_projections(&self.facts, ty)
     }
 }

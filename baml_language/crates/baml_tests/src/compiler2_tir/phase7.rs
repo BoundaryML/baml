@@ -183,7 +183,7 @@ fn assignment_before_shadow_survives_scope_restore() {
         "outer assignment before inner shadow should remain visible after block:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "assignment before shadow should satisfy the int return type:\n{output}"
     );
 }
@@ -209,7 +209,7 @@ fn inner_declared_type_does_not_leak_after_shadow() {
         "outer declared type should be restored after inner typed shadow:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "inner declared type metadata should not constrain outer assignment:\n{output}"
     );
 }
@@ -233,7 +233,7 @@ fn assignment_uses_declared_type_after_narrowing() {
         "assignment should be checked against the declared optional type after narrowing:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "narrowed current type should not become the assignment contract:\n{output}"
     );
 }
@@ -308,7 +308,8 @@ function f(x: int?) -> int {
     );
     let output = render_tir(&db, file);
     assert!(
-        output.contains("return x : int | null") && output.contains("expected int, got int | null"),
+        output.contains("return x : int | null")
+            && output.contains("expected `int`, found `int | null`"),
         "captured local must not narrow across a condition:\n{output}"
     );
 }

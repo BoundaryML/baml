@@ -6,6 +6,7 @@
 //! Rewriting primitive cases to single instructions is MIR's job at
 //! lowering, invisible to inference.
 
+use baml_compiler2_hir::loc::DeclRef;
 use baml_type::{
     DeclName, Name,
     interned::{InferInterface, Ty},
@@ -169,24 +170,16 @@ pub fn operator_method<'db>(
 
     let goal = operator_goal(db, dispatch.interface, rhs.as_ref())?;
     if let Some(resolved) = resolve_impl(db, &lhs, &goal)
-        && let Some(baml_compiler2_hir::loc::DeclRef::Source(func)) =
-            resolved.provided_method(db, &method_name)
+        && let Some(DeclRef::Source(func)) = resolved.provided_method(db, &method_name)
     {
         return Some(func);
     }
 
     // The interface's own declaration: default body or required signature —
     // both are real function items on the interface.
-    let Some(baml_compiler2_hir::contributions::Definition::Interface(iface)) =
-        crate::facts::definition_of(db, &goal.name)
-    else {
-        return None;
-    };
-    baml_compiler2_hir::item_data::interface_data(db, iface)
-        .methods
-        .iter()
-        .copied()
-        .find(|&method| {
-            baml_compiler2_hir::item_data::function_data(db, method).name == method_name
-        })
+    let interface = crate::layout::interface_ref_of(db, &goal.name)?;
+    match crate::method_resolution::interface_method(db, interface, &method_name)? {
+        DeclRef::Source(func) => Some(func),
+        DeclRef::External(_) => None,
+    }
 }

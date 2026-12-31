@@ -947,33 +947,19 @@ fn impl_display_segment<'db>(
     db: &'db dyn crate::Db,
     impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
 ) -> String {
-    use baml_compiler2_hir::item_data::impl_block_data;
-    let block = impl_block_data(db, impl_loc);
-    let impl_params = baml_compiler2_hir_ty::lower::impl_frame(db, impl_loc);
-    let impl_bounds = baml_compiler2_hir_ty::lower::impl_generic_bounds(db, impl_loc);
-    let ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, impl_loc.file(db))
-        .with_frame(impl_params.clone())
-        .with_bounds(impl_bounds);
-    let iface_ty = ctx.lower_type_ref_at(
-        &block.type_refs,
-        block.interface_target,
-        baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
-    );
-    let iface_ty = baml_compiler2_hir_ty::lower::reject_holes(&iface_ty);
+    let head = baml_compiler2_hir_ty::impls::lower_impl_head(db, impl_loc);
     // Associated-type pins are excluded from the rendered identity.
-    let iface_ty = match &iface_ty {
-        baml_type::Ty::Interface(qtn, args, _pins) => {
-            baml_type::Ty::Interface(qtn.clone(), args.clone(), Box::default())
-        }
-        _ => iface_ty,
-    };
-    let target_ty = baml_compiler2_hir_ty::lower::impl_self_ty(db, impl_loc);
+    let iface_ty = head
+        .interface
+        .map_or_else(baml_type::Ty::error, |interface| {
+            baml_type::Ty::Interface(interface.name, interface.generics, Box::default())
+        });
     impl_segment(
         db,
         file_package(db, impl_loc.file(db)).root,
-        &target_ty,
+        &head.for_ty,
         &iface_ty,
-        &impl_params,
+        &baml_compiler2_hir_ty::lower::impl_frame(db, impl_loc),
     )
 }
 
@@ -1125,7 +1111,7 @@ pub fn is_io_function<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> bo
         return false;
     };
     matches!(
-        baml_compiler2_hir::body::function_body(db, func_loc).as_ref(),
+        baml_compiler2_hir::body::function_body(db, func_loc),
         FunctionBody::Builtin(baml_compiler2_ast::BuiltinKind::Io)
     )
 }
@@ -1289,7 +1275,7 @@ use baml_compiler2_ast::{
     UnaryOp as AstUnaryOp,
 };
 use baml_compiler2_hir::{
-    body::{BodyOwnerId, FunctionBody, LetBody, let_body},
+    body::{BodyOwnerId, FunctionBody, let_body},
     file_semantic_index,
     loc::{FunctionLoc, LetLoc},
     package::{is_precompiled_stdlib, lang_roots},
@@ -2959,11 +2945,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 );
             }
             if scope_id == root_scope {
-                for (name, param_idx) in &scope.params {
+                for (param_idx, name) in scope.params.iter().enumerate() {
                     assert!(
                         self.state
                             .binding_locals
-                            .contains_key(&BindingId::parameter(scope_id, *param_idx)),
+                            .contains_key(&BindingId::parameter(scope_id, param_idx)),
                         "lowering {} gave no local to parameter `{name}`",
                         self.interner
                             .inline_callee_short_name(self.builder.callee()),
@@ -3206,10 +3192,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         use baml_compiler2_hir_ty::interfaces::{
             Determination, MemberNamespace, determine_member_interface,
         };
-        let (determination, _) = determine_member_interface(
-            self.db,
-            baml_compiler2_hir::file_package::file_package(self.db, self.file).root,
-            self.facts.bounds(),
+        let viewer = baml_compiler2_hir::file_package::file_package(self.db, self.file).root;
+        let determination = determine_member_interface(
+            viewer,
+            self.hir_facts(),
             ty,
             None,
             member,
@@ -6136,9 +6122,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             ResolvedName::Item(def) => {
                 self.lower_item_ref(expr_id, def, dest)?;
             }
-            ResolvedName::Builtin(def) => {
-                self.lower_item_ref(expr_id, def, dest)?;
-            }
             ResolvedName::Local { .. } | ResolvedName::Unknown => {
                 // A name the checker typed that is no item and no local is a
                 // package path intermediate (`baml` in `baml.HttpMethod.Get`).
@@ -8111,7 +8094,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 self.scope_func_name.as_ref(),
             );
             match resolved {
-                ResolvedName::Builtin(Definition::Function(fl)) => Some(fl),
                 ResolvedName::Item(Definition::Function(fl)) => Some(fl),
                 _ => None,
             }
@@ -8159,7 +8141,7 @@ impl<'db> LoweringContext<'_, 'db> {
             AstExpr::MemberAccess { .. } => self.member_callee_func_loc(callee),
             _ => None,
         }?;
-        match baml_compiler2_hir::body::function_body(self.db, func_loc).as_ref() {
+        match baml_compiler2_hir::body::function_body(self.db, func_loc) {
             FunctionBody::Builtin(kind) => Some(*kind),
             _ => None,
         }
@@ -8735,7 +8717,7 @@ impl<'db> LoweringContext<'_, 'db> {
         match item {
             DeclRef::Source(func_loc) => {
                 let body = baml_compiler2_hir::body::function_body(self.db, func_loc);
-                matches!(body.as_ref(), FunctionBody::Builtin(BuiltinKind::Spawn))
+                matches!(body, FunctionBody::Builtin(BuiltinKind::Spawn))
                     .then_some(CallSiteBuiltinThunk::Spawn)
             }
             DeclRef::External(ext_fn) => {
@@ -9080,18 +9062,14 @@ impl<'db> LoweringContext<'_, 'db> {
                 .as_ref()
                 .map(|sm| sm.expr_span(base).start())
                 .unwrap_or_default();
-            match resolve_name_at_in_scope(
+            if let ResolvedName::Item(Definition::Function(func)) = resolve_name_at_in_scope(
                 self.db,
                 self.file,
                 span_start,
                 &segments[0],
                 self.scope_func_name.as_ref(),
             ) {
-                ResolvedName::Item(Definition::Function(func))
-                | ResolvedName::Builtin(Definition::Function(func)) => {
-                    return Some(DeclRef::Source(func));
-                }
-                _ => {}
+                return Some(DeclRef::Source(func));
             }
         }
         None
@@ -14555,7 +14533,7 @@ fn is_union_of_list_types(ty: &Tir2Ty) -> bool {
 /// without an initializer; `None` when the checker recorded no type, an
 /// internal error.
 pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) -> Option<RuntimeTy> {
-    if matches!(let_body(db, binding).as_ref(), LetBody::Missing) {
+    if let_body(db, binding).is_none() {
         return Some(RuntimeTy::Null);
     }
     let value = baml_compiler2_hir_ty::globals::global_value_type(db, binding)?;
@@ -14716,9 +14694,7 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
     tag: &baml_compiler2_hir_ty::tags::ResolvedTag<'db>,
     opt: crate::OptLevel,
 ) -> Result<MirFunction, MirInternalError> {
-    let owner_body = baml_compiler2_hir::body::body(db, tag.owner);
-    let expr_body = owner_body
-        .expr_body()
+    let expr_body = baml_compiler2_hir::body::body(db, tag.owner)
         .unwrap_or_else(|| unreachable!("a declaration's tags have an arena"));
     let tables = crate::inference_provider::InferenceTables::for_tag_owner(db, tag.owner)?;
     let mut ctx = LoweringContext::new(db, interner, func_id, tag.owner, tables, expr_body, opt);
@@ -14800,35 +14776,30 @@ fn lower_let_body_impl<'db>(
     let_loc: LetLoc<'db>,
     opt: crate::OptLevel,
 ) -> Result<(MirFunctionBody, Vec<MirFunction>), MirInternalError> {
-    let body = let_body(db, let_loc);
-
-    let expr_body = match body.as_ref() {
-        LetBody::Expr(expr_body) => expr_body,
-        LetBody::Missing => {
-            // No initializer: `_0 = const null`, declared `null`.
-            let mut block = BasicBlock::new(BlockId(0));
-            block.statements.push(Statement {
-                kind: StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value: Rvalue::Use(Operand::Constant(Constant::Null)),
-                },
-                span: None,
-            });
-            block.terminator = Some(Terminator::Return);
-            let body = MirFunctionBody {
-                blocks: vec![block],
-                entry: BlockId(0),
-                captures: Vec::new(),
-                locals: vec![LocalDecl {
-                    name: Some(Name::new("_0")),
-                    ty: crate::RuntimeTy::Null,
-                    is_captured: false,
-                    maybe_omitted: false,
-                    checked_unknown: false,
-                }],
-            };
-            return Ok((body, Vec::new()));
-        }
+    let Some(expr_body) = let_body(db, let_loc) else {
+        // No initializer: `_0 = const null`, declared `null`.
+        let mut block = BasicBlock::new(BlockId(0));
+        block.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Use(Operand::Constant(Constant::Null)),
+            },
+            span: None,
+        });
+        block.terminator = Some(Terminator::Return);
+        let body = MirFunctionBody {
+            blocks: vec![block],
+            entry: BlockId(0),
+            captures: Vec::new(),
+            locals: vec![LocalDecl {
+                name: Some(Name::new("_0")),
+                ty: crate::RuntimeTy::Null,
+                is_captured: false,
+                maybe_omitted: false,
+                checked_unknown: false,
+            }],
+        };
+        return Ok((body, Vec::new()));
     };
     let tables = crate::inference_provider::InferenceTables::for_let(db, let_loc)?;
     let mut ctx = LoweringContext::new(
@@ -14901,7 +14872,7 @@ pub(crate) fn lower_function_direct<'db>(
         .params
         .len();
 
-    match body.as_ref() {
+    match body {
         FunctionBody::Expr(expr_body) => {
             let tables = crate::inference_provider::InferenceTables::for_function(db, func_loc)?;
             let mut ctx = LoweringContext::new(

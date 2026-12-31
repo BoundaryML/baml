@@ -1,7 +1,7 @@
 //! HIR2 per-file diagnostics.
 //!
 //! These are produced during `SemanticIndexBuilder::build()` and stored in
-//! `FileSemanticIndex::extra`. They use `TextRange` (not `Span`) because
+//! `FileSemanticIndex::diagnostics`. They use `TextRange` (not `Span`) because
 //! the file is known from context. Conversion to the shared `Diagnostic`
 //! type happens lazily via `to_diagnostic(file_id)`.
 

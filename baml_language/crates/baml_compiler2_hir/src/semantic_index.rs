@@ -137,8 +137,8 @@ pub struct LocalBinding {
 pub struct ScopeBindings {
     /// Let-bindings in this scope, in source order.
     pub bindings: Vec<LocalBinding>,
-    /// Parameters (for Function/Lambda scopes).
-    pub params: Vec<(Name, usize)>, // (name, param_index)
+    /// Parameter names in order (for Function/Lambda scopes).
+    pub params: Vec<Name>,
     /// Variables captured from ancestor scopes (for Lambda scopes only).
     /// The binding tells apart declarations that shadow each other. In order
     /// of first reference.
@@ -281,8 +281,8 @@ impl FileSemanticIndex<'_> {
                 let locals = locals
                     .filter(move |(_, binding)| binding.visible_from <= at_offset)
                     .map(move |(idx, binding)| (&binding.name, BindingId::local(id, idx)));
-                let params = scope.params.iter();
-                locals.chain(params.map(move |(name, idx)| (name, BindingId::parameter(id, *idx))))
+                let params = scope.params.iter().enumerate();
+                locals.chain(params.map(move |(idx, name)| (name, BindingId::parameter(id, idx))))
             })
     }
 
@@ -304,11 +304,25 @@ impl FileSemanticIndex<'_> {
         scope.bindings.get(idx as usize)
     }
 
-    /// Where `binding_id` was defined.
-    pub(crate) fn definition_site(&self, binding_id: BindingId) -> Option<DefinitionSite> {
+    /// The name `binding_id` was declared under.
+    pub fn binding_name(&self, binding_id: BindingId) -> Option<&Name> {
         match binding_id.kind {
-            BindingKind::Local(_) => self.local_binding(binding_id).map(|local| local.site),
-            BindingKind::Parameter(idx) => Some(DefinitionSite::Parameter(idx)),
+            BindingKind::Local(_) => self.local_binding(binding_id).map(|local| &local.name),
+            BindingKind::Parameter(idx) => {
+                let scope = self.scope_bindings.get(binding_id.scope.index() as usize)?;
+                scope.params.get(idx)
+            }
+        }
+    }
+
+    /// Where `binding_id`, a binding of this file, was defined.
+    pub(crate) fn definition_site(&self, binding_id: BindingId) -> DefinitionSite {
+        match binding_id.kind {
+            BindingKind::Local(idx) => {
+                let scope = &self.scope_bindings[binding_id.scope.index() as usize];
+                scope.bindings[idx as usize].site
+            }
+            BindingKind::Parameter(idx) => DefinitionSite::Parameter(idx),
         }
     }
 
