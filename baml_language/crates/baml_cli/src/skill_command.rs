@@ -209,13 +209,16 @@ const OLD_SKILLS_DIR: &str = "baml-old_skills";
 fn install_skill(root: &Path, content: &str) -> Result<()> {
     for dir in SKILLS_DIRS {
         let skills_dir = root.join(dir);
-        let next = skills_dir.join(format!(".baml-skill-add-{}", process::id()));
-        let installed =
-            write_skill(&next, content).and_then(|()| replace_skill(&skills_dir, &next));
-        if installed.is_err() {
-            let _ = fs::remove_dir_all(&next);
-        }
-        installed?;
+        fs::create_dir_all(&skills_dir)
+            .with_context(|| format!("failed to create {}", skills_dir.display()))?;
+        // A new folder, so nothing already in the project redirects the write.
+        let staging = tempfile::Builder::new()
+            .prefix(".baml-skill-add-")
+            .tempdir_in(&skills_dir)
+            .with_context(|| format!("failed to write to {}", skills_dir.display()))?;
+        let next = staging.path().join(SKILL_NAME);
+        write_skill(&next, content)?;
+        replace_skill(&skills_dir, &next)?;
     }
     Ok(())
 }

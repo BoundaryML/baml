@@ -224,7 +224,9 @@ fn update_config(
 
     let serialized = toml::to_string_pretty(&config).map_err(io::Error::other)?;
     // Write through a symlink, such as one into a dotfiles repository.
-    let target = fs::canonicalize(&path).unwrap_or(path);
+    let target = fs::canonicalize(&path)
+        .or_else(|_| fs::read_link(&path).map(|missing| home.join(missing)))
+        .unwrap_or(path);
     let mut file = tempfile::NamedTempFile::new_in(target.parent().unwrap_or(home))?;
     file.write_all(serialized.as_bytes())?;
     file.persist(&target)?;
@@ -629,12 +631,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dotfiles = tempfile::tempdir().unwrap();
         let target = dotfiles.path().join("telemetry.toml");
-        fs::write(&target, "enabled = true\n").unwrap();
         std::os::unix::fs::symlink(&target, config_path_in(home.path())).unwrap();
 
-        set_enabled_in(home.path(), false).unwrap();
-        assert!(config_path_in(home.path()).is_symlink());
-        assert!(!read_config(&target).unwrap().unwrap().enabled);
+        // The first write creates the file the link names, the second replaces it.
+        for enabled in [true, false] {
+            set_enabled_in(home.path(), enabled).unwrap();
+            assert!(config_path_in(home.path()).is_symlink());
+            assert_eq!(read_config(&target).unwrap().unwrap().enabled, enabled);
+        }
     }
 
     /// The fields `TELEMETRY.md` discloses, and no others.
