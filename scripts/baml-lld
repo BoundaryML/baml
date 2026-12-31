@@ -41,13 +41,25 @@ MUSL_LICENSE = ROOT / "release" / "musl-COPYRIGHT.txt"
 # Must be at least the LLVM version of the pinned rustc (`rustc -vV`): the
 # wasm32 runtime archives are LLVM bitcode, which older readers reject.
 LLVM_VERSION = "23.1.8"
-LLVM_SHA256 = "3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433"
-LLVM_URL = (
-    "https://github.com/llvm/llvm-project/releases/download/"
-    f"llvmorg-{LLVM_VERSION}/llvm-project-{LLVM_VERSION}.src.tar.xz"
-)
+# Release tarballs and their SHA-256. rustup's rust-lld reads zlib and zstd
+# debug sections, so user C objects may carry them.
+SOURCES = {
+    "llvm": (
+        "https://github.com/llvm/llvm-project/releases/download/"
+        f"llvmorg-{LLVM_VERSION}/llvm-project-{LLVM_VERSION}.src.tar.xz",
+        "3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433",
+    ),
+    "zlib": (
+        "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+        "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+    ),
+    "zstd": (
+        "https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz",
+        "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8",
+    ),
+}
 # lld and LLVMSupport include headers from `libunwind` and `libc`; neither is built.
-SOURCE_DIRS = ("cmake", "libc", "libunwind", "lld", "llvm", "third-party")
+LLVM_DIRS = ("cmake", "libc", "libunwind", "lld", "llvm", "third-party")
 
 ALPINE_IMAGE = "alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2"
 ALPINE_PACKAGES = (
@@ -78,8 +90,9 @@ CMAKE_OPTIONS = {
     "LLVM_ENABLE_LIBEDIT": "OFF",
     "LLVM_ENABLE_LIBXML2": "OFF",
     "LLVM_ENABLE_PLUGINS": "OFF",
-    "LLVM_ENABLE_ZLIB": "OFF",
-    "LLVM_ENABLE_ZSTD": "OFF",
+    "LLVM_ENABLE_ZLIB": "FORCE_ON",
+    "LLVM_ENABLE_ZSTD": "FORCE_ON",
+    "LLVM_USE_STATIC_ZSTD": "ON",
     "LLVM_INCLUDE_BENCHMARKS": "OFF",
     "LLVM_INCLUDE_DOCS": "OFF",
     "LLVM_INCLUDE_EXAMPLES": "OFF",
@@ -121,31 +134,38 @@ def run(command: List[str], **kwargs) -> None:
     subprocess.run(command, check=True, **kwargs)
 
 
-def fetch_source(work: Path) -> Path:
-    archive = work / LLVM_URL.rsplit("/", 1)[1]
+def fetch_source(name: str, work: Path) -> Path:
+    """Download, verify and unpack one of SOURCES into work/<name>."""
+    url, sha256 = SOURCES[name]
+    archive = work / url.rsplit("/", 1)[1]
     if not archive.is_file():
-        print(f"downloading {LLVM_URL}", flush=True)
+        print(f"downloading {url}", flush=True)
         partial = archive.with_suffix(".part")
-        with urllib.request.urlopen(LLVM_URL) as response, partial.open("wb") as out:
+        with urllib.request.urlopen(url) as response, partial.open("wb") as out:
             shutil.copyfileobj(response, out)
         partial.replace(archive)
     digest = hashlib.sha256()
     with archive.open("rb") as source:
         for chunk in iter(lambda: source.read(1 << 20), b""):
             digest.update(chunk)
-    if digest.hexdigest() != LLVM_SHA256:
+    if digest.hexdigest() != sha256:
         archive.unlink()
-        raise SystemExit(f"{archive.name}: sha256 is {digest.hexdigest()}, expected {LLVM_SHA256}")
+        raise SystemExit(f"{archive.name}: sha256 is {digest.hexdigest()}, expected {sha256}")
 
-    src = work / "src"
+    src = work / name
     if src.exists():
         shutil.rmtree(src)
-    prefix = archive.name[: -len(".tar.xz")]
     with tarfile.open(archive) as tar:
         for member in tar:
-            root, _, rest = member.name.partition("/")
-            top = rest.split("/", 1)[0]
-            if root != prefix or top not in SOURCE_DIRS or "/test/" in rest or "/unittests/" in rest:
+            _, _, rest = member.name.partition("/")
+            if not rest:
+                continue
+            if name == "llvm" and (
+                rest.split("/", 1)[0] not in LLVM_DIRS or "/test/" in rest or "/unittests/" in rest
+            ):
+                continue
+            # Windows cannot create links without extra rights, and no build input is one.
+            if member.issym() or member.islnk():
                 continue
             member.name = rest
             if sys.version_info >= (3, 12):
@@ -155,10 +175,10 @@ def fetch_source(work: Path) -> Path:
     return src
 
 
-def platform_options(target: str, src: Path) -> dict:
+def platform_options(target: str, work: Path) -> dict:
     arch = target.split("-")[0]
     if "linux" in target:
-        prefix_map = f"-ffile-prefix-map={src}=llvm-project"
+        prefix_map = f"-ffile-prefix-map={work}=."
         return {
             "CMAKE_C_COMPILER": "clang",
             "CMAKE_CXX_COMPILER": "clang++",
@@ -184,6 +204,7 @@ def platform_options(target: str, src: Path) -> dict:
         "CMAKE_C_COMPILER": "cl",
         "CMAKE_CXX_COMPILER": "cl",
         "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
+        "CMAKE_POLICY_DEFAULT_CMP0091": "NEW",
         "LLVM_DEFAULT_TARGET_TRIPLE": target,
     }
 
@@ -207,17 +228,43 @@ def msvc_environment(target: str) -> Dict[str, str]:
 
 def build_here(target: str, work: Path, out: Path) -> None:
     env = msvc_environment(target) if "windows" in target else None
-    src = fetch_source(work)
-    build = work / "build"
-    if build.exists():
-        shutil.rmtree(build)
-    options = {**CMAKE_OPTIONS, **platform_options(target, src)}
-    run(
-        ["cmake", "-G", "Ninja", "-S", str(src / "llvm"), "-B", str(build)]
-        + [f"-D{key}={value}" for key, value in options.items()],
-        env=env,
+    platform_flags = platform_options(target, work)
+
+    def cmake(name: str, source: str, options: Dict[str, str], goal: str) -> Path:
+        tree = work / f"build-{name}"
+        if tree.exists():
+            shutil.rmtree(tree)
+        configure = ["cmake", "-G", "Ninja", "-S", str(work / name / source), "-B", str(tree)]
+        run([*configure, *(f"-D{k}={v}" for k, v in {**platform_flags, **options}.items())], env=env)
+        run(["cmake", "--build", str(tree), "--target", goal], env=env)
+        return tree
+
+    prefix = work / "prefix"
+    if prefix.exists():
+        shutil.rmtree(prefix)
+    library = {"CMAKE_BUILD_TYPE": "Release", "CMAKE_INSTALL_PREFIX": str(prefix), "CMAKE_INSTALL_LIBDIR": "lib"}
+    for name in SOURCES:
+        fetch_source(name, work)
+    cmake("zlib", ".", {**library, "ZLIB_BUILD_SHARED": "OFF", "ZLIB_BUILD_TESTING": "OFF"}, "install")
+    cmake(
+        "zstd",
+        "build/cmake",
+        {**library, "ZSTD_BUILD_SHARED": "OFF", "ZSTD_BUILD_PROGRAMS": "OFF", "ZSTD_BUILD_TESTS": "OFF"},
+        "install",
     )
-    run(["cmake", "--build", str(build), "--target", "lld"], env=env)
+    # The static zlib is named differently on Windows.
+    (zlib,) = (p for p in (prefix / "lib").iterdir() if p.suffix in (".a", ".lib") and "zstd" not in p.name)
+    build = cmake(
+        "llvm",
+        "llvm",
+        {
+            **CMAKE_OPTIONS,
+            "CMAKE_PREFIX_PATH": str(prefix),
+            "ZLIB_INCLUDE_DIR": str(prefix / "include"),
+            "ZLIB_LIBRARY": str(zlib),
+        },
+        "lld",
+    )
 
     exe = out / "bin" / exe_name(target)
     exe.parent.mkdir(parents=True, exist_ok=True)
@@ -230,6 +277,7 @@ def build_here(target: str, work: Path, out: Path) -> None:
         run(["strip", "-x", str(exe)])
         run(["codesign", "--force", "--sign", "-", str(exe)])
 
+
 def license_header(source: Path) -> str:
     """The first block comment that carries a copyright line."""
     for comment in re.findall(r"/\*.*?\*/", source.read_text(encoding="utf-8"), re.DOTALL):
@@ -238,7 +286,8 @@ def license_header(source: Path) -> str:
     raise SystemExit(f"{source} no longer starts with a copyright notice")
 
 
-def write_licenses(target: str, src: Path, out: Path) -> None:
+def write_licenses(target: str, work: Path, out: Path) -> None:
+    src = work / "llvm"
     support = src / "llvm" / "lib" / "Support"
     sections = [
         ("LLVM, lld, libc++, libc++abi, libunwind and compiler-rt", (src / "llvm" / "LICENSE.TXT").read_text(encoding="utf-8")),
@@ -247,10 +296,12 @@ def write_licenses(target: str, src: Path, out: Path) -> None:
         ("BLAKE3 (LLVMSupport)", (support / "BLAKE3" / "LICENSE").read_text(encoding="utf-8")),
         ("xxHash (LLVMSupport)", license_header(support / "xxhash.cpp")),
         ("Unicode conversions (LLVMSupport)", license_header(support / "ConvertUTF.cpp")),
+        ("zlib", (work / "zlib" / "LICENSE").read_text(encoding="utf-8")),
+        ("Zstandard", (work / "zstd" / "LICENSE").read_text(encoding="utf-8")),
     ]
     if "linux" in target:
         sections.append(("musl libc", MUSL_LICENSE.read_text(encoding="utf-8")))
-    text = f"baml-lld is LLVM's lld {LLVM_VERSION}, built from {LLVM_URL}\nwithout source changes. It contains:\n"
+    text = f"baml-lld is LLVM's lld {LLVM_VERSION}, built from {SOURCES['llvm'][0]}\nwithout source changes. It contains:\n"
     for title, body in sections:
         text += f"\n{'=' * 78}\n{title}\n{'=' * 78}\n\n{body.strip()}\n"
     path = out / "licenses" / "baml-lld.txt"
@@ -281,7 +332,7 @@ def build(target: str, work: Path, out: Path) -> None:
         build_here(target, work.resolve(), out.resolve())
     # The inner container run leaves this to the host, which has the checkout.
     if not os.environ.get("BAML_LLD_IN_CONTAINER"):
-        write_licenses(target, work / "src", out)
+        write_licenses(target, work, out)
         check(out, target)
 
 
@@ -422,7 +473,14 @@ def smoke(root: Path, target: str) -> None:
             if link_target.startswith("wasm32"):
                 # The shipped wasm32 archives are bitcode, so this link must run LTO.
                 compile_command.append("-Clinker-plugin-lto")
-            run([*compile_command, "--target", link_target, "-o", str(obj), str(source)])
+            if "linux" in link_target:
+                # C compilers may compress ELF debug sections; rustc can stand in for one.
+                compression = "zlib" if link_target.startswith("x86_64") else "zstd"
+                compile_command += ["-g", f"-Zdebuginfo-compression={compression}"]
+            run(
+                [*compile_command, "--target", link_target, "-o", str(obj), str(source)],
+                env={**os.environ, "RUSTC_BOOTSTRAP": "1"},
+            )
             if link_target.startswith("wasm32") and obj.read_bytes()[:4] != b"BC\xc0\xde":
                 raise SystemExit("error: rustc did not emit bitcode for the wasm32 LTO link")
             output = [f"/out:{linked}"] if "windows" in link_target else ["-o", str(linked)]
