@@ -1853,7 +1853,15 @@ impl MapOpDriver {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(res) => {
                         if w.has_exception() {
-                            return DriverStep::Done(Value::NULL);
+                            return DriverStep::Done(match self.kind {
+                                MapOpKind::Has => Value::boolean(false),
+                                MapOpKind::GetOpt | MapOpKind::RemoveOpt => Value::OMITTED,
+                                MapOpKind::GetOrNull
+                                | MapOpKind::Remove
+                                | MapOpKind::Get
+                                | MapOpKind::SetReturningPrev
+                                | MapOpKind::GetOrInsert => Value::NULL,
+                            });
                         }
                         match res {
                             Ok(hash) => {

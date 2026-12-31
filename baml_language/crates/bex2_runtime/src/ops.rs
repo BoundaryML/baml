@@ -3504,10 +3504,12 @@ fn run_sync_map_opt_fallback(
     map: Value,
     key: Value,
 ) -> Result<Option<Value>, String> {
-    let had_exc = w.has_exception();
+    if w.has_exception() {
+        return Err("cannot run map operation while an exception is pending".to_string());
+    }
     match crate::resumable::map_op_sync_fallback(w, kind, map, key, Value::NULL) {
         Ok(v) => {
-            if !had_exc && let Some((exc, _ctx)) = w.take_exception() {
+            if let Some((exc, _ctx)) = w.take_exception() {
                 let msg = unsafe { format_value_to_string(w, exc) }
                     .unwrap_or_else(|| "map operation failed".to_string());
                 return Err(msg);

@@ -5891,4 +5891,37 @@ fn map_get_opt_and_try_remove_handle_structural_nested_map_keys() {
     let removed_again = unsafe { bex2_runtime::ops::map_try_remove(&mut worker, om, k2_val) }
         .expect("second removal must succeed");
     assert!(removed_again.is_none());
+
+    // Re-insert `k1 -> 42`, raise a pending exception, and verify fallback
+    // rejects without falsely reporting `Some(NULL)` or clearing the exception.
+    unsafe {
+        let om = worker.get_root(r_outer);
+        let key = worker.get_root(r_k1);
+        map_set(&mut worker, om, key, Value::int(42));
+    }
+    worker.throw_panic(bex2_abi::RtPanic::UserPanic("preexisting"));
+    let (om, k2_val) = (worker.get_root(r_outer), worker.get_root(r_k2));
+    assert!(
+        unsafe { bex2_runtime::ops::map_get_opt(&mut worker, om, k2_val) }.is_err(),
+        "pending exception must prevent fallback lookup from reporting Some(NULL)"
+    );
+    assert!(
+        worker.has_exception(),
+        "pending exception must be preserved on worker"
+    );
+    let (om, k2_val) = (worker.get_root(r_outer), worker.get_root(r_k2));
+    assert!(
+        unsafe { bex2_runtime::ops::map_try_remove(&mut worker, om, k2_val) }.is_err(),
+        "pending exception must prevent fallback removal from reporting Some(NULL)"
+    );
+    assert!(
+        worker.has_exception(),
+        "pending exception must be preserved on worker"
+    );
+    let _ = worker.take_exception();
+    // Entry must still be intact after the aborted removal.
+    let (om, k2_val) = (worker.get_root(r_outer), worker.get_root(r_k2));
+    let still_there = unsafe { bex2_runtime::ops::map_get_opt(&mut worker, om, k2_val) }
+        .expect("lookup after clearing exception must succeed");
+    assert_eq!(still_there.and_then(Value::as_int), Some(42));
 }
