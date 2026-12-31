@@ -325,10 +325,10 @@ pub(super) fn complete(project: &Home) -> Result<HomeManifest> {
     }
     // A package that was renamed or removed leaves its crates behind. Anything
     // that baml did not write stays.
+    let outside = project.outside().iter().map(OutsidePackage::types_crate);
+    let used: Vec<String> = manifest.generated.iter().cloned().chain(outside).collect();
     for path in entries_in(&folder)? {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let outside = project.outside().iter().map(OutsidePackage::types_crate);
-        let used: Vec<String> = manifest.generated.iter().cloned().chain(outside).collect();
         let is_used = used
             .iter()
             .any(|types| *types == name || connectors_of_types_crate(types) == name);

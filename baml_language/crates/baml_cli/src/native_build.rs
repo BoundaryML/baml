@@ -190,13 +190,12 @@ impl<'db> Program<'db> {
         } = self;
         let triple = config.target_triple;
         let runtime_lib = match artifact {
-            Artifact::Executable => {
+            Artifact::Executable | Artifact::Wasm { .. } => {
                 native_link::resolve_runtime_lib(config.runtime_lib, triple, config.ignore_env)?
             }
             Artifact::SharedLibrary { boundary_lib, .. } => {
                 native_link::resolve_boundary_lib(*boundary_lib, config.runtime_lib, triple)?
             }
-            Artifact::Wasm { .. } => native_link::resolve_wasm_runtime_lib(config.runtime_lib)?,
         };
         let output_kind = match artifact {
             Artifact::SharedLibrary { .. } => NativeOutputKind::SharedLibrary,
@@ -292,8 +291,8 @@ impl<'db> Program<'db> {
                     config.ignore_env,
                 )?;
                 if object.reaches_runtime_compile {
-                    std_libs.push(native_link::resolve_native_compiler_lib(
-                        &runtime_lib,
+                    std_libs.push(native_link::resolve_compiler_lib(
+                        runtime_lib.parent(),
                         triple,
                         config.ignore_env,
                     )?);

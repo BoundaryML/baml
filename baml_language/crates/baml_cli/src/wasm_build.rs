@@ -63,55 +63,27 @@ pub(crate) fn convert_pack_mode(
     }
 }
 
-/// Creates a unique staging file in `parent` using the OS kernel's native
-/// `open(O_CREAT | O_EXCL, mode)` umask filtering (`0o777` for executables,
-/// `0o666` for regular files) so restrictive process umasks (e.g. `077`) are
-/// always honored without ever broadening permissions via `chmod`.
+/// Creates a staging file in `parent` with the permissions that the user's
+/// umask gives a new file, where `tempfile` alone makes it private.
 pub(crate) fn create_umask_temp_file(
     parent: &Path,
     prefix: &str,
     suffix: &str,
     executable: bool,
 ) -> Result<(fs::File, tempfile::TempPath)> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let pid = std::process::id();
-    let base_ns = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64);
-
-    for _ in 0..64 {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let name = format!("{prefix}{pid}-{:x}-{n}{suffix}", base_ns ^ (n << 16));
-        let path = parent.join(name);
-        let mut opts = fs::OpenOptions::new();
-        opts.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(if executable { 0o777 } else { 0o666 });
-        }
-        let _ = executable;
-        match opts.open(&path) {
-            Ok(file) => {
-                let tp = tempfile::TempPath::try_from_path(&path).with_context(|| {
-                    format!("failed to register staging temp path {}", path.display())
-                })?;
-                return Ok((file, tp));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(e).with_context(|| {
-                    format!("failed to create staging file in {}", parent.display())
-                });
-            }
-        }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix).suffix(suffix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if executable { 0o777 } else { 0o666 };
+        builder.permissions(fs::Permissions::from_mode(mode));
     }
-    anyhow::bail!(
-        "failed to allocate unique staging filename in {}",
-        parent.display()
-    )
+    let _ = executable;
+    let file = builder
+        .tempfile_in(parent)
+        .with_context(|| format!("failed to create staging file in {}", parent.display()))?;
+    Ok(file.into_parts())
 }
 
 pub(crate) fn stage_temp_file(
@@ -127,16 +99,9 @@ pub(crate) fn stage_temp_file(
     Ok(temp_path)
 }
 
-/// Stable 64-bit FNV-1a hash used to keep publish lock filenames short and
-/// bounded regardless of output stem length (avoiding `ENAMETOOLONG` on
-/// 255-byte component filesystems).
-/// Publishes a group of staged files into their final destinations atomically
-/// with rollback and cross-process serialization: a single exclusive lock file
-/// per output directory prevents overlapping `pack --wasm` writers (including
-/// case-variant filenames such as `Tool.mjs` and `tool.mjs` on case-insensitive
-/// filesystems) from interleaving companions from different generations, and if
-/// any companion cannot be installed (e.g. a directory occupies its target
-/// path), previously published companions are restored.
+/// Keeps other `baml build --wasm` runs from writing to `parent` until the file
+/// is dropped. One lock per folder also covers names that differ only in case
+/// (`Tool.mjs` and `tool.mjs`), which some filesystems treat as one.
 fn lock_pack_output_dir(parent: &Path) -> Result<fs::File> {
     let lock_path = parent.join(".baml-pack-wasm.lock");
     let lock_file = fs::OpenOptions::new()
@@ -152,6 +117,8 @@ fn lock_pack_output_dir(parent: &Path) -> Result<fs::File> {
     Ok(lock_file)
 }
 
+/// Moves every staged file to its destination, or none: if one cannot be
+/// installed, the files that were replaced before it are put back.
 pub(crate) fn publish_staged_files(
     parent: &Path,
     items: Vec<(PathBuf, tempfile::TempPath)>,
@@ -167,123 +134,80 @@ pub(crate) fn publish_staged_files(
             );
         }
     }
-    // Keep track of (dst, optional backup path) for rollback without ever
-    // removing an existing file or symlink before its replacement is atomically
-    // renamed over it.
-    let mut published: Vec<(PathBuf, Option<PathBuf>)> = Vec::with_capacity(items.len());
-    let mut backups_to_clean: Vec<PathBuf> = Vec::new();
-    let result: Result<()> = (|| {
-        for (dst, staged) in items {
-            let backup = match fs::symlink_metadata(&dst) {
-                Ok(meta) => {
-                    let b = tempfile::Builder::new()
-                        .prefix(".baml-backup-")
-                        .tempfile_in(parent)
-                        .with_context(|| {
-                            format!("failed to create backup slot in {}", parent.display())
-                        })?
-                        .into_temp_path();
-                    let b_path = b.to_path_buf();
-                    drop(b);
-                    #[cfg(unix)]
-                    if meta.file_type().is_symlink() {
-                        let target = fs::read_link(&dst).with_context(|| {
-                            format!("failed to read existing symlink {}", dst.display())
-                        })?;
-                        // Materialize the backup symlink in `parent` upfront so
-                        // rollback can atomically rename it over `dst` without
-                        // unlinking `dst` first.
-                        std::os::unix::fs::symlink(&target, &b_path).with_context(|| {
-                            format!(
-                                "failed to back up existing symlink {} before replacing",
-                                dst.display()
-                            )
-                        })?;
-                    } else if fs::hard_link(&dst, &b_path).is_err() {
-                        if let Err(e) = fs::copy(&dst, &b_path) {
-                            let _ = fs::remove_file(&b_path);
-                            return Err(e).with_context(|| {
-                                format!(
-                                    "failed to back up existing {} before replacing",
-                                    dst.display()
-                                )
-                            });
-                        }
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        let _ = meta;
-                        if fs::hard_link(&dst, &b_path).is_err() {
-                            if let Err(e) = fs::copy(&dst, &b_path) {
-                                let _ = fs::remove_file(&b_path);
-                                return Err(e).with_context(|| {
-                                    format!(
-                                        "failed to back up existing {} before replacing",
-                                        dst.display()
-                                    )
-                                });
-                            }
-                        }
-                    }
-                    backups_to_clean.push(b_path.clone());
-                    Some(b_path)
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => {
-                    return Err(anyhow!(
-                        "failed to inspect existing output {}: {e}",
-                        dst.display()
-                    ));
-                }
-            };
-            if let Err(e) = staged.persist(&dst) {
-                return Err(anyhow!("failed to persist {}: {}", dst.display(), e.error));
-            }
-            published.push((dst, backup));
-        }
+    let mut published: Vec<(PathBuf, Option<tempfile::TempPath>)> = Vec::new();
+    let mut publish = |dst: PathBuf, staged: tempfile::TempPath| -> Result<()> {
+        let backup = back_up(&dst, parent)?;
+        staged
+            .persist(&dst)
+            .map_err(|e| anyhow!("failed to persist {}: {}", dst.display(), e.error))?;
+        published.push((dst, backup));
         Ok(())
-    })();
+    };
+    let Err(error) = items
+        .into_iter()
+        .try_for_each(|(dst, staged)| publish(dst, staged))
+    else {
+        return Ok(());
+    };
 
-    if let Err(err) = result {
-        let mut preserved_backups = std::collections::HashSet::new();
-        let mut failed_restores = Vec::new();
-        for (dst, backup) in published.into_iter().rev() {
-            match backup {
-                Some(b_path) => {
-                    // Atomically replace `dst` with its backup file or symlink
-                    // without exposing an ENOENT window to concurrent readers.
-                    // If restore fails, retain the backup file and report it.
-                    if let Err(re) = fs::rename(&b_path, &dst) {
-                        failed_restores.push(format!(
-                            "{} (backup retained at {}): {re}",
-                            dst.display(),
-                            b_path.display()
-                        ));
-                        preserved_backups.insert(b_path);
-                    }
-                }
-                None => {
-                    let _ = fs::remove_file(&dst);
-                }
-            }
-        }
-        for b_path in backups_to_clean {
-            if !preserved_backups.contains(&b_path) {
-                let _ = fs::remove_file(b_path);
-            }
-        }
-        if !failed_restores.is_empty() {
-            return Err(anyhow!(
-                "{err}; rollback failed to restore {}",
-                failed_restores.join("; ")
+    let mut failed_restores = Vec::new();
+    for (dst, backup) in published.into_iter().rev() {
+        let Some(backup) = backup else {
+            let _ = fs::remove_file(&dst);
+            continue;
+        };
+        if let Err(restore) = backup.persist(&dst) {
+            let kept = restore.path.keep().map_or_else(
+                |e| e.path.display().to_string(),
+                |path| path.display().to_string(),
+            );
+            failed_restores.push(format!(
+                "{} (backup retained at {kept}): {}",
+                dst.display(),
+                restore.error
             ));
         }
-        return Err(err);
     }
-    for b_path in backups_to_clean {
-        let _ = fs::remove_file(b_path);
+    if failed_restores.is_empty() {
+        return Err(error);
     }
-    Ok(())
+    Err(anyhow!(
+        "{error}; rollback failed to restore {}",
+        failed_restores.join("; ")
+    ))
+}
+
+/// A second name in `parent` for the file or symlink at `dst`, if there is one.
+/// `dst` stays in place, so others never find it missing.
+fn back_up(dst: &Path, parent: &Path) -> Result<Option<tempfile::TempPath>> {
+    let backup = || -> std::io::Result<Option<tempfile::TempPath>> {
+        let is_symlink = match fs::symlink_metadata(dst) {
+            Ok(entry) => entry.is_symlink(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let slot = tempfile::Builder::new()
+            .prefix(".baml-backup-")
+            .tempfile_in(parent)?
+            .into_temp_path();
+        fs::remove_file(&slot)?;
+        #[cfg(unix)]
+        if is_symlink {
+            std::os::unix::fs::symlink(fs::read_link(dst)?, &slot)?;
+            return Ok(Some(slot));
+        }
+        let _ = is_symlink;
+        if fs::hard_link(dst, &slot).is_err() {
+            fs::copy(dst, &slot)?;
+        }
+        Ok(Some(slot))
+    };
+    backup().with_context(|| {
+        format!(
+            "failed to back up existing {} before replacing",
+            dst.display()
+        )
+    })
 }
 
 /// Atomically installs a staged file at `dst` ONLY if `dst` does not already
@@ -629,226 +553,32 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
       isMain = import.meta.url === pathToFileURL(process.argv[1]).href;
     }
     if (!isMain) return;
-    const fs = await nodeImport("node:" + "fs/promises");
-    const fsSync = await nodeImport("node:" + "fs");
-    const os = await nodeImport("node:" + "os");
-    const path = await nodeImport("node:" + "path");
-    const crypto = await nodeImport("node:" + "crypto");
-    const enc = new TextEncoder();
-    const mapErrno = (err) => {
-      switch (err?.code) {
-        case "ENOENT": return FsErr.NOT_FOUND;
-        case "EACCES": case "EPERM": return FsErr.PERMISSION_DENIED;
-        case "EEXIST": return FsErr.ALREADY_EXISTS;
-        case "EISDIR": return FsErr.IS_A_DIRECTORY;
-        case "ENOTDIR": return FsErr.NOT_A_DIRECTORY;
-        case "EINVAL": return FsErr.INVALID_PATH;
-        default: return FsErr.OTHER;
-      }
+"#,
+    );
+    let (_, shared) = RUN_NODE_MJS
+        .split_once("// SHARED:")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .expect("run-node.mjs marks its shared part");
+    out.push_str(&shared.replace("\nexport ", "\n"));
+    out.push_str(
+        r#"
+    const { constants } = await nodeImport("node:" + "fs");
+    const modules = {
+      fs: await nodeImport("node:" + "fs/promises"),
+      constants,
+      os: await nodeImport("node:" + "os"),
+      path: await nodeImport("node:" + "path"),
+      crypto: await nodeImport("node:" + "crypto"),
     };
-    const handles = new Map();
-    const appendQueues = new Map();
-    let nextHandle = 1;
-    const serializeAppend = (inodeKey, fn) => {
-      const prev = appendQueues.get(inodeKey) ?? Promise.resolve();
-      const next = prev.then(fn);
-      const tail = next.catch(() => {});
-      appendQueues.set(inodeKey, tail);
-      tail.finally(() => { if (appendQueues.get(inodeKey) === tail) appendQueues.delete(inodeKey); });
-      return next;
-    };
-    const nodeFs = {
-      async exec(kind, req) {
-        const v = new DataView(req.buffer, req.byteOffset, req.byteLength);
-        try {
-          switch (kind) {
-            case FsOp.CWD: return enc.encode(process.cwd());
-            case FsOp.EXISTS: { const [p] = fsCodec.readStr(req, 0); try { await fs.access(p); return new Uint8Array([1]); } catch { return new Uint8Array([0]); } }
-            case FsOp.READ_FILE: { const [p] = fsCodec.readStr(req, 0); const b = await fs.readFile(p); return new Uint8Array(b.buffer, b.byteOffset, b.byteLength); }
-            case FsOp.WRITE_FILE: { const [p, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readBytes(req, o); await fs.writeFile(p, d); return new Uint8Array(0); }
-            case FsOp.WRITE_ATOMIC: {
-              const [p, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readBytes(req, o);
-              const tmp = path.join(path.dirname(p), `.baml-tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
-              try { await fs.writeFile(tmp, d); await fs.rename(tmp, p); } catch (e) { await fs.unlink(tmp).catch(() => {}); throw e; }
-              return new Uint8Array(0);
-            }
-            case FsOp.STAT: {
-              const [p, o] = fsCodec.readStr(req, 0);
-              const st = req[o] !== 0 ? await fs.stat(p) : await fs.lstat(p);
-              const k = st.isFile() ? FsKind.FILE : st.isDirectory() ? FsKind.DIR : st.isSymbolicLink() ? FsKind.SYMLINK : FsKind.OTHER;
-              return fsCodec.encodeStat(k, st.size, (st.mode & 0o111) !== 0, st.mtimeMs);
-            }
-            case FsOp.READ_DIR: {
-              const [p] = fsCodec.readStr(req, 0);
-              const ds = await fs.readdir(p, { withFileTypes: true });
-              const es = ds.map((d) => ({ name: d.name, kind: d.isFile() ? FsKind.FILE : d.isDirectory() ? FsKind.DIR : d.isSymbolicLink() ? FsKind.SYMLINK : FsKind.OTHER }));
-              es.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-              return fsCodec.encodeReadDir(es);
-            }
-            case FsOp.MKDIR: { const [p, o] = fsCodec.readStr(req, 0); await fs.mkdir(p, { recursive: req[o] !== 0 }); return new Uint8Array(0); }
-            case FsOp.REMOVE: { const [p, o] = fsCodec.readStr(req, 0); const m = req[o] ?? 0; if (m === 0) await fs.unlink(p); else if (m === 1) await fs.rmdir(p); else { const st = await fs.lstat(p); if (!st.isDirectory()) throw { code: FsErr.OTHER, message: `${p}: not a directory` }; await fs.rm(p, { recursive: true, force: false }); } return new Uint8Array(0); }
-            case FsOp.RENAME: { const [s, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readStr(req, o); await fs.rename(s, d); return new Uint8Array(0); }
-            case FsOp.COPY: { const [s, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readStr(req, o); await fs.copyFile(s, d); return new Uint8Array(0); }
-            case FsOp.CANONICALIZE: { const [p] = fsCodec.readStr(req, 0); return enc.encode(await fs.realpath(p)); }
-            case FsOp.MAKE_TEMP_DIR: { const [pre] = fsCodec.readStr(req, 0); const tb = os.tmpdir(); const base = tb.endsWith(path.sep) ? tb : tb + path.sep; return enc.encode(await fs.mkdtemp(base + pre)); }
-            case FsOp.CHMOD: { const [p, o] = fsCodec.readStr(req, 0); await fs.chmod(p, v.getUint32(o, true)); return new Uint8Array(0); }
-            case FsOp.SYMLINK: { const [t, o] = fsCodec.readStr(req, 0); const [l] = fsCodec.readStr(req, o); await fs.symlink(t, l); return new Uint8Array(0); }
-            case FsOp.OPEN: {
-              const [p, o] = fsCodec.readStr(req, 0); const fl = v.getUint32(o, true);
-              const rd = (fl & 1) !== 0, wr = (fl & 2) !== 0, cr = (fl & 4) !== 0, tr = (fl & 8) !== 0, ap = (fl & 16) !== 0, cn = (fl & 32) !== 0;
-              let fh;
-              if (cn) {
-                const fc = fsSync.constants;
-                fh = await fs.open(p, (rd ? fc.O_RDWR : fc.O_WRONLY) | fc.O_CREAT | fc.O_EXCL | (fc.O_NOFOLLOW ?? 0), 0o666);
-              } else {
-                const m = ap ? (rd ? "a+" : "a") : (wr && tr) ? (rd ? "w+" : "w") : (rd && wr) ? (cr ? "w+" : "r+") : wr ? (cr ? "w" : "r+") : "r";
-                fh = await fs.open(p, m);
-              }
-              const h = nextHandle++;
-              let inodeKey = null;
-              if (ap) {
-                let st;
-                try { st = await fh.stat(); } catch (e) { await fh.close().catch(() => {}); throw e; }
-                if (st.isFile()) inodeKey = `${st.dev}:${st.ino}`;
-              }
-              handles.set(h, { fh, pos: 0, append: ap, inodeKey, kind: "file", closed: false, chain: Promise.resolve() });
-              return fsCodec.encodeU32(h);
-            }
-            case FsOp.FILE_READ: {
-              const h = v.getUint32(0, true), cap = v.getUint32(4, true), rec = handles.get(h);
-              if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
-              const next = rec.chain.then(async () => {
-                if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-                if (rec.pos === null) throw { code: FsErr.OTHER, message: "file cursor position is unknown after append" };
-                const want = cap === 0 ? Math.max(0, (await rec.fh.stat()).size - rec.pos) : cap;
-                if (want === 0) return new Uint8Array(0);
-                const buf = Buffer.allocUnsafe(want);
-                const { bytesRead } = await rec.fh.read(buf, 0, want, rec.pos);
-                rec.pos += bytesRead;
-                return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
-              });
-              rec.chain = next.catch(() => {});
-              return await next;
-            }
-            case FsOp.FILE_WRITE: {
-              const h = v.getUint32(0, true), [chunk] = fsCodec.readBytes(req, 4), rec = handles.get(h);
-              if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
-              const next = rec.chain.then(async () => {
-                if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-                let bytesWritten;
-                if (rec.append) {
-                  if (rec.inodeKey !== null) {
-                    bytesWritten = await serializeAppend(rec.inodeKey, async () => {
-                      const { bytesWritten: bw } = await rec.fh.write(chunk, 0, chunk.length, null);
-                      try { rec.pos = (await rec.fh.stat()).size; } catch { rec.pos = null; }
-                      return bw;
-                    });
-                  } else {
-                    ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, null));
-                    try { const st = await rec.fh.stat(); rec.pos = st.isCharacterDevice() ? st.size : null; } catch { rec.pos = null; }
-                  }
-                } else {
-                  if (rec.pos === null) throw { code: FsErr.OTHER, message: "file cursor position is unknown" };
-                  ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, rec.pos));
-                  rec.pos += bytesWritten;
-                }
-                return fsCodec.encodeU64(bytesWritten);
-              });
-              rec.chain = next.catch(() => {});
-              return await next;
-            }
-            case FsOp.FILE_SEEK: {
-              const h = v.getUint32(0, true), w = req[4], d = v.getBigInt64(5, true), rec = handles.get(h);
-              if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
-              const next = rec.chain.then(async () => {
-                if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-                if (w === 1 && rec.pos === null) throw { code: FsErr.OTHER, message: "file cursor position is unknown after append" };
-                const base = w === 0 ? 0n : w === 1 ? BigInt(rec.pos) : BigInt((await rec.fh.stat()).size);
-                const target = base + d;
-                if (target < 0n) throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
-                if (target > BigInt(Number.MAX_SAFE_INTEGER)) throw { code: FsErr.OTHER, message: "seek offset exceeds exact JavaScript integer range" };
-                rec.pos = Number(target);
-                return fsCodec.encodeU64(target);
-              });
-              rec.chain = next.catch(() => {});
-              return await next;
-            }
-            case FsOp.FILE_FLUSH: {
-              const rec = handles.get(v.getUint32(0, true));
-              if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
-              const next = rec.chain.then(async () => {
-                if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-                await rec.fh.sync();
-                return new Uint8Array(0);
-              });
-              rec.chain = next.catch(() => {});
-              return await next;
-            }
-            case FsOp.FILE_CLOSE: {
-              const h = v.getUint32(0, true), rec = handles.get(h);
-              if (!rec || rec.kind !== "file") return new Uint8Array(0);
-              handles.delete(h);
-              const next = rec.chain.then(async () => {
-                if (rec.closed) return new Uint8Array(0);
-                rec.closed = true;
-                await rec.fh.close();
-                return new Uint8Array(0);
-              });
-              rec.chain = next.catch(() => {});
-              return await next;
-            }
-            case FsOp.LOCK: throw { code: FsErr.UNSUPPORTED, message: "baml.fs.lock requires OS advisory file locks, which Node's node:fs does not expose" };
-            default: throw { code: FsErr.UNSUPPORTED, message: `unsupported fs op ${kind}` };
-          }
-        } catch (e) {
-          if (typeof e?.code === "number") throw e;
-          throw { code: mapErrno(e), message: e?.message ?? String(e) };
-        }
+    process.exitCode = await runNodeCli(
+      instantiate,
+      {
+        progName: BAML_PROG_NAME,
+        argv: process.argv.slice(2),
+        supportsRuntimeCompile: BAML_SUPPORTS_RUNTIME_COMPILE,
       },
-      closeHandle(h) {
-        const rec = handles.get(h >>> 0);
-        if (!rec) return;
-        handles.delete(h >>> 0);
-        rec.closed = true;
-        (rec.chain ?? Promise.resolve()).finally(() => rec.fh.close().catch(() => {}));
-      },
-    };
-    const argv = process.argv.slice(2);
-    const compiler =
-      BAML_SUPPORTS_RUNTIME_COMPILE && process.env.BAML_WASM_COMPILER
-        ? await fs.readFile(process.env.BAML_WASM_COMPILER)
-        : undefined;
-    const rt = await instantiate({
-      env: process.env,
-      args: [BAML_PROG_NAME, ...argv],
-      fs: nodeFs,
-      compiler,
-      gcStress: process.env.BAML_GC_STRESS === "1",
-    });
-    try {
-      const outcome = await rt.callRaw(BAML_PROG_NAME, argv, { packed: true });
-      if (outcome.status === "returned") {
-        if (outcome.display !== null && outcome.display !== undefined) {
-          process.stdout.write(outcome.display);
-          if (!outcome.display.endsWith("\n")) process.stdout.write("\n");
-        }
-        process.exitCode = 0;
-      } else {
-        if (outcome.kind !== "exit") {
-          if (outcome.message) {
-            process.stderr.write(outcome.message);
-            if (!outcome.message.endsWith("\n")) process.stderr.write("\n");
-          }
-          if (outcome.context) {
-            process.stderr.write(outcome.context);
-            if (!outcome.context.endsWith("\n")) process.stderr.write("\n");
-          }
-        }
-        process.exitCode = outcome.exit_code ?? 1;
-      }
-    } finally {
-      rt.close();
-    }
+      modules,
+    );
   })().catch((err) => {
     process.stderr.write(`${err?.stack ?? err}\n`);
     process.exitCode = 1;

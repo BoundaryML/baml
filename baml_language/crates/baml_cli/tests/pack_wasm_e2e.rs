@@ -149,6 +149,23 @@ function write_and_read(path: string, content: string) -> string {
     );
     assert_eq!(std::fs::read_to_string(&real_file).unwrap(), "via-node-fs");
 
+    // The packed program reads the same settings as `baml run --wasm`.
+    let big_file = tmp.path().join("big.txt");
+    std::fs::write(&big_file, "x".repeat(12 << 20)).unwrap();
+    let read_big = |max_heap: &str| {
+        Command::new("node")
+            .arg(&mjs_path)
+            .args(["read_note", "--path"])
+            .arg(&big_file)
+            .env("BAML_WASM_MAX_HEAP", max_heap)
+            .output()
+            .expect("node sidecar cli with a heap limit")
+            .status
+            .success()
+    };
+    assert!(read_big(&(256 << 20).to_string()));
+    assert!(!read_big(&(4 << 20).to_string()));
+
     // 3. Test direct ESM `instantiate()`:
     //    - `programInfo()`
     //    - Default browser mode without `fs` -> raises `HostUnavailable`
@@ -2641,21 +2658,25 @@ fn build_wasm_target_libs_tar_gz(archives_dir: &Path) -> Vec<u8> {
         for path in entries {
             let fname = path.file_name().unwrap().to_str().unwrap();
             let bytes = std::fs::read(&path).expect("read archive");
-            let mut header = tar::Header::new_gnu();
-            header.set_size(bytes.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder
-                .append_data(
-                    &mut header,
-                    format!("lib/wasm32-unknown-unknown/{fname}"),
-                    &bytes[..],
-                )
-                .expect("append tar entry");
+            append_file(
+                &mut builder,
+                &format!("lib/wasm32-unknown-unknown/{fname}"),
+                &bytes,
+            );
         }
         builder.finish().expect("finish tar");
     }
     gz.finish().expect("finish gzip")
+}
+
+fn append_file<W: std::io::Write>(builder: &mut tar::Builder<W>, path: &str, bytes: &[u8]) {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(bytes.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, path, bytes)
+        .expect("append tar entry");
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -2718,6 +2739,7 @@ fn scrubbed_cli_command(cli: &Path, manifest_base_url: &str) -> Command {
         "BAML_WASM_COMPILER",
         "BAML_TOOLCHAIN_DIR",
         "BAML_RUNTIME_LIB",
+        "BAML_BOUNDARY_LIB",
         "BAML_NATIVE_STD_LIB_DIR",
         "BAML_RUST_SDK_DIR",
         "BAML_SYSROOT",
@@ -2735,6 +2757,71 @@ fn scrubbed_cli_command(cli: &Path, manifest_base_url: &str) -> Command {
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_CLI_ALLOW_DIRECT", "1");
     cmd
+}
+
+/// A toolchain that has the runtime for a target but not the library for
+/// `build --shared` gets the missing library from its release. The archives are
+/// not real, so the link itself fails.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_build_downloads_a_missing_boundary_library() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    let version = baml_version::CANONICAL_VERSION;
+    let target = "aarch64-unknown-linux-musl";
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    for file in ["libbex2_runtime.a", "libbex2_boundary.a"] {
+        append_file(&mut builder, &format!("lib/{target}/{file}"), b"!<arch>\n");
+    }
+    let archive = builder.into_inner().unwrap().finish().unwrap();
+
+    let server = MockServer::start().await;
+    let archive_path = format!("/baml-language-{version}-{target}.tar.gz");
+    let unused = format!("{}/unused", server.uri());
+    let manifest = build_manifest_json(&server.uri(), version, &unused, &"0".repeat(64));
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    manifest["artifacts"][target]["sha256"] = sha256_hex(&archive).into();
+    for (route, body) in [
+        (
+            format!("/version/{version}.json"),
+            manifest.to_string().into_bytes(),
+        ),
+        (archive_path, archive),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+            .mount(&server)
+            .await;
+    }
+
+    let work = tempfile::tempdir().expect("tempdir");
+    let (tc_root, cli) = create_fake_installed_toolchain(work.path());
+    let lib_dir = tc_root.join("lib").join(target);
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::write(lib_dir.join("libbex2_runtime.a"), "!<arch>\n").unwrap();
+    let source = work.path().join("main.baml");
+    std::fs::write(&source, "function main() -> int { 42 }\n").unwrap();
+
+    let out = scrubbed_cli_command(&cli, &server.uri())
+        .args(["build", "--shared", "--target", target, "--file"])
+        .arg(&source)
+        .arg("-o")
+        .arg(work.path().join("libmain.so"))
+        .current_dir(work.path())
+        .output()
+        .expect("baml build --shared");
+    assert!(
+        lib_dir.join("libbex2_boundary.a").is_file(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -11,6 +11,7 @@ examples to a directory outside any BAML checkout, then for each example runs
     baml run --native main
     baml build --native -o <bin>
     <bin>
+    baml build --shared -o <library>
 
 and checks the program output. Every BAML development override is removed
 from the environment, so the installed toolchain must carry everything
@@ -282,6 +283,10 @@ def verify_examples(baml: Path, examples: Path, env: dict, log: list) -> None:
         run([baml, "build", "-o", binary], project, env, log)
         out = run([binary, *main_args], project, env, log)
         check_output(package, "packed binary", out, expected)
+        library = project / f"{package}_shared{'.dll' if windows() else '.so'}"
+        run([baml, "build", "--shared", "-o", library], project, env, log)
+        if not library.is_file():
+            raise SystemExit(f"baml build --shared did not create {library}")
 
 
 PURE_BAML_MAIN = """function main(name: string = "cross") -> string {

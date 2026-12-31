@@ -18,8 +18,7 @@
 //!                             "bounds": [[{"iface": tpl, "args": [tpl...],
 //!                                          "assoc": [["Name", tpl]...]}...]...]}}],
 //!  "generic_classes": [{"p": "pkg", "ns": "a.b", "n": "Box", "fields": [tpl...]}],
-//!  "not_exported": [{"name": "...", "reason": "..."}],
-//!  "coverage": {...}}
+//!  "not_exported": [{"name": "...", "reason": "..."}]}
 //! ```
 //! `functions[i]` describes export-table entry `i`. `generic` is present for
 //! a function whose signature mentions a type parameter: the run-time types
@@ -115,8 +114,6 @@ pub struct Manifest {
     pub not_exported: Vec<NotExported>,
     pub generic_classes: Vec<GenericClass>,
     pub aliases: Vec<AliasDef>,
-    /// The standard-library coverage count of this build (for reports).
-    pub coverage: Option<Json>,
 }
 
 impl Manifest {
@@ -243,7 +240,6 @@ impl Manifest {
             root_package: str_of(&j, "root_package"),
             functions,
             not_exported,
-            coverage: j.get("coverage").cloned(),
         })
     }
 

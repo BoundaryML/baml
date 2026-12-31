@@ -6,11 +6,17 @@
 // zero in-wasm VFS and zero `BAML_WASM_MOUNT` / `syncBack`).
 
 import * as fs from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
+import { constants } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { BamlRuntime, FsErr, FsKind, FsOp, fsCodec } from "./loader.mjs";
+
+const nodeModules = { fs, constants, os, path, crypto };
+
+// SHARED: `baml build --wasm` copies everything below this line into the `.mjs`
+// it writes, where these modules are arguments because that file must not
+// import them.
 
 const encoder = new TextEncoder();
 
@@ -35,7 +41,7 @@ function mapErrno(err) {
 }
 
 /** Creates a Node `fs` provider implementing all 21 `fs_proto` opcodes over `node:fs/promises`. */
-export function createNodeFs() {
+export function createNodeFs({ fs, constants, os, path, crypto } = nodeModules) {
   const handles = new Map();
   const appendQueues = new Map();
   let nextHandle = 1;
@@ -193,11 +199,11 @@ export function createNodeFs() {
             let fh;
             if (createNew) {
               const modeFlags =
-                (rd ? fsConstants.O_RDWR : fsConstants.O_WRONLY) |
-                fsConstants.O_CREAT |
-                fsConstants.O_EXCL |
-                (ap ? fsConstants.O_APPEND : 0) |
-                (fsConstants.O_NOFOLLOW ?? 0);
+                (rd ? constants.O_RDWR : constants.O_WRONLY) |
+                constants.O_CREAT |
+                constants.O_EXCL |
+                (ap ? constants.O_APPEND : 0) |
+                (constants.O_NOFOLLOW ?? 0);
               fh = await fs.open(p, modeFlags, 0o666);
             } else {
               let modeStr;
@@ -391,11 +397,12 @@ export function createNodeFs() {
 }
 
 /**
- * Runs a BAML wasm binary from Node as a CLI command (used by `baml run --wasm`,
- * `baml test --wasm`, and packed `.mjs` entrypoints).
+ * Runs a BAML wasm program from Node as a CLI command (used by `baml run --wasm`,
+ * `baml test --wasm`, and packed `.mjs` entrypoints). `program` is the bytes of
+ * the module, or a function that instantiates it with the options it is given.
  */
 export async function runNodeCli(
-  wasmBytes,
+  program,
   {
     progName,
     argv,
@@ -407,16 +414,21 @@ export async function runNodeCli(
     supportsRuntimeCompile = true,
     defaultCompilerPath,
   },
+  modules = nodeModules,
 ) {
   const compilerPath = supportsRuntimeCompile
     ? process.env.BAML_WASM_COMPILER || defaultCompilerPath
     : undefined;
   const rawCompiler =
-    compiler ?? (compilerPath ? await fs.readFile(compilerPath) : undefined);
-  const rt = await BamlRuntime.instantiate(wasmBytes, {
+    compiler ?? (compilerPath ? await modules.fs.readFile(compilerPath) : undefined);
+  const instantiate =
+    typeof program === "function"
+      ? program
+      : (options) => BamlRuntime.instantiate(program, options);
+  const rt = await instantiate({
     env: process.env,
     args: guestArgv ?? [progName, ...argv],
-    fs: createNodeFs(),
+    fs: createNodeFs(modules),
     compiler: rawCompiler,
     gcStress: process.env.BAML_GC_STRESS === "1",
     maxHeapBytes: process.env.BAML_WASM_MAX_HEAP

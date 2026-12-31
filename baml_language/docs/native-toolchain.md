@@ -10,6 +10,7 @@ Each `baml-language-<version>-<target>` archive, installed at `$BAML_HOME/toolch
 |---|---|
 | `bin/baml-cli`, `bin/baml-pack-host` | the compiler, and the VM host for non-native `baml pack` |
 | `lib/<target>/libbex2_runtime.a` (`bex2_runtime.lib` on Windows) | runtime linked into every native program |
+| `lib/<target>/libbex2_boundary.a` (`bex2_boundary.lib` on Windows) | linked in the runtime's place into the shared libraries of `baml build --shared` and `baml bridge build` |
 | `lib/<target>/libstd_<capability>.a` | one per native stdlib crate (`std_fs`, `std_http`, …), linked when a program uses it |
 | `lib/<target>/native-libs.json` | the list of archives above |
 | `lib/<target>/sysroot/` (Linux musl targets) | for zero-setup cross-linking from other hosts: musl CRT objects, `libc.a`, LLVM `compiler-rt` `crtbegin`/`crtend`, and LLVM `libunwind.a` (MIT + Apache-2.0 with LLVM-exception) |
@@ -37,6 +38,8 @@ An archive carries only its own target's `lib/<target>/`. Building for another r
 | any → `*-linux-gnu` | `rust-lld` from rustup (or `ld.lld` on `PATH`), or `BAML_CC` | supply a target glibc sysroot via `BAML_SYSROOT` (or an external cross-linker via `BAML_CC`); for zero-setup Linux cross-builds, target `*-unknown-linux-musl` |
 | any → `*-windows-msvc` | none bundled | set `BAML_CC` to an MSVC-compatible linker |
 
+Host builds on Linux go through `cc`. If rustup has the Rust version above, `cc` links with its `rust-lld`, which is faster, and with its own linker if that fails or if `BAML_CC` or `CC` is set.
+
 `baml-lld` is not shipped: `rust-lld` needs LLVM's ~100 MB shared library, and rustup already provides it.
 
 ## Release verification
@@ -46,7 +49,7 @@ An archive carries only its own target's `lib/<target>/`. Building for another r
 1. serves the candidate wrapper and toolchain archives from a loopback manifest server,
 2. installs them into an empty `BAML_HOME` with `scripts/install.sh` (`install.ps1` on Windows),
 3. copies `examples/rust_ext` into a directory outside any checkout (the job's checkout is sparse and has no `baml_language/`), and removes every development override (`BAML_RUST_SDK_DIR`, `BAML_RUNTIME_LIB`, …),
-4. for `pkg_regex`, `pkg_io` and `app`, runs `check --rust`, `test`, `run main` and `pack` with `--native`, then runs the packed binary and checks its output.
+4. for `pkg_regex`, `pkg_io` and `app`, runs `check --rust`, `test`, `run main` and `pack` with `--native`, then runs the packed binary, checks its output, and builds the package with `--shared`.
 
 | Platform | Status |
 |---|---|
