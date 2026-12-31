@@ -401,7 +401,7 @@ def radd (lk : List Lk) (is : List Nat) : List REnt → Option (Nat × List REnt
   | e :: es => (radd lk is es).map fun q => (q.1, e :: q.2)
 
 /-- `pol old new`: which errors go on when a second one is thrown during cleanup. All theorems hold for
-    every `pol`. `firstKeepsGoing` (section 17) is the recommended one. -/
+    every `pol`. `newestGoesOn` (section 17) is the design's. -/
 abbrev Pol := List Nat → List Nat → List Nat
 
 def RSig.cmb (pol : Pol) : RSig → List Nat → RSig
@@ -6771,6 +6771,8 @@ theorem giveS_ok {st f F gv st₁ F₁ og} (h : giveS st f F gv = some (st₁, F
     · rename_i e; cases h; exact .yes (findR_ok e)
     · cases h
 
+/-- one step of the frame `f`, for building examples. It doesn't cover every `Step`: leaving a scope and
+    starting a background task give `none`. The theorems are about `Step`. -/
 def stp (P : Prog) (pol : Pol) (f ch : Nat) (st : State) : Option State :=
   match st.fr f with
   | none => none
@@ -6921,8 +6923,8 @@ theorem Steps.trans {P pol a b c} (h : Steps P pol a b) (h' : Steps P pol b c) :
 
   Names: `1` is `foo` in the caller, `2` the borrow a call returns, `3` the parameter. Fields: `0` is `items`, `7` is `open`. -/
 
-/-- the recommended policy: the first error goes on, later ones are attached to it -/
-def firstKeepsGoing : Pol := fun old new => old ++ new
+/-- the design's policy: the new error goes on, and the old one is attached to it as its cause -/
+def newestGoesOn : Pol := fun old new => new ++ old
 
 /-- run a list of moves and look at the state -/
 theorem runs {P pol a} (as) (h : (runS P pol as a).isSome = true) {Q : State → Prop} (q : Q ((runS P pol as a).get h)) : ∃ st, Steps P pol a st ∧ Q st :=
@@ -6993,7 +6995,7 @@ theorem bad (pol) : Disturbed P pol main :=
     after_ok rfl, after_ok rfl, rfl, rfl, ⟨_, _, 1, [7], rfl, rfl, .acc, rfl, rfl, rfl, rfl⟩, outside_owner (n := _) rfl rfl (by decide),
     ⟨_, _, 3, [7], rfl, rfl, .acc, rfl, rfl, rfl, rfl⟩, by decide⟩
 /-- so the rule can't accept it, and it doesn't -/
-theorem rejected : ¬ WfProg P main := (bad firstKeepsGoing).rejected
+theorem rejected : ¬ WfProg P main := (bad newestGoesOn).rejected
 end Ex2
 
 namespace Ex3
@@ -7009,7 +7011,7 @@ theorem bad (pol) : Disturbed P pol main :=
     after P pol (go 0 4 ++ go 2 1) (after P pol (go 0 2 ++ go 2 2 ++ go 0 1 ++ [(0, 1)] ++ go 0 1) (init main)), 2, _, _, 0, 1, _, 1, [0], .shr, 3, _, [0], .mut,
     after_ok rfl, after_ok rfl, rfl, rfl, ⟨_, _, 1, [0], rfl, rfl, .acc, rfl, rfl, rfl, rfl⟩, outside_owner (n := _) rfl rfl (by decide),
     ⟨_, _, 3, [0], rfl, rfl, .acc, rfl, rfl, rfl, rfl⟩, by decide⟩
-theorem rejected : ¬ WfProg P main := (bad firstKeepsGoing).rejected
+theorem rejected : ¬ WfProg P main := (bad newestGoesOn).rejected
 end Ex3
 
 namespace Ex4
@@ -7025,7 +7027,7 @@ theorem bad (pol) : Disturbed P pol main :=
   ⟨after P pol (go 0 2 ++ go 2 2) (init main), after P pol (go 0 3 ++ go 2 1) (after P pol (go 0 2 ++ go 2 2) (init main)), 2, _, _, 0, 1, _, 1, [7], .shr, 4, _, [7], .mut,
     after_ok rfl, after_ok rfl, rfl, rfl, ⟨_, _, 1, [7], rfl, rfl, .acc, rfl, rfl, rfl, rfl⟩, outside_owner (n := _) rfl rfl (by decide),
     ⟨_, _, 5, [], rfl, rfl, .acc, rfl, rfl, rfl, rfl⟩, by decide⟩
-theorem rejected : ¬ WfProg P main := (bad firstKeepsGoing).rejected
+theorem rejected : ¬ WfProg P main := (bad newestGoesOn).rejected
 /-- the same with the honest clause `loans { mut file.items, mut file.open }`, and a caller that stays away from `foo.open` -/
 def P' : Prog := { P with sg := one { ps := [(3, .mut)], ow := none, cl := [(3, ([0], .mut)), (3, ([7], .mut))], rm := .mut } }
 theorem ok : WfProg P' (.own 1 none (.call 2 0 [⟨3, 1, [], .mut⟩] none (.acc .mut 2 [] .done))) := accepted 40 1 one_end rfl rfl
@@ -7040,7 +7042,7 @@ def main : Stmt := .own 1 none (.scope (.dfr (.acc .mut 1 [] .done) (.spawn [⟨
 theorem bad (pol) : Race P pol main :=
   ⟨after P pol (go 0 6) (init main), 0, 4, 1, 5, _, _, 1, [], [], .mut, .shr, after_ok rfl, by decide,
     ⟨_, _, 1, [], rfl, rfl, .acc, rfl, rfl, rfl, rfl⟩, ⟨_, _, 3, [], rfl, rfl, .acc, rfl, rfl, rfl, rfl⟩, by decide⟩
-theorem rejected : ¬ WfProg P main := (bad firstKeepsGoing).rejected
+theorem rejected : ¬ WfProg P main := (bad newestGoesOn).rejected
 /-- The short rule has nothing against the table before the `spawn`: the `defer` was valid where it was written ... -/
 theorem before : Kept P .top [.dfr (.acc .mut 1 [] .done), .scp [], .blk .done, .nam 1 .own [([], .mut)] [] none] :=
   .dfr (.scope (.blk (.name .nil (by decide)))) fun σ hσ => by cases σ; exact absurd rfl hσ; exact jb_sound (n := 20) rfl; exact jb_sound (n := 20) rfl
