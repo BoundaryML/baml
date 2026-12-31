@@ -2667,9 +2667,11 @@ fn run_sync_map_op(
     let (op, default_ret) = match kind {
         MapOpKind::Has => ("map_has", Value::boolean(false)),
         MapOpKind::GetOrNull => ("map_get_or_null", Value::NULL),
+        MapOpKind::GetOpt => ("map_get_opt", Value::OMITTED),
         MapOpKind::Get => ("map_get", Value::NULL),
         MapOpKind::SetReturningPrev => ("map_set", Value::NULL),
         MapOpKind::Remove => ("map_remove", Value::NULL),
+        MapOpKind::RemoveOpt => ("map_try_remove", Value::OMITTED),
         MapOpKind::GetOrInsert => ("map_get_or_insert", Value::NULL),
     };
     let mark = w.root_mark();
@@ -3494,9 +3496,32 @@ pub(crate) unsafe fn map_remove_fast(
     Ok(removed)
 }
 
+/// Fallback for `map_get_opt` / `map_try_remove` when hashing or equality needs
+/// the resumable driver (e.g. distinct hook-free nested maps/arrays/DAGs).
+fn run_sync_map_opt_fallback(
+    w: &mut OSWorker,
+    kind: crate::resumable::MapOpKind,
+    map: Value,
+    key: Value,
+) -> Result<Option<Value>, String> {
+    let had_exc = w.has_exception();
+    match crate::resumable::map_op_sync_fallback(w, kind, map, key, Value::NULL) {
+        Ok(v) => {
+            if !had_exc && let Some((exc, _ctx)) = w.take_exception() {
+                let msg = unsafe { format_value_to_string(w, exc) }
+                    .unwrap_or_else(|| "map operation failed".to_string());
+                return Err(msg);
+            }
+            Ok((!v.is_omitted()).then_some(v))
+        }
+        Err(_) => Err("map key requires custom Hash/Equals hook".to_string()),
+    }
+}
+
 /// Atomic map lookup distinguishing absent (`Ok(None)`) from present `null`
-/// (`Ok(Some(Value::NULL))`) in one seqlock pass. Returns `Err` if the key is
-/// unhashable or requires resumable custom `Hash`/`Equals` hooks.
+/// (`Ok(Some(Value::NULL))`). Falls back to the sync map driver for hook-free
+/// structural keys (e.g. distinct nested maps/arrays), and returns `Err` if the
+/// key is unhashable or requires custom `Hash`/`Equals` hooks.
 pub unsafe fn map_get_opt(
     w: &mut OSWorker,
     map: Value,
@@ -3511,8 +3536,10 @@ pub unsafe fn map_get_opt(
     let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
         Ok(h) => h,
         Err(FastHashErr::NeedsResumable) => {
+            let m = w.get_root(r_map);
+            let k = w.get_root(r_key);
             w.pop_roots_to(mark);
-            return Err("map key requires custom Hash/Equals hook".to_string());
+            return run_sync_map_opt_fallback(w, crate::resumable::MapOpKind::GetOpt, m, k);
         }
         Err(FastHashErr::Unhashable(err)) => {
             w.pop_roots_to(mark);
@@ -3520,12 +3547,19 @@ pub unsafe fn map_get_opt(
         }
     };
     let res = unsafe { map_lookup_seqlock_fast(w, r_map, r_key, hash) };
+    let (m, k) = (w.get_root(r_map), w.get_root(r_key));
     w.pop_roots_to(mark);
-    res.map_err(|NeedsResumable| "map key requires custom Hash/Equals hook".to_string())
+    match res {
+        Ok(found) => Ok(found),
+        Err(NeedsResumable) => {
+            run_sync_map_opt_fallback(w, crate::resumable::MapOpKind::GetOpt, m, k)
+        }
+    }
 }
 
 /// Atomic single-lock map removal distinguishing absent (`Ok(None)`) from
-/// present `null` (`Ok(Some(Value::NULL))`).
+/// present `null` (`Ok(Some(Value::NULL))`). Falls back to the sync map driver
+/// for hook-free structural keys (e.g. distinct nested maps/arrays).
 pub unsafe fn map_try_remove(
     w: &mut OSWorker,
     map: Value,
@@ -3540,8 +3574,10 @@ pub unsafe fn map_try_remove(
     let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
         Ok(h) => h,
         Err(FastHashErr::NeedsResumable) => {
+            let m = w.get_root(r_map);
+            let k = w.get_root(r_key);
             w.pop_roots_to(mark);
-            return Err("map key requires custom Hash/Equals hook".to_string());
+            return run_sync_map_opt_fallback(w, crate::resumable::MapOpKind::RemoveOpt, m, k);
         }
         Err(FastHashErr::Unhashable(err)) => {
             w.pop_roots_to(mark);
@@ -3559,8 +3595,10 @@ pub unsafe fn map_try_remove(
             Ok(res) => res,
             Err(NeedsResumable) => {
                 unsafe { unlock_container(obj) };
+                let m = w.get_root(r_map);
+                let k = w.get_root(r_key);
                 w.pop_roots_to(mark);
-                return Err("map key requires custom Hash/Equals hook".to_string());
+                return run_sync_map_opt_fallback(w, crate::resumable::MapOpKind::RemoveOpt, m, k);
             }
         };
         let found = probe_res.is_ok();

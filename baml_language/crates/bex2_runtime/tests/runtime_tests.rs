@@ -5835,3 +5835,60 @@ fn future_object_ty_populated_for_all_spawn_paths() {
 
     sched.detach();
 }
+
+#[test]
+fn map_get_opt_and_try_remove_handle_structural_nested_map_keys() {
+    let m = meta();
+    let mut worker =
+        OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
+
+    let k1 = worker.alloc_map_val(0, thin_type(m.ty_int), thin_type(m.ty_int));
+    let r_k1 = worker.push_root(k1);
+    let k2 = worker.alloc_map_val(0, thin_type(m.ty_int), thin_type(m.ty_int));
+    let r_k2 = worker.push_root(k2);
+    let k_missing = worker.alloc_map_val(0, thin_type(m.ty_int), thin_type(m.ty_int));
+    let r_km = worker.push_root(k_missing);
+    unsafe {
+        let mk1 = worker.get_root(r_k1);
+        map_set(&mut worker, mk1, Value::int(1), Value::int(2));
+        let mk2 = worker.get_root(r_k2);
+        map_set(&mut worker, mk2, Value::int(1), Value::int(2));
+        let mkm = worker.get_root(r_km);
+        map_set(&mut worker, mkm, Value::int(1), Value::int(999));
+    }
+
+    let outer = worker.alloc_map_val(0, thin_type(m.ty_unknown), thin_type(m.ty_unknown));
+    let r_outer = worker.push_root(outer);
+    // Store `Value::NULL` under `k1` so we also verify absent vs present `null`.
+    unsafe {
+        let om = worker.get_root(r_outer);
+        let key = worker.get_root(r_k1);
+        map_set(&mut worker, om, key, Value::NULL);
+    }
+    assert!(worker.take_exception().is_none());
+
+    // Look up with separately allocated equivalent map key `k2`: must find `Some(Value::NULL)`.
+    let (om, k2_val) = (worker.get_root(r_outer), worker.get_root(r_k2));
+    let found = unsafe { bex2_runtime::ops::map_get_opt(&mut worker, om, k2_val) }
+        .expect("structural map key lookup must succeed");
+    assert!(
+        found.is_some_and(Value::is_null),
+        "expected Some(null), got {found:?}"
+    );
+    // Absent structural map key must return `Ok(None)`.
+    let (om, km_val) = (worker.get_root(r_outer), worker.get_root(r_km));
+    let absent = unsafe { bex2_runtime::ops::map_get_opt(&mut worker, om, km_val) }
+        .expect("absent structural map key lookup must succeed");
+    assert!(absent.is_none());
+
+    // Remove using separately allocated equivalent map key `k2`: must return `Some(Value::NULL)`.
+    let (om, k2_val) = (worker.get_root(r_outer), worker.get_root(r_k2));
+    let removed = unsafe { bex2_runtime::ops::map_try_remove(&mut worker, om, k2_val) }
+        .expect("structural map key removal must succeed");
+    assert!(removed.is_some_and(Value::is_null));
+    // Second removal returns `Ok(None)`.
+    let (om, k2_val) = (worker.get_root(r_outer), worker.get_root(r_k2));
+    let removed_again = unsafe { bex2_runtime::ops::map_try_remove(&mut worker, om, k2_val) }
+        .expect("second removal must succeed");
+    assert!(removed_again.is_none());
+}

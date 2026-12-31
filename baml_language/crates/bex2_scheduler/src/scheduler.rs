@@ -5205,14 +5205,19 @@ fn synthesize_future_ty_from_callable(
     worker: &mut OSWorker,
     callable: Value,
 ) -> Option<ThinPtr<TypeObject>> {
+    let mark = worker.root_mark();
+    let r_callable = worker.push_root(callable);
     let raw_fn = GLOBAL_CALLABLE_FUTURE_TY_FN.load(Ordering::Acquire);
     if !raw_fn.is_null() {
         // SAFETY: Stored by `register_callable_future_ty_fn` with exact `CallableFutureTyFn` type.
         let hook: CallableFutureTyFn = unsafe { std::mem::transmute(raw_fn) };
-        if let Some(ty) = hook(worker, callable) {
+        if let Some(ty) = hook(worker, worker.get_root(r_callable)) {
+            worker.pop_roots_to(mark);
             return Some(ty);
         }
     }
+    let callable = worker.get_root(r_callable);
+    worker.pop_roots_to(mark);
     if unsafe { value_layout(callable) } == Some(ObjectLayout::HostClosure) {
         let raw = value_as_raw_ptr(callable);
         let hc =

@@ -585,7 +585,11 @@ impl<'a> Worker<'a> {
         true
     }
 
-    /// Snapshots a `[start, end)` slice of `ArrayObject` `arr` atomically (clamped to `len`).
+    /// Copies a `[start, end)` slice of `ArrayObject` `arr` (clamped to `len`).
+    ///
+    /// The length and backing-storage snapshot is atomic, while each element in
+    /// `[start, end)` is read wait-free/separately and may reflect concurrent
+    /// writes to individual indices.
     #[must_use]
     pub fn list_slice_values(arr: Value, start: usize, end: usize) -> Option<Vec<Value>> {
         if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
@@ -636,12 +640,16 @@ impl<'a> Worker<'a> {
     }
 
     /// Inserts or updates `(key, val)` in `MapObject` `map`.
+    ///
+    /// Returns `false` if `map` is not a `MapObject` or if the runtime rejects
+    /// the insertion (e.g. an unhashable key or custom hook requirement), in
+    /// which case a pending exception is left on the worker.
     pub fn map_set(&mut self, map: Value, key: Value, val: Value) -> bool {
         if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
             return false;
         }
         unsafe { bex2_runtime::ops::map_set(self.os, map, key, val) };
-        true
+        !self.os.has_exception()
     }
 
     /// Atomically removes `key` from `MapObject` `map`, returning `Ok(None)` if
