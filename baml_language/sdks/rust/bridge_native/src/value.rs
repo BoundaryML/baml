@@ -7,7 +7,10 @@
 //! Panics cross as flat `PANIC_RECORD` (or `STRING` / scalar) slots without
 //! issuing heap handles.
 
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use num_bigint::BigInt;
 use serde_json::Value as Json;
@@ -17,7 +20,7 @@ use super::{
     function::Handle,
     host::HostValue,
     library::{Linked, TypeKind},
-    realized_ty::RealizedTy,
+    realized_ty::{Freshness, FunctionParamTy, Literal, RealizedTy, WireHead},
     wire::{Reader, Writer, tag},
 };
 
@@ -191,6 +194,15 @@ pub(crate) enum DescribedTy {
     Map(Box<DescribedTy>, Box<DescribedTy>),
     Tuple(Vec<DescribedTy>),
     Union(Vec<DescribedTy>),
+    /// An unrolled type alias carrying its qualified name (from `"alias"` on
+    /// the unrolled body in `describe` JSON).
+    Alias {
+        qualified_name: String,
+        body: Box<DescribedTy>,
+    },
+    /// A recursive self-reference to an enclosing type alias
+    /// (`{"kind": "unknown", "alias": qn}` or `{"kind": "alias", "qualified_name": qn}`).
+    RecursiveAlias(String),
     /// `unknown` and interfaces.
     Dynamic,
     /// Anything else.
@@ -200,8 +212,21 @@ pub(crate) enum DescribedTy {
 impl DescribedTy {
     pub(crate) fn parse(ty: &Json) -> Self {
         let kind = ty["kind"].as_str().unwrap_or("");
+        let alias = ty.get("alias").and_then(Json::as_str);
+        if kind == "unknown" {
+            return match alias {
+                Some(qn) => Self::RecursiveAlias(qn.to_string()),
+                None => Self::Dynamic,
+            };
+        }
+        if kind == "alias" {
+            return match ty.get("qualified_name").and_then(Json::as_str).or(alias) {
+                Some(qn) => Self::RecursiveAlias(qn.to_string()),
+                None => Self::Other("alias".to_string()),
+            };
+        }
         let id = || u32::try_from(ty["id"].as_u64().unwrap_or(u64::MAX)).unwrap_or(u32::MAX);
-        match kind {
+        let parsed = match kind {
             "int" => Self::Int,
             "float" => Self::Float,
             "bool" => Self::Bool,
@@ -248,7 +273,6 @@ impl DescribedTy {
                 Some(iface_id) => Self::Interface(iface_id),
                 None => Self::Dynamic,
             },
-            "unknown" => Self::Dynamic,
             "host_value" => Self::HostValue,
             "function" => {
                 let parts = if ty.get("signature").is_some_and(Json::is_object) {
@@ -270,6 +294,13 @@ impl DescribedTy {
             ),
             "never" => Self::Other("never".to_string()),
             other => Self::Other(other.to_string()),
+        };
+        match alias {
+            Some(qn) => Self::Alias {
+                qualified_name: qn.to_string(),
+                body: Box::new(parsed),
+            },
+            None => parsed,
         }
     }
 
@@ -339,6 +370,9 @@ impl DescribedTy {
                 "kind": "union",
                 "members": members.iter().map(Self::to_describe_json).collect::<Vec<_>>(),
             }),
+            Self::Alias { qualified_name, .. } | Self::RecursiveAlias(qualified_name) => {
+                serde_json::json!({"kind": "alias", "qualified_name": qualified_name})
+            }
             Self::Other(kind) if kind == "never" || kind == "type" => {
                 serde_json::json!({"kind": kind})
             }
@@ -493,7 +527,8 @@ pub fn encode_dynamic(value: &Value, w: &mut Writer<'_>) {
         });
         return;
     }
-    encode_dynamic_typed(value, None, w, &RealAlloc);
+    let aliases = HashMap::new();
+    encode_dynamic_typed(value, None, &aliases, w, &RealAlloc);
 }
 
 trait DynamicAlloc {
@@ -588,19 +623,380 @@ fn substitute_described_ty(ty: &DescribedTy, args: &[DescribedTy]) -> DescribedT
             Box::new(substitute_described_ty(of, args)),
             Box::new(substitute_described_ty(throws, args)),
         ),
+        DescribedTy::Alias {
+            qualified_name,
+            body,
+        } => DescribedTy::Alias {
+            qualified_name: qualified_name.clone(),
+            body: Box::new(substitute_described_ty(body, args)),
+        },
         other => other.clone(),
     }
 }
 
-fn value_matches_ty(value: &Value, ty: &DescribedTy, linked: &Linked, exact: bool) -> bool {
+fn contains_alias(ty: &DescribedTy) -> bool {
+    match ty {
+        DescribedTy::Alias { .. } => true,
+        DescribedTy::Optional(inner) | DescribedTy::List(inner) => contains_alias(inner),
+        DescribedTy::Map(k, v) | DescribedTy::Future(k, v) => {
+            contains_alias(k) || contains_alias(v)
+        }
+        DescribedTy::Tuple(items) | DescribedTy::Union(items) | DescribedTy::Generic(_, items) => {
+            items.iter().any(contains_alias)
+        }
+        DescribedTy::Function {
+            params,
+            returns,
+            throws,
+        } => {
+            params
+                .as_deref()
+                .is_some_and(|ps| ps.iter().any(contains_alias))
+                || contains_alias(returns)
+                || contains_alias(throws)
+        }
+        _ => false,
+    }
+}
+
+fn collect_alias_defs<'a>(ty: &'a DescribedTy, out: &mut HashMap<&'a str, &'a DescribedTy>) {
+    match ty {
+        DescribedTy::Alias {
+            qualified_name,
+            body,
+        } => {
+            out.entry(qualified_name.as_str()).or_insert(body.as_ref());
+            collect_alias_defs(body, out);
+        }
+        DescribedTy::Optional(inner) | DescribedTy::List(inner) => {
+            collect_alias_defs(inner, out);
+        }
+        DescribedTy::Map(k, v) | DescribedTy::Future(k, v) => {
+            collect_alias_defs(k, out);
+            collect_alias_defs(v, out);
+        }
+        DescribedTy::Tuple(items) | DescribedTy::Union(items) | DescribedTy::Generic(_, items) => {
+            for item in items {
+                collect_alias_defs(item, out);
+            }
+        }
+        DescribedTy::Function {
+            params,
+            returns,
+            throws,
+        } => {
+            for p in params.iter().flatten() {
+                collect_alias_defs(p, out);
+            }
+            collect_alias_defs(returns, out);
+            collect_alias_defs(throws, out);
+        }
+        _ => {}
+    }
+}
+
+fn with_alias_defs<'a, R>(
+    ty: &'a DescribedTy,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
+    f: impl FnOnce(&HashMap<&'a str, &'a DescribedTy>) -> R,
+) -> R {
+    if contains_alias(ty) {
+        let mut extended = aliases.clone();
+        collect_alias_defs(ty, &mut extended);
+        f(&extended)
+    } else {
+        f(aliases)
+    }
+}
+
+fn is_unresolved_dynamic(ty: &DescribedTy, aliases: &HashMap<&str, &DescribedTy>) -> bool {
+    match ty {
+        DescribedTy::Dynamic => true,
+        DescribedTy::RecursiveAlias(qn) => !aliases.contains_key(qn.as_str()),
+        _ => false,
+    }
+}
+
+fn wire_head_for_id(linked: &Linked, id: u32) -> WireHead {
+    match linked.described(id) {
+        Some(def) => WireHead::new(0, Some(id), def.qualified.clone()),
+        None => WireHead::new(0, Some(id), String::new()),
+    }
+}
+
+fn described_to_realized(ty: &DescribedTy, linked: &Linked) -> Option<RealizedTy> {
+    Some(match ty {
+        DescribedTy::Int => RealizedTy::Int,
+        DescribedTy::Float => RealizedTy::Float,
+        DescribedTy::Bool => RealizedTy::Bool,
+        DescribedTy::Null => RealizedTy::Null,
+        DescribedTy::String => RealizedTy::String,
+        DescribedTy::Bytes => RealizedTy::Uint8Array,
+        DescribedTy::BigInt => RealizedTy::Bigint,
+        DescribedTy::Literal(v) => {
+            let lit = match v {
+                Json::Bool(b) => Literal::Bool(*b),
+                Json::String(s) => Literal::String(s.clone()),
+                Json::Number(n) => {
+                    if let Some(i) = n.as_i64() {
+                        Literal::Int(i)
+                    } else {
+                        Literal::Float(n.to_string())
+                    }
+                }
+                _ => return None,
+            };
+            RealizedTy::Literal(lit, Freshness::Regular)
+        }
+        DescribedTy::BigIntLiteral(s) => {
+            RealizedTy::Literal(Literal::Bigint(s.parse().ok()?), Freshness::Regular)
+        }
+        DescribedTy::HostValue => {
+            RealizedTy::Class(linked.wire_head_by_name("baml.host.Value"), Box::new([]))
+        }
+        DescribedTy::Class(id) => RealizedTy::Class(wire_head_for_id(linked, *id), Box::new([])),
+        DescribedTy::Generic(id, args) => RealizedTy::Class(
+            wire_head_for_id(linked, *id),
+            args.iter()
+                .map(|a| described_to_realized(a, linked))
+                .collect::<Option<Vec<_>>>()?
+                .into_boxed_slice(),
+        ),
+        DescribedTy::Enum(id) => RealizedTy::Enum(wire_head_for_id(linked, *id)),
+        DescribedTy::EnumVariant(id, v_idx) => {
+            let def = linked.described(*id)?;
+            let TypeKind::Enum(variants) = &def.kind else {
+                return None;
+            };
+            let variant = variants.get(*v_idx as usize)?.clone();
+            RealizedTy::EnumVariant(wire_head_for_id(linked, *id), variant)
+        }
+        DescribedTy::Interface(id) => {
+            RealizedTy::Interface(wire_head_for_id(linked, *id), Box::new([]), Box::new([]))
+        }
+        DescribedTy::Optional(inner) => RealizedTy::Union(Box::new([
+            described_to_realized(inner, linked)?,
+            RealizedTy::Null,
+        ]))
+        .canonicalize(),
+        DescribedTy::List(elem) => RealizedTy::List(Box::new(described_to_realized(elem, linked)?)),
+        DescribedTy::Map(k, v) => RealizedTy::Map {
+            key: Box::new(described_to_realized(k, linked)?),
+            value: Box::new(described_to_realized(v, linked)?),
+        },
+        DescribedTy::Tuple(items) => RealizedTy::Tuple(
+            items
+                .iter()
+                .map(|t| described_to_realized(t, linked))
+                .collect::<Option<Vec<_>>>()?
+                .into_boxed_slice(),
+        ),
+        DescribedTy::Union(members) => RealizedTy::Union(
+            members
+                .iter()
+                .map(|m| described_to_realized(m, linked))
+                .collect::<Option<Vec<_>>>()?
+                .into_boxed_slice(),
+        )
+        .canonicalize(),
+        DescribedTy::Function {
+            params: Some(params),
+            returns,
+            throws,
+        } => RealizedTy::Function {
+            params: params
+                .iter()
+                .map(|p| {
+                    Some(FunctionParamTy::required(
+                        None,
+                        described_to_realized(p, linked)?,
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()?
+                .into_boxed_slice(),
+            ret: Box::new(described_to_realized(returns, linked)?),
+            throws: Box::new(described_to_realized(throws, linked)?),
+        },
+        DescribedTy::Function { params: None, .. } => return None,
+        DescribedTy::Future(of, throws) => RealizedTy::Future(
+            Box::new(described_to_realized(of, linked)?),
+            Box::new(described_to_realized(throws, linked)?),
+        ),
+        DescribedTy::Alias { qualified_name, .. } | DescribedTy::RecursiveAlias(qualified_name) => {
+            RealizedTy::TypeAlias(WireHead::new(0, None, qualified_name.clone()))
+        }
+        DescribedTy::Dynamic => RealizedTy::Unknown,
+        DescribedTy::Other(kind) if kind == "never" => RealizedTy::Never,
+        DescribedTy::Other(kind) if kind == "type" => RealizedTy::Type,
+        DescribedTy::TypeParam(_) | DescribedTy::Other(_) => return None,
+    })
+}
+
+fn realized_ty_matches_described_invariant(
+    actual: &RealizedTy,
+    expected: &DescribedTy,
+    linked: &Linked,
+) -> bool {
+    match expected {
+        DescribedTy::List(elem) => matches!(
+            actual,
+            RealizedTy::List(actual_elem)
+                if realized_ty_matches_described_invariant(actual_elem, elem, linked)
+        ),
+        DescribedTy::Map(k, v) => matches!(
+            actual,
+            RealizedTy::Map { key, value }
+                if realized_ty_matches_described_invariant(key, k, linked)
+                    && realized_ty_matches_described_invariant(value, v, linked)
+        ),
+        DescribedTy::Tuple(items) => matches!(
+            actual,
+            RealizedTy::Tuple(actual_items)
+                if actual_items.len() == items.len()
+                    && actual_items
+                        .iter()
+                        .zip(items)
+                        .all(|(a, e)| realized_ty_matches_described_invariant(a, e, linked))
+        ),
+        DescribedTy::Class(id) => {
+            let is_opaque = linked
+                .described(*id)
+                .is_some_and(|d| matches!(d.kind, TypeKind::Opaque));
+            let expected_head = wire_head_for_id(linked, *id);
+            matches!(
+                actual,
+                RealizedTy::Class(head, args)
+                    if head.matches(&expected_head) && (is_opaque || args.is_empty())
+            )
+        }
+        DescribedTy::Generic(id, args) => {
+            let expected_head = wire_head_for_id(linked, *id);
+            matches!(
+                actual,
+                RealizedTy::Class(head, actual_args)
+                    if head.matches(&expected_head)
+                        && actual_args.len() == args.len()
+                        && actual_args
+                            .iter()
+                            .zip(args)
+                            .all(|(a, e)| realized_ty_matches_described_invariant(a, e, linked))
+            )
+        }
+        DescribedTy::Function {
+            params,
+            returns,
+            throws,
+        } => {
+            realized_fn_matches_described(actual, params.as_deref(), returns, throws, linked, true)
+        }
+        DescribedTy::Future(of, throws) => {
+            realized_future_matches_described(actual, of, throws, linked, true)
+        }
+        DescribedTy::Alias { qualified_name, .. } | DescribedTy::RecursiveAlias(qualified_name) => {
+            let expected_head = WireHead::new(0, None, qualified_name.clone());
+            matches!(actual, RealizedTy::TypeAlias(head) if head.matches(&expected_head))
+        }
+        other => described_to_realized(other, linked).is_some_and(|exp| actual.exact_eq(&exp)),
+    }
+}
+
+fn throws_matches_described(
+    actual_throws: &RealizedTy,
+    expected_throws: &DescribedTy,
+    linked: &Linked,
+    exact: bool,
+) -> bool {
+    if realized_ty_matches_described_invariant(actual_throws, expected_throws, linked) {
+        return true;
+    }
+    if !exact {
+        return matches!(actual_throws, RealizedTy::Never)
+            || matches!(expected_throws, DescribedTy::Dynamic);
+    }
+    false
+}
+
+fn realized_fn_matches_described(
+    actual: &RealizedTy,
+    expected_params: Option<&[DescribedTy]>,
+    expected_returns: &DescribedTy,
+    expected_throws: &DescribedTy,
+    linked: &Linked,
+    exact: bool,
+) -> bool {
+    let RealizedTy::Function {
+        params: actual_params,
+        ret: actual_ret,
+        throws: actual_throws,
+    } = actual
+    else {
+        return false;
+    };
+    let Some(exp_params) = expected_params else {
+        return true;
+    };
+    actual_params.len() == exp_params.len()
+        && actual_params
+            .iter()
+            .zip(exp_params)
+            .all(|(a, e)| realized_ty_matches_described_invariant(&a.ty, e, linked))
+        && realized_ty_matches_described_invariant(actual_ret, expected_returns, linked)
+        && throws_matches_described(actual_throws, expected_throws, linked, exact)
+}
+
+fn realized_future_matches_described(
+    actual: &RealizedTy,
+    expected_of: &DescribedTy,
+    expected_throws: &DescribedTy,
+    linked: &Linked,
+    exact: bool,
+) -> bool {
+    let RealizedTy::Future(actual_of, actual_throws) = actual else {
+        return false;
+    };
+    realized_ty_matches_described_invariant(actual_of, expected_of, linked)
+        && throws_matches_described(actual_throws, expected_throws, linked, exact)
+}
+
+fn value_matches_ty<'a>(
+    value: &Value,
+    ty: &'a DescribedTy,
+    linked: &Linked,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
+    visiting: &mut HashSet<&'a str>,
+    exact: bool,
+) -> bool {
     match ty {
         DescribedTy::Dynamic => !exact,
+        DescribedTy::Alias {
+            qualified_name,
+            body,
+        } => {
+            if !visiting.insert(qualified_name.as_str()) {
+                return false;
+            }
+            let matched = value_matches_ty(value, body, linked, aliases, visiting, exact);
+            visiting.remove(qualified_name.as_str());
+            matched
+        }
+        DescribedTy::RecursiveAlias(qn) => match aliases.get(qn.as_str()) {
+            Some(&body) => {
+                if !visiting.insert(qn.as_str()) {
+                    return false;
+                }
+                let matched = value_matches_ty(value, body, linked, aliases, visiting, exact);
+                visiting.remove(qn.as_str());
+                matched
+            }
+            None => !exact,
+        },
         DescribedTy::Optional(inner) => {
-            matches!(value, Value::Null) || value_matches_ty(value, inner, linked, exact)
+            matches!(value, Value::Null)
+                || value_matches_ty(value, inner, linked, aliases, visiting, exact)
         }
         DescribedTy::Union(members) => members
             .iter()
-            .any(|m| value_matches_ty(value, m, linked, exact)),
+            .any(|m| value_matches_ty(value, m, linked, aliases, visiting, exact)),
         DescribedTy::Null => matches!(value, Value::Null),
         DescribedTy::Bool => matches!(value, Value::Bool(_)),
         DescribedTy::Int => matches!(value, Value::Int(_)),
@@ -628,28 +1024,52 @@ fn value_matches_ty(value: &Value, ty: &DescribedTy, linked: &Linked, exact: boo
         DescribedTy::List(elem) => match value {
             Value::List(items) => items
                 .iter()
-                .all(|v| value_matches_ty(v, elem, linked, exact)),
-            Value::RefHandle { kind, .. } => *kind == super::handles::handle_kind::LIST,
+                .all(|v| value_matches_ty(v, elem, linked, aliases, &mut HashSet::new(), exact)),
+            Value::RefHandle {
+                kind, realized_ty, ..
+            } => {
+                *kind == super::handles::handle_kind::LIST
+                    && match realized_ty.as_deref() {
+                        Some(actual) => realized_ty_matches_described_invariant(actual, ty, linked),
+                        None => true,
+                    }
+            }
             Value::Handle { .. } => !exact,
             _ => false,
         },
         DescribedTy::Map(k_ty, v_ty) => match value {
             Value::Map(entries) => entries.iter().all(|(k, v)| {
-                value_matches_ty(k, k_ty, linked, exact) && value_matches_ty(v, v_ty, linked, exact)
+                value_matches_ty(k, k_ty, linked, aliases, &mut HashSet::new(), exact)
+                    && value_matches_ty(v, v_ty, linked, aliases, &mut HashSet::new(), exact)
             }),
-            Value::RefHandle { kind, .. } => *kind == super::handles::handle_kind::MAP,
+            Value::RefHandle {
+                kind, realized_ty, ..
+            } => {
+                *kind == super::handles::handle_kind::MAP
+                    && match realized_ty.as_deref() {
+                        Some(actual) => realized_ty_matches_described_invariant(actual, ty, linked),
+                        None => true,
+                    }
+            }
             Value::Handle { .. } => !exact,
             _ => false,
         },
         DescribedTy::Tuple(item_tys) => match value {
             Value::Tuple(items) => {
                 items.len() == item_tys.len()
-                    && items
-                        .iter()
-                        .zip(item_tys)
-                        .all(|(v, t)| value_matches_ty(v, t, linked, exact))
+                    && items.iter().zip(item_tys).all(|(v, t)| {
+                        value_matches_ty(v, t, linked, aliases, &mut HashSet::new(), exact)
+                    })
             }
-            Value::RefHandle { kind, .. } => *kind == super::handles::handle_kind::TUPLE,
+            Value::RefHandle {
+                kind, realized_ty, ..
+            } => {
+                *kind == super::handles::handle_kind::TUPLE
+                    && match realized_ty.as_deref() {
+                        Some(actual) => realized_ty_matches_described_invariant(actual, ty, linked),
+                        None => true,
+                    }
+            }
             Value::Handle { .. } => !exact,
             _ => false,
         },
@@ -664,15 +1084,26 @@ fn value_matches_ty(value: &Value, ty: &DescribedTy, linked: &Linked, exact: boo
                 kind,
                 type_id,
                 class,
+                realized_ty,
                 ..
             } => {
-                *kind == super::handles::handle_kind::INSTANCE
-                    && (*type_id == *id
-                        || class.as_deref().is_some_and(|c| {
-                            linked
-                                .described_by_name(c)
-                                .is_some_and(|(cid, _)| cid == *id)
-                        }))
+                let is_opaque = linked
+                    .described(*id)
+                    .is_some_and(|d| matches!(d.kind, TypeKind::Opaque));
+                let kind_ok = *kind == super::handles::handle_kind::INSTANCE
+                    || (is_opaque && *kind == super::handles::handle_kind::OBJECT);
+                kind_ok
+                    && match realized_ty.as_deref() {
+                        Some(actual) => realized_ty_matches_described_invariant(actual, ty, linked),
+                        None => {
+                            *type_id == *id
+                                || class.as_deref().is_some_and(|c| {
+                                    linked
+                                        .described_by_name(c)
+                                        .is_some_and(|(cid, _)| cid == *id)
+                                })
+                        }
+                    }
             }
             Value::Handle { .. } => !exact,
             _ => false,
@@ -684,17 +1115,50 @@ fn value_matches_ty(value: &Value, ty: &DescribedTy, linked: &Linked, exact: boo
                         && match &def.kind {
                             TypeKind::Class(declared) => declared.iter().all(|(fname, fty)| {
                                 let sub = substitute_described_ty(fty, args);
-                                match fields.iter().find(|(n, _)| n == fname) {
-                                    Some((_, v)) => value_matches_ty(v, &sub, linked, exact),
-                                    None => value_matches_ty(&Value::Null, &sub, linked, exact),
-                                }
+                                with_alias_defs(&sub, aliases, |field_aliases| {
+                                    match fields.iter().find(|(n, _)| n == fname) {
+                                        Some((_, v)) => value_matches_ty(
+                                            v,
+                                            &sub,
+                                            linked,
+                                            field_aliases,
+                                            &mut HashSet::new(),
+                                            exact,
+                                        ),
+                                        None => value_matches_ty(
+                                            &Value::Null,
+                                            &sub,
+                                            linked,
+                                            field_aliases,
+                                            &mut HashSet::new(),
+                                            exact,
+                                        ),
+                                    }
+                                })
                             }),
                             _ => false,
                         }
                 })
             }
-            Value::RefHandle { kind, type_id, .. } => {
-                *kind == super::handles::handle_kind::INSTANCE && *type_id == *id
+            Value::RefHandle {
+                kind,
+                type_id,
+                class,
+                realized_ty,
+                ..
+            } => {
+                *kind == super::handles::handle_kind::INSTANCE
+                    && match realized_ty.as_deref() {
+                        Some(actual) => realized_ty_matches_described_invariant(actual, ty, linked),
+                        None => {
+                            *type_id == *id
+                                || class.as_deref().is_some_and(|c| {
+                                    linked
+                                        .described_by_name(c)
+                                        .is_some_and(|(cid, _)| cid == *id)
+                                })
+                        }
+                    }
             }
             Value::Handle { .. } => !exact,
             _ => false,
@@ -719,34 +1183,84 @@ fn value_matches_ty(value: &Value, ty: &DescribedTy, linked: &Linked, exact: boo
             }
             _ => false,
         },
-        DescribedTy::Interface(_) => matches!(
-            value,
-            Value::Instance { .. }
-                | Value::Object { .. }
-                | Value::RefHandle { .. }
-                | Value::Handle { .. }
-        ),
-        DescribedTy::Function { .. } => matches!(
-            value,
-            Value::Handle { kind, .. } | Value::RefHandle { kind, .. }
-                if *kind == super::handles::handle_kind::FUNCTION
-        ),
-        DescribedTy::Future(..) => matches!(
-            value,
-            Value::Handle { kind, .. } | Value::RefHandle { kind, .. }
-                if *kind == super::handles::handle_kind::FUTURE
-        ),
+        DescribedTy::Interface(_) => match value {
+            Value::Instance { .. } | Value::Object { .. } | Value::Handle { .. } => true,
+            Value::RefHandle { kind, .. } => matches!(
+                *kind,
+                super::handles::handle_kind::INSTANCE | super::handles::handle_kind::OBJECT
+            ),
+            _ => false,
+        },
+        DescribedTy::Function {
+            params,
+            returns,
+            throws,
+        } => match value {
+            Value::Handle { kind, .. } => *kind == super::handles::handle_kind::FUNCTION,
+            Value::RefHandle {
+                kind, realized_ty, ..
+            } => {
+                *kind == super::handles::handle_kind::FUNCTION
+                    && match realized_ty.as_deref() {
+                        Some(actual) => realized_fn_matches_described(
+                            actual,
+                            params.as_deref(),
+                            returns,
+                            throws,
+                            linked,
+                            exact,
+                        ),
+                        None => true,
+                    }
+            }
+            _ => false,
+        },
+        DescribedTy::Future(of, throws) => match value {
+            Value::Handle { kind, .. } => *kind == super::handles::handle_kind::FUTURE,
+            Value::RefHandle {
+                kind, realized_ty, ..
+            } => {
+                *kind == super::handles::handle_kind::FUTURE
+                    && match realized_ty.as_deref() {
+                        Some(actual) => {
+                            realized_future_matches_described(actual, of, throws, linked, exact)
+                        }
+                        None => true,
+                    }
+            }
+            _ => false,
+        },
         DescribedTy::TypeParam(_) | DescribedTy::Other(_) => false,
     }
 }
 
-fn collect_list_arms<'a>(ty: &'a DescribedTy, out: &mut Vec<&'a DescribedTy>) {
+fn collect_list_arms<'a>(
+    ty: &'a DescribedTy,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
+    visited: &mut HashSet<&'a str>,
+    out: &mut Vec<&'a DescribedTy>,
+) {
     match ty {
         DescribedTy::List(elem) => out.push(elem.as_ref()),
-        DescribedTy::Optional(inner) => collect_list_arms(inner, out),
+        DescribedTy::Optional(inner) => collect_list_arms(inner, aliases, visited, out),
         DescribedTy::Union(members) => {
             for m in members {
-                collect_list_arms(m, out);
+                collect_list_arms(m, aliases, visited, out);
+            }
+        }
+        DescribedTy::Alias {
+            qualified_name,
+            body,
+        } => {
+            if visited.insert(qualified_name.as_str()) {
+                collect_list_arms(body, aliases, visited, out);
+            }
+        }
+        DescribedTy::RecursiveAlias(qn) => {
+            if visited.insert(qn.as_str())
+                && let Some(&body) = aliases.get(qn.as_str())
+            {
+                collect_list_arms(body, aliases, visited, out);
             }
         }
         _ => {}
@@ -757,19 +1271,20 @@ fn resolve_expected_list<'a>(
     expected: Option<&'a DescribedTy>,
     items: &[Value],
     linked: &Linked,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
 ) -> Option<&'a DescribedTy> {
     let mut arms = Vec::new();
-    collect_list_arms(expected?, &mut arms);
+    collect_list_arms(expected?, aliases, &mut HashSet::new(), &mut arms);
     match arms.as_slice() {
         [] => None,
         [only] => Some(*only),
         many => {
             for exact in [true, false] {
                 if let Some(&elem) = many.iter().find(|&&elem| {
-                    (!exact || !matches!(elem, DescribedTy::Dynamic))
-                        && items
-                            .iter()
-                            .all(|v| value_matches_ty(v, elem, linked, exact))
+                    (!exact || !is_unresolved_dynamic(elem, aliases))
+                        && items.iter().all(|v| {
+                            value_matches_ty(v, elem, linked, aliases, &mut HashSet::new(), exact)
+                        })
                 }) {
                     return Some(elem);
                 }
@@ -779,13 +1294,33 @@ fn resolve_expected_list<'a>(
     }
 }
 
-fn collect_map_arms<'a>(ty: &'a DescribedTy, out: &mut Vec<(&'a DescribedTy, &'a DescribedTy)>) {
+fn collect_map_arms<'a>(
+    ty: &'a DescribedTy,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
+    visited: &mut HashSet<&'a str>,
+    out: &mut Vec<(&'a DescribedTy, &'a DescribedTy)>,
+) {
     match ty {
         DescribedTy::Map(k, v) => out.push((k.as_ref(), v.as_ref())),
-        DescribedTy::Optional(inner) => collect_map_arms(inner, out),
+        DescribedTy::Optional(inner) => collect_map_arms(inner, aliases, visited, out),
         DescribedTy::Union(members) => {
             for m in members {
-                collect_map_arms(m, out);
+                collect_map_arms(m, aliases, visited, out);
+            }
+        }
+        DescribedTy::Alias {
+            qualified_name,
+            body,
+        } => {
+            if visited.insert(qualified_name.as_str()) {
+                collect_map_arms(body, aliases, visited, out);
+            }
+        }
+        DescribedTy::RecursiveAlias(qn) => {
+            if visited.insert(qn.as_str())
+                && let Some(&body) = aliases.get(qn.as_str())
+            {
+                collect_map_arms(body, aliases, visited, out);
             }
         }
         _ => {}
@@ -796,19 +1331,27 @@ fn resolve_expected_map<'a>(
     expected: Option<&'a DescribedTy>,
     entries: &[(Value, Value)],
     linked: &Linked,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
 ) -> Option<(&'a DescribedTy, &'a DescribedTy)> {
     let mut arms = Vec::new();
-    collect_map_arms(expected?, &mut arms);
+    collect_map_arms(expected?, aliases, &mut HashSet::new(), &mut arms);
     match arms.as_slice() {
         [] => None,
         [only] => Some(*only),
         many => {
             for exact in [true, false] {
                 if let Some(&(k_ty, v_ty)) = many.iter().find(|&&(k_ty, v_ty)| {
-                    (!exact || !matches!(v_ty, DescribedTy::Dynamic))
+                    (!exact || !is_unresolved_dynamic(v_ty, aliases))
                         && entries.iter().all(|(k, v)| {
-                            value_matches_ty(k, k_ty, linked, exact)
-                                && value_matches_ty(v, v_ty, linked, exact)
+                            value_matches_ty(k, k_ty, linked, aliases, &mut HashSet::new(), exact)
+                                && value_matches_ty(
+                                    v,
+                                    v_ty,
+                                    linked,
+                                    aliases,
+                                    &mut HashSet::new(),
+                                    exact,
+                                )
                         })
                 }) {
                     return Some((k_ty, v_ty));
@@ -819,13 +1362,34 @@ fn resolve_expected_map<'a>(
     }
 }
 
-fn collect_tuple_arms<'a>(ty: &'a DescribedTy, arity: usize, out: &mut Vec<&'a [DescribedTy]>) {
+fn collect_tuple_arms<'a>(
+    ty: &'a DescribedTy,
+    arity: usize,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
+    visited: &mut HashSet<&'a str>,
+    out: &mut Vec<&'a [DescribedTy]>,
+) {
     match ty {
         DescribedTy::Tuple(items) if items.len() == arity => out.push(items.as_slice()),
-        DescribedTy::Optional(inner) => collect_tuple_arms(inner, arity, out),
+        DescribedTy::Optional(inner) => collect_tuple_arms(inner, arity, aliases, visited, out),
         DescribedTy::Union(members) => {
             for m in members {
-                collect_tuple_arms(m, arity, out);
+                collect_tuple_arms(m, arity, aliases, visited, out);
+            }
+        }
+        DescribedTy::Alias {
+            qualified_name,
+            body,
+        } => {
+            if visited.insert(qualified_name.as_str()) {
+                collect_tuple_arms(body, arity, aliases, visited, out);
+            }
+        }
+        DescribedTy::RecursiveAlias(qn) => {
+            if visited.insert(qn.as_str())
+                && let Some(&body) = aliases.get(qn.as_str())
+            {
+                collect_tuple_arms(body, arity, aliases, visited, out);
             }
         }
         _ => {}
@@ -836,20 +1400,26 @@ fn resolve_expected_tuple<'a>(
     expected: Option<&'a DescribedTy>,
     items: &[Value],
     linked: &Linked,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
 ) -> Option<&'a [DescribedTy]> {
     let mut arms = Vec::new();
-    collect_tuple_arms(expected?, items.len(), &mut arms);
+    collect_tuple_arms(
+        expected?,
+        items.len(),
+        aliases,
+        &mut HashSet::new(),
+        &mut arms,
+    );
     match arms.as_slice() {
         [] => None,
         [only] => Some(*only),
         many => {
             for exact in [true, false] {
                 if let Some(&item_tys) = many.iter().find(|&&item_tys| {
-                    (!exact || !item_tys.iter().all(|t| matches!(t, DescribedTy::Dynamic)))
-                        && items
-                            .iter()
-                            .zip(item_tys)
-                            .all(|(v, t)| value_matches_ty(v, t, linked, exact))
+                    (!exact || !item_tys.iter().all(|t| is_unresolved_dynamic(t, aliases)))
+                        && items.iter().zip(item_tys).all(|(v, t)| {
+                            value_matches_ty(v, t, linked, aliases, &mut HashSet::new(), exact)
+                        })
                 }) {
                     return Some(item_tys);
                 }
@@ -859,13 +1429,36 @@ fn resolve_expected_tuple<'a>(
     }
 }
 
-fn collect_generic_arms<'a>(ty: &'a DescribedTy, class_id: u32, out: &mut Vec<&'a [DescribedTy]>) {
+fn collect_generic_arms<'a>(
+    ty: &'a DescribedTy,
+    class_id: u32,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
+    visited: &mut HashSet<&'a str>,
+    out: &mut Vec<&'a [DescribedTy]>,
+) {
     match ty {
         DescribedTy::Generic(id, args) if *id == class_id => out.push(args.as_slice()),
-        DescribedTy::Optional(inner) => collect_generic_arms(inner, class_id, out),
+        DescribedTy::Optional(inner) => {
+            collect_generic_arms(inner, class_id, aliases, visited, out);
+        }
         DescribedTy::Union(members) => {
             for m in members {
-                collect_generic_arms(m, class_id, out);
+                collect_generic_arms(m, class_id, aliases, visited, out);
+            }
+        }
+        DescribedTy::Alias {
+            qualified_name,
+            body,
+        } => {
+            if visited.insert(qualified_name.as_str()) {
+                collect_generic_arms(body, class_id, aliases, visited, out);
+            }
+        }
+        DescribedTy::RecursiveAlias(qn) => {
+            if visited.insert(qn.as_str())
+                && let Some(&body) = aliases.get(qn.as_str())
+            {
+                collect_generic_arms(body, class_id, aliases, visited, out);
             }
         }
         _ => {}
@@ -878,22 +1471,39 @@ fn resolve_expected_generic<'a>(
     declared: &[(String, DescribedTy)],
     fields: &[(String, Value)],
     linked: &Linked,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
 ) -> Option<&'a [DescribedTy]> {
     let mut arms = Vec::new();
-    collect_generic_arms(expected?, class_id, &mut arms);
+    collect_generic_arms(expected?, class_id, aliases, &mut HashSet::new(), &mut arms);
     match arms.as_slice() {
         [] => None,
         [only] => Some(*only),
         many => {
             for exact in [true, false] {
                 if let Some(&args) = many.iter().find(|&&args| {
-                    (!exact || !args.iter().all(|t| matches!(t, DescribedTy::Dynamic)))
+                    (!exact || !args.iter().all(|t| is_unresolved_dynamic(t, aliases)))
                         && declared.iter().all(|(fname, fty)| {
                             let sub = substitute_described_ty(fty, args);
-                            match fields.iter().find(|(n, _)| n == fname) {
-                                Some((_, v)) => value_matches_ty(v, &sub, linked, exact),
-                                None => value_matches_ty(&Value::Null, &sub, linked, exact),
-                            }
+                            with_alias_defs(&sub, aliases, |field_aliases| {
+                                match fields.iter().find(|(n, _)| n == fname) {
+                                    Some((_, v)) => value_matches_ty(
+                                        v,
+                                        &sub,
+                                        linked,
+                                        field_aliases,
+                                        &mut HashSet::new(),
+                                        exact,
+                                    ),
+                                    None => value_matches_ty(
+                                        &Value::Null,
+                                        &sub,
+                                        linked,
+                                        field_aliases,
+                                        &mut HashSet::new(),
+                                        exact,
+                                    ),
+                                }
+                            })
                         })
                 }) {
                     return Some(args);
@@ -904,9 +1514,28 @@ fn resolve_expected_generic<'a>(
     }
 }
 
-fn encode_dynamic_typed<A: DynamicAlloc>(
+fn encode_dynamic_typed<'a, A: DynamicAlloc>(
     value: &Value,
-    expected: Option<&DescribedTy>,
+    expected: Option<&'a DescribedTy>,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
+    w: &mut Writer<'_>,
+    alloc: &A,
+) {
+    if let Some(exp) = expected
+        && contains_alias(exp)
+    {
+        let mut extended = aliases.clone();
+        collect_alias_defs(exp, &mut extended);
+        encode_dynamic_typed_inner(value, expected, &extended, w, alloc);
+        return;
+    }
+    encode_dynamic_typed_inner(value, expected, aliases, w, alloc);
+}
+
+fn encode_dynamic_typed_inner<'a, A: DynamicAlloc>(
+    value: &Value,
+    expected: Option<&'a DescribedTy>,
+    aliases: &HashMap<&'a str, &'a DescribedTy>,
     w: &mut Writer<'_>,
     alloc: &A,
 ) {
@@ -937,7 +1566,7 @@ fn encode_dynamic_typed<A: DynamicAlloc>(
         }
         Value::HostValue(v) => v.send(w),
         Value::List(items) => {
-            let elem_ty = resolve_expected_list(expected, items, w.linked());
+            let elem_ty = resolve_expected_list(expected, items, w.linked(), aliases);
             let type_json = match elem_ty {
                 Some(ty) => {
                     serde_json::json!({"kind": "list", "of": ty.to_describe_json()}).to_string()
@@ -948,7 +1577,7 @@ fn encode_dynamic_typed<A: DynamicAlloc>(
             let res = alloc.alloc_typed(&linked, &type_json, |iw| {
                 iw.count(items.len());
                 for item in items {
-                    encode_dynamic_typed(item, elem_ty, iw, alloc);
+                    encode_dynamic_typed(item, elem_ty, aliases, iw, alloc);
                 }
             });
             match res {
@@ -957,7 +1586,7 @@ fn encode_dynamic_typed<A: DynamicAlloc>(
             }
         }
         Value::Map(entries) => {
-            let kv_ty = resolve_expected_map(expected, entries, w.linked());
+            let kv_ty = resolve_expected_map(expected, entries, w.linked(), aliases);
             let type_json = match kv_ty {
                 Some((k_ty, v_ty)) => serde_json::json!({
                     "kind": "map",
@@ -976,8 +1605,8 @@ fn encode_dynamic_typed<A: DynamicAlloc>(
             let res = alloc.alloc_typed(&linked, &type_json, |iw| {
                 iw.count(entries.len());
                 for (k, v) in entries {
-                    encode_dynamic_typed(k, k_ty, iw, alloc);
-                    encode_dynamic_typed(v, v_ty, iw, alloc);
+                    encode_dynamic_typed(k, k_ty, aliases, iw, alloc);
+                    encode_dynamic_typed(v, v_ty, aliases, iw, alloc);
                 }
             });
             match res {
@@ -986,7 +1615,7 @@ fn encode_dynamic_typed<A: DynamicAlloc>(
             }
         }
         Value::Tuple(items) => {
-            let item_tys = resolve_expected_tuple(expected, items, w.linked());
+            let item_tys = resolve_expected_tuple(expected, items, w.linked(), aliases);
             let item_tys_json: Vec<Json> = match item_tys {
                 Some(tys) => tys.iter().map(DescribedTy::to_describe_json).collect(),
                 None => items
@@ -1000,7 +1629,7 @@ fn encode_dynamic_typed<A: DynamicAlloc>(
                 iw.count(items.len());
                 for (i, item) in items.iter().enumerate() {
                     let exp = item_tys.and_then(|tys| tys.get(i));
-                    encode_dynamic_typed(item, exp, iw, alloc);
+                    encode_dynamic_typed(item, exp, aliases, iw, alloc);
                 }
             });
             match res {
@@ -1017,8 +1646,9 @@ fn encode_dynamic_typed<A: DynamicAlloc>(
                 w.invalid(class);
                 return;
             };
-            let generic_args = resolve_expected_generic(expected, id, declared, fields, w.linked())
-                .map(<[DescribedTy]>::to_vec);
+            let generic_args =
+                resolve_expected_generic(expected, id, declared, fields, w.linked(), aliases)
+                    .map(<[DescribedTy]>::to_vec);
             let declared_fields: Vec<(String, DescribedTy)> = match &generic_args {
                 Some(args) => declared
                     .iter()
@@ -1031,7 +1661,9 @@ fn encode_dynamic_typed<A: DynamicAlloc>(
                 iw.count(declared_fields.len());
                 for (name, field_ty) in &declared_fields {
                     match fields.iter().find(|(n, _)| n == name) {
-                        Some((_, v)) => encode_dynamic_typed(v, Some(field_ty), iw, alloc),
+                        Some((_, v)) => {
+                            encode_dynamic_typed(v, Some(field_ty), aliases, iw, alloc);
+                        }
                         None => iw.slot_null(),
                     }
                 }
@@ -1163,7 +1795,8 @@ mod tests {
         if value_exceeds_depth(value, w.depth()) {
             w.fail(EncodeError::TooDeep { limit: MAX_DEPTH });
         } else {
-            encode_dynamic_typed(value, None, &mut w, &alloc);
+            let aliases = HashMap::new();
+            encode_dynamic_typed(value, None, &aliases, &mut w, &alloc);
         }
         let err = w.finish_sent().err().map(|(e, _)| e);
         (buf.into_vec(), err, alloc.log.into_inner())
@@ -1536,6 +2169,546 @@ mod tests {
         assert_eq!(
             alloc_summary(&log),
             vec![json!({"kind": "list", "of": {"kind": "unknown"}})]
+        );
+    }
+
+    fn test_ref_handle(
+        id: u64,
+        kind: u8,
+        type_id: u32,
+        class: Option<&str>,
+        realized_ty: Option<RealizedTy>,
+    ) -> Value {
+        Value::RefHandle {
+            handle: Handle::new(id, 0, None),
+            kind,
+            type_id,
+            class: class.map(str::to_string),
+            realized_ty: realized_ty.map(Arc::new),
+        }
+    }
+
+    #[test]
+    fn encode_dynamic_disambiguates_union_arms_using_ref_handle_realized_ty() {
+        use crate::handles::handle_kind;
+
+        let desc = json!({
+            "format": 7,
+            "functions": [],
+            "types": [
+                {
+                    "id": 0, "kind": "class", "name": "Box", "qualified_name": "Box",
+                    "type_params": 1,
+                    "fields": [
+                        {"name": "value", "type": {"kind": "erased", "type_param": 0}}
+                    ]
+                },
+                {
+                    "id": 1, "kind": "class", "name": "Plain", "qualified_name": "Plain",
+                    "fields": [
+                        {"name": "x", "type": {"kind": "int"}}
+                    ]
+                },
+                {
+                    "id": 2, "kind": "class", "name": "RefHandleUnions", "qualified_name": "RefHandleUnions",
+                    "fields": [
+                        {
+                            "name": "list_union",
+                            "type": {"kind": "union", "members": [
+                                {"kind": "list", "of": {"kind": "list", "of": {"kind": "int"}}},
+                                {"kind": "list", "of": {"kind": "list", "of": {"kind": "string"}}}
+                            ]}
+                        },
+                        {
+                            "name": "map_union",
+                            "type": {"kind": "union", "members": [
+                                {"kind": "list", "of": {"kind": "map", "key": {"kind": "string"}, "value": {"kind": "int"}}},
+                                {"kind": "list", "of": {"kind": "map", "key": {"kind": "string"}, "value": {"kind": "string"}}}
+                            ]}
+                        },
+                        {
+                            "name": "tuple_union",
+                            "type": {"kind": "union", "members": [
+                                {"kind": "list", "of": {"kind": "tuple", "items": [{"kind": "int"}, {"kind": "int"}]}},
+                                {"kind": "list", "of": {"kind": "tuple", "items": [{"kind": "string"}, {"kind": "string"}]}}
+                            ]}
+                        },
+                        {
+                            "name": "generic_union",
+                            "type": {"kind": "union", "members": [
+                                {"kind": "list", "of": {"kind": "class", "id": 0, "name": "Box", "args": [{"kind": "int"}]}},
+                                {"kind": "list", "of": {"kind": "class", "id": 0, "name": "Box", "args": [{"kind": "string"}]}}
+                            ]}
+                        },
+                        {
+                            "name": "fn_union",
+                            "type": {"kind": "union", "members": [
+                                {"kind": "list", "of": {
+                                    "kind": "function",
+                                    "signature": {
+                                        "params": [{"kind": "int"}],
+                                        "returns": {"kind": "int"},
+                                        "throws": {"kind": "string"}
+                                    }
+                                }},
+                                {"kind": "list", "of": {
+                                    "kind": "function",
+                                    "signature": {
+                                        "params": [{"kind": "string"}],
+                                        "returns": {"kind": "int"},
+                                        "throws": {"kind": "string"}
+                                    }
+                                }}
+                            ]}
+                        },
+                        {
+                            "name": "fn_throws_exact_union",
+                            "type": {"kind": "union", "members": [
+                                {"kind": "list", "of": {
+                                    "kind": "function",
+                                    "signature": {
+                                        "params": [{"kind": "int"}],
+                                        "returns": {"kind": "int"},
+                                        "throws": {"kind": "string"}
+                                    }
+                                }},
+                                {"kind": "list", "of": {
+                                    "kind": "function",
+                                    "signature": {
+                                        "params": [{"kind": "int"}],
+                                        "returns": {"kind": "int"},
+                                        "throws": {"kind": "never"}
+                                    }
+                                }}
+                            ]}
+                        },
+                        {
+                            "name": "future_union",
+                            "type": {"kind": "union", "members": [
+                                {"kind": "list", "of": {"kind": "future", "of": {"kind": "int"}, "throws": {"kind": "string"}}},
+                                {"kind": "list", "of": {"kind": "future", "of": {"kind": "string"}, "throws": {"kind": "string"}}}
+                            ]}
+                        },
+                        {
+                            "name": "box_tuple_union",
+                            "type": {"kind": "union", "members": [
+                                {"kind": "tuple", "items": [{"kind": "class", "id": 0, "name": "Box", "args": [{"kind": "int"}]}, {"kind": "int"}]},
+                                {"kind": "tuple", "items": [{"kind": "class", "id": 0, "name": "Box", "args": [{"kind": "string"}]}, {"kind": "int"}]}
+                            ]}
+                        }
+                    ]
+                }
+            ]
+        });
+        let program: &'static Program = Box::leak(Box::new(Program {
+            functions: &[],
+            types: &[],
+        }));
+        let linked = Arc::new(Linked::new(program, &desc, None));
+
+        let str_list_handle = test_ref_handle(
+            10,
+            handle_kind::LIST,
+            u32::MAX,
+            None,
+            Some(RealizedTy::List(Box::new(RealizedTy::String))),
+        );
+        let str_map_handle = test_ref_handle(
+            11,
+            handle_kind::MAP,
+            u32::MAX,
+            None,
+            Some(RealizedTy::Map {
+                key: Box::new(RealizedTy::String),
+                value: Box::new(RealizedTy::String),
+            }),
+        );
+        let str_tuple_handle = test_ref_handle(
+            12,
+            handle_kind::TUPLE,
+            u32::MAX,
+            None,
+            Some(RealizedTy::Tuple(Box::new([
+                RealizedTy::String,
+                RealizedTy::String,
+            ]))),
+        );
+        let box_str_handle = test_ref_handle(
+            13,
+            handle_kind::INSTANCE,
+            0,
+            Some("Box"),
+            Some(RealizedTy::Class(
+                WireHead::new(100, Some(0), "Box"),
+                Box::new([RealizedTy::String]),
+            )),
+        );
+        // Function with throws=Never should still match `fn(string) -> int throws string`
+        // via throws assignability (`Never` -> `string`), while rejecting `fn(int) -> int`.
+        let fn_str_never_handle = test_ref_handle(
+            14,
+            handle_kind::FUNCTION,
+            u32::MAX,
+            None,
+            Some(RealizedTy::Function {
+                params: Box::new([FunctionParamTy::required(None, RealizedTy::String)]),
+                ret: Box::new(RealizedTy::Int),
+                throws: Box::new(RealizedTy::Never),
+            }),
+        );
+        // Exact throws match (`never`) should beat assignable throws match (`string`).
+        let fn_int_never_handle = test_ref_handle(
+            15,
+            handle_kind::FUNCTION,
+            u32::MAX,
+            None,
+            Some(RealizedTy::Function {
+                params: Box::new([FunctionParamTy::required(None, RealizedTy::Int)]),
+                ret: Box::new(RealizedTy::Int),
+                throws: Box::new(RealizedTy::Never),
+            }),
+        );
+        // Future<string, never> should select Future<string, string>[] via assignability.
+        let future_str_never_handle = test_ref_handle(
+            16,
+            handle_kind::FUTURE,
+            u32::MAX,
+            None,
+            Some(RealizedTy::Future(
+                Box::new(RealizedTy::String),
+                Box::new(RealizedTy::Never),
+            )),
+        );
+
+        let val = Value::Instance {
+            class: "RefHandleUnions".to_string(),
+            fields: vec![
+                ("list_union".to_string(), Value::List(vec![str_list_handle])),
+                ("map_union".to_string(), Value::List(vec![str_map_handle])),
+                (
+                    "tuple_union".to_string(),
+                    Value::List(vec![str_tuple_handle]),
+                ),
+                (
+                    "generic_union".to_string(),
+                    Value::List(vec![box_str_handle.clone()]),
+                ),
+                (
+                    "fn_union".to_string(),
+                    Value::List(vec![fn_str_never_handle]),
+                ),
+                (
+                    "fn_throws_exact_union".to_string(),
+                    Value::List(vec![fn_int_never_handle]),
+                ),
+                (
+                    "future_union".to_string(),
+                    Value::List(vec![future_str_never_handle]),
+                ),
+                (
+                    "box_tuple_union".to_string(),
+                    Value::Tuple(vec![box_str_handle.clone(), Value::Int(1)]),
+                ),
+            ],
+        };
+
+        let (_, err, log) = encode_dynamic_recording(&linked, &val);
+        assert_eq!(err, None);
+        assert_eq!(
+            alloc_summary(&log),
+            vec![
+                json!({"kind": "list", "of": {"kind": "list", "of": {"kind": "string"}}}),
+                json!({"kind": "list", "of": {"kind": "map", "key": {"kind": "string"}, "value": {"kind": "string"}}}),
+                json!({"kind": "list", "of": {"kind": "tuple", "items": [{"kind": "string"}, {"kind": "string"}]}}),
+                json!({"kind": "list", "of": {"kind": "class", "id": 0, "args": [{"kind": "string"}]}}),
+                json!({"kind": "list", "of": {"kind": "function", "params": [{"kind": "string"}], "returns": {"kind": "int"}, "throws": {"kind": "string"}}}),
+                json!({"kind": "list", "of": {"kind": "function", "params": [{"kind": "int"}], "returns": {"kind": "int"}, "throws": {"kind": "never"}}}),
+                json!({"kind": "list", "of": {"kind": "future", "of": {"kind": "string"}, "throws": {"kind": "string"}}}),
+                json!({"kind": "tuple", "items": [{"kind": "class", "id": 0, "args": [{"kind": "string"}]}, {"kind": "int"}]}),
+                json!({"instance_id": 2}),
+            ]
+        );
+
+        // Direct `value_matches_ty` checks: Box<string> matches Box<string> and rejects Box<int>
+        // and non-generic Plain / non-generic Box.
+        let aliases = HashMap::new();
+        let box_int_ty = DescribedTy::Generic(0, vec![DescribedTy::Int]);
+        let box_str_ty = DescribedTy::Generic(0, vec![DescribedTy::String]);
+        let non_generic_box_ty = DescribedTy::Class(0);
+        let plain_ty = DescribedTy::Class(1);
+        assert!(!value_matches_ty(
+            &box_str_handle,
+            &box_int_ty,
+            &linked,
+            &aliases,
+            &mut HashSet::new(),
+            true
+        ));
+        assert!(value_matches_ty(
+            &box_str_handle,
+            &box_str_ty,
+            &linked,
+            &aliases,
+            &mut HashSet::new(),
+            true
+        ));
+        assert!(!value_matches_ty(
+            &box_str_handle,
+            &non_generic_box_ty,
+            &linked,
+            &aliases,
+            &mut HashSet::new(),
+            true
+        ));
+        assert!(!value_matches_ty(
+            &box_str_handle,
+            &plain_ty,
+            &linked,
+            &aliases,
+            &mut HashSet::new(),
+            true
+        ));
+
+        // Dummy RefHandle without `realized_ty` falls back cleanly to kind-only check.
+        let untyped_list_handle = test_ref_handle(99, handle_kind::LIST, u32::MAX, None, None);
+        let int_list_ty = DescribedTy::List(Box::new(DescribedTy::Int));
+        assert!(value_matches_ty(
+            &untyped_list_handle,
+            &int_list_ty,
+            &linked,
+            &aliases,
+            &mut HashSet::new(),
+            true
+        ));
+    }
+
+    #[test]
+    fn encode_dynamic_preserves_recursive_alias_types_and_shape_checks() {
+        use crate::{check, library::TypeDecl};
+
+        let rec_ty_json = json!({
+            "kind": "union",
+            "alias": "Rec",
+            "members": [
+                {"kind": "int"},
+                {"kind": "list", "of": {"kind": "unknown", "alias": "Rec"}}
+            ]
+        });
+        let rec_map_ty_json = json!({
+            "kind": "union",
+            "alias": "RecMap",
+            "members": [
+                {"kind": "int"},
+                {"kind": "map", "key": {"kind": "string"}, "value": {"kind": "unknown", "alias": "RecMap"}}
+            ]
+        });
+        let rec_tuple_ty_json = json!({
+            "kind": "union",
+            "alias": "RecTuple",
+            "members": [
+                {"kind": "int"},
+                {"kind": "tuple", "items": [{"kind": "string"}, {"kind": "unknown", "alias": "RecTuple"}]}
+            ]
+        });
+        let int_tree_json = json!({
+            "kind": "union",
+            "alias": "IntTree",
+            "members": [
+                {"kind": "int"},
+                {"kind": "list", "of": {"kind": "unknown", "alias": "IntTree"}}
+            ]
+        });
+        let str_tree_json = json!({
+            "kind": "union",
+            "alias": "StrTree",
+            "members": [
+                {"kind": "string"},
+                {"kind": "list", "of": {"kind": "unknown", "alias": "StrTree"}}
+            ]
+        });
+
+        let desc = json!({
+            "format": 7,
+            "functions": [],
+            "types": [
+                {
+                    "id": 0, "kind": "class", "name": "C", "qualified_name": "C",
+                    "fields": [
+                        {"name": "r", "type": rec_ty_json}
+                    ]
+                },
+                {
+                    "id": 1, "kind": "class", "name": "MapHolder", "qualified_name": "MapHolder",
+                    "fields": [
+                        {"name": "m", "type": rec_map_ty_json}
+                    ]
+                },
+                {
+                    "id": 2, "kind": "class", "name": "TupleHolder", "qualified_name": "TupleHolder",
+                    "fields": [
+                        {"name": "t", "type": rec_tuple_ty_json}
+                    ]
+                },
+                {
+                    "id": 3, "kind": "class", "name": "TreeUnion", "qualified_name": "TreeUnion",
+                    "fields": [
+                        {"name": "tree", "type": {"kind": "union", "members": [int_tree_json, str_tree_json]}}
+                    ]
+                }
+            ]
+        });
+        let types: &'static [TypeDecl] = Box::leak(Box::new([
+            TypeDecl {
+                name: "C",
+                shape: "{r:<int|unknown[]>}",
+            },
+            TypeDecl {
+                name: "MapHolder",
+                shape: "{m:<int|map<string,unknown>>}",
+            },
+            TypeDecl {
+                name: "TupleHolder",
+                shape: "{t:<int|(string,unknown)>}",
+            },
+        ]));
+        let program: &'static Program = Box::leak(Box::new(Program {
+            functions: &[],
+            types,
+        }));
+        let linked = Arc::new(Linked::new(program, &desc, None));
+
+        // Shape check treats RecursiveAlias as Dynamic (`unknown`) and unwraps Alias transparently.
+        assert_eq!(linked.link_errors_for_tests(), Vec::<String>::new());
+        let parsed_rec = DescribedTy::parse(&desc["types"][0]["fields"][0]["type"]);
+        let sdk_rec = check::parse_ty("<int|unknown[]>").expect("parse sdk shape");
+        assert!(check::same(&parsed_rec, &sdk_rec, &linked));
+        let parsed_ref = DescribedTy::parse(&json!({"kind": "unknown", "alias": "Rec"}));
+        let parsed_alias_ref =
+            DescribedTy::parse(&json!({"kind": "alias", "qualified_name": "Rec"}));
+        assert_eq!(parsed_ref, DescribedTy::RecursiveAlias("Rec".to_string()));
+        assert_eq!(
+            parsed_alias_ref,
+            DescribedTy::RecursiveAlias("Rec".to_string())
+        );
+        assert!(check::same(&parsed_ref, &check::ShapeTy::Unknown, &linked));
+        assert_eq!(
+            parsed_rec.to_describe_json(),
+            json!({"kind": "alias", "qualified_name": "Rec"})
+        );
+        assert_eq!(
+            parsed_ref.to_describe_json(),
+            json!({"kind": "alias", "qualified_name": "Rec"})
+        );
+
+        // 1. Single-level recursive list: `r = [1]` -> allocates `list<Rec>`.
+        let c_single = Value::Instance {
+            class: "C".to_string(),
+            fields: vec![("r".to_string(), Value::List(vec![Value::Int(1)]))],
+        };
+        let (_, err, log) = encode_dynamic_recording(&linked, &c_single);
+        assert_eq!(err, None);
+        assert_eq!(
+            alloc_summary(&log),
+            vec![
+                json!({"kind": "list", "of": {"kind": "alias", "qualified_name": "Rec"}}),
+                json!({"instance_id": 0}),
+            ]
+        );
+
+        // 2. Nested recursive list: `r = [[1], 2]` -> allocates `list<Rec>` at BOTH outer and inner levels!
+        let c_nested = Value::Instance {
+            class: "C".to_string(),
+            fields: vec![(
+                "r".to_string(),
+                Value::List(vec![Value::List(vec![Value::Int(1)]), Value::Int(2)]),
+            )],
+        };
+        let (_, err, log) = encode_dynamic_recording(&linked, &c_nested);
+        assert_eq!(err, None);
+        assert_eq!(
+            alloc_summary(&log),
+            vec![
+                // Inner list: list<Rec>
+                json!({"kind": "list", "of": {"kind": "alias", "qualified_name": "Rec"}}),
+                // Outer list: list<Rec>
+                json!({"kind": "list", "of": {"kind": "alias", "qualified_name": "Rec"}}),
+                json!({"instance_id": 0}),
+            ]
+        );
+
+        // 3. Inline scalar branch: `r = 1` -> encodes inline int without any list allocation.
+        let c_int = Value::Instance {
+            class: "C".to_string(),
+            fields: vec![("r".to_string(), Value::Int(1))],
+        };
+        let (_, err, log) = encode_dynamic_recording(&linked, &c_int);
+        assert_eq!(err, None);
+        assert_eq!(alloc_summary(&log), vec![json!({"instance_id": 0})]);
+
+        // 4. Recursive map alias: nested maps allocate `map<string, RecMap>` at every depth.
+        let m_nested = Value::Instance {
+            class: "MapHolder".to_string(),
+            fields: vec![(
+                "m".to_string(),
+                Value::Map(vec![
+                    (
+                        Value::String("sub".to_string()),
+                        Value::Map(vec![(Value::String("leaf".to_string()), Value::Int(7))]),
+                    ),
+                    (Value::String("flat".to_string()), Value::Int(3)),
+                ]),
+            )],
+        };
+        let (_, err, log) = encode_dynamic_recording(&linked, &m_nested);
+        assert_eq!(err, None);
+        assert_eq!(
+            alloc_summary(&log),
+            vec![
+                json!({"kind": "map", "key": {"kind": "string"}, "value": {"kind": "alias", "qualified_name": "RecMap"}}),
+                json!({"kind": "map", "key": {"kind": "string"}, "value": {"kind": "alias", "qualified_name": "RecMap"}}),
+                json!({"instance_id": 1}),
+            ]
+        );
+
+        // 5. Recursive tuple alias: nested tuples allocate `(string, RecTuple)` at every depth.
+        let t_nested = Value::Instance {
+            class: "TupleHolder".to_string(),
+            fields: vec![(
+                "t".to_string(),
+                Value::Tuple(vec![
+                    Value::String("outer".to_string()),
+                    Value::Tuple(vec![Value::String("inner".to_string()), Value::Int(9)]),
+                ]),
+            )],
+        };
+        let (_, err, log) = encode_dynamic_recording(&linked, &t_nested);
+        assert_eq!(err, None);
+        assert_eq!(
+            alloc_summary(&log),
+            vec![
+                json!({"kind": "tuple", "items": [{"kind": "string"}, {"kind": "alias", "qualified_name": "RecTuple"}]}),
+                json!({"kind": "tuple", "items": [{"kind": "string"}, {"kind": "alias", "qualified_name": "RecTuple"}]}),
+                json!({"instance_id": 2}),
+            ]
+        );
+
+        // 6. Union of two recursive aliases disambiguates nested list values cleanly.
+        let tree_val = Value::Instance {
+            class: "TreeUnion".to_string(),
+            fields: vec![(
+                "tree".to_string(),
+                Value::List(vec![Value::List(vec![Value::String("leaf".to_string())])]),
+            )],
+        };
+        let (_, err, log) = encode_dynamic_recording(&linked, &tree_val);
+        assert_eq!(err, None);
+        assert_eq!(
+            alloc_summary(&log),
+            vec![
+                json!({"kind": "list", "of": {"kind": "alias", "qualified_name": "StrTree"}}),
+                json!({"kind": "list", "of": {"kind": "alias", "qualified_name": "StrTree"}}),
+                json!({"instance_id": 3}),
+            ]
         );
     }
 }

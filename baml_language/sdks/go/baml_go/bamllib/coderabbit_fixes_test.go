@@ -1036,3 +1036,385 @@ func TestFutureRefCodecTypeIncludesOfAndPropagatesErrors(t *testing.T) {
 		t.Fatalf("TypeArgOf[*FutureRef[*TupleRef]] unexpectedly succeeded with %#v", bad)
 	}
 }
+
+// Round-2 Finding A: claimWireHandle must be O(1) amortized / O(log N) via
+// byte-offset indexing while keeping duplicate handle IDs at distinct offsets
+// independently owned.
+func TestClaimWireHandleLargeBatchAndDuplicateIDs(t *testing.T) {
+	t.Run("large_sequential_and_out_of_order", func(t *testing.T) {
+		const n = 60000
+		api := &stubCapi{}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+
+		buf := make([]byte, 0, n*14)
+		for i := 0; i < n; i++ {
+			// Include repeated handle IDs across distinct offsets.
+			hid := uint64((i % 1000) + 1)
+			buf = append(buf, encodeSlotRefHandle(hid, HandleKindList, ^uint32(0))...)
+		}
+
+		// 1. Sequential claiming of 60,000 handles must be fast and claim every slot once.
+		r := Reader{B: buf, prog: prog}
+		r.trackWireHandles(n)
+		if len(r.wireHandles) != n {
+			t.Fatalf("tracked %d wire handles, want %d", len(r.wireHandles), n)
+		}
+		start := time.Now()
+		for i := 0; i < n; i++ {
+			hid := uint64((i % 1000) + 1)
+			if !r.claimWireHandle(i*14, hid) {
+				t.Fatalf("first claim at slot %d (hid=%d) returned false", i, hid)
+			}
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("claiming %d wire handles sequentially took %v (expected well under 2s)", n, elapsed)
+		}
+		// Re-claiming already-claimed slots must return false.
+		for _, idx := range []int{0, 1, n / 2, n - 1} {
+			hid := uint64((idx % 1000) + 1)
+			if r.claimWireHandle(idx*14, hid) {
+				t.Fatalf("re-claiming slot %d unexpectedly succeeded", idx)
+			}
+		}
+		r.releaseUnclaimedWireHandles()
+		if len(api.released) != 0 {
+			t.Fatalf("expected 0 unclaimed releases after claiming all slots, got %d", len(api.released))
+		}
+
+		// 2. Out-of-order claiming (reverse order) uses binary search and stays fast.
+		r2 := Reader{B: buf, prog: prog}
+		r2.trackWireHandles(n)
+		start = time.Now()
+		for i := n - 1; i >= 0; i-- {
+			hid := uint64((i % 1000) + 1)
+			if !r2.claimWireHandle(i*14, hid) {
+				t.Fatalf("reverse claim at slot %d returned false", i)
+			}
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("claiming %d wire handles in reverse took %v (expected well under 2s)", n, elapsed)
+		}
+		r2.releaseUnclaimedWireHandles()
+		if len(api.released) != 0 {
+			t.Fatalf("expected 0 unclaimed releases after reverse claiming all slots, got %d", len(api.released))
+		}
+	})
+
+	t.Run("duplicate_handle_ids_keep_independent_ownership", func(t *testing.T) {
+		const dupHID uint64 = 777
+		api := &stubCapi{}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+
+		var buf []byte
+		buf = append(buf, encodeSlotRefHandle(dupHID, HandleKindList, ^uint32(0))...)
+		buf = append(buf, encodeSlotRefHandle(dupHID, HandleKindList, ^uint32(0))...)
+		buf = append(buf, encodeSlotRefHandle(dupHID, HandleKindList, ^uint32(0))...)
+
+		r := Reader{B: buf, prog: prog}
+		r.trackWireHandles(3)
+		if len(r.wireHandles) != 3 {
+			t.Fatalf("tracked %d wire handles, want 3", len(r.wireHandles))
+		}
+
+		// Claim offset 0 and offset 28, leaving offset 14 unclaimed.
+		if !r.claimWireHandle(0, dupHID) {
+			t.Fatal("claim(0) returned false")
+		}
+		if r.claimWireHandle(0, dupHID) {
+			t.Fatal("second claim(0) unexpectedly returned true")
+		}
+		if !r.claimWireHandle(28, dupHID) {
+			t.Fatal("claim(28) returned false")
+		}
+		if r.claimWireHandle(28, dupHID) {
+			t.Fatal("second claim(28) unexpectedly returned true")
+		}
+
+		r.releaseUnclaimedWireHandles()
+		if !slices.Equal(api.released, []uint64{dupHID}) {
+			t.Fatalf("released = %v, want single unclaimed release [%d]", api.released, dupHID)
+		}
+		// Calling releaseUnclaimedWireHandles again must not double-release.
+		r.releaseUnclaimedWireHandles()
+		if len(api.released) != 1 {
+			t.Fatalf("double release on second releaseUnclaimedWireHandles: %v", api.released)
+		}
+	})
+}
+
+// Round-2 Finding B: (*RealizedTy).DescribeJSON must preserve the float kind
+// for integral float literal spellings by appending ".0".
+func TestRealizedTyLiteralFloatDescribeJSON(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"1", `{"kind":"literal","value":1.0}`},
+		{"-2", `{"kind":"literal","value":-2.0}`},
+		{"0", `{"kind":"literal","value":0.0}`},
+		{"1.5", `{"kind":"literal","value":1.5}`},
+		{"1e3", `{"kind":"literal","value":1e3}`},
+		{"1E-3", `{"kind":"literal","value":1E-3}`},
+	}
+	for _, tc := range cases {
+		desc, err := RTLiteralFloat(tc.in).DescribeJSON(nil)
+		if err != nil {
+			t.Fatalf("RTLiteralFloat(%q).DescribeJSON() failed: %v", tc.in, err)
+		}
+		raw, err := json.Marshal(desc)
+		if err != nil {
+			t.Fatalf("json.Marshal(%q) failed: %v", tc.in, err)
+		}
+		if string(raw) != tc.want {
+			t.Fatalf("RTLiteralFloat(%q).DescribeJSON() = %s, want %s", tc.in, raw, tc.want)
+		}
+	}
+}
+
+// Go 1.26 ICE regression check: recursive defined pointer types over
+// OptionalListRef / OptionalMapRef must compile cleanly because ObjectHandle is
+// held as a named field (never embedded).
+type recOptList *OptionalListRef[recOptList]
+type recOptMap *OptionalMapRef[string, recOptMap]
+
+var (
+	_ recOptList
+	_ recOptMap
+)
+
+// Round-2 Finding C: AllocOptionalListRef / AllocOptionalMapRef return
+// *OptionalListRef[T] / *OptionalMapRef[K, V] whose codecs preserve the
+// optional element/value type while keeping ListRef / MapRef invariant.
+func TestOptionalListAndMapRefCodecsPreserveOptionalElementType(t *testing.T) {
+	var allocatedTypeJSONs []string
+	var nextHID uint64 = 3000
+
+	// Protobuf encodings for:
+	//   intListPb     = int[]
+	//   intListListPb = int[][]
+	//   optIntListPb  = (int[] | null)[]
+	//   mapIntListPb  = map<string, int[]>
+	//   optMapIntPb   = map<string, int[] | null>
+	intListPb := pbMsg(14, pbUnit(1))
+	intListListPb := pbMsg(14, intListPb)
+
+	var optIntListUnion pbEnc
+	optIntListUnion.fieldBytes(1, intListPb)
+	optIntListUnion.fieldBytes(1, pbUnit(6))
+	optIntListElemPb := pbMsg(16, optIntListUnion.b)
+	optIntListPb := pbMsg(14, optIntListElemPb)
+
+	var mapNonOpt pbEnc
+	mapNonOpt.fieldBytes(1, pbUnit(4))
+	mapNonOpt.fieldBytes(2, intListPb)
+	mapIntListPb := pbMsg(15, mapNonOpt.b)
+
+	var mapOpt pbEnc
+	mapOpt.fieldBytes(1, pbUnit(4))
+	mapOpt.fieldBytes(2, optIntListElemPb)
+	optMapIntPb := pbMsg(15, mapOpt.b)
+
+	handleTypes := map[uint64][]byte{}
+	api := &stubCapi{
+		allocTypedFn: func(b *opBuf) int32 {
+			allocatedTypeJSONs = append(allocatedTypeJSONs, string(b.inA))
+			nextHID++
+			b.outU64 = nextHID
+			return rcOK
+		},
+		handleTypeFn: func(handle uint64, b *opBuf) int32 {
+			if raw, ok := handleTypes[handle]; ok {
+				return copyIntoOpBuf(b, raw)
+			}
+			return rcErrInvalidOperation
+		},
+	}
+	lib := newStubLib(api, Description{Format: DescribeFormat})
+	prog := &Program{loaded: true, lib: lib}
+	ctx := context.Background()
+
+	// 1. Empty AllocOptionalListRef[*ListRef[int64]] returns *OptionalListRef[*ListRef[int64]].
+	var emptyOptList *OptionalListRef[*ListRef[int64]]
+	emptyOptList, err := AllocOptionalListRef[*ListRef[int64]](ctx, prog)
+	if err != nil {
+		t.Fatalf("AllocOptionalListRef failed: %v", err)
+	}
+	defer emptyOptList.Release()
+
+	wantOptListJSON := `{"kind":"list","of":{"kind":"optional","of":{"kind":"list","of":{"kind":"int"}}}}`
+	if got := allocatedTypeJSONs[len(allocatedTypeJSONs)-1]; got != wantOptListJSON {
+		t.Fatalf("AllocOptionalListRef typeJSON = %s, want %s", got, wantOptListJSON)
+	}
+	for _, tc := range []struct {
+		name string
+		fn   func() (any, error)
+	}{
+		{"TypeArgOf", func() (any, error) { return TypeArgOf[*OptionalListRef[*ListRef[int64]]](prog) }},
+		{"TypeArgOfValue", func() (any, error) { return TypeArgOfValue(prog, emptyOptList) }},
+	} {
+		desc, err := tc.fn()
+		if err != nil {
+			t.Fatalf("%s(*OptionalListRef) failed: %v", tc.name, err)
+		}
+		raw, err := json.Marshal(desc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != wantOptListJSON {
+			t.Fatalf("%s(*OptionalListRef) = %s, want %s", tc.name, raw, wantOptListJSON)
+		}
+	}
+	if got, want := baml_go.TypeOf[*OptionalListRef[*ListRef[int64]]](), baml_go.ListBAMLType(baml_go.OptionalBAMLType(baml_go.ListBAMLType(baml_go.TypeOf[int64]()))); !got.Equal(want) {
+		t.Fatalf("TypeOf[*OptionalListRef[*ListRef[int64]]] = %v, want %v", got, want)
+	}
+
+	// 2. Empty AllocOptionalMapRef[string, *ListRef[int64]] returns *OptionalMapRef[string, *ListRef[int64]].
+	var emptyOptMap *OptionalMapRef[string, *ListRef[int64]]
+	emptyOptMap, err = AllocOptionalMapRef[string, *ListRef[int64]](ctx, prog)
+	if err != nil {
+		t.Fatalf("AllocOptionalMapRef failed: %v", err)
+	}
+	defer emptyOptMap.Release()
+
+	wantOptMapJSON := `{"key":{"kind":"string"},"kind":"map","value":{"kind":"optional","of":{"kind":"list","of":{"kind":"int"}}}}`
+	if got := allocatedTypeJSONs[len(allocatedTypeJSONs)-1]; got != wantOptMapJSON {
+		t.Fatalf("AllocOptionalMapRef typeJSON = %s, want %s", got, wantOptMapJSON)
+	}
+	for _, tc := range []struct {
+		name string
+		fn   func() (any, error)
+	}{
+		{"TypeArgOf", func() (any, error) { return TypeArgOf[*OptionalMapRef[string, *ListRef[int64]]](prog) }},
+		{"TypeArgOfValue", func() (any, error) { return TypeArgOfValue(prog, emptyOptMap) }},
+	} {
+		desc, err := tc.fn()
+		if err != nil {
+			t.Fatalf("%s(*OptionalMapRef) failed: %v", tc.name, err)
+		}
+		raw, err := json.Marshal(desc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != wantOptMapJSON {
+			t.Fatalf("%s(*OptionalMapRef) = %s, want %s", tc.name, raw, wantOptMapJSON)
+		}
+	}
+	if got, want := baml_go.TypeOf[*OptionalMapRef[string, *ListRef[int64]]](), baml_go.MapBAMLType(baml_go.TypeOf[string](), baml_go.OptionalBAMLType(baml_go.ListBAMLType(baml_go.TypeOf[int64]()))); !got.Equal(want) {
+		t.Fatalf("TypeOf[*OptionalMapRef[string, *ListRef[int64]]] = %v, want %v", got, want)
+	}
+
+	// 3. Nesting inside AllocListRef[*OptionalListRef[*ListRef[int64]]] preserves optional inner element type.
+	outerList, err := AllocListRef[*OptionalListRef[*ListRef[int64]]](ctx, prog, emptyOptList)
+	if err != nil {
+		t.Fatalf("AllocListRef[*OptionalListRef[*ListRef[int64]]] failed: %v", err)
+	}
+	defer outerList.Release()
+	wantOuterListJSON := `{"kind":"list","of":` + wantOptListJSON + `}`
+	if got := allocatedTypeJSONs[len(allocatedTypeJSONs)-1]; got != wantOuterListJSON {
+		t.Fatalf("nested AllocListRef[*OptionalListRef] typeJSON = %s, want %s", got, wantOuterListJSON)
+	}
+
+	// 4. BAMLCodec().MatchesHandle and Decode round-trip cleanly for OptionalListRef / OptionalMapRef,
+	// while ordinary ListRef / MapRef STILL reject optional handles (invariant matching preserved).
+	optListCodec, err := CodecFor[*OptionalListRef[*ListRef[int64]]]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainListCodec, err := CodecFor[*ListRef[*ListRef[int64]]]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	optMapCodec, err := CodecFor[*OptionalMapRef[string, *ListRef[int64]]]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainMapCodec, err := CodecFor[*MapRef[string, *ListRef[int64]]]()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	optListRT := RTList(RTOptional(RTList(RTInt())))
+	plainListRT := RTList(RTList(RTInt()))
+	optMapRT := RTMap(RTString(), RTOptional(RTList(RTInt())))
+	plainMapRT := RTMap(RTString(), RTList(RTInt()))
+
+	if !optListCodec.MatchesHandle(prog, optListRT) {
+		t.Fatal("OptionalListRef codec must match (int[] | null)[]")
+	}
+	if optListCodec.MatchesHandle(prog, plainListRT) {
+		t.Fatal("OptionalListRef codec must NOT match non-optional int[][] (invariant)")
+	}
+	if plainListCodec.MatchesHandle(prog, optListRT) {
+		t.Fatal("ordinary ListRef codec must STILL reject (int[] | null)[] (invariant)")
+	}
+	if !plainListCodec.MatchesHandle(prog, plainListRT) {
+		t.Fatal("ordinary ListRef codec must match int[][]")
+	}
+
+	if !optMapCodec.MatchesHandle(prog, optMapRT) {
+		t.Fatal("OptionalMapRef codec must match map<string, int[] | null>")
+	}
+	if optMapCodec.MatchesHandle(prog, plainMapRT) {
+		t.Fatal("OptionalMapRef codec must NOT match non-optional map<string, int[]> (invariant)")
+	}
+	if plainMapCodec.MatchesHandle(prog, optMapRT) {
+		t.Fatal("ordinary MapRef codec must STILL reject map<string, int[] | null> (invariant)")
+	}
+	if !plainMapCodec.MatchesHandle(prog, plainMapRT) {
+		t.Fatal("ordinary MapRef codec must match map<string, int[]>")
+	}
+
+	// Decode round-trip via BAMLCodec().Decode on wire SlotRefHandle.
+	const optListHID uint64 = 4001
+	const optMapHID uint64 = 4002
+	const plainListHID uint64 = 4003
+	const plainMapHID uint64 = 4004
+	handleTypes[optListHID] = optIntListPb
+	handleTypes[optMapHID] = optMapIntPb
+	handleTypes[plainListHID] = intListListPb
+	handleTypes[plainMapHID] = mapIntListPb
+
+	rOptList := Reader{B: encodeSlotRefHandle(optListHID, HandleKindList, ^uint32(0)), prog: prog}
+	decodedOptList := optListCodec.Decode(&rOptList, 0)
+	if err := rOptList.Done(); err != nil || decodedOptList == nil || decodedOptList.Handle().ID() != optListHID {
+		t.Fatalf("OptionalListRef.Decode((int[] | null)[]) = %v, %v", decodedOptList, err)
+	}
+	defer decodedOptList.Release()
+
+	rOptMap := Reader{B: encodeSlotRefHandle(optMapHID, HandleKindMap, ^uint32(0)), prog: prog}
+	decodedOptMap := optMapCodec.Decode(&rOptMap, 0)
+	if err := rOptMap.Done(); err != nil || decodedOptMap == nil || decodedOptMap.Handle().ID() != optMapHID {
+		t.Fatalf("OptionalMapRef.Decode(map<string, int[] | null>) = %v, %v", decodedOptMap, err)
+	}
+	defer decodedOptMap.Release()
+
+	// Ordinary ListRef.Decode MUST still reject (int[] | null)[] wire handle!
+	rRejectList := Reader{B: encodeSlotRefHandle(optListHID, HandleKindList, ^uint32(0)), prog: prog}
+	_ = plainListCodec.Decode(&rRejectList, 0)
+	if rRejectList.Err() == nil || !strings.Contains(rRejectList.Err().Error(), "handle type mismatch") {
+		t.Fatalf("ordinary ListRef.Decode((int[] | null)[]) err = %v, want handle type mismatch", rRejectList.Err())
+	}
+
+	// Ordinary MapRef.Decode MUST still reject map<string, int[] | null> wire handle!
+	rRejectMap := Reader{B: encodeSlotRefHandle(optMapHID, HandleKindMap, ^uint32(0)), prog: prog}
+	_ = plainMapCodec.Decode(&rRejectMap, 0)
+	if rRejectMap.Err() == nil || !strings.Contains(rRejectMap.Err().Error(), "handle type mismatch") {
+		t.Fatalf("ordinary MapRef.Decode(map<string, int[] | null>) err = %v, want handle type mismatch", rRejectMap.Err())
+	}
+
+	// OptionalListRef.Decode MUST reject non-optional int[][] wire handle!
+	rRejectPlainList := Reader{B: encodeSlotRefHandle(plainListHID, HandleKindList, ^uint32(0)), prog: prog}
+	_ = optListCodec.Decode(&rRejectPlainList, 0)
+	if rRejectPlainList.Err() == nil || !strings.Contains(rRejectPlainList.Err().Error(), "handle type mismatch") {
+		t.Fatalf("OptionalListRef.Decode(int[][]) err = %v, want handle type mismatch", rRejectPlainList.Err())
+	}
+
+	// OptionalMapRef.Decode MUST reject non-optional map<string, int[]> wire handle!
+	rRejectPlainMap := Reader{B: encodeSlotRefHandle(plainMapHID, HandleKindMap, ^uint32(0)), prog: prog}
+	_ = optMapCodec.Decode(&rRejectPlainMap, 0)
+	if rRejectPlainMap.Err() == nil || !strings.Contains(rRejectPlainMap.Err().Error(), "handle type mismatch") {
+		t.Fatalf("OptionalMapRef.Decode(map<string, int[]>) err = %v, want handle type mismatch", rRejectPlainMap.Err())
+	}
+}

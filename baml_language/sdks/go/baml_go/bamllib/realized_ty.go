@@ -1234,7 +1234,11 @@ func (t *RealizedTy) DescribeJSON(p *Program) (any, error) {
 		case LiteralInt:
 			return map[string]any{"kind": "literal", "value": t.Literal.Int}, nil
 		case LiteralFloat:
-			return map[string]any{"kind": "literal", "value": json.Number(t.Literal.Float)}, nil
+			s := t.Literal.Float
+			if s != "" && !strings.ContainsAny(s, ".eE") {
+				s += ".0"
+			}
+			return map[string]any{"kind": "literal", "value": json.Number(s)}, nil
 		case LiteralString:
 			return map[string]any{"kind": "literal", "value": t.Literal.String}, nil
 		case LiteralBigint:

@@ -2031,29 +2031,78 @@ fn render_projected_go_type(
             )
             .identifier(current_package)
             .to_string(),
-        GoTy::List(inner) => format!(
-            "*{}.ListRef[{}]",
-            native::LIB,
-            render_projected_go_type(
-                inner,
-                current_baml_package,
-                current_package,
-                names,
-                type_vars
-            )
-        ),
-        GoTy::Map { key, value } => format!(
-            "*{}.MapRef[{}, {}]",
-            native::LIB,
-            render_projected_go_type(key, current_baml_package, current_package, names, type_vars),
-            render_projected_go_type(
-                value,
-                current_baml_package,
-                current_package,
-                names,
-                type_vars
-            )
-        ),
+        GoTy::List(inner) => {
+            if let GoTy::Optional(opt_inner) = inner.as_ref()
+                && projected_has_pointer_representation(opt_inner)
+            {
+                format!(
+                    "*{}.OptionalListRef[{}]",
+                    native::LIB,
+                    render_projected_go_type(
+                        opt_inner,
+                        current_baml_package,
+                        current_package,
+                        names,
+                        type_vars
+                    )
+                )
+            } else {
+                format!(
+                    "*{}.ListRef[{}]",
+                    native::LIB,
+                    render_projected_go_type(
+                        inner,
+                        current_baml_package,
+                        current_package,
+                        names,
+                        type_vars
+                    )
+                )
+            }
+        }
+        GoTy::Map { key, value } => {
+            if let GoTy::Optional(opt_val) = value.as_ref()
+                && projected_has_pointer_representation(opt_val)
+            {
+                format!(
+                    "*{}.OptionalMapRef[{}, {}]",
+                    native::LIB,
+                    render_projected_go_type(
+                        key,
+                        current_baml_package,
+                        current_package,
+                        names,
+                        type_vars
+                    ),
+                    render_projected_go_type(
+                        opt_val,
+                        current_baml_package,
+                        current_package,
+                        names,
+                        type_vars
+                    )
+                )
+            } else {
+                format!(
+                    "*{}.MapRef[{}, {}]",
+                    native::LIB,
+                    render_projected_go_type(
+                        key,
+                        current_baml_package,
+                        current_package,
+                        names,
+                        type_vars
+                    ),
+                    render_projected_go_type(
+                        value,
+                        current_baml_package,
+                        current_package,
+                        names,
+                        type_vars
+                    )
+                )
+            }
+        }
         GoTy::Optional(inner) => {
             let rendered = render_projected_go_type(
                 inner,

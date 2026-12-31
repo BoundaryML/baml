@@ -308,6 +308,9 @@ pub(crate) fn parse_type(shape: &str) -> Option<TypeShape> {
 pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
     use DescribedTy as L;
     use ShapeTy as S;
+    if let L::Alias { body, .. } = lib {
+        return same(body, sdk, linked);
+    }
     match (lib, sdk) {
         (L::Int, S::Int)
         | (L::Float, S::Float)
@@ -317,7 +320,7 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
         | (L::Bytes, S::Bytes)
         | (L::BigInt, S::BigInt)
         | (L::HostValue, S::HostValue)
-        | (L::Dynamic | L::Interface(_), S::Unknown) => true,
+        | (L::Dynamic | L::RecursiveAlias(_) | L::Interface(_), S::Unknown) => true,
         (L::Other(kind), S::Never) => kind == "never",
         (
             L::Function {
@@ -404,6 +407,7 @@ pub(crate) fn mentions(ty: &DescribedTy, out: &mut Vec<u32>) {
             mentions(of, out);
             mentions(throws, out);
         }
+        DescribedTy::Alias { body, .. } => mentions(body, out),
         _ => {}
     }
 }

@@ -36,6 +36,7 @@ const EMPTY: i32 = 2;
 const UNKNOWN_HANDLE: i32 = 5;
 const HOST_CALL: i32 = 6;
 const ERR_INVALID_ARGUMENT: i32 = -2;
+const ERR_INTERNAL: i32 = -4;
 const ERR_TYPE_MISMATCH: i32 = -5;
 const ERR_INVALID_OPERATION: i32 = -9;
 
@@ -2251,5 +2252,252 @@ fn bridge3_repr_bounds_dag_expansion() {
     for h in layer_handles {
         assert_eq!(release(&s, h), OK);
     }
+    assert_eq!(stats_handles(&s), 0);
+}
+
+#[test]
+fn bridge3_failed_removal_encode_preserves_container() {
+    let s = init_session();
+
+    let list_len: Symbol<'_, unsafe extern "C" fn(u64, *mut u64) -> i32> =
+        unsafe { common::lib().get(b"baml_lib_list_len").unwrap() };
+    let list_get: Symbol<
+        '_,
+        unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32,
+    > = unsafe { common::lib().get(b"baml_lib_list_get").unwrap() };
+    let list_pop: Symbol<
+        '_,
+        unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32,
+    > = unsafe { common::lib().get(b"baml_lib_list_pop").unwrap() };
+    let list_remove: Symbol<
+        '_,
+        unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32,
+    > = unsafe { common::lib().get(b"baml_lib_list_remove").unwrap() };
+    let map_len: Symbol<'_, unsafe extern "C" fn(u64, *mut u64) -> i32> =
+        unsafe { common::lib().get(b"baml_lib_map_len").unwrap() };
+    let map_has: Symbol<'_, unsafe extern "C" fn(u64, *const u8, usize, *mut u8) -> i32> =
+        unsafe { common::lib().get(b"baml_lib_map_has").unwrap() };
+    let map_delete: Symbol<
+        '_,
+        unsafe extern "C" fn(
+            u64,
+            *const u8,
+            usize,
+            *mut u8,
+            *mut u8,
+            usize,
+            *mut usize,
+            *mut u64,
+        ) -> i32,
+    > = unsafe { common::lib().get(b"baml_lib_map_delete").unwrap() };
+
+    // 1. List containing `[1, reflect.Type.of<baml.csv.ReaderOptions>()]`.
+    //    `baml.csv.ReaderOptions` is unlisted, so encoding element 1 fails with `encode_error`.
+    let (res, list_bytes) = call_sync_flat(
+        &s,
+        fn_id(&s.describe, "make_unencodable_list"),
+        &empty_args(),
+    );
+    assert_eq!(res.status, common::RETURNED);
+    let (list_h, kind, _) = read_ref_handle(&list_bytes);
+    assert_eq!(kind, KIND_LIST);
+
+    let mut len = 0u64;
+    assert_eq!(unsafe { list_len(list_h, &raw mut len) }, OK);
+    assert_eq!(len, 2);
+
+    // `list_pop` fails to encode element 1 and must NOT remove it.
+    let mut buf = [0u8; 256];
+    let mut out_len = 0usize;
+    let mut take_id = 0u64;
+    assert_eq!(
+        unsafe {
+            list_pop(
+                list_h,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        ERR_INTERNAL
+    );
+    assert_eq!(last_error(&s)["kind"], "encode_error");
+    assert_eq!(unsafe { list_len(list_h, &raw mut len) }, OK);
+    assert_eq!(len, 2, "failed list_pop must not lose the element");
+
+    // `list_remove(1)` also fails to encode element 1 and must NOT remove it.
+    assert_eq!(
+        unsafe {
+            list_remove(
+                list_h,
+                1,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        ERR_INTERNAL
+    );
+    assert_eq!(last_error(&s)["kind"], "encode_error");
+    assert_eq!(unsafe { list_len(list_h, &raw mut len) }, OK);
+    assert_eq!(len, 2, "failed list_remove must not lose the element");
+
+    // Both elements are still intact: index 0 is `1`, index 1 is still unencodable.
+    assert_eq!(
+        unsafe {
+            list_get(
+                list_h,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(buf[0], SLOT_INT);
+    assert_eq!(read_u64(&buf[1..9]) as i64, 1);
+    assert_eq!(
+        unsafe {
+            list_get(
+                list_h,
+                1,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        ERR_INTERNAL
+    );
+
+    // Removing encodable element 0 succeeds, leaving only the unencodable element.
+    assert_eq!(
+        unsafe {
+            list_remove(
+                list_h,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(buf[0], SLOT_INT);
+    assert_eq!(read_u64(&buf[1..9]) as i64, 1);
+    assert_eq!(unsafe { list_len(list_h, &raw mut len) }, OK);
+    assert_eq!(len, 1);
+
+    // `list_pop` on the 1-element list still fails without emptying it.
+    assert_eq!(
+        unsafe {
+            list_pop(
+                list_h,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        ERR_INTERNAL
+    );
+    assert_eq!(unsafe { list_len(list_h, &raw mut len) }, OK);
+    assert_eq!(len, 1);
+
+    // 2. Map containing `{"keep": 42, "bad": reflect.Type.of<baml.csv.ReaderOptions>()}`.
+    let (res, map_bytes) = call_sync_flat(
+        &s,
+        fn_id(&s.describe, "make_unencodable_map"),
+        &empty_args(),
+    );
+    assert_eq!(res.status, common::RETURNED);
+    let (map_h, kind, _) = read_ref_handle(&map_bytes);
+    assert_eq!(kind, KIND_MAP);
+
+    assert_eq!(unsafe { map_len(map_h, &raw mut len) }, OK);
+    assert_eq!(len, 2);
+
+    let mut key_bad = Vec::new();
+    put_slot_str(&mut key_bad, "bad");
+    let mut key_keep = Vec::new();
+    put_slot_str(&mut key_keep, "keep");
+    let mut key_missing = Vec::new();
+    put_slot_str(&mut key_missing, "missing");
+
+    // `map_delete("bad")` fails to encode and must NOT remove `"bad"`.
+    let mut present = 0u8;
+    assert_eq!(
+        unsafe {
+            map_delete(
+                map_h,
+                key_bad.as_ptr(),
+                key_bad.len(),
+                &raw mut present,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        ERR_INTERNAL
+    );
+    assert_eq!(last_error(&s)["kind"], "encode_error");
+    assert_eq!(unsafe { map_len(map_h, &raw mut len) }, OK);
+    assert_eq!(len, 2, "failed map_delete must not lose the entry");
+    assert_eq!(
+        unsafe { map_has(map_h, key_bad.as_ptr(), key_bad.len(), &raw mut present) },
+        OK
+    );
+    assert_eq!(
+        present, 1,
+        "`bad` entry must still exist after failed map_delete"
+    );
+
+    // Missing-key and valid-key deletions continue to work as expected.
+    assert_eq!(
+        unsafe {
+            map_delete(
+                map_h,
+                key_missing.as_ptr(),
+                key_missing.len(),
+                &raw mut present,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(present, 0);
+
+    assert_eq!(
+        unsafe {
+            map_delete(
+                map_h,
+                key_keep.as_ptr(),
+                key_keep.len(),
+                &raw mut present,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(present, 1);
+    assert_eq!(buf[0], SLOT_INT);
+    assert_eq!(read_u64(&buf[1..9]) as i64, 42);
+    assert_eq!(unsafe { map_len(map_h, &raw mut len) }, OK);
+    assert_eq!(len, 1);
+
+    assert_eq!(release(&s, list_h), OK);
+    assert_eq!(release(&s, map_h), OK);
     assert_eq!(stats_handles(&s), 0);
 }

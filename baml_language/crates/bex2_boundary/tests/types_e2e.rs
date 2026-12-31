@@ -329,6 +329,20 @@ fn every_kind_is_described() {
             &json!({"kind": "interface", "id": shape, "name": "Shape"})
         );
         assert_eq!(param(d, "Echo", 0), &json!({"kind": "unknown"}));
+        let ej = param(d, "EchoJson", 0);
+        assert_eq!(ej["kind"], "optional");
+        assert_eq!(ej["alias"], "baml.json.json");
+        let ej_members = ej["of"]["members"].as_array().unwrap();
+        let ej_list = ej_members.iter().find(|m| m["kind"] == "list").unwrap();
+        assert_eq!(
+            ej_list["of"],
+            json!({"kind": "unknown", "alias": "baml.json.json"})
+        );
+        let ej_map = ej_members.iter().find(|m| m["kind"] == "map").unwrap();
+        assert_eq!(
+            ej_map["value"],
+            json!({"kind": "unknown", "alias": "baml.json.json"})
+        );
         let hc = &d["types"][type_id(d, "baml.errors.HostCallable") as usize];
         assert_eq!(hc["kind"], "class");
         assert_eq!(hc["fields"].as_array().unwrap().len(), 5);

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"sort"
 	"strconv"
 	"unicode/utf8"
 )
@@ -559,8 +560,9 @@ type Reader struct {
 	generic     bool
 	held        []heldValue
 	handles     []*Handle
-	discard     bool
-	wireHandles []wireHandleSlot
+	discard          bool
+	wireHandles      []wireHandleSlot
+	wireHandleCursor int
 
 	// expectedType and expectedSlots carry the instantiated return type when a
 	// generic call supplies WithTypeArg overrides.
@@ -1199,14 +1201,33 @@ func (r *Reader) claimWireHandle(offset int, hid uint64) bool {
 	if len(r.wireHandles) == 0 {
 		return true
 	}
-	for i := range r.wireHandles {
-		if r.wireHandles[i].offset == offset && r.wireHandles[i].hid == hid {
-			if r.wireHandles[i].claimed {
-				return false
-			}
-			r.wireHandles[i].claimed = true
-			return true
+	// Fast path: sequential decoding claims wire handles in strictly
+	// increasing byte-offset order (amortized O(1)).
+	for r.wireHandleCursor < len(r.wireHandles) && r.wireHandles[r.wireHandleCursor].claimed {
+		r.wireHandleCursor++
+	}
+	if r.wireHandleCursor < len(r.wireHandles) && r.wireHandles[r.wireHandleCursor].offset == offset {
+		slot := &r.wireHandles[r.wireHandleCursor]
+		if slot.hid == hid {
+			slot.claimed = true
+			r.wireHandleCursor++
 		}
+		return true
+	}
+	// Fallback: binary search by strictly increasing byte offset for
+	// out-of-order or duplicate claims (O(log N)).
+	idx := sort.Search(len(r.wireHandles), func(i int) bool {
+		return r.wireHandles[i].offset >= offset
+	})
+	if idx < len(r.wireHandles) && r.wireHandles[idx].offset == offset && r.wireHandles[idx].hid == hid {
+		if r.wireHandles[idx].claimed {
+			return false
+		}
+		r.wireHandles[idx].claimed = true
+		if idx == r.wireHandleCursor {
+			r.wireHandleCursor++
+		}
+		return true
 	}
 	return true
 }

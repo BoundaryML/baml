@@ -729,6 +729,48 @@ impl GoNames {
             .expect("callback option names were not registered during allocation")
     }
 
+    /// Returns every package-level Go identifier allocated in `package`
+    /// (functions, classes, constructors, enums, enum variant constants,
+    /// type aliases, option types/setters, unions, alias constructors, tuples,
+    /// and callback option structs).
+    pub(crate) fn package_declarations(
+        &self,
+        package: &baml_base::Name,
+        go_package: &GoPackageName,
+    ) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for (req, name) in &self.allocations {
+            if matches!(&req.scope(), NameScope::Package(pkg) if pkg == package) {
+                out.insert(name.identifier(go_package).to_string());
+            }
+        }
+        for ((pkg, _), union) in &self.unions {
+            if pkg == package {
+                out.insert(union.type_name.identifier(go_package).to_string());
+                for arm in union.arms.values() {
+                    out.insert(arm.wrapper.identifier(go_package).to_string());
+                    out.insert(arm.constructor.identifier(go_package).to_string());
+                }
+            }
+        }
+        for ((alias, _), name) in &self.alias_constructors {
+            if alias.package() == package {
+                out.insert(name.identifier(go_package).to_string());
+            }
+        }
+        for ((pkg, _), name) in &self.tuples {
+            if pkg == package {
+                out.insert(name.identifier(go_package).to_string());
+            }
+        }
+        for ((pkg, _), opts) in &self.callback_options {
+            if pkg == package {
+                out.insert(opts.type_name.identifier(go_package).to_string());
+            }
+        }
+        out
+    }
+
     #[cfg(test)]
     fn new(package: &GoPackageName, requests: Vec<NameRequest>) -> Self {
         Self::allocate(

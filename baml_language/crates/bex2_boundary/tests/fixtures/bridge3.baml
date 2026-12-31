@@ -206,3 +206,11 @@ function call_host_with_team_after_sleep(ms: int, f: (t: Team) -> int throws nev
   baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
   f(t)
 }
+
+function make_unencodable_list() -> unknown[] {
+  [1, reflect.Type.of<baml.csv.ReaderOptions>()]
+}
+
+function make_unencodable_map() -> map<string, unknown> {
+  { "keep": 42, "bad": reflect.Type.of<baml.csv.ReaderOptions>() }
+}

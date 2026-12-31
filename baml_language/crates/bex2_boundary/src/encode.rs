@@ -152,6 +152,20 @@ impl Encoder<'_> {
         e.finish(r).map(|()| std::mem::take(&mut e.holds))
     }
 
+    /// Encodes one flat Format v7 value slot and also returns every handle
+    /// count incremented during encoding so a caller that later aborts or
+    /// discards the payload can release them cleanly.
+    pub fn ref_value_held_with_handles(
+        &mut self,
+        value: Value,
+        out: &mut Vec<u8>,
+    ) -> Result<(Vec<HostValueHold>, Vec<u64>), String> {
+        let mut e = self.enc(out);
+        let r = e.put_ref_slot(value);
+        e.finish(r)
+            .map(|()| (std::mem::take(&mut e.holds), std::mem::take(&mut e.added)))
+    }
+
     /// Encodes `u32 count` + `count` flat Format v7 slots
     /// (used by `baml_lib_list_slice`).
     pub fn ref_values_seq_held(

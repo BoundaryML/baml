@@ -159,6 +159,13 @@ impl NativeRenderer<'_> {
         )
     }
 
+    pub(crate) fn bridge3_optional_nillable<'a>(&self, ty: &'a GoTy) -> Option<&'a GoTy> {
+        match ty {
+            GoTy::Optional(inner) if self.bridge3_is_nillable(inner) => Some(inner),
+            _ => None,
+        }
+    }
+
     fn qual_class(&mut self, name: &Name) -> String {
         let target = self.packages.get(name.package());
         if target.go_name() != &self.current_go {
@@ -230,14 +237,24 @@ impl NativeRenderer<'_> {
             }
             GoTy::List(inner) => {
                 self.lib_import();
-                let elem = self.bridge3_go_type(inner, owner, true);
-                format!("*{LIB}.ListRef[{elem}]")
+                if let Some(opt_inner) = self.bridge3_optional_nillable(inner) {
+                    let elem = self.bridge3_go_type(opt_inner, owner, true);
+                    format!("*{LIB}.OptionalListRef[{elem}]")
+                } else {
+                    let elem = self.bridge3_go_type(inner, owner, true);
+                    format!("*{LIB}.ListRef[{elem}]")
+                }
             }
             GoTy::Map { key, value } => {
                 self.lib_import();
                 let k = self.bridge3_go_type(key, owner, false);
-                let v = self.bridge3_go_type(value, owner, true);
-                format!("*{LIB}.MapRef[{k}, {v}]")
+                if let Some(opt_val) = self.bridge3_optional_nillable(value) {
+                    let v = self.bridge3_go_type(opt_val, owner, true);
+                    format!("*{LIB}.OptionalMapRef[{k}, {v}]")
+                } else {
+                    let v = self.bridge3_go_type(value, owner, true);
+                    format!("*{LIB}.MapRef[{k}, {v}]")
+                }
             }
             GoTy::Tuple(key) => {
                 self.lib_import();
@@ -503,7 +520,7 @@ impl NativeRenderer<'_> {
                 let pname = format!("arg{idx}_{}", go_field.to_lowercase());
                 let pty = self.bridge3_go_type(fty, &owner, false);
                 ctor_params.push(format!("{pname} {pty}"));
-                ctor_body.push_str(&self.encode_bridge3_slot(fty, &owner, &pname, "w", 2));
+                ctor_body.push_str(&self.encode_bridge3_slot(fty, &owner, &pname, "w", 2, false));
             }
             let _ = writeln!(
                 out,
@@ -603,7 +620,7 @@ impl NativeRenderer<'_> {
             let ret_ty = self.bridge3_go_type(fty, &owner, true);
             let in_ty = self.bridge3_go_type(fty, &owner, false);
             let dec_expr = self.decode_slot_expr(fty, &owner, "rd");
-            let enc_stmt = self.encode_bridge3_slot(fty, &owner, "val", "w", 2);
+            let enc_stmt = self.encode_bridge3_slot(fty, &owner, "val", "w", 2, false);
 
             if let Some(Some(doc)) = field_docs.get(idx) {
                 render_go_doc_comment(&mut out, &getter, Some(doc));
@@ -884,7 +901,7 @@ impl NativeRenderer<'_> {
         self.helpers.push_str(&out);
     }
 
-    fn render_bridge3_union(&mut self, owner: &BaseName, key: &GoUnionKey) {
+    pub(crate) fn render_bridge3_union(&mut self, owner: &BaseName, key: &GoUnionKey) {
         let union_go = self.qual_union(owner, key);
         let unq_union = self.unq_union_name(owner, key);
         let seal = format!("isBAML{unq_union}");
@@ -939,9 +956,9 @@ impl NativeRenderer<'_> {
             } else {
                 let enc_arm = if matches!(member, GoTy::Literal(_)) {
                     let lit_val = self.literal_value(member);
-                    self.encode_bridge3_slot(member, owner, &lit_val, "w", 1)
+                    self.encode_bridge3_slot(member, owner, &lit_val, "w", 1, true)
                 } else {
-                    self.encode_bridge3_slot(member, owner, "a.Value", "w", 1)
+                    self.encode_bridge3_slot(member, owner, "a.Value", "w", 1, true)
                 };
                 let _ = writeln!(
                     out,
@@ -1174,37 +1191,9 @@ impl NativeRenderer<'_> {
         self.imports
             .add_generator(GeneratorIdent::ContextPackage, "context");
 
-        let mut taken = BTreeSet::new();
-        for (name, sym) in self.pool {
-            if name.package() != &self.root_baml {
-                continue;
-            }
-            let kind = match sym {
-                Symbol::Class(_) => GoNameKind::Class,
-                Symbol::Enum(_) => GoNameKind::Enum,
-                Symbol::TypeAlias(_) => GoNameKind::TypeAlias,
-                Symbol::Function(_) => GoNameKind::Function,
-                Symbol::Interface(_) => continue,
-            };
-            let ident = self
-                .names
-                .project(&BamlFqn::symbol(name), kind, GoVisibility::Exported)
-                .identifier(&self.current_go)
-                .to_string();
-            taken.insert(ident);
-            if matches!(sym, Symbol::Class(c) if c.crossing == ClassCrossing::Fields) {
-                let ctor_ident = self
-                    .names
-                    .project(
-                        &BamlFqn::symbol(name),
-                        GoNameKind::ClassConstructor,
-                        GoVisibility::Exported,
-                    )
-                    .identifier(&self.current_go)
-                    .to_string();
-                taken.insert(ctor_ident);
-            }
-        }
+        let taken = self
+            .names
+            .package_declarations(&self.root_baml, &self.current_go);
 
         let mut out = String::new();
         let mut emit_if_free = |name: &str, decl: &str| {
@@ -1250,6 +1239,10 @@ impl NativeRenderer<'_> {
             &format!("type ListRef[T any] = {LIB}.ListRef[T]"),
         );
         emit_if_free(
+            "OptionalListRef",
+            &format!("type OptionalListRef[T any] = {LIB}.OptionalListRef[T]"),
+        );
+        emit_if_free(
             "NewListRef",
             &format!(
                 "// NewListRef explicitly allocates a live BAML list on the heap.\n\
@@ -1262,7 +1255,7 @@ impl NativeRenderer<'_> {
             "NewOptionalListRef",
             &format!(
                 "// NewOptionalListRef explicitly allocates a live BAML list with optional element type `T?` on the heap.\n\
-                 func NewOptionalListRef[T any](ctx context.Context, elems ...T) (*{LIB}.ListRef[T], error) {{\n\
+                 func NewOptionalListRef[T any](ctx context.Context, elems ...T) (*{LIB}.OptionalListRef[T], error) {{\n\
                  \treturn {LIB}.AllocOptionalListRef[T](ctx, {NATIVE}.Program, elems...)\n\
                  }}"
             ),
@@ -1270,6 +1263,10 @@ impl NativeRenderer<'_> {
         emit_if_free(
             "MapRef",
             &format!("type MapRef[K comparable, V any] = {LIB}.MapRef[K, V]"),
+        );
+        emit_if_free(
+            "OptionalMapRef",
+            &format!("type OptionalMapRef[K comparable, V any] = {LIB}.OptionalMapRef[K, V]"),
         );
         emit_if_free(
             "NewMapRef",
@@ -1293,7 +1290,7 @@ impl NativeRenderer<'_> {
             "NewOptionalMapRef",
             &format!(
                 "// NewOptionalMapRef explicitly allocates a live BAML map with optional value type `V?` on the heap from entries.\n\
-                 func NewOptionalMapRef[K comparable, V any](ctx context.Context, entries ...{LIB}.MapEntry[K, V]) (*{LIB}.MapRef[K, V], error) {{\n\
+                 func NewOptionalMapRef[K comparable, V any](ctx context.Context, entries ...{LIB}.MapEntry[K, V]) (*{LIB}.OptionalMapRef[K, V], error) {{\n\
                  \treturn {LIB}.AllocOptionalMapRef[K, V](ctx, {NATIVE}.Program, entries...)\n\
                  }}"
             ),
@@ -1302,7 +1299,7 @@ impl NativeRenderer<'_> {
             "NewOptionalMapRefFrom",
             &format!(
                 "// NewOptionalMapRefFrom explicitly allocates a live BAML map with optional value type `V?` on the heap from a Go map.\n\
-                 func NewOptionalMapRefFrom[K comparable, V any](ctx context.Context, m map[K]V) (*{LIB}.MapRef[K, V], error) {{\n\
+                 func NewOptionalMapRefFrom[K comparable, V any](ctx context.Context, m map[K]V) (*{LIB}.OptionalMapRef[K, V], error) {{\n\
                  \treturn {LIB}.AllocOptionalMapRefFrom[K, V](ctx, {NATIVE}.Program, m)\n\
                  }}"
             ),
@@ -1607,7 +1604,7 @@ impl NativeRenderer<'_> {
         );
         if let Some(ty) = &self_ty {
             out.push_str("\t\u{1}w.Arg(\"self\")\n");
-            out.push_str(&self.encode_bridge3_slot(ty, &root, "receiver_", "\u{1}w", 1));
+            out.push_str(&self.encode_bridge3_slot(ty, &root, "receiver_", "\u{1}w", 1, false));
         }
         for argument in &routed.arguments {
             let ty = self.projection.project(&argument.argument.ty);
@@ -1620,7 +1617,7 @@ impl NativeRenderer<'_> {
                     .expect("setter")
                     .wire()
                     .to_string();
-                let enc = self.encode_bridge3_slot(&ty, &root, "_bamlV_", "\u{1}w", 2);
+                let enc = self.encode_bridge3_slot(&ty, &root, "_bamlV_", "\u{1}w", 2, false);
                 let vbind = if enc.contains("_bamlV_") {
                     "_bamlV_"
                 } else {
@@ -1643,7 +1640,7 @@ impl NativeRenderer<'_> {
                 );
             } else {
                 let value = argument.go_name.identifier(&self.current_go).to_string();
-                out.push_str(&self.encode_bridge3_slot(&ty, &root, &value, "\u{1}w", 1));
+                out.push_str(&self.encode_bridge3_slot(&ty, &root, &value, "\u{1}w", 1, false));
             }
         }
 
@@ -1695,6 +1692,7 @@ impl NativeRenderer<'_> {
         val: &str,
         w: &str,
         indent: usize,
+        returned_fn: bool,
     ) -> String {
         let tabs = "\t".repeat(indent);
         match ty {
@@ -1766,7 +1764,8 @@ impl NativeRenderer<'_> {
                 } else {
                     format!("(*{val})")
                 };
-                let body = self.encode_bridge3_slot(inner, owner, &deref, w, indent + 1);
+                let body =
+                    self.encode_bridge3_slot(inner, owner, &deref, w, indent + 1, returned_fn);
                 format!(
                     "{tabs}if {nil_check} {{\n\
                      {tabs}\t{w}.WriteSlotNull()\n\
@@ -1782,7 +1781,7 @@ impl NativeRenderer<'_> {
                 )
             }
             GoTy::Function(key) => {
-                let factory = self.bridge3_host_fn_factory(key, owner);
+                let factory = self.bridge3_host_fn_factory(key, owner, returned_fn);
                 format!("{tabs}{w}.WriteSlotHostFn({NATIVE}.Program, {factory}({val}))\n")
             }
             _ => self
@@ -1906,14 +1905,24 @@ impl NativeRenderer<'_> {
             }
             GoTy::List(inner) => {
                 let ops = self.build_list_ops_expr(inner, owner);
+                let wrap = if self.bridge3_optional_nillable(inner).is_some() {
+                    "WrapOptionalListRef"
+                } else {
+                    "WrapListRef"
+                };
                 format!(
-                    "{LIB}.WrapListRef({NATIVE}.Program, {r}.ReadSlotRefHandle({LIB}.HandleKindList, -1), {ops})"
+                    "{LIB}.{wrap}({NATIVE}.Program, {r}.ReadSlotRefHandle({LIB}.HandleKindList, -1), {ops})"
                 )
             }
             GoTy::Map { key, value } => {
                 let ops = self.build_map_ops_expr(key, value, owner);
+                let wrap = if self.bridge3_optional_nillable(value).is_some() {
+                    "WrapOptionalMapRef"
+                } else {
+                    "WrapMapRef"
+                };
                 format!(
-                    "{LIB}.WrapMapRef({NATIVE}.Program, {r}.ReadSlotRefHandle({LIB}.HandleKindMap, -1), {ops})"
+                    "{LIB}.{wrap}({NATIVE}.Program, {r}.ReadSlotRefHandle({LIB}.HandleKindMap, -1), {ops})"
                 )
             }
             GoTy::Tuple(key) => {
@@ -2144,11 +2153,21 @@ impl NativeRenderer<'_> {
             }
             GoTy::List(inner) => {
                 let ops = self.build_list_ops_expr(inner, owner);
-                format!("{LIB}.WrapListRef({NATIVE}.Program, {h}, {ops})")
+                let wrap = if self.bridge3_optional_nillable(inner).is_some() {
+                    "WrapOptionalListRef"
+                } else {
+                    "WrapListRef"
+                };
+                format!("{LIB}.{wrap}({NATIVE}.Program, {h}, {ops})")
             }
             GoTy::Map { key, value } => {
                 let ops = self.build_map_ops_expr(key, value, owner);
-                format!("{LIB}.WrapMapRef({NATIVE}.Program, {h}, {ops})")
+                let wrap = if self.bridge3_optional_nillable(value).is_some() {
+                    "WrapOptionalMapRef"
+                } else {
+                    "WrapMapRef"
+                };
+                format!("{LIB}.{wrap}({NATIVE}.Program, {h}, {ops})")
             }
             GoTy::Tuple(key) => self.build_tuple_wrap_expr(key, owner, h),
             GoTy::Future { value } => {
@@ -2649,7 +2668,7 @@ impl NativeRenderer<'_> {
     pub(crate) fn build_list_ops_expr(&mut self, inner: &GoTy, owner: &BaseName) -> String {
         let elem_ty = self.bridge3_go_type(inner, owner, true);
         let dec_elem = self.decode_slot_expr(inner, owner, "lr");
-        let enc_elem = self.encode_bridge3_slot(inner, owner, "lv", "lw", 2);
+        let enc_elem = self.encode_bridge3_slot(inner, owner, "lv", "lw", 2, true);
         format!(
             "{LIB}.ListOps[{elem_ty}]{{\n\
              \tDecodeElem: func(lr *{LIB}.Reader) {elem_ty} {{ return {dec_elem} }},\n\
@@ -2669,7 +2688,7 @@ impl NativeRenderer<'_> {
         let enc_k = self.encode_map_key_slot(key, "mk", "kw");
         let dec_k = self.decode_map_key_slot(key, "kr");
         let dec_v = self.decode_slot_expr(value, owner, "mr");
-        let enc_v = self.encode_bridge3_slot(value, owner, "mv", "mw", 2);
+        let enc_v = self.encode_bridge3_slot(value, owner, "mv", "mw", 2, true);
         format!(
             "{LIB}.MapOps[{k_ty}, {v_ty}]{{\n\
              \tEncodeKey: func(kw *{LIB}.Writer, mk {k_ty}) {{ {enc_k} }},\n\
@@ -2712,9 +2731,52 @@ impl NativeRenderer<'_> {
 
     // ------------------------------------------------------------ S7 callbacks & S8 closures
 
-    fn bridge3_host_fn_factory(&mut self, key: &GoFunctionKey, owner: &BaseName) -> String {
-        let name = self.helper_name("bridge3HostFn");
+    fn bridge3_adapt_returned_fn_to_callback(
+        &mut self,
+        key: &GoFunctionKey,
+        owner: &BaseName,
+        raw: &str,
+    ) -> String {
         let cb_ty = self.bridge3_callback_go_type(key, owner);
+        let mut sig_params = vec!["cbCtx context.Context".to_string()];
+        let mut call_args = vec!["cbCtx".to_string()];
+        for (i, p) in key.required_params().enumerate() {
+            let p_go = self.bridge3_go_type(p.ty(), owner, true);
+            sig_params.push(format!("p{i} {p_go}"));
+            call_args.push(format!("p{i}"));
+        }
+        let call = format!("{raw}({})", call_args.join(", "));
+        let body = match (key.ret().is_some(), key.throws().returns_error()) {
+            (_, true) => format!("return {call}"),
+            (true, false) => {
+                format!("res, err := {call}; if err != nil {{ panic(err) }}; return res")
+            }
+            (false, false) => format!("if err := {call}; err != nil {{ panic(err) }}"),
+        };
+        let ret_sig = match (key.ret(), key.throws().returns_error()) {
+            (Some(ret), true) => format!(" ({}, error)", self.bridge3_go_type(ret, owner, false)),
+            (Some(ret), false) => format!(" {}", self.bridge3_go_type(ret, owner, false)),
+            (None, true) => " error".to_string(),
+            (None, false) => String::new(),
+        };
+        format!(
+            "func() {cb_ty} {{ if {raw} == nil {{ return nil }}; return func({}){ret_sig} {{ {body} }} }}()",
+            sig_params.join(", ")
+        )
+    }
+
+    fn bridge3_host_fn_factory(
+        &mut self,
+        key: &GoFunctionKey,
+        owner: &BaseName,
+        returned_fn: bool,
+    ) -> String {
+        let name = self.helper_name("bridge3HostFn");
+        let cb_ty = if returned_fn {
+            self.bridge3_returned_fn_go_type(key, owner)
+        } else {
+            self.bridge3_callback_go_type(key, owner)
+        };
         let n_params = key.required_params().count();
 
         let mut read_args = String::new();
@@ -2722,7 +2784,36 @@ impl NativeRenderer<'_> {
         for (i, p) in key.required_params().enumerate() {
             let pty = p.ty().clone();
             let dec = self.decode_slot_expr(&pty, owner, "args");
-            let _ = writeln!(read_args, "\t\ta{i} := {dec}");
+            if returned_fn {
+                match &pty {
+                    GoTy::Function(inner_key) => {
+                        let _ = writeln!(read_args, "\t\ta{i}Raw := {dec}");
+                        let adapted = self.bridge3_adapt_returned_fn_to_callback(
+                            inner_key,
+                            owner,
+                            &format!("a{i}Raw"),
+                        );
+                        let _ = writeln!(read_args, "\t\ta{i} := {adapted}");
+                    }
+                    GoTy::Optional(inner) if matches!(inner.as_ref(), GoTy::Function(_)) => {
+                        let GoTy::Function(inner_key) = inner.as_ref() else {
+                            unreachable!()
+                        };
+                        let _ = writeln!(read_args, "\t\ta{i}Raw := {dec}");
+                        let adapted = self.bridge3_adapt_returned_fn_to_callback(
+                            inner_key,
+                            owner,
+                            &format!("a{i}Raw"),
+                        );
+                        let _ = writeln!(read_args, "\t\ta{i} := {adapted}");
+                    }
+                    _ => {
+                        let _ = writeln!(read_args, "\t\ta{i} := {dec}");
+                    }
+                }
+            } else {
+                let _ = writeln!(read_args, "\t\ta{i} := {dec}");
+            }
             call_args.push(format!("a{i}"));
         }
 
@@ -2740,12 +2831,13 @@ impl NativeRenderer<'_> {
              \t\t}}\n"
         );
 
-        let returns_err = key.throws().returns_error();
+        let throws_err = key.throws().returns_error();
+        let returns_err = returned_fn || throws_err;
         let mut handle_err = String::new();
         if returns_err {
-            if let Some(thrown) = key.throws().thrown() {
+            if throws_err && let Some(thrown) = key.throws().thrown() {
                 let thrown_go = self.bridge3_go_type(thrown, owner, false);
-                let enc_val = self.encode_bridge3_slot(thrown, owner, "t.Value", "w", 4);
+                let enc_val = self.encode_bridge3_slot(thrown, owner, "t.Value", "w", 4, false);
                 let _ = write!(
                     handle_err,
                     "\t\t\tif t, ok := err.(*baml_go.ThrownValue[{thrown_go}]); ok {{\n\
@@ -2790,7 +2882,7 @@ impl NativeRenderer<'_> {
             }
             (GoCallbackReturn::Value(ret), false) => {
                 let ret = ret.as_ref().clone();
-                let enc = self.encode_bridge3_slot(&ret, owner, "res", "w", 2);
+                let enc = self.encode_bridge3_slot(&ret, owner, "res", "w", 2, false);
                 let _ = writeln!(
                     body,
                     "\t\tres := fn({})\n{enc}\t\tif w.Err() != nil {{\n\t\t\treturn w.ResultError({NATIVE}.Program, w.Err())\n\t\t}}\n\t\treturn {LIB}.ReplyReturned",
@@ -2799,7 +2891,7 @@ impl NativeRenderer<'_> {
             }
             (GoCallbackReturn::Value(ret), true) => {
                 let ret = ret.as_ref().clone();
-                let enc = self.encode_bridge3_slot(&ret, owner, "res", "w", 2);
+                let enc = self.encode_bridge3_slot(&ret, owner, "res", "w", 2, returned_fn);
                 let _ = writeln!(
                     body,
                     "\t\tres, err := fn({})\n\t\tif err != nil {{\n{handle_err}\t\t}}\n{enc}\t\tif w.Err() != nil {{\n\t\t\treturn w.ResultError({NATIVE}.Program, w.Err())\n\t\t}}\n\t\treturn {LIB}.ReplyReturned",
@@ -2823,7 +2915,14 @@ impl NativeRenderer<'_> {
             let pty = p.ty().clone();
             let in_ty = self.bridge3_go_type(&pty, owner, false);
             sig_params.push(format!("a{i} {in_ty}"));
-            enc_args.push_str(&self.encode_bridge3_slot(&pty, owner, &format!("a{i}"), "w", 2));
+            enc_args.push_str(&self.encode_bridge3_slot(
+                &pty,
+                owner,
+                &format!("a{i}"),
+                "w",
+                2,
+                false,
+            ));
         }
         sig_params.push("options ...baml_go.CallOption".to_string());
 

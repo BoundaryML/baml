@@ -720,55 +720,142 @@ pub fn list_push(lib: &Library, handle: u64, bytes: &[u8]) -> Result<(), i32> {
 pub fn list_pop(lib: &Library, handle: u64) -> Result<Option<OutputPayload>, i32> {
     on_guest(lib, |worker| {
         let mut w = Worker::new(unsafe { &mut *worker });
-        let (val, _) = expect_list_raw(lib, w.raw(), handle)?;
-        let popped = match w.list_pop(val) {
-            Some(Some(v)) => v,
-            Some(None) => return Ok(None),
-            None => {
-                return Err(set_last_error(
-                    RC_ERR_TYPE_MISMATCH,
-                    "type_mismatch",
-                    "handle is not a list",
-                ));
+        w.with_root_scope(|scope| {
+            let (val, _) = expect_list_raw(lib, scope.worker().raw(), handle)?;
+            let r_arr = scope.push(val);
+            // Peek the last element and encode it BEFORE mutating the list so
+            // an encoding failure leaves the list untouched.
+            let peeked = loop {
+                let Some(len) = Worker::list_len(val) else {
+                    return Err(set_last_error(
+                        RC_ERR_TYPE_MISMATCH,
+                        "type_mismatch",
+                        "handle is not a list",
+                    ));
+                };
+                if len == 0 {
+                    return Ok(None);
+                }
+                if let Some(elem) = Worker::list_get(val, len - 1) {
+                    break elem;
+                }
+            };
+            let r_peeked = scope.push(peeked);
+            let mut out = Vec::new();
+            let (holds, issued) = {
+                let mut enc = Encoder {
+                    worker: scope.worker().raw_mut(),
+                    program: &lib.program,
+                    handles: &lib.handles,
+                    realized_types: &lib.realized_types,
+                };
+                enc.ref_value_held_with_handles(peeked, &mut out)
+                    .map_err(|e| set_last_error(RC_ERR_INTERNAL, "encode_error", e))?
+            };
+            let live_arr = scope.get(r_arr);
+            let popped = match scope.worker().list_pop(live_arr) {
+                Some(Some(v)) => v,
+                Some(None) => {
+                    for h in issued {
+                        lib.handles.release(h);
+                    }
+                    return Ok(None);
+                }
+                None => {
+                    for h in issued {
+                        lib.handles.release(h);
+                    }
+                    return Err(set_last_error(
+                        RC_ERR_TYPE_MISMATCH,
+                        "type_mismatch",
+                        "handle is not a list",
+                    ));
+                }
+            };
+            if popped.to_words() == scope.get(r_peeked).to_words() {
+                return Ok(Some(OutputPayload { bytes: out, holds }));
             }
-        };
-        let mut enc = Encoder {
-            worker: w.raw_mut(),
-            program: &lib.program,
-            handles: &lib.handles,
-            realized_types: &lib.realized_types,
-        };
-        let mut out = Vec::new();
-        let holds = enc
-            .ref_value_held(popped, &mut out)
-            .map_err(|e| set_last_error(RC_ERR_INTERNAL, "encode_error", e))?;
-        Ok(Some(OutputPayload { bytes: out, holds }))
+            for h in issued {
+                lib.handles.release(h);
+            }
+            drop(holds);
+            out.clear();
+            let mut enc = Encoder {
+                worker: scope.worker().raw_mut(),
+                program: &lib.program,
+                handles: &lib.handles,
+                realized_types: &lib.realized_types,
+            };
+            let holds = enc
+                .ref_value_held(popped, &mut out)
+                .map_err(|e| set_last_error(RC_ERR_INTERNAL, "encode_error", e))?;
+            Ok(Some(OutputPayload { bytes: out, holds }))
+        })
     })
 }
 
 pub fn list_remove(lib: &Library, handle: u64, index: u64) -> Result<OutputPayload, i32> {
     on_guest(lib, |worker| {
         let mut w = Worker::new(unsafe { &mut *worker });
-        let (val, _) = expect_list_raw(lib, w.raw(), handle)?;
-        let idx = usize::try_from(index).unwrap_or(usize::MAX);
-        let removed = w.list_remove(val, idx).map_err(|len| {
-            set_last_error(
-                RC_ERR_INDEX_OUT_OF_BOUNDS,
-                "index_out_of_bounds",
-                format!("list remove index {index} out of bounds for length {len}"),
-            )
-        })?;
-        let mut enc = Encoder {
-            worker: w.raw_mut(),
-            program: &lib.program,
-            handles: &lib.handles,
-            realized_types: &lib.realized_types,
-        };
-        let mut out = Vec::new();
-        let holds = enc
-            .ref_value_held(removed, &mut out)
-            .map_err(|e| set_last_error(RC_ERR_INTERNAL, "encode_error", e))?;
-        Ok(OutputPayload { bytes: out, holds })
+        w.with_root_scope(|scope| {
+            let (val, _) = expect_list_raw(lib, scope.worker().raw(), handle)?;
+            let r_arr = scope.push(val);
+            let idx = usize::try_from(index).unwrap_or(usize::MAX);
+            // Peek the target element and encode it BEFORE mutating the list so
+            // an encoding failure leaves the list untouched.
+            let Some(peeked) = Worker::list_get(val, idx) else {
+                let len = Worker::list_len(val).unwrap_or(0);
+                return Err(set_last_error(
+                    RC_ERR_INDEX_OUT_OF_BOUNDS,
+                    "index_out_of_bounds",
+                    format!("list remove index {index} out of bounds for length {len}"),
+                ));
+            };
+            let r_peeked = scope.push(peeked);
+            let mut out = Vec::new();
+            let (holds, issued) = {
+                let mut enc = Encoder {
+                    worker: scope.worker().raw_mut(),
+                    program: &lib.program,
+                    handles: &lib.handles,
+                    realized_types: &lib.realized_types,
+                };
+                enc.ref_value_held_with_handles(peeked, &mut out)
+                    .map_err(|e| set_last_error(RC_ERR_INTERNAL, "encode_error", e))?
+            };
+            let live_arr = scope.get(r_arr);
+            let removed = match scope.worker().list_remove(live_arr, idx) {
+                Ok(v) => v,
+                Err(len) => {
+                    for h in issued {
+                        lib.handles.release(h);
+                    }
+                    return Err(set_last_error(
+                        RC_ERR_INDEX_OUT_OF_BOUNDS,
+                        "index_out_of_bounds",
+                        format!("list remove index {index} out of bounds for length {len}"),
+                    ));
+                }
+            };
+            if removed.to_words() == scope.get(r_peeked).to_words() {
+                return Ok(OutputPayload { bytes: out, holds });
+            }
+            for h in issued {
+                lib.handles.release(h);
+            }
+            drop(holds);
+            out.clear();
+            let mut enc = Encoder {
+                worker: scope.worker().raw_mut(),
+                program: &lib.program,
+                handles: &lib.handles,
+                realized_types: &lib.realized_types,
+            };
+            let holds = enc
+                .ref_value_held(removed, &mut out)
+                .map_err(|e| set_last_error(RC_ERR_INTERNAL, "encode_error", e))?;
+            Ok(OutputPayload { bytes: out, holds })
+        })
     })
 }
 
@@ -1045,22 +1132,64 @@ pub fn map_delete(
                 decode_slot_value(&inputs, &mut cx, &key_ty, key_bytes, &mut tx)
                     .map_err(|e| set_last_error(RC_ERR_TYPE_MISMATCH, "type_mismatch", e))?
             };
+            let r_key = scope.push(key_val);
+            // Peek and encode the target value BEFORE removing the entry so
+            // an encoding failure leaves the map untouched.
             let live_map = scope.get(r_map);
+            let live_key = scope.get(r_key);
             let opt = scope
                 .worker()
-                .map_remove_opt(live_map, key_val)
+                .map_get_opt(live_map, live_key)
                 .map_err(|e| set_last_error(RC_ERR_INVALID_OPERATION, "map_error", e))?;
-            let Some(removed_val) = opt else {
+            let Some(peeked) = opt else {
                 tx.commit();
                 return Ok(None);
             };
+            let r_peeked = scope.push(peeked);
+            let mut out = Vec::new();
+            let (holds, issued) = {
+                let mut enc = Encoder {
+                    worker: scope.worker().raw_mut(),
+                    program: &lib.program,
+                    handles: &lib.handles,
+                    realized_types: &lib.realized_types,
+                };
+                enc.ref_value_held_with_handles(peeked, &mut out)
+                    .map_err(|e| set_last_error(RC_ERR_INTERNAL, "encode_error", e))?
+            };
+            let live_map = scope.get(r_map);
+            let live_key = scope.get(r_key);
+            let removed_opt = match scope.worker().map_remove_opt(live_map, live_key) {
+                Ok(opt) => opt,
+                Err(e) => {
+                    for h in issued {
+                        lib.handles.release(h);
+                    }
+                    return Err(set_last_error(RC_ERR_INVALID_OPERATION, "map_error", e));
+                }
+            };
+            let Some(removed_val) = removed_opt else {
+                for h in issued {
+                    lib.handles.release(h);
+                }
+                tx.commit();
+                return Ok(None);
+            };
+            if removed_val.to_words() == scope.get(r_peeked).to_words() {
+                tx.commit();
+                return Ok(Some(OutputPayload { bytes: out, holds }));
+            }
+            for h in issued {
+                lib.handles.release(h);
+            }
+            drop(holds);
+            out.clear();
             let mut enc = Encoder {
                 worker: scope.worker().raw_mut(),
                 program: &lib.program,
                 handles: &lib.handles,
                 realized_types: &lib.realized_types,
             };
-            let mut out = Vec::new();
             let holds = enc
                 .ref_value_held(removed_val, &mut out)
                 .map_err(|e| set_last_error(RC_ERR_INTERNAL, "encode_error", e))?;

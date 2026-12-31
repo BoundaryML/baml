@@ -1636,7 +1636,13 @@ impl<'a> NativeRenderer<'a> {
                     "{LIB}.EncodeUnion(\u{1}w, {NATIVE}.Program, {value}, {depth}, {nullable}, {arms})"
                 )
             }
+            GoTy::List(inner) if self.bridge3_optional_nillable(inner).is_some() => {
+                format!("{LIB}.Encode(\u{1}w, {value}, {depth})")
+            }
             GoTy::List(_) => format!("{LIB}.EncodeList(\u{1}w, {value}, {depth})"),
+            GoTy::Map { value: val, .. } if self.bridge3_optional_nillable(val).is_some() => {
+                format!("{LIB}.Encode(\u{1}w, {value}, {depth})")
+            }
             GoTy::Map { .. } => format!("{LIB}.EncodeMap(\u{1}w, {value}, {depth})"),
             GoTy::Optional(inner) if self.bridge3_is_nillable(inner) => {
                 return self.codec_encode(inner, owner, value, depth, indent);
@@ -1656,13 +1662,23 @@ impl<'a> NativeRenderer<'a> {
                 format!("{LIB}.DecodeUnion(\u{1}r, {NATIVE}.Program, {depth}, {nullable}, {arms})")
             }
             GoTy::List(inner) => {
-                let go = self.go_type(inner, owner);
-                format!("{LIB}.DecodeList[{go}](\u{1}r, {depth})")
+                if let Some(opt_inner) = self.bridge3_optional_nillable(inner) {
+                    let go = self.go_type(opt_inner, owner);
+                    format!("{LIB}.Decode[*{LIB}.OptionalListRef[{go}]](\u{1}r, {depth})")
+                } else {
+                    let go = self.go_type(inner, owner);
+                    format!("{LIB}.DecodeList[{go}](\u{1}r, {depth})")
+                }
             }
             GoTy::Map { key, value } => {
                 let key = self.go_type(key, owner);
-                let value = self.go_type(value, owner);
-                format!("{LIB}.DecodeMap[{key}, {value}](\u{1}r, {depth})")
+                if let Some(opt_val) = self.bridge3_optional_nillable(value) {
+                    let value = self.go_type(opt_val, owner);
+                    format!("{LIB}.Decode[*{LIB}.OptionalMapRef[{key}, {value}]](\u{1}r, {depth})")
+                } else {
+                    let value = self.go_type(value, owner);
+                    format!("{LIB}.DecodeMap[{key}, {value}](\u{1}r, {depth})")
+                }
             }
             GoTy::Optional(inner) if self.bridge3_is_nillable(inner) => {
                 self.codec_decode(inner, owner, depth)
@@ -5314,5 +5330,249 @@ func TestGoldenFixturesParity(t *testing.T) {{
             native_fns.contains("type IntOrString interface"),
             "expected inner union IntOrString to be emitted in native_functions.go:\n{native_fns}"
         );
+    }
+
+    fn verify_generated_go_compiles(generated: &Generated, tag: &str) {
+        let Some(go_bin) = ["go", "/usr/local/go/bin/go"].into_iter().find(|bin| {
+            std::process::Command::new(bin)
+                .arg("version")
+                .output()
+                .is_ok()
+        }) else {
+            return;
+        };
+
+        let tmp = std::env::temp_dir().join(format!("baml_sdkgen_go_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let sdk_dir = tmp.join("baml_sdk");
+        std::fs::create_dir_all(&sdk_dir).unwrap();
+        for (rel, content) in &generated.files {
+            let dest = sdk_dir.join(rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(dest, content).unwrap();
+        }
+        let bamllib_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../baml_go/bamllib");
+        let go_mod = "module example.com/project\n\ngo 1.25.0\n\nrequire github.com/ebitengine/purego v0.11.3\n";
+        std::fs::write(tmp.join("go.mod"), go_mod).unwrap();
+        std::fs::write(
+            tmp.join("go.sum"),
+            std::fs::read_to_string(bamllib_dir.join("go.sum")).unwrap(),
+        )
+        .unwrap();
+
+        let vet = std::process::Command::new(go_bin)
+            .current_dir(&tmp)
+            .args(["vet", "./baml_sdk/..."])
+            .env("GOFLAGS", "-mod=mod")
+            .env("GOTOOLCHAIN", "local")
+            .output()
+            .expect("run go vet");
+        let build = std::process::Command::new(go_bin)
+            .current_dir(&tmp)
+            .args(["build", "./baml_sdk/..."])
+            .env("GOFLAGS", "-mod=mod")
+            .env("GOTOOLCHAIN", "local")
+            .output()
+            .expect("run go build");
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(
+            vet.status.success(),
+            "go vet failed ({tag}):\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&vet.stdout),
+            String::from_utf8_lossy(&vet.stderr),
+        );
+        assert!(
+            build.status.success(),
+            "go build failed ({tag}):\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr),
+        );
+    }
+
+    // Round-2 Finding D: root-export collision check must include enum variant
+    // constants (and all other package-level declarations) so `enum NewOptionalList { Ref }`
+    // does not collide with the root `NewOptionalListRef` helper.
+    #[test]
+    fn root_exports_skip_colliding_enum_variant_constant() {
+        let enum_name = user("NewOptionalList");
+        let pool = SymbolPool::from([(
+            enum_name.clone(),
+            Symbol::Enum(baml_sdkgen_types::Enum {
+                name: enum_name,
+                variants: vec![baml_sdkgen_types::EnumVariant {
+                    name: BaseName::new("Ref"),
+                    docstring: None,
+                    json_rename: None,
+                    value: "Ref".to_string(),
+                }],
+                docstring: None,
+                origin: origin(),
+            }),
+        )]);
+        let generated = native(&pool);
+        let types_go = file(&generated, "types.go");
+        assert!(
+            types_go.contains("NewOptionalListRef"),
+            "expected enum variant constant NewOptionalListRef in types.go:\n{types_go}"
+        );
+        let native_fns = file(&generated, "native_functions.go");
+        assert!(
+            !native_fns.contains("func NewOptionalListRef"),
+            "root export NewOptionalListRef must be skipped when enum constant NewOptionalListRef exists:\n{native_fns}"
+        );
+        verify_generated_go_compiles(&generated, "enum_const_root_export_collision");
+    }
+
+    // Round-2 Finding E (+ Finding C): returned function values in lists, maps,
+    // optional lists, and unions must use returned-function host-fn factories
+    // (`...baml_go.CallOption` and `error`) and compile cleanly with `go build`.
+    #[test]
+    fn returned_function_values_in_list_map_union_compile() {
+        use std::collections::{BTreeSet, HashMap};
+
+        use super::NativeRenderer;
+        use crate::{
+            GeneratedFunction,
+            names::{BamlFqn, GoNameKind, GoVisibility},
+            types::{GoTy, GoTypeProjection},
+        };
+
+        let fn_never = callable(vec![(Some("x"), Ty::Int)], Ty::Int, Ty::Never);
+        let fn_throws_str = callable(vec![(Some("x"), Ty::Int)], Ty::Int, Ty::String);
+        let opt_fn_never = Ty::Union(vec![fn_never.clone(), Ty::Null].into()).canonicalize();
+        let union_ty = Ty::Union(vec![fn_never.clone(), Ty::String].into()).canonicalize();
+        let pool = SymbolPool::from([
+            function(
+                &user("fn_list"),
+                vec![],
+                Ty::List(Box::new(fn_never.clone())),
+            ),
+            function(
+                &user("fn_opt_list"),
+                vec![],
+                Ty::List(Box::new(opt_fn_never.clone())),
+            ),
+            function(
+                &user("fn_throws_list"),
+                vec![],
+                Ty::List(Box::new(fn_throws_str)),
+            ),
+            function(
+                &user("fn_map"),
+                vec![],
+                Ty::Map {
+                    key: Box::new(Ty::String),
+                    value: Box::new(fn_never),
+                },
+            ),
+            function(
+                &user("fn_opt_map"),
+                vec![],
+                Ty::Map {
+                    key: Box::new(Ty::String),
+                    value: Box::new(opt_fn_never),
+                },
+            ),
+            function(&user("fn_union"), vec![], union_ty.clone()),
+        ]);
+
+        let opts = options();
+        let root_pkg = BaseName::new("user");
+        let packages = crate::packages::GoPackages::for_pool_with_interfaces(
+            &pool,
+            &BTreeSet::new(),
+            opts.package_name,
+        );
+        let projection = GoTypeProjection::new(&pool, DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY);
+        let names =
+            crate::names::GoNames::for_pool(&pool, &packages, &projection, &BTreeSet::new());
+        let root_go = packages.get(&root_pkg).go_name().clone();
+        let cyclic_edges = BTreeSet::new();
+        let mut renderer = NativeRenderer::new(
+            &pool,
+            &names,
+            &packages,
+            &projection,
+            &cyclic_edges,
+            opts.sdk_import_path,
+            &root_go,
+        );
+        renderer.enter_package(&root_pkg);
+        for (name, sym) in &pool {
+            let Symbol::Function(func) = sym else {
+                continue;
+            };
+            let fqn = BamlFqn::symbol(name);
+            let routed = GeneratedFunction {
+                implements: None,
+                function: func,
+                fqn: fqn.clone(),
+                owner_name: None,
+                owner_type_parameters: vec![],
+                receiver: None,
+                method_syntax: false,
+                method_helper: false,
+                go_name: names
+                    .project(&fqn, GoNameKind::Function, GoVisibility::Exported)
+                    .clone(),
+                option_type: None,
+                arguments: vec![],
+            };
+            assert!(
+                renderer.can_use_bridge3_function(&routed),
+                "expected bridge3 support for {name}"
+            );
+            renderer.render_bridge3_function(&routed);
+        }
+        if let GoTy::TypedUnion(ref ukey) = projection.project(&union_ty) {
+            renderer.render_bridge3_union(&root_pkg, ukey);
+        }
+        renderer.render_bridge3_handles(&BTreeSet::new());
+
+        let mut files = HashMap::new();
+        for (pkg, content) in renderer.render_files() {
+            files.insert(packages.get(&pkg).file("native_functions.go"), content);
+        }
+        files.insert(
+            PathBuf::from("native/native.go"),
+            renderer.render_manifest(opts.package_name),
+        );
+        for content in files.values_mut() {
+            if content.contains(crate::BAML_GO_MODULE) {
+                *content =
+                    crate::embedded_runtime::rewrite_runtime_imports(content, opts.sdk_import_path);
+            }
+        }
+        for (path, content) in crate::embedded_runtime::files(opts.sdk_import_path) {
+            files.insert(path, content);
+        }
+        let generated = Generated {
+            files,
+            warnings: vec![],
+        };
+
+        let native_fns = file(&generated, "native_functions.go");
+        assert!(
+            native_fns.contains(
+                "fn func(context.Context, int64, ...baml_go.CallOption) (int64, error)) bamllib.HostFn"
+            ),
+            "expected returned-function host-fn factory accepting ...baml_go.CallOption and returning error:\n{native_fns}"
+        );
+        assert!(
+            !native_fns.contains("fn func(context.Context, int64) int64)"),
+            "container/union encoders must not generate callback-shaped host-fn factory:\n{native_fns}"
+        );
+        assert!(
+            native_fns.contains("*bamllib.OptionalListRef[func(context.Context, int64, ...baml_go.CallOption) (int64, error)]"),
+            "expected OptionalListRef for nullable returned-function list:\n{native_fns}"
+        );
+        assert!(
+            native_fns.contains("*bamllib.OptionalMapRef[string, func(context.Context, int64, ...baml_go.CallOption) (int64, error)]"),
+            "expected OptionalMapRef for nullable returned-function map:\n{native_fns}"
+        );
+        verify_generated_go_compiles(&generated, "returned_fn_containers_and_unions");
     }
 }

@@ -1352,7 +1352,10 @@ mod shape {
                 }
                 out.push('>');
             }
-            DescribedTy::Dynamic | DescribedTy::Interface(_) => out.push_str("unknown"),
+            DescribedTy::Alias { body, .. } => write_ty(out, body, linked),
+            DescribedTy::Dynamic | DescribedTy::RecursiveAlias(_) | DescribedTy::Interface(_) => {
+                out.push_str("unknown");
+            }
             DescribedTy::HostValue => out.push_str("hostvalue"),
             DescribedTy::Function {
                 params: Some(params),

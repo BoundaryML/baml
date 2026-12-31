@@ -440,12 +440,32 @@ func AllocListRef[T any](ctx context.Context, prog *Program, elems ...T) (*ListR
 // AllocOptionalListRef explicitly allocates a live BAML list whose runtime
 // element type is `T?` (wrapping T's descriptor in `optional` unless already
 // optional), even when elems is empty or contains no nil values.
-func AllocOptionalListRef[T any](ctx context.Context, prog *Program, elems ...T) (*ListRef[T], error) {
+func AllocOptionalListRef[T any](ctx context.Context, prog *Program, elems ...T) (*OptionalListRef[T], error) {
 	if err := prog.Ensure(); err != nil {
 		return nil, err
 	}
 	if reflect.TypeFor[T]() == reflect.TypeFor[any]() {
-		return AllocListRef[T](ctx, prog, elems...)
+		typeJSON := []byte(`{"kind":"list","of":{"kind":"alias","qualified_name":"baml.json.json"}}`)
+		h, err := AllocTypedContainer(ctx, prog, typeJSON, len(elems), func(w *Writer) {
+			for _, el := range elems {
+				w.JSON(prog, el, 0)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		ops := ListOps[T]{
+			DecodeElem: func(r *Reader) T {
+				v := r.ReadSlotJSON(0)
+				if v == nil {
+					var zero T
+					return zero
+				}
+				return v.(T)
+			},
+			EncodeElem: func(w *Writer, v T) { w.JSON(prog, v, 0) },
+		}
+		return WrapOptionalListRef(prog, h, ops), nil
 	}
 	elemCodec, err := CodecFor[T]()
 	if err != nil {
@@ -471,7 +491,7 @@ func AllocOptionalListRef[T any](ctx context.Context, prog *Program, elems ...T)
 		DecodeElem: func(r *Reader) T { return elemCodec.Decode(r, 0) },
 		EncodeElem: func(w *Writer, v T) { elemCodec.Encode(w, v, 0) },
 	}
-	return WrapListRef(prog, h, ops), nil
+	return WrapOptionalListRef(prog, h, ops), nil
 }
 
 func (l *ListRef[T]) encodeElem(ctx context.Context, val T) ([]byte, *Writer, error) {
@@ -653,6 +673,328 @@ func (l *ListRef[T]) Downgrade(ctx context.Context) (*WeakRef[*ListRef[T]], erro
 }
 
 func (l *ListRef[T]) Equal(other *ListRef[T]) bool {
+	if l == nil || other == nil {
+		return l == other
+	}
+	return l.obj.Equal(&other.obj)
+}
+
+// ---------------------------------------------------------------- OptionalListRef[T]
+
+// OptionalListRef is a live handle to a BAML list with optional element type `T?`.
+// Note: ObjectHandle is held as a named field rather than embedded so Go 1.26's
+// compiler does not ICE on recursive defined pointer types (fixed upstream in Go 1.27).
+type OptionalListRef[T any] struct {
+	obj ObjectHandle
+	ops ListOps[T]
+}
+
+// WrapOptionalListRef interns an *OptionalListRef[T] for h.
+func WrapOptionalListRef[T any](prog *Program, h *Handle, ops ListOps[T]) *OptionalListRef[T] {
+	if h == nil {
+		return nil
+	}
+	return InternWrapper(h, func(h *Handle) *OptionalListRef[T] {
+		return &OptionalListRef[T]{obj: NewObjectHandle(prog, h), ops: ops}
+	})
+}
+
+func (l *OptionalListRef[T]) RealizedType() (*RealizedTy, error) {
+	if l == nil {
+		return nil, staleError("handle_type")
+	}
+	return l.obj.RealizedType()
+}
+
+func (l *OptionalListRef[T]) Program() *Program {
+	if l == nil {
+		return nil
+	}
+	return l.obj.Program()
+}
+
+func (l *OptionalListRef[T]) Handle() *Handle {
+	if l == nil {
+		return nil
+	}
+	return l.obj.Handle()
+}
+
+func (l *OptionalListRef[T]) Repr(ctx context.Context) (string, error) {
+	if l == nil {
+		return "", staleError("repr")
+	}
+	return l.obj.Repr(ctx)
+}
+
+func (l *OptionalListRef[T]) Release() {
+	if l != nil {
+		l.obj.Release()
+	}
+}
+
+func (l *OptionalListRef[T]) Close() error {
+	l.Release()
+	return nil
+}
+
+// BAMLCodec makes *OptionalListRef[T] usable as an element of nested containers
+// and generic type arguments while preserving the optional element type `T?`.
+func (*OptionalListRef[T]) BAMLCodec() (*Codec[*OptionalListRef[T]], error) {
+	elem, err := CodecFor[T]()
+	if err != nil {
+		return nil, err
+	}
+	ops := ListOps[T]{
+		DecodeElem: func(r *Reader) T { return elem.Decode(r, 0) },
+		EncodeElem: func(w *Writer, v T) { elem.Encode(w, v, 0) },
+	}
+	var rtFn func(*Program) (*RealizedTy, error)
+	if elem.RealizedTy != nil {
+		rtFn = func(p *Program) (*RealizedTy, error) {
+			et, err := elem.RealizedTy(p)
+			if err != nil {
+				return nil, err
+			}
+			return RTList(RTOptional(et)), nil
+		}
+	}
+	return &Codec[*OptionalListRef[T]]{
+		Type: func(p *Program) (any, error) {
+			of, err := elem.Type(p)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"kind": "list", "of": optionalDesc(of)}, nil
+		},
+		RealizedTy: rtFn,
+		MatchesHandle: func(p *Program, actual *RealizedTy) bool {
+			if actual == nil || actual.Kind != RealizedTyList {
+				return false
+			}
+			if rtFn == nil {
+				return true
+			}
+			expected, err := rtFn(p)
+			return err == nil && actual.MatchesExpected(expected)
+		},
+		FromHandle: func(r *Reader, h *Handle, actual *RealizedTy) (*OptionalListRef[T], error) {
+			if actual != nil {
+				h.SetRealizedType(actual)
+			}
+			return WrapOptionalListRef(r.prog, h, ops), nil
+		},
+		Encode: func(w *Writer, v *OptionalListRef[T], _ int) {
+			if v == nil {
+				w.WriteSlotNull()
+				return
+			}
+			w.WriteSlotHandle(v.Handle())
+		},
+		Decode: func(r *Reader, _ int) *OptionalListRef[T] {
+			if r.PeekSlotTag() == int(SlotNull) {
+				r.U8()
+				return nil
+			}
+			var expected *RealizedTy
+			if rtFn != nil && r.prog != nil {
+				if et, err := rtFn(r.prog); err == nil {
+					expected = et
+				}
+			}
+			h, _ := r.ReadSlotRefHandleTyped(HandleKindList, expected)
+			if r.Err() != nil || h == nil {
+				return nil
+			}
+			return WrapOptionalListRef(r.prog, h, ops)
+		},
+	}, nil
+}
+
+// BAMLType makes *OptionalListRef[T] work with baml_go.TypeOf.
+func (*OptionalListRef[T]) BAMLType() baml_go.BAMLType {
+	return baml_go.ListBAMLType(baml_go.OptionalBAMLType(baml_go.TypeOf[T]()))
+}
+
+func (l *OptionalListRef[T]) encodeElem(ctx context.Context, val T) ([]byte, *Writer, error) {
+	w := &Writer{ctx: ctx, lib: l.obj.prog.lib, prog: l.obj.prog}
+	l.ops.EncodeElem(w, val)
+	if w.Err() != nil {
+		err := w.Err()
+		w.rollback()
+		return nil, nil, err
+	}
+	return w.B, w, nil
+}
+
+func (l *OptionalListRef[T]) Len(ctx context.Context) (int, error) {
+	if l == nil || l.obj.h == nil || l.obj.prog == nil {
+		return 0, staleError("list_len")
+	}
+	return l.obj.prog.lib.ListLen(ctx, l.obj.h)
+}
+
+func (l *OptionalListRef[T]) Get(ctx context.Context, index int) (T, error) {
+	var zero T
+	if l == nil || l.obj.h == nil || l.obj.prog == nil {
+		return zero, staleError("list_get")
+	}
+	read := l.obj.prog.lib.hv.beginRead()
+	defer l.obj.prog.lib.hv.endRead(read)
+	raw, err := l.obj.prog.lib.ListGet(ctx, l.obj.h, index)
+	if err != nil {
+		return zero, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: l.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
+	out := l.ops.DecodeElem(&r)
+	if err := r.Done(); err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+func (l *OptionalListRef[T]) Set(ctx context.Context, index int, val T) error {
+	if l == nil || l.obj.h == nil || l.obj.prog == nil {
+		return staleError("list_set")
+	}
+	data, w, err := l.encodeElem(ctx, val)
+	if err != nil {
+		return err
+	}
+	err = l.obj.prog.lib.ListSet(ctx, l.obj.h, index, data)
+	if err != nil {
+		w.rollback()
+		return err
+	}
+	w.commit()
+	w.unpinAll()
+	return nil
+}
+
+func (l *OptionalListRef[T]) Insert(ctx context.Context, index int, val T) error {
+	if l == nil || l.obj.h == nil || l.obj.prog == nil {
+		return staleError("list_insert")
+	}
+	data, w, err := l.encodeElem(ctx, val)
+	if err != nil {
+		return err
+	}
+	err = l.obj.prog.lib.ListInsert(ctx, l.obj.h, index, data)
+	if err != nil {
+		w.rollback()
+		return err
+	}
+	w.commit()
+	w.unpinAll()
+	return nil
+}
+
+func (l *OptionalListRef[T]) Push(ctx context.Context, val T) error {
+	if l == nil || l.obj.h == nil || l.obj.prog == nil {
+		return staleError("list_push")
+	}
+	data, w, err := l.encodeElem(ctx, val)
+	if err != nil {
+		return err
+	}
+	err = l.obj.prog.lib.ListPush(ctx, l.obj.h, data)
+	if err != nil {
+		w.rollback()
+		return err
+	}
+	w.commit()
+	w.unpinAll()
+	return nil
+}
+
+func (l *OptionalListRef[T]) Pop(ctx context.Context) (T, bool, error) {
+	var zero T
+	if l == nil || l.obj.h == nil || l.obj.prog == nil {
+		return zero, false, staleError("list_pop")
+	}
+	read := l.obj.prog.lib.hv.beginRead()
+	defer l.obj.prog.lib.hv.endRead(read)
+	raw, ok, err := l.obj.prog.lib.ListPop(ctx, l.obj.h)
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: l.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
+	out := l.ops.DecodeElem(&r)
+	if err := r.Done(); err != nil {
+		return zero, false, err
+	}
+	return out, true, nil
+}
+
+func (l *OptionalListRef[T]) Remove(ctx context.Context, index int) (T, error) {
+	var zero T
+	if l == nil || l.obj.h == nil || l.obj.prog == nil {
+		return zero, staleError("list_remove")
+	}
+	read := l.obj.prog.lib.hv.beginRead()
+	defer l.obj.prog.lib.hv.endRead(read)
+	raw, err := l.obj.prog.lib.ListRemove(ctx, l.obj.h, index)
+	if err != nil {
+		return zero, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: l.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
+	out := l.ops.DecodeElem(&r)
+	if err := r.Done(); err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+func (l *OptionalListRef[T]) Slice(ctx context.Context, start, end int) ([]T, error) {
+	if l == nil || l.obj.h == nil || l.obj.prog == nil {
+		return nil, staleError("list_slice")
+	}
+	read := l.obj.prog.lib.hv.beginRead()
+	defer l.obj.prog.lib.hv.endRead(read)
+	raw, err := l.obj.prog.lib.ListSlice(ctx, l.obj.h, start, end)
+	if err != nil {
+		return nil, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: l.obj.prog}
+	n := r.Len()
+	r.trackWireHandles(n)
+	defer r.releaseUnclaimedWireHandles()
+	out := make([]T, n)
+	for i := 0; i < n && r.Err() == nil; i++ {
+		out[i] = l.ops.DecodeElem(&r)
+	}
+	if err := r.Done(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (l *OptionalListRef[T]) Clear(ctx context.Context) error {
+	if l == nil || l.obj.h == nil || l.obj.prog == nil {
+		return staleError("list_clear")
+	}
+	return l.obj.prog.lib.ListClear(ctx, l.obj.h)
+}
+
+func (l *OptionalListRef[T]) Downgrade(ctx context.Context) (*WeakRef[*OptionalListRef[T]], error) {
+	if l == nil || l.obj.h == nil || l.obj.prog == nil {
+		return nil, staleError("handle_downgrade")
+	}
+	wh, err := l.obj.prog.lib.Downgrade(ctx, l.obj.h)
+	if err != nil {
+		return nil, err
+	}
+	prog, ops := l.obj.prog, l.ops
+	return NewWeakRef(wh, func(h *Handle) *OptionalListRef[T] { return WrapOptionalListRef(prog, h, ops) }), nil
+}
+
+func (l *OptionalListRef[T]) Equal(other *OptionalListRef[T]) bool {
 	if l == nil || other == nil {
 		return l == other
 	}
@@ -918,16 +1260,50 @@ func AllocMapRefFrom[K comparable, V any](ctx context.Context, prog *Program, m 
 // AllocOptionalMapRef explicitly allocates a live BAML map whose runtime value
 // type is `V?` (wrapping V's descriptor in `optional` unless already optional),
 // even when entries is empty or contains no nil values.
-func AllocOptionalMapRef[K comparable, V any](ctx context.Context, prog *Program, entries ...MapEntry[K, V]) (*MapRef[K, V], error) {
+func AllocOptionalMapRef[K comparable, V any](ctx context.Context, prog *Program, entries ...MapEntry[K, V]) (*OptionalMapRef[K, V], error) {
 	if err := prog.Ensure(); err != nil {
 		return nil, err
-	}
-	if reflect.TypeFor[V]() == reflect.TypeFor[any]() {
-		return AllocMapRef[K, V](ctx, prog, entries...)
 	}
 	kc, err := CodecFor[K]()
 	if err != nil {
 		return nil, err
+	}
+	if reflect.TypeFor[V]() == reflect.TypeFor[any]() {
+		kd, err := kc.Type(prog)
+		if err != nil {
+			return nil, err
+		}
+		typeJSON, err := json.Marshal(map[string]any{
+			"kind":  "map",
+			"key":   kd,
+			"value": map[string]any{"kind": "alias", "qualified_name": "baml.json.json"},
+		})
+		if err != nil {
+			return nil, err
+		}
+		h, err := AllocTypedContainer(ctx, prog, typeJSON, len(entries), func(w *Writer) {
+			for _, e := range entries {
+				kc.Encode(w, e.Key, 0)
+				w.JSON(prog, e.Value, 0)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		ops := MapOps[K, V]{
+			EncodeKey: func(w *Writer, k K) { kc.Encode(w, k, 0) },
+			DecodeKey: func(r *Reader) K { return kc.Decode(r, 0) },
+			DecodeVal: func(r *Reader) V {
+				v := r.ReadSlotJSON(0)
+				if v == nil {
+					var zero V
+					return zero
+				}
+				return v.(V)
+			},
+			EncodeVal: func(w *Writer, v V) { w.JSON(prog, v, 0) },
+		}
+		return WrapOptionalMapRef(prog, h, ops), nil
 	}
 	vc, err := CodecFor[V]()
 	if err != nil {
@@ -960,12 +1336,12 @@ func AllocOptionalMapRef[K comparable, V any](ctx context.Context, prog *Program
 		DecodeVal: func(r *Reader) V { return vc.Decode(r, 0) },
 		EncodeVal: func(w *Writer, v V) { vc.Encode(w, v, 0) },
 	}
-	return WrapMapRef(prog, h, ops), nil
+	return WrapOptionalMapRef(prog, h, ops), nil
 }
 
 // AllocOptionalMapRefFrom explicitly allocates a live BAML map with optional
 // runtime value type `V?` from a Go map.
-func AllocOptionalMapRefFrom[K comparable, V any](ctx context.Context, prog *Program, m map[K]V) (*MapRef[K, V], error) {
+func AllocOptionalMapRefFrom[K comparable, V any](ctx context.Context, prog *Program, m map[K]V) (*OptionalMapRef[K, V], error) {
 	entries := make([]MapEntry[K, V], 0, len(m))
 	for k, v := range m {
 		entries = append(entries, MapEntry[K, V]{Key: k, Value: v})
@@ -1144,6 +1520,334 @@ func (m *MapRef[K, V]) Downgrade(ctx context.Context) (*WeakRef[*MapRef[K, V]], 
 }
 
 func (m *MapRef[K, V]) Equal(other *MapRef[K, V]) bool {
+	if m == nil || other == nil {
+		return m == other
+	}
+	return m.obj.Equal(&other.obj)
+}
+
+// ---------------------------------------------------------------- OptionalMapRef[K, V]
+
+// OptionalMapRef is a live handle to a BAML map with optional value type `V?`.
+// Note: ObjectHandle is held as a named field rather than embedded so Go 1.26's
+// compiler does not ICE on recursive defined pointer types (fixed upstream in Go 1.27).
+type OptionalMapRef[K comparable, V any] struct {
+	obj ObjectHandle
+	ops MapOps[K, V]
+}
+
+// WrapOptionalMapRef interns an *OptionalMapRef[K, V] for h.
+func WrapOptionalMapRef[K comparable, V any](prog *Program, h *Handle, ops MapOps[K, V]) *OptionalMapRef[K, V] {
+	if h == nil {
+		return nil
+	}
+	return InternWrapper(h, func(h *Handle) *OptionalMapRef[K, V] {
+		return &OptionalMapRef[K, V]{obj: NewObjectHandle(prog, h), ops: ops}
+	})
+}
+
+func (m *OptionalMapRef[K, V]) RealizedType() (*RealizedTy, error) {
+	if m == nil {
+		return nil, staleError("handle_type")
+	}
+	return m.obj.RealizedType()
+}
+
+func (m *OptionalMapRef[K, V]) Program() *Program {
+	if m == nil {
+		return nil
+	}
+	return m.obj.Program()
+}
+
+func (m *OptionalMapRef[K, V]) Handle() *Handle {
+	if m == nil {
+		return nil
+	}
+	return m.obj.Handle()
+}
+
+func (m *OptionalMapRef[K, V]) Repr(ctx context.Context) (string, error) {
+	if m == nil {
+		return "", staleError("repr")
+	}
+	return m.obj.Repr(ctx)
+}
+
+func (m *OptionalMapRef[K, V]) Release() {
+	if m != nil {
+		m.obj.Release()
+	}
+}
+
+func (m *OptionalMapRef[K, V]) Close() error {
+	m.Release()
+	return nil
+}
+
+// BAMLCodec makes *OptionalMapRef[K, V] usable inside nested containers and
+// generic type arguments while preserving the optional value type `V?`.
+func (*OptionalMapRef[K, V]) BAMLCodec() (*Codec[*OptionalMapRef[K, V]], error) {
+	kc, err := CodecFor[K]()
+	if err != nil {
+		return nil, err
+	}
+	vc, err := CodecFor[V]()
+	if err != nil {
+		return nil, err
+	}
+	ops := MapOps[K, V]{
+		EncodeKey: func(w *Writer, k K) { kc.Encode(w, k, 0) },
+		DecodeKey: func(r *Reader) K { return kc.Decode(r, 0) },
+		DecodeVal: func(r *Reader) V { return vc.Decode(r, 0) },
+		EncodeVal: func(w *Writer, v V) { vc.Encode(w, v, 0) },
+	}
+	var rtFn func(*Program) (*RealizedTy, error)
+	if kc.RealizedTy != nil && vc.RealizedTy != nil {
+		rtFn = func(p *Program) (*RealizedTy, error) {
+			kt, err := kc.RealizedTy(p)
+			if err != nil {
+				return nil, err
+			}
+			vt, err := vc.RealizedTy(p)
+			if err != nil {
+				return nil, err
+			}
+			return RTMap(kt, RTOptional(vt)), nil
+		}
+	}
+	return &Codec[*OptionalMapRef[K, V]]{
+		Type: func(p *Program) (any, error) {
+			kd, err := kc.Type(p)
+			if err != nil {
+				return nil, err
+			}
+			vd, err := vc.Type(p)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"kind": "map", "key": kd, "value": optionalDesc(vd)}, nil
+		},
+		RealizedTy: rtFn,
+		MatchesHandle: func(p *Program, actual *RealizedTy) bool {
+			if actual == nil || actual.Kind != RealizedTyMap {
+				return false
+			}
+			if rtFn == nil {
+				return true
+			}
+			expected, err := rtFn(p)
+			return err == nil && actual.MatchesExpected(expected)
+		},
+		FromHandle: func(r *Reader, h *Handle, actual *RealizedTy) (*OptionalMapRef[K, V], error) {
+			if actual != nil {
+				h.SetRealizedType(actual)
+			}
+			return WrapOptionalMapRef(r.prog, h, ops), nil
+		},
+		Encode: func(w *Writer, v *OptionalMapRef[K, V], _ int) {
+			if v == nil {
+				w.WriteSlotNull()
+				return
+			}
+			w.WriteSlotHandle(v.Handle())
+		},
+		Decode: func(r *Reader, _ int) *OptionalMapRef[K, V] {
+			if r.PeekSlotTag() == int(SlotNull) {
+				r.U8()
+				return nil
+			}
+			var expected *RealizedTy
+			if rtFn != nil && r.prog != nil {
+				if mt, err := rtFn(r.prog); err == nil {
+					expected = mt
+				}
+			}
+			h, _ := r.ReadSlotRefHandleTyped(HandleKindMap, expected)
+			if r.Err() != nil || h == nil {
+				return nil
+			}
+			return WrapOptionalMapRef(r.prog, h, ops)
+		},
+	}, nil
+}
+
+// BAMLType makes *OptionalMapRef[K, V] work with baml_go.TypeOf.
+func (*OptionalMapRef[K, V]) BAMLType() baml_go.BAMLType {
+	return baml_go.MapBAMLType(baml_go.TypeOf[K](), baml_go.OptionalBAMLType(baml_go.TypeOf[V]()))
+}
+
+func (m *OptionalMapRef[K, V]) encodeKey(ctx context.Context, key K) ([]byte, error) {
+	w := &Writer{ctx: ctx, lib: m.obj.prog.lib, prog: m.obj.prog}
+	m.ops.EncodeKey(w, key)
+	if w.Err() != nil {
+		err := w.Err()
+		w.rollback()
+		return nil, err
+	}
+	return w.B, nil
+}
+
+func (m *OptionalMapRef[K, V]) Len(ctx context.Context) (int, error) {
+	if m == nil || m.obj.h == nil || m.obj.prog == nil {
+		return 0, staleError("map_len")
+	}
+	return m.obj.prog.lib.MapLen(ctx, m.obj.h)
+}
+
+func (m *OptionalMapRef[K, V]) Has(ctx context.Context, key K) (bool, error) {
+	if m == nil || m.obj.h == nil || m.obj.prog == nil {
+		return false, staleError("map_has")
+	}
+	kb, err := m.encodeKey(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return m.obj.prog.lib.MapHas(ctx, m.obj.h, kb)
+}
+
+func (m *OptionalMapRef[K, V]) Get(ctx context.Context, key K) (V, bool, error) {
+	var zero V
+	if m == nil || m.obj.h == nil || m.obj.prog == nil {
+		return zero, false, staleError("map_get")
+	}
+	kb, err := m.encodeKey(ctx, key)
+	if err != nil {
+		return zero, false, err
+	}
+	read := m.obj.prog.lib.hv.beginRead()
+	defer m.obj.prog.lib.hv.endRead(read)
+	raw, ok, err := m.obj.prog.lib.MapGet(ctx, m.obj.h, kb)
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: m.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
+	out := m.ops.DecodeVal(&r)
+	if err := r.Done(); err != nil {
+		return zero, false, err
+	}
+	return out, true, nil
+}
+
+func (m *OptionalMapRef[K, V]) Set(ctx context.Context, key K, val V) error {
+	if m == nil || m.obj.h == nil || m.obj.prog == nil {
+		return staleError("map_set")
+	}
+	kb, err := m.encodeKey(ctx, key)
+	if err != nil {
+		return err
+	}
+	vw := &Writer{ctx: ctx, lib: m.obj.prog.lib, prog: m.obj.prog}
+	m.ops.EncodeVal(vw, val)
+	if vw.Err() != nil {
+		err := vw.Err()
+		vw.rollback()
+		return err
+	}
+	if err := m.obj.prog.lib.MapSet(ctx, m.obj.h, kb, vw.B); err != nil {
+		vw.rollback()
+		return err
+	}
+	vw.commit()
+	vw.unpinAll()
+	return nil
+}
+
+func (m *OptionalMapRef[K, V]) Delete(ctx context.Context, key K) (V, bool, error) {
+	var zero V
+	if m == nil || m.obj.h == nil || m.obj.prog == nil {
+		return zero, false, staleError("map_delete")
+	}
+	kb, err := m.encodeKey(ctx, key)
+	if err != nil {
+		return zero, false, err
+	}
+	read := m.obj.prog.lib.hv.beginRead()
+	defer m.obj.prog.lib.hv.endRead(read)
+	raw, ok, err := m.obj.prog.lib.MapDelete(ctx, m.obj.h, kb)
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: m.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
+	out := m.ops.DecodeVal(&r)
+	if err := r.Done(); err != nil {
+		return zero, false, err
+	}
+	return out, true, nil
+}
+
+func (m *OptionalMapRef[K, V]) Keys(ctx context.Context) ([]K, error) {
+	if m == nil || m.obj.h == nil || m.obj.prog == nil {
+		return nil, staleError("map_keys")
+	}
+	raw, err := m.obj.prog.lib.MapKeys(ctx, m.obj.h)
+	if err != nil {
+		return nil, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: m.obj.prog}
+	n := r.Len()
+	r.trackWireHandles(n)
+	defer r.releaseUnclaimedWireHandles()
+	out := make([]K, n)
+	for i := 0; i < n && r.Err() == nil; i++ {
+		out[i] = m.ops.DecodeKey(&r)
+	}
+	if err := r.Done(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (m *OptionalMapRef[K, V]) Entries(ctx context.Context) ([]MapEntry[K, V], error) {
+	if m == nil || m.obj.h == nil || m.obj.prog == nil {
+		return nil, staleError("map_entries")
+	}
+	read := m.obj.prog.lib.hv.beginRead()
+	defer m.obj.prog.lib.hv.endRead(read)
+	raw, err := m.obj.prog.lib.MapEntries(ctx, m.obj.h)
+	if err != nil {
+		return nil, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: m.obj.prog}
+	n := r.Len()
+	r.trackWireHandles(2 * n)
+	defer r.releaseUnclaimedWireHandles()
+	out := make([]MapEntry[K, V], n)
+	for i := 0; i < n && r.Err() == nil; i++ {
+		k := m.ops.DecodeKey(&r)
+		v := m.ops.DecodeVal(&r)
+		out[i] = MapEntry[K, V]{Key: k, Value: v}
+	}
+	if err := r.Done(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (m *OptionalMapRef[K, V]) Clear(ctx context.Context) error {
+	if m == nil || m.obj.h == nil || m.obj.prog == nil {
+		return staleError("map_clear")
+	}
+	return m.obj.prog.lib.MapClear(ctx, m.obj.h)
+}
+
+func (m *OptionalMapRef[K, V]) Downgrade(ctx context.Context) (*WeakRef[*OptionalMapRef[K, V]], error) {
+	if m == nil || m.obj.h == nil || m.obj.prog == nil {
+		return nil, staleError("handle_downgrade")
+	}
+	wh, err := m.obj.prog.lib.Downgrade(ctx, m.obj.h)
+	if err != nil {
+		return nil, err
+	}
+	prog, ops := m.obj.prog, m.ops
+	return NewWeakRef(wh, func(h *Handle) *OptionalMapRef[K, V] { return WrapOptionalMapRef(prog, h, ops) }), nil
+}
+
+func (m *OptionalMapRef[K, V]) Equal(other *OptionalMapRef[K, V]) bool {
 	if m == nil || other == nil {
 		return m == other
 	}
