@@ -1418,3 +1418,375 @@ func TestOptionalListAndMapRefCodecsPreserveOptionalElementType(t *testing.T) {
 		t.Fatalf("OptionalMapRef.Decode(map<string, int[]>) err = %v, want handle type mismatch", rRejectPlainMap.Err())
 	}
 }
+
+// Round-3 Finding: JSON container codecs (*ListRef[any], *OptionalListRef[any],
+// *MapRef[string, any], *OptionalMapRef[string, any]) must stay 100% consistent
+// with their allocators (`baml.json.json[]` and `map<string, baml.json.json>`)
+// without changing global CodecFor[any]() or weakening non-any invariance.
+func TestJSONContainerCodecsMatchAllocators(t *testing.T) {
+	var allocatedTypeJSONs []string
+	var nextHID uint64 = 6000
+
+	var jsonHead pbEnc
+	jsonHead.fieldBytes(3, []byte("baml.json.json"))
+	jsonAliasPb := pbMsg(25, jsonHead.b)
+
+	jsonListPb := pbMsg(14, jsonAliasPb)
+	intListPb := pbMsg(14, pbUnit(1))
+	unknownListPb := pbMsg(14, pbUnit(28))
+
+	var optJsonUnion pbEnc
+	optJsonUnion.fieldBytes(1, jsonAliasPb)
+	optJsonUnion.fieldBytes(1, pbUnit(6))
+	optJsonElemPb := pbMsg(16, optJsonUnion.b)
+	optJsonListPb := pbMsg(14, optJsonElemPb)
+
+	var jsonMapEnc pbEnc
+	jsonMapEnc.fieldBytes(1, pbUnit(4))
+	jsonMapEnc.fieldBytes(2, jsonAliasPb)
+	jsonMapPb := pbMsg(15, jsonMapEnc.b)
+
+	var intMapEnc pbEnc
+	intMapEnc.fieldBytes(1, pbUnit(4))
+	intMapEnc.fieldBytes(2, pbUnit(1))
+	intMapPb := pbMsg(15, intMapEnc.b)
+
+	var optJsonMapEnc pbEnc
+	optJsonMapEnc.fieldBytes(1, pbUnit(4))
+	optJsonMapEnc.fieldBytes(2, optJsonElemPb)
+	optJsonMapPb := pbMsg(15, optJsonMapEnc.b)
+
+	handleTypes := map[uint64][]byte{}
+	api := &stubCapi{
+		allocTypedFn: func(b *opBuf) int32 {
+			allocatedTypeJSONs = append(allocatedTypeJSONs, string(b.inA))
+			nextHID++
+			b.outU64 = nextHID
+			return rcOK
+		},
+		handleTypeFn: func(handle uint64, b *opBuf) int32 {
+			if raw, ok := handleTypes[handle]; ok {
+				return copyIntoOpBuf(b, raw)
+			}
+			return rcErrInvalidOperation
+		},
+	}
+	lib := newStubLib(api, Description{Format: DescribeFormat})
+	prog := &Program{loaded: true, lib: lib}
+	ctx := context.Background()
+
+	const wantJSONListJSON = `{"kind":"list","of":{"kind":"alias","qualified_name":"baml.json.json"}}`
+	const wantJSONMapJSON = `{"key":{"kind":"string"},"kind":"map","value":{"kind":"alias","qualified_name":"baml.json.json"}}`
+
+	// 1. Global TypeArgOf[any] MUST still fail (CodecFor[any] remains unknownCodec).
+	if _, err := TypeArgOf[any](prog); err == nil {
+		t.Fatal("TypeArgOf[any] unexpectedly succeeded; CodecFor[any]() must remain unknownCodec")
+	}
+
+	// 2. AllocListRef[any] / AllocOptionalListRef[any] / AllocMapRef[string, any] / AllocOptionalMapRef[string, any]
+	// all allocate JSON containers that agree 100% with their BAMLCodec(), TypeArgOf, TypeArgOfValue, and baml_go.TypeOf.
+	listAny, err := AllocListRef[any](ctx, prog, "a", int64(1), nil)
+	if err != nil {
+		t.Fatalf("AllocListRef[any] failed: %v", err)
+	}
+	defer listAny.Release()
+	if got := allocatedTypeJSONs[len(allocatedTypeJSONs)-1]; got != wantJSONListJSON {
+		t.Fatalf("AllocListRef[any] typeJSON = %s, want %s", got, wantJSONListJSON)
+	}
+
+	optListAny, err := AllocOptionalListRef[any](ctx, prog, "b", nil)
+	if err != nil {
+		t.Fatalf("AllocOptionalListRef[any] failed: %v", err)
+	}
+	defer optListAny.Release()
+	if got := allocatedTypeJSONs[len(allocatedTypeJSONs)-1]; got != wantJSONListJSON {
+		t.Fatalf("AllocOptionalListRef[any] typeJSON = %s, want %s", got, wantJSONListJSON)
+	}
+
+	mapAny, err := AllocMapRef[string, any](ctx, prog, MapEntry[string, any]{Key: "k", Value: nil})
+	if err != nil {
+		t.Fatalf("AllocMapRef[string, any] failed: %v", err)
+	}
+	defer mapAny.Release()
+	if got := allocatedTypeJSONs[len(allocatedTypeJSONs)-1]; got != wantJSONMapJSON {
+		t.Fatalf("AllocMapRef[string, any] typeJSON = %s, want %s", got, wantJSONMapJSON)
+	}
+
+	optMapAny, err := AllocOptionalMapRef[string, any](ctx, prog, MapEntry[string, any]{Key: "k", Value: int64(2)})
+	if err != nil {
+		t.Fatalf("AllocOptionalMapRef[string, any] failed: %v", err)
+	}
+	defer optMapAny.Release()
+	if got := allocatedTypeJSONs[len(allocatedTypeJSONs)-1]; got != wantJSONMapJSON {
+		t.Fatalf("AllocOptionalMapRef[string, any] typeJSON = %s, want %s", got, wantJSONMapJSON)
+	}
+
+	for _, tc := range []struct {
+		name string
+		fn   func() (any, error)
+		want string
+	}{
+		{"TypeArgOf[*ListRef[any]]", func() (any, error) { return TypeArgOf[*ListRef[any]](prog) }, wantJSONListJSON},
+		{"TypeArgOfValue(*ListRef[any])", func() (any, error) { return TypeArgOfValue(prog, listAny) }, wantJSONListJSON},
+		{"TypeArgOf[*OptionalListRef[any]]", func() (any, error) { return TypeArgOf[*OptionalListRef[any]](prog) }, wantJSONListJSON},
+		{"TypeArgOfValue(*OptionalListRef[any])", func() (any, error) { return TypeArgOfValue(prog, optListAny) }, wantJSONListJSON},
+		{"TypeArgOf[*MapRef[string, any]]", func() (any, error) { return TypeArgOf[*MapRef[string, any]](prog) }, wantJSONMapJSON},
+		{"TypeArgOfValue(*MapRef[string, any])", func() (any, error) { return TypeArgOfValue(prog, mapAny) }, wantJSONMapJSON},
+		{"TypeArgOf[*OptionalMapRef[string, any]]", func() (any, error) { return TypeArgOf[*OptionalMapRef[string, any]](prog) }, wantJSONMapJSON},
+		{"TypeArgOfValue(*OptionalMapRef[string, any])", func() (any, error) { return TypeArgOfValue(prog, optMapAny) }, wantJSONMapJSON},
+	} {
+		desc, err := tc.fn()
+		if err != nil {
+			t.Fatalf("%s failed: %v", tc.name, err)
+		}
+		raw, err := json.Marshal(desc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != tc.want {
+			t.Fatalf("%s = %s, want %s", tc.name, raw, tc.want)
+		}
+	}
+
+	wantJSONListBAML := baml_go.ListBAMLType(baml_go.TypeAliasBAMLType("baml.json.json"))
+	wantJSONMapBAML := baml_go.MapBAMLType(baml_go.TypeOf[string](), baml_go.TypeAliasBAMLType("baml.json.json"))
+	if got := baml_go.TypeOf[*ListRef[any]](); !got.Equal(wantJSONListBAML) {
+		t.Fatalf("TypeOf[*ListRef[any]] = %v, want %v", got, wantJSONListBAML)
+	}
+	if got := baml_go.TypeOf[*OptionalListRef[any]](); !got.Equal(wantJSONListBAML) {
+		t.Fatalf("TypeOf[*OptionalListRef[any]] = %v, want %v", got, wantJSONListBAML)
+	}
+	if got := baml_go.TypeOf[*MapRef[string, any]](); !got.Equal(wantJSONMapBAML) {
+		t.Fatalf("TypeOf[*MapRef[string, any]] = %v, want %v", got, wantJSONMapBAML)
+	}
+	if got := baml_go.TypeOf[*OptionalMapRef[string, any]](); !got.Equal(wantJSONMapBAML) {
+		t.Fatalf("TypeOf[*OptionalMapRef[string, any]] = %v, want %v", got, wantJSONMapBAML)
+	}
+
+	// 3. Nesting JSON containers inside outer AllocListRef works and emits exact descriptors.
+	nestedList, err := AllocListRef[*ListRef[any]](ctx, prog, listAny)
+	if err != nil {
+		t.Fatalf("AllocListRef[*ListRef[any]] failed: %v", err)
+	}
+	defer nestedList.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"kind":"list","of":`+wantJSONListJSON+`}`; got != want {
+		t.Fatalf("AllocListRef[*ListRef[any]] typeJSON = %s, want %s", got, want)
+	}
+
+	nestedOptList, err := AllocListRef[*OptionalListRef[any]](ctx, prog, optListAny)
+	if err != nil {
+		t.Fatalf("AllocListRef[*OptionalListRef[any]] failed: %v", err)
+	}
+	defer nestedOptList.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"kind":"list","of":`+wantJSONListJSON+`}`; got != want {
+		t.Fatalf("AllocListRef[*OptionalListRef[any]] typeJSON = %s, want %s", got, want)
+	}
+
+	nestedMap, err := AllocListRef[*MapRef[string, any]](ctx, prog, mapAny)
+	if err != nil {
+		t.Fatalf("AllocListRef[*MapRef[string, any]] failed: %v", err)
+	}
+	defer nestedMap.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"kind":"list","of":`+wantJSONMapJSON+`}`; got != want {
+		t.Fatalf("AllocListRef[*MapRef[string, any]] typeJSON = %s, want %s", got, want)
+	}
+
+	nestedOptMap, err := AllocListRef[*OptionalMapRef[string, any]](ctx, prog, optMapAny)
+	if err != nil {
+		t.Fatalf("AllocListRef[*OptionalMapRef[string, any]] failed: %v", err)
+	}
+	defer nestedOptMap.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"kind":"list","of":`+wantJSONMapJSON+`}`; got != want {
+		t.Fatalf("AllocListRef[*OptionalMapRef[string, any]] typeJSON = %s, want %s", got, want)
+	}
+
+	// 4. RealizedTy, MatchesHandle, and Decode agree on baml.json.json containers
+	// while preserving strict invariance against non-JSON and wrapped-optional handles.
+	listAnyCodec, err := CodecFor[*ListRef[any]]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	optListAnyCodec, err := CodecFor[*OptionalListRef[any]]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapAnyCodec, err := CodecFor[*MapRef[string, any]]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	optMapAnyCodec, err := CodecFor[*OptionalMapRef[string, any]]()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantJSONListRT := RTList(RTJson())
+	wantJSONMapRT := RTMap(RTString(), RTJson())
+
+	for _, tc := range []struct {
+		name string
+		fn   func(*Program) (*RealizedTy, error)
+		want *RealizedTy
+	}{
+		{"ListRef[any]", listAnyCodec.RealizedTy, wantJSONListRT},
+		{"OptionalListRef[any]", optListAnyCodec.RealizedTy, wantJSONListRT},
+		{"MapRef[string, any]", mapAnyCodec.RealizedTy, wantJSONMapRT},
+		{"OptionalMapRef[string, any]", optMapAnyCodec.RealizedTy, wantJSONMapRT},
+	} {
+		got, err := tc.fn(prog)
+		if err != nil || !got.Equal(tc.want) {
+			t.Fatalf("%s.RealizedTy = %v (%v), want %v", tc.name, got, err, tc.want)
+		}
+	}
+
+	// Positive MatchesHandle checks.
+	if !listAnyCodec.MatchesHandle(prog, wantJSONListRT) {
+		t.Fatal("ListRef[any] must match baml.json.json[]")
+	}
+	if !optListAnyCodec.MatchesHandle(prog, wantJSONListRT) {
+		t.Fatal("OptionalListRef[any] must match baml.json.json[]")
+	}
+	if !mapAnyCodec.MatchesHandle(prog, wantJSONMapRT) {
+		t.Fatal("MapRef[string, any] must match map<string, baml.json.json>")
+	}
+	if !optMapAnyCodec.MatchesHandle(prog, wantJSONMapRT) {
+		t.Fatal("OptionalMapRef[string, any] must match map<string, baml.json.json>")
+	}
+
+	// Strict invariance checks: non-baml.json.json containers must be rejected.
+	for _, badListRT := range []*RealizedTy{
+		RTList(RTInt()),
+		RTList(RTUnknown()),
+		RTList(RTOptional(RTJson())),
+		RTList(RTOptional(RTInt())),
+	} {
+		if listAnyCodec.MatchesHandle(prog, badListRT) {
+			t.Fatalf("ListRef[any] must NOT match %v", badListRT)
+		}
+		if optListAnyCodec.MatchesHandle(prog, badListRT) {
+			t.Fatalf("OptionalListRef[any] must NOT match %v", badListRT)
+		}
+	}
+	for _, badMapRT := range []*RealizedTy{
+		RTMap(RTString(), RTInt()),
+		RTMap(RTString(), RTUnknown()),
+		RTMap(RTString(), RTOptional(RTJson())),
+		RTMap(RTString(), RTOptional(RTInt())),
+	} {
+		if mapAnyCodec.MatchesHandle(prog, badMapRT) {
+			t.Fatalf("MapRef[string, any] must NOT match %v", badMapRT)
+		}
+		if optMapAnyCodec.MatchesHandle(prog, badMapRT) {
+			t.Fatalf("OptionalMapRef[string, any] must NOT match %v", badMapRT)
+		}
+	}
+
+	// Non-any container invariance stays intact.
+	intListCodec, err := CodecFor[*ListRef[int64]]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intListCodec.MatchesHandle(prog, wantJSONListRT) {
+		t.Fatal("ListRef[int64] must NOT match baml.json.json[]")
+	}
+	optIntListCodec, err := CodecFor[*OptionalListRef[int64]]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optIntListCodec.MatchesHandle(prog, wantJSONListRT) || optIntListCodec.MatchesHandle(prog, RTList(RTInt())) {
+		t.Fatal("OptionalListRef[int64] must stay invariant to (int | null)[]")
+	}
+
+	// Wire Decode checks for all 4 JSON container codecs.
+	const (
+		jsonListHID    uint64 = 7001
+		jsonListHID2   uint64 = 7002
+		jsonMapHID     uint64 = 7003
+		jsonMapHID2    uint64 = 7004
+		intListHID     uint64 = 7005
+		unknownListHID uint64 = 7006
+		optJsonListHID uint64 = 7007
+		intMapHID      uint64 = 7008
+		optJsonMapHID  uint64 = 7009
+	)
+	handleTypes[jsonListHID] = jsonListPb
+	handleTypes[jsonListHID2] = jsonListPb
+	handleTypes[jsonMapHID] = jsonMapPb
+	handleTypes[jsonMapHID2] = jsonMapPb
+	handleTypes[intListHID] = intListPb
+	handleTypes[unknownListHID] = unknownListPb
+	handleTypes[optJsonListHID] = optJsonListPb
+	handleTypes[intMapHID] = intMapPb
+	handleTypes[optJsonMapHID] = optJsonMapPb
+
+	rList := Reader{B: encodeSlotRefHandle(jsonListHID, HandleKindList, ^uint32(0)), prog: prog}
+	gotList := listAnyCodec.Decode(&rList, 0)
+	if err := rList.Done(); err != nil || gotList == nil || gotList.Handle().ID() != jsonListHID {
+		t.Fatalf("ListRef[any].Decode(baml.json.json[]) = %v, %v", gotList, err)
+	}
+	defer gotList.Release()
+
+	rOptList := Reader{B: encodeSlotRefHandle(jsonListHID2, HandleKindList, ^uint32(0)), prog: prog}
+	gotOptList := optListAnyCodec.Decode(&rOptList, 0)
+	if err := rOptList.Done(); err != nil || gotOptList == nil || gotOptList.Handle().ID() != jsonListHID2 {
+		t.Fatalf("OptionalListRef[any].Decode(baml.json.json[]) = %v, %v", gotOptList, err)
+	}
+	defer gotOptList.Release()
+
+	rMap := Reader{B: encodeSlotRefHandle(jsonMapHID, HandleKindMap, ^uint32(0)), prog: prog}
+	gotMap := mapAnyCodec.Decode(&rMap, 0)
+	if err := rMap.Done(); err != nil || gotMap == nil || gotMap.Handle().ID() != jsonMapHID {
+		t.Fatalf("MapRef[string, any].Decode(map<string, baml.json.json>) = %v, %v", gotMap, err)
+	}
+	defer gotMap.Release()
+
+	rOptMap := Reader{B: encodeSlotRefHandle(jsonMapHID2, HandleKindMap, ^uint32(0)), prog: prog}
+	gotOptMap := optMapAnyCodec.Decode(&rOptMap, 0)
+	if err := rOptMap.Done(); err != nil || gotOptMap == nil || gotOptMap.Handle().ID() != jsonMapHID2 {
+		t.Fatalf("OptionalMapRef[string, any].Decode(map<string, baml.json.json>) = %v, %v", gotOptMap, err)
+	}
+	defer gotOptMap.Release()
+
+	// Wire Decode rejection checks.
+	for _, hid := range []uint64{intListHID, unknownListHID, optJsonListHID} {
+		r1 := Reader{B: encodeSlotRefHandle(hid, HandleKindList, ^uint32(0)), prog: prog}
+		_ = listAnyCodec.Decode(&r1, 0)
+		if r1.Err() == nil || !strings.Contains(r1.Err().Error(), "handle type mismatch") {
+			t.Fatalf("ListRef[any].Decode(hid=%d) err = %v, want handle type mismatch", hid, r1.Err())
+		}
+		r2 := Reader{B: encodeSlotRefHandle(hid, HandleKindList, ^uint32(0)), prog: prog}
+		_ = optListAnyCodec.Decode(&r2, 0)
+		if r2.Err() == nil || !strings.Contains(r2.Err().Error(), "handle type mismatch") {
+			t.Fatalf("OptionalListRef[any].Decode(hid=%d) err = %v, want handle type mismatch", hid, r2.Err())
+		}
+	}
+	for _, hid := range []uint64{intMapHID, optJsonMapHID} {
+		r1 := Reader{B: encodeSlotRefHandle(hid, HandleKindMap, ^uint32(0)), prog: prog}
+		_ = mapAnyCodec.Decode(&r1, 0)
+		if r1.Err() == nil || !strings.Contains(r1.Err().Error(), "handle type mismatch") {
+			t.Fatalf("MapRef[string, any].Decode(hid=%d) err = %v, want handle type mismatch", hid, r1.Err())
+		}
+		r2 := Reader{B: encodeSlotRefHandle(hid, HandleKindMap, ^uint32(0)), prog: prog}
+		_ = optMapAnyCodec.Decode(&r2, 0)
+		if r2.Err() == nil || !strings.Contains(r2.Err().Error(), "handle type mismatch") {
+			t.Fatalf("OptionalMapRef[string, any].Decode(hid=%d) err = %v, want handle type mismatch", hid, r2.Err())
+		}
+	}
+
+	// 5. Verify jsonAnyCodec element Encode/Decode round-trips for nil and scalars.
+	jc := jsonAnyCodec[any]()
+	for _, v := range []any{nil, "hello", int64(42), true} {
+		w := Writer{prog: prog}
+		jc.Encode(&w, v, 0)
+		if err := w.Err(); err != nil {
+			t.Fatalf("jsonAnyCodec.Encode(%#v) failed: %v", v, err)
+		}
+		r := Reader{B: w.B, prog: prog}
+		got := jc.Decode(&r, 0)
+		if err := r.Done(); err != nil {
+			t.Fatalf("jsonAnyCodec.Decode(%#v) failed: %v", v, err)
+		}
+		if got != v {
+			t.Fatalf("jsonAnyCodec round-trip(%#v) = %#v", v, got)
+		}
+	}
+}

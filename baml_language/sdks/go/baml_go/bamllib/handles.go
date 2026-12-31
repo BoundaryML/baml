@@ -267,10 +267,55 @@ func (l *ListRef[T]) Close() error {
 	return nil
 }
 
+// isAnyType reports whether T is the empty interface `any`.
+func isAnyType[T any]() bool {
+	return reflect.TypeFor[T]() == reflect.TypeFor[any]()
+}
+
+// jsonAnyCodec returns the `baml.json.json` element codec used exclusively for
+// `any` elements inside ListRef, OptionalListRef, MapRef, and OptionalMapRef
+// codecs and allocators (leaving global CodecFor[any]() as unknownCodec).
+func jsonAnyCodec[T any]() *Codec[T] {
+	return &Codec[T]{
+		Type:       AliasType("baml.json.json"),
+		RealizedTy: constRT(RTJson()),
+		Encode: func(w *Writer, v T, d int) {
+			w.JSON(w.program(), v, d)
+		},
+		Decode: func(r *Reader, d int) T {
+			v := r.ReadSlotJSON(d)
+			if v == nil {
+				var zero T
+				return zero
+			}
+			return v.(T)
+		},
+	}
+}
+
+func containerElemCodec[T any]() (*Codec[T], bool, error) {
+	if isAnyType[T]() {
+		return jsonAnyCodec[T](), true, nil
+	}
+	c, err := CodecFor[T]()
+	return c, false, err
+}
+
+func containerElemBAMLType[T any](optional bool) baml_go.BAMLType {
+	if isAnyType[T]() {
+		return baml_go.TypeAliasBAMLType("baml.json.json")
+	}
+	et := baml_go.TypeOf[T]()
+	if optional {
+		return baml_go.OptionalBAMLType(et)
+	}
+	return et
+}
+
 // BAMLCodec makes *ListRef[T] usable as an element of nested containers and
 // generic type arguments.
 func (*ListRef[T]) BAMLCodec() (*Codec[*ListRef[T]], error) {
-	elem, err := CodecFor[T]()
+	elem, _, err := containerElemCodec[T]()
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +336,10 @@ func (*ListRef[T]) BAMLCodec() (*Codec[*ListRef[T]], error) {
 	return &Codec[*ListRef[T]]{
 		Type: func(p *Program) (any, error) {
 			of, err := elem.Type(p)
-			return map[string]any{"kind": "list", "of": of}, err
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"kind": "list", "of": of}, nil
 		},
 		RealizedTy: rtFn,
 		MatchesHandle: func(p *Program, actual *RealizedTy) bool {
@@ -339,7 +387,7 @@ func (*ListRef[T]) BAMLCodec() (*Codec[*ListRef[T]], error) {
 
 // BAMLType makes *ListRef[T] work with baml_go.TypeOf.
 func (*ListRef[T]) BAMLType() baml_go.BAMLType {
-	return baml_go.ListBAMLType(baml_go.TypeOf[T]())
+	return baml_go.ListBAMLType(containerElemBAMLType[T](false))
 }
 
 // descAllowsNull reports whether a describe JSON type descriptor accepts null.
@@ -375,37 +423,15 @@ func optionalDesc(desc any) any {
 }
 
 // AllocListRef explicitly allocates a live BAML list on the heap containing elems.
-// The runtime element type always matches CodecFor[T](); nil elements are rejected
-// when T's declared codec is non-optional (use AllocOptionalListRef for optional
-// elements of nillable pointer types such as *Class, *big.Int, or *ListRef).
+// The runtime element type always matches CodecFor[T]() (or `baml.json.json`
+// when T is `any`); nil elements are rejected when T's declared codec is
+// non-optional (use AllocOptionalListRef for optional elements of nillable
+// pointer types such as *Class, *big.Int, or *ListRef).
 func AllocListRef[T any](ctx context.Context, prog *Program, elems ...T) (*ListRef[T], error) {
 	if err := prog.Ensure(); err != nil {
 		return nil, err
 	}
-	if reflect.TypeFor[T]() == reflect.TypeFor[any]() {
-		typeJSON := []byte(`{"kind":"list","of":{"kind":"alias","qualified_name":"baml.json.json"}}`)
-		h, err := AllocTypedContainer(ctx, prog, typeJSON, len(elems), func(w *Writer) {
-			for _, el := range elems {
-				w.JSON(prog, el, 0)
-			}
-		})
-		if err != nil {
-			return nil, err
-		}
-		ops := ListOps[T]{
-			DecodeElem: func(r *Reader) T {
-				v := r.ReadSlotJSON(0)
-				if v == nil {
-					var zero T
-					return zero
-				}
-				return v.(T)
-			},
-			EncodeElem: func(w *Writer, v T) { w.JSON(prog, v, 0) },
-		}
-		return WrapListRef(prog, h, ops), nil
-	}
-	elemCodec, err := CodecFor[T]()
+	elemCodec, _, err := containerElemCodec[T]()
 	if err != nil {
 		return nil, err
 	}
@@ -439,35 +465,13 @@ func AllocListRef[T any](ctx context.Context, prog *Program, elems ...T) (*ListR
 
 // AllocOptionalListRef explicitly allocates a live BAML list whose runtime
 // element type is `T?` (wrapping T's descriptor in `optional` unless already
-// optional), even when elems is empty or contains no nil values.
+// optional, or `baml.json.json` directly when T is `any`), even when elems is
+// empty or contains no nil values.
 func AllocOptionalListRef[T any](ctx context.Context, prog *Program, elems ...T) (*OptionalListRef[T], error) {
 	if err := prog.Ensure(); err != nil {
 		return nil, err
 	}
-	if reflect.TypeFor[T]() == reflect.TypeFor[any]() {
-		typeJSON := []byte(`{"kind":"list","of":{"kind":"alias","qualified_name":"baml.json.json"}}`)
-		h, err := AllocTypedContainer(ctx, prog, typeJSON, len(elems), func(w *Writer) {
-			for _, el := range elems {
-				w.JSON(prog, el, 0)
-			}
-		})
-		if err != nil {
-			return nil, err
-		}
-		ops := ListOps[T]{
-			DecodeElem: func(r *Reader) T {
-				v := r.ReadSlotJSON(0)
-				if v == nil {
-					var zero T
-					return zero
-				}
-				return v.(T)
-			},
-			EncodeElem: func(w *Writer, v T) { w.JSON(prog, v, 0) },
-		}
-		return WrapOptionalListRef(prog, h, ops), nil
-	}
-	elemCodec, err := CodecFor[T]()
+	elemCodec, isJSONAny, err := containerElemCodec[T]()
 	if err != nil {
 		return nil, err
 	}
@@ -475,7 +479,10 @@ func AllocOptionalListRef[T any](ctx context.Context, prog *Program, elems ...T)
 	if err != nil {
 		return nil, err
 	}
-	typeJSON, err := json.Marshal(map[string]any{"kind": "list", "of": optionalDesc(elemDesc)})
+	if !isJSONAny {
+		elemDesc = optionalDesc(elemDesc)
+	}
+	typeJSON, err := json.Marshal(map[string]any{"kind": "list", "of": elemDesc})
 	if err != nil {
 		return nil, err
 	}
@@ -739,9 +746,10 @@ func (l *OptionalListRef[T]) Close() error {
 }
 
 // BAMLCodec makes *OptionalListRef[T] usable as an element of nested containers
-// and generic type arguments while preserving the optional element type `T?`.
+// and generic type arguments while preserving the optional element type `T?`
+// (or `baml.json.json` directly when T is `any`).
 func (*OptionalListRef[T]) BAMLCodec() (*Codec[*OptionalListRef[T]], error) {
-	elem, err := CodecFor[T]()
+	elem, isJSONAny, err := containerElemCodec[T]()
 	if err != nil {
 		return nil, err
 	}
@@ -756,6 +764,9 @@ func (*OptionalListRef[T]) BAMLCodec() (*Codec[*OptionalListRef[T]], error) {
 			if err != nil {
 				return nil, err
 			}
+			if isJSONAny {
+				return RTList(et), nil
+			}
 			return RTList(RTOptional(et)), nil
 		}
 	}
@@ -764,6 +775,9 @@ func (*OptionalListRef[T]) BAMLCodec() (*Codec[*OptionalListRef[T]], error) {
 			of, err := elem.Type(p)
 			if err != nil {
 				return nil, err
+			}
+			if isJSONAny {
+				return map[string]any{"kind": "list", "of": of}, nil
 			}
 			return map[string]any{"kind": "list", "of": optionalDesc(of)}, nil
 		},
@@ -813,7 +827,7 @@ func (*OptionalListRef[T]) BAMLCodec() (*Codec[*OptionalListRef[T]], error) {
 
 // BAMLType makes *OptionalListRef[T] work with baml_go.TypeOf.
 func (*OptionalListRef[T]) BAMLType() baml_go.BAMLType {
-	return baml_go.ListBAMLType(baml_go.OptionalBAMLType(baml_go.TypeOf[T]()))
+	return baml_go.ListBAMLType(containerElemBAMLType[T](true))
 }
 
 func (l *OptionalListRef[T]) encodeElem(ctx context.Context, val T) ([]byte, *Writer, error) {
@@ -1081,7 +1095,7 @@ func (*MapRef[K, V]) BAMLCodec() (*Codec[*MapRef[K, V]], error) {
 	if err != nil {
 		return nil, err
 	}
-	vc, err := CodecFor[V]()
+	vc, _, err := containerElemCodec[V]()
 	if err != nil {
 		return nil, err
 	}
@@ -1112,7 +1126,10 @@ func (*MapRef[K, V]) BAMLCodec() (*Codec[*MapRef[K, V]], error) {
 				return nil, err
 			}
 			vd, err := vc.Type(p)
-			return map[string]any{"kind": "map", "key": kd, "value": vd}, err
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"kind": "map", "key": kd, "value": vd}, nil
 		},
 		RealizedTy: rtFn,
 		MatchesHandle: func(p *Program, actual *RealizedTy) bool {
@@ -1160,7 +1177,7 @@ func (*MapRef[K, V]) BAMLCodec() (*Codec[*MapRef[K, V]], error) {
 
 // BAMLType makes *MapRef[K, V] work with baml_go.TypeOf.
 func (*MapRef[K, V]) BAMLType() baml_go.BAMLType {
-	return baml_go.MapBAMLType(baml_go.TypeOf[K](), baml_go.TypeOf[V]())
+	return baml_go.MapBAMLType(baml_go.TypeOf[K](), containerElemBAMLType[V](false))
 }
 
 // AllocMapRef explicitly allocates a live BAML map on the heap from entries.
@@ -1172,44 +1189,7 @@ func AllocMapRef[K comparable, V any](ctx context.Context, prog *Program, entrie
 	if err != nil {
 		return nil, err
 	}
-	if reflect.TypeFor[V]() == reflect.TypeFor[any]() {
-		kd, err := kc.Type(prog)
-		if err != nil {
-			return nil, err
-		}
-		typeJSON, err := json.Marshal(map[string]any{
-			"kind":  "map",
-			"key":   kd,
-			"value": map[string]any{"kind": "alias", "qualified_name": "baml.json.json"},
-		})
-		if err != nil {
-			return nil, err
-		}
-		h, err := AllocTypedContainer(ctx, prog, typeJSON, len(entries), func(w *Writer) {
-			for _, e := range entries {
-				kc.Encode(w, e.Key, 0)
-				w.JSON(prog, e.Value, 0)
-			}
-		})
-		if err != nil {
-			return nil, err
-		}
-		ops := MapOps[K, V]{
-			EncodeKey: func(w *Writer, k K) { kc.Encode(w, k, 0) },
-			DecodeKey: func(r *Reader) K { return kc.Decode(r, 0) },
-			DecodeVal: func(r *Reader) V {
-				v := r.ReadSlotJSON(0)
-				if v == nil {
-					var zero V
-					return zero
-				}
-				return v.(V)
-			},
-			EncodeVal: func(w *Writer, v V) { w.JSON(prog, v, 0) },
-		}
-		return WrapMapRef(prog, h, ops), nil
-	}
-	vc, err := CodecFor[V]()
+	vc, _, err := containerElemCodec[V]()
 	if err != nil {
 		return nil, err
 	}
@@ -1258,8 +1238,9 @@ func AllocMapRefFrom[K comparable, V any](ctx context.Context, prog *Program, m 
 }
 
 // AllocOptionalMapRef explicitly allocates a live BAML map whose runtime value
-// type is `V?` (wrapping V's descriptor in `optional` unless already optional),
-// even when entries is empty or contains no nil values.
+// type is `V?` (wrapping V's descriptor in `optional` unless already optional,
+// or `baml.json.json` directly when V is `any`), even when entries is empty or
+// contains no nil values.
 func AllocOptionalMapRef[K comparable, V any](ctx context.Context, prog *Program, entries ...MapEntry[K, V]) (*OptionalMapRef[K, V], error) {
 	if err := prog.Ensure(); err != nil {
 		return nil, err
@@ -1268,44 +1249,7 @@ func AllocOptionalMapRef[K comparable, V any](ctx context.Context, prog *Program
 	if err != nil {
 		return nil, err
 	}
-	if reflect.TypeFor[V]() == reflect.TypeFor[any]() {
-		kd, err := kc.Type(prog)
-		if err != nil {
-			return nil, err
-		}
-		typeJSON, err := json.Marshal(map[string]any{
-			"kind":  "map",
-			"key":   kd,
-			"value": map[string]any{"kind": "alias", "qualified_name": "baml.json.json"},
-		})
-		if err != nil {
-			return nil, err
-		}
-		h, err := AllocTypedContainer(ctx, prog, typeJSON, len(entries), func(w *Writer) {
-			for _, e := range entries {
-				kc.Encode(w, e.Key, 0)
-				w.JSON(prog, e.Value, 0)
-			}
-		})
-		if err != nil {
-			return nil, err
-		}
-		ops := MapOps[K, V]{
-			EncodeKey: func(w *Writer, k K) { kc.Encode(w, k, 0) },
-			DecodeKey: func(r *Reader) K { return kc.Decode(r, 0) },
-			DecodeVal: func(r *Reader) V {
-				v := r.ReadSlotJSON(0)
-				if v == nil {
-					var zero V
-					return zero
-				}
-				return v.(V)
-			},
-			EncodeVal: func(w *Writer, v V) { w.JSON(prog, v, 0) },
-		}
-		return WrapOptionalMapRef(prog, h, ops), nil
-	}
-	vc, err := CodecFor[V]()
+	vc, isJSONAny, err := containerElemCodec[V]()
 	if err != nil {
 		return nil, err
 	}
@@ -1317,7 +1261,10 @@ func AllocOptionalMapRef[K comparable, V any](ctx context.Context, prog *Program
 	if err != nil {
 		return nil, err
 	}
-	typeJSON, err := json.Marshal(map[string]any{"kind": "map", "key": kd, "value": optionalDesc(vd)})
+	if !isJSONAny {
+		vd = optionalDesc(vd)
+	}
+	typeJSON, err := json.Marshal(map[string]any{"kind": "map", "key": kd, "value": vd})
 	if err != nil {
 		return nil, err
 	}
@@ -1586,13 +1533,14 @@ func (m *OptionalMapRef[K, V]) Close() error {
 }
 
 // BAMLCodec makes *OptionalMapRef[K, V] usable inside nested containers and
-// generic type arguments while preserving the optional value type `V?`.
+// generic type arguments while preserving the optional value type `V?`
+// (or `baml.json.json` directly when V is `any`).
 func (*OptionalMapRef[K, V]) BAMLCodec() (*Codec[*OptionalMapRef[K, V]], error) {
 	kc, err := CodecFor[K]()
 	if err != nil {
 		return nil, err
 	}
-	vc, err := CodecFor[V]()
+	vc, isJSONAny, err := containerElemCodec[V]()
 	if err != nil {
 		return nil, err
 	}
@@ -1613,6 +1561,9 @@ func (*OptionalMapRef[K, V]) BAMLCodec() (*Codec[*OptionalMapRef[K, V]], error) 
 			if err != nil {
 				return nil, err
 			}
+			if isJSONAny {
+				return RTMap(kt, vt), nil
+			}
 			return RTMap(kt, RTOptional(vt)), nil
 		}
 	}
@@ -1625,6 +1576,9 @@ func (*OptionalMapRef[K, V]) BAMLCodec() (*Codec[*OptionalMapRef[K, V]], error) 
 			vd, err := vc.Type(p)
 			if err != nil {
 				return nil, err
+			}
+			if isJSONAny {
+				return map[string]any{"kind": "map", "key": kd, "value": vd}, nil
 			}
 			return map[string]any{"kind": "map", "key": kd, "value": optionalDesc(vd)}, nil
 		},
@@ -1674,7 +1628,7 @@ func (*OptionalMapRef[K, V]) BAMLCodec() (*Codec[*OptionalMapRef[K, V]], error) 
 
 // BAMLType makes *OptionalMapRef[K, V] work with baml_go.TypeOf.
 func (*OptionalMapRef[K, V]) BAMLType() baml_go.BAMLType {
-	return baml_go.MapBAMLType(baml_go.TypeOf[K](), baml_go.OptionalBAMLType(baml_go.TypeOf[V]()))
+	return baml_go.MapBAMLType(baml_go.TypeOf[K](), containerElemBAMLType[V](true))
 }
 
 func (m *OptionalMapRef[K, V]) encodeKey(ctx context.Context, key K) ([]byte, error) {

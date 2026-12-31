@@ -227,9 +227,9 @@ impl ObjectHandle {
         expected_type_id: u32,
         field_idx: u32,
     ) -> Result<Vec<u8>, HandleError> {
-        let api = self.linked.api()?;
+        let field_get = self.linked.field_get_fn()?;
         run_staged_op(&self.linked, self.id(), |out, cap, len, take_id| unsafe {
-            (api.field_get)(
+            field_get(
                 self.id(),
                 expected_type_id,
                 field_idx,

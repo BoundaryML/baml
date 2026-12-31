@@ -248,6 +248,7 @@ pub(crate) struct FunctionLink {
 /// A class or enum of the loaded library.
 pub(crate) struct TypeDef {
     pub(crate) qualified: String,
+    pub(crate) type_params: usize,
     pub(crate) kind: TypeKind,
 }
 
@@ -304,6 +305,11 @@ pub struct Linked {
     /// Test-only synthetic runtime generation when `shared` is `None`.
     #[cfg(test)]
     test_generation: Mutex<Option<u64>>,
+    /// Test-only hooks for `field_get` and handle `release` when `shared` is `None`.
+    #[cfg(test)]
+    test_field_get: Mutex<Option<FieldGetFn>>,
+    #[cfg(test)]
+    test_release: Mutex<Option<ReleaseFn>>,
     /// `describe` lists the `call_options` capability (cancel tokens).
     pub(crate) call_options: bool,
     /// Library function id of `baml.spawn.CancelToken.is_cancelled`, if exported.
@@ -360,11 +366,16 @@ impl Linked {
                 _ => TypeKind::Other,
             };
             let id = u32::try_from(t["id"].as_u64().unwrap_or(index as u64)).unwrap_or(u32::MAX);
+            let type_params = usize::try_from(t["type_params"].as_u64().unwrap_or(0)).unwrap_or(0);
             by_name.insert(qualified.clone(), id);
             if let Some(name) = t["name"].as_str() {
                 by_name.entry(name.to_string()).or_insert(id);
             }
-            described.push(TypeDef { qualified, kind });
+            described.push(TypeDef {
+                qualified,
+                type_params,
+                kind,
+            });
         }
 
         let type_ids: Vec<Option<u32>> = program
@@ -462,6 +473,10 @@ impl Linked {
             nominal_realized_types: initial_realized_types,
             #[cfg(test)]
             test_generation: Mutex::new(None),
+            #[cfg(test)]
+            test_field_get: Mutex::new(None),
+            #[cfg(test)]
+            test_release: Mutex::new(None),
             call_options,
             cancel_token_is_cancelled,
             abi_info,
@@ -747,6 +762,17 @@ impl Linked {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn set_test_field_get_hooks_for_tests(
+        &self,
+        field_get: Option<FieldGetFn>,
+        release: Option<ReleaseFn>,
+    ) {
+        *lock(&self.test_field_get) = field_get;
+        *lock(&self.test_release) = release;
+    }
+
+    #[cfg(test)]
     pub(crate) fn cache_realized_type_for_tests(&self, rtid: u32, ty: RealizedTy) {
         let current_gen = self.current_runtime_generation();
         self.insert_cached_realized_type(rtid, &Arc::new(ty), current_gen);
@@ -1015,7 +1041,20 @@ impl Linked {
 
     /// The function that releases this library's handles.
     pub(crate) fn release_fn(&self) -> Option<ReleaseFn> {
+        #[cfg(test)]
+        if let Some(release) = *lock(&self.test_release) {
+            return Some(release);
+        }
         self.shared.map(|s| s.api.release)
+    }
+
+    /// The `baml_lib_field_get` function pointer for reading class fields.
+    pub(crate) fn field_get_fn(&self) -> Result<FieldGetFn, super::error::HandleError> {
+        #[cfg(test)]
+        if let Some(field_get) = *lock(&self.test_field_get) {
+            return Ok(field_get);
+        }
+        Ok(self.api()?.field_get)
     }
 
     /// The function that releases this library's weak handles.
@@ -3395,12 +3434,10 @@ fn runtime_error_message(linked: &Arc<Linked>, value: &Value) -> String {
             && let TypeKind::Class(fields) = &def.kind
             && let Some(idx) = fields.iter().position(|(name, _)| name == "message")
             && let Ok(idx) = u32::try_from(idx)
-            && let Ok(raw) = obj.field_get_bytes(*type_id, idx)
+            && let Ok(msg) =
+                obj.field_get_decoded(*type_id, idx, <String as super::codec::Decode>::decode)
         {
-            let mut r = Reader::new(&raw, linked);
-            if let Ok(msg) = <String as super::codec::Decode>::decode(&mut r) {
-                return msg;
-            }
+            return msg;
         }
     }
     value.message()
@@ -3484,5 +3521,140 @@ mod drain_tests {
         assert_eq!(std::mem::offset_of!(Config, sysop_flags), 12);
         assert_eq!(std::mem::offset_of!(Config, sysop_policy_mask), 16);
         assert_eq!(std::mem::offset_of!(Config, env_overrides), 24);
+    }
+
+    #[test]
+    fn runtime_error_message_releases_non_string_ref_handle_field() {
+        static RELEASED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+        unsafe extern "C" fn mock_field_get_ref_handle(
+            _handle: u64,
+            _expected_type_id: u32,
+            _field_idx: u32,
+            out: *mut u8,
+            cap: usize,
+            len: *mut usize,
+            _take_id: *mut u64,
+        ) -> i32 {
+            let mut slot = Vec::with_capacity(14);
+            slot.push(super::super::tag::REF_HANDLE);
+            slot.extend_from_slice(&777u64.to_le_bytes());
+            slot.push(super::super::handles::handle_kind::LIST);
+            slot.extend_from_slice(&u32::MAX.to_le_bytes());
+            assert!(slot.len() <= cap);
+            unsafe {
+                std::ptr::copy_nonoverlapping(slot.as_ptr(), out, slot.len());
+                *len = slot.len();
+            }
+            OK
+        }
+
+        unsafe extern "C" fn mock_release(id: u64) -> i32 {
+            lock(&RELEASED).push(id);
+            OK
+        }
+
+        let doc = serde_json::json!({
+            "format": 7,
+            "functions": [],
+            "types": [
+                {
+                    "id": 0,
+                    "kind": "class",
+                    "name": "BadErr",
+                    "qualified_name": "BadErr",
+                    "fields": [
+                        {"name": "message", "type": {"kind": "list", "of": {"kind": "int"}}}
+                    ]
+                }
+            ]
+        });
+        let program: &'static Program = Box::leak(Box::new(Program {
+            functions: &[],
+            types: &[],
+        }));
+        let linked = Arc::new(Linked::new(program, &doc, None));
+        linked.set_test_field_get_hooks_for_tests(
+            Some(mock_field_get_ref_handle),
+            Some(mock_release),
+        );
+        lock(&RELEASED).clear();
+
+        let err_val = Value::RefHandle {
+            handle: Handle::new(42, 0, None),
+            kind: super::super::handles::handle_kind::INSTANCE,
+            type_id: 0,
+            class: Some("BadErr".to_string()),
+            realized_ty: None,
+        };
+        let msg = runtime_error_message(&linked, &err_val);
+        assert_eq!(msg, "<user.BadErr>");
+        assert_eq!(*lock(&RELEASED), vec![777]);
+    }
+
+    #[test]
+    fn runtime_error_message_reads_string_field_without_releasing() {
+        static RELEASED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+        unsafe extern "C" fn mock_field_get_string(
+            _handle: u64,
+            _expected_type_id: u32,
+            _field_idx: u32,
+            out: *mut u8,
+            cap: usize,
+            len: *mut usize,
+            _take_id: *mut u64,
+        ) -> i32 {
+            let text = b"something broke";
+            let mut slot = Vec::with_capacity(1 + 4 + text.len());
+            slot.push(super::super::tag::STRING);
+            slot.extend_from_slice(&u32::try_from(text.len()).unwrap().to_le_bytes());
+            slot.extend_from_slice(text);
+            assert!(slot.len() <= cap);
+            unsafe {
+                std::ptr::copy_nonoverlapping(slot.as_ptr(), out, slot.len());
+                *len = slot.len();
+            }
+            OK
+        }
+
+        unsafe extern "C" fn mock_release(id: u64) -> i32 {
+            lock(&RELEASED).push(id);
+            OK
+        }
+
+        let doc = serde_json::json!({
+            "format": 7,
+            "functions": [],
+            "types": [
+                {
+                    "id": 0,
+                    "kind": "class",
+                    "name": "StrErr",
+                    "qualified_name": "StrErr",
+                    "fields": [
+                        {"name": "message", "type": {"kind": "string"}}
+                    ]
+                }
+            ]
+        });
+        let program: &'static Program = Box::leak(Box::new(Program {
+            functions: &[],
+            types: &[],
+        }));
+        let linked = Arc::new(Linked::new(program, &doc, None));
+        linked.set_test_field_get_hooks_for_tests(Some(mock_field_get_string), Some(mock_release));
+        lock(&RELEASED).clear();
+
+        let err_val = Value::RefHandle {
+            handle: Handle::new(43, 0, None),
+            kind: super::super::handles::handle_kind::INSTANCE,
+            type_id: 0,
+            class: Some("StrErr".to_string()),
+            realized_ty: None,
+        };
+        let msg = runtime_error_message(&linked, &err_val);
+        assert_eq!(msg, "something broke");
+        assert!(lock(&RELEASED).is_empty());
     }
 }
