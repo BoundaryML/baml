@@ -9,17 +9,33 @@ use std::{
 
 use super::{Interest, ProcRegOutcome, SysEvent};
 
-pub(crate) struct SysPoller {
-    wake_lock: Mutex<bool>,
-    wake_cv: Condvar,
+pub(crate) struct SysPoller;
+
+/// One blocking poller's private wake source.
+pub(crate) struct SysWaker {
+    woken: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl SysWaker {
+    #[allow(clippy::unnecessary_wraps)]
+    pub(crate) fn new(_poller: &SysPoller) -> io::Result<Self> {
+        Ok(Self {
+            woken: Mutex::new(false),
+            cv: Condvar::new(),
+        })
+    }
+
+    pub(crate) fn wake(&self) {
+        *self.woken.lock().unwrap() = true;
+        self.cv.notify_one();
+    }
 }
 
 impl SysPoller {
+    #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn new() -> io::Result<Self> {
-        Ok(Self {
-            wake_lock: Mutex::new(false),
-            wake_cv: Condvar::new(),
-        })
+        Ok(Self)
     }
 
     pub(crate) fn register_fd(&self, _fd: i64, _token: u64, _interest: Interest) -> io::Result<()> {
@@ -40,30 +56,35 @@ impl SysPoller {
 
     pub(crate) fn deregister_proc(&self, _pid: u32) {}
 
-    pub(crate) fn wake(&self) {
-        let mut w = self.wake_lock.lock().unwrap();
-        *w = true;
-        self.wake_cv.notify_one();
+    /// Blocks until `waker.wake()` or the timeout.
+    ///
+    /// A wake sent before this call is kept in `waker` and makes it return immediately.
+    #[allow(clippy::unnecessary_wraps)]
+    pub(crate) fn poll_blocking(
+        &self,
+        waker: &SysWaker,
+        timeout_ns: u64,
+        _out: &mut [SysEvent],
+    ) -> io::Result<usize> {
+        let mut woken = waker.woken.lock().unwrap();
+        if timeout_ns == u64::MAX {
+            while !*woken {
+                woken = waker.cv.wait(woken).unwrap();
+            }
+        } else if !*woken {
+            (woken, _) = waker
+                .cv
+                .wait_timeout(woken, Duration::from_nanos(timeout_ns))
+                .unwrap();
+        }
+        *woken = false;
+        Ok(0)
     }
 
+    #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn poll(&self, timeout_ns: u64, _out: &mut [SysEvent]) -> io::Result<usize> {
-        let mut w = self.wake_lock.lock().unwrap();
-        if *w {
-            *w = false;
-            return Ok(0);
-        }
-        if timeout_ns == 0 {
-            return Ok(0);
-        }
-        if timeout_ns == u64::MAX {
-            let mut guard = self.wake_cv.wait(w).unwrap();
-            *guard = false;
-        } else {
-            let (mut guard, _) = self
-                .wake_cv
-                .wait_timeout(w, Duration::from_nanos(timeout_ns))
-                .unwrap();
-            *guard = false;
+        if timeout_ns != 0 {
+            std::thread::sleep(Duration::from_nanos(timeout_ns));
         }
         Ok(0)
     }
