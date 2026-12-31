@@ -1110,7 +1110,7 @@ theorem SInv.old {st st'} (h : SInv st) (hnx : st.nx ≤ st'.nx) (ht : ∀ z, z 
     refine (show ScpOk st g G s lk ids from hs).keep gr.s ?_ (fun P _ => ck P) ?_
     · cases e : st'.fr s with
       | none => rfl
-      | some G' => 
+      | some G' =>
         obtain ⟨G, a, -⟩ := hb s G' e (h.eidN g G hG _ he s rfl)
         rw [hs.1] at a; cases a
     · intro P _ n hn H' hH'
@@ -1812,7 +1812,7 @@ theorem SInv.endScp {st st'} (h : SInv st) {f F c s lk ids cn es} (hF : st.fr f 
       intro i hi; simp only [REnt.eid, Option.some.injEq] at hi
       rintro rfl; subst hi; exact hno k K g hK hu
     · exact ⟨G, fro g G e hG, rfl, he⟩
-  have keepN : ∀ g G G', st.fr g = some G → SameF G G' → (∀ e ∈ G'.ents, e ∈ G.ents) → 
+  have keepN : ∀ g G G', st.fr g = some G → SameF G G' → (∀ e ∈ G'.ents, e ∈ G.ents) →
       ∀ x' kd' al' lk' dt' id' pk', .nam x' kd' al' lk' dt' id' pk' ∈ G'.ents → NamOk st' g G' x' kd' al' lk' id' pk' := by
     intro g G G' hG u hs x' kd' al' lk' dt' id' pk' he'
     have hno := h.nmd g G hG _ _ _ _ _ _ _ (hs _ he')
@@ -2920,7 +2920,7 @@ theorem Shape.eid {es es'} (h : Shape es es') {n} (p : ∀ e ∈ es, ∀ i, e.ei
 theorem LStep.shape {pol cz c es c' es'} (h : LStep pol cz c es c' es') : Shape es es' ∧ c.act = true ∧ c'.act = true ∧
     ((∃ σ, c = .sg σ) → (∀ e ∈ es, e.isPar = true) → False) := by
   cases h
-  case dmGo r h => 
+  case dmGo r h =>
     refine ⟨.inr (.inr (.inl ⟨_, rfl, rfl⟩)), rfl, ?_, fun _ h => by simp [REnt.isPar] at h⟩
     cases r <;> simp only [RRet.out, Option.some.injEq, reduceCtorEq] at h <;> subst h <;> rfl
   case dmErr r l =>
