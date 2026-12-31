@@ -90,7 +90,7 @@ jobs:
 
       - name: Check out the nightly selection tool
         if: ${{ steps.clock.outputs.proceed == 'true' }}
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: main
           path: nightly-dispatch-tools
@@ -213,7 +213,7 @@ jobs:
 
       - name: Check out the nightly release source
         if: ${{ steps.decide.outputs.dispatch == 'true' }}
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.select.outputs.sha }}
           fetch-depth: 2
@@ -275,7 +275,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             .github/actions/setup-mise
