@@ -1216,7 +1216,8 @@ impl BexScheduler {
     ///
     /// # Safety
     /// `ops` and `state` must remain valid for the lifetime of this [`BexScheduler`], and
-    /// this must be called before the scheduler runs its first task.
+    /// this must be called before its workers start ([`Self::ensure_workers_started`] or the
+    /// first task): a worker keeps the waker of the poller it first parks in.
     pub unsafe fn set_local_io_poller(&self, ops: *const IoPollerOps, state: *mut c_void) {
         self.local_io_poller_state.store(state, Ordering::Release);
         self.local_io_poller_ops
