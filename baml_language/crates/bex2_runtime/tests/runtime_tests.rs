@@ -1188,7 +1188,7 @@ unsafe extern "C" fn test_instance_cleanup(worker_raw: *mut c_void, _obj: *mut u
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
     let m = meta();
     let before = CLEANUP_CALLS.load(Ordering::SeqCst);
@@ -4445,7 +4445,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
         String::from_utf8_lossy(&out_buf).trim(),
         "\"on-bex-task-ok\""
     );
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     assert!(SAW_CLEAN_TASK_IN_TO_JSON.load(Ordering::SeqCst));
 
     let exported_err = [ExportedFunc {
@@ -4490,7 +4490,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
         "stderr: {}",
         String::from_utf8_lossy(&err_buf2)
     );
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     assert!(SAW_CLEAN_TASK_IN_TO_STRING.load(Ordering::SeqCst));
 }
 

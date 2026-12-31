@@ -1,6 +1,5 @@
 //! Constants that read the environment, which the program does before it looks at
-//! its arguments. These are apart from the other programs because native x64
-//! Windows cannot wait for the environment, so none of its calls run there.
+//! its arguments.
 
 use crate::{Program, argv, prints, refuses, throws};
 

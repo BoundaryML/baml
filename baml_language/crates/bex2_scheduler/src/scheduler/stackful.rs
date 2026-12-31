@@ -22,11 +22,15 @@ use super::{
 pub(super) use crate::stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
 };
+#[cfg(not(windows))]
+use crate::switch::enter_task;
+#[cfg(windows)]
+use crate::windows::enter_task;
 use crate::{
     deque::ChaseLevDeque,
     park::{GlobalQueue, OSWorkerParker, ParkHost, SchedulerParkState, Watchdog},
     roots::RootTaskOutcome,
-    switch::{baml_rt_finalizer_loop_trampoline, baml_rt_task_boot_trampoline, enter_task},
+    switch::{baml_rt_finalizer_loop_trampoline, baml_rt_task_boot_trampoline},
     task::{BexTask, RunItem},
 };
 
@@ -669,7 +673,7 @@ impl BexScheduler {
     }
 
     #[inline]
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     fn with_fresh_direct_task_id<R>(
         worker: &mut OSWorker,
         f: impl FnOnce(&mut OSWorker) -> R,
@@ -688,11 +692,11 @@ impl BexScheduler {
         if !self.pkg_init.claim(worker) {
             return;
         }
-        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         self.run_root(worker, true, |task| {
             crate::pkg_init::InitEntry::Function(init_fn).install(task);
         });
-        #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             Self::with_fresh_direct_task_id(worker, |w| {
                 // SAFETY: Caller guarantees `init_fn` is valid.
@@ -723,12 +727,12 @@ impl BexScheduler {
                 return Value::NULL;
             }
         }
-        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         {
             // SAFETY: Caller guarantees `trampoline` and `args_ptr..arg_count` are valid.
             unsafe { self.run_root_task(worker, trampoline, args_ptr, arg_count) }
         }
-        #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             Self::with_fresh_direct_task_id(worker, |w| {
                 let mut out = Value::NULL;

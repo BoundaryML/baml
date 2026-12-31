@@ -33,6 +33,8 @@ mod task_report;
 #[cfg(stackless)]
 mod task_stack;
 mod timers;
+#[cfg(all(windows, not(stackless)))]
+mod windows;
 
 #[cfg(not(stackless))]
 pub use async_closure::{

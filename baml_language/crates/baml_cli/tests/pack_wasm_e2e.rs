@@ -2832,33 +2832,30 @@ function try_fs() -> string {
     );
 
     // 5. Default `baml run` (without `--recipe` or `--wasm`) still runs normally.
-    // Skipped on Windows until `bex2_scheduler::switch` implements async await on x86_64-pc-windows-msvc.
-    if !cfg!(windows) {
-        let run_default = baml_cli_cmd()
-            .env("CF_TAG", "local")
-            .args([
-                "run",
-                "--file",
-                src.to_str().unwrap(),
-                "greet",
-                "--",
-                "--name",
-                "Ada",
-                "--count",
-                "2",
-            ])
-            .output()
-            .expect("default baml run");
-        assert!(
-            run_default.status.success(),
-            "default baml run failed:\nstderr: {}",
-            String::from_utf8_lossy(&run_default.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&run_default.stdout).trim(),
-            "local:Ada:2"
-        );
-    }
+    let run_default = baml_cli_cmd()
+        .env("CF_TAG", "local")
+        .args([
+            "run",
+            "--file",
+            src.to_str().unwrap(),
+            "greet",
+            "--",
+            "--name",
+            "Ada",
+            "--count",
+            "2",
+        ])
+        .output()
+        .expect("default baml run");
+    assert!(
+        run_default.status.success(),
+        "default baml run failed:\nstderr: {}",
+        String::from_utf8_lossy(&run_default.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_default.stdout).trim(),
+        "local:Ada:2"
+    );
 }
 
 #[test]

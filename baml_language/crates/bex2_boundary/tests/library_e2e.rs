@@ -1,6 +1,6 @@
 #![cfg(all(unix, not(target_env = "musl")))]
 #![cfg_attr(
-    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
     allow(dead_code, unused_imports)
 )]
 #![allow(
@@ -762,7 +762,7 @@ fn lifecycle_shutdown_then_init_again() {
     let gen_after = host.stats()["generation"].as_u64().unwrap();
     assert!(gen_after > gen_before, "{gen_before} then {gen_after}");
     assert_eq!(host.sync("triple", &int_arg(5)), (RETURNED, i64b(15)));
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
         let (st, bytes) = host.sync("late", &int_arg(5));
         assert_eq!((st, bytes), (RETURNED, strb("late 5")));
@@ -1096,7 +1096,7 @@ fn status_exited() {
     assert_eq!((r.0, r.1.clone()), (EXITED, i64b(3)), "{}", text(&r));
 }
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[test]
 fn functions_that_wait_are_refused_without_task_switching() {
     let h = main_host();
@@ -1260,9 +1260,9 @@ fn two_libraries_and_the_wake_descriptor() {
         revents: 0,
     };
     assert_eq!(unsafe { libc::poll(&raw mut pfd, 1, 0) }, 0);
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     let (fname, arg, expect) = ("late", 20i64, strb("late 20"));
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     let (fname, arg, expect) = ("triple", 20i64, i64b(60));
     let c = other.call(fname, &int_arg(arg));
     let n = unsafe { libc::poll(&raw mut pfd, 1, 30_000) };
@@ -1306,7 +1306,7 @@ fn two_libraries_and_the_wake_descriptor() {
     other.shutdown();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn async_sleep_through_wake_fd() {
     let h = main_host();
@@ -1316,7 +1316,7 @@ fn async_sleep_through_wake_fd() {
     assert!(t.elapsed() >= Duration::from_millis(50));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn cancel_sleeping_call() {
     let h = main_host();
@@ -1344,7 +1344,7 @@ fn cancel_sleeping_call() {
     assert_eq!(h.cancel(res.call), UNKNOWN_CALL);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn cancel_with_a_busy_worker() {
     let h = Host::load_with(&pack("lib_one_worker", "library.baml"), true, 1, 0);
@@ -1358,7 +1358,7 @@ fn cancel_with_a_busy_worker() {
     h.shutdown();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn thousand_calls_from_eight_threads() {
     let h = main_host();
@@ -1386,7 +1386,7 @@ fn thousand_calls_from_eight_threads() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn call_that_spawns_and_awaits() {
     let h = main_host();
@@ -1394,7 +1394,7 @@ fn call_that_spawns_and_awaits() {
     assert_eq!(h.sync("fanout", &int_arg(20)), (RETURNED, i64b(190)));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn call_sync_that_sleeps() {
     let h = main_host();
@@ -1405,7 +1405,7 @@ fn call_sync_that_sleeps() {
     assert!(h.stats()["sync_submitted"].as_u64().unwrap() > before);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn sync_calls_beyond_the_guest_pool() {
     let h = Host::load_with(&pack("lib_guests", "library.baml"), true, 4, 0);
@@ -1440,7 +1440,7 @@ fn sync_calls_beyond_the_guest_pool() {
     h.shutdown();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn calls_in_flight_cap() {
     let h = Host::load_with(&pack("lib_cap", "library.baml"), true, 2, 8);
@@ -1494,7 +1494,7 @@ fn compute_past_deadline_or_cancel_returns_its_value() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn sleeping_call_times_out() {
     let h = main_host();
@@ -1526,7 +1526,7 @@ fn fanout_sleep_args(n: i64, ms: i64) -> Vec<u8> {
     W::new().arg().i64(n).arg().i64(ms).bytes()
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn cancel_and_deadline_on_one_call() {
     let h = main_host();
@@ -1569,7 +1569,7 @@ fn finished_calls_leave_no_deadline_entry() {
             == 0)
     );
     assert_eq!(host.stats()["deadlines"], 0, "{}", host.stats());
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
         let c = host.call_t("late", &int_arg(300), 3_600_000);
         assert!(host.wait_for(Duration::from_secs(5), |h| h.stats()["deadlines"] == 1));
@@ -1579,7 +1579,7 @@ fn finished_calls_leave_no_deadline_entry() {
     host.shutdown();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn host_function_called_once_and_many_times() {
     let h = main_host();
@@ -1611,7 +1611,7 @@ fn host_function_called_once_and_many_times() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn host_function_throws_into_baml() {
     let h = main_host();
@@ -1622,7 +1622,7 @@ fn host_function_throws_into_baml() {
     assert_eq!(r, (RETURNED, strb("caught")));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn sync_call_that_needs_a_host_call() {
     let h = main_host();
@@ -1656,7 +1656,7 @@ fn sync_call_that_needs_a_host_call() {
     assert_eq!(out, i64b(40));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn host_never_replies_and_the_call_is_cancelled() {
     let h = main_host();
@@ -1676,7 +1676,7 @@ fn host_never_replies_and_the_call_is_cancelled() {
     assert_eq!(h.host_reply(reply, 0, &dyn_int(1)), UNKNOWN_REPLY);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn reply_sync_from_another_thread() {
     let h = main_host();
@@ -1696,7 +1696,7 @@ fn reply_sync_from_another_thread() {
     assert_eq!(out, i64b(50));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn reply_functions_and_sync_deadlines() {
     let h = main_host();
@@ -1753,7 +1753,7 @@ fn reply_functions_and_sync_deadlines() {
     assert_eq!((rc, res.status, out), (OK, RETURNED, i64b(30)));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn sync_deadline_drops_queued_host_calls() {
     let h = main_host();
@@ -1772,7 +1772,7 @@ fn sync_deadline_drops_queued_host_calls() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn host_calls_of_a_task_that_outlives_its_call() {
     let h = main_host();
@@ -1805,7 +1805,7 @@ fn host_calls_of_a_task_that_outlives_its_call() {
     }));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn reentrant_sync_calls_from_many_threads() {
     let h = main_host();
@@ -1842,7 +1842,7 @@ fn reentrant_sync_calls_from_many_threads() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn events_with_several_readers_and_their_order() {
     let h = Host::load(&pack("lib_readers", "library.baml"), false);
@@ -1912,7 +1912,7 @@ fn events_with_several_readers_and_their_order() {
     h.shutdown();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn a_busy_worker_is_preempted_for_the_next_call() {
     let h = Host::load_with(&pack("lib_one_worker_dl", "library.baml"), true, 1, 0);
@@ -1933,10 +1933,7 @@ fn a_busy_worker_is_preempted_for_the_next_call() {
     h.shutdown();
 }
 
-#[cfg(all(
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
-    debug_assertions
-))]
+#[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), debug_assertions))]
 #[test]
 fn deadline_and_cancel_before_start() {
     run_child_test(
@@ -1945,7 +1942,7 @@ fn deadline_and_cancel_before_start() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[ignore = "run by deadline_and_cancel_before_start"]
 fn child_before_start() {
@@ -1972,7 +1969,7 @@ fn dyn_ints(xs: &[i64]) -> Vec<u8> {
     w.bytes()
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn function_values_by_handle() {
     let h = main_host();
@@ -2059,7 +2056,7 @@ fn function_values_by_handle() {
     assert_eq!(r.0, REFUSED, "{}", text(&r));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn function_values_wait_cancel_and_host_closures() {
     let h = main_host();
@@ -2085,7 +2082,7 @@ fn function_values_wait_cancel_and_host_closures() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn function_value_target_released_after_call() {
     let h = Host::load_with(&pack("lib_one_worker_fv", "library.baml"), true, 1, 0);
@@ -2123,7 +2120,7 @@ fn function_value_target_released_after_call() {
     h.shutdown();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn future_handles() {
     let h = main_host();
@@ -2146,7 +2143,7 @@ fn future_handles() {
     assert_eq!(r.0, REFUSED, "{}", text(&r));
 }
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[test]
 fn function_values_are_refused_without_task_switching() {
     let h = main_host();
@@ -2366,7 +2363,7 @@ fn methods_of_generic_classes() {
     assert_eq!(h.sync_id(size_int, &a.bytes()), (RETURNED, i64b(2)));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn generic_functions_that_wait_throw_and_call_back() {
     let h = generics_host();
@@ -2728,7 +2725,7 @@ fn describe_lists_capabilities_and_the_cancel_token() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn a_cancel_token_cancels_the_calls_passed_with_it() {
     let h = main_host();
@@ -2880,7 +2877,7 @@ fn call_option_refusals() {
     assert_eq!(h.release(t), OK);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shutdown_with_calls_in_flight_and_kept_results() {
     let host = Host::load(&pack("lib_shutdown_many", "library.baml"), true);
@@ -2945,7 +2942,7 @@ fn shutdown_with_calls_in_flight_and_kept_results() {
     host.shutdown();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shutdown_waits_for_sync_calls() {
     let host = Host::load(&pack("lib_shutdown_wait", "library_other.baml"), false);
@@ -2975,7 +2972,7 @@ fn shutdown_waits_for_sync_calls() {
     host.shutdown();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shutdown_with_host_calls_waiting() {
     let host = Host::load(&pack("lib_shutdown_host", "library.baml"), true);
@@ -3008,10 +3005,7 @@ fn shutdown_with_host_calls_waiting() {
     host.shutdown();
 }
 
-#[cfg(all(
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
-    debug_assertions
-))]
+#[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), debug_assertions))]
 #[test]
 fn cancel_and_reply_race_shutdown() {
     run_child_test(
@@ -3020,7 +3014,7 @@ fn cancel_and_reply_race_shutdown() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[ignore = "run by cancel_and_reply_race_shutdown"]
 fn child_shutdown_races() {
@@ -3091,7 +3085,7 @@ fn pack_errors_are_clear() {
     h.shutdown();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 mod real_io {
     use std::{
         io::{Read, Write},
@@ -3365,7 +3359,7 @@ mod real_io {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn io_files_write_read_and_missing() {
     use real_io::*;
@@ -3397,7 +3391,7 @@ fn io_files_write_read_and_missing() {
     let _ = std::fs::remove_file(&path);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn io_http_requests() {
     use real_io::*;
@@ -3431,7 +3425,7 @@ fn io_http_requests() {
     assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn io_tcp_client_and_listener() {
     use std::{
@@ -3479,7 +3473,7 @@ fn io_tcp_client_and_listener() {
     assert_eq!(h.release(l), OK);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn io_websocket_echo() {
     use real_io::*;
@@ -3495,7 +3489,7 @@ fn io_websocket_echo() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn io_handles_kept_across_calls() {
     use real_io::*;
@@ -3544,7 +3538,7 @@ fn io_handles_kept_across_calls() {
     let _ = std::fs::remove_file(&path);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn io_cancel_and_deadline_while_blocked_in_a_read() {
     use real_io::*;
@@ -3567,7 +3561,7 @@ fn io_cancel_and_deadline_while_blocked_in_a_read() {
     assert_eq!(s["handles"].as_u64().unwrap(), start, "{s}");
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn io_two_hundred_concurrent_http_calls() {
     use real_io::*;
@@ -3774,7 +3768,7 @@ fn interface_methods_are_called() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn tcp_stream_read_and_write_from_the_host() {
     let h = ifaces_host();
@@ -3868,7 +3862,7 @@ fn handles_now(h: &Host) -> u64 {
     h.stats()["handles"].as_u64().unwrap()
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn function_values_inside_values() {
     let h = nested_host();
@@ -4050,7 +4044,7 @@ fn function_values_inside_values() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn futures_inside_values(h: &Host) {
     let job = |id: i64| {
         let r = h.sync("start_job", &W::new().arg().i64(id).arg().i64(20).bytes());
@@ -4082,7 +4076,7 @@ fn futures_inside_values(h: &Host) {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn csv_reader_with_an_on_skip_callback(h: &Host) {
     let skipped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = Arc::clone(&skipped);
@@ -4140,7 +4134,7 @@ fn host_fn_handle_arg(args: &[u8], i: usize) -> u64 {
     h
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn function_types_with_functions_inside(h: &Arc<Host>) {
     let hof = h.func_json(h.id("hof")).clone();
     assert_eq!(hof["params"][0]["type"]["exact"], true, "{hof}");
@@ -4243,7 +4237,7 @@ fn read_type(rd: &mut Rd<'_>) -> Json {
     serde_json::from_str(&rd.str()).expect("a type description is JSON")
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn type_values_by_description() {
     let h = nested_host();

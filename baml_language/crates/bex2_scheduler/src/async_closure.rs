@@ -1,7 +1,7 @@
 //! The two-phase async Rust closure trampoline for host callbacks.
 use std::{ffi::c_void, ptr::NonNull};
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_abi::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET,
@@ -221,6 +221,11 @@ pub(crate) unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
     );
 }
 
+#[cfg(all(target_arch = "x86_64", windows))]
+mod win64;
+#[cfg(all(target_arch = "x86_64", windows))]
+use win64::baml_rt_rust_async_closure_trampoline;
+
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 #[unsafe(naked)]
 pub(crate) unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
@@ -329,7 +334,7 @@ pub(crate) unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
     );
 }
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub(crate) unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
     worker: *mut c_void,
     args: *const Value,
@@ -344,10 +349,7 @@ pub(crate) unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
 
 /// The trampoline for targets that cannot suspend the caller. A callback that is not
 /// done at once is dropped, and the call raises `HostUnavailable`.
-#[cfg(any(
-    test,
-    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))
-))]
+#[cfg(any(test, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
 unsafe fn start_without_waiting(
     worker: *mut OSWorker,
     args: *const Value,
@@ -362,7 +364,7 @@ unsafe fn start_without_waiting(
             drop_native_async_op(worker, outcome.op_ptr as *mut c_void);
             (*worker).throw_panic(bex2_abi::RtPanic::HostUnavailable {
                 resource: "asynchronous host callback",
-                message: "waiting for a host callback is not supported on Windows x86-64",
+                message: "waiting for a host callback is not supported on this target",
             });
         }
     }
@@ -370,7 +372,7 @@ unsafe fn start_without_waiting(
 
 /// Drops the operation of a callback whose wait was refused, because its caller runs
 /// outside a task (`PARK_FLAG_INLINE_PARKED`).
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 unsafe extern "C" fn cleanup_rejected_inline_async_op(
     worker: *mut OSWorker,
     op_ptr: *mut c_void,
