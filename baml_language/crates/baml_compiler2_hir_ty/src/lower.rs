@@ -45,10 +45,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     alias::{AliasPlace, AliasStanding},
     diagnostics::{ShadowedParamOwner, TirTypeError},
-    layout::{
-        InterfaceAssocDecls, interface_arity, interface_assoc_decls, interface_assoc_names,
-        interface_ref_of,
-    },
+    layout::{interface_arity, interface_assoc_names, interface_ref_of},
     package_interface::{ExportedType, ResolvedValue},
 };
 
@@ -1342,14 +1339,15 @@ impl Lowering<'_, '_> {
         position: TypePosition,
     ) -> LoweringTy {
         let db = self.env.db;
-        let Some((arity, declared)) = interface_shape(db, &qtn) else {
+        let Some(interface) = interface_ref_of(db, &qtn) else {
             // An alias of a served package, unfolded to an interface whose
             // own package no longer declares it.
             let mut pins = bindings;
             pins.sort_by(|(a, _), (b, _)| a.cmp(b));
             return LoweringTy::Interface(qtn, args.into(), pins.into());
         };
-        self.fit_arity(short, &mut args, arity);
+        self.fit_arity(short, &mut args, interface_arity(db, interface));
+        let declared = interface_assoc_names(db, interface);
         let mut errors = Vec::new();
         let mut pins = validate_interface_pins(&qtn, &declared, bindings, &mut errors);
         let plain_args = || -> Box<[baml_type::Ty]> { args.iter().map(reject_holes).collect() };
@@ -1371,39 +1369,16 @@ impl Lowering<'_, '_> {
                 .iter()
                 .chain(pins.iter().map(|(_, ty)| ty))
                 .any(LoweringTy::contains_hole);
-        if position.is_existential()
-            && !deferred
-            && declared
-                .iter()
-                .any(|name| pins.iter().all(|(pinned, _)| pinned != name))
-            && let Some(meta) = interface_assoc_meta(db, &qtn)
-        {
-            let plain_args = plain_args();
-            complete_existential_pins(
-                &qtn,
-                &meta.members,
-                &mut pins,
-                LoweringTy::error,
-                |default, so_far| {
-                    let self_ty = baml_type::Ty::Interface(
-                        qtn.clone(),
-                        plain_args.clone(),
-                        so_far
-                            .iter()
-                            .map(|(name, ty)| (name.clone(), reject_holes(ty)))
-                            .collect(),
-                    );
-                    crate::interfaces::realize_associated_default(
-                        default,
-                        &meta.params,
-                        &plain_args,
-                        &meta.self_param,
-                        &self_ty,
-                    )
-                    .into()
-                },
-                &mut errors,
+        if position.is_existential() && !deferred {
+            let written = baml_type::Interface::new(
+                qtn.clone(),
+                plain_args(),
+                pins.iter()
+                    .map(|(name, ty)| (name.clone(), reject_holes(ty)))
+                    .collect(),
             );
+            let unwritten = unwritten_existential_pins(db, &written, &mut errors);
+            pins.extend(unwritten.into_iter().map(|(name, ty)| (name, ty.into())));
         }
         pins.sort_by(|(a, _), (b, _)| a.cmp(b));
         self.report_type_errors(errors);
@@ -1502,7 +1477,8 @@ impl Lowering<'_, '_> {
             // associated types has nothing for its position to add.
             if alias_params.is_empty()
                 && position.is_existential()
-                && interface_shape(db, &interface).is_none_or(|(_, assocs)| assocs.is_empty())
+                && interface_ref_of(db, &interface)
+                    .is_none_or(|interface| interface_assoc_names(db, interface).is_empty())
             {
                 return LoweringTy::TypeAlias(qtn);
             }
@@ -2468,25 +2444,6 @@ pub fn interface_assoc_bound<'db>(
 
 // -- Associated-type pins -----------------------------------------------------
 
-/// An interface's own arity and its associated types' names, whichever lane
-/// its package is served from.
-fn interface_shape(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> Option<(usize, Vec<Name>)> {
-    let interface = interface_ref_of(db, qtn)?;
-    Some((
-        interface_arity(db, interface),
-        interface_assoc_names(db, interface),
-    ))
-}
-
-/// The generic frame and associated types of the interface `qtn` names,
-/// whichever lane its package is served from.
-pub(crate) fn interface_assoc_meta(
-    db: &dyn baml_compiler2_hir::Db,
-    qtn: &DeclName,
-) -> Option<InterfaceAssocDecls> {
-    interface_ref_of(db, qtn).map(|interface| interface_assoc_decls(db, interface))
-}
-
 /// The written pins that name a declared associated type, each once; the
 /// rest are errors.
 pub(crate) fn validate_interface_pins<T>(
@@ -2514,36 +2471,27 @@ pub(crate) fn validate_interface_pins<T>(
     checked
 }
 
-/// Fills every associated type `pins` leaves out from its default, in
-/// declaration order, and diagnoses the ones without one.
-pub(crate) fn complete_existential_pins<T>(
-    interface: &DeclName,
-    assocs: &[(Name, Option<baml_type::Ty>)],
-    pins: &mut Vec<(Name, T)>,
-    error_ty: impl Fn() -> T,
-    realize_default: impl Fn(&baml_type::Ty, &[(Name, T)]) -> T,
+/// The pins that `interface`, an existential, does not write: every associated
+/// type it leaves out at its default, or at the error type where it has none,
+/// which is reported.
+pub(crate) fn unwritten_existential_pins(
+    db: &dyn baml_compiler2_hir::Db,
+    interface: &baml_type::Interface,
     errors: &mut Vec<TirTypeError>,
-) {
-    let mut missing = Vec::new();
-    for (name, default) in assocs {
-        if pins.iter().any(|(pinned, _)| pinned == name) {
-            continue;
-        }
-        if let Some(default) = default {
-            let realized = realize_default(default, pins);
-            pins.push((name.clone(), realized));
-        } else {
-            missing.push(name.clone());
-        }
-    }
+) -> Vec<(Name, baml_type::Ty)> {
+    let (mut pins, missing) = crate::interfaces::omitted_associated_types(db, interface);
     if !missing.is_empty() {
-        pins.extend(missing.iter().map(|name| (name.clone(), error_ty())));
+        pins.extend(
+            missing
+                .iter()
+                .map(|name| (name.clone(), baml_type::Ty::error())),
+        );
         errors.push(TirTypeError::MissingAssociatedTypeBindings {
-            interface: interface.clone(),
+            interface: interface.name.clone(),
             missing,
         });
     }
-    pins.sort_by(|(a, _), (b, _)| a.cmp(b));
+    pins
 }
 
 /// Every explicit associated binding on a generic bound (`P extends

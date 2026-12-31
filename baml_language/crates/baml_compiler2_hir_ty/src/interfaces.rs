@@ -317,53 +317,78 @@ fn blanket_self_ctx<'db>(
         .with_self_block(self_block)
 }
 
-/// `interface` with its omitted associated types filled from their defaults:
-/// the one type an existential spelling it denotes. `Self` in a default is
-/// that existential, with the members before it: each member is resolved
-/// against those, so `type Items = Self.Item[]` reads the `Item` already found.
-/// A member with neither a written type nor a default is left out.
+/// The associated types that `interface`, an existential, leaves out: each one
+/// with a default, in declaration order, and the names of the others.
+///
+/// `Self` in a default is that existential, with the pins it writes and the
+/// defaults found before this one: `type Items = Self.Item[]` is `int[]` for
+/// `I<Item = int>`, wherever `Item` is declared.
+pub(crate) fn omitted_associated_types(
+    db: &dyn baml_compiler2_hir::Db,
+    interface: &baml_type::Interface,
+) -> (Vec<(Name, Ty)>, Vec<Name>) {
+    let (mut defaults, mut without_default) = (Vec::new(), Vec::new());
+    let mut pins = interface.associated_types.to_vec();
+    let is_pinned =
+        |pins: &[(Name, Ty)], member: &Name| pins.iter().any(|(name, _)| name == member);
+    let Some(declared) = crate::layout::interface_ref_of(db, &interface.name) else {
+        return (defaults, without_default);
+    };
+    // The defaults are lowered only where one may be needed.
+    if crate::layout::interface_assoc_names(db, declared)
+        .iter()
+        .all(|member| is_pinned(&pins, member))
+    {
+        return (defaults, without_default);
+    }
+    let decls = crate::layout::interface_assoc_decls(db, declared);
+    for (member, default) in decls.members {
+        if is_pinned(&pins, &member) {
+            continue;
+        }
+        let Some(default) = default else {
+            without_default.push(member);
+            continue;
+        };
+        let self_ty = Ty::Interface(
+            interface.name.clone(),
+            interface.generics.clone(),
+            pins.clone().into(),
+        );
+        let realized = realize_associated_default(
+            &default,
+            &decls.params,
+            &interface.generics,
+            &decls.self_param,
+            &self_ty,
+        );
+        let ty = collapse_self_assoc_projections(
+            &realized,
+            &[&self_ty],
+            &interface.name,
+            &interface.generics,
+            &pins,
+        );
+        pins.push((member.clone(), ty.clone()));
+        defaults.push((member, ty));
+    }
+    (defaults, without_default)
+}
+
+/// `interface` with the associated types it leaves out filled from their
+/// defaults: the one type an existential spelling it denotes. One without a
+/// default stays out.
 fn complete_associated_types(
     db: &dyn baml_compiler2_hir::Db,
     interface: baml_type::Interface,
 ) -> baml_type::Interface {
-    let Some(declared) = crate::layout::interface_ref_of(db, &interface.name) else {
-        return interface;
-    };
-    let decls = crate::layout::interface_assoc_decls(db, declared);
-    let baml_type::Interface {
-        name,
-        generics,
-        associated_types: written,
-    } = interface;
-    let self_var = Ty::TypeVar(decls.self_param.clone());
-    let mut resolved: Vec<(Name, Ty)> = Vec::new();
-    for (member, default) in &decls.members {
-        let self_ty = Ty::Interface(name.clone(), generics.clone(), resolved.clone().into());
-        let written = written.iter().find(|(name, _)| name == member);
-        let ty = match (written, default) {
-            (Some((_, ty)), _) => ty.clone(),
-            (None, Some(default)) => realize_associated_default(
-                default,
-                &decls.params,
-                &generics,
-                &decls.self_param,
-                &self_ty,
-            ),
-            (None, None) => continue,
-        };
-        let ty = collapse_self_assoc_projections(
-            &ty,
-            &[&self_var, &self_ty],
-            &name,
-            &generics,
-            &resolved,
-        );
-        resolved.push((member.clone(), ty));
-    }
+    let (defaults, _) = omitted_associated_types(db, &interface);
+    let mut pins = interface.associated_types.into_vec();
+    pins.extend(defaults);
+    pins.sort_by(|(a, _), (b, _)| a.cmp(b));
     baml_type::Interface {
-        name,
-        generics,
-        associated_types: resolved.into(),
+        associated_types: pins.into(),
+        ..interface
     }
 }
 
