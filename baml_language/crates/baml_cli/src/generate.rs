@@ -121,8 +121,9 @@ pub struct BridgeBuildArgs {
 
     /// Destination directory to write bridge output into.
     ///
-    /// Overrides `destination` (and `package_name` subdirectory) when building
-    /// configured bridges, or sets the output directory for an ad-hoc build.
+    /// Overrides `destination` (and `package_name` subdirectory) when the
+    /// package has one configured bridge, or sets the output directory for an
+    /// ad-hoc build.
     #[arg(long, value_name = "PATH", help_heading = "Bridge options")]
     pub destination: Option<PathBuf>,
 
@@ -432,16 +433,95 @@ impl BridgeBuildArgs {
         let scope = Scope::open(cx.project_dir.as_deref())?;
         let outputs = outputs_of(&scope.packages);
         let package = scope.one(self.package.package.as_deref(), "baml bridge build")?;
-        if self.language.is_none() && self.destination.is_none() {
-            refuse_shared_outputs(&package.root, &outputs)?;
-        }
+        // `SourceFile` paths are canonicalized by `ProjectDatabase`. Canonicalize
+        // the root too so Windows short paths and `\\?\` paths can be relativized.
+        let root = package.root.canonicalize().with_context(|| {
+            format!("failed to resolve project root {}", package.root.display())
+        })?;
+        let (bridges, diagnostics) = self.bridges(&root, &package.name)?;
+        self.refuse_shared_outputs(&package, &bridges, &outputs)?;
         let in_use: Vec<PathBuf> = outputs.into_iter().map(|output| output.dir).collect();
         reporter.status(
             "Building",
             format!("bridges with CLI version: {}", release_version()),
         );
-        let code = self.build_package(&package, &in_use, &reporter)?;
+        let code =
+            self.build_package(&package, &root, bridges, &diagnostics, &in_use, &reporter)?;
         Ok(Outcome::new((), code))
+    }
+
+    /// The bridges to build for the package at `root`, each with the folder it
+    /// writes to, and what is wrong with the configured ones.
+    fn bridges(
+        &self,
+        root: &Path,
+        package: &str,
+    ) -> Result<(Vec<LanguageBridgeDef>, Vec<Diagnostic>)> {
+        if let Some(output_type) = self.language {
+            let bridge = self.ad_hoc_language_bridge(output_type, root)?;
+            return Ok((vec![bridge], Vec::new()));
+        }
+        let (mut bridges, diagnostics) = discover_bridges(root);
+        if let Some(destination) = &self.destination {
+            if bridges.len() > 1 {
+                let names: Vec<_> = bridges
+                    .iter()
+                    .map(|bridge| format!("`[bridge.{}]`", bridge.name))
+                    .collect();
+                crate::usage_bail!(
+                    "`--destination` is one folder, and `{package}` has {} bridges ({}), so each \
+                     would replace the one before it. Nothing was generated. Leave it out and set \
+                     `destination` in each bridge's section, or build one bridge with `--language`.",
+                    names.len(),
+                    names.join(", ")
+                );
+            }
+            for bridge in &mut bridges {
+                bridge.output_dir = absolute_destination(destination)?;
+            }
+        }
+        Ok((bridges, diagnostics))
+    }
+
+    /// Refuse to build `bridges` for `package` when one of them
+    /// writes to the same folder as another configured bridge, of its own or of
+    /// another package: the last one would replace the other's output.
+    fn refuse_shared_outputs(
+        &self,
+        package: &Selected,
+        bridges: &[LanguageBridgeDef],
+        outputs: &[Output],
+    ) -> Result<()> {
+        for bridge in bridges {
+            let dir = baml_db::canonicalize_lossy(&bridge.output_dir);
+            let is_itself = |output: &Output| {
+                self.language.is_none()
+                    && output.package == package.root
+                    && output.bridge == bridge.name
+            };
+            let Some(other) = outputs
+                .iter()
+                .find(|output| output.dir == dir && !is_itself(output))
+            else {
+                continue;
+            };
+            let label = match self.language {
+                Some(language) => format!("`--language {language}`"),
+                None => bridge_label(bridge, package),
+            };
+            let fix = if self.language.is_some() || self.destination.is_some() {
+                "Pass another `--destination`."
+            } else {
+                "Give one of them another `destination` or `package_name`."
+            };
+            anyhow::bail!(
+                "{label} and {} both write to `{}`, so one would replace the other. Nothing was \
+                 generated. {fix}",
+                other.label,
+                dir.display(),
+            );
+        }
+        Ok(())
     }
 
     /// Build the bridges of one package. `in_use` are the folders that
@@ -449,6 +529,9 @@ impl BridgeBuildArgs {
     fn build_package(
         &self,
         selected: &Selected,
+        from: &Path,
+        language_bridges: Vec<LanguageBridgeDef>,
+        bridge_diags: &[Diagnostic],
         in_use: &[PathBuf],
         reporter: &Reporter,
     ) -> Result<ExitCode> {
@@ -462,12 +545,7 @@ impl BridgeBuildArgs {
         }
         session.prime();
         let pkg_name = session.resolved.package.name.clone();
-        let (mut db, package, from) = (session.db, session.package, session.resolved.package.root);
-        // `SourceFile` paths are canonicalized by `ProjectDatabase`. Canonicalize
-        // the root too so Windows short paths and `\\?\` paths can be relativized.
-        let from = from
-            .canonicalize()
-            .with_context(|| format!("failed to resolve project root {}", from.display()))?;
+        let (mut db, package) = (session.db, session.package);
 
         let source_files = package.files(&db).clone();
         let diagnostics = baml_db::collect_diagnostics(&db);
@@ -484,58 +562,50 @@ impl BridgeBuildArgs {
             return Ok(ExitCode::Failure);
         }
 
-        let language_bridges = if let Some(output_type) = self.language {
-            vec![self.ad_hoc_language_bridge(output_type, &from)?]
-        } else {
-            reporter.spin("Resolving", "[bridge] sections in baml.toml");
-            let (discovered, bridge_diags) = discover_bridges(&from);
-            if !bridge_diags.is_empty() {
-                let mut sources = HashMap::new();
-                let mut file_paths = HashMap::new();
-                for sf in &source_files {
-                    let file_id = sf.file_id(&db);
-                    sources.insert(file_id, sf.written_text(&db).to_string());
-                    file_paths.insert(file_id, db.file_location(*sf).to_path_buf());
-                }
-                let toml_path = from.join("baml.toml");
-                let config = crate::output::diagnostic_render_config([toml_path.as_path()]);
-                if let Ok(content) = std::fs::read_to_string(&toml_path) {
-                    sources.insert(manifest_file_id(), content);
-                    file_paths.insert(manifest_file_id(), toml_path);
-                }
-                let rendered =
-                    render::render_diagnostics(&bridge_diags, &sources, &file_paths, &config);
-                eprintln!("{rendered}");
-                crate::reporter::print_error(format_args!(
-                    "nothing was generated for `{pkg_name}`: fix the bridges in `{}`",
-                    from.join("baml.toml").display()
-                ));
-                return Ok(ExitCode::Failure);
+        if !bridge_diags.is_empty() {
+            let mut sources = HashMap::new();
+            let mut file_paths = HashMap::new();
+            for sf in &source_files {
+                let file_id = sf.file_id(&db);
+                sources.insert(file_id, sf.written_text(&db).to_string());
+                file_paths.insert(file_id, db.file_location(*sf).to_path_buf());
             }
-            if discovered.is_empty() {
-                crate::reporter::print_error("no `[bridge.<name>]` sections found in baml.toml");
-                #[allow(clippy::print_stderr)]
-                {
-                    eprintln!();
-                    eprintln!("add a bridge section to `baml.toml`, for example:");
-                    eprintln!();
-                    eprintln!("  [bridge.my_client]");
-                    eprintln!("  language = \"python/pydantic\"");
-                    eprintln!("  destination = \"../python\"");
-                    eprintln!("  naming_convention = \"preserve-case\"");
-                    eprintln!("  client_mode = \"async\"");
-                }
-                return Ok(ExitCode::Failure);
+            let toml_path = from.join("baml.toml");
+            let config = crate::output::diagnostic_render_config([toml_path.as_path()]);
+            if let Ok(content) = std::fs::read_to_string(&toml_path) {
+                sources.insert(manifest_file_id(), content);
+                file_paths.insert(manifest_file_id(), toml_path);
             }
-            discovered
-        };
+            let rendered = render::render_diagnostics(bridge_diags, &sources, &file_paths, &config);
+            eprintln!("{rendered}");
+            crate::reporter::print_error(format_args!(
+                "nothing was generated for `{pkg_name}`: fix the bridges in `{}`",
+                from.join("baml.toml").display()
+            ));
+            return Ok(ExitCode::Failure);
+        }
+        if language_bridges.is_empty() {
+            crate::reporter::print_error("no `[bridge.<name>]` sections found in baml.toml");
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!();
+                eprintln!("add a bridge section to `baml.toml`, for example:");
+                eprintln!();
+                eprintln!("  [bridge.my_client]");
+                eprintln!("  language = \"python/pydantic\"");
+                eprintln!("  destination = \"../python\"");
+                eprintln!("  naming_convention = \"preserve-case\"");
+                eprintln!("  client_mode = \"async\"");
+            }
+            return Ok(ExitCode::Failure);
+        }
 
         let total_files = self.build_language_bridges(
             &mut db,
             LanguageBridgeBuild {
                 package,
                 pkg_name: &pkg_name,
-                from: &from,
+                from,
                 source_files: &source_files,
                 generators: &language_bridges,
                 in_use,
@@ -583,10 +653,7 @@ impl BridgeBuildArgs {
             None => generator.client_mode,
         };
         let output_root = match &self.destination {
-            Some(dest) if dest.is_absolute() => dest.clone(),
-            Some(dest) => std::env::current_dir()
-                .context("failed to resolve current directory for bridge destination")?
-                .join(dest),
+            Some(destination) => absolute_destination(destination)?,
             None => project_root.to_path_buf(),
         };
         let output_dir = output_root.join(package_name::relative_directory(output_type, None));
@@ -666,24 +733,14 @@ impl BridgeBuildArgs {
 
         let mut total_files = 0;
 
-        let destinations = generators
-            .iter()
-            .map(|generator| {
-                if self.language.is_some() {
-                    Ok(generator.output_dir.clone())
-                } else {
-                    resolve_override_destination(self.destination.as_deref(), &generator.output_dir)
-                }
-            })
-            .collect::<Result<Vec<PathBuf>>>()?;
-
-        for (generator, output_dir) in generators.iter().zip(&destinations) {
+        for generator in generators {
             if generator.package_name.is_some() {
-                package_name::ensure_claimable(&generator.name, output_dir)?;
+                package_name::ensure_claimable(&generator.name, &generator.output_dir)?;
             }
         }
 
-        for (generator, output_dir) in generators.iter().zip(destinations.iter().cloned()) {
+        for generator in generators {
+            let output_dir = &generator.output_dir;
             reporter.spin("Generating", &generator.name);
 
             let mut identifier_renames = Vec::new();
@@ -804,7 +861,7 @@ impl BridgeBuildArgs {
                 .into_iter()
                 .map(|(path, contents)| GeneratedOutputFile::new(path, contents))
                 .collect();
-            let report = write_generated_output(&output_dir, output).with_context(|| {
+            let report = write_generated_output(output_dir, output).with_context(|| {
                 format!(
                     "failed to install generated output in {}",
                     output_dir.display()
@@ -817,7 +874,7 @@ impl BridgeBuildArgs {
                     &generator.name,
                     count,
                     identifier_renames.len() + rust_renames.len(),
-                    &output_dir,
+                    output_dir,
                 ),
             );
             for rename in &rust_renames {
@@ -857,14 +914,14 @@ impl BridgeBuildArgs {
         if !self.sdk_only {
             let target_triple = crate::native_link::host_target_triple();
             let mut native_lib_targets: Vec<PathBuf> = Vec::new();
-            for (generator, output_dir) in generators.iter().zip(&destinations) {
+            for generator in generators {
                 if let Some(filename) = native_shared_lib_filename(
                     generator.output_type,
                     pkg_name,
                     generator.package_name.as_deref(),
                     &target_triple,
                 ) {
-                    let lib_path = output_dir.join(filename);
+                    let lib_path = generator.output_dir.join(filename);
                     if !native_lib_targets.contains(&lib_path) {
                         native_lib_targets.push(lib_path);
                     }
@@ -1026,6 +1083,8 @@ fn build_and_install_native_shared_libraries(
 struct Output {
     /// The package's folder.
     package: PathBuf,
+    /// The name of the bridge.
+    bridge: String,
     /// `[bridge.<name>]` of the package called so, for messages.
     label: String,
     dir: PathBuf,
@@ -1038,42 +1097,23 @@ fn outputs_of(packages: &[Selected]) -> Vec<Output> {
             let (bridges, _) = discover_bridges(&package.root);
             bridges.into_iter().map(|generator| Output {
                 package: package.root.clone(),
-                label: format!("`[bridge.{}]` of `{}`", generator.name, package.name),
+                label: bridge_label(&generator, package),
                 dir: baml_db::canonicalize_lossy(&generator.output_dir),
+                bridge: generator.name,
             })
         })
         .collect()
 }
 
-/// Refuse to build bridges for the package at `root` when it writes to the same
-/// folder as another bridge, of its own or of another package: the last one
-/// would replace the other's output.
-fn refuse_shared_outputs(root: &Path, outputs: &[Output]) -> Result<()> {
-    for (index, one) in outputs.iter().enumerate() {
-        for other in &outputs[index + 1..] {
-            let selected = one.package == root || other.package == root;
-            if selected && one.dir == other.dir {
-                anyhow::bail!(
-                    "{} and {} both write to `{}`, so one would replace the other. Nothing was \
-                     generated. Give one of them another `destination` or `package_name`.",
-                    one.label,
-                    other.label,
-                    one.dir.display()
-                );
-            }
-        }
-    }
-    Ok(())
+fn bridge_label(bridge: &LanguageBridgeDef, package: &Selected) -> String {
+    format!("`[bridge.{}]` of `{}`", bridge.name, package.name)
 }
 
-fn resolve_override_destination(requested: Option<&Path>, default: &Path) -> Result<PathBuf> {
-    Ok(match requested {
-        Some(requested) if requested.is_absolute() => requested.to_path_buf(),
-        Some(requested) => std::env::current_dir()
-            .context("failed to resolve the current directory for bridge output")?
-            .join(requested),
-        None => default.to_path_buf(),
-    })
+/// `--destination`, which is relative to where the command runs.
+fn absolute_destination(requested: &Path) -> Result<PathBuf> {
+    Ok(std::env::current_dir()
+        .context("failed to resolve the current directory for bridge output")?
+        .join(requested))
 }
 
 /// A bridge left these symbols out of its SDK; say so instead of letting
@@ -1858,6 +1898,86 @@ mod tests {
         )
         .unwrap();
         project
+    }
+
+    const TWO_BRIDGES: &str = "[package]\nname = \"test_app\"\n\n\
+        [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\n\n\
+        [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\n";
+
+    /// Builds with `args`, which has to be refused before anything is written.
+    fn refused(project: &Path, args: BridgeBuildArgs) -> String {
+        let before = python_files(project);
+        let error = BridgeBuildArgs {
+            sdk_only: true,
+            ..args
+        }
+        .run(&CommandContext::for_test(Some(project)))
+        .unwrap_err();
+        assert_eq!(python_files(project), before);
+        error.to_string()
+    }
+
+    #[test]
+    fn one_destination_for_several_bridges_is_refused() {
+        let project = python_project("unused");
+        fs::write(project.path().join("baml.toml"), TWO_BRIDGES).unwrap();
+        let out = project.path().join("elsewhere");
+
+        let error = refused(
+            project.path(),
+            BridgeBuildArgs {
+                destination: Some(out.clone()),
+                ..Default::default()
+            },
+        );
+
+        assert!(
+            error.contains("2 bridges (`[bridge.py]`, `[bridge.ts]`)"),
+            "{error}"
+        );
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn an_ad_hoc_bridge_does_not_replace_a_configured_one() {
+        let project = python_project("unused");
+        fs::write(project.path().join("baml.toml"), TWO_BRIDGES).unwrap();
+        build_bridges_for_project(project.path()).unwrap();
+        let ad_hoc = |destination: Option<PathBuf>| BridgeBuildArgs {
+            language: Some(OutputType::TypescriptNode),
+            destination,
+            sdk_only: true,
+            ..Default::default()
+        };
+
+        let error = refused(project.path(), ad_hoc(None));
+        assert!(
+            error.contains("`--language typescript/node` and `[bridge.py]` of `test_app`"),
+            "{error}"
+        );
+        let error = refused(project.path(), ad_hoc(Some(project.path().join("ts"))));
+        assert!(error.contains("`[bridge.ts]` of `test_app`"), "{error}");
+
+        let elsewhere = project.path().join("elsewhere");
+        ad_hoc(Some(elsewhere.clone()))
+            .run(&CommandContext::for_test(Some(project.path())))
+            .unwrap();
+        assert!(elsewhere.join("baml_sdk/index.ts").is_file());
+    }
+
+    #[test]
+    fn a_destination_override_can_be_the_folder_the_bridge_has() {
+        let project = python_project("alien_sdk");
+        let args = BridgeBuildArgs {
+            destination: Some(project.path().join("out/alien_sdk")),
+            sdk_only: true,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            args.run(&CommandContext::for_test(Some(project.path())))
+                .unwrap();
+        }
+        assert!(project.path().join("out/alien_sdk/__init__.py").is_file());
     }
 
     fn python_files(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
