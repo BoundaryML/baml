@@ -388,9 +388,6 @@ testset "transient" {
     assert!(!stdout(&retry).contains("(failed to expand)"));
 }
 
-/// Duplicate suffixes count the names a collector registered: an explicit
-/// `name#x` counts toward `name`, tests and testsets count apart, and editing
-/// an already-registered record does not change what later names get.
 #[test]
 fn registration_suffixes_count_registered_names() {
     let tmp = tempfile::tempdir().unwrap();

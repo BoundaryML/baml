@@ -22,7 +22,6 @@ pub(crate) enum Mode {
     Break,
 }
 
-/// The options in the printer's own units.
 #[derive(Debug, Clone, Copy)]
 struct Layout {
     line_width: u32,
@@ -41,7 +40,6 @@ impl From<FormatOptions> for Layout {
     }
 }
 
-/// A node together with the layout and indent it is printed in.
 #[derive(Debug, Clone, Copy)]
 struct Piece<'a> {
     doc: Doc<'a>,
@@ -62,7 +60,6 @@ struct Rest<'r, 'a> {
 }
 
 impl<'a> Rest<'_, 'a> {
-    /// Every piece that follows, in print order.
     fn pieces(rest: Option<&Self>) -> impl Iterator<Item = Piece<'a>> {
         iter::successors(rest, |frame| frame.outer).flat_map(|frame| {
             frame.siblings.iter().map(|&doc| Piece {
@@ -74,13 +71,8 @@ impl<'a> Rest<'_, 'a> {
     }
 }
 
-/// What the printer emits, in order. Text is borrowed from the document;
-/// nothing is copied until the result is written, once, at the end.
-/// Where a tail line is indented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TailIndent {
-    /// At the indent it was emitted at: a comment printed where it was
-    /// written keeps its level.
     Fixed(u32),
     /// At the level of the list item it was carried out of ([`Node::Scope`]),
     /// or at that of the line break ending the line when that is deeper: a
@@ -91,8 +83,10 @@ enum TailIndent {
 
 #[derive(Debug, Clone, Copy)]
 enum Item<'a> {
-    /// Text on the current line, and the column it ends at.
-    Text { text: &'a str, end: u32 },
+    Text {
+        text: &'a str,
+        end: u32,
+    },
     /// Text for the end of the current line, rendered after everything else
     /// on it however early it was emitted.
     Tail(&'a str),
@@ -130,18 +124,12 @@ struct Output<'a> {
     /// flat mode once the line has ended must be measured for itself, as a
     /// long call inside a hugged lambda's body must still break.
     measured_fits: bool,
-    /// The first item of the line being written: after the last newline of
-    /// either kind.
     line: usize,
     /// The first item after the last line end the printer made. Tails since
     /// then are pending: they render at that line's end, after any newlines
     /// a text had of its own.
     tails: usize,
-    /// How many texts the line being written has, so that asking is not a
-    /// scan of it.
     line_texts: usize,
-    /// How many tails and tail lines are pending: what a boundary and a
-    /// snuggle ask on every token.
     pending_tails: usize,
 }
 
@@ -157,7 +145,6 @@ impl<'a> Output<'a> {
         }
     }
 
-    /// The column the next text would start at.
     fn column(&self) -> u32 {
         self.items
             .iter()
@@ -174,13 +161,10 @@ impl<'a> Output<'a> {
         self.pending_tails > 0
     }
 
-    /// Whether the line being written has text on it.
     fn line_has_text(&self) -> bool {
         self.line_texts > 0
     }
 
-    /// Whether the line being written ends, so far, in a closing bracket:
-    /// what rustfmt's orphan rule looks for before joining it.
     fn line_ends_with_closer(&self) -> bool {
         self.items[self.line..]
             .iter()
@@ -192,7 +176,6 @@ impl<'a> Output<'a> {
             .is_some_and(|text| text.trim_end().ends_with([')', ']', '}']))
     }
 
-    /// The counts agree with the items (checked in debug builds).
     fn counts_agree(&self) -> bool {
         let texts = self.items[self.line..]
             .iter()
@@ -205,8 +188,6 @@ impl<'a> Output<'a> {
         (texts, tails) == (self.line_texts, self.pending_tails)
     }
 
-    /// Whether the line being written has anything on it: text, or a tail
-    /// that will render on it.
     fn line_has_content(&self) -> bool {
         self.line_has_text() || self.has_pending_tail()
     }
@@ -284,7 +265,6 @@ impl<'a> Output<'a> {
         }
     }
 
-    /// Text deferred to the end of the current line.
     fn push_tail(&mut self, text: &'a str) {
         if !text.is_empty() {
             self.items.push(Item::Tail(text));
@@ -292,9 +272,6 @@ impl<'a> Output<'a> {
         }
     }
 
-    /// Text deferred to a line of its own after the current line, indented
-    /// as `indent` says (see [`TailIndent`]). On a line with nothing on it,
-    /// that line is its own.
     fn push_tail_line(&mut self, text: &'a str, blank_before: bool, indent: TailIndent) {
         if text.is_empty() {
             return;
@@ -347,7 +324,6 @@ impl<'a> Output<'a> {
         {
             let trimmed = text.trim_end_matches(' ');
             if trimmed.is_empty() {
-                // At or after `line`, so `line` and `tails` do not move.
                 self.items.remove(index);
                 self.line_texts -= 1;
                 continue;
@@ -380,7 +356,6 @@ impl<'a> Output<'a> {
             self.items[index] = Item::Tail(trimmed);
             break;
         }
-        // Each tail line is a line of its own.
         for item in &mut self.items[self.tails..] {
             if let Item::TailLine { text, .. } = item {
                 *text = text.trim_end_matches(' ');
@@ -469,13 +444,9 @@ impl<'a> Output<'a> {
     }
 }
 
-/// The single pass that writes the result.
 struct Render {
     out: String,
-    /// The indent of the line being written.
     indent: u32,
-    /// Whether the line being written has content yet; its indent is
-    /// written before the first.
     on_line: bool,
     /// Whether anything has been written yet: line ends the printer made
     /// before the first content print nothing, so a file never opens blank.
@@ -492,8 +463,6 @@ impl Render {
         self.out.push_str(text);
     }
 
-    /// End the line; the next starts at `indent`. A newline a text had of
-    /// its own is written whatever came before it.
     fn line_break(&mut self, indent: u32, blank: bool, in_text: bool) {
         if self.started || in_text {
             self.out.push('\n');
@@ -539,26 +508,18 @@ impl Render {
     }
 }
 
-/// The verdict of a fits-check, once a measurement reaches one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verdict {
     Fits,
     Overflows,
 }
 
-/// A measurement carries the room forward (`Ok`) until it reaches a verdict
-/// (`Err`), which ends it early: at the first line break, what was measured
-/// fits.
 type Measured = Result<Room, Verdict>;
 
-/// The room left on the line being measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Room {
     remaining: i64,
-    /// Whether a line suffix is pending, so a boundary would end the line.
     has_suffix: bool,
-    /// Whether the line has text on it yet: a space at its start prints
-    /// nothing ([`Output::push_space`]), so it measures nothing.
     has_text: bool,
     /// The indentation of the line being measured, which the moved lines of
     /// a verbatim text on it are laid out from ([`Output::push_reindented`])
@@ -635,8 +596,6 @@ fn reindented_end(text: &str, source_indent: u32, indent: u32, start: u32) -> u3
     }
 }
 
-/// What a [`Printer::measure`] of a layout choice in break mode (the only
-/// mode memoised) depends on, for its memo.
 type MemoKey = (usize, u32, Measure, i64, bool, bool, u32, u32);
 
 pub(crate) fn print(root: Doc<'_>, options: FormatOptions) -> String {
@@ -662,7 +621,6 @@ pub(crate) fn print(root: Doc<'_>, options: FormatOptions) -> String {
 struct Printer<'a> {
     layout: Layout,
     out: Output<'a>,
-    /// The layout each named group was printed in, for `if_group_breaks`.
     groups: FxHashMap<GroupId<'a>, Mode>,
     /// The layout each named group was last measured in during the
     /// fits-check under way, for an `if_group_breaks` measured after it in
@@ -675,14 +633,10 @@ struct Printer<'a> {
     /// variant of every choice around it; measured once per distinct room,
     /// the check is polynomial in the depth where it was exponential.
     memo: FxHashMap<MemoKey, Measured>,
-    /// The level of each enclosing list item ([`Node::Scope`]), innermost
-    /// last: the indent of the line it started on.
     scopes: Vec<u32>,
 }
 
 impl<'a> Printer<'a> {
-    /// The level of the innermost enclosing list item, for a tail line
-    /// carried out of it; the current level outside any.
     fn scope(&self, indent: u32) -> u32 {
         self.scopes.last().copied().unwrap_or(indent)
     }
@@ -889,8 +843,6 @@ impl<'a> Printer<'a> {
                 );
             }
             Node::LineSuffix { text, .. } => self.out.push_tail(text),
-            // After a pending tail — a suffix, or a tail line it would
-            // otherwise render before — a line of its own, in order.
             Node::ClosingSuffix { text } => {
                 if self.out.has_pending_tail() {
                     let indent = TailIndent::AtLeast(self.scope(indent));
@@ -975,19 +927,12 @@ impl<'a> Printer<'a> {
         })
     }
 
-    /// Whether `candidate`, laid out in its given mode, fits in the room left
-    /// on the current line — up to the first line break in it, or on every
-    /// line of it, per `measure` — followed by whatever comes after it up to
-    /// the next line break.
     fn fits(
         &mut self,
         candidate: Piece<'a>,
         measure: Measure,
         rest: Option<&Rest<'_, 'a>>,
     ) -> bool {
-        // The memo and the measured layouts hold for one check: the named
-        // groups' layouts a measurement reads are those printed so far and
-        // those measured earlier in this check.
         self.memo.clear();
         self.measured.clear();
         let room = Room {
@@ -1004,14 +949,11 @@ impl<'a> Printer<'a> {
         });
         self.measured.clear();
         match measured {
-            // Nothing left to measure before the document ends: it all fit.
             Ok(_) | Err(Verdict::Fits) => true,
             Err(Verdict::Overflows) => false,
         }
     }
 
-    /// The room on a fresh line indented by `indent`, the `line`th the
-    /// measurement has reached, for one that goes on past a line break.
     fn line_room(&self, indent: u32, line: u32) -> Room {
         Room {
             remaining: i64::from(self.layout.line_width) - i64::from(indent),
@@ -1079,9 +1021,6 @@ impl<'a> Printer<'a> {
                 ..
             } => {
                 let room = before_lines(room)?.consume(width)?;
-                // The last line's end, piece by piece, as the printer lays
-                // them out: moved lines from the indent of the line the text
-                // starts on, exact lines as written.
                 let mut end = 0u32;
                 let mut line_indent = room.line_indent;
                 let mut on_first_line = true;
@@ -1325,9 +1264,6 @@ impl<'a> Printer<'a> {
     }
 }
 
-/// Of two measurements, the one that gets furthest: a verdict of fits (the
-/// line ended with room to spare) over room still being used, and more
-/// room over less; an overflow only when both overflow.
 fn furthest(a: Measured, b: Measured) -> Measured {
     match (a, b) {
         (Err(Verdict::Fits), _) | (_, Err(Verdict::Fits)) => Err(Verdict::Fits),

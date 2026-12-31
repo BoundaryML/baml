@@ -71,10 +71,6 @@ fn to_value<T: serde::Serialize>(value: T) -> Result<serde_json::Value, LspError
     serde_json::to_value(value).map_err(LspError::RequestSerializeError)
 }
 
-/// Declare the request tables. Owner handlers are
-/// `fn(&mut GlobalState, SessionKey, Params) -> Result<Result, LspError>`;
-/// snapshot handlers are `fn(&Snapshot, Params) -> Result<Result, LspError>`
-/// and must be `Send` (they run on the executor).
 macro_rules! define_request_tables {
     (
         owner { $($owner_method:tt => $owner_fn:ident),* $(,)? }
@@ -213,15 +209,9 @@ macro_rules! define_request_tables {
     };
 }
 
-/// Declare the notification table. Handlers are
-/// `fn(&mut GlobalState, SessionKey, Params) -> Result<(), LspError>`.
 macro_rules! define_notification_table {
     ( $($method:tt => $handler:ident),* $(,)? ) => {
         impl GlobalState {
-            /// Route one notification. `Err` means the notification was not
-            /// applied (unknown method, malformed params, a rejected
-            /// mutation); the host decides whether to log it. Nothing is
-            /// sent to the client from here.
             pub fn dispatch_notification(
                 &mut self,
                 session: SessionKey,
@@ -287,8 +277,6 @@ define_notification_table! {
 }
 
 impl GlobalState {
-    /// The lifecycle gate every request passes: `initialize` exactly once,
-    /// everything else only between `initialize` and `shutdown`.
     fn admit_request(&self, session: SessionKey, method: &str) -> Result<(), LspError> {
         let lifecycle = self.session(session)?.lifecycle;
         let is_initialize = method == lsp_request_method!("initialize");

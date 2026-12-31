@@ -53,8 +53,6 @@ use crate::{
     syntax::TokenRef,
 };
 
-// ── TypeInfo ──────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FunctionParamInfo {
     pub name: String,
@@ -69,37 +67,18 @@ impl FunctionParamInfo {
     }
 }
 
-/// A class method, captured for the hover "has methods?" check and the
-/// describe/test renderers. The full describe listing (with docstring and line
-/// range) is carried separately by `describe::MethodRef`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MethodSig {
     pub name: String,
-    /// Canonical one-line signature, e.g. `function Greet(self) -> string`.
     pub signature: String,
-    /// `true` when the first parameter is named `self`.
     pub is_instance: bool,
-    /// For an implements-block method, the block's interface head with its
-    /// instantiation (`Multiply<int>`) — the label that tells two same-named
-    /// methods provided by different impls apart. `None` for an inherent
-    /// method.
     pub implements: Option<String>,
 }
 
-/// Hover cap for an interface's rendered member list — see
-/// [`TypeInfo::to_hover_block`].
 const HOVER_MEMBER_CAP: usize = 8;
 
-/// Structured type/signature info at a cursor position.
-///
-/// Returned by `type_at` and `type_info_for_definition`. Plain serializable
-/// data: hover *markdown* is the LSP protocol layer's rendering of this
-/// struct, never produced here; [`Self::to_describe_block`] is the shared
-/// plain-text form. Types are carried as canonical strings, which is also
-/// the machine (`--json`) contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum TypeInfo {
-    /// A function definition: name, parameters, return type.
     Function {
         is_inline: bool,
         name: String,
@@ -107,101 +86,64 @@ pub enum TypeInfo {
         return_type: Option<String>,
         throws: Option<String>,
         note: Option<String>,
-        /// The owning namespace path (`baml.http`, `root.util`, `root`).
         owner: Option<String>,
-        /// The function's full `///` docstring, if any.
         docstring: Option<String>,
     },
-    /// A class definition: name, fields (name + type string), methods. The
-    /// impls that apply to it are describe's `implementations` section, never
-    /// part of the body block (an in-body `implements` block is not special).
     Class {
         name: String,
-        /// Generic type parameter names (e.g. `["T"]`). Rendered as `<T>` after
-        /// the class name in the body block; empty for non-generic classes.
         generic_params: Vec<String>,
         fields: Vec<(String, String)>,
-        /// Instance + static methods (signatures only). Drives the hover hint
-        /// and feeds the test/describe renderers; not shown inline in hover.
         methods: Vec<MethodSig>,
-        /// The class's full `///` docstring (all lines), if any.
         docstring: Option<String>,
-        /// The owning container path (`user`, `baml.http`).
         owner: Option<String>,
-        /// Canonical FQN for the hover "Run `baml describe …`" hint (`string`,
-        /// `Foo`, `root.ns.Foo`, `baml.json.JsonObject`).
         canonical_fqn: String,
     },
-    /// An enum definition: name, variants, and the methods its impls provide.
     Enum {
         name: String,
         variants: Vec<String>,
-        /// Signatures only — the methods the enum's impls provide (an enum
-        /// carries no in-body block, but in-body is not special). Drives the
-        /// hover hint like a class's; not shown inline.
         methods: Vec<MethodSig>,
         canonical_fqn: String,
         owner: Option<String>,
     },
-    /// An interface definition: header plus its declared member surface.
-    /// Members are stored in full; hover caps the rendered set
-    /// ([`Self::to_hover_block`]) in declaration-priority order —
-    /// associated types, fields, required methods, defaulted methods.
     Interface {
         name: String,
         generic_params: Vec<String>,
-        /// Rendered `requires` targets.
         requires: Vec<String>,
-        /// Rendered associated-type declarations (`type Item extends Bar`).
         associated_types: Vec<String>,
         fields: Vec<(String, String)>,
-        /// Signature-only methods (no body).
         required_methods: Vec<MethodSig>,
-        /// Methods with default bodies.
         default_methods: Vec<MethodSig>,
         docstring: Option<String>,
         owner: Option<String>,
-        /// Canonical FQN for the hover "Run `baml describe …`" hint.
         canonical_fqn: String,
     },
-    /// A type alias: name + the expansion type string.
     TypeAlias {
         name: String,
         expansion: String,
         owner: Option<String>,
     },
-    /// A named binding or member slot: a local, a parameter, or a field.
     LocalVar {
         name: String,
         ty: String,
-        /// Introduced by `let`/`for`/pattern/catch — rendered with the `let`
-        /// keyword, the way rust-analyzer spells binding provenance.
-        /// Parameters and fields are spelled bare.
         is_let: bool,
-        /// For members: the owning item's path (`baml.errors.Io`); `None`
-        /// for locals and parameters.
         owner: Option<String>,
     },
-    /// A declaration or resolved expression already rendered as canonical BAML.
     Symbol {
         declaration: String,
-        /// The owning container: a method's receiver subject spelled the way
-        /// the reader writes the call (`T[]`, `map<K, V>`,
-        /// `user.util.Widget<T>`), an interface member's interface path, an
-        /// item's namespace path.
         owner: Option<String>,
-        /// The declaration's full `///` docstring, if any.
         docstring: Option<String>,
     },
-    /// Concise language documentation for a primitive, literal, or keyword.
-    Documentation { label: String, detail: String },
-    /// A global variable.
-    OtherItem { name: String, kind: &'static str },
+    Documentation {
+        label: String,
+        detail: String,
+    },
+    OtherItem {
+        name: String,
+        kind: &'static str,
+    },
 }
 
 impl TypeInfo {
-    /// The owning path shown above the declaration (rust-analyzer's
-    /// provenance header), when one is known.
     pub fn owner_path(&self) -> Option<&str> {
         match self {
             TypeInfo::Function { owner, .. }
@@ -215,7 +157,6 @@ impl TypeInfo {
         }
     }
 
-    /// The docstring shown below the declaration, when one is carried.
     pub fn docs(&self) -> Option<&str> {
         match self {
             TypeInfo::Class { docstring, .. }
@@ -230,10 +171,6 @@ impl TypeInfo {
         }
     }
 
-    /// The hover form of [`Self::to_describe_block`]: identical except an
-    /// interface's member list is capped (rust-analyzer's `display_limited`
-    /// discipline) — the fence stays a summary and `baml describe` renders
-    /// the full surface.
     pub fn to_hover_block(&self) -> String {
         match self {
             TypeInfo::Interface { .. } => self.render_interface_block(Some(HOVER_MEMBER_CAP)),
@@ -241,10 +178,6 @@ impl TypeInfo {
         }
     }
 
-    /// The interface body block: header (`interface Foo<T> requires Bar`)
-    /// plus member lines in declaration-priority order — associated types,
-    /// fields, required methods, defaulted methods. `cap` bounds the member
-    /// count, eliding the tail behind a `// … +N more` line.
     fn render_interface_block(&self, cap: Option<usize>) -> String {
         let TypeInfo::Interface {
             name,
@@ -280,9 +213,6 @@ impl TypeInfo {
                 .iter()
                 .map(|method| format!("    {}", method.signature)),
         );
-        // A defaulted method's body is an implementation detail the block
-        // elides; the `{ ... }` marks that a default exists (an implementor
-        // may omit it), distinguishing it from a bare required signature.
         members.extend(
             default_methods
                 .iter()
@@ -301,11 +231,6 @@ impl TypeInfo {
         format!("{header} {{\n{}\n}}", members.join("\n"))
     }
 
-    /// The canonical BAML block for this item, without code fences, docstring,
-    /// or any trailing hint/note. For a class this is the **fields-only** body
-    /// (`class Foo {\n    bar: int,\n}`): methods are surfaced separately by
-    /// `describe`, never inside the body block. Shared by
-    /// [`Self::to_hover_block`] (which wraps it) and `describe::build_shape`.
     pub fn to_describe_block(&self) -> String {
         match self {
             TypeInfo::Function {
@@ -318,10 +243,6 @@ impl TypeInfo {
             } => {
                 let param_strs: Vec<String> =
                     params.iter().map(FunctionParamInfo::render).collect();
-                // Both clauses always render: a declaration missing its
-                // mandatory return type is an error state, and an absent
-                // throws string means the contract is inferred from a body
-                // this data could not see.
                 let ret = format!(
                     " -> {}",
                     return_type.as_deref().unwrap_or(render::MISSING_RETURN)
@@ -344,9 +265,6 @@ impl TypeInfo {
                 fields,
                 ..
             } => {
-                // Fields-only canonical body: `name: type,` with trailing comma,
-                // 4-space indent. Methods and impls are never rendered here —
-                // describe lists them in their own sections (rustdoc's shape).
                 let generics = if generic_params.is_empty() {
                     String::new()
                 } else {
@@ -392,22 +310,11 @@ impl TypeInfo {
     }
 }
 
-// ── type_at ───────────────────────────────────────────────────────────────────
-
-/// Find structured type/signature info for the symbol at `offset` in `file`.
-///
-/// Regular function (not cached). The expensive work (`file_semantic_index`,
-/// `function_signature`, `resolve_class_fields`, `infer_scope_types`) is
-/// internally Salsa-cached.
-///
-/// Returns `None` if the cursor is not on an identifier, or if the name
-/// cannot be resolved.
 pub fn type_at(
     db: &dyn baml_db::LocatedDb,
     file: SourceFile,
     offset: TextSize,
 ) -> Option<TypeInfo> {
-    // ── Step 1: find the token at the cursor ─────────────────────────────────
     let token = crate::syntax::find_token_at_offset(db, file, offset)?;
     let index = baml_parser::tree_index(db, file);
 
@@ -451,8 +358,6 @@ form stringifies each value and produces a `string`."
         };
     }
 
-    // A contextual keyword (`type` in `let type`) is a keyword where it is
-    // not a name: its token then belongs to the statement, not a `Name`.
     let as_keyword = token.kind().is_keyword()
         || (token.kind().is_contextual_keyword()
             && token
@@ -489,12 +394,6 @@ form stringifies each value and produces a `string`."
     target_type_info(db, file, target)
 }
 
-/// Build `TypeInfo` for a resolved [`SymbolTarget`]. Every arm reads
-/// recorded compiler data (firewall items, source maps, inference records) —
-/// no span-equality matching, no name heuristics.
-/// `cursor_file` is the file the hover is asked from: everything in the
-/// answer is spelled as source in that file writes it, a served package's
-/// rows (which have no file of their own) included.
 fn target_type_info(
     db: &dyn baml_db::LocatedDb,
     cursor_file: SourceFile,
@@ -522,18 +421,11 @@ fn target_type_info(
         } => {
             let class_data = item_data::class_data(db, class);
             let field = class_data.fields.get(field_index)?;
-            // Resolved field types (Salsa-cached), canonical — matching the
-            // class hover body, spelled from the cursor_file's package (the class
-            // may be another package's or namespace's); unresolved firewall
-            // spelling as fallback.
             let ty = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class)
                 .iter()
                 .find(|(name, _)| *name == field.name)
                 .map(|(_, ty)| reader.display_addressable_ty(ty))
                 .unwrap_or_else(|| render::display_type_ref(&class_data.type_refs, field.type_ref));
-            // The owner is the class's own self type — the same subject-type
-            // rule as methods, so generic owners anchor their params
-            // (`user.Box<T>` above `item: T`).
             let self_ty = baml_compiler2_hir_ty::lower::class_self_ty(db, class);
             Some(TypeInfo::LocalVar {
                 name: field.name.as_str().to_string(),
@@ -552,8 +444,6 @@ fn target_type_info(
         } => {
             let enum_data = item_data::enum_data(db, enum_loc);
             let variant = enum_data.variants.get(variant_index)?;
-            // The member shape: `Active: Status` under a `user.Status` owner
-            // fence, parallel to a field's `name: string` under its class.
             let qtn = baml_compiler2_hir_ty::lower::qualify_def(
                 db,
                 Definition::Enum(enum_loc),
@@ -606,10 +496,6 @@ fn target_type_info(
                 owner: Some(render::addressable_path_for_file(db, cursor_file, &qtn)),
             })
         }
-        // A served package's rows, read whole: the resolved signature or
-        // field type and the owner, rendered as the source lane renders its
-        // own. A callable row carries no docstring; a field row's rides
-        // completion (a field hover has no docstring slot in either lane).
         SymbolTarget::Field {
             class: DeclRef::External(class),
             field_index,
@@ -671,7 +557,6 @@ fn target_type_info(
     }
 }
 
-/// `TypeInfo::LocalVar` for a local binding, from inference records.
 fn local_target_type_info(
     db: &dyn baml_compiler2_hir::Db,
     owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
@@ -742,8 +627,6 @@ fn local_target_type_info(
     }
 }
 
-/// Hover on a literal: its exact literal type and base type. Code inside a
-/// `${…}` interpolation of a template is not a literal of the template.
 fn literal_type_info(token: &TokenRef, index: &TreeIndex) -> Option<TypeInfo> {
     let (label, ty, detail) = match token.kind() {
         TokenKind::True | TokenKind::False => {
@@ -843,7 +726,6 @@ fn owning_path(db: &dyn baml_compiler2_hir::Db, viewer: SourceRoot, file: Source
     owner_prefix(db, viewer, pkg.root, &pkg.namespace_path)
 }
 
-/// [`owning_path`] for a declaration by its head.
 fn served_owning_path(
     db: &dyn baml_compiler2_hir::Db,
     viewer: SourceRoot,
@@ -895,8 +777,6 @@ fn method_owner_path(
             Some(render::addressable_path_for_file(db, reader, &qtn))
         }
         MethodOwner::Impl(block) => {
-            // `impl_facts` is `None` when the block's header does not resolve
-            // to an interface — honest absence beats a wrong owner.
             let facts = baml_compiler2_hir_ty::impls::impl_facts(db, block).resolved()?;
             Some(render::display_ty_canonical_for_file(
                 db,
@@ -907,11 +787,6 @@ fn method_owner_path(
     }
 }
 
-/// The owner a served package's callable hovers under — the same shape
-/// [`method_owner_path`] renders for source: a class method under the
-/// class's own type (its declared generics as its params), an interface
-/// method under the interface, an impl-provided method under the
-/// IMPLEMENTOR (the impl's for-target), a free function under none.
 fn extern_owner_path(
     db: &dyn baml_compiler2_hir::Db,
     reader: SourceFile,
@@ -1004,8 +879,6 @@ fn generic_type_parameter_info_at(
         }
         let data = item_data::function_data(db, *func_loc);
         if let Some(declared) = data.generic_params.iter().find(|param| &param.name == name) {
-            // The compiler's method→owner record, not a membership scan —
-            // the same source the hover owner line reads.
             let origin = match item_data::method_owner(db, *func_loc) {
                 Some(item_data::MethodOwner::Class(class)) => format!(
                     "method {}.{}",
@@ -1039,9 +912,6 @@ fn generic_type_parameter_info_at(
         }
     }
 
-    // Free `implements … for …` blocks declare their own generic frame
-    // (`implement<T extends Compare> Sortable for T[]`); the header's params
-    // are hoverable like any class/interface param.
     for impl_loc in item_data::file_impls(db, file) {
         let source_map = item_data::impl_block_source_map(db, *impl_loc);
         if !range_contains(source_map.span, offset) {
@@ -1113,10 +983,6 @@ fn generic_type_parameter_info_at(
     })
 }
 
-// ── type_info_for_definition ──────────────────────────────────────────────────
-
-/// Build `TypeInfo` for a top-level item definition. `viewer` is the package
-/// the reader is in: the addressable paths in the result are spelled from it.
 pub fn type_info_for_definition(
     db: &dyn baml_db::LocatedDb,
     reader: &render::Reader<'_>,
@@ -1207,9 +1073,6 @@ fn type_info_for_source_definition(
             let class_data = baml_compiler2_hir::item_data::class_data(db, class_loc);
             let class_name = class_data.name.as_str().to_string();
 
-            // Use resolved field types (Salsa-cached), rendered canonically so
-            // builtin companion classes collapse to their alias (`string`),
-            // from the reader's package: the class may be another package's.
             let resolved = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
             let fields = resolved
                 .iter()
@@ -1299,8 +1162,6 @@ fn type_info_for_source_definition(
             let alias_data = baml_compiler2_hir::item_data::type_alias_data(db, alias_loc);
             let alias_name = alias_data.name.as_str().to_string();
 
-            // Use the resolved (lowered) type for display, spelled from the
-            // reader's package.
             let resolved = baml_compiler2_hir_ty::lower::type_alias_value(db, alias_loc);
             let expansion = reader.display_ty(&resolved);
 
@@ -1313,9 +1174,6 @@ fn type_info_for_source_definition(
 
         Definition::Let(loc) => {
             let data = baml_compiler2_hir::item_data::let_data(db, loc);
-            // A global reads as the binding it is: its keyword, name, and the
-            // one type every reader sees (the annotation, or the widened
-            // initializer type).
             let declaration = match baml_compiler2_hir_ty::globals::global_value_type(db, loc) {
                 Some(ty) => format!("const {}: {}", data.name, reader.display_ty(&ty)),
                 None => format!("const {}", data.name),
@@ -1329,8 +1187,6 @@ fn type_info_for_source_definition(
     }
 }
 
-/// A describe row's type, spelled from the viewer's root namespace — the
-/// same viewpoint as the row's owner line and its addressable path.
 fn display_surface_ty(reader: &render::Reader<'_>, ty: &baml_type::Ty) -> String {
     reader.display_ty(ty)
 }
@@ -1476,8 +1332,6 @@ fn type_info_for_served_definition(
     }
 }
 
-/// A [`MethodSig`] for a served row's method, its signature spelled for the
-/// reader.
 fn served_method_sig(
     reader: &render::Reader<'_>,
     method: &ExportedFunction,
@@ -1561,8 +1415,6 @@ fn callback_forwarding_note(
     }
 }
 
-// ── local_type_info ───────────────────────────────────────────────────────────
-
 /// Search the use-site's ancestor-scope chain for the binding type of
 /// `pat_id`.
 ///
@@ -1591,10 +1443,6 @@ pub(crate) fn find_binding_ty_in_scopes(
     None
 }
 
-// ── Signature construction ────────────────────────────────────────────────────
-
-/// The hover declaration style: keyword + name + generics, full
-/// type-reference spellings, builtin companions collapsed to their aliases.
 fn hover_sig_style() -> SigStyle {
     SigStyle {
         keyword_and_name: true,
@@ -1667,15 +1515,6 @@ pub fn resolved_function_sig_parts<'db>(
     parts
 }
 
-/// Instance + static method signatures for a class — the hover "has
-/// methods?" hint and the describe renderers share this one enumeration.
-///
-/// Resolved param/return/throws types come from the package interface, which
-/// lowers class methods 1:1 with `class_data.methods` (same order), so
-/// positional indices line up.
-/// One associated-type declaration line, sans indentation/terminator
-/// (`type Item extends Bar = Baz`). Shared by the interface body block and
-/// the associated-type hover.
 pub(crate) fn render_associated_type(
     iface_data: &baml_compiler2_hir::item_data::InterfaceData<'_>,
     assoc: &baml_compiler2_hir::item_data::AssociatedTypeData,
@@ -1692,8 +1531,6 @@ pub(crate) fn render_associated_type(
     line
 }
 
-/// An interface's method signatures, split `(required, defaulted)` — the
-/// hover renders signature-only methods ahead of default bodies.
 fn interface_method_sigs(
     db: &dyn baml_compiler2_hir::Db,
     reader: &render::Reader<'_>,
@@ -1714,7 +1551,6 @@ fn interface_method_sigs(
                 .params
                 .first()
                 .is_some_and(|p| p.name.as_str() == "self"),
-            // An interface's own members belong to no implements block.
             implements: None,
         };
         if item_data::function_has_body(db, method_loc) {
@@ -1749,15 +1585,10 @@ pub(crate) fn type_method_sigs(
     out
 }
 
-/// A method gathered from a class (inherent or implements-block), before
-/// projecting into [`MethodSig`] (hover) or describe's `MethodRef`s.
 pub(crate) struct CollectedMethod {
     pub(crate) name: String,
     pub(crate) signature: String,
     pub(crate) docstring: Option<String>,
-    /// Where the method's definition lives; `None` for a method of a
-    /// mounted or precompiled impl (a dependency's blanket impl applying to
-    /// this class), which has no source in this database.
     pub(crate) location: Option<crate::describe::MemberLocation>,
     pub(crate) is_instance: bool,
 }
@@ -1775,29 +1606,17 @@ pub(crate) struct TypeSurface<'db> {
     pub(crate) impls: Vec<CollectedImpl<'db>>,
 }
 
-/// One impl that applies to a described type — see [`TypeSurface`].
 pub(crate) struct CollectedImpl<'db> {
-    /// `implement<T …> <Head> for <Target>` in canonical spelling
-    /// ([`render_impl_row`]).
     pub(crate) display: String,
-    /// The impl's drill-in label ([`type_impl_label`]).
     pub(crate) label: String,
-    /// The source block, when the impl has one in this database; `None`
-    /// for a mounted or precompiled impl (a dependency's).
     pub(crate) block: Option<baml_compiler2_hir::loc::ImplLoc<'db>>,
-    /// The impl's associated-type bindings, `(name, canonical type)`.
     pub(crate) associated_types: Vec<(String, String)>,
-    /// The impl's field links, `(interface field, class field)` — a source
-    /// block's only; a dependency's impl exports none.
     pub(crate) field_links: Vec<(String, String)>,
     /// The methods the impl provides, in declaration order (resolved
     /// canonical signatures); an adopted default is not provided.
     pub(crate) methods: Vec<CollectedMethod>,
 }
 
-/// Collect a concrete type's member surface (resolved canonical signatures),
-/// skipping language-internal plumbing. Empty for a declaration that is no
-/// concrete type.
 pub(crate) fn collect_type_surface<'db>(
     db: &'db dyn baml_db::LocatedDb,
     reader: &render::Reader<'_>,
@@ -1807,10 +1626,6 @@ pub(crate) fn collect_type_surface<'db>(
 
     let file = definition.file(db);
 
-    // A source method: signature from its item (resolved slots from the
-    // export), spelled from the reader's package, docstring, and its own
-    // definition site — which for an out-of-body impl may be another file
-    // than the type's.
     let collect_source = |method_loc: baml_compiler2_hir::loc::FunctionLoc<'_>,
                           ef: Option<&ExportedFunction>|
      -> CollectedMethod {
@@ -1879,8 +1694,6 @@ pub(crate) fn collect_type_surface<'db>(
                     baml_compiler2_hir::loc::DeclRef::Source(method) => {
                         collect_source(method, impl_method_row(db, func))
                     }
-                    // A mounted/precompiled impl's method: fully resolved
-                    // signature, no docstring and no source to point at.
                     baml_compiler2_hir::loc::DeclRef::External(method) => {
                         let exported =
                             baml_compiler2_hir_ty::extern_loc::extern_function_row(db, method);
@@ -1934,8 +1747,6 @@ pub(crate) fn render_impl_head(
     head
 }
 
-/// An impl's for-target in the canonical owner spelling (`int`, `T[]`,
-/// `user.Foo`, or a bare `T` for a blanket impl).
 pub(crate) fn render_impl_target(
     reader: &render::Reader<'_>,
     for_ty: &baml_type::interned::ClosedTy,
@@ -2068,24 +1879,12 @@ pub(crate) fn impl_method_row<'db>(
     }
 }
 
-/// One impl that applies to a concrete type declaration, with the methods it
-/// provides — see [`type_impls`].
 pub(crate) struct TypeImpl<'db> {
-    /// [`render_impl_row`] of the impl header.
     pub(crate) display: String,
-    /// [`type_impl_label`].
     pub(crate) label: String,
-    /// The source block; `None` for a mounted or precompiled impl.
     pub(crate) block: Option<baml_compiler2_hir::loc::ImplLoc<'db>>,
-    /// The impl's associated-type bindings, `(name, canonical type)` — what
-    /// the block binds, rendered from the resolved facts so a dependency's
-    /// impl answers too.
     pub(crate) associated_types: Vec<(String, String)>,
-    /// The impl's field links, `(interface field, class field)`; a source
-    /// block's only.
     pub(crate) field_links: Vec<(String, String)>,
-    /// The provided methods in declaration order, wherever their bodies
-    /// live; [`impl_method_row`] reads each one's exported descriptor.
     pub(crate) methods: Vec<baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>>,
 }
 
@@ -2162,7 +1961,6 @@ pub(crate) fn type_impls<'db>(
         .collect()
 }
 
-/// A source impl block's field links, `(interface field, class field)`.
 pub(crate) fn impl_field_links(
     db: &dyn baml_compiler2_hir::Db,
     block: baml_compiler2_hir::loc::ImplLoc<'_>,
@@ -2179,7 +1977,6 @@ pub(crate) fn impl_field_links(
         .collect()
 }
 
-/// The bodies of an external impl: each provided method's row identity.
 fn exported_bodies<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: baml_compiler2_hir_ty::extern_loc::ExternImplLoc<'db>,
@@ -2215,7 +2012,6 @@ mod tests {
     use super::{TypeInfo, type_at};
     use crate::test_support::CursorTest;
 
-    /// The `TypeInfo` at the fixture cursor, or a panic with context.
     fn info_at(test: &CursorTest) -> TypeInfo {
         type_at(&test.db, test.cursor.file, test.cursor.offset)
             .unwrap_or_else(|| panic!("expected type info at the fixture cursor"))
@@ -2326,8 +2122,6 @@ mod tests {
 
     #[test]
     fn function_info_states_resolved_never_throws_explicitly() {
-        // The old renderer omitted `throws never`; the resolved contract now
-        // always renders — hover states what the compiler checked.
         let test = CursorTest::new(
             r#"function <[CURSOR]plain(x: int) -> int {
   return x + 1
@@ -2340,16 +2134,12 @@ mod tests {
 
     #[test]
     fn function_info_shows_inferred_throws_not_never() {
-        // An omitted `throws` clause is an inferred contract: a body that
-        // throws must surface the thrown type, never `throws never`.
         let test = CursorTest::new(
             r#"function <[CURSOR]risky() -> int {
   throw "boom"
 }"#,
         );
 
-        // The inferred contract is exact: the literal type `"boom"`, not a
-        // widened `string`.
         let block = info_at(&test).to_describe_block();
         assert!(
             block.contains(r#"throws "boom""#),
@@ -2427,9 +2217,6 @@ function main() -> int {
         assert_eq!(info_at(&test).to_describe_block(), "let x: int");
     }
 
-    /// The body block is FIELDS ONLY: an impl — in-body or out-of-body, the
-    /// syntax is not special — belongs to describe's implementations section,
-    /// where it lists its bindings and methods (rustdoc's shape).
     #[test]
     fn class_info_block_is_fields_only_whatever_the_class_implements() {
         let test = CursorTest::new(
@@ -2484,8 +2271,6 @@ class Foo<[CURSOR] {
         else {
             panic!("class info expected");
         };
-        // The LSP layer renders the describe hint and docstring fencing from
-        // these fields; the data must be here, the presentation must not.
         assert_eq!(docstring.as_deref(), Some("Does foo things."));
         assert_eq!(canonical_fqn, "Foo");
         assert!(
@@ -2522,7 +2307,6 @@ class Foo<[CURSOR] {
         assert!(block.contains("x: int,") && block.contains("y: int,"));
     }
 
-    /// Destructure a `TypeInfo::Symbol` or panic with context.
     fn symbol_parts(info: TypeInfo) -> (String, Option<String>, Option<String>) {
         let TypeInfo::Symbol {
             declaration,
@@ -2577,23 +2361,18 @@ class Foo<[CURSOR] {
 
     #[test]
     fn free_impl_method_owner_is_the_for_target() {
-        // `sum` on `int[]` lives in stdlib's `implements Summable for int[]`:
-        // the owner is the impl header's for-target, not a companion path.
         let test = CursorTest::new(
             r#"function example() -> int {
   let xs: int[] = [1, 2, 3];
   xs.su<[CURSOR]m()
 }"#,
         );
-        // (`sum`'s docstring sits on the `implements` block, not the
-        // method — block docs are not folded onto members.)
         let (_, owner, _) = symbol_parts(info_at(&test));
         assert_eq!(owner.as_deref(), Some("int[]"));
     }
 
     #[test]
     fn blanket_impl_method_owner_keeps_the_impl_generics() {
-        // `sort` comes from the blanket `implements Sortable for T[]`.
         let test = CursorTest::new(
             r#"function example() -> int[] {
   let xs: int[] = [3, 1, 2];
@@ -2737,9 +2516,6 @@ implements Yielding for Widget {
 
     #[test]
     fn ordering_operator_hovers_the_compare_declaration() {
-        // Primitive comparability is compiler-derived — no source impl
-        // exists to navigate to — so the honest target is the interface's
-        // own method declaration.
         let test = CursorTest::new(
             r#"function example(a: int, b: int) -> bool {
     a <[CURSOR]< b
@@ -2768,8 +2544,6 @@ implements Yielding for Widget {
         assert_eq!(owner.as_deref(), Some("baml.ops.Compare"));
     }
 
-    /// `>=` is a `>` token and an `=` token joined by adjacency: a cursor on
-    /// the `=` is on the operator.
     #[test]
     fn cursor_on_the_tail_of_a_joined_operator_hovers_the_operator() {
         let test = CursorTest::new(
@@ -2785,8 +2559,6 @@ implements Yielding for Widget {
         assert_eq!(owner.as_deref(), Some("baml.ops.Compare"));
     }
 
-    /// The end of a file without a trailing newline belongs to its last
-    /// token: a cursor there hovers that token.
     #[test]
     fn cursor_at_the_end_of_the_file_hovers_the_last_token() {
         let test = CursorTest::new(
@@ -2976,8 +2748,6 @@ function example(a: Meters, b: Meters) -> Meters {
         );
         let info = info_at(&test);
         let block = info.to_hover_block();
-        // The `{ ... }` suffix marks `get_or` as defaulted (an implementor
-        // may omit it), distinguishing it from the bare required signature.
         let expected = "interface Store {\n    type Item extends Store;\n    capacity: int,\n    function get(self, key: string) -> string throws never\n    function get_or(self, key: string, fallback: string) -> string throws never { ... }\n}";
         assert_eq!(block, expected);
         assert_eq!(info.owner_path(), Some("root"));
@@ -3006,16 +2776,11 @@ function example(a: Meters, b: Meters) -> Meters {
             "ten members cap at eight, got:\n{hover}"
         );
         assert!(!hover.contains("i: int"), "capped tail elided:\n{hover}");
-        // The describe surface stays complete.
         assert!(info.to_describe_block().contains("j: int"));
     }
 
     #[test]
     fn impl_method_hover_shows_the_inferred_narrow_throws() {
-        // The interface declares `throws string`; the impl's body throws
-        // nothing. Concrete calls get the narrow contract, so hover shows
-        // the impl's own inferred `throws never`, not `_` and not the
-        // interface's declared top.
         let test = CursorTest::new(
             r#"interface Fallible {
     function act(self) -> string throws string
@@ -3037,9 +2802,6 @@ class Safe {
 
     #[test]
     fn template_literal_text_hovers_the_tag_driver() {
-        // Prose inside a tagged template addresses the DRIVER function —
-        // not `string.from`/companion machinery whose desugared spans alias
-        // the text, and not same-spelled locals.
         let test = CursorTest::new(
             r#"//baml:tagged_string
 /// Builds a shouted string from the template parts.
@@ -3064,8 +2826,6 @@ function example(name: string) -> string {
 
     #[test]
     fn default_template_text_documents_the_template_form() {
-        // Untagged template prose — including words that spell keywords —
-        // documents the template literal, never a keyword or a local.
         let test = CursorTest::new(
             r#"function example(name: string) -> string {
     `thanks f<[CURSOR]or visiting ${name}`
@@ -3079,8 +2839,6 @@ function example(name: string) -> string {
 
     #[test]
     fn template_interpolations_resolve_as_ordinary_code() {
-        // Inside `${…}` the normal rules apply: the parameter hovers as a
-        // parameter even though the desugared `string.from` concat wraps it.
         let test = CursorTest::new(
             r#"function example(name: string) -> string {
     `hello ${na<[CURSOR]me}!`
@@ -3096,7 +2854,6 @@ function example(name: string) -> string {
 
     #[test]
     fn prompt_text_hovers_the_prompt_driver() {
-        // Prose inside a `prompt` template addresses the prompt DRIVER.
         let test = CursorTest::new(
             r#"function chat(message: string) -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {
     prompt`Respond help<[CURSOR]fully to ${message}.`
@@ -3129,9 +2886,6 @@ function example(name: string) -> string {
 
     #[test]
     fn prompt_ctx_hovers_the_driver_frame_param() {
-        // `ctx` has no binding at the use site — inference injects it from
-        // `ai.prompt`'s `body` callback signature, and hover reads the same
-        // slot.
         let test = CursorTest::new(
             r#"function helpful_turn(username: string) -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {
     prompt`
@@ -3150,8 +2904,6 @@ function example(name: string) -> string {
 
     #[test]
     fn item_owners_are_the_package_as_the_reader_addresses_it() {
-        // Class/enum owners come from `file_package`, never from string
-        // surgery on the canonical fqn (which spelled `root`).
         let class = CursorTest::new(
             r#"class Poi<[CURSOR]nt {
     x: int
