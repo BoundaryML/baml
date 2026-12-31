@@ -2881,6 +2881,43 @@ fn bytes_zeroes_and_string_from_utf8_zero_out_slot_on_throw() {
 }
 
 #[test]
+fn bytes_zeroes_throws_when_there_is_not_enough_memory() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
+    for size in [1 << 60, i64::MAX] {
+        let mut out = Value::int(999);
+        unsafe { baml_rt_bytes_zeroes(w.as_mut(), size, &raw mut out) };
+        assert!(w.take_exception().is_some());
+        assert!(out.is_null());
+    }
+}
+
+/// A second copy could fail to allocate, which aborts instead of throwing.
+#[test]
+#[cfg(target_os = "linux")]
+fn bytes_zeroes_allocates_its_bytes_once() {
+    const NAME: &str = "bytes_zeroes_allocates_its_bytes_once";
+    const SIZE: usize = 128 << 20;
+    // The peak is that of a whole process, so measure in one that does nothing else.
+    if std::env::var_os(NAME).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .env(NAME, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        return;
+    }
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
+    let mut out = Value::NULL;
+    unsafe { baml_rt_bytes_zeroes(w.as_mut(), i64::try_from(SIZE).unwrap(), &raw mut out) };
+    assert_eq!(unsafe { array_len(out) }, i64::try_from(SIZE).unwrap());
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak = status.lines().find(|l| l.starts_with("VmHWM")).unwrap();
+    let peak: usize = peak.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert!(peak * 1024 < SIZE + SIZE / 2, "peak is {peak} kB");
+}
+
+#[test]
 fn array_pop_does_not_keep_popped_element_alive_past_gc() {
     static POPPED_DROPS: AtomicUsize = AtomicUsize::new(0);
     unsafe extern "C" fn drop_elem(_data: *mut c_void) {
