@@ -427,7 +427,7 @@ SourceFile@0..368
       arrow: Arrow "->" @24..26
       ty: PathType@27..46
         head: Name@27..30
-          token: Map "map" @27..30
+          token: Word "map" @27..30
         args: TypeArgs@30..46
           l: Less "<" @30..31
           args: PathType@31..37
@@ -468,7 +468,7 @@ SourceFile@0..368
       arrow: Arrow "->" @122..124
       ty: PathType@125..141
         head: Name@125..128
-          token: Map "map" @125..128
+          token: Word "map" @125..128
         args: TypeArgs@128..141
           l: Less "<" @128..129
           args: PathType@129..135
@@ -509,7 +509,7 @@ SourceFile@0..368
       arrow: Arrow "->" @208..210
       ty: PathType@211..229
         head: Name@211..214
-          token: Map "map" @211..214
+          token: Word "map" @211..214
         args: TypeArgs@214..229
           l: Less "<" @214..215
           args: PathType@215..221
@@ -550,7 +550,7 @@ SourceFile@0..368
       arrow: Arrow "->" @299..301
       ty: PathType@302..319
         head: Name@302..305
-          token: Map "map" @302..305
+          token: Word "map" @302..305
         args: TypeArgs@305..319
           l: Less "<" @305..306
           args: PathType@306..312
