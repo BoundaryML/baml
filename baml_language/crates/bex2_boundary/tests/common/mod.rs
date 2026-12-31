@@ -94,19 +94,16 @@ pub fn env_path(var: &str, default: PathBuf) -> PathBuf {
     std::env::var_os(var).map_or(default, PathBuf::from)
 }
 
-/// Packs the fixture once per process and loads it (never unloaded:
-/// dlclose after shutdown is not supported).
-pub fn lib() -> &'static Library {
-    lib_for(FIXTURE.get().copied().unwrap_or("skeleton.baml"))
-}
-
 static FIXTURE: OnceLock<&'static str> = OnceLock::new();
 
+/// Names the fixture that [`lib`] packs.
 pub fn use_fixture(name: &'static str) {
     let _ = FIXTURE.set(name);
 }
 
-pub fn lib_for(fixture_name: &str) -> &'static Library {
+/// Packs the fixture once per process and loads it (never unloaded:
+/// dlclose after shutdown is not supported).
+pub fn lib() -> &'static Library {
     static LIB: OnceLock<Library> = OnceLock::new();
     LIB.get_or_init(|| {
         let target = workspace_target();
@@ -115,12 +112,12 @@ pub fn lib_for(fixture_name: &str) -> &'static Library {
         let std_dir = env_path("BAML_NATIVE_STD_LIB_DIR", target);
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
-            .join(fixture_name);
-        let out_dir = crate::tmpdirs::run_dir(&std::env::temp_dir(), "bex2-boundary-skel-");
+            .join(FIXTURE.get().expect("call `use_fixture` first"));
+        let out_dir = crate::tmpdirs::run_dir(&std::env::temp_dir(), "bex2-boundary-lib-");
         let out = out_dir.join(if cfg!(target_os = "macos") {
-            "libskel.dylib"
+            "libfixture.dylib"
         } else {
-            "libskel.so"
+            "libfixture.so"
         });
         let st = Command::new(&cli)
             .args(["build", "--shared", "--file"])
@@ -156,7 +153,6 @@ pub struct Api {
     pub init: Symbol<'static, unsafe extern "C" fn(*const u8, *mut u8, usize, *mut usize) -> i32>,
     pub shutdown: Symbol<'static, unsafe extern "C" fn()>,
     pub describe: Symbol<'static, unsafe extern "C" fn(*mut u8, usize) -> usize>,
-    pub digest: Symbol<'static, unsafe extern "C" fn(*mut u8, usize) -> usize>,
     pub call: Symbol<'static, unsafe extern "C" fn(u32, u64, *const u8, usize, u64) -> u64>,
     pub call_sync: Symbol<
         'static,
@@ -171,12 +167,7 @@ pub struct Api {
             *mut LibResult,
         ) -> i32,
     >,
-    pub reply_sync: Symbol<
-        'static,
-        unsafe extern "C" fn(u64, u32, *const u8, usize, *mut u8, usize, *mut LibResult) -> i32,
-    >,
     pub host_reply: Symbol<'static, unsafe extern "C" fn(u64, u32, *const u8, usize) -> i32>,
-    pub cancel: Symbol<'static, unsafe extern "C" fn(u64) -> i32>,
     pub wake_fd: Symbol<'static, unsafe extern "C" fn() -> i32>,
     pub next_event: Symbol<'static, unsafe extern "C" fn(*mut LibEvent, *mut u8, usize) -> i32>,
 }
@@ -189,12 +180,9 @@ pub fn api() -> Api {
             init: l.get(b"baml_lib_init").unwrap(),
             shutdown: l.get(b"baml_lib_shutdown").unwrap(),
             describe: l.get(b"baml_lib_describe").unwrap(),
-            digest: l.get(b"baml_lib_interface_digest").unwrap(),
             call: l.get(b"baml_lib_call").unwrap(),
             call_sync: l.get(b"baml_lib_call_sync").unwrap(),
-            reply_sync: l.get(b"baml_lib_reply_sync").unwrap(),
             host_reply: l.get(b"baml_lib_host_reply").unwrap(),
-            cancel: l.get(b"baml_lib_cancel").unwrap(),
             wake_fd: l.get(b"baml_lib_wake_fd").unwrap(),
             next_event: l.get(b"baml_lib_next_event").unwrap(),
         }
@@ -609,12 +597,6 @@ pub fn read_ref_handle(b: &[u8]) -> (u64, u8, u32) {
     (h, kind, tid)
 }
 
-pub fn read_slot_int(b: &[u8]) -> i64 {
-    assert_eq!(b.len(), 9, "expected 9-byte SLOT_INT, got {b:?}");
-    assert_eq!(b[0], SLOT_INT, "expected SLOT_INT, got {b:?}");
-    i64::from_le_bytes(b[1..9].try_into().unwrap())
-}
-
 pub fn read_slot_str(b: &[u8]) -> &str {
     assert!(
         b.len() >= 5 && b[0] == SLOT_STRING,
@@ -625,14 +607,8 @@ pub fn read_slot_str(b: &[u8]) -> &str {
     std::str::from_utf8(&b[5..]).unwrap()
 }
 
-pub fn i64b(v: i64) -> Vec<u8> {
-    v.to_le_bytes().to_vec()
-}
 pub fn strb(s: &str) -> Vec<u8> {
     let mut v = (s.len() as u32).to_le_bytes().to_vec();
     v.extend_from_slice(s.as_bytes());
     v
-}
-pub fn cat(parts: &[Vec<u8>]) -> Vec<u8> {
-    parts.concat()
 }
