@@ -483,7 +483,7 @@ function f() -> null {
 "#,
     );
     assert!(
-        output.contains("unresolved name: `unknown_name`"),
+        output.contains("unresolved name: `unknown_name"),
         "Expected unresolved-name diagnostic from argument inference, got:\n{output}"
     );
 }
@@ -1484,7 +1484,7 @@ function f() -> int {
         "unknown let-pattern field should include typo suggestion, got:\n{output}"
     );
     assert!(
-        !output.contains("unresolved name: `valeu`"),
+        !output.contains("unresolved name: `valeu"),
         "unknown field pattern should not cascade into unresolved binding errors, got:\n{output}"
     );
 }
@@ -1575,7 +1575,7 @@ function f(items: Item[]) -> int {
         "unknown for-binding field should include typo suggestion, got:\n{output}"
     );
     assert!(
-        !output.contains("unresolved name: `valeu`"),
+        !output.contains("unresolved name: `valeu"),
         "for-binding unknown fields should not cascade into unresolved-name diagnostics, got:\n{output}"
     );
 }

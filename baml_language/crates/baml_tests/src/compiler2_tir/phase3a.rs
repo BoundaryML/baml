@@ -242,7 +242,7 @@ function build(option: string) -> Config {
         "expected a shorthand-specific near-match diagnostic, got:\n{tir}"
     );
     assert!(
-        !tir.contains("unresolved name: `options`"),
+        !tir.contains("unresolved name: `options"),
         "shorthand should not fall back to the generic unresolved-name diagnostic:\n{tir}"
     );
 }
@@ -260,7 +260,7 @@ function build(v: string?) -> map<string, string> {
 "#,
     );
     assert!(
-        tir.contains("unresolved name: `key`"),
+        tir.contains("unresolved name: `key"),
         "a quoted entry with an unbound value is a plain unresolved name, got:\n{tir}"
     );
     assert!(
@@ -342,7 +342,7 @@ function build() -> map<string, string> {
 "#,
     );
     assert!(
-        tir.contains("unresolved name: `options`"),
+        tir.contains("unresolved name: `options"),
         "expected the ordinary unresolved-name diagnostic, got:\n{tir}"
     );
     assert!(

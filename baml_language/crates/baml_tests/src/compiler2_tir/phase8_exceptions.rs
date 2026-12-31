@@ -203,7 +203,7 @@ function f(e: TimeoutError | OtherError) -> int {
 }"#,
     );
     assert!(
-        !output.contains("unresolved name: `TimeoutError`"),
+        !output.contains("unresolved name: `TimeoutError"),
         "bare type arm should not be treated as a value binding, got:\n{output}"
     );
     assert!(

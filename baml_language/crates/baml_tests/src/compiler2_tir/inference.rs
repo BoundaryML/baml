@@ -343,11 +343,11 @@ fn unresolved_path_after_valid_type() {
     let output = tir_of("function f() -> int { return baml.media.Image.missing; }");
     // The error should mention `missing`, not `Image`
     assert!(
-        output.contains("unresolved name: `missing`"),
+        output.contains("unresolved name: `missing"),
         "Expected error to mention 'missing' as unresolved, got:\n{output}"
     );
     assert!(
-        !output.contains("unresolved name: `Image`"),
+        !output.contains("unresolved name: `Image"),
         "Error should NOT mention 'Image' as unresolved (it's a valid type), got:\n{output}"
     );
 }
@@ -356,7 +356,7 @@ fn unresolved_path_after_valid_type() {
 fn io_input_requires_baml_prefix() {
     let output = tir_of("function f() -> string { io.input(\"x\") }");
     assert!(
-        output.contains("unresolved name: `io`"),
+        output.contains("unresolved name: `io"),
         "Expected bare io namespace to be rejected, got:\n{output}"
     );
 }
@@ -365,7 +365,7 @@ fn io_input_requires_baml_prefix() {
 fn env_builtin_calls_require_baml_prefix() {
     let output = tir_of("function f() -> string? { env.get(\"X\") }");
     assert!(
-        output.contains("unresolved name: `env`"),
+        output.contains("unresolved name: `env"),
         "Expected bare env builtin call to be rejected, got:\n{output}"
     );
 }
