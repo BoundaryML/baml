@@ -17,31 +17,22 @@ pub enum Fixes {
     InferredArray,
 }
 
-/// A parsed value from the input. May have multiple interpretations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value<'s> {
-    // Primitive Types
     String(Cow<'s, str>, CompletionState),
     Number(serde_json::Number, CompletionState),
     Boolean(bool),
     Null,
 
-    // Complex Types
-    // Note: Greg - should keys carry completion state?
-    // During parsing, if we hare an incomplete key, does the parser
-    // complete it and set its value to null? Or drop it?
-    // If the parser drops it, we don't need to carry CompletionState.
     Object(Vec<(Cow<'s, str>, Value<'s>)>, CompletionState),
     Array(Vec<Value<'s>>, CompletionState),
 
-    // Fixed types
     Markdown(Cow<'s, str>, Box<Value<'s>>, CompletionState),
     FixedJson(Box<Value<'s>>, Vec<Fixes>),
     AnyOf(Vec<Value<'s>>, Cow<'s, str>),
 }
 
 impl Hash for Value<'_> {
-    // Hashing a Value ignores CompletionState.
     fn hash<H: Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
 
@@ -164,8 +155,6 @@ impl<'s> Value<'s> {
         }
     }
 
-    /// Converts all `Cow::Borrowed` values to `Cow::Owned` and returns the result.
-    /// The result will always be `Value<'static>`.
     pub fn to_static(&self) -> Value<'static> {
         match self {
             Value::String(s, completion_state) => {

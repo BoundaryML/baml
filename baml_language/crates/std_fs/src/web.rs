@@ -36,7 +36,6 @@ pub mod fs {
 
     use baml_native_rt::host::{self, FsHandle};
 
-    /// Read/write permissions granted when a file was opened.
     #[derive(Clone, Copy)]
     pub(crate) struct FileAccess {
         pub(crate) can_read: bool,
@@ -67,7 +66,6 @@ pub mod fs {
         AlreadyClosed(CloseResult),
     }
 
-    /// Open file handle owned by the host filesystem provider.
     pub struct File {
         pub(crate) state: Mutex<FileState>,
         pub(crate) access: FileAccess,
@@ -375,7 +373,7 @@ impl Natives {
 
     pub(crate) async fn size(path: String) -> Result<i64, OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
-        req.push(1); // follow symlinks
+        req.push(1);
         let data = call_fs("baml.fs.size", fs_proto::STAT, &req).await?;
         let (_, size, _, _) = decode_stat(&data)?;
         Ok(i64::try_from(size).unwrap_or(i64::MAX))
@@ -486,7 +484,7 @@ impl Natives {
 
     pub(crate) async fn metadata(path: String) -> Result<Metadata::Owned, OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
-        req.push(1); // follow symlinks
+        req.push(1);
         let data = call_fs("baml.fs.metadata", fs_proto::STAT, &req).await?;
         let (kind, _, is_executable, modified_ms) = decode_stat(&data)?;
         Ok(Metadata::Owned {

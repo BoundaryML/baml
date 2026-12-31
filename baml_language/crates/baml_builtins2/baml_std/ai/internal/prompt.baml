@@ -1,11 +1,3 @@
-// Prompt-rendering plumbing. These are the shared LLM render boundary that
-// `ai.*` and the `prompt` tag desugar call into; no user writes them by hand,
-// so they live in `ai.internal` — alongside the rest of the package's private
-// helpers — while the render-context classes they build (`ai.Context`,
-// `ai.Role`, `ai.OutputFormat`) sit on the public `ai` surface.
-
-/// Reject output types that cannot be represented faithfully at the shared
-/// LLM render boundary. Both prompt preview and execution call this guard.
 function validate_output_type(return_type: reflect.Type) -> void
     throws reflect.errors.CompilationError
 {
@@ -39,7 +31,6 @@ function validate_output_type(return_type: reflect.Type) -> void
     }
 }
 
-/// Render a return type's schema with the default output-format options.
 function render_output_format(return_type: reflect.Type) -> string throws never {
     _render_output_format_default(return_type)
 }
@@ -55,27 +46,18 @@ function reaches_media(t: reflect.Type) -> bool throws baml.errors.Unsupported {
     _reaches_media_impl(t)
 }
 
-/// Local spelling of the public handle.
 type OutputFormat = root.OutputFormat;
 
-/// Build the output-format handle used by render contexts.
 function build_output_format(return_type: reflect.Type) -> OutputFormat throws never {
     root.OutputFormat {
         _content: _build_output_format_content(return_type),
     }
 }
 
-/// Marker used to distinguish an omitted output-format option from an
-/// explicit `null`.
 enum OutputFormatDefault {
     Auto,
 }
 
-/// Construct a typed role marker for structural prompt assembly.
-/// The `${role(...)}` desugar in an LLM prompt body lowers to this call.
-///
-/// `metadata` is free-form per-message data, which reaches the client as
-/// `ai.PromptMessage.metadata`. The built-in clients do not read it.
 function make_role(name: string, metadata: map<string, baml.json.json> = {}) -> root.Role
     throws never
 {
@@ -85,8 +67,6 @@ function make_role(name: string, metadata: map<string, baml.json.json> = {}) -> 
     }
 }
 
-/// Construct a cache delimiter for structural prompt assembly.
-/// The `${cache(...)}` desugar in an LLM prompt body lowers to this call.
 function make_cache(args: baml.json.json = null) -> root.CacheDelimiter throws never {
     root.CacheDelimiter { args: args }
 }

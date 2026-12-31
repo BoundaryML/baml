@@ -1,5 +1,3 @@
-//! `baml.fs` on the operating system (`std::fs` + `bex2_blocking`).
-
 use std::{
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
@@ -34,8 +32,6 @@ pub mod fs {
         Host(crate::web::fs::File),
     }
 
-    /// Zero-Tokio file handle backed by `std::fs::File` (or host filesystem
-    /// provider when `SysopPolicy::HostDelegated` is active).
     pub struct File {
         pub(crate) inner: FileInner,
     }
@@ -59,8 +55,6 @@ pub mod fs {
         Host(crate::web::fs::Lock),
     }
 
-    /// Zero-Tokio advisory filesystem lock backed by `std::fs::File` (or host
-    /// filesystem provider when `SysopPolicy::HostDelegated` is active).
     pub struct Lock {
         pub(crate) inner: LockInner,
     }
@@ -968,7 +962,6 @@ mod tests {
             Natives::remove_dir_all(dir.to_string_lossy().into_owned())
                 .await
                 .unwrap();
-            // Idempotent remove_dir_all on missing path succeeds.
             Natives::remove_dir_all(dir.to_string_lossy().into_owned())
                 .await
                 .unwrap();
@@ -999,7 +992,6 @@ mod tests {
             assert!(handle.seek_from(Whence::Start, -1).await.is_err());
 
             handle.close().await.unwrap();
-            // Idempotent close succeeds; reads after close fail with Io.
             handle.close().await.unwrap();
             assert!(handle._read(4).await.is_err());
         });

@@ -30,7 +30,6 @@ enum Naming {
 
 // A `match` reads the variant; `==` on an enum looks up how it compares on
 // every call.
-/// (internal) Whether `naming` is `Naming.Aliased`.
 function _aliased(naming: Naming) -> bool {
     match (naming) {
         Naming.Aliased => true,
@@ -141,8 +140,6 @@ function decode<T>(s: string, naming: Naming = Naming.Declared) -> T
     _decode<T>(s, _aliased(naming))
 }
 
-/// (internal) `decode<T>`, with `naming` as a flag: aliased names when
-/// `aliased` holds.
 //baml:trust_me_bro
 function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError {
     `
@@ -198,8 +195,6 @@ function stringify(
     _stringify(value, _aliased(naming), indent, omit_nulls)
 }
 
-/// (internal) `stringify`, with `naming` as a flag: aliased names when
-/// `aliased` holds.
 //baml:trust_me_bro
 function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
     throws SerializationError
@@ -255,8 +250,6 @@ function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool
     _from(value, _aliased(naming), omit_nulls)
 }
 
-/// (internal) `from`, with `naming` as a flag: aliased names when `aliased`
-/// holds.
 //baml:trust_me_bro
 function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError {
     `
@@ -342,8 +335,6 @@ function to<T>(j: json, naming: Naming = Naming.Declared) -> T throws DecodeErro
     _to<T>(j, _aliased(naming))
 }
 
-/// (internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
-/// holds.
 //baml:trust_me_bro
 function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
     `
@@ -385,8 +376,6 @@ class PathError {
     selector: string,
 }
 
-/// (internal) The node `selector` picks out of `j`: the walk `path` runs
-/// before it decodes the leaf. Use `path`.
 function _path(j: json, selector: string) -> json throws PathError {
     if (!selector.starts_with(".") && !selector.starts_with("[")) {
         throw PathError {
@@ -400,8 +389,6 @@ function _path(j: json, selector: string) -> json throws PathError {
     let i = 0;
     while (i < n) {
         if (chars[i] == ".") {
-            // A dot step runs to the next `.` or `[`; a bare `.` selects
-            // nothing.
             i += 1;
             let start = i;
             while (i < n && chars[i] != "." && chars[i] != "[") {
@@ -444,7 +431,6 @@ function _path(j: json, selector: string) -> json throws PathError {
         }
         let first = chars[i];
         if (first == "\"" || first == "'") {
-            // A quoted key; `\` takes the next character as written.
             i += 1;
             let key_parts: string[] = [];
             let closed = false;
