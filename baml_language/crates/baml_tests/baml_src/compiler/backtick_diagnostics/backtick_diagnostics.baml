@@ -114,4 +114,3 @@ test "prompt empty interpolation reports a successful warning" {
         "empty interpolation",
     )
 }
-
