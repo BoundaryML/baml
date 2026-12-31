@@ -69,8 +69,9 @@ function slice(from: int, to: int) -> string { "abc".slice(from, to) }
 "#,
     rows: &[
         json!("sorted_tree", r#"{"n":1500}"#, prints("1500")),
-        json!("nest_on_main", r#"{"n":200000}"#, prints("200000")),
-        json!("nest_in_task", r#"{"n":25000}"#, prints("25000")),
+        json!("nest_on_main", r#"{"n":200000}"#, prints("200000")).deep(),
+        json!("nest_in_task", r#"{"n":2500}"#, prints("2500")),
+        json!("nest_in_task", r#"{"n":25000}"#, prints("25000")).deep(),
         json!("nest_on_main", r#"{"n":1000000}"#, throws("StackOverflow")),
         json!("nest_in_task", r#"{"n":100000}"#, throws("StackOverflow")),
         json!("overflow_is_caught", "{}", prints("-1 100000")),

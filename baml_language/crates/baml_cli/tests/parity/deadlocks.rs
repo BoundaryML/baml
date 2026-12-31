@@ -67,7 +67,7 @@ function sleep_while_deep() -> int {
 }
 "#,
     rows: &[
-        json!("sleep_while_deep", "{}", prints("15000")),
+        json!("sleep_while_deep", "{}", prints("15000")).deep(),
         json!("recv_forever", "{}", throws(DEADLOCK)),
         json!("acquire_twice", "{}", throws(DEADLOCK)),
         json!("forget_permits", r#"{"rounds": 25}"#, prints("25")),

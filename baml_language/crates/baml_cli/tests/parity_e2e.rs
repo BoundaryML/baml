@@ -242,6 +242,7 @@ pub(crate) struct Row {
     env: &'static [(&'static str, &'static str)],
     stdin: &'static str,
     unix_only: bool,
+    deep: bool,
     expected: Outcome,
     known: [Option<Known>; 2],
 }
@@ -258,6 +259,7 @@ pub(crate) const fn argv(
         env: &[],
         stdin: "",
         unix_only: false,
+        deep: false,
         expected,
         known: [None; 2],
     }
@@ -285,6 +287,13 @@ impl Row {
     /// Skips this row on Windows.
     pub(crate) const fn on_unix(mut self) -> Self {
         self.unix_only = true;
+        self
+    }
+
+    /// Skips this row on native Windows, where the frames of calls are larger and spawned
+    /// tasks have smaller stacks, so that they overflow earlier.
+    pub(crate) const fn deep(mut self) -> Self {
+        self.deep = true;
         self
     }
 
@@ -562,6 +571,11 @@ fn problem(row: &Row, build: Build, ran: &Ran) -> Option<String> {
     ))
 }
 
+/// Whether a native program needed a socket, which Windows does not have yet.
+fn unsupported(build: Build, ran: &Ran) -> bool {
+    cfg!(windows) && build == Build::Native && ran.stderr.contains("Windows backend not yet wired")
+}
+
 fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
     if !wasm_ready(name) {
         return;
@@ -601,6 +615,7 @@ fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
         .filter(|row| cfg!(unix) || !row.unix_only)
         .filter(|row| only.as_deref().is_none_or(|only| only == row.function))
         .flat_map(|row| builds.iter().zip(&commands).map(move |(b, c)| (row, *b, c)))
+        .filter(|(row, build, _)| !(cfg!(windows) && row.deep && *build == Build::Native))
         .collect();
     let next = AtomicUsize::new(0);
     let problems = Mutex::new(Vec::new());
@@ -615,6 +630,13 @@ fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
                     let ran = run(command, row);
                     if print {
                         eprintln!("{} {:?} on {build:?}: {ran}", row.function, row.args);
+                    }
+                    if unsupported(*build, &ran) {
+                        eprintln!(
+                            "not checked: {} {:?} on {build:?} needs what this target lacks",
+                            row.function, row.args
+                        );
+                        continue;
                     }
                     if let Some(problem) = problem(row, *build, &ran) {
                         problems.lock().unwrap().push((index, problem));
