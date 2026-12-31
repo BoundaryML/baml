@@ -1489,7 +1489,14 @@ fn write_body(
     for line in &shown {
         writeln!(w, "{line}")?;
     }
-    Ok((shown.len(), shown != lines))
+    // The shape is highlighted without the project, so equal text can differ in
+    // color.
+    let plain = |line| console::strip_ansi_codes(line);
+    let cut = !shown
+        .iter()
+        .map(|line| plain(line))
+        .eq(lines.iter().map(|line| plain(line)));
+    Ok((shown.len(), cut))
 }
 
 fn trim_blank_edge_lines(text: &str) -> Vec<&str> {

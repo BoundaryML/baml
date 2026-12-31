@@ -1571,11 +1571,14 @@ fn truncated_bodies_keep_the_declaration_under_long_docs() {
 /// A body that is over the limit but printed whole needs no higher limit.
 #[test]
 fn no_hint_when_a_body_over_the_limit_is_printed_whole() {
-    let db = make_db(&[(
-        "a.baml",
-        "function f() -> int {\n    let a = 1;\n    //# important\n    let b = 2;\n    a + b\n}\n\n\
-         class Size {\n    w: int,\n    h: int,\n    d: int,\n}\n",
-    )]);
+    let db = make_db(&[
+        ("shapes/p.baml", "class Point {\n    x: int,\n}\n"),
+        (
+            "a.baml",
+            "function f() -> int {\n    let a = 1;\n    //# important\n    let b = 2;\n    a + b\n}\n\n\
+         class Size {\n    w: root.shapes.Point,\n    h: int,\n    d: int,\n}\n",
+        ),
+    ]);
     let files = baml_compiler2_hir::compiler2_all_files(&db);
     let options = DescribeOptions {
         include_refs: false,
@@ -1584,6 +1587,7 @@ fn no_hint_when_a_body_over_the_limit_is_printed_whole() {
     for (name, budget, color, last) in [
         ("f", 6, true, "    a + b"),
         ("Size", 4, false, "    d: int,"),
+        ("Size", 4, true, "    d: int,"),
     ] {
         let desc = sole(baml_ide::describe(&db, package(&db), &files, name));
         let painter = crate::paint::Painter::new(color, false);
