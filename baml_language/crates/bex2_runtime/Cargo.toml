@@ -41,8 +41,8 @@ libc = { workspace = true }
 borsh = { workspace = true }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
-syn = { workspace = true, features = [ "visit" ] }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
+syn = { workspace = true, features = [ "visit" ] }
 
 [package.metadata.ci]
 wasm_support = true
