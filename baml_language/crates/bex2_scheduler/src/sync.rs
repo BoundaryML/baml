@@ -1086,8 +1086,8 @@ impl ChannelWaiter {
     ///
     /// # Safety
     /// Only for the waiting task, or with the channel locked and this queued.
-    pub(crate) unsafe fn request(&self) -> Option<ChannelRequest> {
-        unsafe { (*self.request.get()).as_ref() }.map(|(_, request)| *request)
+    pub(crate) unsafe fn request(&self) -> Option<&ChannelRequest> {
+        unsafe { (*self.request.get()).as_ref() }.map(|(_, request)| request)
     }
 
     /// Returns how the wait ended, with the value received. If it has not, ends
@@ -1102,9 +1102,9 @@ impl ChannelWaiter {
     ) -> Option<(ChannelStatus, Value)> {
         let (channel, _) = unsafe { (*self.request.get()).as_ref() }?;
         if !self.is_done() {
+            let status = stop?;
             let mut state = channel.state.lock();
             if !self.is_done() {
-                let status = stop?;
                 unsafe {
                     state.waiters.remove(self);
                     self.finish(status, Value::NULL);
@@ -1351,6 +1351,11 @@ impl ChannelInner {
     /// Sends `value`, or receives, as `request` says. If that has to wait, queues
     /// `waiter`, the task's own, and returns `None`; [`ChannelWaiter::poll`] then
     /// has the outcome.
+    #[allow(
+        clippy::inline_always,
+        reason = "measured: every task step pays for the call"
+    )]
+    #[inline(always)]
     pub(crate) fn start(
         self: &Arc<Self>,
         heap: &Heap,

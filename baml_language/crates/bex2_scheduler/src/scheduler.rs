@@ -2063,6 +2063,11 @@ impl BexScheduler {
         future_val
     }
 
+    #[allow(
+        clippy::inline_always,
+        reason = "measured: every task step pays for the call"
+    )]
+    #[inline(always)]
     fn run_task_step(
         self: &Arc<Self>,
         slot: Option<usize>,
@@ -2552,6 +2557,7 @@ impl BexScheduler {
                 let waiter = &t.channel_waiter;
                 // SAFETY: this is the waiting task.
                 let request = unsafe { waiter.request() }.expect("a channel to wait on");
+                let (is_send, deadline_ns) = (request.is_send, request.deadline());
                 let stop = if interrupted {
                     Some(ChannelStatus::Cancelled)
                 } else {
@@ -2559,9 +2565,9 @@ impl BexScheduler {
                 };
                 // SAFETY: as above.
                 if let Some(outcome) = unsafe { waiter.poll(stop) } {
-                    return Some(Self::channel_wait_end(t, request.is_send, outcome));
+                    return Some(Self::channel_wait_end(t, is_send, outcome));
                 }
-                if let Some(deadline_ns) = request.deadline() {
+                if let Some(deadline_ns) = deadline_ns {
                     timer.get_or_insert_with(|| self.arm_task_timer(slot, deadline_ns, task));
                 }
                 None
@@ -2573,32 +2579,47 @@ impl BexScheduler {
                 }
                 Self::poll_async_op(worker, task, op_ptr, interrupted)
             }
-            ActiveWait::FinalizerQueue => {
-                // From here on, whoever queues a finalizer wakes the task.
-                let parked_on_queue = &self.finalizers.parked_on_queue;
-                parked_on_queue.store(true, Ordering::SeqCst);
-                let cleanup = self.next_cleanup(t)?;
-                parked_on_queue.store(false, Ordering::SeqCst);
-                Some(WaitEnd::Raw(cleanup))
-            }
+            ActiveWait::FinalizerQueue => self.poll_finalizer_queue(t),
             ActiveWait::FinalizerEpoch { target_epoch } => {
-                let mut waiters = self.finalizers.waiters.lock().unwrap();
-                waiters.retain(|waiter| waiter.task != task);
-                let completed = self.runtime.heap.finalizer_queue().completed_epoch();
-                if completed >= *target_epoch {
-                    Some(WaitEnd::Raw(0))
-                } else if interrupted {
-                    Some(WaitEnd::Cancelled)
-                } else {
-                    waiters.push(FinalizerEpochWaiter {
-                        target_epoch: *target_epoch,
-                        task,
-                        expected_gen: t.generation(Ordering::Acquire),
-                    });
-                    None
-                }
+                let target_epoch = *target_epoch;
+                self.poll_finalizer_epoch(t, target_epoch, interrupted)
             }
             ActiveWait::None => unreachable!("no wait to poll"),
+        }
+    }
+
+    // The rare waits are out of line, so that the others need only a small stack frame.
+    #[inline(never)]
+    fn poll_finalizer_queue(&self, t: &mut BexTask) -> Option<WaitEnd> {
+        // From here on, whoever queues a finalizer wakes the task.
+        let parked_on_queue = &self.finalizers.parked_on_queue;
+        parked_on_queue.store(true, Ordering::SeqCst);
+        let cleanup = self.next_cleanup(t)?;
+        parked_on_queue.store(false, Ordering::SeqCst);
+        Some(WaitEnd::Raw(cleanup))
+    }
+
+    #[inline(never)]
+    fn poll_finalizer_epoch(
+        &self,
+        t: &mut BexTask,
+        target_epoch: u64,
+        interrupted: bool,
+    ) -> Option<WaitEnd> {
+        let task = ptr::from_mut(t);
+        let mut waiters = self.finalizers.waiters.lock().unwrap();
+        waiters.retain(|waiter| waiter.task != task);
+        if self.runtime.heap.finalizer_queue().completed_epoch() >= target_epoch {
+            Some(WaitEnd::Raw(0))
+        } else if interrupted {
+            Some(WaitEnd::Cancelled)
+        } else {
+            waiters.push(FinalizerEpochWaiter {
+                target_epoch,
+                task,
+                expected_gen: t.generation(Ordering::Acquire),
+            });
+            None
         }
     }
 
@@ -2607,24 +2628,18 @@ impl BexScheduler {
     fn end_wait(&self, worker: &mut OSWorker, task: *mut BexTask, end: WaitEnd) {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
-        match std::mem::take(&mut t.active_wait) {
+        match &mut t.active_wait {
             ActiveWait::SingleFuture => t.await_node.future = Value::NULL,
-            ActiveWait::AwaitAny { mut nodes } => {
-                for node in &mut nodes {
-                    let fut = value_as_raw_ptr(node.future).cast::<FutureObject>();
-                    // SAFETY: `fut` is valid: no safepoint was reached since the GC
-                    // last updated `node`.
-                    unsafe { future_unlink_waiter(fut, node) };
-                }
-            }
+            ActiveWait::AwaitAny { nodes } => Self::unlink_all(nodes),
             ActiveWait::Sleep {
                 timer: Some(timer), ..
             }
             | ActiveWait::Channel { timer: Some(timer) } => {
-                self.cancel_timer(timer);
+                self.cancel_timer(*timer);
             }
             _ => {}
         }
+        t.active_wait = ActiveWait::None;
         match end {
             // It waited for its semaphores. `run_task_step` starts it, or
             // completes it if it is cancelled.
@@ -2636,6 +2651,16 @@ impl BexScheduler {
             WaitEnd::Settled(future) => self.deliver_settled_future(worker, task, future),
             WaitEnd::Threw | WaitEnd::Yielded => {}
             WaitEnd::Cancelled => Self::set_task_cancelled_exception(worker, task),
+        }
+    }
+
+    #[inline(never)]
+    fn unlink_all(nodes: &mut [WaiterNode]) {
+        for node in nodes {
+            let fut = value_as_raw_ptr(node.future).cast::<FutureObject>();
+            // SAFETY: `fut` is valid: no safepoint was reached since the GC last
+            // updated `node`.
+            unsafe { future_unlink_waiter(fut, node) };
         }
     }
 
@@ -2657,6 +2682,11 @@ impl BexScheduler {
         self.arm_timer(slot, deadline_ns, TimerTarget::BexTask { task, task_gen })
     }
 
+    #[allow(
+        clippy::inline_always,
+        reason = "measured: every task step pays for the call"
+    )]
+    #[inline(always)]
     fn handle_park_op(
         self: &Arc<Self>,
         slot: Option<usize>,
@@ -2672,19 +2702,29 @@ impl BexScheduler {
                 PARK_OP_CHANNEL_WAIT => t.park_extra & 2 != 0,
                 _ => t.park_arg != 0,
             };
-        let started = match op {
+        // Sets `active_wait`, unless the wait has ended already.
+        let ended = match op {
             PARK_OP_COMPLETE => {
                 self.handle_complete(slot, worker, task);
                 return StepNext::YieldToScheduler;
             }
             PARK_OP_AWAIT_SLOW => Self::start_await(worker, task),
-            PARK_OP_AWAIT_ANY => Ok(Self::start_await_any(t)),
-            PARK_OP_SLEEP => Ok(Self::start_sleep(t)),
+            PARK_OP_AWAIT_ANY => {
+                t.active_wait = Self::start_await_any(t);
+                None
+            }
+            PARK_OP_SLEEP => {
+                t.active_wait = Self::start_sleep(t);
+                None
+            }
             PARK_OP_ASYNC_AWAIT => match std::mem::take(&mut t.park_arg) {
-                0 => Err(WaitEnd::Value(Value::NULL)),
-                op => Ok(ActiveWait::AsyncOp {
-                    op_ptr: op as *mut c_void,
-                }),
+                0 => Some(WaitEnd::Value(Value::NULL)),
+                op => {
+                    t.active_wait = ActiveWait::AsyncOp {
+                        op_ptr: op as *mut c_void,
+                    };
+                    None
+                }
             },
             PARK_OP_YIELD => {
                 // SAFETY: `task` has a valid `SwitchFrame`.
@@ -2696,19 +2736,16 @@ impl BexScheduler {
             PARK_OP_ATOMIC_WAIT | PARK_OP_SEMAPHORE_WAIT => Self::start_admission_wait(t),
             PARK_OP_FINALIZER_NEXT => {
                 self.finish_cleanup(t);
-                Ok(ActiveWait::FinalizerQueue)
+                t.active_wait = ActiveWait::FinalizerQueue;
+                None
             }
             PARK_OP_COLLECT_GARBAGE => self.start_collect_garbage(slot, worker, task),
             PARK_OP_CHANNEL_WAIT => self.start_channel_wait(task),
             other => panic!("bex2_scheduler: unknown ParkOp {other}"),
         };
-        match started {
-            Ok(wait) => {
-                // SAFETY: Exclusive ownership of `task`.
-                unsafe { (*task).active_wait = wait };
-                self.drive_wait(slot, worker, task)
-            }
-            Err(end) => {
+        match ended {
+            None => self.drive_wait(slot, worker, task),
+            Some(end) => {
                 self.end_wait(worker, task, end);
                 StepNext::ContinueSameTask
             }
@@ -2787,12 +2824,13 @@ impl BexScheduler {
         None
     }
 
+    #[inline(never)]
     fn start_collect_garbage(
         &self,
         slot: Option<usize>,
         worker: &mut OSWorker,
         task: *mut BexTask,
-    ) -> Result<ActiveWait, WaitEnd> {
+    ) -> Option<WaitEnd> {
         force_major_gc(worker);
         self.run_in_native(slot, worker, || self.runtime.heap.user_drops.finish());
 
@@ -2800,13 +2838,15 @@ impl BexScheduler {
         // return immediately to avoid self-deadlock / transitive child deadlock.
         // SAFETY: slab tasks never move.
         if unsafe { (*task).in_finalizer_scope } {
-            return Err(WaitEnd::Raw(0));
+            return Some(WaitEnd::Raw(0));
         }
         let target_epoch = self.runtime.heap.finalizer_queue().enqueued_epoch();
         if self.runtime.heap.finalizer_queue().completed_epoch() < target_epoch {
             self.wake_finalizer_task();
         }
-        Ok(ActiveWait::FinalizerEpoch { target_epoch })
+        // SAFETY: Exclusive ownership of `task`.
+        unsafe { (*task).active_wait = ActiveWait::FinalizerEpoch { target_epoch } };
+        None
     }
 
     fn handle_complete(&self, slot: Option<usize>, worker: &mut OSWorker, task: *mut BexTask) {
@@ -2845,7 +2885,8 @@ impl BexScheduler {
         self.settle_and_free_spawned_task(slot, worker, task, status, value, context);
     }
 
-    fn start_await(worker: &mut OSWorker, task: *mut BexTask) -> Result<ActiveWait, WaitEnd> {
+    #[inline]
+    fn start_await(worker: &mut OSWorker, task: *mut BexTask) -> Option<WaitEnd> {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
         let future = std::mem::take(&mut t.park_val0);
@@ -2855,7 +2896,7 @@ impl BexScheduler {
                 .build_panic_with_cause(RtPanic::UserPanic("await: expected Future value"), cause);
             // SAFETY: `task` is suspended and still exclusively ours.
             unsafe { (*task).set_exception(exc, ctx) };
-            return Err(WaitEnd::Threw);
+            return Some(WaitEnd::Threw);
         }
         let target = WaiterTarget::Task {
             task,
@@ -2863,7 +2904,8 @@ impl BexScheduler {
             first_of: None,
         };
         t.await_node = WaiterNode::new(future, target);
-        Ok(ActiveWait::SingleFuture)
+        t.active_wait = ActiveWait::SingleFuture;
+        None
     }
 
     fn deliver_settled_future(
@@ -2987,6 +3029,7 @@ impl BexScheduler {
     }
 
     /// Polls a native asynchronous operation, or drops it if `interrupted`.
+    #[inline(never)]
     fn poll_async_op(
         worker: &mut OSWorker,
         task: *mut BexTask,
@@ -3039,16 +3082,23 @@ impl BexScheduler {
 
     /// Waits for the ticket in `park_val0`: that of a `Permit`, or one that
     /// `baml.sync._enter` returned.
-    fn start_admission_wait(t: &mut BexTask) -> Result<ActiveWait, WaitEnd> {
+    fn start_admission_wait(t: &mut BexTask) -> Option<WaitEnd> {
         let held = std::mem::take(&mut t.park_val0);
-        extract_rust_handle_arc(held)
-            .or_else(|| extract_permit_ticket(held))
-            .map(|ticket| ActiveWait::Admission { ticket })
-            .ok_or(WaitEnd::Value(Value::NULL))
+        let ticket = extract_rust_handle_arc(held).or_else(|| extract_permit_ticket(held));
+        let Some(ticket) = ticket else {
+            return Some(WaitEnd::Value(Value::NULL));
+        };
+        t.active_wait = ActiveWait::Admission { ticket };
+        None
     }
 
     /// `PARK_OP_CHANNEL_WAIT`: sends or receives, waiting if necessary.
-    fn start_channel_wait(&self, task: *mut BexTask) -> Result<ActiveWait, WaitEnd> {
+    #[allow(
+        clippy::inline_always,
+        reason = "measured: every task step pays for the call"
+    )]
+    #[inline(always)]
+    fn start_channel_wait(&self, task: *mut BexTask) -> Option<WaitEnd> {
         // SAFETY: Exclusive runnable ownership of `task`.
         let t = unsafe { &mut *task };
         let value = std::mem::take(&mut t.park_val0);
@@ -3077,10 +3127,11 @@ impl BexScheduler {
                 outcome
             }
         };
-        match outcome {
-            Some(outcome) => Err(Self::channel_wait_end(t, request.is_send, outcome)),
-            None => Ok(ActiveWait::Channel { timer: None }),
+        if let Some(outcome) = outcome {
+            return Some(Self::channel_wait_end(t, request.is_send, outcome));
         }
+        t.active_wait = ActiveWait::Channel { timer: None };
+        None
     }
 
     fn channel_wait_end(

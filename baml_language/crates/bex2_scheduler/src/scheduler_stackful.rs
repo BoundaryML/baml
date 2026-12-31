@@ -1191,6 +1191,11 @@ impl BexScheduler {
     }
 
     /// Marks the start of a run on `ws`, whose worker must be the caller.
+    #[allow(
+        clippy::inline_always,
+        reason = "measured: every task step pays for the call"
+    )]
+    #[inline(always)]
     pub(super) fn begin_run(&self, ws: &WorkerSlot) {
         let run_seq = &ws.extra.run_seq;
         run_seq.store(run_seq.load(Ordering::Relaxed) + 1, Ordering::Release);
@@ -1201,6 +1206,7 @@ impl BexScheduler {
         }
     }
 
+    #[inline]
     pub(super) fn end_run(ws: &WorkerSlot) {
         let run_seq = &ws.extra.run_seq;
         run_seq.store(run_seq.load(Ordering::Relaxed) + 1, Ordering::Release);
