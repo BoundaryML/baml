@@ -8,5 +8,3 @@ mod metadata;
 mod plan;
 pub mod publisher;
 pub use publisher::{CloudPublisher, CloudPublisherConfig};
-#[cfg(feature = "diagnostics")]
-pub use publisher::{PublisherDiagnostics, PublisherGauges};

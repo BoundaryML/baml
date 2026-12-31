@@ -244,11 +244,6 @@ mod runtime;
 pub use runtime::{
     ExecutionScope, FutureErrorLinks, RecordingControl, RuntimeError, SpanOwner, TelemetryRuntime,
 };
-#[cfg(all(not(target_arch = "wasm32"), feature = "diagnostics"))]
-pub use {
-    bex_chunkedringbuffer::{PoolDiagnostics as LaneDiagnostics, Stats as TransportStats},
-    runtime::Diagnostics,
-};
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum ProcessorError {

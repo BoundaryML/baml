@@ -1,18 +1,18 @@
 use std::mem::size_of;
-#[cfg(any(test, feature = "stats"))]
+#[cfg(test)]
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-#[cfg(any(test, feature = "stats"))]
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Counters {
     pub(crate) bytes: AtomicUsize,
     pub(crate) peak: AtomicUsize,
     pub(crate) growths: AtomicUsize,
 }
-#[cfg(any(test, feature = "stats"))]
+#[cfg(test)]
 impl Counters {
     pub(crate) fn add(&self, bytes: usize) {
         let total = self.bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
@@ -25,7 +25,7 @@ impl Counters {
 
 #[derive(Default)]
 pub(crate) struct Meter {
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     pub(crate) counters: Arc<Counters>,
 }
 impl Meter {
@@ -33,7 +33,7 @@ impl Meter {
     /// more: `grow` makes the move and returns the bytes it now holds. The
     /// new allocation is counted before it exists, so the peak covers the
     /// moment both are live.
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     fn growing(&self, old: usize, replacement: usize, grow: impl FnOnce() -> usize) {
         struct Pending<'a> {
             counters: &'a Counters,
@@ -56,8 +56,11 @@ impl Meter {
         pending.bytes = replacement.saturating_sub(actual) + old;
         self.counters.growths.fetch_add(1, Ordering::Relaxed);
     }
-    #[cfg(not(any(test, feature = "stats")))]
-    #[expect(clippy::unused_self, reason = "one signature with and without `stats`")]
+    #[cfg(not(test))]
+    #[expect(
+        clippy::unused_self,
+        reason = "one signature with and without the test counters"
+    )]
     fn growing(&self, _: usize, _: usize, grow: impl FnOnce() -> usize) {
         grow();
     }

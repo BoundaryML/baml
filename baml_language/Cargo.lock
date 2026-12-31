@@ -1386,7 +1386,6 @@ dependencies = [
  "btel_snapshot",
  "btel_types",
  "rustc-hash",
- "tracing",
  "web-time",
 ]
 
