@@ -991,6 +991,15 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
+
+            e2e_baml_suite_media_json_union:
+                root = "baml_src",
+                suite = "media_json_union",
+                files = ["media_json_union/media_json_union.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
         }
     };
 }

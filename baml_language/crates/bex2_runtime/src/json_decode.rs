@@ -37,7 +37,10 @@ use crate::{
     json_encode::write_twos_comp_decimal,
     json_text::{Num, Scanner, decimal_limbs},
     native_stack::{on_thread_stack, stack_is_low, with_json_parse_stack},
-    ops::{MAX_RECURSION_DEPTH, array_push, map_set_decoded, substitute_field_ty},
+    ops::{
+        MAX_RECURSION_DEPTH, array_push, is_concrete_media_class, map_set_decoded,
+        substitute_field_ty,
+    },
 };
 
 pub(crate) type Ty = RealizedTy<TypeHead>;
@@ -1057,6 +1060,22 @@ impl<'n> Decoder<'n> {
             && self.defer(w, node, extras, target)
         {
             return Ok(Value::NULL);
+        }
+        // The override of a media class reads a form in which no field the
+        // class declares appears, so by shape only its tag tells it from others.
+        if self.mode != Mode::Decode
+            && is_concrete_media_class(cls)
+            && let Some(kind) = node
+                .as_object()
+                .and_then(|entries| JsonNode::object_get(entries, "kind"))
+            && !matches!(kind, JsonNode::String(kind) if cls.name().eq_ignore_ascii_case(kind))
+        {
+            self.path.push(Step::Field("kind"));
+            return Err(self.fail(format_args!(
+                "expected literal string \"{}\", got {}",
+                cls.name().to_ascii_lowercase(),
+                Scalar::of(kind)
+            )));
         }
         if cls.kind().contains(ClassKind::RUST) {
             return Err(self.fail(format_args!(
