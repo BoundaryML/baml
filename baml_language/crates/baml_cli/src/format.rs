@@ -125,7 +125,7 @@ impl Report for FormatReport {
                 Mode::Check => {}
                 Mode::DryRun => {
                     if let Some(formatted) = &file.formatted {
-                        writeln!(out, "{formatted}")?;
+                        write!(out, "{formatted}")?;
                     }
                 }
             }
@@ -398,6 +398,32 @@ mod tests {
             baml_fmt::format(nested_source, &FormatOptions::default()).unwrap()
         );
         assert_eq!(fs::read_to_string(ignored).unwrap(), ignored_source);
+    }
+
+    /// `baml fmt --dry-run main.baml > main.baml.new` is the formatted file.
+    #[test]
+    fn a_dry_run_prints_exactly_what_would_be_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main.baml");
+        let source = "function main() -> int {   1 }\n";
+        fs::write(&main, source).unwrap();
+        let args = FormatArgs {
+            paths: vec![main],
+            packages: PackagesArgs::default(),
+            dry_run: true,
+            check: false,
+        };
+        let outcome = args
+            .run(&CommandContext::for_test(Some(tmp.path())))
+            .unwrap();
+
+        let mut printed = Vec::new();
+        let style = crate::paint::Painter::new(false, false);
+        outcome.value.text(&mut printed, &style).unwrap();
+        assert_eq!(
+            String::from_utf8(printed).unwrap(),
+            baml_fmt::format(source, &FormatOptions::default()).unwrap()
+        );
     }
 
     #[test]

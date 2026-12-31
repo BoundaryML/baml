@@ -128,7 +128,12 @@ pub struct BridgeBuildArgs {
     pub destination: Option<PathBuf>,
 
     /// Go module import path for an ad-hoc `--language go` bridge.
-    #[arg(long, value_name = "IMPORT_PATH", help_heading = "Bridge options")]
+    #[arg(
+        long,
+        value_name = "IMPORT_PATH",
+        requires = "language",
+        help_heading = "Bridge options"
+    )]
     pub sdk_import_path: Option<String>,
 
     /// Calling mode for an ad-hoc `--language` bridge (`async` or `sync`).
@@ -1405,7 +1410,11 @@ fn parse_required_language(
     table_range: TextRange,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<OutputType> {
-    let expected = r#"one of: "python", "python/pydantic", "python/pydantic/v1", "typescript", "typescript/node", "typescript/web", "swift", "go", "rust", "java", "cpp", "csharp""#;
+    let names: Vec<_> = all_language_names()
+        .iter()
+        .map(|name| format!("\"{name}\""))
+        .collect();
+    let expected = format!("one of: {}", names.join(", "));
     let Some(value) = value else {
         diags.push(
             Diagnostic::error(
@@ -2473,6 +2482,42 @@ client_mode = "async"
         let (limited, limited_diags) = discover_with_manifest(&go_manifest(Some(3)));
         assert!(limited_diags.is_empty(), "{limited_diags:?}");
         assert_eq!(limited[0].max_typed_union_arity, 3);
+    }
+
+    /// Every language the error offers is one that `language` accepts.
+    #[test]
+    fn an_unknown_language_is_answered_with_the_known_ones() {
+        for language in ["language = \"java\"\n", ""] {
+            let (_, diagnostics) = discover_with_manifest(&format!(
+                "[package]\nname = \"test\"\n\n[bridge.x]\n{language}\
+                 naming_convention = \"language\"\nclient_mode = \"async\"\n"
+            ));
+            let message = &diagnostics[0].message;
+            let (_, offered) = message.split_once("one of: ").unwrap();
+            let offered: Vec<_> = offered.split('"').skip(1).step_by(2).collect();
+            assert_eq!(offered, super::all_language_names(), "{message}");
+            for name in offered {
+                parse_bridge_language(name).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn ad_hoc_options_need_a_language() {
+        use clap::Parser as _;
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            _args: BridgeBuildArgs,
+        }
+        for option in [
+            ["--sdk-import-path", "example.com/baml_sdk"],
+            ["--client-mode", "sync"],
+        ] {
+            assert!(Cli::try_parse_from([&["build"][..], &option].concat()).is_err());
+            let with_language = [&["build", "--language", "go"][..], &option].concat();
+            assert!(Cli::try_parse_from(with_language).is_ok());
+        }
     }
 
     #[test]
