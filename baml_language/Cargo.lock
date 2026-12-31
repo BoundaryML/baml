@@ -358,6 +358,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit 0.22.27",
+ "tungstenite",
  "url",
  "uuid",
  "webbrowser",
@@ -886,6 +887,7 @@ dependencies = [
  "tempfile",
  "text-size",
  "tokio",
+ "tungstenite",
  "walkdir",
  "wiremock",
 ]
@@ -2871,6 +2873,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4603d3033e49e2b0e31229fcab20a5d40089c607d975cd9c80551dc69eed9102"
 dependencies = [
  "jiff-static",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -2892,9 +2895,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-tzdb"
-version = "0.1.6"
+version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c900ef84826f1338a557697dc8fc601df9ca9af4ac137c7fb61d4c6f2dfd3076"
+checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
 
 [[package]]
 name = "jiff-tzdb-platform"
@@ -4780,8 +4783,11 @@ dependencies = [
  "baml_native_rt",
  "bex2_runtime",
  "flate2",
+ "futures",
  "std_common_bindings",
+ "std_rawfs",
  "tar",
+ "tempfile",
  "zip",
 ]
 
@@ -4845,10 +4851,9 @@ name = "std_fs"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_blocking",
  "bex2_runtime",
  "std_common_bindings",
- "tempfile",
+ "std_rawfs",
 ]
 
 [[package]]
@@ -4859,7 +4864,7 @@ dependencies = [
  "bex2_runtime",
  "regex",
  "std_common_bindings",
- "walkdir",
+ "std_rawfs",
 ]
 
 [[package]]
@@ -4888,6 +4893,7 @@ dependencies = [
  "rustls-pki-types",
  "serde_json",
  "std_common_bindings",
+ "std_net_policy",
  "tokio",
  "tokio-util",
  "tower-service",
@@ -4935,6 +4941,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "std_net_policy"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "std_common_bindings",
+ "url",
+]
+
+[[package]]
 name = "std_process"
 version = "0.0.0-beta"
 dependencies = [
@@ -4962,6 +4978,17 @@ dependencies = [
  "rand_core 0.6.4",
  "rand_xoshiro",
  "std_common_bindings",
+]
+
+[[package]]
+name = "std_rawfs"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_blocking",
+ "bex2_runtime",
+ "std_common_bindings",
+ "tempfile",
 ]
 
 [[package]]
@@ -5032,6 +5059,7 @@ dependencies = [
  "baml_native_rt",
  "bex2_runtime",
  "percent-encoding",
+ "serde",
  "std_common_bindings",
  "url",
 ]
@@ -5055,6 +5083,7 @@ dependencies = [
  "rustls-pki-types",
  "serde_json",
  "std_common_bindings",
+ "std_net_policy",
  "tungstenite",
  "url",
  "webpki-roots",

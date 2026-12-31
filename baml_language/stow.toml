@@ -42,6 +42,7 @@ names = [
     # BEP-092 per-capability native standard library crates.
     "std_*",
     "std_common_bindings",
+    "std_net_policy",
     "sys_*",
     "tools_*",
 ]
@@ -231,6 +232,6 @@ reason = "Only for crates that do async I/O."
 [[rules]]
 crates = ["std_*"]
 deps = ["bex2_blocking"]
-allow = ["std_fs", "std_io", "std_process"]
+allow = ["std_io", "std_process", "std_rawfs"]
 allow_dev = ["*"]
 reason = "Only for crates that do blocking I/O."

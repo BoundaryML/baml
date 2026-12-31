@@ -1,9 +1,9 @@
 package sdk_test
 
 import (
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 	"context"
 	"errors"
-	baml_go "baml.local/sdk/baml_sdk/baml_go"
 	"math"
 	"math/big"
 	"reflect"
@@ -152,12 +152,12 @@ func Test_canonical_json_class_union_uses_declared_field_codecs(t *testing.T) {
 		Mapping: map[string]any{},
 	}
 
-	typed := baml_sdk.NewImageOrGoJsonTestsJsonBoxFromGoJsonTestsJsonBox(box)
+	typed := baml_sdk.NewImageOrJsonBoxFromJsonBox(box)
 	typedResult, err := baml_sdk.GoJsonTestsRoundTripJsonBoxOrImage(ctx, typed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	typedBox, ok := typedResult.AsGoJsonTestsJsonBox()
+	typedBox, ok := typedResult.AsJsonBox()
 	if !ok || typedBox.Payload != nil {
 		t.Fatalf("typed class union payload = %#v, %v; want JSON null", typedBox.Payload, ok)
 	}
@@ -176,7 +176,7 @@ func Test_canonical_json_class_union_uses_declared_field_codecs(t *testing.T) {
 		"typed": func() error {
 			_, err := baml_sdk.GoJsonTestsRoundTripJsonBoxOrImage(
 				ctx,
-				baml_sdk.NewImageOrGoJsonTestsJsonBoxFromGoJsonTestsJsonBox(box),
+				baml_sdk.NewImageOrJsonBoxFromJsonBox(box),
 			)
 			return err
 		},
@@ -279,7 +279,7 @@ func Test_canonical_json_rejects_extensions_before_dispatch(t *testing.T) {
 	}
 
 	box := baml_sdk.GoJsonTestsJsonBox{Payload: math.NaN(), List: []any{}, Mapping: map[string]any{}}
-	union := baml_sdk.NewImageOrGoJsonTestsJsonBoxFromGoJsonTestsJsonBox(box)
+	union := baml_sdk.NewImageOrJsonBoxFromJsonBox(box)
 	_, err := baml_sdk.GoJsonTestsRoundTripJsonBoxOrImage(ctx, union)
 	if err == nil || !strings.Contains(err.Error(), "non-finite") {
 		t.Fatalf("union -> class -> JSON error = %v", err)

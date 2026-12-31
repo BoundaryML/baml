@@ -21,9 +21,8 @@ inputs:
   install_args:
     description: |
       Space-separated list of tool names passed through to `mise install`,
-      restricting installation to just those tools (e.g. "github:rustwasm/wasm-pack"
-      for a wasm-pack-only job). If empty, every tool in mise.toml is
-      installed.
+      restricting installation to just those tools (e.g. "sccache direnv"
+      or "uv"). If empty, every tool in mise.toml is installed.
 
       Callers should pass the narrowest set their job actually uses —
       mise.toml has a lot of `cargo:*` entries (cargo-watch, ripgrep,

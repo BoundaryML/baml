@@ -18,10 +18,8 @@ workspace = true
 [dependencies]
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
+std_rawfs = { workspace = true }
 regex = { workspace = true }
-
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-walkdir = { workspace = true }
 
 [dev-dependencies]
 bex2_runtime = { workspace = true }

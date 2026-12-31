@@ -95,16 +95,16 @@ func Test_method_self_all_supported_positions_round_trip(t *testing.T) {
 		t.Fatalf("Alias() = %#v, %v, want %#v", got, err, value)
 	}
 
-	union := baml_sdk.NewStringOrMethodSelfEdgesMethodSelfEdgesFromMethodSelfEdgesMethodSelfEdges(value)
+	union := baml_sdk.NewMethodSelfEdgesOrStringFromMethodSelfEdges(value)
 	gotUnion, err := value.Union(ctx, union)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotValue, ok := gotUnion.AsMethodSelfEdgesMethodSelfEdges()
+	gotValue, ok := gotUnion.AsMethodSelfEdges()
 	if !ok || !reflect.DeepEqual(gotValue, value) {
 		t.Fatalf("Union(Self) = %#v, %v", gotValue, ok)
 	}
-	textUnion := baml_sdk.NewStringOrMethodSelfEdgesMethodSelfEdgesFromString("text")
+	textUnion := baml_sdk.NewMethodSelfEdgesOrStringFromString("text")
 	gotUnion, err = value.Union(ctx, textUnion)
 	if err != nil {
 		t.Fatal(err)

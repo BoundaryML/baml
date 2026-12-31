@@ -198,7 +198,7 @@ test "timezone_offset_rejects_mixed_signs" {
     }
 }
 
-// ─── ZonedDateTime: IANA identifiers (host timezone database) ────────────────
+// ─── ZonedDateTime: IANA identifiers (bundled timezone data) ────────────────
 
 test "zoned_parse_iana_annotation_resolves_offset" {
     // Winter: America/Los_Angeles is PST (-08:00).
