@@ -29,6 +29,7 @@ use crate::{
     output::{Command, CommandContext, Outcome},
     project_load::{PackageArg, Scope, Selected},
     reporter::Reporter,
+    util::until_exit,
 };
 
 mod package_name;
@@ -453,14 +454,15 @@ impl BridgeBuildArgs {
         }
         session.prime();
         let pkg_name = session.resolved.package.name.clone();
-        let (mut db, package, from) = (session.db, session.package, session.resolved.package.root);
+        let (db, package, from) = (session.db, session.package, session.resolved.package.root);
+        let mut db = until_exit(db);
         // `SourceFile` paths are canonicalized by `ProjectDatabase`. Canonicalize
         // the root too so Windows short paths and `\\?\` paths can be relativized.
         let from = from
             .canonicalize()
             .with_context(|| format!("failed to resolve project root {}", from.display()))?;
 
-        let source_files = package.files(&db).clone();
+        let source_files = package.files(&*db).clone();
         let diagnostics = baml_db::collect_diagnostics(&db);
         let errors: Vec<_> = diagnostics
             .iter()
@@ -484,8 +486,8 @@ impl BridgeBuildArgs {
                 let mut sources = HashMap::new();
                 let mut file_paths = HashMap::new();
                 for sf in &source_files {
-                    let file_id = sf.file_id(&db);
-                    sources.insert(file_id, sf.written_text(&db).to_string());
+                    let file_id = sf.file_id(&*db);
+                    sources.insert(file_id, sf.written_text(&*db).to_string());
                     file_paths.insert(file_id, db.file_location(*sf).to_path_buf());
                 }
                 let toml_path = from.join("baml.toml");
@@ -950,9 +952,10 @@ fn build_and_install_native_shared_libraries(
 ) -> Result<()> {
     let world = baml_db::CheckedWorld::collect(db, package)
         .map_err(|e| anyhow!("cannot build native shared library: {e}"))?;
-    let mut linked = world
+    let linked = world
         .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
         .map_err(|e| anyhow!("compilation failed: {e}"))?;
+    let mut linked = until_exit(linked);
     let plan = crate::boundary_manifest::plan_exports_with(&linked, None);
     let manifest = crate::boundary_manifest::manifest_json(&linked, &plan);
     let roots = baml_cranelift::CompileRoots {

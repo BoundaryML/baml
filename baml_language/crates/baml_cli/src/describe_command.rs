@@ -2,6 +2,7 @@
 
 use std::{
     io::{self, Write},
+    mem::ManuallyDrop,
     path::PathBuf,
 };
 
@@ -19,7 +20,7 @@ use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome, OutputFormat, Report, Style},
     project_session::ProjectSession,
-    util::{line_number_at_offset, relative_path},
+    util::{line_number_at_offset, relative_path, until_exit},
 };
 
 /// Describe BAML symbols and language concepts.
@@ -124,7 +125,7 @@ impl Default for DescribeOptions {
 }
 
 pub(crate) struct DescribeReport {
-    db: ProjectDatabase,
+    db: ManuallyDrop<ProjectDatabase>,
     root: PathBuf,
     limit: Option<usize>,
     options: DescribeOptions,
@@ -683,7 +684,7 @@ impl Command for DescribeArgs {
         let (found, status) = self.find(&db, package, name, json)?;
         Ok(Outcome::new(
             DescribeReport {
-                db,
+                db: until_exit(db),
                 root,
                 limit: self.limit.map(usize::from),
                 options,
@@ -1066,7 +1067,7 @@ impl DescribeArgs {
 
         Ok(Outcome::new(
             DescribeReport {
-                db,
+                db: until_exit(db),
                 root: display_root,
                 limit: self.limit.map(usize::from),
                 options,
@@ -1105,7 +1106,7 @@ impl DescribeArgs {
         let (found, status) = self.find(&db, package, name, json)?;
         Ok(Some(Outcome::new(
             DescribeReport {
-                db,
+                db: until_exit(db),
                 root,
                 limit: self.limit.map(usize::from),
                 options,
