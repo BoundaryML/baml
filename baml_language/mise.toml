@@ -48,18 +48,6 @@ description = "Run cargo stow"
 run = "cargo run -p cargo-stow -- stow --fix"
 sources = ["**/*.rs", "**/Cargo.toml"]
 
-[tasks.size-gate]
-description = "Check artifact sizes against baseline"
-run = "cargo run -p cargo-size-gate -- size-gate check"
-
-[tasks.size-gate-update]
-description = "Adopt the latest CI-measured sizes from main as the baseline (no rebuild)"
-run = "cargo run -p cargo-size-gate -- size-gate bake --branch main"
-
-[tasks.size-gate-record]
-description = "Record a new size baseline by building locally (bootstrap a brand-new platform)"
-run = "cargo run -p cargo-size-gate -- size-gate record"
-
 [tasks.insta-update]
 description = "Run all snapshot tests with INSTA_UPDATE=always"
 env = { INSTA_UPDATE = "always" }
