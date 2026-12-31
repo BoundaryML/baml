@@ -673,7 +673,6 @@ pub enum ActiveWait {
     /// Waiting for semaphore slots or `baml.sync.atomic` keys.
     Admission {
         ticket: Arc<Ticket>,
-        shielded: bool,
     },
     FinalizerQueue,
     FinalizerEpoch {

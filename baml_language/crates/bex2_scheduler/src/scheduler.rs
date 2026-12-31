@@ -2027,13 +2027,9 @@ impl BexScheduler {
             let needs = Need::slots(semaphores);
             let ticket = self.admissions.request(needs, child, child_gen);
             child_ref.admission = Some(Arc::clone(&ticket));
-            let ready = || ticket.is_granted() || unsafe { (*child).is_cancelled() };
-            while !ready() {
-                let wait = ActiveWait::Admission {
-                    ticket: Arc::clone(&ticket),
-                    shielded: false,
-                };
-                if self.park_unless(child, wait, ready) {
+            if !ticket.is_granted() {
+                child_ref.active_wait = ActiveWait::Admission { ticket };
+                if let StepNext::YieldToScheduler = self.drive_wait(slot, worker, child) {
                     return future_val;
                 }
             }
@@ -2061,7 +2057,7 @@ impl BexScheduler {
             if !matches!(t.active_wait, ActiveWait::None) {
                 match self.resolve_active_wait(slot, worker, task) {
                     WaitResolution::Resume => {}
-                    WaitResolution::ReParked | WaitResolution::FinishedCancelled => return,
+                    WaitResolution::ReParked => return,
                 }
             }
 
@@ -2414,9 +2410,6 @@ impl BexScheduler {
                     StepNext::YieldToScheduler => WaitResolution::ReParked,
                 }
             }
-            ActiveWait::Admission { ticket, shielded } => {
-                self.wait_for_admission(slot, worker, task, &ticket, shielded)
-            }
             ActiveWait::FinalizerQueue => {
                 self.finalizers
                     .parked_on_queue
@@ -2459,7 +2452,7 @@ impl BexScheduler {
                 }
             }
             ActiveWait::Channel { timer } => self.wait_on_channel(slot, worker, task, timer),
-            wait @ ActiveWait::Sleep { .. } => {
+            wait @ (ActiveWait::Sleep { .. } | ActiveWait::Admission { .. }) => {
                 t.active_wait = wait;
                 match self.drive_wait(slot, worker, task) {
                     StepNext::ContinueSameTask => WaitResolution::Resume,
@@ -2537,6 +2530,16 @@ impl BexScheduler {
                     None
                 }
             }
+            ActiveWait::Admission { ticket } => {
+                if ticket.is_granted() {
+                    Some(WaitEnd::Value(Value::NULL))
+                } else if interrupted {
+                    self.wake_tasks(self.admissions.release(ticket));
+                    Some(WaitEnd::Cancelled)
+                } else {
+                    None
+                }
+            }
             _ => unreachable!("not driven yet"),
         }
     }
@@ -2553,6 +2556,9 @@ impl BexScheduler {
             self.cancel_timer(timer);
         }
         match end {
+            // It waited for its semaphores. `run_task_step` starts it, or
+            // completes it if it is cancelled.
+            _ if !t.has_started => {}
             // SAFETY: `task` has a valid `SwitchFrame`.
             WaitEnd::Value(value) => unsafe { t.set_switch_frame_result(value) },
             WaitEnd::Cancelled => Self::set_task_cancelled_exception(worker, task),
@@ -2656,9 +2662,7 @@ impl BexScheduler {
                 self.yield_run_item(RunItem::from_bex_task(task));
                 return StepNext::YieldToScheduler;
             }
-            PARK_OP_ATOMIC_WAIT | PARK_OP_SEMAPHORE_WAIT => {
-                return self.handle_admission_wait(slot, worker, task);
-            }
+            PARK_OP_ATOMIC_WAIT | PARK_OP_SEMAPHORE_WAIT => Self::start_admission_wait(t),
             PARK_OP_FINALIZER_NEXT => return self.handle_finalizer_next(task),
             PARK_OP_COLLECT_GARBAGE => return self.handle_collect_garbage(slot, worker, task),
             PARK_OP_CHANNEL_WAIT => return self.handle_channel_wait(slot, worker, task),
@@ -2878,9 +2882,7 @@ impl BexScheduler {
             t.set_state(TASK_RUNNABLE, Ordering::Release);
             return match self.resolve_active_wait(slot, worker, task) {
                 WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
+                WaitResolution::Resume => StepNext::ContinueSameTask,
             };
         }
 
@@ -2889,9 +2891,7 @@ impl BexScheduler {
         } else {
             match self.resolve_active_wait(slot, worker, task) {
                 WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
+                WaitResolution::Resume => StepNext::ContinueSameTask,
             }
         }
     }
@@ -3347,65 +3347,12 @@ impl BexScheduler {
 
     /// Waits for the ticket in `park_val0`: that of a `Permit`, or one that
     /// `baml.sync._enter` returned.
-    fn handle_admission_wait(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-    ) -> StepNext {
-        // SAFETY: Exclusive runnable ownership of `task`.
-        let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let held = std::mem::replace(&mut t.park_val0, Value::NULL);
-        let Some(ticket) = extract_rust_handle_arc(held).or_else(|| extract_permit_ticket(held))
-        else {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_result(Value::NULL) };
-            return StepNext::ContinueSameTask;
-        };
-        self.wait_for_admission(slot, worker, task, &ticket, shielded)
-            .into()
-    }
-
-    /// Parks `task` until `ticket` is granted. A grant beats a cancellation,
-    /// unless the task has not started: then the cancellation wins, and the task
-    /// gives back its ticket as it is torn down.
-    fn wait_for_admission(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        ticket: &Arc<Ticket>,
-        shielded: bool,
-    ) -> WaitResolution {
-        // SAFETY: Exclusive runnable ownership of `task`.
-        let t = unsafe { &mut *task };
-        let interrupted = || self.must_stop(task, shielded);
-        loop {
-            if !t.has_started && interrupted() {
-                self.cancel_unstarted_task(slot, worker, task);
-                return WaitResolution::FinishedCancelled;
-            }
-            if ticket.is_granted() {
-                if t.has_started {
-                    // SAFETY: `task` has a valid `SwitchFrame`.
-                    unsafe { t.set_switch_frame_result(Value::NULL) };
-                }
-                return WaitResolution::Resume;
-            }
-            if interrupted() {
-                self.wake_tasks(self.admissions.release(ticket));
-                Self::set_task_cancelled_exception(worker, task);
-                return WaitResolution::Resume;
-            }
-            let wait = ActiveWait::Admission {
-                ticket: Arc::clone(ticket),
-                shielded,
-            };
-            if self.park_unless(task, wait, || ticket.is_granted() || interrupted()) {
-                return WaitResolution::ReParked;
-            }
-        }
+    fn start_admission_wait(t: &mut BexTask) -> Result<ActiveWait, WaitEnd> {
+        let held = std::mem::take(&mut t.park_val0);
+        extract_rust_handle_arc(held)
+            .or_else(|| extract_permit_ticket(held))
+            .map(|ticket| ActiveWait::Admission { ticket })
+            .ok_or(WaitEnd::Value(Value::NULL))
     }
 
     fn must_stop(&self, task: *mut BexTask, shielded: bool) -> bool {
@@ -3700,7 +3647,6 @@ pub fn wake_waiting(state: &TaskState, task_gen: u32) -> bool {
 enum WaitResolution {
     Resume,
     ReParked,
-    FinishedCancelled,
 }
 
 enum StepNext {
@@ -3712,7 +3658,7 @@ impl From<WaitResolution> for StepNext {
     fn from(resolution: WaitResolution) -> Self {
         match resolution {
             WaitResolution::ReParked => Self::YieldToScheduler,
-            WaitResolution::Resume | WaitResolution::FinishedCancelled => Self::ContinueSameTask,
+            WaitResolution::Resume => Self::ContinueSameTask,
         }
     }
 }
