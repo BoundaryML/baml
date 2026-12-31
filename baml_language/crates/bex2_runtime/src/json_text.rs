@@ -197,14 +197,11 @@ impl<'t> Scanner<'t> {
         let mut out = String::new();
         loop {
             let rest = &self.text.as_bytes()[self.pos..];
-            let Some(run) = rest
-                .iter()
-                .position(|&b| b == b'"' || b == b'\\' || b < 0x20)
-            else {
+            let run = plain_prefix(rest);
+            let Some(&stop) = rest.get(run) else {
                 self.pos = self.text.len();
                 return self.err(EOF_STRING);
             };
-            let stop = rest[run];
             let chunk = &self.text[start..self.pos + run];
             self.pos += run + 1;
             match stop {
@@ -408,6 +405,29 @@ impl<'t> Scanner<'t> {
         let mut bad = Vec::new();
         self.node(&mut bad).ok().filter(|_| bad.is_empty())
     }
+}
+
+/// How many bytes come before a quote, a backslash or a control byte.
+fn plain_prefix(bytes: &[u8]) -> usize {
+    const ONES: u64 = u64::MAX / 255;
+    const HIGHS: u64 = ONES << 7;
+    let (chunks, rest) = bytes.as_chunks::<8>();
+    for (i, chunk) in chunks.iter().enumerate() {
+        let word = u64::from_le_bytes(*chunk);
+        let quote = word ^ (ONES * u64::from(b'"'));
+        let slash = word ^ (ONES * u64::from(b'\\'));
+        // Marks the high bit of each byte to stop at. A borrow can mark bytes
+        // after the first one wrongly, but only the first counts.
+        let stops = (word.wrapping_sub(ONES * 0x20) & !word
+            | quote.wrapping_sub(ONES) & !quote
+            | slash.wrapping_sub(ONES) & !slash)
+            & HIGHS;
+        if stops != 0 {
+            return i * 8 + stops.trailing_zeros() as usize / 8;
+        }
+    }
+    let stops = |&b: &u8| b < 0x20 || b == b'"' || b == b'\\';
+    chunks.len() * 8 + rest.iter().position(stops).unwrap_or(rest.len())
 }
 
 /// Keeps one entry per key: the last value, where the key first stood.
@@ -629,6 +649,21 @@ mod tests {
                 }
             }
             check(&text);
+        }
+    }
+
+    #[test]
+    fn strings_stop_at_the_same_byte_at_every_offset() {
+        for stop in [
+            "\"", "\\n", "\x1f", "\0", "\x7f", "\u{a0}", "ÿ", "!", "[", "]", " ",
+        ] {
+            for before in 0..20 {
+                for after in 0..10 {
+                    let (before, after) = ("a".repeat(before), "é\"".repeat(after));
+                    check(&format!("\"{before}{stop}{after}\""));
+                    check(&format!("\"{before}{stop}{after}"));
+                }
+            }
         }
     }
 
