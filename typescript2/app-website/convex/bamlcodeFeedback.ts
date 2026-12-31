@@ -14,11 +14,10 @@ const COOLDOWN_MS = 5 * 1000; // min gap between submissions
 
 // Control characters to strip. Built from escaped strings so no literal control
 // bytes appear in the source. CTRL_KEEP_NL preserves newlines and tabs.
-const CTRL_KEEP_NL = new RegExp(
-  '[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]',
-  'g',
-);
-const CTRL_ALL = new RegExp('[\\u0000-\\u001F\\u007F]', 'g');
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally strips control characters from input
+const CTRL_KEEP_NL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally strips control characters from input
+const CTRL_ALL = /[\u0000-\u001F\u007F]/g;
 
 // Strip HTML and control characters, then trim. `keepNewlines` preserves line
 // breaks in the feedback body; names/emails collapse to a single line.
@@ -36,9 +35,9 @@ function clean(input: string, keepNewlines = false): string {
 
 export const submit = mutation({
   args: {
+    email: v.optional(v.string()),
     feedback: v.string(),
     name: v.optional(v.string()),
-    email: v.optional(v.string()),
     slug: v.optional(v.string()),
     // Hidden honeypot: real users never fill it; bots often do.
     website: v.optional(v.string()),
@@ -72,11 +71,11 @@ export const submit = mutation({
     }
 
     await ctx.db.insert('bamlcodeFeedback', {
+      createdAt: Date.now(),
+      email: email && email.length > 0 ? email : undefined,
       feedback,
       name: name && name.length > 0 ? name : undefined,
-      email: email && email.length > 0 ? email : undefined,
       slug: args.slug,
-      createdAt: Date.now(),
     });
     return { ok: true };
   },

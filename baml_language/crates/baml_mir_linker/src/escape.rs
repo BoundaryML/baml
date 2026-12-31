@@ -22,21 +22,20 @@
 
 use std::{convert::Infallible, ops::ControlFlow};
 
-use baml_base::LangPackage;
 use baml_bcu::{
-    FuncId, FuncKey, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
+    FuncId, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
-        AggregateKind, BuiltinEscapeEffect, BuiltinKind, CellId, Constant, HeapEscapeEffect,
-        HeapEscapeReturn, IndexKind, IntrinsicOp, Local, MirFunctionBody, MirFunctionKind,
-        MirVisitor, Operand, Place, PlaceUse, RuntimeTy, Rvalue, StatementKind, Terminator,
-        builtin_escape_effect,
+        AggregateKind, BasicBlock, BlockId, BuiltinKind, CallEscapeEffect, CellId, Constant,
+        HeapEscapeEffect, HeapEscapeReturn, IndexKind, IntrinsicOp, Local, MirFunction,
+        MirFunctionBody, MirFunctionKind, MirVisitor, NATIVE_ESCAPE_EFFECTS, Operand, Place,
+        PlaceUse, RuntimeTy, Rvalue, StatementKind, Terminator, passes::count_local_defs,
     },
 };
 use baml_type::Literal;
 
 use crate::{
     optimize::{Liveness, for_each_read_local_in_statement, predecessors},
-    types::{LinkedMirProgram, LinkedPackage, PackageIdx, PackageKind},
+    types::{LinkedMirProgram, PackageIdx},
 };
 
 /// How far an object can travel from the invocation that names it. Ordered:
@@ -58,6 +57,18 @@ pub enum EscapeState {
 /// parameters it holds as a bit mask.
 pub const MASKED_PARAMS: usize = 64;
 
+/// How much of a value may become reachable from another thread. Ordered:
+/// each covers the ones before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Shared {
+    #[default]
+    Nothing,
+    /// Something the value holds.
+    Contents,
+    /// The value, and all it holds with it.
+    Whole,
+}
+
 /// What a function does with one argument and everything reachable from it.
 ///
 /// A flow says that the argument meets its target, not at what depth: the
@@ -65,8 +76,8 @@ pub const MASKED_PARAMS: usize = 64;
 /// a flow therefore merges every level of both sides before joining them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ParamFlow {
-    /// Part of the argument may become reachable from another thread.
-    pub leaks: bool,
+    /// What of the argument may become reachable from another thread.
+    pub leaks: Shared,
     /// The result and the argument may share an object.
     pub to_return: bool,
     /// One object may sit at several depths of the argument: the caller must
@@ -83,10 +94,10 @@ pub struct ParamFlow {
 pub struct FnEscapeSummary {
     /// One entry per parameter.
     pub params: Box<[ParamFlow]>,
-    /// The result may hold an object that is not fresh: one from a global, an
-    /// unknown call, or another thread. An argument flowing to the result is
-    /// [`ParamFlow::to_return`] instead.
-    pub returns_shared: bool,
+    /// What of the result may be an object that is not fresh: one from a
+    /// global, an unknown call, or another thread. An argument flowing to the
+    /// result is [`ParamFlow::to_return`] instead.
+    pub returns_shared: Shared,
     /// [`ParamFlow::levels_merged`], for the result.
     pub result_levels_merged: bool,
 }
@@ -97,7 +108,7 @@ impl FnEscapeSummary {
     fn bottom(arity: usize) -> Self {
         Self {
             params: vec![ParamFlow::default(); arity].into_boxed_slice(),
-            returns_shared: false,
+            returns_shared: Shared::Nothing,
             result_levels_merged: false,
         }
     }
@@ -110,23 +121,26 @@ impl FnEscapeSummary {
                 .iter()
                 .zip(other.params.iter())
                 .map(|(a, b)| ParamFlow {
-                    leaks: a.leaks | b.leaks,
+                    leaks: a.leaks.max(b.leaks),
                     to_return: a.to_return | b.to_return,
                     levels_merged: a.levels_merged | b.levels_merged,
                     into_params: a.into_params | b.into_params,
                 })
                 .collect(),
-            returns_shared: self.returns_shared | other.returns_shared,
+            returns_shared: self.returns_shared.max(other.returns_shared),
             result_levels_merged: self.result_levels_merged | other.result_levels_merged,
         }
     }
 }
 
-/// Program-level facts the per-body analysis reads: builtin effects, and a
-/// summary for every source function.
+/// Program-level facts the per-body analysis reads: what a call of each
+/// function does with its arguments.
 pub struct ProgramEscape {
-    equals_driver: Option<FuncId>,
-    builtin_effects: Vec<Option<&'static BuiltinEscapeEffect>>,
+    /// The effect of each function that is one operation: a function written
+    /// in Rust, and one whose body only runs a heap op on its parameters. More
+    /// precise than a summary, which says nothing about types, depths, or the
+    /// caller's key types.
+    effects: Vec<Option<CallEscapeEffect>>,
     summaries: Vec<Option<FnEscapeSummary>>,
 }
 
@@ -138,12 +152,12 @@ impl ProgramEscape {
         escape
     }
 
-    /// The builtin effects of `program`, and no summaries: every call to a
-    /// source function is opaque until [`Self::summarize`] runs.
+    /// The effects of the functions `program` has from Rust, and no summaries:
+    /// every call to a source function is opaque until [`Self::summarize`]
+    /// runs.
     pub(crate) fn without_summaries(program: &LinkedMirProgram) -> Self {
         Self {
-            equals_driver: equals_driver(&program.packages, &program.funcs),
-            builtin_effects: program
+            effects: program
                 .funcs
                 .iter()
                 .map(|(_, lf)| match &lf.body.kind {
@@ -151,7 +165,10 @@ impl ProgramEscape {
                         kind: BuiltinKind::Vm,
                         native_key__vm_only: Some(key),
                         ..
-                    } => builtin_escape_effect(key, &[]),
+                    } => NATIVE_ESCAPE_EFFECTS
+                        .iter()
+                        .find(|(name, _)| name == key)
+                        .map(|&(_, effect)| effect),
                     _ => None,
                 })
                 .collect(),
@@ -174,12 +191,20 @@ impl ProgramEscape {
         self.summaries = vec![None; funcs.len()];
         let graph = CallGraph::new(funcs);
         for mut component in graph.components() {
+            // A function that never calls itself reads only settled summaries.
+            let recursive = match component[..] {
+                [only] => graph.edges[only].contains(&only),
+                _ => true,
+            };
             component.retain(|&fid| {
                 let (pkg, func) = &funcs[fid];
                 is_final(*pkg)
                     && matches!(&func.body.kind, MirFunctionKind::Bytecode(body) if !body.blocks.is_empty())
             });
             for &fid in &component {
+                if let Some(effect) = single_op_effect(&funcs[fid].1.body) {
+                    self.effects[fid] = Some(effect);
+                }
                 self.summaries[fid] = Some(FnEscapeSummary::bottom(funcs[fid].1.body.arity));
             }
             // Summaries only grow, and each is bounded by its arity, so this
@@ -199,7 +224,7 @@ impl ProgramEscape {
                         changed = true;
                     }
                 }
-                if !changed {
+                if !changed || !recursive {
                     break;
                 }
             }
@@ -219,7 +244,11 @@ impl ProgramEscape {
         body: &MirFunctionBody,
         arity: usize,
     ) -> EscapeFacts {
-        let types = LocalTypes { type_defs, body };
+        let types = LocalTypes {
+            type_defs,
+            body,
+            arity,
+        };
         let mut graph = Graph::new(body.locals.len(), &types);
 
         // The return place outlives the invocation.
@@ -283,13 +312,12 @@ impl ProgramEscape {
                 let positional = !has_trace;
                 let values = args.get(*ntypeargs..).unwrap_or_default();
                 let fid = static_callee_id(callee);
-                if positional && self.compares_against_immutable(types, fid, values) {
-                    // Reads both operands; the result is a bool.
-                } else if let Some(effect) = fid
-                    .and_then(|f| self.builtin_effects.get(f.as_usize()).copied().flatten())
-                    .filter(|effect| positional && matches_builtin(types, effect, values))
+                if let Some(CallEscapeEffect { effect, .. }) = fid
+                    .filter(|_| positional)
+                    .and_then(|fid| self.effects.get(fid.as_usize()).copied().flatten())
+                    .filter(|call| effect_applies(types, call.effect, call.arity, values))
                 {
-                    let result = graph.apply_effect(effect.effect, values);
+                    let result = graph.apply_effect(effect, values);
                     graph.write(destination, result);
                 } else if let Some(summary) = fid
                     .filter(|_| positional)
@@ -324,7 +352,7 @@ impl ProgramEscape {
                     graph.leak(arg);
                 }
                 if let Some(effect) = op.escape_effect()
-                    && matches_heap_effect(types, effect, op.value_arity(), args)
+                    && effect_applies(types, effect, op.value_arity(), args)
                 {
                     let result = graph.apply_effect(effect, args);
                     graph.write(destination, result);
@@ -344,37 +372,68 @@ impl ProgramEscape {
             }
         }
     }
-
-    fn compares_against_immutable(
-        &self,
-        types: &LocalTypes<'_>,
-        fid: Option<FuncId>,
-        values: &[Operand],
-    ) -> bool {
-        fid.is_some()
-            && fid == self.equals_driver
-            && values.len() == 2
-            && values.iter().any(|value| match value {
-                Operand::Constant(Constant::GlobalItem(_)) => false,
-                Operand::Constant(_) => true,
-                Operand::Copy(place) | Operand::Move(place) => types.immutable(place),
-            })
-    }
 }
 
-/// `baml.ops.equals_equals`, whose effect depends on its operands.
-fn equals_driver(packages: &[LinkedPackage], funcs: &[(PackageIdx, LocalFunc)]) -> Option<FuncId> {
-    let baml_pkg = packages
-        .iter()
-        .find(|p| p.kind == PackageKind::Language(LangPackage::Baml))?;
-    baml_pkg.func_range.clone().find_map(|fid_raw| {
-        let (_, lf) = &funcs[fid_raw as usize];
-        let FuncKey::Free(wire) = &lf.key else {
-            return None;
-        };
-        let ns = wire.namespace();
-        (ns.len() == 1 && ns[0].as_str() == "ops" && wire.name().as_str() == "equals_equals")
-            .then(|| FuncId::new(fid_raw))
+/// The effect of a function whose whole body runs one heap op on its
+/// parameters, in order, and returns the result: calling it is running the op.
+fn single_op_effect(func: &MirFunction) -> Option<CallEscapeEffect> {
+    let MirFunctionKind::Bytecode(body) = &func.kind else {
+        return None;
+    };
+    let returns = |block: BlockId| {
+        let block = &body.blocks[block.0];
+        block.statements.is_empty() && matches!(block.terminator, Some(Terminator::Return))
+    };
+    let BasicBlock {
+        statements,
+        terminator,
+        unwind: None,
+        ..
+    } = body.blocks.get(body.entry.0)?
+    else {
+        return None;
+    };
+    let (effect, destination, args) = match (&statements[..], terminator.as_ref()?) {
+        (
+            [],
+            Terminator::HeapCall {
+                op,
+                type_args,
+                args,
+                destination,
+                target,
+                unwind: None,
+                ..
+            },
+        ) if type_args.is_empty() && returns(*target) => (op.escape_effect()?, destination, args),
+        ([statement], end) => {
+            let StatementKind::Assign {
+                destination,
+                value: Rvalue::Heap { op, args },
+            } = &statement.kind
+            else {
+                return None;
+            };
+            let ends = match end {
+                Terminator::Return => true,
+                Terminator::Goto { target } => returns(*target),
+                _ => false,
+            };
+            ends.then_some((op.escape_effect()?, destination, args))?
+        }
+        _ => return None,
+    };
+    let on_parameters = args.len() == func.arity
+        && args.iter().enumerate().all(|(index, arg)| {
+            let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = arg
+            else {
+                return false;
+            };
+            local.0 == index + 1 && !body.locals[local.0].is_captured
+        });
+    (on_parameters && *destination == Place::Local(Local(0))).then_some(CallEscapeEffect {
+        arity: func.arity,
+        effect,
     })
 }
 
@@ -618,10 +677,17 @@ impl EscapeFacts {
             self.chain(node)
                 .fold(0, |mask, node| mask | self.params[node])
         });
-        let returns_shared = returned.is_some_and(|node| {
-            self.chain(node)
-                .any(|node| self.sink[node] == EscapeState::Global)
-        });
+        // A node passes what it shares down to its contents.
+        let shared = |node: usize| {
+            let is_shared = |node: usize| self.sink[node] == EscapeState::Global;
+            if is_shared(node) {
+                Shared::Whole
+            } else if self.chain(node).any(is_shared) {
+                Shared::Contents
+            } else {
+                Shared::Nothing
+            }
+        };
         let param_nodes: Vec<Option<usize>> = (1..=arity)
             .map(|param| self.local_node.get(param).copied())
             .collect();
@@ -646,7 +712,7 @@ impl EscapeFacts {
                 };
                 if index >= MASKED_PARAMS {
                     return ParamFlow {
-                        leaks: true,
+                        leaks: Shared::Whole,
                         to_return: true,
                         levels_merged: true,
                         into_params: 0,
@@ -654,9 +720,7 @@ impl EscapeFacts {
                 }
                 let bit = 1u64 << index;
                 ParamFlow {
-                    leaks: self
-                        .chain(node)
-                        .any(|node| self.sink[node] == EscapeState::Global),
+                    leaks: shared(node),
                     to_return: returned_params & bit != 0,
                     levels_merged: self.levels_merged(node),
                     into_params: held
@@ -670,7 +734,7 @@ impl EscapeFacts {
             .collect();
         FnEscapeSummary {
             params,
-            returns_shared,
+            returns_shared: returned.map_or(Shared::Nothing, shared),
             result_levels_merged: returned.is_some_and(|node| self.levels_merged(node)),
         }
     }
@@ -778,37 +842,32 @@ fn static_callee_id(callee: &Operand) -> Option<FuncId> {
     }
 }
 
-fn matches_builtin(types: &LocalTypes<'_>, effect: &BuiltinEscapeEffect, args: &[Operand]) -> bool {
-    let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
-        return false;
-    };
-    args.len() == effect.arity
-        && (!effect.effect.compares_keys || types.primitive_map_keys(receiver))
-}
-
-fn matches_heap_effect(
+/// Whether `effect` says all an operation does with `args`: one that compares
+/// keys or arguments may run user code, unless their types rule that out.
+fn effect_applies(
     types: &LocalTypes<'_>,
     effect: HeapEscapeEffect,
     arity: usize,
     args: &[Operand],
 ) -> bool {
-    if args.len() != arity || args.is_empty() {
+    if args.len() != arity {
         return false;
     }
-    if effect.compares_keys {
-        let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
-            return false;
-        };
-        if !types.primitive_map_keys(receiver) {
-            return false;
-        }
-    }
-    true
+    let Some(receiver) = args.first() else {
+        return false;
+    };
+    let compares_plain_keys = || match receiver {
+        Operand::Copy(receiver) | Operand::Move(receiver) => types.primitive_map_keys(receiver),
+        Operand::Constant(_) => false,
+    };
+    (!effect.compares_keys || compares_plain_keys())
+        && (!effect.compares_args || args.iter().any(|arg| types.immutable_operand(arg)))
 }
 
 struct LocalTypes<'a> {
     type_defs: &'a [(PackageIdx, LocalTypeDef)],
     body: &'a MirFunctionBody,
+    arity: usize,
 }
 
 impl<'a> LocalTypes<'a> {
@@ -859,6 +918,55 @@ impl<'a> LocalTypes<'a> {
             },
             Place::Capture(_) | Place::Deref(CellId::Capture(_)) => false,
         }
+    }
+
+    /// Whether `operand` is a value that cannot change, by its type or by
+    /// that of the value its local was widened from.
+    fn immutable_operand(&self, operand: &Operand) -> bool {
+        let mut operand = operand;
+        // Each step follows a local's only definition: more steps than locals
+        // would be a loop of copies.
+        for _ in 0..=self.body.locals.len() {
+            let place = match operand {
+                Operand::Constant(constant) => {
+                    return !matches!(constant, Constant::GlobalItem(_));
+                }
+                Operand::Copy(place) | Operand::Move(place) => place,
+            };
+            if self.immutable(place) {
+                return true;
+            }
+            let Place::Local(local) = place else {
+                return false;
+            };
+            let Some(source) = self.only_source(*local) else {
+                return false;
+            };
+            operand = source;
+        }
+        false
+    }
+
+    /// The value `local` always holds, when it is a copy of one: `local` has
+    /// one definition, a plain copy or a change of type.
+    fn only_source(&self, local: Local) -> Option<&'a Operand> {
+        if local.0 <= self.arity
+            || self.body.locals[local.0].is_captured
+            || count_local_defs(self.body)[local.0] != 1
+        {
+            return None;
+        }
+        self.body
+            .blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .find_map(|statement| match &statement.kind {
+                StatementKind::Assign {
+                    destination: Place::Local(assigned),
+                    value: Rvalue::Use(source) | Rvalue::Widen(source) | Rvalue::Narrow(source),
+                } if *assigned == local => Some(source),
+                _ => None,
+            })
     }
 
     fn primitive_map_keys(&self, place: &Place) -> bool {
@@ -961,6 +1069,15 @@ impl<'a> Graph<'a> {
     fn mark(&mut self, node: usize, state: EscapeState) {
         let root = self.find(node);
         self.sink[root] = self.sink[root].max(state);
+    }
+
+    fn share(&mut self, node: usize, shared: Shared) {
+        let node = match shared {
+            Shared::Nothing => return,
+            Shared::Contents => self.contents_of(Some(node)),
+            Shared::Whole => node,
+        };
+        self.mark(node, EscapeState::Global);
     }
 
     fn contents_of(&mut self, node: Option<usize>) -> usize {
@@ -1070,11 +1187,8 @@ impl<'a> Graph<'a> {
         destination: &Place,
     ) {
         let nodes: Vec<Option<usize>> = values.iter().map(|value| self.operand(value)).collect();
-        let result = if summary.returns_shared {
-            self.shared()
-        } else {
-            self.fresh()
-        };
+        let result = self.fresh();
+        self.share(result, summary.returns_shared);
         if summary.result_levels_merged {
             self.collapse(result);
         }
@@ -1082,9 +1196,7 @@ impl<'a> Graph<'a> {
             let Some(node) = node else {
                 continue;
             };
-            if flow.leaks {
-                self.mark(node, EscapeState::Global);
-            }
+            self.share(node, flow.leaks);
             if flow.levels_merged {
                 self.collapse(node);
             }
@@ -1116,7 +1228,7 @@ impl<'a> Graph<'a> {
                 let value = self.rvalue(value);
                 self.write(destination, value);
             }
-            StatementKind::Drop(_) | StatementKind::Nop => {}
+            StatementKind::Nop => {}
             StatementKind::FreshCell { local, .. } => {
                 self.mark(local.0, EscapeState::Global);
             }
@@ -1209,7 +1321,7 @@ impl<'a> Graph<'a> {
             | Rvalue::TraceHookSettings { .. } => Some(self.shared()),
             Rvalue::Heap { op, args } => {
                 if let Some(effect) = op.escape_effect()
-                    && matches_heap_effect(self.types, effect, op.value_arity(), args)
+                    && effect_applies(self.types, effect, op.value_arity(), args)
                 {
                     self.apply_effect(effect, args)
                 } else {
@@ -1349,7 +1461,7 @@ mod tests {
         },
     };
 
-    use super::{EscapeState, ProgramEscape, Release};
+    use super::{EscapeState, ProgramEscape, Release, Shared};
     use crate::{
         LinkedMirProgram,
         testing::{
@@ -1579,9 +1691,18 @@ mod tests {
         );
         let program = program(vec![caller]);
         let escape = ProgramEscape::analyze(&program);
-        assert!(escape.summary(PING).expect("summarized").params[0].leaks);
-        assert!(escape.summary(PONG).expect("summarized").params[0].leaks);
-        assert!(!escape.summary(KEEP).expect("summarized").params[0].leaks);
+        assert_eq!(
+            escape.summary(PING).expect("summarized").params[0].leaks,
+            Shared::Whole
+        );
+        assert_eq!(
+            escape.summary(PONG).expect("summarized").params[0].leaks,
+            Shared::Whole
+        );
+        assert_eq!(
+            escape.summary(KEEP).expect("summarized").params[0].leaks,
+            Shared::Nothing
+        );
         assert_eq!(
             states(&program, 6, &[1]),
             vec![(EscapeState::Global, false)]
@@ -1911,7 +2032,7 @@ mod tests {
         let program = linked_program("escape_test", Vec::new(), Vec::new(), vec![wide]);
         let escape = ProgramEscape::analyze(&program);
         let summary = escape.summary(FuncId::new(0)).expect("summarized");
-        assert!(summary.params[0].leaks);
+        assert_eq!(summary.params[0].leaks, Shared::Whole);
     }
 
     #[test]
@@ -1936,6 +2057,70 @@ mod tests {
         assert!(!summarized(false));
     }
 
+    /// `f(xs) { GLOBAL = xs[0] }` shares what its argument holds, and `f(xs) {
+    /// GLOBAL = xs }` the argument too.
+    #[test]
+    fn a_leaked_element_does_not_share_its_array() {
+        let leaks = |leaked: Operand| {
+            let leaker = func(
+                free("leaker"),
+                bytecode(
+                    1,
+                    body(
+                        vec![
+                            tmp(RuntimeTy::Null),
+                            named("xs", nested()),
+                            named("i", RuntimeTy::Int),
+                        ],
+                        vec![block(
+                            0,
+                            vec![
+                                assign(2, Rvalue::Use(int(0))),
+                                stmt(StatementKind::StoreGlobal {
+                                    global: GlobalId::new(0),
+                                    value: leaked,
+                                }),
+                            ],
+                            Terminator::Return,
+                        )],
+                    ),
+                ),
+            );
+            // main() { inner = []; outer = [inner]; leaker(outer) }
+            let main = func(
+                free("main"),
+                bytecode(
+                    0,
+                    body(
+                        vec![
+                            tmp(RuntimeTy::Null),
+                            named("inner", list()),
+                            named("outer", nested()),
+                        ],
+                        vec![
+                            block(
+                                0,
+                                vec![
+                                    assign(1, new_array()),
+                                    assign(2, Rvalue::Array(TyTemplate::Int, vec![copy(1)])),
+                                ],
+                                call(FuncId::new(1), vec![copy(2)], 0, 1),
+                            ),
+                            ret(1),
+                        ],
+                    ),
+                ),
+            );
+            let program = linked_program("escape_test", Vec::new(), Vec::new(), vec![main, leaker]);
+            thread_local(&program, 0, &[1, 2])
+        };
+        assert_eq!(
+            leaks(Operand::Copy(index(Place::Local(Local(1)), 2))),
+            vec![false, true]
+        );
+        assert_eq!(leaks(copy(1)), vec![false, false]);
+    }
+
     /// A pruned body is empty, which says nothing about what the function does.
     #[test]
     fn a_pruned_callee_stays_opaque() {
@@ -1946,7 +2131,10 @@ mod tests {
         let escape = ProgramEscape::analyze(&program);
         assert!(escape.summary(LEAK).is_none());
         // `pong` calls it.
-        assert!(escape.summary(PONG).expect("summarized").params[0].leaks);
+        assert_eq!(
+            escape.summary(PONG).expect("summarized").params[0].leaks,
+            Shared::Whole
+        );
     }
 
     /// The class of a mounted package is a stub that does not say it has a
@@ -2036,7 +2224,10 @@ mod tests {
             let program = linked_program("escape_test", Vec::new(), Vec::new(), funcs);
             let escape = ProgramEscape::analyze(&program);
             for fid in [first, second] {
-                assert!(escape.summary(fid).expect("summarized").params[0].leaks);
+                assert_eq!(
+                    escape.summary(fid).expect("summarized").params[0].leaks,
+                    Shared::Whole
+                );
             }
         }
     }

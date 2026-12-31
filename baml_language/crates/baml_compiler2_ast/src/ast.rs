@@ -929,6 +929,40 @@ impl ObjectExprField {
     }
 }
 
+/// One member of an object literal, in source order. The order is semantic:
+/// members are evaluated in it, and a later one overrides what an earlier one
+/// gave the same field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectExprMember {
+    /// `name: value`, or the shorthand `name`
+    Field(ObjectExprField),
+    /// `...object`: every field of the object, copied in at this position.
+    Spread(ExprId),
+}
+
+impl ObjectExprMember {
+    /// The member's expression: the field's value, or the spread's operand.
+    pub fn expr(&self) -> ExprId {
+        match self {
+            Self::Field(field) => field.value,
+            Self::Spread(expr) => *expr,
+        }
+    }
+
+    /// The field, unless the member is a spread.
+    pub fn as_field(&self) -> Option<&ObjectExprField> {
+        match self {
+            Self::Field(field) => Some(field),
+            Self::Spread(_) => None,
+        }
+    }
+
+    /// The fields written among `members`.
+    pub fn fields(members: &[Self]) -> impl Iterator<Item = &ObjectExprField> {
+        members.iter().filter_map(Self::as_field)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapExprEntry {
     pub key: ExprId,
@@ -1114,8 +1148,7 @@ pub enum Expr {
         /// Explicit generic type args from syntax like `Foo<int> { ... }`.
         /// Empty when no `<...>` was written (e.g. bare `Foo { ... }`).
         type_args: Vec<TypeExpr>,
-        fields: Vec<ObjectExprField>,
-        spreads: Vec<SpreadField>,
+        members: Vec<ObjectExprMember>,
     },
     /// `[a, ...b]`. A spread copies the elements of its operand into the
     /// new list; it never makes the new list an alias of the operand.
@@ -1654,12 +1687,6 @@ pub struct CatchClause {
 pub struct CatchArm {
     pub pattern: PatId,
     pub body: ExprId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpreadField {
-    pub expr: ExprId,
-    pub position: usize,
 }
 
 /// Re-export `baml_base::Literal` as the canonical literal type.

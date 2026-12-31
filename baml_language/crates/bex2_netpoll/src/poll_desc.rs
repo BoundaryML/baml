@@ -44,10 +44,6 @@ pub const POLL_DESC_FLAG_PROC: u32 = 1 << 3;
 /// Sticky flag set once the tracked child process exit event has fired.
 pub const POLL_DESC_FLAG_PROC_EXITED: u32 = 1 << 4;
 
-/// Sentinel `udata` / `u64` token reserved exclusively for `BexNetPoller::wake()`.
-/// Valid [`PollDescriptor`] tokens always have `fd_generation >= 1`, so `WAKE_TOKEN == 0` never collides.
-pub const WAKE_TOKEN: u64 = 0;
-
 /// Packs `[fd_generation: 39 | CLOSED: 1 | refs: 24]` into a single 64-bit lifecycle word.
 #[inline]
 pub const fn pack_lifecycle(fd_generation: u64, closed: bool, refs: u64) -> u64 {

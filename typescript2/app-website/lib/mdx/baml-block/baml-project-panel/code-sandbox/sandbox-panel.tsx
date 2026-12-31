@@ -13,9 +13,9 @@ import {
   CodeMirrorViewer,
   type GeneratedFile,
 } from '../codemirror-panel/code-mirror-viewer';
-import { type ICodeBlock } from '../types';
-import AnsiText from './AnsiText';
-import { useCodeSandbox } from './useCodeSandbox';
+import type { ICodeBlock } from '../types';
+import AnsiText from './ansi-text';
+import { useCodeSandbox } from './use-code-sandbox';
 
 export default function SandboxPanel({
   codeBlock,
@@ -34,11 +34,12 @@ export default function SandboxPanel({
   }, [codeBlock.code]);
 
   return (
-    <ResizablePanelGroup direction="horizontal" className="h-full">
-      <ResizablePanel defaultSize={40} className="relative  h-full">
+    <ResizablePanelGroup className="h-full" direction="horizontal">
+      <ResizablePanel className="relative  h-full" defaultSize={40}>
         <ScrollArea className="relative h-full flex-1 " type="always">
           <Button
-            size="icon"
+            className="absolute -top-0 right-0 z-10 text-green-500 hover:bg-green-100 disabled:bg-gray-100 disabled:text-gray-300 disabled:opacity-100 disabled:shadow-none"
+            disabled={isLoading || diagnostics.length > 0}
             onClick={() =>
               void execute(
                 {
@@ -48,30 +49,29 @@ export default function SandboxPanel({
                 generated ?? [],
               )
             }
+            size="icon"
             variant={'outline'}
-            disabled={isLoading || diagnostics.length > 0}
-            className="absolute -top-0 right-0 z-10 text-green-500 hover:bg-green-100 disabled:bg-gray-100 disabled:text-gray-300 disabled:opacity-100 disabled:shadow-none"
           >
-            <PlayCircle strokeWidth={1.5} className=" h-6 w-6" />
+            <PlayCircle className=" h-6 w-6" strokeWidth={1.5} />
           </Button>
 
           <CodeMirrorViewer
-            lang={codeBlock.language}
-            generatedFiles={generated}
             fileContent={{
               code: code,
-              language: codeBlock.language,
               id: 'sandbox-editor',
+              language: codeBlock.language,
             }}
+            generatedFiles={generated}
+            lang={codeBlock.language}
             onContentChange={(value) => setCode(value)}
             shouldScrollDown={false}
           />
         </ScrollArea>
       </ResizablePanel>
-      <ResizableHandle withHandle className="border-none !bg-inherit" />
+      <ResizableHandle className="border-none !bg-inherit" withHandle />
       <ResizablePanel
-        defaultSize={60}
         className="h-[calc(100%-60px)] border-[1px] border-gray-200"
+        defaultSize={60}
       >
         <ScrollArea className="h-full" type="always">
           <div className="p-0">
@@ -95,9 +95,10 @@ export default function SandboxPanel({
               ) : null}
               {output.map((item, i) => (
                 <AnsiText
+                  className="text-balance text-xs"
+                  // biome-ignore lint/suspicious/noArrayIndexKey: terminal output lines can repeat identically
                   key={i}
                   text={item.line}
-                  className="text-balance text-xs"
                 />
               ))}
             </div>

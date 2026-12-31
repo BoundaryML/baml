@@ -206,14 +206,6 @@ fn package_type_heads(
     names.map(move |(namespace, name)| DeclName::in_root(root, namespace.clone(), name.clone()))
 }
 
-/// Every interface `root` declares, in declaration order.
-pub fn package_interfaces(
-    db: &dyn baml_compiler2_hir::Db,
-    root: SourceRoot,
-) -> impl Iterator<Item = InterfaceRef<'_>> + '_ {
-    package_type_heads(db, root).filter_map(move |head| interface_ref_of(db, &head))
-}
-
 /// Every type alias `root` declares, in declaration order.
 pub fn package_aliases(
     db: &dyn baml_compiler2_hir::Db,
@@ -826,15 +818,6 @@ pub fn interface_member<'db>(
         .map(|position| InterfaceMember::Field {
             index: slot(position),
         })
-}
-
-/// Every method name `interface`'s own declaration carries, required and
-/// default alike.
-pub fn interface_method_names<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceRef<'db>,
-) -> Vec<Name> {
-    declared_method_names(db, interface).cloned().collect()
 }
 
 /// How many generic parameters `interface` declares (`Self` is not one).

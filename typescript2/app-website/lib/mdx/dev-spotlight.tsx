@@ -1,5 +1,7 @@
 'use client';
 
+import Image from 'next/image';
+import * as React from 'react';
 import {
   Carousel,
   CarouselContent,
@@ -8,8 +10,6 @@ import {
   CarouselPrevious,
 } from '@/components/ui/carousel';
 import { cn } from '@/lib/utils';
-import Image from 'next/image';
-import * as React from 'react';
 
 interface SpotlightUser {
   name: string;
@@ -36,11 +36,11 @@ const UserCard = ({ user }: { user: SpotlightUser }) => (
         {user.imageUrl && (
           <div className="relative w-14 h-14 md:w-16 md:h-16 rounded-full overflow-hidden flex-shrink-0 flex items-center justify-center bg-white">
             <Image
-              src={user.imageUrl}
               alt={`${user.name}'s profile picture`}
-              width={64}
-              height={64}
               className="rounded-full object-cover"
+              height={64}
+              src={user.imageUrl}
+              width={64}
             />
           </div>
         )}
@@ -53,10 +53,10 @@ const UserCard = ({ user }: { user: SpotlightUser }) => (
             <span className="text-gray-400 flex-shrink-0">•</span>
             {user.companyUrl ? (
               <a
-                href={user.companyUrl}
-                target="_blank"
-                rel="noopener noreferrer"
                 className="text-blue-600 hover:text-blue-800 truncate transition-colors underline"
+                href={user.companyUrl}
+                rel="noopener noreferrer"
+                target="_blank"
               >
                 {user.company}
               </a>
@@ -89,11 +89,11 @@ const UserCard = ({ user }: { user: SpotlightUser }) => (
         {user.logoUrl && (
           <div className="flex justify-center items-center pt-2">
             <Image
-              src={user.logoUrl}
               alt={`${user.company} logo`}
-              width={user.logoWidth || 180}
-              height={user.logoHeight || 60}
               className="object-contain max-h-[60px]"
+              height={user.logoHeight || 60}
+              src={user.logoUrl}
+              width={user.logoWidth || 180}
             />
           </div>
         )}
@@ -118,8 +118,8 @@ export function DevSpotlight({ users = [] }: DevSpotlightProps) {
 
         {/* Desktop Grid */}
         <div className="hidden md:grid md:grid-cols-2 gap-6">
-          {users.map((user, index) => (
-            <UserCard key={index} user={user} />
+          {users.map((user) => (
+            <UserCard key={user.name} user={user} />
           ))}
         </div>
 
@@ -138,8 +138,8 @@ export function DevSpotlight({ users = [] }: DevSpotlightProps) {
             }}
           >
             <CarouselContent className="-mx-0 flex">
-              {users.map((user, index) => (
-                <CarouselItem key={index} className="pl-0 basis-full">
+              {users.map((user) => (
+                <CarouselItem className="pl-0 basis-full" key={user.name}>
                   <div className="px-0">
                     <UserCard user={user} />
                   </div>
@@ -152,13 +152,13 @@ export function DevSpotlight({ users = [] }: DevSpotlightProps) {
 
           {/* Pagination Dots */}
           <div className="flex justify-center gap-2 mt-4">
-            {users.map((_, index) => (
+            {users.map((user, index) => (
               <div
-                key={index}
                 className={cn(
                   'w-2 h-2 rounded-full transition-colors',
                   currentSlide === index ? 'bg-blue-500' : 'bg-gray-300',
                 )}
+                key={user.name}
               />
             ))}
           </div>

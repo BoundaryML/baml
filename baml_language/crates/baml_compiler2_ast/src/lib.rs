@@ -1966,7 +1966,9 @@ function build(name: string) -> unknown {
             .exprs
             .iter()
             .filter_map(|(_, expr)| match expr {
-                Expr::Object { fields, .. } => fields.first().map(|field| field.syntax),
+                Expr::Object { members, .. } => {
+                    members.first()?.as_field().map(|field| field.syntax)
+                }
                 _ => None,
             })
             .collect();

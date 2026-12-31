@@ -62,8 +62,7 @@
 //! - **Local types, globals and functions** keep their positions. Their order
 //!   is the package's own: its files in path order, and each file's items in
 //!   source order.
-//! - **The file table**, impl rules and the global initializer order keep the
-//!   order lowering gave them.
+//! - **The file table** and impl rules keep the order lowering gave them.
 //! - **Every type** keeps its shape, and a union its members' order.
 //!
 //! So the form is necessary for a module's bytes to be deterministic,
@@ -85,7 +84,7 @@ use borsh::BorshSerialize;
 
 use crate::{
     BcuMeta, BcuModule, BcuModuleTables, FuncId, FuncKey, GlobalId, NotDeterministic, TypeDefId,
-    ids::{Id, SymbolTable, WireRef},
+    ids::{BcuFileId, Id, SymbolTable, WireRef},
     mir::{FuncUse, GlobalUse, MirVisitorMut, RealizedTy, RuntimeTy, TyTemplate},
 };
 
@@ -130,12 +129,10 @@ impl BcuModuleTables {
         }
         self.visit_all(&mut Renumber {
             slots: &slots,
+            files: None,
             types: &types,
             globals: &globals,
         });
-        for (_, global) in &mut self.global_init_order {
-            *global = globals[global.as_usize()];
-        }
         for (_, type_def) in &mut self.well_known_types {
             *type_def = types[type_def.as_usize()];
         }
@@ -144,10 +141,7 @@ impl BcuModuleTables {
         // ids, which are final only now.
         let funcs = reorder_imports(&mut self.funcs, |import| encoded(import));
         self.visit_all(&mut RenumberFuncs(&funcs));
-        for (func, _) in &mut self.global_init_order {
-            *func = funcs[func.as_usize()];
-        }
-        for func in self.init_func.iter_mut().chain(&mut self.test_init) {
+        if let Some(func) = &mut self.init_func {
             *func = funcs[func.as_usize()];
         }
     }
@@ -224,10 +218,7 @@ fn canonicalize_inline_mir(
     rows: &mut crate::meta::PackageInterface<baml_type::WireName>,
     slots: &SlotMap,
 ) {
-    use crate::{
-        ids::{BcuFileId, FuncId, GlobalId, TypeDefId},
-        meta::InlineBodyId,
-    };
+    use crate::meta::InlineBodyId;
 
     // 1. Remap DepSlots on files, type_defs, globals, and funcs.
     for (_, slot) in &mut section.foreign_file_owners {
@@ -277,9 +268,9 @@ fn canonicalize_inline_mir(
     let global_remap = sort_vec_by_key(&mut section.globals, |g| g.0.clone(), GlobalId::new);
 
     // 4. Remap DepSlots, files, types, globals in funcs and bodies.
-    let mut renumber = InlineRenumber {
+    let mut renumber = Renumber {
         slots,
-        files: &file_remap,
+        files: Some(&file_remap),
         types: &type_remap,
         globals: &global_remap,
     };
@@ -337,62 +328,6 @@ fn sort_vec_by_key<T, K: Ord, I: Copy>(
     remap
 }
 
-struct InlineRenumber<'a> {
-    slots: &'a SlotMap,
-    files: &'a [crate::ids::BcuFileId],
-    types: &'a [TypeDefId],
-    globals: &'a [GlobalId],
-}
-
-impl MirVisitorMut for InlineRenumber<'_> {
-    fn visit_file(&mut self, id: &mut crate::ids::BcuFileId) {
-        *id = self.files[id.as_usize()];
-    }
-
-    fn visit_type_def(&mut self, id: &mut TypeDefId) {
-        *id = self.types[id.as_usize()];
-    }
-
-    fn visit_global(&mut self, id: &mut GlobalId, _use: GlobalUse) {
-        *id = self.globals[id.as_usize()];
-    }
-
-    fn visit_runtime_ty(&mut self, ty: &mut RuntimeTy) {
-        ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
-    }
-
-    fn visit_realized_ty(&mut self, ty: &mut RealizedTy) {
-        ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
-    }
-
-    fn visit_template(&mut self, ty: &mut TyTemplate) {
-        ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
-    }
-
-    fn visit_rvalue(&mut self, rvalue: &mut crate::mir::Rvalue) {
-        if let crate::mir::Rvalue::PackageConst(slot) = rvalue {
-            *slot = self.slots.remap(*slot);
-        }
-        self.super_rvalue(rvalue);
-    }
-
-    fn visit_func_key(&mut self, key: &mut FuncKey) {
-        match key {
-            FuncKey::Free(name) => *name = name.map_key(|slot| self.slots.remap(*slot)),
-            FuncKey::ImplMethod { slot, .. } => *slot = self.slots.remap(*slot),
-            FuncKey::Method { .. }
-            | FuncKey::InterfaceDefault { .. }
-            | FuncKey::DefaultImplMethod { .. }
-            | FuncKey::GlobalInit(_)
-            | FuncKey::PackageInit
-            | FuncKey::TestInit
-            | FuncKey::TagThunk { .. }
-            | FuncKey::FunctionTagThunk { .. } => {}
-        }
-        self.super_func_key(key);
-    }
-}
-
 /// Where each dependency slot went. `SELF` stays where it is.
 struct SlotMap(Vec<usize>);
 
@@ -434,14 +369,22 @@ fn reorder_imports<K, Local, Import, Key: Ord>(
     new_ids
 }
 
-/// Moves every slot, type id and global id to its final number.
+/// Moves every slot, type id and global id to its final number, and every
+/// file id if the files move.
 struct Renumber<'a> {
     slots: &'a SlotMap,
+    files: Option<&'a [BcuFileId]>,
     types: &'a [TypeDefId],
     globals: &'a [GlobalId],
 }
 
 impl MirVisitorMut for Renumber<'_> {
+    fn visit_file(&mut self, id: &mut BcuFileId) {
+        if let Some(files) = self.files {
+            *id = files[id.as_usize()];
+        }
+    }
+
     fn visit_type_def(&mut self, id: &mut TypeDefId) {
         *id = self.types[id.as_usize()];
     }
@@ -478,7 +421,6 @@ impl MirVisitorMut for Renumber<'_> {
             | FuncKey::DefaultImplMethod { .. }
             | FuncKey::GlobalInit(_)
             | FuncKey::PackageInit
-            | FuncKey::TestInit
             | FuncKey::TagThunk { .. }
             | FuncKey::FunctionTagThunk { .. } => {}
         }
@@ -552,9 +494,7 @@ mod tests {
                 ],
             ),
             impl_rules: Vec::new(),
-            global_init_order: Vec::new(),
             init_func: None,
-            test_init: None,
             well_known_types: Vec::new(),
         }
     }
@@ -675,19 +615,22 @@ mod tests {
         }
     }
 
-    /// An interface whose one throw set names a type of each of `diamond`'s
-    /// packages, by the slots `diamond` issued them.
+    /// An interface whose one value has a type that names a type of two of
+    /// `diamond`'s packages, by the slots `diamond` issued them.
     fn interface() -> crate::BcuMeta {
-        let thrown = |slot: u32, name: &str| {
+        let class = |slot: u32, name: &str| {
             baml_type::Ty::Class(
                 WireName::qualified(DepSlot(slot), Vec::new(), Name::new(name)),
                 Box::new([]),
             )
         };
         let mut rows = crate::PackageInterface::<WireName>::default();
-        rows.throw_sets.direct.insert(
-            Name::new("run"),
-            [thrown(1, "Refused"), thrown(3, "Denied")].into(),
+        rows.values.entry(Vec::new()).or_default().insert(
+            Name::new("last"),
+            crate::ExportedValue {
+                name: Name::new("last"),
+                ty: baml_type::Ty::Union(Box::new([class(1, "Refused"), class(3, "Denied")])),
+            },
         );
         crate::BcuMeta {
             claimed: baml_base::ClaimedIdentity::default(),
@@ -707,14 +650,18 @@ mod tests {
             diamond().finish().unwrap().dependencies
         );
         // `net` was slot 1 and is slot 4; `auth` was slot 3 and is slot 2.
-        let thrown: Vec<String> = arranged.rows.throw_sets.direct[&Name::new("run")]
+        let value = arranged.rows.lookup_value(&[], &Name::new("last")).unwrap();
+        let baml_type::Ty::Union(members) = &value.ty else {
+            panic!("a union, not {:?}", value.ty)
+        };
+        let named: Vec<String> = members
             .iter()
             .map(|ty| match ty {
                 baml_type::Ty::Class(name, _) => format!("{}.{}", name.key().0, name.name()),
-                other => panic!("a class was thrown, not {other:?}"),
+                other => panic!("a class, not {other:?}"),
             })
             .collect();
-        assert_eq!(thrown, ["2.Denied", "4.Refused"]);
+        assert_eq!(named, ["4.Refused", "2.Denied"]);
         // Arranged already: nothing moves again.
         assert_eq!(arranged.clone().in_deterministic_form(), arranged);
     }

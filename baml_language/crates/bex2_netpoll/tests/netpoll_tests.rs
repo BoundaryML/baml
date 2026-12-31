@@ -96,7 +96,7 @@ fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
     let poller_bg = Arc::clone(&poller);
     let poll_thread = thread::spawn(move || {
         while !stop_poll_bg.load(Ordering::Acquire) {
-            let _ = poller_bg.poll_blocking(2_000_000, None);
+            let _ = poller_bg.poll_blocking(None, 2_000_000, None);
         }
     });
 
@@ -156,7 +156,6 @@ fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
 
     stop_accept.store(true, Ordering::Release);
     stop_poll.store(true, Ordering::Release);
-    poller.wake();
     poll_thread.join().unwrap();
     server.join().unwrap();
 }
@@ -392,7 +391,7 @@ fn proc_exit_notification_wakes_immediately() {
             break;
         }
         assert!(Instant::now() < deadline, "proc exit did not fire in time");
-        let _ = poller.poll_blocking(50_000_000, None);
+        let _ = poller.poll_blocking(None, 50_000_000, None);
     }
 
     let status = child.wait().expect("wait child");
@@ -528,8 +527,98 @@ fn nb51_two_concurrent_waiters_both_woken_on_single_edge() {
             f1.0.load(Ordering::SeqCst),
             f2.0.load(Ordering::SeqCst),
         );
-        let _ = poller.poll_blocking(20_000_000, None);
+        let _ = poller.poll_blocking(None, 20_000_000, None);
     }
 
     drop(handle);
+}
+
+/// Each scheduler's shutdown must wake its own worker, even while other schedulers in the
+/// same process have workers parked in the shared `BexNetPoller::global()`.
+///
+/// Every scheduler gets one background worker, which parks in the poller while the root
+/// task holds the main thread. The schedulers then shut down one at a time. The wake of a
+/// shutting-down scheduler used to go to any one parked worker, so whenever that worker
+/// belonged to another scheduler, `shutdown_background_workers` joined forever.
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[test]
+fn shutdown_wakes_own_worker_while_other_schedulers_are_parked() {
+    use std::sync::mpsc;
+
+    const SCHEDULERS: usize = 3;
+    static CHILDREN_RAN: AtomicUsize = AtomicUsize::new(0);
+    static RELEASE: [AtomicBool; SCHEDULERS] = [const { AtomicBool::new(false) }; SCHEDULERS];
+
+    unsafe extern "C" fn child(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        CHILDREN_RAN.fetch_add(1, Ordering::SeqCst);
+        unsafe { *out = Value::NULL };
+        worker
+    }
+
+    unsafe extern "C" fn root(
+        worker: *mut OSWorker,
+        args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let id = unsafe { *args }.as_int().unwrap() as usize;
+        // The root never yields, so only the background worker can run `child`.
+        let clo = unsafe { bex2_scheduler::alloc_rust_task_closure(&mut *worker, child, &[]) };
+        let (h, p) = bex2_abi::value_to_parts(clo);
+        let mut fut = Value::NULL;
+        unsafe { baml_rt_spawn_closure(worker, h, p, &raw mut fut) };
+        while !RELEASE[id].load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        unsafe { *out = Value::NULL };
+        worker
+    }
+
+    let _ = BexNetPoller::global();
+
+    // Which parked thread the kernel wakes depends on the order they parked in, so shut
+    // down in both orders.
+    for reverse in [false, true] {
+        let mut done = Vec::new();
+        for (id, release) in RELEASE.iter().enumerate() {
+            CHILDREN_RAN.store(0, Ordering::SeqCst);
+            release.store(false, Ordering::SeqCst);
+            let (tx, rx) = mpsc::channel();
+            done.push(rx);
+            thread::spawn(move || {
+                let rt = Runtime::new(0, StackMaps::empty(), std::ptr::null());
+                let sched = BexScheduler::with_worker_count(Arc::clone(&rt), 2);
+                let mut worker = OSWorker::new(Arc::clone(&rt));
+                let args = [Value::int(id as i64)];
+                unsafe { sched.run_rust_root_task(&mut worker, root, args.as_ptr(), 1) };
+                sched.detach();
+                let _ = tx.send(());
+            });
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while CHILDREN_RAN.load(Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < deadline, "scheduler {id} never ran child");
+                thread::sleep(Duration::from_millis(1));
+            }
+            // Let the background worker run out of work and park in the poller.
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        let mut order: Vec<usize> = (0..SCHEDULERS).collect();
+        if reverse {
+            order.reverse();
+        }
+        for id in order {
+            RELEASE[id].store(true, Ordering::SeqCst);
+            assert!(
+                done[id].recv_timeout(Duration::from_secs(10)).is_ok(),
+                "scheduler {id} hung in shutdown (reverse={reverse}): its wake went to another \
+                 scheduler's worker"
+            );
+        }
+    }
 }

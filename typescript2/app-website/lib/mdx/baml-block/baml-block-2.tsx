@@ -10,16 +10,16 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import JotaiProvider from './baml-project-panel/Jotai';
 import {
   filesAtom,
   generatedFilesByLangAtom,
   sandboxFilesAtom,
 } from './baml-project-panel/atoms';
-import SandboxPanel from './baml-project-panel/code-sandbox/SandboxPanel';
+import SandboxPanel from './baml-project-panel/code-sandbox/sandbox-panel';
 import { CodeMirrorViewer } from './baml-project-panel/codemirror-panel/code-mirror-viewer';
+import JotaiProvider from './baml-project-panel/jotai';
 import PromptPreview from './baml-project-panel/playground-panel/prompt-preview';
-import { type ICodeBlock } from './baml-project-panel/types';
+import type { ICodeBlock } from './baml-project-panel/types';
 
 const fakePythonCode = `
 def hello_world():
@@ -37,8 +37,8 @@ class Hi {
 
 const fakePythonCodeBlock: ICodeBlock = {
   code: fakePythonCode,
-  language: 'python',
   id: 'main.py',
+  language: 'python',
 };
 
 const fakeTypescriptCode = `
@@ -65,8 +65,8 @@ console.log("Hello, world! from TS");
 `;
 const fakeTypescriptCodeBlock: ICodeBlock = {
   code: fakeTypescriptCode,
-  language: 'typescript',
   id: 'main.ts',
+  language: 'typescript',
 };
 
 export default function BamlBlock({
@@ -93,8 +93,8 @@ export default function BamlBlock({
           <BamlContainer
             bamlCode={bamlCode}
             id={name}
-            languageCode={languageCode}
             language={language}
+            languageCode={languageCode}
           />
         </JotaiProvider>
       </ErrorBoundary>
@@ -136,16 +136,16 @@ const BamlContainer = ({
 
   return (
     <>
-      <Tabs defaultValue="baml" className="h-[600px] w-full">
+      <Tabs className="h-[600px] w-full" defaultValue="baml">
         <TabsList className="flex border-b">
-          <TabsTrigger value="baml" className="flex-1">
+          <TabsTrigger className="flex-1" value="baml">
             Prompt with BAML{' '}
             {/* {status === "loading" && (
               <Loader2 className="ml-2 inline h-4 w-4 animate-spin" />
             )} */}
           </TabsTrigger>
           {language !== undefined && (
-            <TabsTrigger value="run" className="flex-1">
+            <TabsTrigger className="flex-1" value="run">
               Run it in {language}{' '}
               {/* {status === "loading" && (
               <Loader2 className="ml-2 inline h-4 w-4 animate-spin" />
@@ -153,25 +153,25 @@ const BamlContainer = ({
             </TabsTrigger>
           )}
         </TabsList>
-        <TabsContent value="baml" className="h-[calc(100%-70px)] w-full">
+        <TabsContent className="h-[calc(100%-70px)] w-full" value="baml">
           <ResizablePanelGroup
-            direction="horizontal"
             className="h-full overflow-y-clip"
+            direction="horizontal"
           >
-            <ResizablePanel defaultSize={40} className="h-full">
+            <ResizablePanel className="h-full" defaultSize={40}>
               <ScrollArea className="relative h-full flex-1" type="always">
                 <ErrorBoundary fallback={<div>Error</div>}>
                   <CodeMirrorViewer
-                    lang="baml"
-                    generatedFiles={[]}
                     fileContent={{
                       code: file,
-                      language: 'baml',
                       id,
+                      language: 'baml',
                     }}
+                    generatedFiles={[]}
+                    isReadOnly={false}
+                    lang="baml"
                     onContentChange={handleContentChange}
                     shouldScrollDown={false}
-                    isReadOnly={false}
                   />
                   {/* {status === "loading" && (
                     <div className="absolute right-4 top-4 flex items-center justify-center text-gray-500">
@@ -181,25 +181,25 @@ const BamlContainer = ({
                 </ErrorBoundary>
               </ScrollArea>
             </ResizablePanel>
-            <ResizableHandle withHandle className="border-none !bg-inherit" />
+            <ResizableHandle className="border-none !bg-inherit" withHandle />
             <ResizablePanel
-              defaultSize={60}
               className="h-full border-[1px] border-gray-200"
+              defaultSize={60}
             >
               <PromptPreview />
             </ResizablePanel>
           </ResizablePanelGroup>
         </TabsContent>
-        <TabsContent value="run" className="h-full w-full ">
+        <TabsContent className="h-full w-full " value="run">
           <div className="flex h-full flex-col">
             <SandboxPanel
               codeBlock={{
-                language: language,
                 code: sandboxFile,
                 id: `${id}-sandbox`,
+                language: language,
               }}
-              isCodeblockLoading={false}
               generated={generated ?? []}
+              isCodeblockLoading={false}
             />
           </div>
         </TabsContent>

@@ -1024,15 +1024,15 @@ fn check_interfaces(
         };
         for &mounted_package in baml_compiler2_hir::package::package_dependency_closure(db, pkg_id)
         {
-            // Precompiled stdlib rows are rehydrated like source-backed
-            // facts and take the ordinary coherence road above.
-            if baml_compiler2_hir::package::is_precompiled_stdlib(db, mounted_package) {
-                continue;
-            }
             let Some(interface) =
                 baml_compiler2_hir_ty::package_interface::mounted_interface(db, mounted_package)
             else {
                 continue;
+            };
+            let owner = if baml_compiler2_hir::package::is_precompiled_stdlib(db, mounted_package) {
+                "standard library's"
+            } else {
+                "mounted dependency's"
             };
             for mounted in &interface.impls {
                 let overlap = baml_compiler2_hir_ty::coherence::source_mounted_impl_conflict(
@@ -1049,13 +1049,13 @@ fn check_interfaces(
                 let message = if overlap == baml_compiler2_hir_ty::coherence::Overlap::Unknown {
                     format!(
                         "these interface implementations are too complex to prove disjoint; \
-simplify the types involved so coherence can be decided (conflicts with the mounted \
-dependency's `{partner}`)"
+simplify the types involved so coherence can be decided (conflicts with the \
+{owner} `{partner}`)"
                     )
                 } else {
                     format!(
                         "overlapping interface implementations for the same receiver/interface \
-(conflicts with the mounted dependency's `{partner}`)"
+(conflicts with the {owner} `{partner}`)"
                     )
                 };
                 let range = baml_compiler2_hir::item_data::impl_block_source_map(db, impl_loc).span;
@@ -1064,6 +1064,8 @@ dependency's `{partner}`)"
                         .with_primary_span(Span::new(file_id, range))
                         .with_phase(DiagnosticPhase::Type),
                 );
+                // A blanket impl can overlap every impl there; one says so.
+                break;
             }
         }
     }

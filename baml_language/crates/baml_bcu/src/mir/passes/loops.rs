@@ -167,7 +167,6 @@ fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
     let head = &body.blocks[header];
     let empty_copy = |id: BlockId| {
         let mut copy = BasicBlock::new(id);
-        copy.span = head.span;
         copy.unwind = head.unwind;
         copy.handling = head.handling;
         copy.shielded = head.shielded;
@@ -217,7 +216,6 @@ fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
             // A store through a projection defines no local of its own; the
             // count below can then never match, which keeps its base shared.
             StatementKind::Assign { .. }
-            | StatementKind::Drop(_)
             | StatementKind::FreshCell { .. }
             | StatementKind::Intrinsic { .. }
             | StatementKind::VirtualFieldStore { .. }
@@ -568,7 +566,6 @@ fn hoist_into_preheader(body: &mut MirFunctionBody, hoist: &Hoist) {
     // The hoisted statements trap, if they trap, where the header's did:
     // under its handler and inside its inlined call.
     let mut block = BasicBlock::new(preheader);
-    block.span = head.span;
     block.unwind = head.unwind;
     block.handling = head.handling;
     block.shielded = head.shielded;
@@ -609,8 +606,6 @@ mod tests {
                 .map(|_| LocalDecl {
                     name: None,
                     ty: RuntimeTy::int(),
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,

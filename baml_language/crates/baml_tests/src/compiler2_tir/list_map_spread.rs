@@ -353,6 +353,21 @@ fn map_spread_rejects_a_class_instance() {
     assert_accepted("class P { x: int, y: int }\nfunction f(p: P) -> P { P { ...p, y: 5 } }");
 }
 
+/// A class literal's members run in source order, so a spread is checked with
+/// what `a` holds before the field after it assigns `a`.
+#[test]
+fn class_spread_is_checked_before_a_later_field() {
+    assert_mismatch(
+        r#"class P { x: int }
+function g(n: int) -> P { P { x: n } }
+function f() -> P {
+    let a: int? = null;
+    P { ...g(a), x: { a = 5; 1 } }
+}"#,
+        "expected `int`, found `int?`",
+    );
+}
+
 #[test]
 fn map_spread_rejects_a_list() {
     assert_invalid_operand(

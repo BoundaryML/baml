@@ -1193,6 +1193,7 @@ fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
 
     unsafe extern "C" fn poll_blk(
         state: *mut c_void,
+        _waker: *mut c_void,
         _timeout_ns: u64,
         _cb: IoWakeCallbackFn,
         _ctx: *mut c_void,
@@ -1202,6 +1203,12 @@ fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
         thread::sleep(Duration::from_millis(5));
         0
     }
+
+    unsafe extern "C" fn waker_new(state: *mut c_void) -> *mut c_void {
+        state
+    }
+
+    unsafe extern "C" fn waker_free(_waker: *mut c_void) {}
 
     unsafe extern "C" fn wake_fn(state: *mut c_void) {
         let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
@@ -1216,6 +1223,8 @@ fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
     static OPS: IoPollerOps = IoPollerOps {
         poll_nonblocking: poll_nb,
         poll_blocking: poll_blk,
+        waker_new,
+        waker_free,
         wake: wake_fn,
         has_waiters: has_waiters_fn,
     };

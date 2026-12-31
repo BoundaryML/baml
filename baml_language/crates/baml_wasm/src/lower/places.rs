@@ -709,7 +709,7 @@ impl<'a> FnCx<'_, 'a> {
                     Ok(v)
                 } else {
                     self.get(raw);
-                    self.i64c(nominal_type_tag(self.m.reloc.type_def(*class)).cast_signed());
+                    self.i64c(nominal_type_tag(*class).cast_signed());
                     self.i(I::I64Store(mem(u32_of(INSTANCE_TYPE_TAG_OFFSET), 3)));
                     let cp = self.class_ptr(*class)?;
                     self.get(raw);
@@ -728,7 +728,7 @@ impl<'a> FnCx<'_, 'a> {
                     }
                     self.get(raw);
                     self.i(I::I64ExtendI32U);
-                    let hdr = instance_value_header(self.m.reloc.type_def(*class), is_panic);
+                    let hdr = instance_value_header(*class, is_panic);
                     Ok(self.val_with_header(hdr.cast_signed()))
                 }
             }

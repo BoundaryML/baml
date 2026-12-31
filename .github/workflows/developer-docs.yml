@@ -256,7 +256,9 @@ jobs:
       - authored-content
       - database-integration
       - production-path
-    if: always()
+    # Run whenever any upstream job finishes or fails, but stay cancelled when
+    # the workflow itself is cancelled (e.g. superseded by concurrency).
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - name: Require affected documentation checks
