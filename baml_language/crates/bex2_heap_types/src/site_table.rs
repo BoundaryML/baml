@@ -214,11 +214,6 @@ pub struct SiteInfo<'a> {
 
 impl<'a> SiteInfo<'a> {
     #[inline]
-    pub fn slot_count(&self) -> usize {
-        self.slot_words.len()
-    }
-
-    #[inline]
     pub fn slots(&self) -> impl ExactSizeIterator<Item = FrameSlot> + 'a {
         self.slot_words.iter().map(|&w| FrameSlot::decode(w))
     }
@@ -319,11 +314,6 @@ impl<'a> SiteTable<'a> {
         self.sites
     }
 
-    #[inline]
-    pub fn site(&self, index: u32) -> Option<SiteInfo<'a>> {
-        (index < self.sites).then(|| self.site_unchecked(index))
-    }
-
     pub fn site_unchecked(&self, index: u32) -> SiteInfo<'a> {
         let words = self.words;
         let entry = SITE_TABLE_HEADER_WORDS + index as usize * SITE_ENTRY_WORDS;
@@ -416,11 +406,10 @@ mod tests {
             vec![1, 16, 3, 48, 7, 12, 16, 0, 15, 64, 9, 12, 2, 17, 8, 0,]
         );
         let table = SiteTable::parse(&words).unwrap();
-        let s0 = table.site(0).unwrap();
+        let s0 = table.site_unchecked(0);
         assert_eq!((s0.frame_size, s0.resume_thunk), (48, 7));
         assert_eq!(s0.slots().collect::<Vec<_>>(), vec![value(16), raw(8)]);
-        assert_eq!(table.site(1).unwrap().slot_count(), 0);
-        assert!(table.site(3).is_none());
+        assert_eq!(table.site_unchecked(1).slots().len(), 0);
     }
 
     #[test]

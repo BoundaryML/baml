@@ -319,7 +319,6 @@ mod tests {
         let object = unsafe { ThinPtr::from_addr(NonNull::from(&mut target).cast()) };
         let tag = TruncatedTypeTag::from_raw(5);
         assert!(tag.is_object());
-        assert!(!tag.is_immediate());
         // SAFETY: `tag` is an object tag paired with an object address.
         let value = unsafe { Value::object(tag, object) };
         assert!(value.is_object());

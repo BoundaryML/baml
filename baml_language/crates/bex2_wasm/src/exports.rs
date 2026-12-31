@@ -4,7 +4,7 @@
 //! - Zero `build.rs` class-slot scraping and zero `class_slots.rs`: `wasm-ld`
 //!   links `__baml_class_*` / `__baml_enum_*` directly from `program.o`.
 //! - Zero `Vec::leak(fn_ptrs)` 8B->4B conversion: `program.o` emits 4-byte
-//!   `FnPtr` entries in `__baml_static_fn_ptrs` directly.
+//!   function-pointer entries in `__baml_static_fn_ptrs` directly.
 //! - Exposes `baml_wasm_program_descriptor()` returning `&raw const BAML_PROGRAM`
 //!   so the JS loader does not need separate program/runtime instantiation.
 //! - `RecordingAlloc` tracks failed allocations separately from `PANIC_MESSAGE`
@@ -455,7 +455,7 @@ unsafe fn program_desc(desc: *const u32) -> Result<ProgramDesc, String> {
     let static_metadata = if w[PD_STATIC_META_LEN] != 0 && w[PD_STATIC_TABLES_ADDR] != 0 {
         let count = w[PD_FN_PTRS_COUNT] as usize;
         let fn_ptrs_addr = addr(PD_FN_PTRS_ADDR);
-        // `program.o` emits 4-byte `FnPtr` entries directly in `__baml_static_fn_ptrs` —
+        // `program.o` emits 4-byte function-pointer entries directly in `__baml_static_fn_ptrs` —
         // zero heap allocation or conversion needed.
         let fn_ptrs: &'static [*const u8] = if count == 0 || fn_ptrs_addr == 0 {
             &[]

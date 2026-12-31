@@ -233,7 +233,7 @@ fn spill_slot_sharing_and_clean_in_slot_tracking() {
     assert_eq!(table.site_count(), 3);
     let mut slot_offsets = Vec::new();
     for idx in 0..3 {
-        let info = table.site(idx).expect("site");
+        let info = table.site_unchecked(idx);
         assert_eq!(
             info.frame_size, 32,
             "expected 32B frame (shared slot) at site {idx}"

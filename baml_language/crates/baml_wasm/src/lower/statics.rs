@@ -1,7 +1,7 @@
 //! Static data emission for the relocatable `.o`, using [`DataSegId`] / [`DataReloc`].
 //!
 //! Key properties:
-//! - 4-byte `FnPtr` entries in `__baml_static_fn_ptrs` (`R_WASM_TABLE_INDEX_I32`),
+//! - 4-byte function-pointer entries in `__baml_static_fn_ptrs` (`R_WASM_TABLE_INDEX_I32`),
 //!   usable directly without runtime conversion.
 //! - Real exported `__baml_class_*` and `__baml_enum_*` 8-byte writable BSS slots
 //!   (matching `baml_cranelift`).

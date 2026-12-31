@@ -1,5 +1,4 @@
-//! The fixed-width 8-byte [`AbiSlot`] and native-width [`FnPtr`] for 32-bit
-//! (`wasm32`) and 64-bit targets.
+//! The fixed-width 8-byte [`AbiSlot`] for 32-bit (`wasm32`) and 64-bit targets.
 //!
 //! Compiled code reads and writes heap objects and runtime structures at byte
 //! offsets computed from this crate and `bex2_abi`. Because the compiler may
@@ -11,9 +10,6 @@
 //! - On 32-bit targets, [`AbiSlot<T>`] is `#[repr(C, align(8))] { value: T, high: u32 }`
 //!   with `high == 0` so reading the slot as a little-endian `u64` yields the
 //!   exact address or integer.
-//!
-//! Rust-only structures and flat function-pointer tables use [`FnPtr`] directly
-//! (4 bytes on `wasm32`, 8 bytes on 64-bit).
 
 use std::{
     fmt,
@@ -125,35 +121,6 @@ pub const fn usize_from_u64(n: u64) -> usize {
     n as usize
 }
 
-/// A compiled code entry point at native pointer width:
-/// - **4 bytes** on wasm32 (a non-zero `__indirect_function_table` index),
-/// - **8 bytes** on 64-bit targets (a non-null code address).
-///
-/// `Option<FnPtr>` keeps the null niche (`size_of::<Option<FnPtr>>() == size_of::<usize>()`),
-/// and `AbiSlot<FnPtr>` / `AbiSlot<Option<FnPtr>>` are 8 bytes on every target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(transparent)]
-pub struct FnPtr(NonNull<u8>);
-
-// SAFETY: compiled code entry points are immutable and shared across threads.
-#[expect(unsafe_code)]
-unsafe impl Send for FnPtr {}
-// SAFETY: as above.
-#[expect(unsafe_code)]
-unsafe impl Sync for FnPtr {}
-
-impl FnPtr {
-    #[inline]
-    pub const fn from_ptr(ptr: NonNull<u8>) -> Self {
-        Self(ptr)
-    }
-
-    #[inline]
-    pub const fn as_ptr(self) -> NonNull<u8> {
-        self.0
-    }
-}
-
 const _: () = assert!(size_of::<AbiSlot<usize>>() == 8);
 const _: () = assert!(align_of::<AbiSlot<usize>>() == 8);
 const _: () = assert!(size_of::<Option<AbiSlot<NonNull<u8>>>>() == 8);
@@ -170,11 +137,6 @@ const _: () = assert!(
     size_of::<AbiSlot<Option<&'static u8>>>() == 8
         && align_of::<AbiSlot<Option<&'static u8>>>() == 8
 );
-const _: () = assert!(size_of::<FnPtr>() == size_of::<usize>());
-const _: () = assert!(size_of::<Option<FnPtr>>() == size_of::<usize>());
-const _: () = assert!(size_of::<AbiSlot<FnPtr>>() == 8);
-const _: () = assert!(size_of::<AbiSlot<Option<FnPtr>>>() == 8);
-const _: () = assert!(size_of::<Option<AbiSlot<FnPtr>>>() == 8);
 
 #[cfg(test)]
 mod tests {

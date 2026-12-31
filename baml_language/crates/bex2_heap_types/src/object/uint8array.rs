@@ -59,11 +59,6 @@ impl BytesObject {
         }
     }
 
-    #[inline]
-    pub const fn header(&self) -> &ObjectHeader {
-        &self.header
-    }
-
     /// Lock-free view of the byte buffer as `&[AtomicU8]`.
     ///
     /// Loads the backing pointer with `Ordering::Acquire`. Because replaced
@@ -181,23 +176,23 @@ mod tests {
     #[expect(unsafe_code)]
     fn bytes_object_cow_and_deferred_retirement() {
         let obj = BytesObject::new(&[10, 20, 30, 40]);
-        obj.header().lock();
+        obj.header.lock();
         // SAFETY: we hold `LOCKED`.
         assert!(unsafe { obj.is_unique_locked() });
         obj.as_atomic_slice()[1].store(25, Ordering::Release);
-        obj.header().unlock();
+        obj.header.unlock();
 
         let lease = obj.clone_arc().expect("non-empty bytes");
         assert_eq!(&*lease, &[10, 25, 30, 40]);
         assert_eq!(lease.strong_count(), 2);
 
-        obj.header().lock();
+        obj.header.lock();
         // SAFETY: we hold `LOCKED`.
         assert!(!unsafe { obj.is_unique_locked() });
         let new_arc = ThinArc::<[u8]>::from(&[99, 25, 30, 40][..]);
         // SAFETY: we hold `LOCKED` and `new_arc.len() == obj.len`.
         let retired = unsafe { obj.swap_arc_locked(new_arc) }.expect("old arc returned");
-        obj.header().unlock();
+        obj.header.unlock();
 
         assert_eq!(&*lease, &[10, 25, 30, 40]);
         assert_eq!(lease.strong_count(), 2);

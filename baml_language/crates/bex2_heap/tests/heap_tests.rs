@@ -2179,7 +2179,7 @@ fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
             .unwrap()
             .cast::<InstanceObject>();
         let no_gc = mutator.no_gc();
-        let slot = h_ptr.as_ref().get_slot_unchecked(0);
+        let slot = &h_ptr.as_ref().slots()[0];
         mutator.heap().store_slot(no_gc, slot, val_obj(young_str));
     }
 
@@ -2191,7 +2191,7 @@ fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
             .as_ptr()
             .unwrap()
             .cast::<InstanceObject>();
-        let field_val = h_ptr.as_ref().get_slot_unchecked(0).get();
+        let field_val = h_ptr.as_ref().slots()[0].get();
         assert_eq!(
             read_string_str(field_val),
             Some("young-payload-after-deferred-drop-0123456789")
@@ -2206,7 +2206,7 @@ fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
             .as_ptr()
             .unwrap()
             .cast::<InstanceObject>();
-        let field_val = h_ptr.as_ref().get_slot_unchecked(0).get();
+        let field_val = h_ptr.as_ref().slots()[0].get();
         assert_eq!(
             read_string_str(field_val),
             Some("young-payload-after-deferred-drop-0123456789")
@@ -2249,7 +2249,7 @@ fn alloc_instance_zeroed_large_dirties_large_object_cards_under_gc_verifier() {
             .unwrap()
             .cast::<InstanceObject>();
         let no_gc = mutator.no_gc();
-        let slot = cur_inst.as_ref().get_slot_unchecked(599);
+        let slot = &cur_inst.as_ref().slots()[599];
         mutator.heap().store_slot(no_gc, slot, val_obj(young));
     }
 
@@ -2262,7 +2262,7 @@ fn alloc_instance_zeroed_large_dirties_large_object_cards_under_gc_verifier() {
             .as_ptr()
             .unwrap()
             .cast::<InstanceObject>();
-        let val = cur_inst.as_ref().get_slot_unchecked(599).get();
+        let val = cur_inst.as_ref().slots()[599].get();
         assert_eq!(
             read_string_str(val),
             Some("los-instance-young-field-value-0123456789")

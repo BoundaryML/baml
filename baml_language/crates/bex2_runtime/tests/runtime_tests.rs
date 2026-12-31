@@ -2574,32 +2574,18 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
 
     let slot = Arc::new(SharedValue::new(make_pair(1)));
     let barrier = Arc::new(Barrier::new(THREADS));
-    let exchange_successes = Arc::new(AtomicUsize::new(0));
 
     let mut handles = Vec::with_capacity(THREADS);
     for tid in 0..THREADS {
         let slot = Arc::clone(&slot);
         let barrier = Arc::clone(&barrier);
-        let exchange_successes = Arc::clone(&exchange_successes);
         handles.push(thread::spawn(move || {
             barrier.wait();
             for iter in 0..ITERS {
                 let tag_val = ((tid as u64 + 1) << 20) | (iter as u64 + 1);
                 let next = make_pair(tag_val);
-                match (tid + iter) % 4 {
+                match (tid + iter) % 3 {
                     0 => {
-                        let cur = slot.get();
-                        check_untorn(cur);
-                        // SAFETY: non-GC test slot holding immediate values.
-                        match unsafe { slot.compare_exchange_unbarriered(cur, next) } {
-                            Ok(prev) => {
-                                check_untorn(prev);
-                                exchange_successes.fetch_add(1, Ordering::Relaxed);
-                            }
-                            Err(actual) => check_untorn(actual),
-                        }
-                    }
-                    1 => {
                         // SAFETY: non-GC test slot holding immediate values.
                         let prev = unsafe { slot.swap_unbarriered(next) };
                         check_untorn(prev);
@@ -2622,7 +2608,6 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
     }
     let final_val = slot.get_relaxed();
     check_untorn(final_val);
-    assert!(exchange_successes.load(Ordering::Relaxed) > 0);
 }
 
 #[test]
