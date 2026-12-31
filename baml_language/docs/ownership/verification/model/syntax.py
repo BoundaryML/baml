@@ -308,7 +308,7 @@ class P:
         return (m, self.expr())
 
     def unary(self):
-        if self.p() == 'permission' and self.kind(1) == 'id':
+        if self.p() == 'binding_lifetime' and self.kind(1) == 'id':
             line = self.line; self.adv(); return N('perm', line, e=self.unary())
         if self.p() == 'await':
             line = self.line; self.adv(); return N('await', line, e=self.unary())
@@ -397,7 +397,7 @@ class P:
         raise ParseError(f"line {line}: unexpected {v!r}")
 
 
-ANY = {'AnyFunction': 'any', 'AnyFunctionLook': 'look', 'AnyFunctionMut': 'mut', 'AnyFunctionOnce': 'once'}
+ANY = {'AnyFunction': 'any', 'SharedFunction': 'look', 'MutFunction': 'mut', 'OnceFunction': 'once'}
 
 
 def parse(src):

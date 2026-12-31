@@ -1741,9 +1741,9 @@ own copy = table.clone();         // ok
 ```baml
 function use(own f: AnyFunction) -> void {
   match (f) {
-    borrow g: AnyFunctionLook => { g(); g(); },
-    borrow mut g: AnyFunctionMut => { g(); g(); },
-    own g: AnyFunctionOnce => { g(); }
+    borrow g: SharedFunction => { g(); g(); },
+    borrow mut g: MutFunction => { g(); g(); },
+    own g: OnceFunction => { g(); }
   }
 }
 
@@ -1754,16 +1754,16 @@ function hurry(f: AnyFunction) -> void {
 
 | Type | To call it, you need |
 | --- | --- |
-| `AnyFunctionLook` | a look |
-| `AnyFunctionMut` | `borrow mut`, or to own it |
-| `AnyFunctionOnce` | to own it. The call uses it up |
+| `SharedFunction` | a look |
+| `MutFunction` | `borrow mut`, or to own it |
+| `OnceFunction` | to own it. The call uses it up |
 
 Every function is exactly one of the three, and none stands in for another. All three fit `AnyFunction`.
 
 **You want to call a function you only know while running.** Once you know its kind, call it like any other. The marks you write are sent along with the values.
 
 ```baml
-function run(f: AnyFunctionLook, mut cart: Cart) -> void {
+function run(f: SharedFunction, mut cart: Cart) -> void {
   f(mut cart, 3);                 // throws if `f` doesn't take a `mut Cart` and an `int`
   print(cart);
 }
@@ -1779,7 +1779,7 @@ Here the compiler checks your side: that you may lend `cart` for change, that no
 **You want to call it with values from a map.** Give the map away.
 
 ```baml
-function run_tool(f: AnyFunctionLook, own args: map<string, unknown>) -> void {
+function run_tool(f: SharedFunction, own args: map<string, unknown>) -> void {
   own result = f.call_dynamic(own args);
   print(result);
   print(args);                    // error: `args` was given away
@@ -1790,17 +1790,17 @@ function run_tool(f: AnyFunctionLook, own args: map<string, unknown>) -> void {
 
 **You want to use the rest of reflection.** It follows the same rules as the code it stands in for. `value.get<T>("name")` lends the field, so it is a borrow of `value`. A `Field` is plain information and doesn't point back at an object: write `value.get<T>(field.name)`. `get_global` lends a look. `reflect.Class.instantiate` takes `own fields`. An owned map can't hold borrows, so this can't build a view, with or without a `drop`.
 
-**You want to know what you may do with a name.** Ask with `permission`. The compiler fills in the answer, so it costs nothing while running, and asking doesn't count as using the name.
+**You want to know what you may do with a name.** Ask with `binding_lifetime`. The compiler fills in the answer, so it costs nothing while running, and asking doesn't count as using the name.
 
 ```baml
 borrow mut items = cart.items;
-print(permission cart);           // Blocked: lent to `items` for change
-print(permission items);          // BorrowMut, depends on `cart.items`
+print(binding_lifetime cart);     // Blocked: lent to `items` for change
+print(binding_lifetime items);    // BorrowMut, depends on `cart.items`
 drop items;
-print(permission cart);           // Owns
+print(binding_lifetime cart);     // Owns
 ```
 
-It gives a `reflect.Permission`: a `level`, `depends_on` (what it borrows from) and a `reason` when something is in the way. The level is the most you may do on that line:
+It gives a `reflect.BindingLifetime`: a `level`, `depends_on` (what it borrows from) and a `reason` when something is in the way. The level, a `reflect.BindingLevel`, is the most you may do on that line:
 
 | Level | You may |
 | --- | --- |
@@ -1828,7 +1828,7 @@ In a loop or a `defer`, it's the least you have on any pass. It can't unlock any
 | `throws` | the same or fewer |
 | `lends` | the same clause |
 
-A function with a full type also fits `AnyFunction`, and the one of `AnyFunctionLook`, `AnyFunctionMut` and `AnyFunctionOnce` that says who may call it. None of those four fits a full type by itself. `match` it.
+A function with a full type also fits `AnyFunction`, and the one of `SharedFunction`, `MutFunction` and `OnceFunction` that says who may call it. None of those four fits a full type by itself. `match` it.
 
 All of this holds for a function you give away or lend as a look. **Lent with `mut`, the type must be exactly the same,** because the other side could put a different function there. So a named closure that only looks can't be lent as a `mut` one. Wrap it in a new one:
 
@@ -1923,7 +1923,7 @@ The rules hold up in a model of the language. There is no compiler support yet, 
 | Each rule switched off in turn | For 27 of 29 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
 | Every program of up to 3 statements, from 106 kinds built around classes with a `drop` | 1,659,854 tried and 132,918 accepted. None went wrong when run. |
 | Every program of up to 2 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 9,072 tried and 3,757 accepted. None went wrong when run. Some do without the check at run time, or if `match` ignores the kind. |
-| `permission`, asked after 159,104 accepted programs | It always said what the checker then allowed. |
+| `binding_lifetime`, asked after 159,104 accepted programs | It always said what the checker then allowed. |
 | 468 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
 | Every snippet rewritten in Rust | All 146 compile once the error lines are taken out or fixed. Rust rejects 79 of the 92 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
@@ -1960,8 +1960,8 @@ Everything is in `verification/`, next to this file in the repo.
 - **Taking apart needs the whole thing.** `own` with a pattern uses the value up, and a class with a `drop` can't be taken apart.
 - **A class with a `drop` owns all its parts.** It can't be built from borrows, not even when its `drop` only looks.
 - **A spread is its pieces, written out.**
-- **Calling a function known only while running** looks like any other call, on `AnyFunctionLook`, `AnyFunctionMut` and `AnyFunctionOnce`. `AnyFunction` is any of the three, and has to be matched before it can be called. `reflect.call_any` goes away, and `call_dynamic` takes a map it uses up.
-- **`permission x`** says what you may do with `x` on that line.
+- **Calling a function known only while running** looks like any other call, on `SharedFunction`, `MutFunction` and `OnceFunction`. `AnyFunction` is any of the three, and has to be matched before it can be called. `reflect.call_any` goes away, and `call_dynamic` takes a map it uses up.
+- **`binding_lifetime x`** says what you may do with `x` on that line.
 - **Words.** `own`, `borrow`, `lend`, `drop`. `baml.Cleanup` becomes `baml.Drop`, and its function takes `last self`.
 - **`mut` on the clause,** not on the return type.
 - **A dead name stays dead,** and a `defer` holds the names it uses.

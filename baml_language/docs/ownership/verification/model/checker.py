@@ -45,7 +45,7 @@ RULES = {
 DOC = ('defer-any-exit',)           # off by default; `second=True` turns it on
 PLAIN = DOC  # off=DOC checks exactly the documented rules
 LEVELS = ['DoesNotExist', 'Blocked', 'Borrows', 'BorrowMut', 'Owns']
-COPY = ('Permission', 'int', 'string', 'bool', 'void', 'float', 'null')
+COPY = ('BindingLifetime', 'int', 'string', 'bool', 'void', 'float', 'null')
 UNK = ('?',)
 
 
@@ -325,7 +325,7 @@ class Checker:
 
     def members(self, t): return set().union(*map(self.members, t[1:])) if t[0] == 'union' else {t[0]}
 
-    # ---- permission x: what may be done with x here. It is worked out from the state, and is not a use of x
+    # ---- binding_lifetime x: what may be done with x here. It is worked out from the state, and is not a use of x
     def permission(self, p):
         path, t, frozen, v = p[:4]; lv = lambda n: LEVELS.index(n)
         if v.status != 'live': return 'DoesNotExist', [], [f'{v.why or v.status}']
@@ -463,10 +463,10 @@ class Checker:
         if k == 'str': return Val(('string',))
         if k == 'perm':
             p = self.place(e.e)
-            if not p: self.errs.append((e.line, 'unknown', 'no such name')); return Val(('Permission',))
+            if not p: self.errs.append((e.line, 'unknown', 'no such name')); return Val(('BindingLifetime',))
             r = self.permission(p); old = self.perms.get(e.line)
             if not old or LEVELS.index(r[0]) < LEVELS.index(old[0]): self.perms[e.line] = r       # a loop or a `defer` is checked more than once: keep the least
-            return Val(('Permission',))
+            return Val(('BindingLifetime',))
         if k == 'null': return Val(('null',))
         if k == 'bin':
             a = self.value(e.l); self.value(e.r)

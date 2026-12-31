@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: d5ebe8aa function use(own f: AnyFunction) -> void {
+// doc: dd75f244 function use(own f: AnyFunction) -> void {
 enum AnyFunction { Look(Box<dyn Fn()>), Mut(Box<dyn FnMut()>), Once(Box<dyn FnOnce()>) }
 fn use_(f: AnyFunction) {
     match f {

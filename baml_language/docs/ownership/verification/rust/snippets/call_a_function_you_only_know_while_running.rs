@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 88f29d6d function run(f: AnyFunctionLook, mut cart: Cart) -> void {
+// doc: 9017e2c3 function run(f: SharedFunction, mut cart: Cart) -> void {
 // The argument list a dynamic call makes, written out by hand.
 use std::any::Any;
 enum Arg<'a> { Owns(Box<dyn Any>), BorrowMut(&'a mut dyn Any), Borrows(&'a dyn Any) }
