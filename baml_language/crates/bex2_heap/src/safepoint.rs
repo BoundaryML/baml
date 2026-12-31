@@ -450,7 +450,7 @@ impl SafepointCoordinator {
     }
 
     /// Parks `mutator` at a safepoint until any active STW cycle finishes.
-    pub fn enter_safepoint_slow<Ext: MutatorExt>(&self, mutator: &mut Mutator<Ext>) {
+    pub fn enter_safepoint_slow<Ext: MutatorExt>(&self, mutator: &Mutator<Ext>) {
         let mut guard = self.state_lock.lock().unwrap();
         while guard.active {
             mutator
@@ -466,7 +466,7 @@ impl SafepointCoordinator {
     }
 
     /// Transitions `mutator` from `RUNNING` to `IN_NATIVE`.
-    pub fn enter_native<Ext: MutatorExt>(&self, mutator: &mut Mutator<Ext>) {
+    pub fn enter_native<Ext: MutatorExt>(&self, mutator: &Mutator<Ext>) {
         mutator
             .safepoint_state
             .store(SAFEPOINT_IN_NATIVE, Ordering::SeqCst);
@@ -478,7 +478,7 @@ impl SafepointCoordinator {
 
     /// Transitions `mutator` from `IN_NATIVE` back to `RUNNING`, blocking until
     /// STW finishes if the coordinator pinned it with `STW_HOLD`.
-    pub fn exit_native<Ext: MutatorExt>(&self, mutator: &mut Mutator<Ext>) {
+    pub fn exit_native<Ext: MutatorExt>(&self, mutator: &Mutator<Ext>) {
         if mutator
             .safepoint_state
             .compare_exchange(
@@ -563,7 +563,7 @@ impl SafepointCoordinator {
     }
 
     /// Transitions `mutator` from `RUNNING` to `IDLE` (e.g., before sleeping).
-    pub fn enter_idle<Ext: MutatorExt>(&self, mutator: &mut Mutator<Ext>) {
+    pub fn enter_idle<Ext: MutatorExt>(&self, mutator: &Mutator<Ext>) {
         mutator
             .safepoint_state
             .store(SAFEPOINT_IDLE, Ordering::SeqCst);
@@ -575,7 +575,7 @@ impl SafepointCoordinator {
 
     /// Transitions `mutator` from `IDLE` back to `RUNNING`, blocking until STW
     /// finishes if pinned with `STW_HOLD`.
-    pub fn exit_idle<Ext: MutatorExt>(&self, mutator: &mut Mutator<Ext>) {
+    pub fn exit_idle<Ext: MutatorExt>(&self, mutator: &Mutator<Ext>) {
         if mutator
             .safepoint_state
             .compare_exchange(
@@ -1242,23 +1242,20 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     #[inline]
     pub fn poll_safepoint(&mut self) {
         if self.safepoint.is_stw_requested() {
-            let sp = Arc::clone(&self.safepoint);
-            sp.enter_safepoint_slow(self);
+            self.safepoint.enter_safepoint_slow(self);
         }
     }
 
     /// Transitions this mutator into `IN_NATIVE` state.
     #[inline]
     pub fn enter_native(&mut self) {
-        let sp = Arc::clone(&self.safepoint);
-        sp.enter_native(self);
+        self.safepoint.enter_native(self);
     }
 
     /// Transitions this mutator from `IN_NATIVE` back to `RUNNING`.
     #[inline]
     pub fn exit_native(&mut self) {
-        let sp = Arc::clone(&self.safepoint);
-        sp.exit_native(self);
+        self.safepoint.exit_native(self);
     }
 
     /// Returns an RAII [`NativeGuard`] that keeps this mutator in `IN_NATIVE`
@@ -1279,15 +1276,13 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Transitions this mutator into `IDLE` state.
     #[inline]
     pub fn enter_idle(&mut self) {
-        let sp = Arc::clone(&self.safepoint);
-        sp.enter_idle(self);
+        self.safepoint.enter_idle(self);
     }
 
     /// Transitions this mutator from `IDLE` back to `RUNNING`.
     #[inline]
     pub fn exit_idle(&mut self) {
-        let sp = Arc::clone(&self.safepoint);
-        sp.exit_idle(self);
+        self.safepoint.exit_idle(self);
     }
 
     /// Returns an RAII [`IdleGuard`] that keeps this mutator in `IDLE` until dropped.
