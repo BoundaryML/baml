@@ -28,6 +28,7 @@ pub(crate) mod support {
 
     use baml_compiler2_ast::{
         DefaultExprId, Expr, ExprBody, ExprId, FunctionDefaults, Literal, PatId, Stmt, StmtId,
+        TypeExpr,
     };
     use baml_compiler2_hir::{body::FunctionBody, contributions::Definition, scope::ScopeKind};
     use baml_compiler2_hir_ty::infer::InferenceResult;
@@ -41,77 +42,590 @@ pub(crate) mod support {
             .unwrap_or_default()
     }
 
-    fn pat_desc(pat_id: PatId, body: &ExprBody) -> String {
-        use baml_compiler2_ast::Pattern;
-        let pat = &body.patterns[pat_id];
-        match pat {
-            Pattern::Wildcard => "_".to_string(),
-            Pattern::Bind { name, subpat } => match subpat {
-                Some(sp) => format!("{name}: {}", pat_desc(*sp, body)),
-                None => name.to_string(),
-            },
-            Pattern::Class {
-                class,
-                generic_args,
-                fields,
-                ..
-            } => {
-                let class_path = class
+    /// How the HIR dump spells a file's own types: under the package prefix.
+    struct LocalNames<'a> {
+        prefix: String,
+        local: std::collections::HashSet<&'a str>,
+    }
+
+    impl LocalNames<'_> {
+        fn qualify_whole(&self, name: &str) -> String {
+            if self.local.contains(name) {
+                format!("{}{name}", self.prefix)
+            } else {
+                name.into()
+            }
+        }
+
+        fn qualify(&self, path: &baml_base::Path) -> String {
+            if path.is_qualified() {
+                path.to_string()
+            } else {
+                self.qualify_whole(path.leaf().as_str())
+            }
+        }
+
+        fn type_expr(&self, ty: &TypeExpr) -> String {
+            let mut builder = baml_compiler2_hir::type_ref::TypeRefBuilder::new();
+            let id = builder.lower(ty);
+            self.type_ref(&builder.finish().0, id)
+        }
+
+        fn type_ref(
+            &self,
+            store: &baml_compiler2_hir::type_ref::TypeRefStore,
+            id: baml_compiler2_hir::type_ref::TypeRefId,
+        ) -> String {
+            use baml_compiler2_hir::type_ref::TypeRefKind as K;
+            match &store[id].kind {
+                K::Path {
+                    path,
+                    generic_args,
+                    associated_type_bindings,
+                } => {
+                    let dotted = path
+                        .iter()
+                        .map(|n| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    let first = path.first().map(|n| n.as_str()).unwrap_or("");
+                    let mut rendered = if self.local.contains(first) {
+                        format!("{}{dotted}", self.prefix)
+                    } else {
+                        dotted
+                    };
+                    if !generic_args.is_empty() || !associated_type_bindings.is_empty() {
+                        let mut args = generic_args
+                            .iter()
+                            .map(|&arg| self.type_ref(store, arg))
+                            .collect::<Vec<_>>();
+                        args.extend(associated_type_bindings.iter().map(|binding| {
+                            format!("{} = {}", binding.name, self.type_ref(store, binding.ty))
+                        }));
+                        rendered.push('<');
+                        rendered.push_str(&args.join(", "));
+                        rendered.push('>');
+                    }
+                    rendered
+                }
+                K::Int => "int".into(),
+                K::Bigint => "bigint".into(),
+                K::Float => "float".into(),
+                K::String => "string".into(),
+                K::Bool => "bool".into(),
+                K::Null => "null".into(),
+                K::Never => "never".into(),
+                K::Uint8Array => "uint8array".into(),
+                K::Optional { inner } => {
+                    format!("{}?", self.type_ref(store, *inner))
+                }
+                K::List { inner } => {
+                    format!("{}[]", self.type_ref(store, *inner))
+                }
+                K::Map { key, value } => format!(
+                    "map<{}, {}>",
+                    self.type_ref(store, *key),
+                    self.type_ref(store, *value)
+                ),
+                K::Union { variants: members } => members
+                    .iter()
+                    .map(|&m| self.type_ref(store, m))
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+                K::Tuple { elements } => baml_type::render_tuple(
+                    &elements
+                        .iter()
+                        .map(|&e| self.type_ref(store, e))
+                        .collect::<Vec<_>>(),
+                ),
+                K::Literal { value: lit } => lit.to_string(),
+                K::Function {
+                    params,
+                    ret,
+                    throws,
+                } => {
+                    let ps: Vec<String> = params
+                        .iter()
+                        .map(|p| {
+                            p.name
+                                .as_ref()
+                                .map(|n| {
+                                    let optional_marker = if p.optional { "?" } else { "" };
+                                    format!(
+                                        "{}{}: {}",
+                                        n.as_str(),
+                                        optional_marker,
+                                        self.type_ref(store, p.ty)
+                                    )
+                                })
+                                .unwrap_or_else(|| self.type_ref(store, p.ty))
+                        })
+                        .collect();
+                    let throws = throws
+                        .map(|throws| self.type_ref(store, throws))
+                        .map(|throws| format!(" throws {throws}"))
+                        .unwrap_or_default();
+                    format!(
+                        "({}) -> {}{}",
+                        ps.join(", "),
+                        self.type_ref(store, *ret),
+                        throws
+                    )
+                }
+                K::Unknown => "unknown".into(),
+                K::AssociatedTypeProjection {
+                    base,
+                    interface,
+                    member,
+                } => {
+                    let base = self.type_ref(store, *base);
+                    if let Some(interface) = interface {
+                        let interface = self.type_ref(store, *interface);
+                        format!("({base} as {interface}).{member}")
+                    } else {
+                        format!("{base}.{member}")
+                    }
+                }
+                K::Type => "reflect.Type".into(),
+                K::Error => "error".into(),
+                K::Missing => "?".into(),
+                K::Infer => "_".into(),
+            }
+        }
+    }
+
+    /// Prints a body's nodes on one line. The HIR dump (`names` present)
+    /// qualifies the file's own types and writes blocks and lambdas out; the
+    /// TIR dump abbreviates them, since it prints their contents itself.
+    #[derive(Clone, Copy)]
+    struct NodePrinter<'a> {
+        body: &'a ExprBody,
+        names: Option<&'a LocalNames<'a>>,
+    }
+
+    impl NodePrinter<'_> {
+        fn ty(&self, ty: &TypeExpr) -> String {
+            self.names
+                .map_or_else(|| ty.to_string(), |names| names.type_expr(ty))
+        }
+
+        fn lambda(&self, func_def: &baml_compiler2_ast::LambdaDef) -> String {
+            let ty = |ty: &TypeExpr| match self.names {
+                Some(names) => names.qualify_whole(&ty.to_string()),
+                None => ty.to_string(),
+            };
+            let params: Vec<String> = func_def
+                .params
+                .iter()
+                .map(|p| {
+                    let annotation = p.type_expr.as_ref().map(|t| format!(": {}", ty(t)));
+                    format!(
+                        "{}{}{}",
+                        p.name,
+                        annotation.unwrap_or_default(),
+                        default_expr_suffix(p.default, &func_def.defaults)
+                    )
+                })
+                .collect();
+            let ret = func_def.return_type.as_ref().map(|t| format!(" {}", ty(t)));
+            let throws = func_def
+                .throws
+                .as_ref()
+                .map(|t| format!(" throws {}", ty(t)));
+            let body = match (self.names, func_def.body) {
+                (None, _) => "...".into(),
+                (Some(_), Some(root)) => self.expr(root),
+                (Some(_), None) => "<no body>".into(),
+            };
+            format!(
+                "({}) ->{}{} {{ {body} }}",
+                params.join(", "),
+                ret.unwrap_or_default(),
+                throws.unwrap_or_default()
+            )
+        }
+
+        fn pat(&self, pat_id: PatId) -> String {
+            use baml_compiler2_ast::Pattern;
+            let pat = &self.body.patterns[pat_id];
+            match pat {
+                Pattern::Wildcard => "_".to_string(),
+                Pattern::Bind { name, subpat } => match subpat {
+                    Some(sp) => format!("{name}: {}", self.pat(*sp)),
+                    None => name.to_string(),
+                },
+                Pattern::Or(pats) => pats
+                    .iter()
+                    .map(|p| self.pat(*p))
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+                Pattern::Tuple(pats) => {
+                    baml_type::render_tuple(&pats.iter().map(|p| self.pat(*p)).collect::<Vec<_>>())
+                }
+                Pattern::Type(ty) => self.ty(ty),
+                Pattern::Class {
+                    class,
+                    generic_args,
+                    fields,
+                    ..
+                } => {
+                    let class_path = class
+                        .iter()
+                        .map(|n| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    let generic_args = if generic_args.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "<{}>",
+                            generic_args
+                                .iter()
+                                .map(|ty| self.ty(ty))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    let field_strs: Vec<_> = fields
+                        .iter()
+                        .map(|f| format!("{}: {}", f.field, self.pat(f.pat)))
+                        .collect();
+                    format!("{class_path}{generic_args} {{ {} }}", field_strs.join(", "))
+                }
+                Pattern::Array {
+                    prefix: prefix_pats,
+                    rest,
+                    suffix,
+                    ascription,
+                } => {
+                    let mut parts = Vec::new();
+                    parts.extend(prefix_pats.iter().map(|p| self.pat(*p)));
+                    if let Some(rest) = rest {
+                        let rest_desc = rest.pat.map(|p| self.pat(p)).unwrap_or_else(String::new);
+                        parts.push(format!("..{rest_desc}"));
+                    }
+                    parts.extend(suffix.iter().map(|p| self.pat(*p)));
+                    let arr = format!("[{}]", parts.join(", "));
+                    match ascription {
+                        Some(t) => format!("{arr}: {}", self.ty(t)),
+                        None => arr,
+                    }
+                }
+            }
+        }
+
+        fn expr(&self, expr_id: ExprId) -> String {
+            let expr = &self.body.exprs[expr_id];
+            match expr {
+                Expr::Literal(lit) => match lit {
+                    Literal::String(s) => {
+                        let truncated: String = if s.chars().count() > 20 {
+                            format!("{}...", s.chars().take(17).collect::<String>())
+                        } else {
+                            s.clone()
+                        };
+                        format!("{truncated:?}")
+                    }
+                    Literal::Int(i) => i.to_string(),
+                    Literal::Bigint(n) => format!("{n}n"),
+                    Literal::Float(f) => f.clone(),
+                    Literal::Bool(b) => b.to_string(),
+                },
+                Expr::Null => "null".into(),
+                Expr::SiteToken(site) => site.as_str().into(),
+                Expr::Path(segments) => segments
                     .iter()
                     .map(|n| n.as_str())
                     .collect::<Vec<_>>()
-                    .join(".");
-                let generic_args = if generic_args.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "<{}>",
-                        generic_args
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
-                let fs = fields
-                    .iter()
-                    .map(|f| format!("{}: {}", f.field, pat_desc(f.pat, body)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{class_path}{generic_args} {{ {fs} }}")
-            }
-            Pattern::Array {
-                prefix,
-                rest,
-                suffix,
-                ascription,
-            } => {
-                let mut parts = Vec::new();
-                parts.extend(prefix.iter().map(|p| pat_desc(*p, body)));
-                if let Some(rest) = rest {
-                    let rest_desc = rest
-                        .pat
-                        .map(|p| pat_desc(p, body))
-                        .unwrap_or_else(String::new);
-                    parts.push(format!("..{rest_desc}"));
+                    .join("."),
+                Expr::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                } => {
+                    let cond = self.expr(*condition);
+                    let then_desc = self.expr(*then_branch);
+                    match else_branch {
+                        Some(eb) => format!("if ({cond}) {then_desc} else {}", self.expr(*eb)),
+                        None => format!("if ({cond}) {then_desc}"),
+                    }
                 }
-                parts.extend(suffix.iter().map(|p| pat_desc(*p, body)));
-                let arr = format!("[{}]", parts.join(", "));
-                match ascription {
-                    Some(t) => format!("{arr}: {t}"),
-                    None => arr,
+                Expr::IfLet {
+                    pattern,
+                    scrutinee,
+                    then_branch,
+                    else_branch,
+                } => {
+                    let pat = match self.names {
+                        Some(_) => self.pat(*pattern),
+                        None => "<pat>".into(),
+                    };
+                    let scrut = self.expr(*scrutinee);
+                    let then_desc = self.expr(*then_branch);
+                    match else_branch {
+                        Some(eb) => {
+                            format!("if let {pat} = {scrut} {then_desc} else {}", self.expr(*eb))
+                        }
+                        None => format!("if let {pat} = {scrut} {then_desc}"),
+                    }
                 }
+                Expr::Match {
+                    scrutinee, arms, ..
+                } => {
+                    let scrut = self.expr(*scrutinee);
+                    let arm_strs: Vec<String> = arms
+                        .iter()
+                        .map(|arm_id| {
+                            let arm = &self.body.match_arms[*arm_id];
+                            let pat = self.pat(arm.pattern);
+                            let body_desc = self.expr(arm.body);
+                            format!("{pat} => {body_desc}")
+                        })
+                        .collect();
+                    format!("match ({scrut}) {{ {} }}", arm_strs.join(", "))
+                }
+                Expr::Is { scrutinee, pattern } => {
+                    format!("{} is {}", self.expr(*scrutinee), self.pat(*pattern),)
+                }
+                Expr::Catch { base, clause } => {
+                    let base_desc = self.expr(*base);
+
+                    let kind = clause.kind.keyword();
+                    let binding = self.pat(clause.binding);
+                    let arms_desc = clause
+                        .arms
+                        .iter()
+                        .map(|arm_id| {
+                            let arm = &self.body.catch_arms[*arm_id];
+                            format!("{} => {}", self.pat(arm.pattern), self.expr(arm.body))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{base_desc} {kind} ({binding}) {{ {arms_desc} }}")
+                }
+                Expr::Throw { value } => {
+                    format!("throw {}", self.expr(*value))
+                }
+                Expr::Return { value } => match value {
+                    Some(value) => format!("return {}", self.expr(*value)),
+                    None => "return".into(),
+                },
+                Expr::Binary { op, lhs, rhs } => {
+                    let op = match self.names {
+                        Some(_) => format!("{op:?}"),
+                        None => op.to_string(),
+                    };
+                    format!("{} {op} {}", self.expr(*lhs), self.expr(*rhs))
+                }
+                Expr::Unary { op, expr: inner } => {
+                    format!("{op:?} {}", self.expr(*inner))
+                }
+                Expr::Call {
+                    callee,
+                    type_args,
+                    args,
+                    ..
+                } => {
+                    let type_args = if self.names.is_some() || type_args.is_empty() {
+                        String::new()
+                    } else {
+                        let tys: Vec<_> = type_args.iter().map(ToString::to_string).collect();
+                        format!("<{}>", tys.join(", "))
+                    };
+                    let callee_str = self.expr(*callee);
+                    let arg_strs: Vec<String> = args
+                        .iter()
+                        .map(|a| match &a.label {
+                            Some(label) => {
+                                format!("{label} = {}", self.expr(a.expr))
+                            }
+                            None => self.expr(a.expr),
+                        })
+                        .collect();
+                    format!("{callee_str}{type_args}({})", arg_strs.join(", "))
+                }
+                Expr::Object {
+                    type_name, members, ..
+                } => {
+                    let tn = self
+                        .names
+                        .map_or_else(|| type_name.to_string(), |names| names.qualify(type_name));
+                    let field_strs: Vec<String> =
+                        baml_compiler2_ast::ObjectExprMember::fields(members)
+                            .map(|field| format!("{}: {}", field.name, self.expr(field.value)))
+                            .collect();
+                    format!("{tn} {{ {} }}", field_strs.join(", "))
+                }
+                Expr::Array { elements } => {
+                    let elem_strs: Vec<String> = elements
+                        .iter()
+                        .map(|e| match e {
+                            baml_compiler2_ast::ArrayExprElement::Item(e) => self.expr(*e),
+                            baml_compiler2_ast::ArrayExprElement::Spread(e) => {
+                                format!("...{}", self.expr(*e))
+                            }
+                        })
+                        .collect();
+                    format!("[{}]", elem_strs.join(", "))
+                }
+                Expr::Tuple { elements } => baml_type::render_tuple(
+                    &elements.iter().map(|e| self.expr(*e)).collect::<Vec<_>>(),
+                ),
+                Expr::Map { members } => {
+                    let entry_strs: Vec<String> = members
+                        .iter()
+                        .map(|member| match member {
+                            baml_compiler2_ast::MapExprMember::Entry(entry) => {
+                                format!("{}: {}", self.expr(entry.key), self.expr(entry.value))
+                            }
+                            baml_compiler2_ast::MapExprMember::Spread(e) => {
+                                format!("...{}", self.expr(*e))
+                            }
+                        })
+                        .collect();
+                    format!("map {{ {} }}", entry_strs.join(", "))
+                }
+                Expr::Block { stmts, tail_expr } if self.names.is_none() => {
+                    let tail = if tail_expr.is_some() { " + tail" } else { "" };
+                    format!("{{ {} stmts{tail} }}", stmts.len())
+                }
+                Expr::Block { stmts, tail_expr } => {
+                    let stmt_strs: Vec<String> = stmts.iter().map(|s| self.stmt(*s)).collect();
+                    let tail = tail_expr
+                        .map(|e| format!(" {}", self.expr(e)))
+                        .unwrap_or_default();
+                    format!("{{ {} }}{tail}", stmt_strs.join("; "))
+                }
+                Expr::MemberAccess { base, member } => {
+                    format!("{}.{member}", self.expr(*base))
+                }
+                Expr::Upcast { base, target } => {
+                    format!("{}.upcast<{}>()", self.expr(*base), self.ty(target))
+                }
+                Expr::OptionalMemberAccess { base, member } => {
+                    format!("{}?.{member}", self.expr(*base))
+                }
+                Expr::OptionalIndex { base, index } => {
+                    format!("{}?.[{}]", self.expr(*base), self.expr(*index))
+                }
+                Expr::OptionalCall { callee, args } => {
+                    let callee_str = self.expr(*callee);
+                    let arg_strs: Vec<String> = args
+                        .iter()
+                        .map(|a| match &a.label {
+                            Some(label) => {
+                                format!("{label} = {}", self.expr(a.expr))
+                            }
+                            None => self.expr(a.expr),
+                        })
+                        .collect();
+                    format!("{callee_str}?.({})", arg_strs.join(", "))
+                }
+                Expr::Index { base, index } => {
+                    format!("{}[{}]", self.expr(*base), self.expr(*index))
+                }
+                Expr::Lambda(func_def) => self.lambda(func_def),
+                Expr::OptionalChain { expr } => self.expr(*expr),
+                Expr::ByteStringLiteral(bytes) => format!("b\"<{} bytes>\"", bytes.len()),
+                Expr::Await { future } => format!("await {}", self.expr(*future)),
+                Expr::Template { tag, .. } => match tag {
+                    baml_compiler2_ast::TemplateTag::Custom { tag, .. } => {
+                        format!("{}`...`", self.expr(*tag))
+                    }
+                    baml_compiler2_ast::TemplateTag::Default { .. } => "`...`".into(),
+                },
+                Expr::GenericApply { base, .. } => {
+                    format!("{}<...>", self.expr(*base))
+                }
+                Expr::QualifiedPath {
+                    qself,
+                    interface,
+                    member,
+                } => format!("({} as {}).{member}", self.ty(qself), self.ty(interface)),
+                Expr::Missing => "<missing>".into(),
             }
-            Pattern::Type(ty) => ty.to_string(),
-            Pattern::Or(pats) => pats
-                .iter()
-                .map(|p| pat_desc(*p, body))
-                .collect::<Vec<_>>()
-                .join(" | "),
-            Pattern::Tuple(pats) => baml_type::render_tuple(
-                &pats.iter().map(|p| pat_desc(*p, body)).collect::<Vec<_>>(),
-            ),
         }
+
+        fn stmt(&self, stmt_id: StmtId) -> String {
+            use baml_compiler2_ast::Stmt;
+            let stmt = &self.body.stmts[stmt_id];
+            match stmt {
+                Stmt::TypeBinding {
+                    name,
+                    operand,
+                    bounds,
+                    else_branch,
+                } => format!(
+                    "let type {name}{} = {}{}",
+                    type_binding_bounds_desc(bounds, |bound| { self.ty(bound) }),
+                    self.expr(*operand),
+                    else_branch
+                        .map(|else_expr| format!(" else {}", self.expr(else_expr)))
+                        .unwrap_or_default()
+                ),
+                Stmt::Let {
+                    pattern,
+                    initializer,
+                    ..
+                } => {
+                    let pat = self.pat(*pattern);
+                    let init = initializer
+                        .map(|e| format!(" = {}", self.expr(e)))
+                        .unwrap_or_default();
+                    format!("let {pat}{init}")
+                }
+                Stmt::Return(Some(expr_id)) => {
+                    format!("return {}", self.expr(*expr_id))
+                }
+                Stmt::Return(None) => "return".into(),
+                Stmt::Throw { value } => {
+                    format!("throw {}", self.expr(*value))
+                }
+                Stmt::Expr(expr_id) => self.expr(*expr_id),
+                Stmt::While {
+                    condition,
+                    body: be,
+                    ..
+                } => format!("while {} {}", self.expr(*condition), self.expr(*be)),
+                Stmt::WhileLet {
+                    pattern,
+                    scrutinee,
+                    body: be,
+                } => format!(
+                    "while let {} = {} {}",
+                    self.pat(*pattern),
+                    self.expr(*scrutinee),
+                    self.expr(*be)
+                ),
+                Stmt::For {
+                    binding,
+                    collection,
+                    body: for_body,
+                } => {
+                    let bind = self.pat(*binding);
+                    let coll = self.expr(*collection);
+                    format!("for {bind} in {coll} {}", self.expr(*for_body))
+                }
+                Stmt::Assign { target, value } => {
+                    format!("{} = {}", self.expr(*target), self.expr(*value))
+                }
+                Stmt::AssignOp { target, op, value } => {
+                    format!("{} {op:?}= {}", self.expr(*target), self.expr(*value))
+                }
+                Stmt::Defer { body: defer_body } => format!("defer {}", self.expr(*defer_body)),
+                Stmt::Break => "break".into(),
+                Stmt::Continue => "continue".into(),
+                Stmt::Missing => "<missing stmt>".into(),
+            }
+        }
+    }
+
+    fn pat_desc(pat_id: PatId, body: &ExprBody) -> String {
+        NodePrinter { body, names: None }.pat(pat_id)
+    }
+
+    fn expr_desc(expr_id: ExprId, body: &ExprBody) -> String {
+        NodePrinter { body, names: None }.expr(expr_id)
     }
 
     fn type_binding_bounds_desc(
@@ -123,288 +637,6 @@ pub(crate) mod support {
         }
         let bounds: Vec<String> = bounds.iter().map(render).collect();
         format!(" extends {}", bounds.join(" & "))
-    }
-
-    fn expr_desc(expr_id: ExprId, body: &ExprBody) -> String {
-        let expr = &body.exprs[expr_id];
-        match expr {
-            Expr::Literal(lit) => match lit {
-                Literal::String(s) => {
-                    let truncated: String = if s.chars().count() > 20 {
-                        format!("{}...", s.chars().take(17).collect::<String>())
-                    } else {
-                        s.clone()
-                    };
-                    format!("{truncated:?}")
-                }
-                Literal::Int(i) => i.to_string(),
-                Literal::Bigint(n) => format!("{n}n"),
-                Literal::Float(f) => f.clone(),
-                Literal::Bool(b) => b.to_string(),
-            },
-            Expr::Null => "null".into(),
-            Expr::SiteToken(site) => site.as_str().into(),
-            Expr::Path(segments) => segments
-                .iter()
-                .map(|n| n.as_str())
-                .collect::<Vec<_>>()
-                .join("."),
-            Expr::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                let cond = expr_desc(*condition, body);
-                let then_desc = expr_desc(*then_branch, body);
-                match else_branch {
-                    Some(eb) => format!("if ({cond}) {then_desc} else {}", expr_desc(*eb, body)),
-                    None => format!("if ({cond}) {then_desc}"),
-                }
-            }
-            Expr::IfLet {
-                scrutinee,
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                let scrut = expr_desc(*scrutinee, body);
-                let then_desc = expr_desc(*then_branch, body);
-                match else_branch {
-                    Some(eb) => format!(
-                        "if let <pat> = {scrut} {then_desc} else {}",
-                        expr_desc(*eb, body)
-                    ),
-                    None => format!("if let <pat> = {scrut} {then_desc}"),
-                }
-            }
-            Expr::Match {
-                scrutinee, arms, ..
-            } => {
-                let scrut = expr_desc(*scrutinee, body);
-                let arm_strs: Vec<String> = arms
-                    .iter()
-                    .map(|arm_id| {
-                        let arm = &body.match_arms[*arm_id];
-                        let pat = pat_desc(arm.pattern, body);
-                        let body_desc = expr_desc(arm.body, body);
-                        format!("{pat} => {body_desc}")
-                    })
-                    .collect();
-                format!("match ({scrut}) {{ {} }}", arm_strs.join(", "))
-            }
-            Expr::Is { scrutinee, pattern } => {
-                format!(
-                    "{} is {}",
-                    expr_desc(*scrutinee, body),
-                    pat_desc(*pattern, body)
-                )
-            }
-            Expr::Catch { base, clause } => {
-                let base_desc = expr_desc(*base, body);
-
-                let kind = clause.kind.keyword();
-                let binding = pat_desc(clause.binding, body);
-                let arms_desc = clause
-                    .arms
-                    .iter()
-                    .map(|arm_id| {
-                        let arm = &body.catch_arms[*arm_id];
-                        format!(
-                            "{} => {}",
-                            pat_desc(arm.pattern, body),
-                            expr_desc(arm.body, body)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{base_desc} {kind} ({binding}) {{ {arms_desc} }}")
-            }
-            Expr::Throw { value } => format!("throw {}", expr_desc(*value, body)),
-            Expr::Return { value } => match value {
-                Some(value) => format!("return {}", expr_desc(*value, body)),
-                None => "return".into(),
-            },
-            Expr::Binary { op, lhs, rhs } => {
-                format!("{} {op} {}", expr_desc(*lhs, body), expr_desc(*rhs, body))
-            }
-            Expr::Unary { op, expr: inner } => format!("{op:?} {}", expr_desc(*inner, body)),
-            Expr::Call {
-                callee,
-                type_args,
-                args,
-                ..
-            } => {
-                let callee_str = expr_desc(*callee, body);
-                let ty_args_str = if type_args.is_empty() {
-                    String::new()
-                } else {
-                    let tys: Vec<_> = type_args.iter().map(ToString::to_string).collect();
-                    format!("<{}>", tys.join(", "))
-                };
-                let arg_strs: Vec<String> = args
-                    .iter()
-                    .map(|a| match &a.label {
-                        Some(label) => format!("{label} = {}", expr_desc(a.expr, body)),
-                        None => expr_desc(a.expr, body),
-                    })
-                    .collect();
-                format!("{callee_str}{ty_args_str}({})", arg_strs.join(", "))
-            }
-            Expr::Object {
-                type_name, members, ..
-            } => {
-                let tn = type_name.to_string();
-                let field_strs: Vec<String> = baml_compiler2_ast::ObjectExprMember::fields(members)
-                    .map(|field| format!("{}: {}", field.name, expr_desc(field.value, body)))
-                    .collect();
-                format!("{tn} {{ {} }}", field_strs.join(", "))
-            }
-            Expr::Array { elements } => {
-                let elem_strs: Vec<String> = elements
-                    .iter()
-                    .map(|e| match e {
-                        baml_compiler2_ast::ArrayExprElement::Item(e) => expr_desc(*e, body),
-                        baml_compiler2_ast::ArrayExprElement::Spread(e) => {
-                            format!("...{}", expr_desc(*e, body))
-                        }
-                    })
-                    .collect();
-                format!("[{}]", elem_strs.join(", "))
-            }
-            Expr::Tuple { elements } => baml_type::render_tuple(
-                &elements
-                    .iter()
-                    .map(|e| expr_desc(*e, body))
-                    .collect::<Vec<_>>(),
-            ),
-            Expr::Map { members } => {
-                let entry_strs: Vec<String> = members
-                    .iter()
-                    .map(|member| match member {
-                        baml_compiler2_ast::MapExprMember::Entry(entry) => format!(
-                            "{}: {}",
-                            expr_desc(entry.key, body),
-                            expr_desc(entry.value, body)
-                        ),
-                        baml_compiler2_ast::MapExprMember::Spread(e) => {
-                            format!("...{}", expr_desc(*e, body))
-                        }
-                    })
-                    .collect();
-                format!("map {{ {} }}", entry_strs.join(", "))
-            }
-            Expr::Block { stmts, tail_expr } => {
-                let tail = if tail_expr.is_some() { " + tail" } else { "" };
-                format!("{{ {} stmts{tail} }}", stmts.len())
-            }
-            Expr::MemberAccess { base, member } => {
-                format!("{}.{member}", expr_desc(*base, body))
-            }
-            Expr::Upcast { base, target } => {
-                format!("{}.upcast<{target}>()", expr_desc(*base, body))
-            }
-            Expr::OptionalMemberAccess { base, member } => {
-                format!("{}?.{member}", expr_desc(*base, body))
-            }
-            Expr::Index { base, index } => {
-                format!("{}[{}]", expr_desc(*base, body), expr_desc(*index, body))
-            }
-            Expr::ByteStringLiteral(bytes) => format!("b\"<{} bytes>\"", bytes.len()),
-            Expr::Lambda(func_def) => format_lambda_signature(func_def),
-            Expr::OptionalIndex { base, index } => {
-                format!("{}?.[{}]", expr_desc(*base, body), expr_desc(*index, body))
-            }
-            Expr::OptionalCall { callee, args } => {
-                let callee_str = expr_desc(*callee, body);
-                let args_str: Vec<String> = args
-                    .iter()
-                    .map(|a| match &a.label {
-                        Some(label) => format!("{label} = {}", expr_desc(a.expr, body)),
-                        None => expr_desc(a.expr, body),
-                    })
-                    .collect();
-                format!("{}?.({})", callee_str, args_str.join(", "))
-            }
-            Expr::OptionalChain { expr } => expr_desc(*expr, body),
-            Expr::Await { future } => format!("await {}", expr_desc(*future, body)),
-            Expr::Template { tag, .. } => match tag {
-                baml_compiler2_ast::TemplateTag::Custom { tag, .. } => {
-                    format!("{}`...`", expr_desc(*tag, body))
-                }
-                baml_compiler2_ast::TemplateTag::Default { .. } => "`...`".into(),
-            },
-            Expr::GenericApply { base, .. } => format!("{}<...>", expr_desc(*base, body)),
-            Expr::QualifiedPath {
-                qself,
-                interface,
-                member,
-            } => format!("({qself} as {interface}).{member}"),
-            Expr::Missing => "<missing>".into(),
-        }
-    }
-
-    fn format_lambda_signature(func_def: &baml_compiler2_ast::LambdaDef) -> String {
-        let params: Vec<String> = func_def
-            .params
-            .iter()
-            .map(|p| {
-                let default_suffix = default_expr_suffix(p.default, &func_def.defaults);
-                if let Some(ref te) = p.type_expr {
-                    format!("{}: {}{}", p.name, te, default_suffix)
-                } else {
-                    format!("{}{}", p.name, default_suffix)
-                }
-            })
-            .collect();
-        let ret = func_def
-            .return_type
-            .as_ref()
-            .map(|te| format!(" {}", te))
-            .unwrap_or_default();
-        let throws = func_def
-            .throws
-            .as_ref()
-            .map(|te| format!(" throws {}", te))
-            .unwrap_or_default();
-        format!("({}) ->{ret}{throws} {{ ... }}", params.join(", "))
-    }
-
-    fn format_lambda_signature_hir(
-        func_def: &baml_compiler2_ast::LambdaDef,
-        prefix: &str,
-        local_type_names: &std::collections::HashSet<&str>,
-    ) -> String {
-        let qualify = |te: &baml_compiler2_ast::TypeExpr| -> String {
-            let raw = te.to_string();
-            if local_type_names.contains(raw.as_str()) {
-                format!("{prefix}{raw}")
-            } else {
-                raw
-            }
-        };
-        let params: Vec<String> = func_def
-            .params
-            .iter()
-            .map(|p| {
-                let default_suffix = default_expr_suffix(p.default, &func_def.defaults);
-                if let Some(ref te) = p.type_expr {
-                    format!("{}: {}{}", p.name, qualify(te), default_suffix)
-                } else {
-                    format!("{}{}", p.name, default_suffix)
-                }
-            })
-            .collect();
-        let ret = func_def
-            .return_type
-            .as_ref()
-            .map(|te| format!(" {}", qualify(te)))
-            .unwrap_or_default();
-        let throws = func_def
-            .throws
-            .as_ref()
-            .map(|te| format!(" throws {}", qualify(te)))
-            .unwrap_or_default();
-        format!("({}) ->{ret}{throws} {{ ... }}", params.join(", "))
     }
 
     fn expr_desc_rich(expr_id: ExprId, body: &ExprBody, inference: &InferenceResult) -> String {
@@ -1207,810 +1439,7 @@ pub(crate) mod support {
     }
 
     pub fn render_hir(db: &ProjectDatabase, file: baml_base::SourceFile) -> String {
-        use baml_compiler2_ast::{Expr, ExprBody, Literal};
         use baml_compiler2_hir::{file_package::file_package, file_semantic_index};
-
-        fn qualify_type_name(
-            path: &baml_base::Path,
-            pkg_prefix: &str,
-            local_type_names: &std::collections::HashSet<&str>,
-        ) -> String {
-            if path.is_qualified() {
-                path.to_string()
-            } else {
-                let leaf = path.leaf().as_str();
-                if local_type_names.contains(leaf) {
-                    format!("{pkg_prefix}{leaf}")
-                } else {
-                    leaf.into()
-                }
-            }
-        }
-
-        fn type_expr_to_string_hir(
-            ty: &baml_compiler2_ast::TypeExpr,
-            pkg_prefix: &str,
-            local_type_names: &std::collections::HashSet<&str>,
-        ) -> String {
-            match &ty.kind {
-                baml_compiler2_ast::TypeExprKind::Path {
-                    path,
-                    generic_args,
-                    associated_type_bindings,
-                    ..
-                } => {
-                    let dotted = path
-                        .iter()
-                        .map(|n| n.as_str())
-                        .collect::<Vec<_>>()
-                        .join(".");
-                    let first = path.first().map(|n| n.as_str()).unwrap_or("");
-                    let mut rendered = if local_type_names.contains(first) {
-                        format!("{pkg_prefix}{dotted}")
-                    } else {
-                        dotted
-                    };
-                    if !generic_args.is_empty() || !associated_type_bindings.is_empty() {
-                        let mut args = generic_args
-                            .iter()
-                            .map(|arg| type_expr_to_string_hir(arg, pkg_prefix, local_type_names))
-                            .collect::<Vec<_>>();
-                        args.extend(associated_type_bindings.iter().map(|binding| {
-                            format!(
-                                "{} = {}",
-                                binding.name,
-                                type_expr_to_string_hir(&binding.ty, pkg_prefix, local_type_names)
-                            )
-                        }));
-                        rendered.push('<');
-                        rendered.push_str(&args.join(", "));
-                        rendered.push('>');
-                    }
-                    rendered
-                }
-                baml_compiler2_ast::TypeExprKind::Int => "int".into(),
-                baml_compiler2_ast::TypeExprKind::Bigint => "bigint".into(),
-                baml_compiler2_ast::TypeExprKind::Float => "float".into(),
-                baml_compiler2_ast::TypeExprKind::String => "string".into(),
-                baml_compiler2_ast::TypeExprKind::Bool => "bool".into(),
-                baml_compiler2_ast::TypeExprKind::Null => "null".into(),
-                baml_compiler2_ast::TypeExprKind::Never => "never".into(),
-                baml_compiler2_ast::TypeExprKind::Uint8Array => "uint8array".into(),
-                baml_compiler2_ast::TypeExprKind::Optional { inner, .. } => {
-                    format!(
-                        "{}?",
-                        type_expr_to_string_hir(inner, pkg_prefix, local_type_names)
-                    )
-                }
-                baml_compiler2_ast::TypeExprKind::List { inner, .. } => {
-                    format!(
-                        "{}[]",
-                        type_expr_to_string_hir(inner, pkg_prefix, local_type_names)
-                    )
-                }
-                baml_compiler2_ast::TypeExprKind::Map { key, value, .. } => format!(
-                    "map<{}, {}>",
-                    type_expr_to_string_hir(key, pkg_prefix, local_type_names),
-                    type_expr_to_string_hir(value, pkg_prefix, local_type_names)
-                ),
-                baml_compiler2_ast::TypeExprKind::Union {
-                    variants: members, ..
-                } => members
-                    .iter()
-                    .map(|m| type_expr_to_string_hir(m, pkg_prefix, local_type_names))
-                    .collect::<Vec<_>>()
-                    .join(" | "),
-                baml_compiler2_ast::TypeExprKind::Tuple { elements } => baml_type::render_tuple(
-                    &elements
-                        .iter()
-                        .map(|e| type_expr_to_string_hir(e, pkg_prefix, local_type_names))
-                        .collect::<Vec<_>>(),
-                ),
-                baml_compiler2_ast::TypeExprKind::Literal { value: lit, .. } => lit.to_string(),
-                baml_compiler2_ast::TypeExprKind::Function {
-                    params,
-                    ret,
-                    throws,
-                    ..
-                } => {
-                    let ps: Vec<String> = params
-                        .iter()
-                        .map(|p| {
-                            p.name
-                                .as_ref()
-                                .map(|n| {
-                                    let optional_marker = if p.optional { "?" } else { "" };
-                                    format!(
-                                        "{}{}: {}",
-                                        n.as_str(),
-                                        optional_marker,
-                                        type_expr_to_string_hir(
-                                            &p.ty,
-                                            pkg_prefix,
-                                            local_type_names
-                                        )
-                                    )
-                                })
-                                .unwrap_or_else(|| {
-                                    type_expr_to_string_hir(&p.ty, pkg_prefix, local_type_names)
-                                })
-                        })
-                        .collect();
-                    let throws = throws
-                        .as_deref()
-                        .map(|throws| type_expr_to_string_hir(throws, pkg_prefix, local_type_names))
-                        .map(|throws| format!(" throws {throws}"))
-                        .unwrap_or_default();
-                    format!(
-                        "({}) -> {}{}",
-                        ps.join(", "),
-                        type_expr_to_string_hir(ret, pkg_prefix, local_type_names),
-                        throws
-                    )
-                }
-                baml_compiler2_ast::TypeExprKind::Unknown => "unknown".into(),
-                baml_compiler2_ast::TypeExprKind::AssociatedTypeProjection {
-                    base,
-                    interface,
-                    member,
-                    ..
-                } => {
-                    let base = type_expr_to_string_hir(base, pkg_prefix, local_type_names);
-                    if let Some(interface) = interface {
-                        let interface =
-                            type_expr_to_string_hir(interface, pkg_prefix, local_type_names);
-                        format!("({base} as {interface}).{member}")
-                    } else {
-                        format!("{base}.{member}")
-                    }
-                }
-                baml_compiler2_ast::TypeExprKind::Type => "reflect.Type".into(),
-                baml_compiler2_ast::TypeExprKind::Error => "error".into(),
-                baml_compiler2_ast::TypeExprKind::Missing => "?".into(),
-                baml_compiler2_ast::TypeExprKind::Infer => "_".into(),
-            }
-        }
-
-        /// The firewall-`TypeRef` twin of [`type_expr_to_string_hir`]: renders one
-        /// type reference from an item's `type_refs` arena, byte-identical to the
-        /// `ast::TypeExpr` renderer above.
-        fn type_ref_to_string(
-            store: &baml_compiler2_hir::type_ref::TypeRefStore,
-            id: baml_compiler2_hir::type_ref::TypeRefId,
-            pkg_prefix: &str,
-            local_type_names: &std::collections::HashSet<&str>,
-        ) -> String {
-            use baml_compiler2_hir::type_ref::TypeRefKind as K;
-            match &store[id].kind {
-                K::Path {
-                    path,
-                    generic_args,
-                    associated_type_bindings,
-                } => {
-                    let dotted = path
-                        .iter()
-                        .map(|n| n.as_str())
-                        .collect::<Vec<_>>()
-                        .join(".");
-                    let first = path.first().map(|n| n.as_str()).unwrap_or("");
-                    let mut rendered = if local_type_names.contains(first) {
-                        format!("{pkg_prefix}{dotted}")
-                    } else {
-                        dotted
-                    };
-                    if !generic_args.is_empty() || !associated_type_bindings.is_empty() {
-                        let mut args = generic_args
-                            .iter()
-                            .map(|&arg| {
-                                type_ref_to_string(store, arg, pkg_prefix, local_type_names)
-                            })
-                            .collect::<Vec<_>>();
-                        args.extend(associated_type_bindings.iter().map(|binding| {
-                            format!(
-                                "{} = {}",
-                                binding.name,
-                                type_ref_to_string(store, binding.ty, pkg_prefix, local_type_names)
-                            )
-                        }));
-                        rendered.push('<');
-                        rendered.push_str(&args.join(", "));
-                        rendered.push('>');
-                    }
-                    rendered
-                }
-                K::Int => "int".into(),
-                K::Bigint => "bigint".into(),
-                K::Float => "float".into(),
-                K::String => "string".into(),
-                K::Bool => "bool".into(),
-                K::Null => "null".into(),
-                K::Never => "never".into(),
-                K::Uint8Array => "uint8array".into(),
-                K::Optional { inner } => {
-                    format!(
-                        "{}?",
-                        type_ref_to_string(store, *inner, pkg_prefix, local_type_names)
-                    )
-                }
-                K::List { inner } => {
-                    format!(
-                        "{}[]",
-                        type_ref_to_string(store, *inner, pkg_prefix, local_type_names)
-                    )
-                }
-                K::Map { key, value } => format!(
-                    "map<{}, {}>",
-                    type_ref_to_string(store, *key, pkg_prefix, local_type_names),
-                    type_ref_to_string(store, *value, pkg_prefix, local_type_names)
-                ),
-                K::Union { variants: members } => members
-                    .iter()
-                    .map(|&m| type_ref_to_string(store, m, pkg_prefix, local_type_names))
-                    .collect::<Vec<_>>()
-                    .join(" | "),
-                K::Tuple { elements } => baml_type::render_tuple(
-                    &elements
-                        .iter()
-                        .map(|&e| type_ref_to_string(store, e, pkg_prefix, local_type_names))
-                        .collect::<Vec<_>>(),
-                ),
-                K::Literal { value: lit } => lit.to_string(),
-                K::Function {
-                    params,
-                    ret,
-                    throws,
-                } => {
-                    let ps: Vec<String> = params
-                        .iter()
-                        .map(|p| {
-                            p.name
-                                .as_ref()
-                                .map(|n| {
-                                    let optional_marker = if p.optional { "?" } else { "" };
-                                    format!(
-                                        "{}{}: {}",
-                                        n.as_str(),
-                                        optional_marker,
-                                        type_ref_to_string(
-                                            store,
-                                            p.ty,
-                                            pkg_prefix,
-                                            local_type_names
-                                        )
-                                    )
-                                })
-                                .unwrap_or_else(|| {
-                                    type_ref_to_string(store, p.ty, pkg_prefix, local_type_names)
-                                })
-                        })
-                        .collect();
-                    let throws = throws
-                        .map(|throws| {
-                            type_ref_to_string(store, throws, pkg_prefix, local_type_names)
-                        })
-                        .map(|throws| format!(" throws {throws}"))
-                        .unwrap_or_default();
-                    format!(
-                        "({}) -> {}{}",
-                        ps.join(", "),
-                        type_ref_to_string(store, *ret, pkg_prefix, local_type_names),
-                        throws
-                    )
-                }
-                K::Unknown => "unknown".into(),
-                K::AssociatedTypeProjection {
-                    base,
-                    interface,
-                    member,
-                } => {
-                    let base = type_ref_to_string(store, *base, pkg_prefix, local_type_names);
-                    if let Some(interface) = interface {
-                        let interface =
-                            type_ref_to_string(store, *interface, pkg_prefix, local_type_names);
-                        format!("({base} as {interface}).{member}")
-                    } else {
-                        format!("{base}.{member}")
-                    }
-                }
-                K::Type => "reflect.Type".into(),
-                K::Error => "error".into(),
-                K::Missing => "?".into(),
-                K::Infer => "_".into(),
-            }
-        }
-
-        fn pat_desc_hir(
-            pat_id: baml_compiler2_ast::PatId,
-            body: &ExprBody,
-            prefix: &str,
-            local_type_names: &std::collections::HashSet<&str>,
-        ) -> String {
-            use baml_compiler2_ast::Pattern;
-            let pat = &body.patterns[pat_id];
-            match pat {
-                Pattern::Wildcard => "_".to_string(),
-                Pattern::Bind { name, subpat } => match subpat {
-                    Some(sp) => format!(
-                        "{name}: {}",
-                        pat_desc_hir(*sp, body, prefix, local_type_names)
-                    ),
-                    None => name.to_string(),
-                },
-                Pattern::Or(pats) => pats
-                    .iter()
-                    .map(|p| pat_desc_hir(*p, body, prefix, local_type_names))
-                    .collect::<Vec<_>>()
-                    .join(" | "),
-                Pattern::Tuple(pats) => baml_type::render_tuple(
-                    &pats
-                        .iter()
-                        .map(|p| pat_desc_hir(*p, body, prefix, local_type_names))
-                        .collect::<Vec<_>>(),
-                ),
-                Pattern::Type(ty) => type_expr_to_string_hir(ty, prefix, local_type_names),
-                Pattern::Class {
-                    class,
-                    generic_args,
-                    fields,
-                    ..
-                } => {
-                    let class_path = class
-                        .iter()
-                        .map(|n| n.as_str())
-                        .collect::<Vec<_>>()
-                        .join(".");
-                    let generic_args = if generic_args.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            "<{}>",
-                            generic_args
-                                .iter()
-                                .map(|ty| type_expr_to_string_hir(ty, prefix, local_type_names))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    };
-                    let field_strs: Vec<_> = fields
-                        .iter()
-                        .map(|f| {
-                            format!(
-                                "{}: {}",
-                                f.field,
-                                pat_desc_hir(f.pat, body, prefix, local_type_names)
-                            )
-                        })
-                        .collect();
-                    format!("{class_path}{generic_args} {{ {} }}", field_strs.join(", "))
-                }
-                Pattern::Array {
-                    prefix: prefix_pats,
-                    rest,
-                    suffix,
-                    ascription,
-                } => {
-                    let mut parts = Vec::new();
-                    parts.extend(
-                        prefix_pats
-                            .iter()
-                            .map(|p| pat_desc_hir(*p, body, prefix, local_type_names)),
-                    );
-                    if let Some(rest) = rest {
-                        let rest_desc = rest
-                            .pat
-                            .map(|p| pat_desc_hir(p, body, prefix, local_type_names))
-                            .unwrap_or_else(String::new);
-                        parts.push(format!("..{rest_desc}"));
-                    }
-                    parts.extend(
-                        suffix
-                            .iter()
-                            .map(|p| pat_desc_hir(*p, body, prefix, local_type_names)),
-                    );
-                    let arr = format!("[{}]", parts.join(", "));
-                    match ascription {
-                        Some(t) => format!(
-                            "{arr}: {}",
-                            type_expr_to_string_hir(t, prefix, local_type_names)
-                        ),
-                        None => arr,
-                    }
-                }
-            }
-        }
-
-        fn expr_desc_hir(
-            expr_id: baml_compiler2_ast::ExprId,
-            body: &ExprBody,
-            prefix: &str,
-            local_type_names: &std::collections::HashSet<&str>,
-        ) -> String {
-            let expr = &body.exprs[expr_id];
-            match expr {
-                Expr::Literal(lit) => match lit {
-                    Literal::String(s) => {
-                        let truncated: String = if s.chars().count() > 20 {
-                            format!("{}...", s.chars().take(17).collect::<String>())
-                        } else {
-                            s.clone()
-                        };
-                        format!("{truncated:?}")
-                    }
-                    Literal::Int(i) => i.to_string(),
-                    Literal::Bigint(n) => format!("{n}n"),
-                    Literal::Float(f) => f.clone(),
-                    Literal::Bool(b) => b.to_string(),
-                },
-                Expr::Null => "null".into(),
-                Expr::SiteToken(site) => site.as_str().into(),
-                Expr::Path(segments) => segments
-                    .iter()
-                    .map(|n| n.as_str())
-                    .collect::<Vec<_>>()
-                    .join("."),
-                Expr::If {
-                    condition,
-                    then_branch,
-                    else_branch,
-                } => {
-                    let cond = expr_desc_hir(*condition, body, prefix, local_type_names);
-                    let then_desc = expr_desc_hir(*then_branch, body, prefix, local_type_names);
-                    match else_branch {
-                        Some(eb) => format!(
-                            "if ({cond}) {then_desc} else {}",
-                            expr_desc_hir(*eb, body, prefix, local_type_names)
-                        ),
-                        None => format!("if ({cond}) {then_desc}"),
-                    }
-                }
-                Expr::IfLet {
-                    pattern,
-                    scrutinee,
-                    then_branch,
-                    else_branch,
-                } => {
-                    let pat = pat_desc_hir(*pattern, body, prefix, local_type_names);
-                    let scrut = expr_desc_hir(*scrutinee, body, prefix, local_type_names);
-                    let then_desc = expr_desc_hir(*then_branch, body, prefix, local_type_names);
-                    match else_branch {
-                        Some(eb) => format!(
-                            "if let {pat} = {scrut} {then_desc} else {}",
-                            expr_desc_hir(*eb, body, prefix, local_type_names)
-                        ),
-                        None => format!("if let {pat} = {scrut} {then_desc}"),
-                    }
-                }
-                Expr::Match {
-                    scrutinee, arms, ..
-                } => {
-                    let scrut = expr_desc_hir(*scrutinee, body, prefix, local_type_names);
-                    let arm_strs: Vec<String> = arms
-                        .iter()
-                        .map(|arm_id| {
-                            let arm = &body.match_arms[*arm_id];
-                            let pat = pat_desc_hir(arm.pattern, body, prefix, local_type_names);
-                            let body_desc = expr_desc_hir(arm.body, body, prefix, local_type_names);
-                            format!("{pat} => {body_desc}")
-                        })
-                        .collect();
-                    format!("match ({scrut}) {{ {} }}", arm_strs.join(", "))
-                }
-                Expr::Is { scrutinee, pattern } => format!(
-                    "{} is {}",
-                    expr_desc_hir(*scrutinee, body, prefix, local_type_names),
-                    pat_desc_hir(*pattern, body, prefix, local_type_names),
-                ),
-                Expr::Catch { base, clause } => {
-                    let base_desc = expr_desc_hir(*base, body, prefix, local_type_names);
-
-                    let kind = clause.kind.keyword();
-                    let binding = pat_desc_hir(clause.binding, body, prefix, local_type_names);
-                    let arms_desc = clause
-                        .arms
-                        .iter()
-                        .map(|arm_id| {
-                            let arm = &body.catch_arms[*arm_id];
-                            format!(
-                                "{} => {}",
-                                pat_desc_hir(arm.pattern, body, prefix, local_type_names),
-                                expr_desc_hir(arm.body, body, prefix, local_type_names)
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("{base_desc} {kind} ({binding}) {{ {arms_desc} }}")
-                }
-                Expr::Throw { value } => {
-                    format!(
-                        "throw {}",
-                        expr_desc_hir(*value, body, prefix, local_type_names)
-                    )
-                }
-                Expr::Return { value } => match value {
-                    Some(value) => format!(
-                        "return {}",
-                        expr_desc_hir(*value, body, prefix, local_type_names)
-                    ),
-                    None => "return".into(),
-                },
-                Expr::Binary { op, lhs, rhs } => format!(
-                    "{} {op:?} {}",
-                    expr_desc_hir(*lhs, body, prefix, local_type_names),
-                    expr_desc_hir(*rhs, body, prefix, local_type_names)
-                ),
-                Expr::Unary { op, expr: inner } => {
-                    format!(
-                        "{op:?} {}",
-                        expr_desc_hir(*inner, body, prefix, local_type_names)
-                    )
-                }
-                Expr::Call { callee, args, .. } => {
-                    let callee_str = expr_desc_hir(*callee, body, prefix, local_type_names);
-                    let arg_strs: Vec<String> = args
-                        .iter()
-                        .map(|a| match &a.label {
-                            Some(label) => {
-                                format!(
-                                    "{label} = {}",
-                                    expr_desc_hir(a.expr, body, prefix, local_type_names)
-                                )
-                            }
-                            None => expr_desc_hir(a.expr, body, prefix, local_type_names),
-                        })
-                        .collect();
-                    format!("{callee_str}({})", arg_strs.join(", "))
-                }
-                Expr::Object {
-                    type_name, members, ..
-                } => {
-                    let tn = qualify_type_name(type_name, prefix, local_type_names);
-                    let field_strs: Vec<String> =
-                        baml_compiler2_ast::ObjectExprMember::fields(members)
-                            .map(|field| {
-                                format!(
-                                    "{}: {}",
-                                    field.name,
-                                    expr_desc_hir(field.value, body, prefix, local_type_names)
-                                )
-                            })
-                            .collect();
-                    format!("{tn} {{ {} }}", field_strs.join(", "))
-                }
-                Expr::Array { elements } => {
-                    let elem_strs: Vec<String> = elements
-                        .iter()
-                        .map(|e| match e {
-                            baml_compiler2_ast::ArrayExprElement::Item(e) => {
-                                expr_desc_hir(*e, body, prefix, local_type_names)
-                            }
-                            baml_compiler2_ast::ArrayExprElement::Spread(e) => {
-                                format!("...{}", expr_desc_hir(*e, body, prefix, local_type_names))
-                            }
-                        })
-                        .collect();
-                    format!("[{}]", elem_strs.join(", "))
-                }
-                Expr::Tuple { elements } => baml_type::render_tuple(
-                    &elements
-                        .iter()
-                        .map(|e| expr_desc_hir(*e, body, prefix, local_type_names))
-                        .collect::<Vec<_>>(),
-                ),
-                Expr::Map { members } => {
-                    let entry_strs: Vec<String> = members
-                        .iter()
-                        .map(|member| match member {
-                            baml_compiler2_ast::MapExprMember::Entry(entry) => format!(
-                                "{}: {}",
-                                expr_desc_hir(entry.key, body, prefix, local_type_names),
-                                expr_desc_hir(entry.value, body, prefix, local_type_names)
-                            ),
-                            baml_compiler2_ast::MapExprMember::Spread(e) => {
-                                format!("...{}", expr_desc_hir(*e, body, prefix, local_type_names))
-                            }
-                        })
-                        .collect();
-                    format!("map {{ {} }}", entry_strs.join(", "))
-                }
-                Expr::Block { stmts, tail_expr } => {
-                    let stmt_strs: Vec<String> = stmts
-                        .iter()
-                        .map(|s| stmt_desc_hir(*s, body, prefix, local_type_names))
-                        .collect();
-                    let tail = tail_expr
-                        .map(|e| format!(" {}", expr_desc_hir(e, body, prefix, local_type_names)))
-                        .unwrap_or_default();
-                    format!("{{ {} }}{tail}", stmt_strs.join("; "))
-                }
-                Expr::MemberAccess { base, member } => {
-                    format!(
-                        "{}.{member}",
-                        expr_desc_hir(*base, body, prefix, local_type_names)
-                    )
-                }
-                Expr::Upcast { base, target } => {
-                    format!(
-                        "{}.upcast<{}>()",
-                        expr_desc_hir(*base, body, prefix, local_type_names),
-                        type_expr_to_string_hir(target, prefix, local_type_names)
-                    )
-                }
-                Expr::OptionalMemberAccess { base, member } => {
-                    format!(
-                        "{}?.{member}",
-                        expr_desc_hir(*base, body, prefix, local_type_names)
-                    )
-                }
-                Expr::OptionalIndex { base, index } => format!(
-                    "{}?.[{}]",
-                    expr_desc_hir(*base, body, prefix, local_type_names),
-                    expr_desc_hir(*index, body, prefix, local_type_names)
-                ),
-                Expr::OptionalCall { callee, args } => {
-                    let callee_str = expr_desc_hir(*callee, body, prefix, local_type_names);
-                    let arg_strs: Vec<String> = args
-                        .iter()
-                        .map(|a| match &a.label {
-                            Some(label) => {
-                                format!(
-                                    "{label} = {}",
-                                    expr_desc_hir(a.expr, body, prefix, local_type_names)
-                                )
-                            }
-                            None => expr_desc_hir(a.expr, body, prefix, local_type_names),
-                        })
-                        .collect();
-                    format!("{callee_str}?.({})", arg_strs.join(", "))
-                }
-                Expr::Index { base, index } => format!(
-                    "{}[{}]",
-                    expr_desc_hir(*base, body, prefix, local_type_names),
-                    expr_desc_hir(*index, body, prefix, local_type_names)
-                ),
-                Expr::Lambda(func_def) => {
-                    let sig = format_lambda_signature_hir(func_def, prefix, local_type_names);
-                    let body_desc = func_def.body.map_or_else(
-                        || "<no body>".into(),
-                        |root| expr_desc_hir(root, body, prefix, local_type_names),
-                    );
-                    sig.replace("{ ... }", &format!("{{ {body_desc} }}"))
-                }
-                Expr::OptionalChain { expr } => {
-                    expr_desc_hir(*expr, body, prefix, local_type_names)
-                }
-                Expr::ByteStringLiteral(bytes) => format!("b\"<{} bytes>\"", bytes.len()),
-                Expr::Await { future } => format!(
-                    "await {}",
-                    expr_desc_hir(*future, body, prefix, local_type_names)
-                ),
-                Expr::Template { tag, .. } => match tag {
-                    baml_compiler2_ast::TemplateTag::Custom { tag, .. } => format!(
-                        "{}`...`",
-                        expr_desc_hir(*tag, body, prefix, local_type_names)
-                    ),
-                    baml_compiler2_ast::TemplateTag::Default { .. } => "`...`".into(),
-                },
-                Expr::GenericApply { base, .. } => {
-                    format!(
-                        "{}<...>",
-                        expr_desc_hir(*base, body, prefix, local_type_names)
-                    )
-                }
-                Expr::QualifiedPath {
-                    qself,
-                    interface,
-                    member,
-                } => format!(
-                    "({} as {}).{member}",
-                    type_expr_to_string_hir(qself, prefix, local_type_names),
-                    type_expr_to_string_hir(interface, prefix, local_type_names)
-                ),
-                Expr::Missing => "<missing>".into(),
-            }
-        }
-
-        fn stmt_desc_hir(
-            stmt_id: baml_compiler2_ast::StmtId,
-            body: &ExprBody,
-            prefix: &str,
-            local_type_names: &std::collections::HashSet<&str>,
-        ) -> String {
-            use baml_compiler2_ast::Stmt;
-            let stmt = &body.stmts[stmt_id];
-            match stmt {
-                Stmt::TypeBinding {
-                    name,
-                    operand,
-                    bounds,
-                    else_branch,
-                } => format!(
-                    "let type {name}{} = {}{}",
-                    type_binding_bounds_desc(bounds, |bound| {
-                        type_expr_to_string_hir(bound, prefix, local_type_names)
-                    }),
-                    expr_desc_hir(*operand, body, prefix, local_type_names),
-                    else_branch
-                        .map(|else_expr| format!(
-                            " else {}",
-                            expr_desc_hir(else_expr, body, prefix, local_type_names)
-                        ))
-                        .unwrap_or_default()
-                ),
-                Stmt::Let {
-                    pattern,
-                    initializer,
-                    ..
-                } => {
-                    let pat = pat_desc_hir(*pattern, body, prefix, local_type_names);
-                    let init = initializer
-                        .map(|e| format!(" = {}", expr_desc_hir(e, body, prefix, local_type_names)))
-                        .unwrap_or_default();
-                    format!("let {pat}{init}")
-                }
-                Stmt::Return(Some(expr_id)) => {
-                    format!(
-                        "return {}",
-                        expr_desc_hir(*expr_id, body, prefix, local_type_names)
-                    )
-                }
-                Stmt::Return(None) => "return".into(),
-                Stmt::Throw { value } => {
-                    format!(
-                        "throw {}",
-                        expr_desc_hir(*value, body, prefix, local_type_names)
-                    )
-                }
-                Stmt::Expr(expr_id) => expr_desc_hir(*expr_id, body, prefix, local_type_names),
-                Stmt::While {
-                    condition,
-                    body: be,
-                    ..
-                } => format!(
-                    "while {} {}",
-                    expr_desc_hir(*condition, body, prefix, local_type_names),
-                    expr_desc_hir(*be, body, prefix, local_type_names)
-                ),
-                Stmt::WhileLet {
-                    pattern,
-                    scrutinee,
-                    body: be,
-                } => format!(
-                    "while let {} = {} {}",
-                    pat_desc_hir(*pattern, body, prefix, local_type_names),
-                    expr_desc_hir(*scrutinee, body, prefix, local_type_names),
-                    expr_desc_hir(*be, body, prefix, local_type_names)
-                ),
-                Stmt::For {
-                    binding,
-                    collection,
-                    body: for_body,
-                } => {
-                    let bind = pat_desc_hir(*binding, body, prefix, local_type_names);
-                    let coll = expr_desc_hir(*collection, body, prefix, local_type_names);
-                    format!(
-                        "for {bind} in {coll} {}",
-                        expr_desc_hir(*for_body, body, prefix, local_type_names)
-                    )
-                }
-                Stmt::Assign { target, value } => format!(
-                    "{} = {}",
-                    expr_desc_hir(*target, body, prefix, local_type_names),
-                    expr_desc_hir(*value, body, prefix, local_type_names)
-                ),
-                Stmt::AssignOp { target, op, value } => format!(
-                    "{} {op:?}= {}",
-                    expr_desc_hir(*target, body, prefix, local_type_names),
-                    expr_desc_hir(*value, body, prefix, local_type_names)
-                ),
-                Stmt::Defer { body: defer_body } => format!(
-                    "defer {}",
-                    expr_desc_hir(*defer_body, body, prefix, local_type_names)
-                ),
-                Stmt::Break => "break".into(),
-                Stmt::Continue => "continue".into(),
-                Stmt::Missing => "<missing stmt>".into(),
-            }
-        }
 
         let mut output = String::new();
         let pkg_info = file_package(db, file);
@@ -2047,18 +1476,19 @@ pub(crate) mod support {
             local_type_names.insert(type_alias_data(db, loc).name.as_str());
         }
 
+        let names = LocalNames {
+            prefix,
+            local: local_type_names,
+        };
+        let prefix = &names.prefix;
+
         let mut classes = file_classes(db, file).to_vec();
         classes.sort_by_key(|&loc| class_data(db, loc).name.as_str().to_string());
         for loc in classes {
             let class = class_data(db, loc);
             writeln!(output, "class {prefix}{} {{", class.name).ok();
             for field in &class.fields {
-                let ty = type_ref_to_string(
-                    &class.type_refs,
-                    field.type_ref,
-                    &prefix,
-                    &local_type_names,
-                );
+                let ty = names.type_ref(&class.type_refs, field.type_ref);
                 writeln!(output, "  {}: {}", field.name, ty).ok();
             }
             writeln!(output, "}}").ok();
@@ -2084,7 +1514,7 @@ pub(crate) mod support {
             let ta = type_alias_data(db, loc);
             let ty = ta
                 .value
-                .map(|id| type_ref_to_string(&ta.type_refs, id, &prefix, &local_type_names))
+                .map(|id| names.type_ref(&ta.type_refs, id))
                 .unwrap_or_else(|| "?".into());
             writeln!(output, "type {prefix}{} = {}", ta.name, ty).ok();
         }
@@ -2103,16 +1533,14 @@ pub(crate) mod support {
                         default_expr_suffix(defaults.param_default(index), &defaults.defaults);
                     let ty = p
                         .type_ref
-                        .map(|id| {
-                            type_ref_to_string(&func.type_refs, id, &prefix, &local_type_names)
-                        })
+                        .map(|id| names.type_ref(&func.type_refs, id))
                         .unwrap_or_else(|| "?".into());
                     format!("{}: {}{}", p.name, ty, default_suffix)
                 })
                 .collect();
             let ret = func
                 .return_type
-                .map(|id| type_ref_to_string(&func.type_refs, id, &prefix, &local_type_names))
+                .map(|id| names.type_ref(&func.type_refs, id))
                 .unwrap_or_else(|| "?".into());
             let func_body = baml_compiler2_hir::body::function_body(db, loc);
             let body_kind = match func_body {
@@ -2135,7 +1563,11 @@ pub(crate) mod support {
                     writeln!(
                         output,
                         "  {}",
-                        expr_desc_hir(root, body, &prefix, &local_type_names)
+                        NodePrinter {
+                            body,
+                            names: Some(&names)
+                        }
+                        .expr(root)
                     )
                     .ok();
                     writeln!(output, "}}").ok();
