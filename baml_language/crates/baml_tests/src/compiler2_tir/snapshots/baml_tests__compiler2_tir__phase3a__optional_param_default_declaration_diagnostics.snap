@@ -6,7 +6,7 @@ function user.type_mismatch(a: int = "bad") -> int throws never {
   { : int
     a : int
   }
-  !! 33..38: type mismatch: expected int, got "bad"
+  !! 33..38: expected `int`, found `"bad"`
 }
 function user.forward_ref(a: int = b, b: int = 1) -> int throws never {
   { : int

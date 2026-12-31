@@ -675,20 +675,24 @@ mod tests {
         }
     }
 
-    /// An interface whose one throw set names a type of each of `diamond`'s
-    /// packages, by the slots `diamond` issued them.
+    /// An interface whose one value has a type that names a class of each of
+    /// two of `diamond`'s packages, by the slots `diamond` issued them.
     fn interface() -> crate::BcuMeta {
-        let thrown = |slot: u32, name: &str| {
+        let class = |slot: u32, name: &str| {
             baml_type::Ty::Class(
                 WireName::qualified(DepSlot(slot), Vec::new(), Name::new(name)),
                 Box::new([]),
             )
         };
         let mut rows = crate::PackageInterface::<WireName>::default();
-        rows.throw_sets.direct.insert(
-            Name::new("run"),
-            [thrown(1, "Refused"), thrown(3, "Denied")].into(),
-        );
+        let failure = crate::ExportedValue {
+            name: Name::new("failure"),
+            ty: baml_type::Ty::Union([class(1, "Refused"), class(3, "Denied")].into()),
+        };
+        rows.values
+            .entry(Vec::new())
+            .or_default()
+            .insert(failure.name.clone(), failure);
         crate::BcuMeta {
             claimed: baml_base::ClaimedIdentity::default(),
             compiler_version: "test".to_owned(),
@@ -707,14 +711,18 @@ mod tests {
             diamond().finish().unwrap().dependencies
         );
         // `net` was slot 1 and is slot 4; `auth` was slot 3 and is slot 2.
-        let thrown: Vec<String> = arranged.rows.throw_sets.direct[&Name::new("run")]
+        let failure = &arranged.rows.values[&Vec::new()][&Name::new("failure")];
+        let baml_type::Ty::Union(members) = &failure.ty else {
+            panic!("a union was exported, not {:?}", failure.ty);
+        };
+        let classes: Vec<String> = members
             .iter()
             .map(|ty| match ty {
                 baml_type::Ty::Class(name, _) => format!("{}.{}", name.key().0, name.name()),
-                other => panic!("a class was thrown, not {other:?}"),
+                other => panic!("a class was exported, not {other:?}"),
             })
             .collect();
-        assert_eq!(thrown, ["2.Denied", "4.Refused"]);
+        assert_eq!(classes, ["4.Refused", "2.Denied"]);
         // Arranged already: nothing moves again.
         assert_eq!(arranged.clone().in_deterministic_form(), arranged);
     }

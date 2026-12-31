@@ -105,14 +105,14 @@ pub(super) fn scope_resolution_index(
     // `scope_body` resolves `scope_id` to its inference owner (a Function /
     // Lambda / Let), so a token inside a `spawn`/block scope indexes — and is
     // found in — its owning body's index.
-    if let Some(body) = scope_body(db, scope_id) {
-        let inference = baml_compiler2_hir_ty::infer::infer_body(db, body.owner);
+    if let Some(scope) = scope_body(db, scope_id) {
+        let inference = baml_compiler2_hir_ty::infer::infer_body(db, scope.owner);
         index_function(
             db,
             scope_id.file(db),
-            body.root,
-            &body.expr_body,
-            body.source_map,
+            scope.root,
+            scope.body,
+            scope.source_map,
             inference,
             &mut index,
         );

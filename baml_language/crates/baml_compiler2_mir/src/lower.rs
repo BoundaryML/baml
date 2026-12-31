@@ -10823,17 +10823,14 @@ impl<'db> LoweringContext<'_, 'db> {
                 .as_ref()
                 .map(|sm| sm.expr_span(base).start())
                 .unwrap_or_default();
-            match resolve_name_at_in_scope(
+            if let ResolvedName::Item(Definition::Function(func)) = resolve_name_at_in_scope(
                 self.db,
                 self.file,
                 span_start,
                 &segments[0],
                 self.scope_func_name.as_ref(),
             ) {
-                ResolvedName::Item(Definition::Function(func)) => {
-                    return Some(DeclRef::Source(func));
-                }
-                _ => {}
+                return Some(DeclRef::Source(func));
             }
         }
         None

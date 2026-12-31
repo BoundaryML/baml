@@ -21,7 +21,6 @@
 
 use baml_base::Name;
 use baml_bcu::mir::passes::{defines, predecessors, terminator_defines};
-use baml_compiler2_hir::{item_data::impl_block_data, loc::DeclRef};
 use baml_compiler2_hir_ty::{impls::resolve_impl, layout};
 use baml_type::interned::{InferInterface, Ty};
 use rustc_hash::FxHashMap;
@@ -496,15 +495,7 @@ pub(super) fn field_slot<'db>(
     let class_ref = lookup.resolve_class(class.class)?;
     let (concrete, goal) = goal(lookup, class, interface)?;
     let resolved = resolve_impl(db, &concrete, &goal)?;
-    let DeclRef::Source(block) = resolved.block else {
-        return None;
-    };
-    let block = impl_block_data(db, block);
-    let class_field = block
-        .field_links
-        .iter()
-        .find(|link| link.interface_field == *field)
-        .map_or(field, |link| &link.class_field);
-    let slot = layout::class_field_index(db, class_ref, class_field)?;
+    let class_field = layout::backing_field(db, resolved.block, field);
+    let slot = layout::class_field_index(db, class_ref, &class_field)?;
     usize::try_from(slot).ok()
 }

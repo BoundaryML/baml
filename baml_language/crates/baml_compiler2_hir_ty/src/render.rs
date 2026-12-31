@@ -13,7 +13,7 @@
 //! else the name its nearest dependent reaches it by, else the stand-in
 //! [`RESERVED_USER_PACKAGE`]. Nothing reads a label back into a package.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::Cell};
 
 use baml_base::{SourceFile, SourceRoot};
 use baml_compiler2_hir::package::{ROOT_SEGMENT, edge_table};
@@ -50,14 +50,6 @@ pub struct Viewpoint<'a> {
     db: &'a dyn baml_compiler2_hir::Db,
 }
 
-/// A declaration that source in the viewer's package cannot write: its
-/// package is neither the viewer nor one of the viewer's edges (a
-/// transitive dependency's type reaching the viewer through a signature, a
-/// foreign package behind a mount). The explicit outcome of
-/// [`Viewpoint::source_path`]; never spelled by a stand-in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unspellable(pub DeclName);
-
 impl<'a> Viewpoint<'a> {
     /// User-facing rendering as seen from `viewer`'s package, from its root
     /// namespace: the view of a reader addressing the package as a whole
@@ -77,7 +69,7 @@ impl<'a> Viewpoint<'a> {
     /// User-facing rendering as seen from `namespace` of `viewer`'s package:
     /// [`for_file`](Self::for_file) for a reader whose namespace is known
     /// without a file in hand.
-    pub fn for_namespace(
+    fn for_namespace(
         db: &'a dyn baml_compiler2_hir::Db,
         viewer: SourceRoot,
         namespace: Cow<'a, [Name]>,
@@ -132,25 +124,26 @@ impl<'a> Viewpoint<'a> {
     /// it: bare for a declaration of that namespace, `root.ns.Name` for the
     /// rest of the viewer's package, `edge.ns.Name` for a dependency,
     /// `edge.ns.Name` by the re-export's path for a declaration a dependency
-    /// re-exports. [`Unspellable`] when the viewer reaches the declaration no
-    /// such way — and for every declaration when no viewer is looking: a
-    /// canonical rendering is for display, and nothing writes it as source.
-    pub fn source_path(&self, decl: &DeclName) -> Result<String, Unspellable> {
+    /// re-exports. `None` when the viewer reaches the declaration no such way
+    /// (a transitive dependency's type reaching the viewer through a
+    /// signature, a foreign package behind a mount) — and for every
+    /// declaration when no viewer is looking: a canonical rendering is for
+    /// display, and nothing writes it as source.
+    pub fn source_path(&self, decl: &DeclName) -> Option<String> {
         if let Some(keyword) = self.builtin_class_keyword(decl) {
-            return Ok(keyword.to_string());
+            return Some(keyword.to_string());
         }
         if self.viewer == Some(decl.root()) {
-            return Ok(if decl.namespace() == self.namespace.as_ref() {
+            return Some(if decl.namespace() == self.namespace.as_ref() {
                 decl.name().to_string()
             } else {
                 join_path(ROOT_SEGMENT, decl.namespace(), decl.name())
             });
         }
         if let Some(edge) = self.edge_name(decl.root()) {
-            return Ok(join_path(edge.as_str(), decl.namespace(), decl.name()));
+            return Some(join_path(edge.as_str(), decl.namespace(), decl.name()));
         }
         self.reexport_path(decl)
-            .ok_or_else(|| Unspellable(decl.clone()))
     }
 
     /// The path a re-export reachable through one of the viewer's edges
@@ -249,18 +242,15 @@ impl<'a> Viewpoint<'a> {
         ty.render_with(&Labelled(self))
     }
 
-    /// `ty` as source in the viewer's package writes it, or the first
-    /// declaration in it that this package cannot name.
-    pub fn source_text(&self, ty: &Ty) -> Result<String, Unspellable> {
+    /// `ty` as source in the viewer's package writes it, or `None` when it
+    /// names a declaration that this package cannot.
+    pub fn source_text(&self, ty: &Ty) -> Option<String> {
         let strategy = SourceSpelling {
             viewpoint: self,
-            unspellable: std::cell::OnceCell::new(),
+            spellable: Cell::new(true),
         };
         let text = ty.render_with(&strategy);
-        match strategy.unspellable.into_inner() {
-            Some(decl) => Err(Unspellable(decl)),
-            None => Ok(text),
-        }
+        strategy.spellable.get().then_some(text)
     }
 
     /// The package prefix of a path from this viewpoint, for display: `None`
@@ -287,7 +277,7 @@ impl<'a> Viewpoint<'a> {
     /// name it, and a canonical rendering spells every package.
     pub fn path(&self, decl: &DeclName) -> String {
         self.source_path(decl)
-            .unwrap_or_else(|_| self.labelled_path(decl))
+            .unwrap_or_else(|| self.labelled_path(decl))
     }
 }
 
@@ -316,21 +306,18 @@ fn join_path(package: &str, namespace: &[Name], name: &Name) -> String {
 }
 
 /// The strategy behind [`Viewpoint::source_text`]: spells every head as
-/// source would, recording the first head source cannot spell.
+/// source would, recording whether source can spell them all.
 struct SourceSpelling<'v, 'a> {
     viewpoint: &'v Viewpoint<'a>,
-    unspellable: std::cell::OnceCell<DeclName>,
+    spellable: Cell<bool>,
 }
 
 impl TyRenderStrategy<DeclName> for SourceSpelling<'_, '_> {
     fn qtn(&self, qtn: &DeclName) -> String {
-        self.viewpoint
-            .source_path(qtn)
-            .unwrap_or_else(|Unspellable(decl)| {
-                // `set` keeps the first head recorded and refuses the rest.
-                let _ = self.unspellable.set(decl);
-                self.viewpoint.labelled_path(qtn)
-            })
+        self.viewpoint.source_path(qtn).unwrap_or_else(|| {
+            self.spellable.set(false);
+            self.viewpoint.labelled_path(qtn)
+        })
     }
 
     fn type_var(&self, name: &Name) -> String {

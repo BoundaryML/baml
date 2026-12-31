@@ -980,9 +980,6 @@ pub(crate) mod support {
         let pkg_info = baml_compiler2_hir::file_package::file_package(db, file);
         let pkg_id = pkg_info.root;
 
-        // Pre-compute throw sets for the package
-        let throw_sets = baml_compiler2_hir_ty::package_interface::function_throw_sets(db, pkg_id);
-
         let module = std::iter::once(vp.display_label(pkg_info.root).to_string())
             .chain(pkg_info.namespace_path.iter().map(ToString::to_string))
             .collect::<Vec<_>>()
@@ -1144,34 +1141,22 @@ pub(crate) mod support {
                         })
                         .collect();
                     let ret = sig.ret.render_with(&vp);
-                    // Inferred throws from the package transitive throw set.
-                    let inferred_throws: Option<String> = {
-                        let key = baml_base::Name::new(&*fqn);
-                        throw_sets
-                            .transitive_for(&key)
-                            .filter(|facts| !facts.is_empty())
-                            .map(|facts| {
-                                let types: Vec<String> =
-                                    facts.iter().map(|f| f.render_with(&vp)).collect();
-                                types.join(" | ")
-                            })
-                    };
                     // "Written a clause?" is a source-level question, so the
                     // display reads the syntax side; the signature itself
-                    // carries only the effective type.
+                    // carries only the effective type. An omitted clause shows
+                    // as `never`, whatever the body throws.
                     let clause_written = baml_compiler2_hir::item_data::function_data(db, func_loc)
                         .throws
                         .is_some();
-                    let throws = match (clause_written, &inferred_throws) {
-                        (true, Some(inferred)) => {
-                            format!(" throws {} infers {inferred}", sig.throws.render_with(&vp))
-                        }
-                        (true, None) => format!(" throws {}", sig.throws.render_with(&vp)),
-                        (false, Some(inferred)) => format!(" throws {inferred}"),
-                        (false, None) => " throws never".to_string(),
+                    let throws = if clause_written {
+                        sig.throws.render_with(&vp)
+                    } else {
+                        "never".to_string()
                     };
-                    sig_display =
-                        format!("{generics_display}({}) -> {ret}{throws}", params.join(", "));
+                    sig_display = format!(
+                        "{generics_display}({}) -> {ret} throws {throws}",
+                        params.join(", ")
+                    );
                 }
             }
 
@@ -1198,9 +1183,11 @@ pub(crate) mod support {
                 let source_map = baml_compiler2_hir::body::body_source_map(db, owner);
                 let type_ref_spans =
                     baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, owner);
+                let file_vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
                 let mut rendered = Vec::new();
                 for diagnostic in &inference.diagnostics {
-                    rendered.push(diagnostic.render(db, file, source_map, type_ref_spans.as_ref()));
+                    let rd = diagnostic.render(db, file, source_map, type_ref_spans.as_ref());
+                    rendered.push((rd.range, rd.severity, rd.error.render(&file_vp)));
                 }
                 if let baml_compiler2_hir::body::BodyOwnerId::Function(func_loc) = owner {
                     let defaults_owner =
@@ -1211,12 +1198,8 @@ pub(crate) mod support {
                     let defaults_spans =
                         baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, defaults_owner);
                     for diagnostic in &defaults.diagnostics {
-                        rendered.push(diagnostic.render(
-                            db,
-                            file,
-                            defaults_map,
-                            defaults_spans.as_ref(),
-                        ));
+                        let rd = diagnostic.render(db, file, defaults_map, defaults_spans.as_ref());
+                        rendered.push((rd.range, rd.severity, rd.error.render(&file_vp)));
                     }
                     for (range, error) in
                         baml_compiler2_hir_ty::defaults::parameter_default_diagnostics(db, func_loc)
@@ -1227,22 +1210,21 @@ pub(crate) mod support {
                                 ),
                             )
                     {
-                        rendered.push(baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                            message: error.render(&vp),
-                            error,
+                        rendered.push((
                             range,
-                            severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                            related: Vec::new(),
-                        });
+                            baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                            error.render(&vp),
+                        ));
                     }
                 }
-                rendered.sort_by_key(|rd| (rd.range.start(), rd.range.end()));
-                for rd in &rendered {
-                    let marker = match rd.severity {
+                rendered.sort_by_key(|(range, ..)| (range.start(), range.end()));
+                for (range, severity, message) in &rendered {
+                    let marker = match severity {
                         baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error => "!!",
                         baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning => "??",
                     };
-                    writeln!(output, "  {marker} {rd}").ok();
+                    let (start, end) = (u32::from(range.start()), u32::from(range.end()));
+                    writeln!(output, "  {marker} {start}..{end}: {message}").ok();
                 }
             }
 

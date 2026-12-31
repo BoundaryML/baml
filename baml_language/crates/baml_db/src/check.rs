@@ -38,16 +38,17 @@ use std::collections::{HashMap, HashSet};
 
 use baml_base::{FileId, SourceFile, Span};
 use baml_compiler_diagnostics::{
-    Diagnostic, DiagnosticId, DiagnosticIdentifierKind, DiagnosticPhase, DiagnosticText, Severity,
-    runtime_type, typed_parse_error_diagnostic,
+    Diagnostic, DiagnosticId, DiagnosticPhase, DiagnosticText, Severity, runtime_type,
+    typed_parse_error_diagnostic,
 };
 use baml_compiler2_ast::LoweringDiagnostic;
 use baml_compiler2_hir::{
     file_semantic_index,
     scope::{FileScopeId, ScopeKind},
 };
-use baml_compiler2_hir_ty::diagnostics::{
-    DiagnosticSeverity, RenderedTirDiagnostic, ScopedTypeEscapeKind, TirTypeError,
+use baml_compiler2_hir_ty::{
+    diagnostics::{DiagnosticSeverity, RenderedTirDiagnostic, ScopedTypeEscapeKind, TirTypeError},
+    infer::scoped_type_relaxation,
 };
 use baml_type::Ty;
 use text_size::TextRange;
@@ -637,23 +638,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
     //
     {
         use baml_compiler2_hir::body::BodyOwnerId;
-        let mut owners: Vec<BodyOwnerId> = Vec::new();
-        for owner in baml_compiler2_hir::body::file_body_owners(db, file) {
-            owners.push(owner);
-            if let BodyOwnerId::Function(function) = owner {
-                owners.push(BodyOwnerId::ParameterDefaults(function));
-            }
-        }
-        for &class in baml_compiler2_hir::item_data::file_classes(db, file) {
-            owners.push(BodyOwnerId::ClassTags(class));
-        }
-        for &enm in baml_compiler2_hir::item_data::file_enums(db, file) {
-            owners.push(BodyOwnerId::EnumTags(enm));
-        }
-        for &function in baml_compiler2_hir::item_data::file_tagged_functions(db, file) {
-            owners.push(BodyOwnerId::FunctionTags(function));
-        }
-        for owner in owners {
+        for owner in baml_compiler2_hir::body::file_inferred_owners(db, file) {
             // A scopeless owner (a builtin declaration's parameter
             // defaults) has no parse-taint surface; it still infers.
             let owner_tainted = match baml_compiler2_hir::body::body_scope(db, owner) {
@@ -1089,11 +1074,13 @@ dependency's `{partner}`)"
         for (error, loc) in structural.into_iter().flatten().chain(signatures) {
             for span in baml_compiler2_hir_ty::interfaces::impl_diagnostic_spans(db, impl_loc, loc)
             {
-                diagnostics.push(
-                    Diagnostic::error(tir_type_error_to_diagnostic_id(error), error.render(&vp))
-                        .with_primary_span(span)
-                        .with_phase(DiagnosticPhase::Type),
-                );
+                diagnostics.push(spanned_diagnostic(
+                    db,
+                    file,
+                    span.range,
+                    error.clone(),
+                    DiagnosticSeverity::Error,
+                ));
             }
         }
     }
@@ -1185,17 +1172,6 @@ fn validate_associated_type_declaration_names(
 ///
 /// `RenderedTirDiagnostic` has already resolved arena IDs to `TextRange`.
 /// We add the `file_id` to form a full `Span` for the primary annotation.
-///
-#[cfg(test)]
-fn tir_rendered_to_diagnostic(
-    vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
-    rendered: RenderedTirDiagnostic,
-    file_id: FileId,
-) -> Diagnostic {
-    let message = DiagnosticText::from(rendered.message.clone());
-    tir_rendered_to_diagnostic_with_message(vp, rendered, file_id, message)
-}
-
 fn tir_rendered_to_diagnostic_with_message(
     vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
     rendered: RenderedTirDiagnostic,
@@ -1257,8 +1233,8 @@ fn tir_rendered_to_diagnostic_for_file(
     file: SourceFile,
     rendered: RenderedTirDiagnostic,
 ) -> Diagnostic {
-    let message = rich_source_aware_tir_type_error_message(db, file, &rendered.error);
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
+    let message = rendered.error.text(&vp);
     tir_rendered_to_diagnostic_with_message(&vp, rendered, file.file_id(db), message)
 }
 
@@ -1272,8 +1248,6 @@ fn spanned_diagnostic(
 ) -> Diagnostic {
     let rendered = RenderedTirDiagnostic {
         error,
-        // The conversion words `error` itself.
-        message: String::new(),
         range,
         severity,
         related: Vec::new(),
@@ -1300,24 +1274,19 @@ fn new_tir_diagnostic(
             .with_phase(DiagnosticPhase::Type);
     }
     if let TirTypeError::ScopedTypeEscapesBlock { name, value, kind } = error {
-        let value = value.render_with(vp);
+        let spelled = value.render_with(vp);
         let label = match kind {
             ScopedTypeEscapeKind::Value => format!(
-                "this has type `{value}`; a value leaves the block only through a type that does not mention `{name}`, such as `unknown`"
+                "this has type `{spelled}`; a value leaves the block only through a type that does not mention `{name}`, such as `unknown`"
             ),
             // The remedy names the clause to write, not the rule that
             // derives it: the author is being asked to type something.
-            ScopedTypeEscapeKind::Thrown { relaxation } => match relaxation {
-                Some(relaxation) => format!(
-                    "this throws `{value}`, which would be published past the block; catch it inside the block, or declare `throws {}`",
-                    relaxation.render_with(vp)
-                ),
-                None => format!(
-                    "this throws `{value}`, which would be published past the block; catch it inside the block, or declare a `throws` clause that does not mention `{name}`"
-                ),
-            },
+            ScopedTypeEscapeKind::Thrown => format!(
+                "this throws `{spelled}`, which would be published past the block; catch it inside the block, or declare `throws {}`",
+                scoped_type_relaxation(value).render_with(vp)
+            ),
             ScopedTypeEscapeKind::Inferred => format!(
-                "the type inferred here would be `{value}`; give the binding it flows into a type that does not mention `{name}`, such as `unknown`"
+                "the type inferred here would be `{spelled}`; give the binding it flows into a type that does not mention `{name}`, such as `unknown`"
             ),
         };
         return runtime_type::scoped_type_escapes_block(name.as_str())
@@ -1367,127 +1336,6 @@ fn new_tir_diagnostic(
     diagnostic.with_phase(DiagnosticPhase::Type)
 }
 
-fn rich_source_aware_tir_type_error_message(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    error: &TirTypeError,
-) -> DiagnosticText {
-    let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
-    match error {
-        TirTypeError::TypeMismatch { expected, got } => DiagnosticText::new()
-            .text("expected ")
-            .type_expr(ty(expected))
-            .text(", found ")
-            .type_expr(ty(got)),
-        TirTypeError::UnresolvedName { name, suggestions } => {
-            let text = DiagnosticText::new()
-                .text("unresolved name: ")
-                .identifier(name, DiagnosticIdentifierKind::Variable);
-            match &**suggestions {
-                [] => text,
-                [only] => text.text(". Did you mean ").code(only).text("?"),
-                [first, rest @ ..] => rest
-                    .iter()
-                    .fold(
-                        text.text(". Did you mean one of these: ").code(first),
-                        |text, suggestion| text.text(", ").code(suggestion),
-                    )
-                    .text("?"),
-            }
-        }
-        TirTypeError::UnresolvedMember {
-            base_type, member, ..
-        } => {
-            let message = DiagnosticText::new()
-                .text("type ")
-                .type_expr(ty(base_type))
-                .text(" has no member ")
-                .identifier(member, DiagnosticIdentifierKind::Field);
-            if matches!(base_type, Ty::Tuple(_)) {
-                message.text("; tuple slots are numbered, such as `.0`")
-            } else {
-                message
-            }
-        }
-        TirTypeError::NotCallable { ty: callee_ty } => DiagnosticText::new()
-            .type_expr(ty(callee_ty))
-            .text(" is not a function and cannot be called"),
-        TirTypeError::NotIterable { ty: iter_ty } => DiagnosticText::new()
-            .text("cannot iterate over type ")
-            .type_expr(ty(iter_ty)),
-        TirTypeError::NotIndexable { ty: index_ty } => {
-            let message = DiagnosticText::new()
-                .text("cannot index into type ")
-                .type_expr(ty(index_ty));
-            if matches!(index_ty, Ty::Tuple(_)) {
-                message.text("; tuples use fixed dot slots such as `.0`; use `reflect.Tuple.get_element` for a runtime-selected slot")
-            } else {
-                message
-            }
-        }
-        TirTypeError::ImplicitUnit {
-            form,
-            expected,
-            admits_unit,
-        } => {
-            let (before, after) = form.around_expected(*admits_unit);
-            DiagnosticText::new()
-                .text(before)
-                .type_expr(ty(expected))
-                .text(after)
-        }
-        TirTypeError::ListPatternNeverMatches { scrutinee } => DiagnosticText::new()
-            .text("a list pattern never matches a value of type ")
-            .type_expr(ty(scrutinee)),
-        TirTypeError::UnitExpected { context, found } => {
-            let (before, after) = context.around_found();
-            DiagnosticText::new()
-                .text(before)
-                .type_expr(ty(found))
-                .text(after)
-        }
-        _ => DiagnosticText::from(source_aware_tir_type_error_message(db, file, error)),
-    }
-}
-
-fn source_aware_tir_type_error_message(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    error: &TirTypeError,
-) -> String {
-    let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
-    match error {
-        TirTypeError::NonExhaustive {
-            keyword,
-            scrutinee_type,
-            missing_cases,
-        } => format!(
-            "non-exhaustive {keyword} on type {}; missing: {}",
-            ty(scrutinee_type),
-            missing_cases.join(", ")
-        ),
-        TirTypeError::OrPatternBindingTypeMismatch {
-            name,
-            first_type,
-            other_type,
-        } => {
-            format!(
-                "or-pattern binding `{name}` has conflicting types: {} and {}",
-                ty(first_type),
-                ty(other_type)
-            )
-        }
-        // Both spellings that write an interface qualifier report here:
-        // `x.upcast<T>()` and `(Base as T).item`.
-        TirTypeError::InvalidInterfaceUpcastTarget { target } => {
-            format!("expected an interface qualifier, got {}", ty(target))
-        }
-        _ => error.render(&baml_compiler2_hir_ty::render::Viewpoint::for_file(
-            db, file,
-        )),
-    }
-}
-
 /// Map a `TirTypeError` to an approximate `DiagnosticId` for structural items.
 ///
 /// This is used when we have access to the typed `TirTypeError` (for class field
@@ -1506,9 +1354,7 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::UnresolvedMember { .. } => DiagnosticId::NoSuchField,
         TirTypeError::UnionMemberNoCommonInterface { .. } => DiagnosticId::NoSuchField,
         TirTypeError::UnionMemberAssociatedTypeConflict { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::UnknownClassField { .. } | TirTypeError::UnknownClassPatternField { .. } => {
-            DiagnosticId::NoSuchField
-        }
+        TirTypeError::UnknownClassField { .. } => DiagnosticId::NoSuchField,
         TirTypeError::UnknownClassPropertyShorthand { .. } => DiagnosticId::NoSuchField,
         TirTypeError::MissingRequiredClassFields { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::UnresolvedName { .. } | TirTypeError::UnresolvedPropertyShorthand { .. } => {
@@ -1991,7 +1837,6 @@ mod tests {
                 expected: baml_type::Ty::Never,
                 got: baml_type::Ty::Never,
             },
-            message: "test message".to_string(),
             range: TextRange::new(TextSize::from(0u32), TextSize::from(5u32)),
             severity,
             related: Vec::new(),
@@ -2003,7 +1848,12 @@ mod tests {
         let (db, _) = single_file("");
         let viewpoint = baml_compiler2_hir_ty::render::Viewpoint::canonical(&db);
         let rendered = dummy_rendered(DiagnosticSeverity::Warning);
-        let diag = tir_rendered_to_diagnostic(&viewpoint, rendered, dummy_file_id());
+        let diag = tir_rendered_to_diagnostic_with_message(
+            &viewpoint,
+            rendered,
+            dummy_file_id(),
+            "test message".into(),
+        );
         assert_eq!(
             diag.severity,
             Severity::Warning,
@@ -2016,7 +1866,12 @@ mod tests {
         let (db, _) = single_file("");
         let viewpoint = baml_compiler2_hir_ty::render::Viewpoint::canonical(&db);
         let rendered = dummy_rendered(DiagnosticSeverity::Error);
-        let diag = tir_rendered_to_diagnostic(&viewpoint, rendered, dummy_file_id());
+        let diag = tir_rendered_to_diagnostic_with_message(
+            &viewpoint,
+            rendered,
+            dummy_file_id(),
+            "test message".into(),
+        );
         assert_eq!(
             diag.severity,
             Severity::Error,

@@ -634,12 +634,7 @@ impl InferenceContext<'_> {
             {
                 continue;
             }
-            self.report_scoped_type_escape(
-                at,
-                &param,
-                &contribution,
-                ScopedTypeEscapeKind::Thrown { relaxation: None },
-            );
+            self.report_scoped_type_escape(at, &param, &contribution, ScopedTypeEscapeKind::Thrown);
             // Only the members that NAME the binding are unpublishable. A
             // `throw` of `string | T` still tells the caller a `string` can
             // come out, and dropping the whole contribution would lose that

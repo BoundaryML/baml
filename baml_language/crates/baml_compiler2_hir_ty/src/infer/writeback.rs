@@ -1189,7 +1189,7 @@ impl<'db> InferenceContext<'db> {
                 // Insertable source: an example naming a package this
                 // package cannot spell is no example.
                 let annotation_example =
-                    annotation_ty.and_then(|ty| vp.source_text(&example_ty(&ty)).ok());
+                    annotation_ty.and_then(|ty| vp.source_text(&example_ty(&ty)));
                 TirDiagnostic::error(
                     expr,
                     TirTypeError::GenericFunctionValueNotSpecialized {
@@ -1212,17 +1212,6 @@ impl<'db> InferenceContext<'db> {
                 kind,
             } => {
                 let value = self.plain_finalized(&value);
-                // The thrown type is final here, so this is where the remedy
-                // the label names can be computed rather than described.
-                let kind = match kind {
-                    ScopedTypeEscapeKind::Thrown { .. } => ScopedTypeEscapeKind::Thrown {
-                        relaxation: Some(nearest_scoped_relaxation(
-                            &value,
-                            RelaxationVariance::Covariant,
-                        )),
-                    },
-                    other => other,
-                };
                 TirDiagnostic::error(
                     at,
                     TirTypeError::ScopedTypeEscapesBlock { name, value, kind },

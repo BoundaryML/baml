@@ -4,9 +4,7 @@
 use baml_base::{Name, SourceRoot};
 use baml_compiler2_hir::{
     file_package::file_package,
-    item_data::{
-        InterfaceFieldLinkData, class_data, function_data, impl_block_data, impl_enclosing_class,
-    },
+    item_data::{class_data, function_data, impl_block_data, impl_enclosing_class},
     loc::{DeclRef, ImplLoc},
     package::{located_head, owns_no_slot},
 };
@@ -150,13 +148,7 @@ pub(crate) fn build_impl_rule<'db>(
                 .collect()
         })
         .collect();
-    let field_links = field_links(
-        db,
-        impl_loc,
-        interface_ref,
-        &target.wire,
-        &block.field_links,
-    )?;
+    let field_links = field_links(db, impl_loc, interface_ref, &target.wire)?;
 
     let interface = interner.intern_interface(interface_ref);
     let for_ty_pattern = interner.intern_template(&for_ty_pattern_decl);
@@ -202,7 +194,6 @@ fn field_links<'db>(
     impl_loc: ImplLoc<'db>,
     interface: InterfaceRef<'db>,
     iface_tn: &TypeName,
-    links: &[InterfaceFieldLinkData],
 ) -> Option<Box<[u32]>> {
     let declared = layout::interface_field_names(db, interface);
     if declared.is_empty() {
@@ -218,11 +209,8 @@ fn field_links<'db>(
     declared
         .iter()
         .map(|iface_field| {
-            let class_field = links
-                .iter()
-                .find(|link| link.interface_field == *iface_field)
-                .map_or(iface_field, |link| &link.class_field);
-            let slot = layout::class_field_index(db, DeclRef::Source(class), class_field);
+            let class_field = layout::backing_field(db, DeclRef::Source(impl_loc), iface_field);
+            let slot = layout::class_field_index(db, DeclRef::Source(class), &class_field);
             debug_assert!(
                 slot.is_some(),
                 "interface `{iface_tn}` field `{iface_field}` links to `{}.{class_field}`, which \

@@ -994,6 +994,29 @@ pub fn interface_field_names<'db>(
     declared_field_names(db, interface).cloned().collect()
 }
 
+/// The class field behind `interface_field` of the interface `block`
+/// implements: the one its `field as class_field` link names, else the class
+/// field of the same name.
+pub fn backing_field<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    block: ImplRef<'db>,
+    interface_field: &Name,
+) -> Name {
+    let linked = match block {
+        DeclRef::Source(block) => item_data::impl_block_data(db, block)
+            .field_links
+            .iter()
+            .find(|link| link.interface_field == *interface_field)
+            .map(|link| &link.class_field),
+        DeclRef::External(block) => extern_impl_row(db, block)
+            .field_links
+            .iter()
+            .find(|(field, _)| field == interface_field)
+            .map(|(_, class_field)| class_field),
+    };
+    linked.unwrap_or(interface_field).clone()
+}
+
 /// The declared type of the interface's field `index` (in
 /// [`interface_field_names`] order), over the interface's own frame.
 pub fn interface_field_ty<'db>(

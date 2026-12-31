@@ -235,3 +235,40 @@ pub fn file_body_owners(db: &dyn crate::Db, file: baml_base::SourceFile) -> Vec<
         .map(Into::into);
     functions.chain(lets).collect()
 }
+
+/// Everything in `file` that is inferred as a body: each function followed by
+/// its parameter defaults, then top-level lets, then the tag arguments of
+/// classes, enums and functions, each group in source order.
+pub fn file_inferred_owners(
+    db: &dyn crate::Db,
+    file: baml_base::SourceFile,
+) -> Vec<BodyOwnerId<'_>> {
+    use crate::item_data::{
+        file_classes, file_enums, file_functions, file_lets, file_tagged_functions,
+    };
+    let functions = file_functions(db, file).iter().flat_map(|&function| {
+        [
+            BodyOwnerId::Function(function),
+            BodyOwnerId::ParameterDefaults(function),
+        ]
+    });
+    let lets = file_lets(db, file).iter().copied().map(BodyOwnerId::Let);
+    let classes = file_classes(db, file)
+        .iter()
+        .copied()
+        .map(BodyOwnerId::ClassTags);
+    let enums = file_enums(db, file)
+        .iter()
+        .copied()
+        .map(BodyOwnerId::EnumTags);
+    let tagged = file_tagged_functions(db, file)
+        .iter()
+        .copied()
+        .map(BodyOwnerId::FunctionTags);
+    functions
+        .chain(lets)
+        .chain(classes)
+        .chain(enums)
+        .chain(tagged)
+        .collect()
+}

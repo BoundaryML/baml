@@ -6,10 +6,10 @@ use baml_type::{DeclName, normalize::TypeContext as _};
 
 use super::{
     BindingKind, DeclRef, Diverges, Expectation, Expr, ExprBody, ExprId, FxHashSet, InferTy,
-    InferenceContext, Name, PatId, PathResolution, PendingDiag, ROLE_MARKER_FUEL,
-    RelaxationVariance, Spell, ThrowsChannel, ThrowsContract, TirDiagnostic, TirTypeError, Ty,
-    callable_signature, infer_function_body, mentions_scoped_param, mounted_class_loc,
-    nearest_scoped_relaxation, pat, relate::top_members, rendered_plain, throws_clause_union,
+    InferenceContext, Name, PatId, PathResolution, PendingDiag, ROLE_MARKER_FUEL, Spell,
+    ThrowsChannel, ThrowsContract, TirDiagnostic, TirTypeError, Ty, callable_signature,
+    infer_function_body, mentions_scoped_param, mounted_class_loc, pat, relate::top_members,
+    rendered_plain, scoped_type_relaxation, throws_clause_union,
 };
 use crate::{lower::is_open_throws_contract, throw_facts::flatten_declared_ty_to_facts};
 
@@ -711,12 +711,7 @@ impl InferenceContext<'_> {
         let relaxed: BTreeSet<baml_type::Ty> = effective
             .iter()
             .filter(|fact| mentions_scoped_param(fact))
-            .flat_map(|fact| {
-                flatten_declared_ty_to_facts(&nearest_scoped_relaxation(
-                    fact,
-                    RelaxationVariance::Covariant,
-                ))
-            })
+            .flat_map(|fact| flatten_declared_ty_to_facts(&scoped_type_relaxation(fact)))
             .collect();
         if is_open_contract {
             // A declared `unknown` is precise exactly when something

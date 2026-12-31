@@ -3,10 +3,7 @@
 //! Every type here is pure data with deterministic Borsh serialization and no
 //! dependency on Salsa or compiler internals.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-};
+use std::{collections::BTreeSet, fmt};
 
 use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
 use baml_type::{
@@ -677,8 +674,6 @@ pub struct PackageInterface<N: Head = DefaultCompilerHead> {
     /// namespace path -> name -> `ExportedValue`. A consumer reads one by the
     /// slot its package's `$init` filled.
     pub values: IndexMap<Vec<Name>, IndexMap<Name, ExportedValue<N>>>,
-    /// Throw sets for all functions in this package (transitive, fully inferred).
-    pub throw_sets: FunctionThrowSets<N>,
     /// Complete namespace set, including namespaces whose only declaration is
     /// an interface. A source-less resolver cannot reconstruct this from HIR.
     pub namespaces: BTreeSet<Vec<Name>>,
@@ -702,7 +697,6 @@ impl<N: Head> Default for PackageInterface<N> {
             types: IndexMap::new(),
             functions: IndexMap::new(),
             values: IndexMap::new(),
-            throw_sets: FunctionThrowSets::default(),
             namespaces: BTreeSet::new(),
             impls: Vec::new(),
             reexports: IndexMap::new(),
@@ -833,7 +827,7 @@ macro_rules! map_heads_by_fields {
     };
 }
 
-map_heads_by_fields!(PackageInterface { types, functions, values, throw_sets, impls, reexports; namespaces });
+map_heads_by_fields!(PackageInterface { types, functions, values, impls, reexports; namespaces });
 map_heads_by_fields!(ExportedAssociatedType { bound, default; name });
 map_heads_by_fields!(ExportedImpl {
     interface, for_ty_pattern, param_bounds, associated_types, origin, methods;
@@ -845,7 +839,6 @@ map_heads_by_fields!(ExportedFunction {
     name, docstring, generic_params, builtin_kind, linkability, is_language_internal,
     is_tagged_template_tag, origin, inline
 });
-map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
 impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for Vec<T> {
     type Out = Vec<T::Out>;
@@ -861,29 +854,10 @@ impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for Option<T> {
     }
 }
 
-impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for BTreeSet<T>
-where
-    T::Out: Ord,
-{
-    type Out = BTreeSet<T::Out>;
-    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
-        self.iter().map(|item| item.try_map_heads(f)).collect()
-    }
-}
-
 impl<N: Head, M: Head, K: Clone + std::hash::Hash + Eq, T: MapHeads<N, M>> MapHeads<N, M>
     for IndexMap<K, T>
 {
     type Out = IndexMap<K, T::Out>;
-    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
-        self.iter()
-            .map(|(key, item)| Ok((key.clone(), item.try_map_heads(f)?)))
-            .collect()
-    }
-}
-
-impl<N: Head, M: Head, K: Clone + Ord, T: MapHeads<N, M>> MapHeads<N, M> for BTreeMap<K, T> {
-    type Out = BTreeMap<K, T::Out>;
     fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
         self.iter()
             .map(|(key, item)| Ok((key.clone(), item.try_map_heads(f)?)))
@@ -1284,39 +1258,3 @@ pub enum ExternalLinkability {
 
 /// One throw fact: a single (leaf) thrown type.
 pub type ThrowFact<N = DefaultCompilerHead> = Ty<N>;
-
-/// Per-package throw sets, keyed by the dotted function key
-/// ([`throw_set_key`]). Derived from `callable_throws` — the transitive
-/// caller-facing surface — so `direct` and `transitive` coincide here.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct FunctionThrowSets<N: Head = DefaultCompilerHead> {
-    pub direct: BTreeMap<Name, BTreeSet<ThrowFact<N>>>,
-    pub transitive: BTreeMap<Name, BTreeSet<ThrowFact<N>>>,
-}
-
-impl<N: Head> Default for FunctionThrowSets<N> {
-    fn default() -> Self {
-        Self {
-            direct: BTreeMap::new(),
-            transitive: BTreeMap::new(),
-        }
-    }
-}
-
-impl<N: Head> FunctionThrowSets<N> {
-    pub fn transitive_for(&self, key: &Name) -> Option<&BTreeSet<ThrowFact<N>>> {
-        self.transitive.get(key)
-    }
-}
-
-/// Build the throw-set lookup key for a function given its namespace path
-/// and short name: the short name alone at top level, dotted otherwise.
-pub fn throw_set_key(namespace_path: &[Name], short_name: &Name) -> Name {
-    if namespace_path.is_empty() {
-        short_name.clone()
-    } else {
-        let mut parts: Vec<&str> = namespace_path.iter().map(Name::as_str).collect();
-        parts.push(short_name.as_str());
-        Name::new(parts.join("."))
-    }
-}
