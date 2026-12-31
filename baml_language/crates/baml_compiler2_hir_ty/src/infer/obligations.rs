@@ -406,8 +406,7 @@ impl<'db> InferenceContext<'db> {
             GoalPurpose::Bound => {
                 if self.is_abstract_argument(&written)
                     && !crate::impls::has_unconditional_default(self.db, &interface)
-                    && crate::impls::derived_tuple_compare(&self.facts, &ty, &interface)
-                        != Some(true)
+                    && crate::impls::derives(&self.facts, &ty, &interface) != Some(true)
                 {
                     self.report(super::PendingDiag::BoundedArgNotConcrete {
                         expr: at,
@@ -576,13 +575,11 @@ impl<'db> InferenceContext<'db> {
         if crate::impls::has_unconditional_default(self.db, interface) {
             return Ok(None);
         }
-        if crate::impls::is_compare_interface(self.db, &interface.name)
-            && matches!(subject.kind(), InferTy::Tuple(_))
-        {
+        if crate::impls::may_derive(self.db, &interface.name, subject).is_some() {
             if goal.has_infer() || carried_types(interface).any(Ty::has_infer) {
                 return Err(Unselected::Stalled(Stall::Unresolved));
             }
-            if crate::impls::derived_tuple_compare(&self.facts, subject, interface) == Some(true) {
+            if crate::impls::derives(&self.facts, subject, interface) == Some(true) {
                 return Ok(None);
             }
         }
@@ -938,13 +935,13 @@ impl<'db> InferenceContext<'db> {
         // explicit impls so cross-interface collisions (e.g. explicit
         // `audit.MyCheck` + default `validate.Check`) are never silently
         // shadowed on partially-inferred receivers like `Box<?0>`.
-        // `Compare` has one for tuples alone.
+        // An interface that is derived has one for the types that may derive it.
         let mut defaults: Vec<_> =
             crate::impls::visible_default_interface_candidates(self.db, self.viewer())
                 .into_iter()
                 .filter(|interface| {
-                    matches!(receiver.kind(), InferTy::Tuple(_))
-                        || !crate::impls::is_compare_interface(self.db, &interface.name)
+                    crate::impls::derivable_interface(self.db, &interface.name).is_none()
+                        || crate::impls::may_derive(self.db, &interface.name, receiver).is_some()
                 })
                 .filter(|interface| {
                     !explicit.as_ref().is_ok_and(|((_, facts), _)| {
@@ -979,7 +976,7 @@ impl<'db> InferenceContext<'db> {
             (Err(Unselected::NoCandidate), Some((interface, member))) if defaults.is_empty() => {
                 // Discovering a conditional default's signature does not prove
                 // conformance. Fulfillment checks it once the receiver resolves.
-                if crate::impls::is_compare_interface(self.db, &interface.name) {
+                if crate::impls::derivable_interface(self.db, &interface.name).is_some() {
                     self.register_obligation(Obligation::implements(
                         receiver.clone(),
                         interface,
@@ -1046,14 +1043,14 @@ impl<'db> InferenceContext<'db> {
     /// Whether ground `ty` implements `interface`: its own references for a
     /// rigid variable or an existential (directly or through the `requires`
     /// closure), the impl registry for concrete types. The spec's
-    /// concreteness rule holds by construction: a union reaches the registry
-    /// and no impl subject is a union, so it fails - never "passes as a
-    /// subtype".
+    /// concreteness rule holds by construction: a union has only what it derives,
+    /// and otherwise reaches the registry, where no impl subject is a union, so
+    /// it fails - never "passes as a subtype".
     fn implements_holds(&mut self, ty: &Ty, interface: &InferInterface) -> bool {
         if crate::impls::has_unconditional_default(self.db, interface) {
             return true;
         }
-        if let Some(eligible) = crate::impls::derived_tuple_compare(&self.facts, ty, interface) {
+        if let Some(eligible) = crate::impls::derives(&self.facts, ty, interface) {
             return eligible;
         }
         if let Some(references) = self.own_references(ty) {

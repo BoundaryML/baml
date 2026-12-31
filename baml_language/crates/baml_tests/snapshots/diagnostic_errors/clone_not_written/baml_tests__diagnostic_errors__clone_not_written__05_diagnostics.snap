@@ -1,0 +1,67 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0206
+
+  × field `ask` is a `() -> int throws never`, which does not implement `baml.Clone`; write `clone` yourself
+    ╭─[main.baml:15:16]
+ 15 │     implements baml.Clone {} // error: four fields can't be cloned
+    ·                ──────────
+    ╰────
+
+  [type] E0206
+
+  × field `either` is a `Plain | int`, which does not implement `baml.Clone`; write `clone` yourself
+    ╭─[main.baml:15:16]
+ 15 │     implements baml.Clone {} // error: four fields can't be cloned
+    ·                ──────────
+    ╰────
+
+  [type] E0206
+
+  × field `plain` is a `Plain`, which does not implement `baml.Clone`; write `clone` yourself
+    ╭─[main.baml:15:16]
+ 15 │     implements baml.Clone {} // error: four fields can't be cloned
+    ·                ──────────
+    ╰────
+
+  [type] E0206
+
+  × field `plains` is a `Plain[]`, which does not implement `baml.Clone`; write `clone` yourself
+    ╭─[main.baml:15:16]
+ 15 │     implements baml.Clone {} // error: four fields can't be cloned
+    ·                ──────────
+    ╰────
+
+  [type] E0206
+
+  × `File` has a `drop`, which would run for both copies; write `clone` yourself
+    ╭─[main.baml:25:16]
+ 25 │     implements baml.Clone {} // error: it has a `drop`
+    ·                ──────────
+    ╰────
+
+  [type] E0113
+
+  × missing implementation of method `clone` required by interface `baml.Clone`
+    ╭─[main.baml:48:11]
+ 48 │ implement baml.Clone for Outside {} // error: only the class's own block may be empty
+    ·           ──────────
+    ╰────
+
+  [type] E0007
+
+  × type `Box<Plain>` has no member `clone`
+    ╭─[main.baml:52:5]
+ 52 │     bad.clone(); // error
+    ·     ───────────
+    ╰────
+
+  [type] E0007
+
+  × type `(int | Plain)[]` has no member `clone`
+    ╭─[main.baml:53:5]
+ 53 │     mixed.clone(); // error
+    ·     ─────────────
+    ╰────

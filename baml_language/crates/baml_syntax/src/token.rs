@@ -265,6 +265,9 @@ pub enum TokenKind {
     #[group(contextual)]
     #[word(baml_words::DROP)]
     Drop,
+    #[group(contextual)]
+    #[word(baml_words::ONCE)]
+    Once,
 
     #[group(punct)]
     #[token("{")]
@@ -607,7 +610,15 @@ pub mod sets {
     token_set! {
         MemberSep = Comma | Semicolon;
         /// The word that starts a binding, or `Let` where someone wrote `own`.
-        BindingWord = Own | Global | Let;
+        BindingWord = Own | Borrow | Global | Let;
+        /// In front of a value that a call or a literal changes or takes, of a
+        /// place in a closure's list or a `lends` clause, or of a parameter in a
+        /// function type.
+        HoldWord = Mut | Own;
+        /// In front of a parameter. `last` is only for `self`.
+        ParamWord = Mut | Own | Last;
+        /// In front of a function type: who may call it.
+        CallWord = Mut | Once;
         AnyArrow = Arrow | FatArrow;
         ImplementsKw = Implements | Implement;
         FunctionModifier = Rust | Builtin;

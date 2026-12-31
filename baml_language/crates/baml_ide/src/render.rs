@@ -302,7 +302,7 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
                             let optional = if p.optional { "?" } else { "" };
                             format!("{hold}{name}{optional}: {ty}")
                         }
-                        None => format!("{hold}{ty}"),
+                        None => hold.unnamed(&ty, matches!(store[p.ty].kind, K::Function { .. })),
                     }
                 })
                 .collect();

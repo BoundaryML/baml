@@ -21,7 +21,7 @@ use baml_compiler2_hir_ty::{
         ClassRef, EnumRef, ExternFunctionLoc, ExternRowAddr, FunctionRef,
         GlobalRef as HirGlobalRef, InterfaceRef,
     },
-    impls::is_compare_interface,
+    impls::derivable_interface,
     layout,
     lower::qualify_def,
 };
@@ -1560,15 +1560,15 @@ impl<'db> ModuleInterner<'db> {
             });
         }
 
-        let tuple_compare_default = is_compare_interface(db, head).then(|| {
-            let native = baml_compiler2_hir_ty::callable::lang_function(
+        let derived = derivable_interface(db, head).map(|derivable| {
+            let helper = baml_compiler2_hir_ty::callable::lang_function(
                 db,
                 baml_base::LangPackage::Baml,
                 &[],
-                "_compare_structural_default",
+                derivable.helper(),
             )
-            .expect("baml.ops.Compare has its tuple comparison helper");
-            self.intern_func(native)
+            .expect("the standard library has the helper of a derivable interface");
+            (derivable, self.intern_func(helper))
         });
 
         let default_impl =
@@ -1624,7 +1624,7 @@ impl<'db> ModuleInterner<'db> {
             assoc,
             fields,
             methods,
-            tuple_compare_default,
+            derived,
             default_impl,
             in_class_only: interface.in_class_only,
         }

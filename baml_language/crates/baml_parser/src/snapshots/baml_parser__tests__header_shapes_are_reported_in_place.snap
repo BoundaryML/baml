@@ -61,6 +61,6 @@ SourceFile@0..110
       r: <missing @110>
 ---
 InvalidSyntax { message: "a backtick string is not a type; a literal type is a quoted string or a number", range: 9..10 }
-UnexpectedToken { expected: "'own'", found: "identifier", range: 50..51 }
+UnexpectedToken { expected: "'own' or 'borrow'", found: "identifier", range: 50..51 }
 InvalidSyntax { message: "Unclosed backtick string (expected ``); use \"\" for an empty string (BEP-049 §8)", range: 74..76 }
 UnexpectedEof { expected: "'}'", range: 110..110 }

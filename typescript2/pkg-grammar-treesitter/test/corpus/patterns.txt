@@ -181,7 +181,7 @@ function classify(input: PatternInput) -> string {
             (identifier))
           (match_body
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (binding_pattern
                   (identifier)
                   (type_pattern
@@ -189,7 +189,7 @@ function classify(input: PatternInput) -> string {
                       (identifier)))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (destructure_pattern
                   (identifier)
                   (field_pattern
@@ -202,7 +202,7 @@ function classify(input: PatternInput) -> string {
                 (identifier)
                 (field_pattern
                   (property_identifier)
-                  (own_pattern
+                  (hold_pattern
                     (binding_pattern
                       (identifier))))
                 (field_pattern
@@ -212,7 +212,7 @@ function classify(input: PatternInput) -> string {
                       (identifier)))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (destructure_pattern
                   (identifier)
                   (field_pattern
@@ -227,23 +227,23 @@ function classify(input: PatternInput) -> string {
                           (identifier)))))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (binding_pattern
                   (identifier)
-                  (own_pattern
+                  (hold_pattern
                     (binding_pattern
                       (identifier)
-                      (own_pattern
+                      (hold_pattern
                         (binding_pattern
                           (identifier)
-                          (own_pattern
+                          (hold_pattern
                             (destructure_pattern
                               (identifier)
                               (field_pattern
                                 (property_identifier))))))))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (destructure_pattern
                   (identifier)
                   (field_pattern
@@ -258,7 +258,7 @@ function classify(input: PatternInput) -> string {
                     (property_identifier))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (destructure_pattern
                   (identifier)
                   (identifier)
@@ -267,12 +267,12 @@ function classify(input: PatternInput) -> string {
                     (property_identifier))))
               (string))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (binding_pattern
                   (identifier)))
               (string))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (wildcard_pattern))
               (string))))))))
 
@@ -310,14 +310,14 @@ function classify(input: string[]) -> string {
           (match_body
             (match_arm
               (array_pattern
-                (own_pattern
+                (hold_pattern
                   (binding_pattern
                     (identifier)))
                 (type_pattern
                   (type_path
                     (identifier)))
                 (rest_pattern
-                  (own_pattern
+                  (hold_pattern
                     (binding_pattern
                       (identifier))))
                 (array_type
@@ -325,7 +325,7 @@ function classify(input: string[]) -> string {
                     (identifier))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (array_pattern
                   (binding_pattern
                     (identifier))
@@ -394,14 +394,14 @@ function dispatch(cb: ((int) -> int) | ((string) -> string)) -> int {
             (match_arm
               (union_pattern
                 (paren_pattern
-                  (own_pattern
+                  (hold_pattern
                     (binding_pattern
                       (identifier)
                       (type_pattern
                         (type_path
                           (identifier))))))
                 (paren_pattern
-                  (own_pattern
+                  (hold_pattern
                     (binding_pattern
                       (identifier)
                       (type_pattern
@@ -409,7 +409,7 @@ function dispatch(cb: ((int) -> int) | ((string) -> string)) -> int {
                           (identifier)))))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (binding_pattern
                   (identifier)
                   (type_pattern
@@ -542,24 +542,24 @@ function f(user: User, xs: int[], input: PatternInput) -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (destructure_pattern
           (identifier)
           (field_pattern
             (property_identifier)))
         (identifier))
-      (own_declaration
+      (binding_declaration
         (array_pattern
           (binding_pattern
             (identifier)))
         (identifier))
-      (own_declaration
+      (binding_declaration
         (destructure_pattern
           (identifier)
           (field_pattern
             (property_identifier)))
         (identifier))
-      (own_declaration
+      (binding_declaration
         (array_pattern
           (binding_pattern
             (identifier))
@@ -572,16 +572,16 @@ function f(user: User, xs: int[], input: PatternInput) -> int {
               (return_expression
                 (unary_expression
                   (number)))))))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier)
-          (own_pattern
+          (hold_pattern
             (binding_pattern
               (identifier)
-              (own_pattern
+              (hold_pattern
                 (binding_pattern
                   (identifier)
-                  (own_pattern
+                  (hold_pattern
                     (destructure_pattern
                       (identifier)
                       (field_pattern
@@ -633,7 +633,7 @@ function F(t: reflect.Type) -> int? {
             (expression_statement
               (return_expression
                 (null))))))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier)
           (type_pattern
@@ -675,7 +675,7 @@ function F(pair: (int, string)?) -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (tuple_pattern
           (binding_pattern
             (identifier))
@@ -715,7 +715,7 @@ function F(pair: (int, string)?) -> int {
           (match_body
             (match_arm
               (tuple_pattern
-                (own_pattern
+                (hold_pattern
                   (binding_pattern
                     (identifier))))
               (identifier))
@@ -766,13 +766,13 @@ function bindings(c: C) -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (array_pattern
           (array_type
             (type_path
               (identifier))))
         (identifier))
-      (own_declaration
+      (binding_declaration
         (destructure_pattern
           (identifier)
           (identifier)
@@ -799,7 +799,7 @@ function bindings(c: C) -> int {
             (identifier))
           (match_body
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (union_pattern
                   (destructure_pattern
                     (identifier)
@@ -811,7 +811,7 @@ function bindings(c: C) -> int {
                       (property_identifier)))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (union_pattern
                   (tuple_pattern
                     (binding_pattern
@@ -827,7 +827,7 @@ function bindings(c: C) -> int {
                       (identifier)))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (binding_pattern
                   (identifier)
                   (type_pattern
@@ -838,17 +838,17 @@ function bindings(c: C) -> int {
                         (identifier))))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (tuple_pattern
                   (binding_pattern
                     (identifier))
                   (binding_pattern
                     (identifier)
                     (tuple_pattern
-                      (own_pattern
+                      (hold_pattern
                         (binding_pattern
                           (identifier)))
-                      (own_pattern
+                      (hold_pattern
                         (binding_pattern
                           (identifier)))))
                   (wildcard_pattern
@@ -865,12 +865,12 @@ function bindings(c: C) -> int {
                 (identifier)
                 (field_pattern
                   (property_identifier)
-                  (own_pattern
+                  (hold_pattern
                     (binding_pattern
                       (identifier)))))
               (identifier))
             (match_arm
-              (own_pattern
+              (hold_pattern
                 (binding_pattern
                   (identifier)))
               (match_guard
@@ -1034,7 +1034,7 @@ global global = 1;
           (binary_expression
             (identifier)
             (number))))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (number))

@@ -2,23 +2,24 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyExpr, AnyLiteralTypeValue, AnyType, AnyTypeArg, ArrayType, AssocTypeBinding,
-        BacktickString, FunctionType, FunctionTypeParam, FunctionTypeParamName, LiteralType,
-        OptionalType, ParenType, PathType, QualifiedPath, ThrowsClause, TupleType, TypeArgs,
-        UnionArm, UnionType,
+        BacktickString, CaptureList, FunctionType, FunctionTypeParam, FunctionTypeParamName,
+        HeldPlace, LendsClause, LiteralType, OptionalType, ParenType, PathType, QualifiedPath,
+        ThrowsClause, TupleType, TypeArgs, UnionArm, UnionType,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet as _, ctx, lit, punct,
-        sets::{LiteralTypeToken, NameToken, StringToken},
+        sets::{CallWord, HoldWord, LiteralTypeToken, NameToken, StringToken},
     },
     tree::{AnyNode as _, AnyNodeId, Id, Missing, NodeUnion as _, SepItem, TokenRange},
 };
+use baml_words::{LENDS, MUT, OWN};
 
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
     expr::{Restrictions, at_expression_start, expr},
     function_union::{self, SigToken},
-    items::{StringSite, path_segments, string_token_diagnostics},
+    items::{StringSite, dotted_name, path_segments, string_token_diagnostics},
     parser::{Parse, Parser},
 };
 
@@ -33,7 +34,10 @@ pub(crate) const MEMBER_NAME: KindSet = Ident::KINDS.union(KindSet::new(&[
 ]));
 const _: () = assert!(MEMBER_NAME.is_subset(NameToken::KINDS));
 
-use crate::lookahead::{PATH_SEGMENT, at_throws_clause};
+use crate::lookahead::{
+    PATH_SEGMENT, at_called_function_type, at_captures, at_lends_clause, at_sig, at_throws_clause,
+    at_word_before_name,
+};
 const _: () = assert!(PATH_SEGMENT.is_subset(NameToken::KINDS));
 
 const NUMBER: KindSet = KindSet::new(&[TokenKind::Bigint, TokenKind::Integer, TokenKind::Float]);
@@ -94,12 +98,14 @@ fn type_expr(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
 
 fn type_expr_at(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
     let first = type_postfix(p)?;
-    if !p.cur.at(TokenKind::Pipe) {
+    if !p.cur.at(TokenKind::Pipe) || at_captures(p.cur) {
         return Ok(first);
     }
     let mark = type_mark(p, first);
     let mut arms = Vec::new();
-    while let Some(pipe) = p.cur.eat::<punct::Pipe>() {
+    while !at_captures(p.cur)
+        && let Some(pipe) = p.cur.eat::<punct::Pipe>()
+    {
         let ty = type_postfix(p);
         let ended = ty.is_err();
         arms.push(UnionArm { pipe, ty });
@@ -135,9 +141,15 @@ fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
         p.error_here("a function type cannot declare generic parameters");
         skip_angle_group(&mut p.cur);
         if let Some(l) = p.cur.eat::<punct::LParen>() {
-            return Ok(paren_group(p, l));
+            return Ok(paren_group(p, None, l));
         }
         return Err(p.missing("function type parameter list"));
+    }
+    if at_called_function_type(p.cur)
+        && let Some(word) = p.cur.eat_in::<CallWord>()
+        && let Some(l) = p.cur.eat::<punct::LParen>()
+    {
+        return Ok(paren_group(p, Some(word), l));
     }
 
     if let Some(token) = p.cur.eat_in::<LiteralTypeToken>() {
@@ -191,7 +203,7 @@ fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
         return Ok(AnyType::Path(path_type(p, head)));
     }
     if let Some(l) = p.cur.eat::<punct::LParen>() {
-        return Ok(paren_group(p, l));
+        return Ok(paren_group(p, None, l));
     }
     Err(p.missing("type"))
 }
@@ -258,30 +270,38 @@ fn type_arg_or_assoc_binding(p: &mut Parser<'_, '_>) -> Option<AnyTypeArg> {
 struct GroupElement {
     mark: Mark,
     end: TokenIdx,
+    word: Option<Token![HoldWord]>,
     name: Option<FunctionTypeParamName>,
     ty: Result<AnyType, Missing>,
     sep: Option<Token![","]>,
 }
 
-fn paren_group(p: &mut Parser<'_, '_>, l: Token!["("]) -> AnyType {
-    let mark = Mark::of(l);
-    match p.attempt(|p| paren_group_contents(p, l)) {
+fn paren_group(p: &mut Parser<'_, '_>, word: Option<Token![CallWord]>, l: Token!["("]) -> AnyType {
+    let mark = word.map_or(Mark::of(l), Mark::of);
+    match p.attempt(|p| paren_group_contents(p, mark, word, l)) {
         Ok(ty) => ty,
         Err(error) => AnyType::Bogus(p.bogus_since(mark, error)),
     }
 }
 
-fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyType, ParseError> {
-    let mark = Mark::of(l);
-
+fn paren_group_contents(
+    p: &mut Parser<'_, '_>,
+    mark: Mark,
+    word: Option<Token![CallWord]>,
+    l: Token!["("],
+) -> Result<AnyType, ParseError> {
     let mut elements: Vec<GroupElement> = Vec::new();
     let mut had_named = false;
     if !p.cur.at(TokenKind::RParen) {
         loop {
             let element_mark = p.cur.mark();
+            let word = at_param_word(p.cur)
+                .then(|| p.cur.eat_in::<HoldWord>())
+                .flatten();
             let name = function_type_param_name(p);
             let ty = type_expr(p);
             if elements.is_empty()
+                && word.is_none()
                 && name.is_none()
                 && let Ok(base) = ty
                 && let Some(as_kw) = p.cur.eat::<ctx::As>()
@@ -298,6 +318,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
             elements.push(GroupElement {
                 mark: element_mark,
                 end,
+                word,
                 name,
                 ty,
                 sep,
@@ -318,6 +339,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
                     element.mark,
                     element.end,
                     FunctionTypeParam {
+                        word: element.word,
                         name: element.name,
                         ty: element.ty,
                     },
@@ -327,18 +349,32 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
             .collect();
         let params = p.out.alloc_list(params);
         let ret = type_expr(p);
+        let lends = lends_clause(p);
         let throws = eat_throws(p).map(|kw| throws_clause(p, kw));
+        reject_late_lends(p);
         return Ok(AnyType::Function(p.alloc(
             mark,
             FunctionType {
+                word,
                 l,
                 params,
                 r,
                 arrow,
                 ret,
+                lends,
                 throws,
             },
         )));
+    }
+
+    if let Some(word) = elements.iter().find_map(|element| element.word) {
+        return Err(ParseError::InvalidSyntax {
+            message: format!(
+                "`{}` marks a parameter; a parameter list needs `->` to form a function type",
+                p.cur.text_of(word.idx)
+            ),
+            range: p.cur.token_range(word.idx),
+        });
     }
 
     if let [element] = elements.as_slice()
@@ -451,6 +487,83 @@ impl Parse for ThrowsClause {
         let ty = any_type(p);
         p.alloc(Mark::of(kw), ThrowsClause { kw, ty })
     }
+}
+
+/// At the `mut` or `own` of a parameter in a function type: `mut item: Item`,
+/// `own Item`. In `mut (int) -> void` the word says who may call that function.
+fn at_param_word(cur: Cursor<'_>) -> bool {
+    let next = at_sig(cur, cur.pos() + 1);
+    cur.at_in::<HoldWord>()
+        && is_at_type_start(next)
+        && !next.at(TokenKind::Less)
+        && !next.at(TokenKind::As)
+        && !at_called_function_type(cur)
+}
+
+/// `lends { … }`, if the cursor is at one.
+pub(crate) fn lends_clause(p: &mut Parser<'_, '_>) -> Option<Id<LendsClause>> {
+    if !at_lends_clause(p.cur) {
+        return None;
+    }
+    let kw = p.cur.eat::<ctx::Lends>()?;
+    let mutable = p.cur.eat::<ctx::Mut>();
+    let l = p.cur.eat::<punct::LBrace>()?;
+    let places = p.sep_list(TokenKind::RBrace, |p| {
+        if at_word_before_name(p.cur, KindSet::single(TokenKind::Own)) {
+            p.error_here(format!("a `{LENDS}` clause borrows; it takes no `{OWN}`"));
+        }
+        held_place(p)
+    });
+    let r = p.expect::<punct::RBrace>();
+    Some(p.alloc(
+        Mark::of(kw),
+        LendsClause {
+            kw,
+            mutable,
+            l,
+            places,
+            r,
+        },
+    ))
+}
+
+/// Reports a `lends` clause after the `throws` clause.
+pub(crate) fn reject_late_lends(p: &mut Parser<'_, '_>) {
+    if at_lends_clause(p.cur) {
+        p.error_here(format!("write `{LENDS}` before `throws`"));
+        p.discard(|p| {
+            let _rejected = lends_clause(p);
+        });
+    }
+}
+
+/// `|mut total, own cart|` before the body of a closure, if the cursor is at
+/// one.
+pub(crate) fn captures(p: &mut Parser<'_, '_>) -> Option<Id<CaptureList>> {
+    let l = p.cur.eat::<punct::Pipe>()?;
+    let places = p.sep_list(TokenKind::Pipe, |p| {
+        if p.cur.at_ident() && !at_word_before_name(p.cur, HoldWord::KINDS) {
+            p.error_here(format!(
+                "write `{MUT}` or `{OWN}` in front of this name; what a closure only looks at is not listed"
+            ));
+        }
+        held_place(p)
+    });
+    let r = p.expect::<punct::Pipe>();
+    Some(p.alloc(Mark::of(l), CaptureList { l, places, r }))
+}
+
+fn held_place(p: &mut Parser<'_, '_>) -> Option<Id<HeldPlace>> {
+    let mark = p.cur.mark();
+    let word = at_word_before_name(p.cur, HoldWord::KINDS)
+        .then(|| p.cur.eat_in::<HoldWord>())
+        .flatten();
+    let Some(head) = p.cur.eat_set::<NameToken>(crate::expr::EXPR_NAME) else {
+        p.unexpected("a name");
+        return None;
+    };
+    let place = dotted_name(p, head, MEMBER_NAME, "field name after '.'");
+    Some(p.alloc(mark, HeldPlace { word, place }))
 }
 
 fn function_type_param_name(p: &mut Parser<'_, '_>) -> Option<FunctionTypeParamName> {

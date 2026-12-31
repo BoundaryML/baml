@@ -17,11 +17,11 @@ function f() -> string {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (string))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (string))
@@ -47,11 +47,11 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (byte_string))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (byte_string))
@@ -81,11 +81,11 @@ function f() -> string {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (raw_quoted_string))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (string))
@@ -114,12 +114,12 @@ function f() -> string {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (backtick_string
           (string_content)))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (backtick_string
@@ -128,7 +128,7 @@ function f() -> string {
           (string_content)
           (escape_sequence)
           (string_content)))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (backtick_string
@@ -172,7 +172,7 @@ function f(name: string, items: int[]) -> string {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (backtick_string
@@ -185,7 +185,7 @@ function f(name: string, items: int[]) -> string {
         (backtick_string
           (string_content)
           (interpolation
-            (own_declaration
+            (binding_declaration
               (binding_pattern
                 (identifier))
               (index_expression
@@ -222,7 +222,7 @@ ${endfor}`;
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (backtick_string

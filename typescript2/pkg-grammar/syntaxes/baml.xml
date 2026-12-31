@@ -34,8 +34,9 @@
 
     <!-- Item declaration keywords. `class` / `enum` / `interface` / `function`
          are handled by WordDetect rules in the Normal context so the declared
-         name can be coloured, and `own` / `global` / `type` by RegExpr rules
-         there, since they are names unless they start a binding. -->
+         name can be coloured, and the words that are names in other places
+         (`own`, `borrow`, `global`, `type`, `mut`, `lends`, `drop`, ...) by
+         RegExpr rules there. -->
     <list name="declarations">
       <item>test</item>
       <item>testset</item>
@@ -120,12 +121,19 @@
         <WordDetect attribute="Keyword" context="TypeDeclName" String="interface"/>
         <WordDetect attribute="Keyword" context="FunctionDeclName" String="function"/>
 
-        <!-- `own x`, and `own (…)` / `own […]` where a binding can go on after
+        <!-- `own x`, `borrow mut x`, and `own (…)` / `own […]` where a binding can go on after
              the close. The rules don't know patterns from expressions, so the
              space before the bracket decides inside another pattern: `own (a)`
              binds, `own(a)` calls. A close on a later line binds too.
-             `own[] =>` checks a type. -->
-        <RegExpr attribute="Keyword" context="#stay" String="(?&lt;![\w$-])own(?!\s*\[\s*\]\s*=&gt;)(?=\s+(?!as\b)(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))[A-Za-z_$]|\s+as\s*(?::|in\b|=(?![=&gt;]))|\s*(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\])\s*(?::|in\b|if\b|=(?!=))|\s+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\])\s*(?:[,)\]}]|\|(?!\|))|\s+\((?!(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))|\s+\[(?!(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]))"/>
+             `own[] =>` checks a type, and `borrow mut = c` binds `mut`. -->
+        <RegExpr attribute="Keyword" context="#stay" String="(?&lt;![\w$-])(?:own|borrow(?:\s+mut(?=\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))[A-Za-z_$]|\s*[(\[]))?)(?!\s*\[\s*\]\s*=&gt;)(?=\s+(?!as\b)(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))[A-Za-z_$]|\s+as\s*(?::|in\b|=(?![=&gt;]))|\s*(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\])\s*(?::|in\b|if\b|=(?!=))|\s+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\])\s*(?:-&gt;|[,)\]}]|\|(?!\|))|\s+\((?!(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))|\s+\[(?!(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]))"/>
+        <!-- Words about what comes right after them: `mut self`,
+             `mut (int) -> void`, `drop x`. `drop(x)` and `mut + 1` read a
+             name. -->
+        <RegExpr attribute="Keyword" context="#stay" String="(?&lt;![\w$-])(?:(?:mut|drop|lend|binding_lifetime)(?=\s+(?!as\b)(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))[A-Za-z_$])|(?:mut|once)(?=\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*-&gt;)|mut(?=\s+\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*[,)])|last(?=\s+self(?![\w$-])))"/>
+        <!-- `lends { a }` after a return type. After `->` the word is the type
+             itself, unless a closure's body comes after the list. -->
+        <RegExpr attribute="Keyword" context="#stay" String="(?&lt;![\w$-])(?:(?&lt;!-&gt;|[=(\[{},;:|]|-&gt;\s|[=(\[{},;:|]\s|\breturn\s|\bis\s|\bfor\s|\bthrows\s|\brequires\s|\bimplements\s|\bimplement\s)lends(?:\s*mut)?(?=\s*\{)|lends(?:\s*mut)?(?=\s*\{[^{}]*\}\s*(?:\{|\||throws\b)))"/>
         <RegExpr attribute="Keyword" context="#stay" String="(?&lt;![\w$-])(?:global|type)(?=\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))[A-Za-z_$])"/>
 
         <keyword attribute="Keyword" context="#stay" String="declarations"/>

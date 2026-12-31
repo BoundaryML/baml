@@ -1,0 +1,700 @@
+================================================================================
+Words in front of parameters, fields and function types
+================================================================================
+
+class Cart {
+  mut items: Item[]
+  function add(mut self, own item: Item) -> void { }
+  function close(last self) -> int { 1 }
+}
+type Change = (mut item?: Item, own Item) -> void
+type Twice = (mut (int) -> void, own (mut (int) -> void)) -> once () -> int
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (class_declaration
+    (identifier)
+    (class_body
+      (field_declaration
+        (identifier)
+        (array_type
+          (type_path
+            (identifier))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier))
+          (parameter
+            (identifier)
+            (type_path
+              (identifier))))
+        (type_path
+          (identifier))
+        (function_body))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)))
+        (type_path
+          (identifier))
+        (function_body
+          (expression_statement
+            (number))))))
+  (type_alias_declaration
+    (identifier)
+    (function_type
+      (function_type_parameters
+        (function_type_parameter
+          (identifier)
+          (type_path
+            (identifier)))
+        (function_type_parameter
+          (type_path
+            (identifier))))
+      (type_path
+        (identifier))))
+  (type_alias_declaration
+    (identifier)
+    (function_type
+      (function_type_parameters
+        (function_type_parameter
+          (function_type
+            (function_type_parameters
+              (function_type_parameter
+                (type_path
+                  (identifier))))
+            (type_path
+              (identifier))))
+        (function_type_parameter
+          (parenthesized_type
+            (function_type
+              (function_type_parameters
+                (function_type_parameter
+                  (type_path
+                    (identifier))))
+              (type_path
+                (identifier))))))
+      (function_type
+        (function_type_parameters)
+        (type_path
+          (identifier))))))
+
+================================================================================
+A lends clause after a return type
+================================================================================
+
+function first(mut c: Cart) -> Item lends mut { mut c.items, c.0 } throws Empty { c.items[0] }
+interface Shelf {
+  function top(self) -> Item lends { self } throws never;
+}
+type Pick = (a: Cart) -> Item lends { a } throws E
+function lent() -> lends { lends }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_path
+          (identifier))))
+    (type_path
+      (identifier))
+    (lends_clause
+      (held_place
+        (identifier)
+        (identifier))
+      (held_place
+        (identifier)
+        (tuple_index)))
+    (throws_clause
+      (type_path
+        (identifier)))
+    (function_body
+      (expression_statement
+        (index_expression
+          (member_expression
+            (identifier)
+            (property_identifier))
+          (number)))))
+  (interface_declaration
+    (identifier)
+    (interface_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)))
+        (type_path
+          (identifier))
+        (lends_clause
+          (held_place
+            (identifier)))
+        (throws_clause
+          (type_path
+            (identifier))))
+      (empty_statement)))
+  (type_alias_declaration
+    (identifier)
+    (function_type
+      (function_type_parameters
+        (function_type_parameter
+          (identifier)
+          (type_path
+            (identifier))))
+      (type_path
+        (identifier))
+      (lends_clause
+        (held_place
+          (identifier)))
+      (throws_clause
+        (type_path
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_path
+      (identifier))
+    (function_body
+      (expression_statement
+        (identifier)))))
+
+================================================================================
+Capture lists
+================================================================================
+
+function f() -> int {
+  each(xs, (x) -> |mut total, own cart.items| { total });
+  each(xs, (x) -> int throws E |mut total| { total });
+  each(xs, (c) -> lends { c } { c });
+  spawn "sum" with limit(3) |own a| { a }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_path
+      (identifier))
+    (function_body
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier)
+            (lambda_expression
+              (lambda_parameters
+                (parameter
+                  (identifier)))
+              (capture_list
+                (held_place
+                  (identifier))
+                (held_place
+                  (identifier)
+                  (identifier)))
+              (block
+                (expression_statement
+                  (identifier)))))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier)
+            (lambda_expression
+              (lambda_parameters
+                (parameter
+                  (identifier)))
+              (type_path
+                (identifier))
+              (throws_clause
+                (type_path
+                  (identifier)))
+              (capture_list
+                (held_place
+                  (identifier)))
+              (block
+                (expression_statement
+                  (identifier)))))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier)
+            (lambda_expression
+              (lambda_parameters
+                (parameter
+                  (identifier)))
+              (lends_clause
+                (held_place
+                  (identifier)))
+              (block
+                (expression_statement
+                  (identifier)))))))
+      (expression_statement
+        (spawn_expression
+          (string)
+          (call_expression
+            (identifier)
+            (arguments
+              (number)))
+          (capture_list
+            (held_place
+              (identifier)))
+          (block
+            (expression_statement
+              (identifier))))))))
+
+================================================================================
+Bindings with borrow, and mut on one name
+================================================================================
+
+function f(c: C) -> int {
+  borrow a = c.x;
+  borrow mut b: int = c.y;
+  borrow [mut first, .., mut last] = c.xs else { return 0 };
+  borrow n.C<int> { a, mut b, c: mut d } = c;
+  if (borrow (a, (mut b, _: int)) = c.p) { a } else { 0 }
+  while (own x: Item = xs.pop()) { }
+  for (borrow mut item in c.xs) { }
+  match (c) {
+    borrow mut d: D => 1,
+    borrow C { a } | D { a } => a,
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_path
+          (identifier))))
+    (type_path
+      (identifier))
+    (function_body
+      (binding_declaration
+        (binding_pattern
+          (identifier))
+        (member_expression
+          (identifier)
+          (property_identifier)))
+      (binding_declaration
+        (binding_pattern
+          (identifier)
+          (type_pattern
+            (type_path
+              (identifier))))
+        (member_expression
+          (identifier)
+          (property_identifier)))
+      (binding_declaration
+        (array_pattern
+          (binding_pattern
+            (identifier))
+          (rest_pattern)
+          (binding_pattern
+            (identifier)))
+        (member_expression
+          (identifier)
+          (property_identifier))
+        (else_clause
+          (block
+            (expression_statement
+              (return_expression
+                (number))))))
+      (binding_declaration
+        (destructure_pattern
+          (identifier)
+          (identifier)
+          (type_arguments
+            (type_path
+              (identifier)))
+          (field_pattern
+            (property_identifier))
+          (field_pattern
+            (property_identifier))
+          (field_pattern
+            (property_identifier)
+            (binding_pattern
+              (identifier))))
+        (identifier))
+      (expression_statement
+        (if_expression
+          (tuple_pattern
+            (binding_pattern
+              (identifier))
+            (tuple_pattern
+              (binding_pattern
+                (identifier))
+              (wildcard_pattern
+                (type_pattern
+                  (type_path
+                    (identifier))))))
+          (member_expression
+            (identifier)
+            (property_identifier))
+          (block
+            (expression_statement
+              (identifier)))
+          (block
+            (expression_statement
+              (number)))))
+      (while_statement
+        (binding_pattern
+          (identifier)
+          (type_pattern
+            (type_path
+              (identifier))))
+        (call_expression
+          (member_expression
+            (identifier)
+            (property_identifier))
+          (arguments))
+        (block))
+      (for_statement
+        (binding_pattern
+          (identifier))
+        (member_expression
+          (identifier)
+          (property_identifier))
+        (block))
+      (expression_statement
+        (match_expression
+          (parenthesized_expression
+            (identifier))
+          (match_body
+            (match_arm
+              (hold_pattern
+                (binding_pattern
+                  (identifier)
+                  (type_pattern
+                    (type_path
+                      (identifier)))))
+              (number))
+            (match_arm
+              (hold_pattern
+                (union_pattern
+                  (destructure_pattern
+                    (identifier)
+                    (field_pattern
+                      (property_identifier)))
+                  (destructure_pattern
+                    (identifier)
+                    (field_pattern
+                      (property_identifier)))))
+              (identifier))))))))
+
+================================================================================
+Marked values, drop, lend and binding_lifetime
+================================================================================
+
+function f(c: C) -> int {
+  g(mut a, own b.c, name = own d);
+  own list = [own a, mut b.c, d];
+  own object = C { x: own d, y: mut c.x };
+  own entries = { "a": own d };
+  drop a;
+  drop b
+  print((binding_lifetime c).level, binding_lifetime c.x);
+  match (c) { _ => lend c.x }
+  lend c.items[0]
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_path
+          (identifier))))
+    (type_path
+      (identifier))
+    (function_body
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (held_expression
+              (identifier))
+            (held_expression
+              (member_expression
+                (identifier)
+                (property_identifier)))
+            (named_argument
+              (identifier)
+              (held_expression
+                (identifier))))))
+      (binding_declaration
+        (binding_pattern
+          (identifier))
+        (array_expression
+          (held_expression
+            (identifier))
+          (held_expression
+            (member_expression
+              (identifier)
+              (property_identifier)))
+          (identifier)))
+      (binding_declaration
+        (binding_pattern
+          (identifier))
+        (constructor_expression
+          (identifier)
+          (constructor_body
+            (constructor_field
+              (property_identifier)
+              (held_expression
+                (identifier)))
+            (constructor_field
+              (property_identifier)
+              (held_expression
+                (member_expression
+                  (identifier)
+                  (property_identifier)))))))
+      (binding_declaration
+        (binding_pattern
+          (identifier))
+        (map_expression
+          (map_entry
+            (string)
+            (held_expression
+              (identifier)))))
+      (drop_statement
+        (identifier))
+      (drop_statement
+        (identifier))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (member_expression
+              (parenthesized_expression
+                (binding_lifetime_expression
+                  (identifier)))
+              (property_identifier))
+            (binding_lifetime_expression
+              (member_expression
+                (identifier)
+                (property_identifier))))))
+      (expression_statement
+        (match_expression
+          (parenthesized_expression
+            (identifier))
+          (match_body
+            (match_arm
+              (wildcard_pattern)
+              (lend_expression
+                (member_expression
+                  (identifier)
+                  (property_identifier)))))))
+      (expression_statement
+        (lend_expression
+          (index_expression
+            (member_expression
+              (identifier)
+              (property_identifier))
+            (number)))))))
+
+================================================================================
+The ownership words are names anywhere else
+================================================================================
+
+class borrow { mut: int, own: int, last: once, lends: int, drop: int }
+type T = (mut: int, own?: int) -> void
+function f(mut: int, own: int, last: int, borrow: A) -> B {
+  borrow + borrow.x + borrow(1);
+  borrow[0] == borrow;
+  borrow = 2;
+  borrow mut = c;
+  mut + mut(1);
+  once(1);
+  drop(x);
+  drop = drop + 1;
+  file.drop();
+  lend[0] + lend(1);
+  binding_lifetime(x).level;
+  g(mut, own, mut = mut);
+  match (c) { borrow => 1, borrow[] => 2, mut => 3, mut[] => 4 }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (class_declaration
+    (identifier)
+    (class_body
+      (field_declaration
+        (identifier)
+        (type_path
+          (identifier)))
+      (field_declaration
+        (identifier)
+        (type_path
+          (identifier)))
+      (field_declaration
+        (identifier)
+        (type_path
+          (identifier)))
+      (field_declaration
+        (identifier)
+        (type_path
+          (identifier)))
+      (field_declaration
+        (identifier)
+        (type_path
+          (identifier)))))
+  (type_alias_declaration
+    (identifier)
+    (function_type
+      (function_type_parameters
+        (function_type_parameter
+          (identifier)
+          (type_path
+            (identifier)))
+        (function_type_parameter
+          (identifier)
+          (type_path
+            (identifier))))
+      (type_path
+        (identifier))))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_path
+          (identifier)))
+      (parameter
+        (identifier)
+        (type_path
+          (identifier)))
+      (parameter
+        (identifier)
+        (type_path
+          (identifier)))
+      (parameter
+        (identifier)
+        (type_path
+          (identifier))))
+    (type_path
+      (identifier))
+    (function_body
+      (expression_statement
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (member_expression
+              (identifier)
+              (property_identifier)))
+          (call_expression
+            (identifier)
+            (arguments
+              (number)))))
+      (expression_statement
+        (binary_expression
+          (index_expression
+            (identifier)
+            (number))
+          (identifier)))
+      (expression_statement
+        (assignment_expression
+          (identifier)
+          (number)))
+      (binding_declaration
+        (binding_pattern
+          (identifier))
+        (identifier))
+      (expression_statement
+        (binary_expression
+          (identifier)
+          (call_expression
+            (identifier)
+            (arguments
+              (number)))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (number))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier))))
+      (expression_statement
+        (assignment_expression
+          (identifier)
+          (binary_expression
+            (identifier)
+            (number))))
+      (expression_statement
+        (call_expression
+          (member_expression
+            (identifier)
+            (property_identifier))
+          (arguments)))
+      (expression_statement
+        (binary_expression
+          (index_expression
+            (identifier)
+            (number))
+          (call_expression
+            (identifier)
+            (arguments
+              (number)))))
+      (expression_statement
+        (member_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (identifier)))
+          (property_identifier)))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier)
+            (identifier)
+            (named_argument
+              (identifier)
+              (identifier)))))
+      (expression_statement
+        (match_expression
+          (parenthesized_expression
+            (identifier))
+          (match_body
+            (match_arm
+              (type_pattern
+                (type_path
+                  (identifier)))
+              (number))
+            (match_arm
+              (type_pattern
+                (array_type
+                  (type_path
+                    (identifier))))
+              (number))
+            (match_arm
+              (type_pattern
+                (type_path
+                  (identifier)))
+              (number))
+            (match_arm
+              (type_pattern
+                (array_type
+                  (type_path
+                    (identifier))))
+              (number))))))))

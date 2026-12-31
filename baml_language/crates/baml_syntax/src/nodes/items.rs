@@ -41,6 +41,7 @@ pub struct FunctionDef {
     pub generics: Option<Id<GenericParamList>>,
     pub params: Result<Id<ParamList>, Missing>,
     pub ret: Result<Id<ReturnType>, Missing>,
+    pub lends: Option<Id<LendsClause>>,
     pub throws: Option<Id<ThrowsClause>>,
     pub body: Option<Result<AnyFunctionBody, Missing>>,
 }
@@ -49,6 +50,33 @@ pub struct FunctionDef {
 pub struct ReturnType {
     pub arrow: Token![AnyArrow],
     pub ty: Result<AnyType, Missing>,
+}
+
+/// `lends mut { mut cart.items, sale }`: what stays borrowed while the caller
+/// has the result.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LendsClause {
+    pub kw: Token![Lends],
+    /// The caller may change the result.
+    pub mutable: Option<Token![Mut]>,
+    pub l: Token!["{"],
+    pub places: Sep<Id<HeldPlace>, punct::Comma>,
+    pub r: Result<Token!["}"], Missing>,
+}
+
+/// `|mut total, own cart|`: what a closure changes or takes.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CaptureList {
+    pub l: Token!["|"],
+    pub places: Sep<Id<HeldPlace>, punct::Comma>,
+    pub r: Result<Token!["|"], Missing>,
+}
+
+/// `mut cart.items`: a variable or a field in one.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HeldPlace {
+    pub word: Option<Token![HoldWord]>,
+    pub place: Id<DottedName>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,6 +115,8 @@ pub enum AnyClassMember {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
     pub docs: List<AnyDoc>,
+    /// The field can change after construction.
+    pub mutable: Option<Token![Mut]>,
     pub name: Id<Name>,
     pub colon: Result<Token![":"], Missing>,
     pub ty: Result<AnyType, Missing>,
@@ -152,6 +182,7 @@ pub struct MethodSig {
     pub generics: Option<Id<GenericParamList>>,
     pub params: Result<Id<ParamList>, Missing>,
     pub ret: Result<Id<ReturnType>, Missing>,
+    pub lends: Option<Id<LendsClause>>,
     pub throws: Option<Id<ThrowsClause>>,
     pub semi: Option<Token![";"]>,
 }
@@ -319,6 +350,7 @@ pub struct ParamList {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Param {
+    pub word: Option<Token![ParamWord]>,
     pub name: Id<Name>,
     pub ascription: Option<Id<TypeAscription>>,
     pub default: Option<Id<DefaultValue>>,

@@ -34,7 +34,7 @@ use baml_compiler2_hir::{
     package::lang_roots,
 };
 use baml_type::{
-    DeclName, Name, ParamTy,
+    DeclName, Derivable, Name, ParamTy,
     interned::{
         ClosedInterface, ClosedTy, InferInterface, InferTy, InterfaceVocabulary, Ty, TyVocabulary,
     },
@@ -1354,10 +1354,28 @@ pub(crate) fn is_json_alias(db: &dyn baml_compiler2_hir::Db, name: &DeclName) ->
         && name.name().as_str() == "json"
 }
 
-pub fn is_compare_interface(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> bool {
-    lang_roots(db).is(baml_base::LangPackage::Baml, name.root())
-        && name.namespace().iter().map(Name::as_str).eq(["ops"])
-        && name.name().as_str() == "Compare"
+/// How types may come to have the interface `name` without a block, if any can.
+pub fn derivable_interface(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<Derivable> {
+    [
+        (baml_base::COMPARE_INTERFACE, Derivable::Compare),
+        (baml_base::CLONE_INTERFACE, Derivable::Clone),
+    ]
+    .into_iter()
+    .find(|(item, _)| DeclName::of_lang_item(lang_roots(db), *item).as_ref() == Some(name))
+    .map(|(_, derivable)| derivable)
+}
+
+/// [`derivable_interface`], when `ty` is of the kind that derives it. Its parts
+/// still decide.
+pub(crate) fn may_derive(
+    db: &dyn baml_compiler2_hir::Db,
+    name: &DeclName,
+    ty: &Ty,
+) -> Option<Derivable> {
+    derivable_interface(db, name).filter(|derivable| match derivable {
+        Derivable::Compare => matches!(ty.kind(), InferTy::Tuple(_)),
+        Derivable::Clone => matches!(ty.kind(), InferTy::Enum(_) | InferTy::Union(_)),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1512,10 +1530,14 @@ pub(crate) fn visible_default_interface_candidates(
     viewer: baml_base::SourceRoot,
 ) -> Vec<InferInterface> {
     let mut roots = direct_default_impl_roots(db, viewer);
-    if let Some(compare) = crate::ops::operator_goal(db, "Compare", None)
-        && !roots.contains(&compare)
-    {
-        roots.push(compare);
+    for item in [baml_base::COMPARE_INTERFACE, baml_base::CLONE_INTERFACE] {
+        let Some(name) = DeclName::of_lang_item(lang_roots(db), item) else {
+            continue;
+        };
+        let derivable = InferInterface::new(name, Box::new([]), Box::new([]));
+        if !roots.contains(&derivable) {
+            roots.push(derivable);
+        }
     }
     roots
 }
@@ -1525,12 +1547,10 @@ pub(crate) fn default_root_applies(
     receiver: &Ty,
     interface: &InferInterface,
 ) -> bool {
-    let db = facts.db;
-    if is_compare_interface(db, &interface.name) {
-        derived_tuple_compare(facts, receiver, interface) == Some(true)
-    } else {
-        true
-    }
+    // A union's member is looked up in each of its members.
+    derivable_interface(facts.db, &interface.name).is_none()
+        || !matches!(receiver.kind(), InferTy::Union(_))
+            && derives(facts, receiver, interface) == Some(true)
 }
 
 pub(crate) fn applicable_default_interface_roots(
@@ -1554,49 +1574,65 @@ pub fn has_unconditional_default(
         && interface_default_impl(db, &interface.name).is_some()
 }
 
-/// Whether the tuple `ty` implements `compare`, which holds when every element
-/// does: no block can say so for every arity. `None` for any other question.
-pub(crate) fn derived_tuple_compare(
+/// Whether `ty`, which no block speaks for, implements `interface` because of
+/// what it is made of ([`Derivable`]). `None` for any other question.
+pub(crate) fn derives(
     facts: &crate::facts::Facts<'_>,
     ty: &Ty,
-    compare: &InferInterface,
+    interface: &InferInterface,
 ) -> Option<bool> {
-    tuple_elements_compare(
+    derives_within_depth(
         facts.db,
         RigidBounds::Judge(facts),
         ty,
-        compare,
+        interface,
         BLANKET_IMPL_BOUND_DEPTH,
         &mut Vec::new(),
     )
     .map(|check| check == Ok(true))
 }
 
-/// [`derived_tuple_compare`], as one step of a longer proof.
-fn tuple_elements_compare<'db>(
+/// [`derives`], as one step of a longer proof.
+fn derives_within_depth<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     rigid: RigidBounds<'_, 'db>,
     ty: &Ty,
-    compare: &InferInterface,
+    interface: &InferInterface,
     depth: u32,
     in_progress: &mut Vec<(Ty, InferInterface)>,
 ) -> Option<Result<bool, Exhausted>> {
-    if ty.has_infer() || ty.has_error() || !is_compare_interface(db, &compare.name) {
+    if ty.has_infer() || ty.has_error() {
         return None;
     }
     let aliases = AliasOnlyFacts::new(db);
     let ty = expand_alias_head(ty, &aliases);
-    let InferTy::Tuple(elements) = ty.kind() else {
-        return None;
+    let derivable = may_derive(db, &interface.name, &ty)?;
+    let (InferTy::Tuple(parts) | InferTy::Union(parts)) = ty.kind() else {
+        return Some(Ok(true));
     };
     if depth == 0 {
         return Some(Err(Exhausted));
     }
-    // A literal is compared as its base type.
-    Some(all_hold(elements.iter().map(|element| {
-        let element = expand_alias_head(element, &aliases).widen_literal();
-        bound_holds(db, rigid, &element, compare, depth - 1, in_progress)
-    })))
+    // A literal implements what its base type does.
+    let parts: Vec<Ty> = parts
+        .iter()
+        .map(|part| expand_alias_head(part, &aliases).widen_literal())
+        .collect();
+    in_progress.push((ty, interface.clone()));
+    let check = all_hold(parts.iter().map(|part| {
+        // `Clone` of a recursive type may assume what it is proving: a value
+        // is finite, so cloning it ends.
+        if derivable == Derivable::Clone
+            && in_progress
+                .iter()
+                .any(|(ty, target)| ty == part && target == interface)
+        {
+            return Ok(true);
+        }
+        bound_holds(db, rigid, part, interface, depth - 1, in_progress)
+    }));
+    in_progress.pop();
+    Some(check)
 }
 
 /// What to make of a bound on an `implements` block's own parameter when the
@@ -1615,12 +1651,12 @@ pub enum RigidBounds<'a, 'db> {
 pub enum ResolvedImplementation<'db> {
     Explicit(ResolvedImpl<'db>),
     DefaultImpl(DefaultImplRef<'db>),
-    DerivedTupleCompare,
+    Derived(Derivable),
 }
 
-/// Select explicit implementations before `default implements` or conditional
-/// tuple `Compare`. A symbolic witness proves membership, not that runtime
-/// overrides can be bypassed. Under [`RigidBounds::Judge`] there is one exactly
+/// Select explicit implementations before `default implements` or a derived
+/// one. A symbolic witness proves membership, not that runtime overrides can be
+/// bypassed. Under [`RigidBounds::Judge`] there is one exactly
 /// when `concrete` implements `interface` for every value the type parameters
 /// in scope can take.
 pub fn resolve_implementation<'db>(
@@ -1642,7 +1678,7 @@ pub fn resolve_implementation<'db>(
     if let Some(default_impl) = interface_default_impl(db, &interface.name) {
         return Some(ResolvedImplementation::DefaultImpl(default_impl));
     }
-    let compares = tuple_elements_compare(
+    let derived = derives_within_depth(
         db,
         rigid,
         concrete,
@@ -1650,7 +1686,10 @@ pub fn resolve_implementation<'db>(
         BLANKET_IMPL_BOUND_DEPTH,
         &mut Vec::new(),
     );
-    (compares == Some(Ok(true))).then_some(ResolvedImplementation::DerivedTupleCompare)
+    (derived == Some(Ok(true)))
+        .then(|| derivable_interface(db, &interface.name))
+        .flatten()
+        .map(ResolvedImplementation::Derived)
 }
 
 /// A search ran out of depth before it was decided. Not the same as an answer
@@ -2371,7 +2410,7 @@ fn bound_holds<'db>(
             &ground
         }
     };
-    if let Some(check) = tuple_elements_compare(db, rigid, actual, bound, depth, in_progress) {
+    if let Some(check) = derives_within_depth(db, rigid, actual, bound, depth, in_progress) {
         return check;
     }
     if has_unconditional_default(db, bound) {

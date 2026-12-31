@@ -17,7 +17,7 @@ use baml_compiler2_hir::{
     loc::{DeclRef, FunctionLoc},
 };
 use baml_type::{
-    Name, ParamTy,
+    Derivable, Name, ParamTy,
     interned::{InferInterface, InferTy, InterfaceVocabulary, Ty, TyVocabulary},
     normalize::TypeContext as _,
 };
@@ -36,10 +36,10 @@ use crate::{
     facts::Facts,
     impls::{
         AliasOnlyFacts, ResolvedImpl, applicable_default_interface_roots, default_root_applies,
-        direct_requires_closure, eq_admitted, expand_alias_head, has_unconditional_default,
-        head_matches, impl_bounds_hold, impls_for_type, interned_ty, is_concrete_type_member,
-        realized_assoc_bound, reduce_closed_projections, retain_unshadowed,
-        visible_default_interface_candidates,
+        derivable_interface, direct_requires_closure, eq_admitted, expand_alias_head,
+        has_unconditional_default, head_matches, impl_bounds_hold, impls_for_type, interned_ty,
+        is_concrete_type_member, realized_assoc_bound, reduce_closed_projections,
+        retain_unshadowed, visible_default_interface_candidates,
     },
     infer::{MemberResolution, MethodCallee, Receiver},
     layout,
@@ -524,11 +524,18 @@ pub(crate) fn lookup_member<'db>(
         .and_then(|(class, class_args)| Some((class_method(db, class, name)?, class_args)));
     // `Self` widens with a literal receiver: `cmp(self, other: Self)` on `"a"`
     // takes any `string`, not a second `"a"`.
-    let receiver = &receiver.widen_literal();
-    let picked = pick_interface_declarer(db, viewer, facts, receiver, name, inherent.is_some());
+    let widened = &receiver.widen_literal();
+    let picked = pick_interface_declarer(db, viewer, facts, widened, name, inherent.is_some());
     let Some((method, class_args)) = inherent else {
         return picked
-            .map(|declarer| {
+            .map(|mut declarer| {
+                let receiver = if receiver != widened && keeps_literals(db, &declarer.realized) {
+                    // The base type's function says it returns the base type.
+                    declarer.provider = None;
+                    receiver
+                } else {
+                    widened
+                };
                 interface_member(db, declarer, receiver, name)
                     .map_or(MemberLookup::NotFound, |member| {
                         MemberLookup::Interface(Box::new(member))
@@ -552,6 +559,12 @@ pub(crate) fn lookup_member<'db>(
         },
         _ => MemberLookup::Inherent { method, class_args },
     }
+}
+
+/// Whether a method of `interface` returns a `Self` of the literal type it was
+/// called on: the clone of a value that can't change is that value.
+fn keeps_literals(db: &dyn baml_compiler2_hir::Db, interface: &InferInterface) -> bool {
+    derivable_interface(db, &interface.name) == Some(Derivable::Clone)
 }
 
 /// The interface tiers of [`lookup_member`], for every receiver but a union.
@@ -824,21 +837,23 @@ pub(crate) fn interface_instantiation(
 /// with `Self` bound to the union, so a `Self`-returning method yields the
 /// union and not the erased interface. A literal arm stands for its base type,
 /// which is what implements the interface: `bump` on `1 | 2` returns an `int`.
+/// See [`keeps_literals`] for the exception.
 fn lookup_union_member<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     facts: &Facts<'db>,
-    union_ty: &Ty,
-    arms: &[Ty],
+    written: &Ty,
+    written_arms: &[Ty],
     name: &Name,
 ) -> MemberLookup<'db> {
-    let widened: Vec<Ty> = arms.iter().map(Ty::widen_literal).collect();
-    let (union_ty, arms) = if widened == arms {
-        (union_ty.clone(), arms)
+    let widened: Vec<Ty> = written_arms.iter().map(Ty::widen_literal).collect();
+    let widened_union;
+    let (mut union_ty, mut arms) = if widened == written_arms {
+        (written, written_arms)
     } else {
-        (crate::infer::union_of_tys(facts, &widened), &widened[..])
+        widened_union = crate::infer::union_of_tys(facts, &widened);
+        (&widened_union, &widened[..])
     };
-    let union_ty = &union_ty;
     let declarers_of = |arm: &Ty| declarers(db, viewer, facts, arm, name, Declaring::Every);
     let mut arms_left = arms.iter();
     let mut shared = arms_left.next().map_or_else(Vec::new, declarers_of);
@@ -866,6 +881,9 @@ fn lookup_union_member<'db>(
             interface: declarer.realized,
             position,
         };
+    }
+    if keeps_literals(db, &declarer.realized) {
+        (union_ty, arms) = (written, written_arms);
     }
     let Declarer {
         realized,

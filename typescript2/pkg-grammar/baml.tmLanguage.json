@@ -131,6 +131,9 @@
           "include": "#comments"
         },
         {
+          "include": "#held-value-word"
+        },
+        {
           "include": "#expression"
         },
         {
@@ -424,7 +427,7 @@
     },
     "backtick-for-c-style-binding-initializer": {
       "name": "meta.for.initializer.baml",
-      "begin": "(?=(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "begin": "(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
       "end": "(?=;)",
       "patterns": [
         {
@@ -504,7 +507,7 @@
     },
     "backtick-for-parenthesized-in-header": {
       "name": "meta.for.header.baml",
-      "begin": "\\G\\s*(\\()(?=\\s*(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\]))(?:(?![=;]).)*\\bin\\b)",
+      "begin": "\\G\\s*(\\()(?=\\s*(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\]))(?:(?![=;]).)*\\bin\\b)",
       "beginCaptures": {
         "1": {
           "name": "punctuation.definition.for-header.begin.baml"
@@ -533,7 +536,7 @@
     },
     "backtick-for-unparenthesized-header": {
       "name": "meta.for.header.baml",
-      "begin": "\\G\\s*(?=(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "begin": "\\G\\s*(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
       "end": "(?=\\})",
       "patterns": [
         {
@@ -629,7 +632,7 @@
     },
     "backtick-interpolation-binding-statement": {
       "name": "meta.statement.binding.baml",
-      "begin": "(?=(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "begin": "(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
       "end": "(?=;|\\})",
       "patterns": [
         {
@@ -883,7 +886,7 @@
     },
     "bare-binding-pattern": {
       "name": "meta.pattern.binding.baml",
-      "match": "(?<![\\w$-])(own)\\s+((?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b",
+      "match": "(?<![\\w$-])(own|borrow(?:\\s+mut(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s*[(\\[]))?)\\s+((?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b",
       "captures": {
         "1": {
           "name": "keyword.declaration.binding.baml"
@@ -917,7 +920,7 @@
     },
     "binding-statement": {
       "name": "meta.statement.binding.baml",
-      "begin": "(?:^\\s*|\\G\\s*|(?<=[{;}])\\s*)(?=(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "begin": "(?:^\\s*|\\G\\s*|(?<=[{;}])\\s*)(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
       "end": "(?=[;}]|$)",
       "patterns": [
         {
@@ -1112,6 +1115,9 @@
           "include": "#comments"
         },
         {
+          "include": "#marked-name-word"
+        },
+        {
           "include": "#bound-class-destructure-field"
         },
         {
@@ -1178,6 +1184,9 @@
           "include": "#comments"
         },
         {
+          "include": "#marked-name-word"
+        },
+        {
           "include": "#wildcard-pattern"
         },
         {
@@ -1241,6 +1250,12 @@
         }
       },
       "patterns": [
+        {
+          "include": "#binding-statement"
+        },
+        {
+          "include": "#held-value-word"
+        },
         {
           "include": "#block-contents"
         },
@@ -1343,7 +1358,42 @@
           "include": "#comments"
         },
         {
+          "include": "#held-value-word"
+        },
+        {
           "include": "#expression"
+        },
+        {
+          "include": "#comma"
+        }
+      ]
+    },
+    "capture-list": {
+      "name": "meta.captures.baml",
+      "begin": "\\|(?=\\s*(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*))",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.captures.begin.baml"
+        }
+      },
+      "end": "\\|",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.captures.end.baml"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#marked-name-word"
+        },
+        {
+          "include": "#tuple-field-access-expression"
+        },
+        {
+          "include": "#dotted-expression"
         },
         {
           "include": "#comma"
@@ -1511,6 +1561,9 @@
           "include": "#comments"
         },
         {
+          "include": "#marked-name-word"
+        },
+        {
           "include": "#class-destructure-field"
         },
         {
@@ -1658,6 +1711,9 @@
           "include": "#await-expression"
         },
         {
+          "include": "#operand-word-expression"
+        },
+        {
           "include": "#throw-expression"
         },
         {
@@ -1701,25 +1757,7 @@
         }
       ]
     },
-    "condition-is-pattern-expression": {
-      "name": "meta.expression.is.baml",
-      "begin": "\\b(is)\\b",
-      "beginCaptures": {
-        "1": {
-          "name": "keyword.operator.expression.is.baml"
-        }
-      },
-      "end": "(?=\\s*(?:&&|\\|\\||=>|[,);\\]}{]|$))",
-      "patterns": [
-        {
-          "include": "#comments"
-        },
-        {
-          "include": "#condition-pattern"
-        }
-      ]
-    },
-    "condition-own-bound-annotation": {
+    "condition-hold-bound-annotation": {
       "begin": ":",
       "beginCaptures": {
         "0": {
@@ -1739,9 +1777,9 @@
         }
       ]
     },
-    "condition-own-pattern": {
+    "condition-hold-pattern": {
       "name": "meta.pattern.binding.baml",
-      "begin": "(?<![\\w$-])(own)(?![\\w$-])(?=\\s*\\(|\\s*\\[(?!\\s*\\](?!\\s*(?::|in\\b|=(?![=>]))))|\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*\\s*\\|(?!\\|))",
+      "begin": "(?<![\\w$-])(own|borrow(?:\\s+mut(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s*[(\\[]))?)(?![\\w$-])(?=\\s*\\(|\\s*\\[(?!\\s*\\](?!\\s*(?::|in\\b|=(?![=>]))))|\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*\\s*\\|(?!\\|))",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.binding.baml"
@@ -1750,10 +1788,13 @@
       "end": "(?=\\{)|(?=\\s*(?:=|&&|\\|\\||[,;)\\]}]|\\b(?:if|in)\\b|$))",
       "patterns": [
         {
-          "include": "#condition-own-bound-annotation"
+          "include": "#condition-hold-bound-annotation"
         },
         {
           "include": "#comments"
+        },
+        {
+          "include": "#marked-name-word"
         },
         {
           "include": "#wildcard-pattern"
@@ -1775,13 +1816,31 @@
         }
       ]
     },
+    "condition-is-pattern-expression": {
+      "name": "meta.expression.is.baml",
+      "begin": "\\b(is)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.operator.expression.is.baml"
+        }
+      },
+      "end": "(?=\\s*(?:&&|\\|\\||=>|[,);\\]}{]|$))",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#condition-pattern"
+        }
+      ]
+    },
     "condition-pattern": {
       "patterns": [
         {
           "include": "#comments"
         },
         {
-          "include": "#condition-own-pattern"
+          "include": "#condition-hold-pattern"
         },
         {
           "include": "#wildcard-binding-pattern"
@@ -1875,6 +1934,9 @@
       "patterns": [
         {
           "include": "#comments"
+        },
+        {
+          "include": "#held-value-word"
         },
         {
           "include": "#expression"
@@ -2171,6 +2233,9 @@
           "include": "#await-expression"
         },
         {
+          "include": "#operand-word-expression"
+        },
+        {
           "include": "#throw-expression"
         },
         {
@@ -2304,12 +2369,15 @@
     },
     "field": {
       "name": "meta.field.baml",
-      "begin": "(?:^\\s*|(?<=[{,])\\s*)(?!@)(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\s*(:)?",
+      "begin": "(?:^\\s*|(?<=[{,])\\s*)(?!@)(?:(mut)\\s+(?=\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*))?(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\s*(:)?",
       "beginCaptures": {
         "1": {
-          "name": "variable.other.property.baml"
+          "name": "storage.modifier.ownership.baml"
         },
         "2": {
+          "name": "variable.other.property.baml"
+        },
+        "3": {
           "name": "punctuation.separator.colon.baml"
         }
       },
@@ -2370,7 +2438,7 @@
     },
     "for-c-style-binding-initializer": {
       "name": "meta.for.initializer.baml",
-      "begin": "(?=(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "begin": "(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
       "end": "(?=;)",
       "patterns": [
         {
@@ -2393,7 +2461,7 @@
     },
     "for-in-pattern": {
       "name": "meta.pattern.for-in.baml",
-      "begin": "(?=(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "begin": "(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
       "end": "(?=\\s+in\\b)",
       "patterns": [
         {
@@ -2435,7 +2503,7 @@
     },
     "for-parenthesized-in-header": {
       "name": "meta.for.header.baml",
-      "begin": "\\G\\s*(\\()(?=\\s*(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\]))(?:(?![=;]).)*\\bin\\b)",
+      "begin": "\\G\\s*(\\()(?=\\s*(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\]))(?:(?![=;]).)*\\bin\\b)",
       "beginCaptures": {
         "1": {
           "name": "punctuation.definition.for-header.begin.baml"
@@ -2491,7 +2559,7 @@
     },
     "for-unparenthesized-header": {
       "name": "meta.for.header.baml",
-      "begin": "\\G\\s*(?=(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "begin": "\\G\\s*(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
       "end": "(?=\\{)",
       "patterns": [
         {
@@ -2653,6 +2721,9 @@
           "include": "#comments"
         },
         {
+          "include": "#parameter-word"
+        },
+        {
           "include": "#self-parameter"
         },
         {
@@ -2766,6 +2837,9 @@
           "include": "#await-expression"
         },
         {
+          "include": "#operand-word-expression"
+        },
+        {
           "include": "#throw-expression"
         },
         {
@@ -2812,7 +2886,7 @@
     "guard-lambda-expression": {
       "name": "meta.expression.lambda.baml",
       "begin": "(?=\\((?:[^()]|\\([^()]*\\))*\\)\\s*->)",
-      "end": "(?<=\\})",
+      "end": "(?<=\\})(?!\\s*(?:throws\\b|\\{|\\|(?=\\s*(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*))))",
       "patterns": [
         {
           "include": "#comments"
@@ -2830,13 +2904,85 @@
           "include": "#lambda-throws-clause"
         },
         {
+          "include": "#lambda-lends-clause"
+        },
+        {
+          "include": "#capture-list"
+        },
+        {
           "include": "#code-block"
+        }
+      ]
+    },
+    "held-value-word": {
+      "name": "storage.modifier.ownership.baml",
+      "match": "(?<![\\w$-])(?:mut|own)(?![\\w$-])(?=[ \\t]+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)(?!\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*(?![\\w$-])\\s*[=:])"
+    },
+    "hold-bound-annotation": {
+      "begin": ":",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.separator.colon.baml"
+        }
+      },
+      "end": "(?=\\s*(?:=|&&|\\|\\||[,;)\\]}]|\\b(?:if|in)\\b|$))",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#bound-annotation-type-arguments"
+        },
+        {
+          "include": "#pattern"
+        }
+      ]
+    },
+    "hold-pattern": {
+      "name": "meta.pattern.binding.baml",
+      "begin": "(?<![\\w$-])(own|borrow(?:\\s+mut(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s*[(\\[]))?)(?![\\w$-])(?=\\s*\\(|\\s*\\[(?!\\s*\\](?!\\s*(?::|in\\b|=(?![=>]))))|\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\\s*\\.\\s*\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)*\\s*(?:(?:<[^{}=;\\r\\n]*>\\s*)?\\{|\\|(?!\\|)))",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.declaration.binding.baml"
+        }
+      },
+      "end": "(?=\\s*(?:=|&&|\\|\\||[,;)\\]}]|\\b(?:if|in)\\b|$))",
+      "patterns": [
+        {
+          "include": "#hold-bound-annotation"
+        },
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#marked-name-word"
+        },
+        {
+          "include": "#wildcard-pattern"
+        },
+        {
+          "include": "#bound-class-destructure-pattern"
+        },
+        {
+          "include": "#bound-array-destructure-pattern"
+        },
+        {
+          "include": "#bound-tuple-destructure-pattern"
+        },
+        {
+          "include": "#type-literal"
+        },
+        {
+          "include": "#bound-name-pattern"
+        },
+        {
+          "include": "#type-expression"
         }
       ]
     },
     "if-binding-pattern": {
       "name": "meta.pattern.if-binding.baml",
-      "begin": "\\G\\s*(?=(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "begin": "\\G\\s*(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
       "end": "(?=\\s*=)",
       "patterns": [
         {
@@ -2895,6 +3041,9 @@
           "include": "#comments"
         },
         {
+          "include": "#if-parenthesized-binding"
+        },
+        {
           "include": "#if-binding-pattern"
         },
         {
@@ -2908,6 +3057,48 @@
         },
         {
           "include": "#if-else-clause"
+        }
+      ]
+    },
+    "if-parenthesized-binding": {
+      "name": "meta.group.expression.baml",
+      "begin": "\\G\\s*(\\()(?=\\s*(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.group.begin.baml"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.group.end.baml"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#if-parenthesized-binding-pattern"
+        },
+        {
+          "include": "#assignment-operator"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "if-parenthesized-binding-pattern": {
+      "name": "meta.pattern.if-binding.baml",
+      "begin": "\\G\\s*(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "end": "(?=\\s*=)",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#pattern"
         }
       ]
     },
@@ -3168,7 +3359,7 @@
     },
     "interface-method-signature": {
       "name": "meta.function.signature.baml",
-      "begin": "(?:^|(?<=\\]))\\s*(function)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b(?=[^{\\r\\n]*(?:\\r?\\n|;|\\}))",
+      "begin": "(?:^|(?<=\\]))\\s*(function)\\s+(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b(?=(?:[^{\\r\\n]|(?<![\\w$-])lends(?![\\w$-])(?=\\s*(?:mut\\s*)?\\{)[^{\\r\\n]*\\{[^}\\r\\n]*\\})*(?:\\r?\\n|;|\\}))",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.function.baml"
@@ -3242,7 +3433,7 @@
     "lambda-expression": {
       "name": "meta.expression.lambda.baml",
       "begin": "(?=\\((?:[^()]|\\([^()]*\\))*\\)\\s*(?:->|=>))",
-      "end": "(?<=\\})",
+      "end": "(?<=\\})(?!\\s*(?:throws\\b|\\{|\\|(?=\\s*(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*))))",
       "patterns": [
         {
           "include": "#comments"
@@ -3260,14 +3451,58 @@
           "include": "#lambda-throws-clause"
         },
         {
+          "include": "#lambda-lends-clause"
+        },
+        {
+          "include": "#capture-list"
+        },
+        {
           "include": "#code-block"
+        }
+      ]
+    },
+    "lambda-lends-clause": {
+      "name": "meta.lends.baml",
+      "begin": "(?<![\\w$-])(lends)\\s*(?:(mut)\\s*)?(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.operator.expression.lends.baml"
+        },
+        "2": {
+          "name": "storage.modifier.ownership.baml"
+        },
+        "3": {
+          "name": "punctuation.definition.lends.begin.baml"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.lends.end.baml"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#marked-name-word"
+        },
+        {
+          "include": "#tuple-field-access-expression"
+        },
+        {
+          "include": "#dotted-expression"
+        },
+        {
+          "include": "#comma"
         }
       ]
     },
     "lambda-return-type": {
       "name": "meta.return-type.lambda.baml",
-      "begin": "(?<=->|=>)\\s*(?!throws\\b)(?=[^\\s\\{])",
-      "end": "(?=\\s*(?:throws\\b|\\{))",
+      "begin": "(?<=->|=>)\\s*(?!throws\\b|(?<![\\w$-])lends(?![\\w$-])(?=\\s*(?:mut\\s*)?\\{)|\\|(?=\\s*(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)))(?=[^\\s\\{])",
+      "end": "(?=\\s*(?:throws\\b|\\{|\\|(?=\\s*(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*))))",
       "patterns": [
         {
           "include": "#comments"
@@ -3285,13 +3520,51 @@
           "name": "keyword.operator.expression.throws.baml"
         }
       },
-      "end": "(?=\\{)",
+      "end": "(?=\\{|\\|(?=\\s*(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)))",
       "patterns": [
         {
           "include": "#comments"
         },
         {
           "include": "#type-expression"
+        }
+      ]
+    },
+    "lends-clause": {
+      "name": "meta.lends.baml",
+      "begin": "(?<!->|[|:,(=]|->\\s|[|:,(=]\\s|\\bis\\s|\\bfor\\s|\\bthrows\\s|\\brequires\\s|\\bimplements\\s|\\bimplement\\s)(?<![\\w$-])(lends)\\s*(?:(mut)\\s*)?(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.operator.expression.lends.baml"
+        },
+        "2": {
+          "name": "storage.modifier.ownership.baml"
+        },
+        "3": {
+          "name": "punctuation.definition.lends.begin.baml"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.lends.end.baml"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#marked-name-word"
+        },
+        {
+          "include": "#tuple-field-access-expression"
+        },
+        {
+          "include": "#dotted-expression"
+        },
+        {
+          "include": "#comma"
         }
       ]
     },
@@ -3388,6 +3661,10 @@
           "include": "#braced-expression"
         }
       ]
+    },
+    "marked-name-word": {
+      "name": "storage.modifier.ownership.baml",
+      "match": "(?<![\\w$-])(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)"
     },
     "match-arm": {
       "name": "meta.match.arm.baml",
@@ -3517,6 +3794,9 @@
           "include": "#await-expression"
         },
         {
+          "include": "#operand-word-expression"
+        },
+        {
           "include": "#throw-expression"
         },
         {
@@ -3585,15 +3865,18 @@
     },
     "member-fragment": {
       "name": "meta.member-fragment.baml",
-      "begin": "^\\s*(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\s*(\\?)?\\s*(:)",
+      "begin": "^\\s*(?:(mut)\\s+)?(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\s*(\\?)?\\s*(:)",
       "beginCaptures": {
         "1": {
-          "name": "variable.other.property.baml"
+          "name": "storage.modifier.ownership.baml"
         },
         "2": {
-          "name": "keyword.operator.optional.baml"
+          "name": "variable.other.property.baml"
         },
         "3": {
+          "name": "keyword.operator.optional.baml"
+        },
+        "4": {
           "name": "punctuation.separator.colon.baml"
         }
       },
@@ -3631,6 +3914,21 @@
           "include": "#integer-literal"
         }
       ]
+    },
+    "operand-word-expression": {
+      "name": "meta.operand-word-expression.baml",
+      "match": "(?<![\\w$-])(?:(drop)|(lend)|(binding_lifetime))(?![\\w$-])(?=[ \\t]+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)",
+      "captures": {
+        "1": {
+          "name": "keyword.control.flow.drop.baml"
+        },
+        "2": {
+          "name": "keyword.control.flow.lend.baml"
+        },
+        "3": {
+          "name": "keyword.operator.expression.binding-lifetime.baml"
+        }
+      }
     },
     "optional-call-expression": {
       "name": "meta.function-call.optional.baml",
@@ -3754,65 +4052,6 @@
       "name": "keyword.operator.optional.baml",
       "match": "\\?"
     },
-    "own-bound-annotation": {
-      "begin": ":",
-      "beginCaptures": {
-        "0": {
-          "name": "punctuation.separator.colon.baml"
-        }
-      },
-      "end": "(?=\\s*(?:=|&&|\\|\\||[,;)\\]}]|\\b(?:if|in)\\b|$))",
-      "patterns": [
-        {
-          "include": "#comments"
-        },
-        {
-          "include": "#bound-annotation-type-arguments"
-        },
-        {
-          "include": "#pattern"
-        }
-      ]
-    },
-    "own-pattern": {
-      "name": "meta.pattern.binding.baml",
-      "begin": "(?<![\\w$-])(own)(?![\\w$-])(?=\\s*\\(|\\s*\\[(?!\\s*\\](?!\\s*(?::|in\\b|=(?![=>]))))|\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\\s*\\.\\s*\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)*\\s*(?:(?:<[^{}=;\\r\\n]*>\\s*)?\\{|\\|(?!\\|)))",
-      "beginCaptures": {
-        "1": {
-          "name": "keyword.declaration.binding.baml"
-        }
-      },
-      "end": "(?=\\s*(?:=|&&|\\|\\||[,;)\\]}]|\\b(?:if|in)\\b|$))",
-      "patterns": [
-        {
-          "include": "#own-bound-annotation"
-        },
-        {
-          "include": "#comments"
-        },
-        {
-          "include": "#wildcard-pattern"
-        },
-        {
-          "include": "#bound-class-destructure-pattern"
-        },
-        {
-          "include": "#bound-array-destructure-pattern"
-        },
-        {
-          "include": "#bound-tuple-destructure-pattern"
-        },
-        {
-          "include": "#type-literal"
-        },
-        {
-          "include": "#bound-name-pattern"
-        },
-        {
-          "include": "#type-expression"
-        }
-      ]
-    },
     "parameter": {
       "name": "meta.parameter.baml",
       "begin": "\\b(\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\s*(:)?",
@@ -3907,6 +4146,10 @@
         }
       ]
     },
+    "parameter-word": {
+      "name": "storage.modifier.ownership.baml",
+      "match": "(?<![\\w$-])(?:(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)|last(?![\\w$-])(?=\\s+self(?![\\w$-])))"
+    },
     "parenthesized-expression": {
       "name": "meta.group.expression.baml",
       "begin": "\\(",
@@ -3936,7 +4179,7 @@
           "include": "#comments"
         },
         {
-          "include": "#own-pattern"
+          "include": "#hold-pattern"
         },
         {
           "include": "#wildcard-binding-pattern"
@@ -4152,13 +4395,16 @@
         },
         {
           "include": "#spawn-with-clause"
+        },
+        {
+          "include": "#capture-list"
         }
       ]
     },
     "spawn-name": {
       "name": "meta.spawn.name.baml",
-      "begin": "\\G\\s*(?!with\\b)(?=[^\\{\\r\\n])",
-      "end": "(?=\\s+with\\b|\\s*\\{)",
+      "begin": "\\G\\s*(?!with\\b|\\|(?=\\s*(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)))(?=[^\\{\\r\\n])",
+      "end": "(?=\\s+with\\b|\\s*(?:\\{|\\|(?=\\s*(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*))))",
       "patterns": [
         {
           "include": "#comments"
@@ -4176,7 +4422,7 @@
           "name": "keyword.operator.expression.with.baml"
         }
       },
-      "end": "(?=\\{)",
+      "end": "(?=\\{|\\|(?=\\s*(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)))",
       "patterns": [
         {
           "include": "#comments"
@@ -4486,6 +4732,12 @@
           "include": "#type-throws-operator"
         },
         {
+          "include": "#lends-clause"
+        },
+        {
+          "include": "#type-ownership-word"
+        },
+        {
           "include": "#associated-type-projection"
         },
         {
@@ -4575,6 +4827,10 @@
         }
       ]
     },
+    "type-ownership-word": {
+      "name": "storage.modifier.ownership.baml",
+      "match": "(?<![\\w$-])(?:(?:mut|own)(?![\\w$-])(?=\\s+(?!(?:as|throws|lends)(?![\\w$-])(?!\\s*\\??:))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+[\"\\d])|(?:mut|own|once)(?![\\w$-])(?=\\s*\\())"
+    },
     "type-punctuation": {
       "name": "punctuation.definition.type.baml",
       "match": "[\\[\\]<>,()]"
@@ -4617,7 +4873,7 @@
     },
     "typed-binding-pattern": {
       "name": "meta.pattern.binding.baml",
-      "match": "(?<![\\w$-])(own)\\s+((?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b\\s*(:)",
+      "match": "(?<![\\w$-])(own|borrow(?:\\s+mut(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s*[(\\[]))?)\\s+((?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*)\\b\\s*(:)",
       "captures": {
         "1": {
           "name": "keyword.declaration.binding.baml"
@@ -4683,7 +4939,7 @@
     },
     "while-binding-pattern": {
       "name": "meta.pattern.while-binding.baml",
-      "begin": "\\G\\s*(?=(?<![\\w$-])own(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "begin": "\\G\\s*(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
       "end": "(?=\\s*=)",
       "patterns": [
         {
@@ -4707,6 +4963,48 @@
         }
       ]
     },
+    "while-parenthesized-binding": {
+      "name": "meta.group.expression.baml",
+      "begin": "\\G\\s*(\\()(?=\\s*(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.group.begin.baml"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.group.end.baml"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#while-parenthesized-binding-pattern"
+        },
+        {
+          "include": "#assignment-operator"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "while-parenthesized-binding-pattern": {
+      "name": "meta.pattern.while-binding.baml",
+      "begin": "\\G\\s*(?=(?<![\\w$-])(?:own|borrow)(?![\\w$-])(?=\\s+(?!(?:as|catch_all_panics)(?![\\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s+(?:as|catch_all_panics)(?![\\w$-])\\s*(?::|in\\b|=(?![=>]))|\\s*(?:\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\)|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])\\s*(?::|in\\b|=(?![=>]))|\\s+\\((?!(?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\((?:[^\\(\\)\\r\\n]|\\([^\\(\\)\\r\\n]*\\))*\\))*\\))*\\))|\\s+\\[(?!(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])))",
+      "end": "(?=\\s*=)",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#pattern"
+        }
+      ]
+    },
     "while-statement": {
       "name": "meta.statement.while.baml",
       "begin": "\\b(while)\\b",
@@ -4719,6 +5017,9 @@
       "patterns": [
         {
           "include": "#comments"
+        },
+        {
+          "include": "#while-parenthesized-binding"
         },
         {
           "include": "#while-binding-pattern"
@@ -4736,7 +5037,7 @@
     },
     "wildcard-binding-pattern": {
       "name": "meta.pattern.wildcard.baml",
-      "match": "(?<![\\w$-])(own)\\s+(_)\\b",
+      "match": "(?<![\\w$-])(own|borrow(?:\\s+mut(?=\\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\\w$-]))\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*|\\s*[(\\[]))?)\\s+(_)\\b",
       "captures": {
         "1": {
           "name": "keyword.declaration.binding.baml"

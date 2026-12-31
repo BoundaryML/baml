@@ -252,13 +252,15 @@ function _output(kind: string, source: _Source) -> _Output throws never {
 function _function(f: Function) -> _Source throws never {
     own params = f.params.map((param) -> {
         _joined([
+            param._head,
             param.name._source,
             _after(": ", param.type?._source),
             _after(" = ", param.default?._source),
         ])
     });
-    // The `throws` of `-> () -> int throws E` is that of the function returned.
-    own returns = if (f.throws != null && _is_open(f.returns)) {
+    // The clauses after `-> () -> int` are of the function returned.
+    own lends = f._lends.text() != "";
+    own returns = if ((lends || f.throws != null) && _is_open(f.returns)) {
         _in_parens(f.returns._source)
     } else {
         f.returns._source
@@ -272,6 +274,11 @@ function _function(f: Function) -> _Source throws never {
         _separated(params, ", "),
         ") -> ",
         returns,
+        if (lends) {
+            _joined([" ", f._lends])
+        } else {
+            f._lends
+        },
         _after(" throws ", f.throws?._source),
         " ",
         f.body._source,

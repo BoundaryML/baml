@@ -8,6 +8,7 @@ type Kind =
         | "TypeBindingStmt" // name, bounds, init, else_branch
         | "AssignStmt" // target, op, value
         | "DeferStmt" // body
+        | "DropStmt" // place
         | "WhileStmt" // cond, body
         | "WhileBindingStmt" // introducer, pattern, scrutinee, body
         | "ForStmt" // header, body
@@ -36,8 +37,11 @@ type Kind =
         | "UnaryExpr" // op, operand
         | "IsExpr" // expr, pattern
         | "AwaitExpr" // operand
-        | "SpawnExpr" // name, with, body
+        | "HeldExpr" // word, value
+        | "BindingLifetimeExpr" // place
+        | "SpawnExpr" // name, with, captures, body
         | "ReturnExpr" // value
+        | "LendExpr" // value
         | "ThrowExpr" // payload
         | "BreakExpr"
         | "ContinueExpr"
@@ -53,8 +57,10 @@ type Kind =
         | "CatchExpr" // body, clauses
         | "CatchClause" // kw, binding, trace, arms
         | "CatchArm" // pattern, body
-        | "LambdaExpr" // params, returns, throws, body
-        | "Param" // name, type, default
+        | "LambdaExpr" // params, returns, lends, throws, captures, body
+        | "Param" // word, name, type, default
+        | "LendsClause" // mutable, places
+        | "HeldPlace" // word, place
         | "ArrayLiteral" // elements
         | "MapLiteral" // entries
         | "MapEntry" // key, value
@@ -75,10 +81,10 @@ type Kind =
         | "TemplateElse" // parts
         | "TemplateEndTag"
         // Patterns
-        | "BindingPattern" // introducer, name, pattern
+        | "BindingPattern" // introducer, mutable, name, pattern
         | "WildcardPattern" // introducer, pattern
         | "DestructurePattern" // introducer, path, fields
-        | "FieldPattern" // name, pattern
+        | "FieldPattern" // mutable, name, pattern
         | "ArrayPattern" // elements, type
         | "RestPattern" // pattern
         | "TypePattern" // type
@@ -91,12 +97,12 @@ type Kind =
         | "LiteralType"
         | "ParenType" // inner
         | "TupleType" // elements
-        | "FunctionType" // params, returns, throws
-        | "FunctionTypeParam" // name, question, type
+        | "FunctionType" // word, params, returns, lends, throws
+        | "FunctionTypeParam" // word, name, question, type
         | "OptionalType" // inner
         | "ArrayType" // inner
         | "UnionType" // members
-        // An operator, `own` or `global`, the text of a template.
+        // An operator, `own`, `borrow`, `mut` or `global`, the text of a template.
         | "Token"
         // (internal) Punctuation, blanks and comments.
         | "Text";
@@ -109,6 +115,7 @@ type Part = "args"
     | "body"
     | "bounds"
     | "callee"
+    | "captures"
     | "clauses"
     | "close"
     | "cond"
@@ -132,9 +139,11 @@ type Part = "args"
     | "key"
     | "kw"
     | "label"
+    | "lends"
     | "lhs"
     | "member"
     | "members"
+    | "mutable"
     | "name"
     | "op"
     | "open"
@@ -144,6 +153,8 @@ type Part = "args"
     | "path"
     | "pattern"
     | "payload"
+    | "place"
+    | "places"
     | "question"
     | "returns"
     | "rhs"
@@ -162,7 +173,8 @@ type Part = "args"
     | "trace"
     | "type"
     | "value"
-    | "with";
+    | "with"
+    | "word";
 
 /// Code that can stand in the place of other code.
 type Code = Node | Block | Expr | Type | Name;
@@ -389,6 +401,8 @@ function _parentheses(n: Node, part: Part?) -> Kind? throws never {
         | "CatchExpr"
         | "ThrowExpr"
         | "ReturnExpr"
+        | "LendExpr"
+        | "BindingLifetimeExpr"
         | "BreakExpr"
         | "ContinueExpr"
         | "IfExpr"
@@ -530,7 +544,15 @@ function _fitted(n: Node, old: Node) -> Node throws never {
 function _separator(owner: Kind, part: Part?) -> string? throws never {
     match (part) {
         "stmts" | "tail" => "; ",
-        "args" | "params" | "elements" | "entries" | "fields" | "arms" | "with" => ", ",
+        "args"
+        | "params"
+        | "elements"
+        | "entries"
+        | "fields"
+        | "arms"
+        | "with"
+        | "captures"
+        | "places" => ", ",
         "members" => if (owner == "ObjectLiteral") {
             ", "
         } else {

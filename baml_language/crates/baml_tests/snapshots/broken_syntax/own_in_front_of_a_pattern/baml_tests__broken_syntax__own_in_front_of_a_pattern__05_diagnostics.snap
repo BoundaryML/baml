@@ -80,5 +80,5 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[main.baml:61:27]
  61 │         CdPoint { x: int, y } => y.0,
     ·                           ┬
-    ·                           ╰── this names a new variable, so it needs an `own`: write it in front of the class
+    ·                           ╰── this names a new variable: write `own` or `borrow` in front of the class
     ╰────

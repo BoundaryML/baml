@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use baml_type::TyTemplate;
 
 use crate::{
-    ObjectHeader, ObjectLayout, ObjectTail, PackageObject, RawFunctionObject, SharedStr,
+    ObjectHeader, ObjectLayout, ObjectTail, PackageObject, RawFunctionObject, Ref, SharedStr,
     ThinAccess, ThinPtr, TypeHead, TypeTag,
     arena::{ArenaList, ArenaOption},
     ptr::AtomicOptionThinPtr,
@@ -31,9 +31,10 @@ pub struct InterfaceObject {
     pub static_rules: ArenaList<ImplRuleObject>,
     pub dynamic_rules: AtomicOptionThinPtr<ImplRuleTableObject>,
     pub method_count: u32,
-    /// Non-zero only on `baml.ops.Compare`, which has conditional tuple ordering.
-    /// Fits in the padding after `method_count` (0 bytes added).
-    pub is_tuple_compare: u8,
+    /// The code of a [`baml_type::Derivable`], read through
+    /// `derives`. Fits in the padding after `method_count`
+    /// (0 bytes added).
+    pub derivable: u8,
     pub has_default_impl: u8,
     /// Per-method fallback function table for `default implements<T> I for T`
     /// (length `method_count` when `has_default_impl != 0`, empty otherwise).
@@ -42,6 +43,13 @@ pub struct InterfaceObject {
     /// Length is `method_count`, in declaration order. A method index is a
     /// position here.
     pub methods: [InterfaceMethod],
+}
+
+impl Ref<'_, InterfaceObject> {
+    /// Which types have this interface because of what they are made of.
+    pub fn derives(self) -> Option<baml_type::Derivable> {
+        baml_type::Derivable::from_code(*self.derivable())
+    }
 }
 
 // SAFETY: the tail is the methods.

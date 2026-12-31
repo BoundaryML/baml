@@ -86,7 +86,7 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (identifier))
@@ -117,7 +117,7 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (member_expression
@@ -125,13 +125,13 @@ function f() -> int {
             (identifier)
             (property_identifier))
           (property_identifier)))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (index_expression
           (identifier)
           (number)))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (member_expression
@@ -185,7 +185,7 @@ function f() -> User {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (constructor_expression
@@ -236,7 +236,7 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (lambda_expression
@@ -252,7 +252,7 @@ function f() -> int {
               (binary_expression
                 (identifier)
                 (number))))))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (lambda_expression
@@ -264,7 +264,7 @@ function f() -> int {
               (binary_expression
                 (identifier)
                 (number))))))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (lambda_expression
@@ -331,7 +331,7 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier)
           (type_pattern
@@ -347,7 +347,7 @@ function f() -> int {
                 (identifier)))
             (arguments))
           (number)))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (call_expression
@@ -401,7 +401,7 @@ function f() -> json {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (index_expression
@@ -410,7 +410,7 @@ function f() -> json {
             (number)
             (number))
           (number)))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (map_expression
@@ -477,7 +477,7 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (spawn_expression
@@ -488,7 +488,7 @@ function f() -> int {
                 (arguments
                   (identifier)
                   (identifier)))))))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (spawn_expression
@@ -564,7 +564,7 @@ function f() -> string {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (call_expression
@@ -693,11 +693,11 @@ function ConstToken() -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (number))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (identifier))
@@ -724,18 +724,18 @@ function f() -> float {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier)
           (type_pattern
             (type_path
               (identifier))))
         (number))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (number))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (number))
@@ -763,7 +763,7 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (specialized_expression
@@ -771,7 +771,7 @@ function f() -> int {
           (type_arguments
             (type_path
               (identifier)))))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (constructor_expression
@@ -822,20 +822,20 @@ function F(t: (int, (string, bool))?) -> (int,) {
       (type_path
         (identifier)))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (tuple_expression
           (number)
           (string)))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (tuple_expression
           (tuple_field_expression
             (identifier)
             (tuple_index))))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (tuple_field_expression
@@ -871,7 +871,7 @@ function f() -> json {
     (type_path
       (identifier))
     (function_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (array_expression
@@ -887,7 +887,7 @@ function f() -> json {
                 (number)
                 (number))))
           (number)))
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (map_expression

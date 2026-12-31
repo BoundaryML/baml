@@ -341,21 +341,23 @@ impl std::fmt::Display for TypeExprKind {
             }
             TypeExprKind::Literal { value, .. } => write!(f, "{value}"),
             TypeExprKind::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => {
-                write!(f, "(")?;
+                write!(f, "{call}(")?;
                 for (i, p) in params.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
                     if let Some(name) = &p.name {
                         let optional = if p.optional { "?" } else { "" };
-                        write!(f, "{}{}: {}", name.as_str(), optional, p.ty)?;
+                        write!(f, "{}{name}{optional}: {}", p.hold, p.ty)?;
                     } else {
-                        write!(f, "{}", p.ty)?;
+                        let is_function = matches!(p.ty.kind, TypeExprKind::Function { .. });
+                        f.write_str(&p.hold.unnamed(&p.ty.to_string(), is_function))?;
                     }
                 }
                 write!(f, ") -> ")?;
@@ -363,6 +365,9 @@ impl std::fmt::Display for TypeExprKind {
                     write!(f, "({ret})")?;
                 } else {
                     write!(f, "{ret}")?;
+                }
+                if let Some(lends) = lends {
+                    write!(f, " {lends}")?;
                 }
                 if let Some(throws) = throws {
                     write!(f, " throws {throws}")?;
@@ -980,6 +985,11 @@ pub enum Expr {
     Await {
         future: ExprId,
     },
+    /// `binding_lifetime place`: what may be done with `place` here. Asking
+    /// doesn't use the place.
+    BindingLifetime {
+        place: ExprId,
+    },
     Binary {
         op: BinaryOp,
         lhs: ExprId,
@@ -1163,6 +1173,10 @@ pub enum Stmt {
         body: ExprId,
     },
     Return(Option<ExprId>),
+    /// `lend expr`: ends the function and hands out a borrow of the value.
+    Lend(ExprId),
+    /// `drop x;`: ends `x` here.
+    Drop(ExprId),
     Throw {
         value: ExprId,
     },
@@ -1560,6 +1574,7 @@ pub struct LambdaDef {
     pub captures: Vec<CaptureDef>,
     pub defaults: FunctionDefaults,
     pub return_type: Option<TypeExpr>,
+    pub lends: Option<Lends<Name>>,
     pub throws: Option<TypeExpr>,
     /// The lambda's body, as an expression in the *enclosing* body's arena.
     ///

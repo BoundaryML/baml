@@ -40,6 +40,7 @@ mod crossing;
 #[cfg(feature = "salsa")]
 pub mod decl_cycles;
 mod declaration_name;
+mod derivable;
 pub mod dynamic_compile;
 mod family;
 mod function_shape;
@@ -69,6 +70,7 @@ pub mod wire;
 pub use call_layout::{CallLayout, LayoutMismatch};
 pub use crossing::{BoundaryClass, ClassCrossing};
 pub use declaration_name::DeclarationName;
+pub use derivable::Derivable;
 pub use family::*;
 use function_shape::render_lends;
 pub use function_shape::{FunctionFit, FunctionShape, ParamPair, ParamShape, bind_receiver};
@@ -270,7 +272,7 @@ impl<N: Clone + PartialEq> Ty<N> {
     ///
     /// Valid: concrete user-facing types with a single runtime representation that
     /// dispatch can key on — the primitives, `Media`, classes, enums, the
-    /// containers `T[]` / `map<K, V>`, the builtin handles `Type` / `Resource` /
+    /// containers `T[]` / `map<K, V>` / `(A, B)`, the builtin handles `Type` / `Resource` /
     /// `PromptAst`, and a blanket type parameter or its associated-type projection
     /// (both stand for a concrete type at use sites). `Never` is vacuously allowed
     /// (it has no values).
@@ -306,14 +308,14 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Enum(..)
             | Ty::List(..)
             | Ty::Map { .. }
+            | Ty::Tuple(..)
             | Ty::Type
             | Ty::Resource
             | Ty::PromptAst
             | Ty::Never
             | Ty::TypeVar(..)
             | Ty::AssociatedTypeProjection { .. } => true,
-            Ty::Tuple(..)
-            | Ty::Literal(..)
+            Ty::Literal(..)
             | Ty::EnumVariant(..)
             | Ty::Interface(..)
             | Ty::Union(..)
@@ -825,7 +827,9 @@ impl<N: Clone> LoweringTy<N> {
                             (Some(name), FunctionParamMode::Required) => {
                                 format!("{hold}{name}: {ty}")
                             }
-                            (None, _) => format!("{hold}{ty}"),
+                            (None, _) => {
+                                hold.unnamed(&ty, matches!(param.ty, LoweringTy::Function { .. }))
+                            }
                         }
                     })
                     .collect();
@@ -1031,7 +1035,10 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
             } => {
                 let param_strs: Vec<std::string::String> = params
                     .iter()
-                    .map(|p| format!("{}{}", p.hold, p.ty))
+                    .map(|p| {
+                        let is_function = matches!(p.ty, LoweringTy::Function { .. });
+                        p.hold.unnamed(&p.ty.to_string(), is_function)
+                    })
                     .collect();
                 write!(f, "{call}({}) -> ", param_strs.join(", "))?;
                 ret.fmt_as_function_result(f)?;
@@ -1114,6 +1121,7 @@ mod tests {
                 key: boxed(ty_string()),
                 value: boxed(ty_int()),
             },
+            Ty::Tuple(Box::new([ty_int(), ty_string()])),
             Ty::Type,
             Ty::<TypeName>::resource(),
             Ty::<TypeName>::prompt_ast(),

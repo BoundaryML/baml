@@ -1094,7 +1094,7 @@ fn a_binding_word_in_the_wrong_place_is_one_error() {
         ),
         (
             "function f(p: P) -> int { match (p) { C { a } => a, _ => 1 } }",
-            "needs an `own`",
+            "write `own` or `borrow` in front of the class",
         ),
         (
             "function f() -> int { own a = own b = 1; a }",
@@ -1149,4 +1149,306 @@ fn a_type_needs_its_colon() {
         assert!(errors(text).contains("expected: \"':'\""), "{text}");
     }
     assert_eq!(errors("global f = (x) -> { x };"), "");
+}
+
+#[test]
+fn a_parameter_says_how_it_holds_its_value() {
+    for (source, word) in [
+        ("function f(mut x: int, own y: C) -> int { 1 }", "word: Mut"),
+        ("class C { function f(mut self) -> int { 1 } }", "word: Mut"),
+        ("class C { function f(own self) -> int { 1 } }", "word: Own"),
+        (
+            "class C { function f(last self) -> int { 1 } }",
+            "word: Last",
+        ),
+        (
+            "interface I { function f(mut self, own x: C) -> int }",
+            "word: Mut",
+        ),
+        (
+            "function f() -> int { g((mut x, own y: C) -> { 1 }) }",
+            "word: Mut",
+        ),
+        ("type T = (mut item: Item, own Item) -> void", "word: Own"),
+        ("type T = (mut ((int) -> void)) -> void", "word: Mut"),
+        ("type T = (own (int) -> void) -> void", "word: Own"),
+        ("type T = mut (int) -> void", "word: Mut"),
+        ("type T = (int | once () -> void)[]", "word: Once"),
+        (
+            "class C { a: int, mut b: int\n mut own: int }",
+            "mutable: Mut",
+        ),
+        ("interface I { mut a: int }", "mutable: Mut"),
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(tree(source).contains(word), "{source}\n{}", tree(source));
+    }
+    // Each word is a name before anything but a name.
+    for source in [
+        "function f(mut: int, own: int, last: int) -> int { mut + own + last }",
+        "function f() -> int { g((mut, own) -> { 1 }) }",
+        "type T = (mut: int, own?: int) -> void",
+        "type T = (mut, own | int, once[], mut?) -> mut",
+        "class C { mut: int, own: int, last: once, lends: int }",
+        "interface I { mut: int, lends: int }",
+        "function f() -> lends { lends }",
+        "function f(once: (int) -> int) -> int { once(1) }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        let tree = tree(source);
+        assert!(!tree.contains("word:"), "{source}\n{tree}");
+        assert!(!tree.contains("mutable:"), "{source}\n{tree}");
+    }
+}
+
+#[test]
+fn a_function_lends_what_it_lists() {
+    for source in [
+        "function f(a: C) -> C lends { a } { a }",
+        "function f(mut a: C) -> C lends mut { mut a.b.c, a.d, } { a.b.c }",
+        "function f() -> C lends {} throws E { c }",
+        "class C { function f(mut self) -> int lends mut { mut self.x } { self.x } }",
+        "interface I { function f(self) -> int lends { self }\n a: int }",
+        "type T = (a: C) -> C lends { a } throws E",
+        "type T = ((a: C) -> C lends mut { a })[]",
+        "function f() -> int { g((c) -> C lends { c } { c }) }",
+        "function f() -> int { g((c) -> lends { c } { c }) }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(tree(source).contains("LendsClause"), "{source}");
+    }
+    for (source, message) in [
+        (
+            "function f(a: C) -> C throws E lends { a } { a }",
+            "write `lends` before `throws`",
+        ),
+        (
+            "type T = (a: C) -> C throws E lends { a }",
+            "write `lends` before `throws`",
+        ),
+        (
+            "function f(a: C) -> C lends { own a } { a }",
+            "takes no `own`",
+        ),
+        (
+            "function f(last a: C) -> C { a }",
+            "`last` is only for `self`",
+        ),
+        ("type T = (mut int)", "needs `->`"),
+        ("type T = (int, own C)", "needs `->`"),
+    ] {
+        let errors = errors(source);
+        assert!(errors.contains(message), "{source}\n{errors}");
+        assert_eq!(errors.lines().count(), 1, "{source}\n{errors}");
+    }
+}
+
+#[test]
+fn a_closure_lists_what_it_changes_and_takes() {
+    for source in [
+        "function f() -> int { g(() -> |mut x, own y.z| { x = 1 }) }",
+        "function f() -> int { g(() -> int |mut x| { 1 }) }",
+        "function f() -> int { g(() -> A | B |own x,| { 1 }) }",
+        "function f() -> int { g(() -> int throws A | B |own x| { 1 }) }",
+        "function f() -> int { g(() -> C lends { } |own x| { x }) }",
+        "function f() -> int { own t = spawn |own x| { x }; 1 }",
+        "function f() -> int { own t = spawn \"name\" with g() |own x| { x }; 1 }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(tree(source).contains("CaptureList"), "{source}");
+    }
+    let unmarked = errors("function f() -> int { g(() -> |x| { x }) }");
+    assert!(unmarked.contains("write `mut` or `own`"), "{unmarked}");
+    assert_eq!(unmarked.lines().count(), 1, "{unmarked}");
+    // `|` between types or values is what it was.
+    for source in [
+        "function f() -> int { g(() -> A | mut { 1 }) }",
+        "type T = A | mut | own",
+        "type T = () -> int | mut () -> int",
+        "function f(a: int, mut: int) -> int { a | mut }",
+    ] {
+        assert!(!tree(source).contains("CaptureList"), "{source}");
+    }
+}
+
+#[test]
+fn borrow_is_a_binding_before_a_name_and_a_name_elsewhere() {
+    for (source, changed) in [
+        (
+            "function f(c: C) -> int { borrow a = c.x; borrow mut b: int = c.y; a }",
+            1,
+        ),
+        (
+            "function f(c: C) -> int { borrow [mut a, .., mut b] = c.xs else { return 0 }; a }",
+            2,
+        ),
+        (
+            "function f(c: C) -> int { borrow n.C<int> { a, mut b, c: mut d } = c; a }",
+            2,
+        ),
+        (
+            "function f(c: C) -> int { borrow (a, (mut b, _: int)) = c; borrow mut mut = c; a }",
+            2,
+        ),
+        (
+            "function f(xs: C[]) -> int { for (borrow x in xs) { } for (borrow mut x in xs) { } 1 }",
+            1,
+        ),
+        (
+            "function f(c: C) -> int { if (borrow [mut a] = c.xs) { a } else { while borrow x: D = c { } 1 } }",
+            1,
+        ),
+        (
+            "function f(c: C) -> int { match (c) { borrow mut d: D => 1, borrow C { a: mut x } | D { a: mut x } => x, borrow _: E => 1 } }",
+            3,
+        ),
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        let tree = tree(source);
+        assert!(tree.contains("introducer: Borrow"), "{source}");
+        assert_eq!(
+            tree.matches("mutable: Mut").count(),
+            changed,
+            "{source}\n{tree}"
+        );
+    }
+    for source in [
+        "function f(borrow: int) -> int { borrow + borrow * borrow.x + borrow(1) }",
+        "function f(borrow: int) -> int { borrow = 2; borrow[0] == borrow }",
+        "function f(borrow: A) -> B { borrow as B }",
+        "function borrow() -> borrow { borrow }",
+        "class borrow { borrow: borrow, drop: int, lend: int, binding_lifetime: int }",
+        "function f(c: C) -> int { match (c) { borrow => 1, borrow[] => 2, mut => 3, mut[] => 4 } }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(!tree(source).contains("introducer: Borrow"), "{source}");
+    }
+}
+
+#[test]
+fn a_misplaced_mut_in_a_pattern_is_one_error() {
+    for (source, message) in [
+        (
+            "function f(c: C) -> int { own mut x = c; 1 }",
+            "an owner can always change its value; write only `own`",
+        ),
+        (
+            "function f(c: C) -> int { own [mut x] = c; 1 }",
+            "an owner can always change its value",
+        ),
+        (
+            "function f(c: C) -> int { borrow mut [x] = c; 1 }",
+            "in front of each name",
+        ),
+        (
+            "function f(c: C) -> int { borrow mut D { x } = c; 1 }",
+            "in front of each name",
+        ),
+        (
+            "function f(c: C) -> int { borrow D { mut x: y } = c; 1 }",
+            "write `mut` after the colon",
+        ),
+        (
+            "function f(c: C) -> int { match (c) { mut x: int => 1, _ => 2 } }",
+            "write `borrow mut`",
+        ),
+        (
+            "function f(c: C) -> int { borrow (own a, b) = c; 1 }",
+            "the `borrow` in front of the whole pattern already covers this name",
+        ),
+        ("borrow x = 1;", "starts with `global`"),
+    ] {
+        let found = errors(source);
+        assert_eq!(found.lines().count(), 1, "{source}\n{found}");
+        assert!(found.contains(message), "{source}\n{found}");
+    }
+}
+
+#[test]
+fn a_value_says_that_it_is_taken_or_changed() {
+    for (source, count) in [
+        (
+            "function f(a: C) -> int { g(mut a, own a.b[0], x = own a, a) }",
+            3,
+        ),
+        (
+            "function f(a: C) -> C { C { x: own a, y: mut a.b, z: a } }",
+            2,
+        ),
+        ("function f(a: C) -> C[] { [own a, mut a.b, a, ...a] }", 2),
+        (
+            "function f(a: C) -> map<string, C> { { \"a\": own a, \"b\": mut a.b } }",
+            2,
+        ),
+        ("function f(a: C) -> int { a.m(own a)?.(mut a) }", 2),
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        let tree = tree(source);
+        assert_eq!(tree.matches("HeldExpr").count(), count, "{source}\n{tree}");
+    }
+    for source in [
+        "function f(own: int, mut: int) -> int { g(own, mut, own + mut, own(1), mut.x, own = 1) }",
+        "function f(own: int, mut: int) -> int[] { [own, mut[0], own.x] }",
+        "function f(own: int, mut: int) -> C { C { own, mut: mut } }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(!tree(source).contains("HeldExpr"), "{source}");
+    }
+    // Nowhere else.
+    for source in [
+        "function f(a: C) -> C { return mut a }",
+        "function f(a: C) -> int { (own a).m() }",
+        "function f(a: C) -> int { 1 + mut a }",
+        "function f(a: C) -> int { match (a) { D => own a, _ => 1 } }",
+    ] {
+        let errors = errors(source);
+        assert!(
+            errors.contains("in front of an argument"),
+            "{source}\n{errors}"
+        );
+        assert_eq!(errors.lines().count(), 1, "{source}\n{errors}");
+    }
+}
+
+#[test]
+fn drop_lend_and_binding_lifetime_take_an_operand_on_their_line() {
+    for (source, node) in [
+        ("function f(x: C) -> int { drop x; 1 }", "DropStmt"),
+        ("function f(x: C) -> int { drop x\n 1 }", "DropStmt"),
+        ("function f(x: C) -> int { lend x.y[0] }", "LendExpr"),
+        ("function f(x: C) -> int { lend x.y; }", "LendExpr"),
+        ("function f(x: C) -> int { lend [x, x] }", "LendExpr"),
+        ("function f(x: C) -> int { lend (x, x) }", "LendExpr"),
+        (
+            "function f(x: C) -> int { match (x) { D => lend x.y, _ => lend g(x) } }",
+            "LendExpr",
+        ),
+        (
+            "function f(x: C) -> int { (binding_lifetime x).level }",
+            "BindingLifetimeExpr",
+        ),
+        (
+            "function f(x: C) -> int { g(binding_lifetime x.y, 1) }",
+            "BindingLifetimeExpr",
+        ),
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(tree(source).contains(node), "{source}\n{}", tree(source));
+    }
+    for source in [
+        "function f(drop: int) -> int { drop + drop.x; drop = 2; drop(1); drop }",
+        "function f(x: C) -> int { x.drop(); drop\n x }",
+        "function f(lend: int) -> int { lend(1) + lend[0] - lend; lend\n x }",
+        "function f(binding_lifetime: int) -> int { binding_lifetime(1) + binding_lifetime.x }",
+        "function f(lend: A) -> B { lend as B }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        let tree = tree(source);
+        for node in ["DropStmt", "LendExpr", "BindingLifetimeExpr"] {
+            assert!(!tree.contains(node), "{source}\n{tree}");
+        }
+    }
+    let part = errors("function f(x: C) -> int { drop x.y; 1 }");
+    assert!(part.contains("`drop` ends one name"), "{part}");
+    assert_eq!(part.lines().count(), 1, "{part}");
 }

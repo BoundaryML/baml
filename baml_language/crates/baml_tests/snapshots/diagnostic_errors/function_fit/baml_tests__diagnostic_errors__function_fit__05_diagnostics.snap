@@ -1,0 +1,156 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:19:37]
+ 19 │     own d: () -> int throws never = changes; // error
+    ·                                     ───┬───
+    ·                                        ╰── expected `() -> int throws never`, found `mut () -> int throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:20:37]
+ 20 │     own e: () -> int throws never = ends; // error
+    ·                                     ──┬─
+    ·                                       ╰── expected `() -> int throws never`, found `once () -> int throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:21:41]
+ 21 │     own f: mut () -> int throws never = ends; // error
+    ·                                         ──┬─
+    ·                                           ╰── expected `mut () -> int throws never`, found `once () -> int throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:32:46]
+ 32 │     own b: (mut Item) -> void throws never = looks; // error
+    ·                                              ──┬──
+    ·                                                ╰── expected `(mut Item) -> null throws never`, found `(Item) -> null throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:33:46]
+ 33 │     own c: (own Item) -> void throws never = looks; // error
+    ·                                              ──┬──
+    ·                                                ╰── expected `(own Item) -> null throws never`, found `(Item) -> null throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:34:42]
+ 34 │     own d: (Item) -> void throws never = changes; // error
+    ·                                          ───┬───
+    ·                                             ╰── expected `(Item) -> null throws never`, found `(mut Item) -> null throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:35:46]
+ 35 │     own e: (own Item) -> void throws never = changes; // error
+    ·                                              ───┬───
+    ·                                                 ╰── expected `(own Item) -> null throws never`, found `(mut Item) -> null throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:36:42]
+ 36 │     own f: (Item) -> void throws never = takes; // error
+    ·                                          ──┬──
+    ·                                            ╰── expected `(Item) -> null throws never`, found `(own Item) -> null throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:48:44]
+ 48 │     own c: (mut int) -> int throws never = wide_mut; // error
+    ·                                            ────┬───
+    ·                                                ╰── expected `(mut int) -> int throws never`, found `(mut int | string) -> int throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:62:50]
+ 62 │     own c: (item: Item) -> string throws never = name; // error
+    ·                                                  ──┬─
+    ·                                                    ╰── expected `(item: Item) -> string throws never`, found `(item: Item) -> string lends { item.name } throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:63:70]
+ 63 │     own d: (item: Item) -> string lends { item.name } throws never = none; // error
+    ·                                                                      ──┬─
+    ·                                                                        ╰── expected `(item: Item) -> string lends { item.name } throws never`, found `(item: Item) -> string throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:64:70]
+ 64 │     own e: (item: Item) -> string lends { item.name } throws never = whole; // error
+    ·                                                                      ──┬──
+    ·                                                                        ╰── expected `(item: Item) -> string lends { item.name } throws never`, found `(item: Item) -> string lends { item } throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:66:89]
+ 66 │     own g: (mut item: Item) -> string | null lends mut { mut item.name } throws never = changed; // error
+    ·                                                                                         ───┬───
+    ·                                                                                            ╰── expected `(mut item: Item) -> string | null lends mut { mut item.name } throws never`, found `(mut item: Item) -> string lends mut { mut item.name } throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:67:74]
+ 67 │     own h: (mut item: Item) -> string lends { item.name } throws never = changed; // error
+    ·                                                                          ───┬───
+    ·                                                                             ╰── expected `(mut item: Item) -> string lends { item.name } throws never`, found `(mut item: Item) -> string lends mut { mut item.name } throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:91:44]
+ 91 │     own c: (own int) -> int throws never = counter.add; // error
+    ·                                            ─────┬─────
+    ·                                                 ╰── expected `(own int) -> int throws never`, found `mut (own by: int) -> int throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:93:41]
+ 93 │     own e: mut () -> int throws never = counter.finish; // error
+    ·                                         ───────┬──────
+    ·                                                ╰── expected `mut () -> int throws never`, found `once () -> int throws never`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:95:53]
+ 95 │     own g: (Counter, own int) -> int throws never = Counter.add; // error
+    ·                                                     ─────┬─────
+    ·                                                          ╰── expected `(Counter, own int) -> int throws never`, found `(mut self: Counter, own by: int) -> int throws never`
+    ╰────

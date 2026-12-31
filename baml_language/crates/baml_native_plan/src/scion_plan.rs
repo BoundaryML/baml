@@ -1349,7 +1349,9 @@ pub fn bake_dynamic_package_arena<C>(
                 static_rules,
                 dynamic_rules: (),
                 method_count,
-                is_tuple_compare: u8::from(iface.tuple_compare_default.is_some()),
+                derivable: baml_type::Derivable::code(
+                    iface.derived.map(|(derivable, _)| derivable),
+                ),
                 has_default_impl,
                 default_impl_methods,
                 methods,

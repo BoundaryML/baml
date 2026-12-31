@@ -331,6 +331,8 @@ class Param {
     type: Type?,
     /// The default value, or null without one.
     default: Expr?,
+    /// (internal) The `mut`, `own` or `last` before the name.
+    _head: _Source,
 
     /// A parameter with no default value. Only `self` has no type.
     function new(name: string | Name, type: Type?) -> Param throws never {
@@ -338,6 +340,7 @@ class Param {
             name: _name(name),
             type: type,
             default: null,
+            _head: _joined([]),
         }
     }
 
@@ -551,6 +554,8 @@ class Function {
     generics: Generic[],
     params: Param[],
     returns: Type,
+    /// (internal) The `lends` clause. Empty without one.
+    _lends: _Source,
     /// Null when the function has no `throws`.
     throws: Type?,
     /// Empty, without braces, for a `rust` function and for a method of an interface
@@ -571,6 +576,7 @@ class Function {
             generics: [],
             params: params,
             returns: returns,
+            _lends: _joined([]),
             throws: null,
             body: body
                 ?? Block {

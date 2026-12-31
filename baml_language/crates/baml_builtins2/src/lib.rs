@@ -188,6 +188,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("reflect", "tags.baml"),
     builtin!("reflect", "type.baml"),
     builtin!("reflect", "kinds.baml"),
+    builtin!("reflect", "lifetime.baml"),
     builtin!("reflect", "class/class.baml"),
     builtin!("reflect", "enum/enum.baml"),
     builtin!("reflect", "interface/interface.baml"),

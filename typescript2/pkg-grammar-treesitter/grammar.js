@@ -38,6 +38,10 @@ const PREC = {
   MEMBER: 15,
 };
 
+// `drop (x)` calls a function named `drop`, and `mut - 1` reads a variable, so
+// where both readings of a word are possible the name wins.
+const HELD = -2;
+
 // Matches the lexer's Word token: hyphens allowed inside, `$`-joined segments,
 // or a `$`-prefixed word ($watch). A trailing `$` is rejected (see tokens.rs).
 const IDENT_REGEX =
@@ -55,20 +59,38 @@ function commaSep(rule) {
   return optional(commaSep1(rule));
 }
 
-// `own` and `type` are keywords only where they start a binding. Where a name
-// could stand too, the lexer still yields the keyword, so a rule there takes
-// both.
+// `type` and the ownership words are keywords only where they say something
+// about what follows. Where a name could stand too, the lexer still yields the
+// keyword, so a rule there takes both.
 function name($, as = $.identifier) {
   return choice(
     as === $.identifier ? $.identifier : alias($.identifier, as),
-    alias($.own_identifier, as),
+    alias($.ownership_identifier, as),
     alias($.type_identifier, as),
   );
+}
+
+// A statement with its `;`. Each one without it costs something, so `drop x`
+// reads as one statement and not as the two names `drop` and `x`.
+function ended(rule, precedence = 0) {
+  return prec.right(
+    choice(
+      prec.dynamic(precedence, seq(rule, ';')),
+      prec.dynamic(precedence - 2, rule),
+    ),
+  );
+}
+
+function heldValue($) {
+  return choice($._expression, $.held_expression);
 }
 
 function dottedName($) {
   return seq($.identifier, repeat(seq('.', $.identifier)));
 }
+
+// The word in front of a binding.
+const BINDING_WORD = choice('own', 'borrow');
 
 const BACKTICK_CHUNK = token(prec(2, /[^`\\$]+/));
 
@@ -135,6 +157,12 @@ module.exports = grammar({
       $.binary_expression,
       $.await_expression,
     ],
+    [
+      $.call_expression,
+      $.specialized_expression,
+      $.binary_expression,
+      $.binding_lifetime_expression,
+    ],
     // `f<int>(` — a call with type arguments vs. a call of a specialized
     // value; the call wins by dynamic precedence.
     [$.call_expression, $.specialized_expression],
@@ -147,12 +175,38 @@ module.exports = grammar({
     // `v is int | bool` — the union belongs to the pattern, not to a bitwise
     // `|` on the is-expression result (dynamic prec on union_pattern).
     [$._is_pattern, $.is_union_pattern],
-    // `own` alone is a name.
-    [$.own_declaration, $.own_identifier],
-    [$.while_statement, $.own_identifier],
-    [$.if_expression, $.own_identifier],
-    [$.own_pattern, $.own_identifier],
-    [$.own_is_pattern, $.own_identifier],
+    // The ownership words alone are names.
+    [$.binding_declaration, $.ownership_identifier],
+    [$._condition_binding, $.ownership_identifier],
+    [$.hold_pattern, $.ownership_identifier],
+    [$.hold_is_pattern, $.ownership_identifier],
+    [$.binding_pattern, $.ownership_identifier],
+    [$.function_type_parameter, $.ownership_identifier],
+    [$.held_expression, $.ownership_identifier],
+    [$.held_place, $.ownership_identifier],
+    [$.lends_clause, $.ownership_identifier],
+    [$.drop_statement, $.ownership_identifier],
+    [$.lend_expression, $.ownership_identifier],
+    [$.binding_lifetime_expression, $.ownership_identifier],
+    // `own T` in parentheses: a variable, a parameter or a parameter's type.
+    [$.type_path, $.binding_pattern],
+    [$.type_path, $.bound_type_path],
+    [$._type, $.bound_type_pattern],
+    [$.parameter, $.type_path],
+    [$.parameter, $.type_pattern],
+    [$.function_type_parameter, $.type_pattern],
+    // `mut (int) -> void` as a parameter: the word belongs to the function type
+    // or to the parameter.
+    [$.function_type],
+    // `(name?: T)` vs `(T?)`.
+    [$.function_type_parameter, $.type_path],
+    // `x is A.B`, where the member can belong to the type or to the result.
+    [$.type_path],
+    [$.type_path, $.destructure_pattern],
+    // `T |mut a| {`: a capture list after a type or a name vs `|` in them.
+    [$.throws_clause, $.union_type],
+    [$.held_place, $.type_path],
+    [$.held_place, $._expression],
     // `type` alone is a name.
     [$.type_binding, $.type_identifier],
     [$._for_in_header, $.template_for_open],
@@ -211,11 +265,12 @@ module.exports = grammar({
       prec.right(
         seq(
           repeat($.attribute),
+          optional('mut'),
           // Contextual keywords are names here, since the colon follows.
           field(
             'name',
             choice(
-              $.identifier,
+              name($),
               alias(choice('throws', 'implements'), $.identifier),
             ),
           ),
@@ -336,7 +391,9 @@ module.exports = grammar({
           field('name', $.identifier),
           optional(field('type_parameters', $.generic_parameters)),
           field('parameters', $.parameter_list),
-          optional(seq('->', field('return_type', $._type))),
+          optional(
+            seq('->', field('return_type', $._type), optional($.lends_clause)),
+          ),
           optional($.throws_clause),
           optional(field('body', $.function_body)),
         ),
@@ -358,12 +415,27 @@ module.exports = grammar({
 
     parameter: ($) =>
       seq(
+        optional(choice('mut', 'own', 'last')),
         field('name', name($)),
         optional(seq(':', field('type', $._type))),
         optional(seq('=', field('default', $._expression))),
       ),
 
-    throws_clause: ($) => seq('throws', field('error', $._type)),
+    // `lends { a.items, mut b }`, what the result borrows from.
+    lends_clause: ($) =>
+      seq('lends', optional('mut'), '{', commaSep($.held_place), '}'),
+
+    // `|mut total, own cart.items|` in front of the body of a closure.
+    capture_list: ($) => seq('|', commaSep1($.held_place), '|'),
+
+    held_place: ($) =>
+      seq(
+        optional(choice('mut', 'own')),
+        name($),
+        repeat(seq('.', choice($.identifier, $.tuple_index))),
+      ),
+
+    throws_clause: ($) => prec(1, seq('throws', field('error', $._type))),
 
     function_body: ($) => seq('{', repeat($._statement), '}'),
 
@@ -455,32 +527,34 @@ module.exports = grammar({
     // `int | (string[])`. Optional `T?` and array `T[]` may stack.
     optional_type: ($) => prec(3, seq(field('type', $._type), '?')),
 
-    array_type: ($) => prec(3, seq(field('type', $._type), '[', ']')),
+    // `own[] => ...` checks a list of the class `own`, and binds nothing.
+    array_type: ($) =>
+      prec.dynamic(3, prec(3, seq(field('type', $._type), '[', ']'))),
 
     type_path: ($) =>
-      prec.right(
-        seq(
-          $.identifier,
-          repeat(seq('.', $.identifier)),
-          optional(field('type_arguments', $.type_arguments)),
-        ),
+      seq(
+        name($),
+        repeat(seq('.', $.identifier)),
+        optional(field('type_arguments', $.type_arguments)),
       ),
 
     type_arguments: ($) =>
       seq('<', commaSep1(choice($._type, $.named_type_argument)), '>'),
 
     named_type_argument: ($) =>
-      seq(field('name', $.identifier), '=', field('type', $._type)),
+      seq(field('name', name($)), '=', field('type', $._type)),
 
-    // `(x: int, y: int) -> string throws E` — the return type extends as far
+    // `(x: int, y: int) -> string throws E`, `once () -> int` — the return type extends as far
     // right as possible (`(int) -> T | (string) -> T` nests into the return).
     function_type: ($) =>
       prec.right(
         2,
         seq(
+          optional(choice('mut', 'once')),
           field('parameters', $.function_type_parameters),
           '->',
           field('return_type', $._type),
+          optional($.lends_clause),
           optional($.throws_clause),
         ),
       ),
@@ -489,8 +563,10 @@ module.exports = grammar({
       seq('(', commaSep($.function_type_parameter), ')'),
 
     function_type_parameter: ($) =>
-      choice(
-        seq(field('name', $.identifier), ':', field('type', $._type)),
+      seq(
+        // In `mut (int) -> void` the word belongs to the function type.
+        optional(choice(prec.dynamic(-1, 'mut'), 'own')),
+        optional(seq(field('name', name($)), optional('?'), ':')),
         field('type', $._type),
       ),
 
@@ -503,7 +579,8 @@ module.exports = grammar({
     _statement: ($) =>
       choice(
         $.type_binding,
-        $.own_declaration,
+        $.binding_declaration,
+        $.drop_statement,
         $.expression_statement,
         $.while_statement,
         $.for_statement,
@@ -516,15 +593,15 @@ module.exports = grammar({
 
     empty_statement: (_) => ';',
 
-    expression_statement: ($) => prec.right(seq($._expression, optional(';'))),
+    expression_statement: ($) => ended($._expression),
 
     // The value is required: `own (a)` without one is a call.
-    own_declaration: ($) =>
+    binding_declaration: ($) =>
       prec.right(
         prec.dynamic(
           1,
           seq(
-            'own',
+            BINDING_WORD,
             field('pattern', $._bound_pattern),
             '=',
             field('value', $._expression),
@@ -571,21 +648,29 @@ module.exports = grammar({
 
     else_clause: ($) => seq('else', field('body', $.block)),
 
+    drop_statement: ($) =>
+      ended(seq('drop', field('value', $._expression)), HELD),
+
+    // `own x = f()` as the condition of an `if` or a `while`.
+    _condition_binding: ($) =>
+      prec.dynamic(
+        1,
+        seq(
+          BINDING_WORD,
+          field('pattern', $._bound_pattern),
+          '=',
+          field('value', $._expression),
+        ),
+      ),
+
     while_statement: ($) =>
       prec.right(
         seq(
           'while',
           choice(
             field('condition', $._expression),
-            prec.dynamic(
-              1,
-              seq(
-                'own',
-                field('pattern', $._bound_pattern),
-                '=',
-                field('value', $._expression),
-              ),
-            ),
+            $._condition_binding,
+            seq('(', $._condition_binding, ')'),
           ),
           field('body', $.block),
           optional(';'),
@@ -606,7 +691,7 @@ module.exports = grammar({
 
     _for_in_header: ($) =>
       seq(
-        'own',
+        BINDING_WORD,
         field('pattern', $._bound_pattern),
         'in',
         field('iterable', $._expression),
@@ -614,8 +699,8 @@ module.exports = grammar({
 
     _for_c_header: ($) =>
       seq(
-        field('initializer', $.own_declaration),
-        // own_declaration consumes its own `;`; two more sections follow.
+        field('initializer', $.binding_declaration),
+        // binding_declaration consumes its own `;`; two more sections follow.
         field('condition', $._expression),
         ';',
         field('update', $._expression),
@@ -658,6 +743,8 @@ module.exports = grammar({
         $.unary_expression,
         $.assignment_expression,
         $.await_expression,
+        $.lend_expression,
+        $.binding_lifetime_expression,
         $.spawn_expression,
         $.quote_expression,
         $.scope_expression,
@@ -675,8 +762,22 @@ module.exports = grammar({
     // `scope` is only a keyword before a block.
     scope_identifier: (_) => prec.dynamic(-1, 'scope'),
 
-    // `own` is only a keyword where it starts a binding.
-    own_identifier: (_) => prec.dynamic(-1, 'own'),
+    // Names, unless what the word is about comes right after them.
+    ownership_identifier: (_) =>
+      prec.dynamic(
+        -1,
+        choice(
+          'own',
+          'borrow',
+          'mut',
+          'last',
+          'once',
+          'lends',
+          'drop',
+          'lend',
+          prec(PREC.UNARY, 'binding_lifetime'),
+        ),
+      ),
 
     // `type` is only a keyword before a name.
     type_identifier: (_) => prec.dynamic(-1, 'type'),
@@ -777,12 +878,22 @@ module.exports = grammar({
       ),
 
     arguments: ($) =>
-      seq('(', commaSep(choice($._expression, $.named_argument)), ')'),
+      seq('(', commaSep(choice(heldValue($), $.named_argument)), ')'),
+
+    // `mut x`, `own x` as an argument, or as a value in an object, a list or a
+    // map.
+    held_expression: ($) =>
+      prec.right(
+        prec.dynamic(
+          HELD,
+          seq(choice('mut', 'own'), field('value', $._expression)),
+        ),
+      ),
 
     named_argument: ($) =>
       prec.dynamic(
         1,
-        seq(field('name', name($)), '=', field('value', $._expression)),
+        seq(field('name', name($)), '=', field('value', heldValue($))),
       ),
 
     // `User { name: "x", ...rest }` — fields require `:` (or spread), which
@@ -812,7 +923,7 @@ module.exports = grammar({
       seq(
         field('name', name($, $.property_identifier)),
         ':',
-        field('value', $._expression),
+        field('value', heldValue($)),
       ),
 
     spread_element: ($) => seq('...', $._expression),
@@ -822,20 +933,22 @@ module.exports = grammar({
     tuple_expression: ($) => tuple($, $._expression),
 
     array_expression: ($) =>
-      seq('[', commaSep(choice($._expression, $.spread_element)), ']'),
+      seq('[', commaSep(choice(heldValue($), $.spread_element)), ']'),
 
     map_expression: ($) =>
       seq('{', commaSep1(choice($.map_entry, $.spread_element)), '}'),
 
     map_entry: ($) =>
-      seq(field('key', $.string), ':', field('value', $._expression)),
+      seq(field('key', $.string), ':', field('value', heldValue($))),
 
     lambda_expression: ($) =>
       seq(
         field('parameters', $.lambda_parameters),
         '->',
         optional(field('return_type', $._type)),
+        optional($.lends_clause),
         optional($.throws_clause),
+        optional(field('captures', $.capture_list)),
         field('body', $.block),
       ),
 
@@ -849,15 +962,8 @@ module.exports = grammar({
           'if',
           choice(
             field('condition', $._expression),
-            prec.dynamic(
-              1,
-              seq(
-                'own',
-                field('pattern', $._bound_pattern),
-                '=',
-                field('value', $._expression),
-              ),
-            ),
+            $._condition_binding,
+            seq('(', $._condition_binding, ')'),
           ),
           field('consequence', $.block),
           optional(
@@ -937,8 +1043,7 @@ module.exports = grammar({
 
     _is_pattern_atom: ($) =>
       choice(
-        alias($.own_is_pattern, $.own_pattern),
-        alias($.own_type_pattern, $.type_pattern),
+        alias($.hold_is_pattern, $.hold_pattern),
         $.wildcard_pattern,
         $.array_pattern,
         $.paren_pattern,
@@ -1024,6 +1129,21 @@ module.exports = grammar({
     await_expression: ($) =>
       prec(PREC.UNARY, seq('await', field('value', $._expression))),
 
+    // Ends the function with a borrow: `lend cart.items`.
+    lend_expression: ($) =>
+      prec.right(
+        prec.dynamic(HELD, seq('lend', field('value', $._expression))),
+      ),
+
+    binding_lifetime_expression: ($) =>
+      prec(
+        PREC.UNARY,
+        prec.dynamic(
+          HELD,
+          seq('binding_lifetime', field('value', $._expression)),
+        ),
+      ),
+
     // `spawn { ... }` | `spawn NAME { ... }` |
     // `spawn NAME? with MODIFIER, MODIFIER { ... }`
     //
@@ -1037,6 +1157,7 @@ module.exports = grammar({
         'spawn',
         optional(field('name', prec.dynamic(-1, $._expression))),
         optional(seq('with', commaSep1(field('modifier', $._expression)))),
+        optional(field('captures', $.capture_list)),
         field('body', $.block),
       ),
 
@@ -1074,8 +1195,7 @@ module.exports = grammar({
 
     _pattern_atom: ($) =>
       choice(
-        $.own_pattern,
-        alias($.own_type_pattern, $.type_pattern),
+        $.hold_pattern,
         $.wildcard_pattern,
         $.destructure_pattern,
         $.array_pattern,
@@ -1084,20 +1204,20 @@ module.exports = grammar({
         $.type_pattern,
       ),
 
-    // `own` in front of a whole pattern: every bare name after it is a new
+    // `own` or `borrow` in front of a whole pattern: every bare name after it is a new
     // variable, in each `|` alternative too.
-    own_pattern: ($) =>
+    hold_pattern: ($) =>
       prec.right(
-        prec.dynamic(1, seq('own', field('pattern', $._bound_pattern))),
+        prec.dynamic(1, seq(BINDING_WORD, field('pattern', $._bound_pattern))),
       ),
 
     // Like `_is_pattern`, without a destructure at the top.
-    own_is_pattern: ($) =>
+    hold_is_pattern: ($) =>
       prec.right(
         prec.dynamic(
           1,
           seq(
-            'own',
+            BINDING_WORD,
             field(
               'pattern',
               choice(
@@ -1110,27 +1230,6 @@ module.exports = grammar({
             ),
           ),
         ),
-      ),
-
-    // A class called `own`: `own => ...`, `own[] => ...`, `own.X => ...`.
-    own_type_pattern: ($) =>
-      choice(
-        alias($.own_type_path, $.type_path),
-        prec.dynamic(3, alias($.own_array_type, $.array_type)),
-      ),
-
-    own_type_path: ($) =>
-      prec.right(
-        seq(
-          alias($.own_identifier, $.identifier),
-          repeat(seq('.', $.identifier)),
-        ),
-      ),
-
-    own_array_type: ($) =>
-      prec(
-        1,
-        seq(field('type', alias($.own_type_path, $.type_path)), '[', ']'),
       ),
 
     wildcard_pattern: (_) => '_',
@@ -1160,7 +1259,7 @@ module.exports = grammar({
 
     tuple_pattern: ($) => tuple($, $._pattern),
 
-    // The same patterns after an `own`, where a bare name is a variable.
+    // The same patterns after an `own` or a `borrow`, where a bare name is a variable.
     _bound_pattern: ($) =>
       choice(alias($.bound_union_pattern, $.union_pattern), $._bound_atom),
 
@@ -1181,8 +1280,11 @@ module.exports = grammar({
         alias($.bound_type_pattern, $.type_pattern),
       ),
 
+    // In `borrow mut x` and `borrow [a, mut b]` the `mut` is about one name.
     binding_pattern: ($) =>
-      prec.right(seq(field('name', name($)), optional($._annotation))),
+      prec.right(
+        seq(optional('mut'), field('name', name($)), optional($._annotation)),
+      ),
 
     // A type stands after the colon again, so a name there needs its own `own`.
     _annotation: ($) => prec.right(seq(':', field('type', $._pattern))),
@@ -1201,6 +1303,7 @@ module.exports = grammar({
 
     bound_field_pattern: ($) =>
       seq(
+        optional('mut'),
         field('name', name($, $.property_identifier)),
         optional(seq(':', field('pattern', $._bound_pattern))),
       ),
@@ -1312,7 +1415,7 @@ module.exports = grammar({
       seq(
         'for',
         '(',
-        'own',
+        BINDING_WORD,
         field('pattern', $._bound_pattern),
         'in',
         field('iterable', $._expression),

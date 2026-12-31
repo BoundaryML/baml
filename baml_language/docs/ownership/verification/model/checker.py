@@ -27,6 +27,7 @@ RULES = {
     'escape-block': 'a borrow cannot leave the block its source lives in',
     'store-borrow': 'a borrow cannot be stored',
     'drop-owns': 'an object whose class has a `drop` owns all its parts',
+    'list-part': 'a borrow names a whole list or single elements, never part of a list',
     'array-owns': 'a list that can change owns its elements',
     'scope-holds': 'a task keeps its borrows until the scope ends',
     'task-local': 'a task cannot borrow what was made inside its scope',
@@ -975,10 +976,11 @@ class Checker:
         for _, n in pat[2]: self.declare(n, 'own', self.ftype(t, n)[1])
 
     def positions(self, pat, e, line):
-        """borrow [a, mut b, ..rest] = xs: one check for the whole list, then every name has a place of its own"""
+        """borrow [a, .., mut b] = xs: one check for the whole list, then every name has a place of its own"""
+        if pat[3]: self.err(line, 'list-part', f'a borrow cannot name part of a list, write `..` for `{pat[3]}`')
         v = self.borrowed(e, any(m for m, _ in pat[2])); t = self.element(v.ty); path = self.place(e)[0]
         if path[1][-1:] != ('*',): path = (path[0], path[1] + ('*',))
-        for m, n, ty in [(m, n, t) for m, n in pat[2]] + ([(False, pat[3], ('arr', t))] if pat[3] else []):
+        for m, n, ty in [(m, n, t) for m, n in pat[2]] + ([(False, pat[3], ('arr', t))] if pat[3] else []):  # the name still exists, so the error is one
             w = self.declare(n, 'mut' if m else 'look', ty); self.loans.append(Loan(path, m, w.uid, f'`{n}`'))
 
     def match_(self, s, want):

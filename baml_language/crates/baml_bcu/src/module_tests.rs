@@ -187,7 +187,7 @@ fn sample_module() -> crate::BcuModuleTables {
                         default: Some(show_default_fn),
                     },
                 ],
-                tuple_compare_default: None,
+                derived: None,
                 default_impl: Some(vec![(Name::new("eq"), builtin_eq_fn)]),
             }),
         }),

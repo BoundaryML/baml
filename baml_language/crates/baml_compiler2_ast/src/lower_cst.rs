@@ -1,11 +1,13 @@
-use baml_base::{Name, Path, compiler_path};
+use baml_base::{CLONE_INTERFACE, Hold, Name, Path, compiler_path};
+use baml_words::CLONE_METHOD;
 use text_size::TextRange;
 
 use crate::{
     LoweringDiagnostic,
     ast::{
-        CallArg, Expr, ExprId, FunctionBodyDef, FunctionDef, FunctionDefaults, LambdaDef,
-        LambdaKind, Param,
+        CallArg, Expr, ExprId, FieldDef, FunctionBodyDef, FunctionDef, FunctionDefaults,
+        FunctionMetadata, FunctionOrigin, ImplementsForDef, LambdaDef, LambdaKind, ObjectExprField,
+        ObjectExprMember, Param, RustDirectives, TagExprs, TypeExprKind,
     },
     lower_expr_body,
 };
@@ -237,6 +239,122 @@ pub fn synthesize_test_list_global(files: &[Path]) -> crate::ast::GlobalDef {
     }
 }
 
+/// Writes what `implements baml.Clone {}` leaves out: a `clone` that clones
+/// every field.
+///
+/// ```text
+/// function clone(self) -> Self throws never {
+///     Pair<A, B> { a: self.a.clone(), b: self.b.clone() }
+/// }
+/// ```
+///
+/// The block then asks of each type parameter what it asks of a field, so
+/// `Pair<A, B>` can be cloned when `A` and `B` can.
+pub(crate) fn write_empty_clone(
+    block: &mut ImplementsForDef,
+    class_name: &Name,
+    fields: &[FieldDef],
+) {
+    let is_clone = matches!(
+        &block.interface_target.kind,
+        TypeExprKind::Path { path, .. } if CLONE_INTERFACE.is_written_as(path)
+    );
+    if !is_clone
+        || !block.methods.is_empty()
+        || !block.field_links.is_empty()
+        || !block.associated_type_bindings.is_empty()
+    {
+        return;
+    }
+    let span = block.interface_target.span;
+    let self_name = Name::new_static("self");
+    let mut ctx = lower_expr_body::LoweringContext::new();
+    ctx.synthesizing = true;
+    let members = fields
+        .iter()
+        .map(|field| {
+            let object = ctx.alloc_expr(Expr::Path(Path::bare(self_name.clone())), span);
+            let value = ctx.alloc_expr(
+                Expr::MemberAccess {
+                    base: object,
+                    member: field.name.clone(),
+                },
+                span,
+            );
+            let callee = ctx.alloc_expr(
+                Expr::MemberAccess {
+                    base: value,
+                    member: Name::new_static(CLONE_METHOD),
+                },
+                span,
+            );
+            let clone = ctx.alloc_expr(
+                Expr::Call {
+                    callee,
+                    type_args: Vec::new(),
+                    args: Vec::new(),
+                },
+                span,
+            );
+            ObjectExprMember::Field(ObjectExprField::explicit(field.name.clone(), clone))
+        })
+        .collect();
+    let object = ctx.alloc_expr(
+        Expr::Object {
+            type_name: Path::bare(class_name.clone()),
+            type_args: block
+                .generic_params
+                .iter()
+                .map(|param| TypeExprKind::named(Path::bare(param.name.clone())).at(span))
+                .collect(),
+            members,
+        },
+        span,
+    );
+    let body = ctx.alloc_expr(
+        Expr::Block {
+            stmts: Vec::new(),
+            tail_expr: Some(object),
+        },
+        span,
+    );
+    let (body, source_map, _, _) = ctx.finish(Some(body));
+    for param in &mut block.generic_params {
+        param.bounds.push(block.interface_target.clone());
+    }
+    block.methods.push(FunctionDef {
+        name: Name::new_static(CLONE_METHOD),
+        generic_params: Vec::new(),
+        params: vec![Param {
+            hold: Hold::Look,
+            is_last: false,
+            name: self_name,
+            type_expr: None,
+            default: None,
+            span,
+            name_span: span,
+        }],
+        defaults: FunctionDefaults::empty(),
+        return_type: Some(TypeExprKind::named(Path::bare(Name::new_static("Self"))).at(span)),
+        lends: None,
+        throws: Some(TypeExprKind::Never.at(span)),
+        body: Some(FunctionBodyDef::Expr(body, source_map)),
+        metadata: FunctionMetadata::user_facing(FunctionOrigin::AutoDerive),
+        docstring: None,
+        is_inline: false,
+        is_tagged_template_tag: false,
+        trust_me_bro: None,
+        directives: RustDirectives::NONE,
+        rust_crate: None,
+        rust_crate_span: None,
+        trace_hook: None,
+        attributes: Vec::new(),
+        tag_exprs: TagExprs::empty(),
+        span,
+        name_span: span,
+    });
+}
+
 pub(crate) fn synthesize_test_file_global(
     registrar: &FunctionDef,
     file_path: Option<&std::path::Path>,
@@ -314,6 +432,7 @@ fn synthesize_register_call<R: TestRegistration>(
         captures: Vec::new(),
         defaults: FunctionDefaults::empty(),
         return_type: Some(crate::ast::TypeExprKind::Null.at(span)),
+        lends: None,
         throws: None,
         body: Some(lambda_body),
         span,

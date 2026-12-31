@@ -151,6 +151,7 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
             captures: Vec::new(),
             defaults: FunctionDefaults::empty(),
             return_type: Some(return_type),
+            lends: None,
             throws: None,
             body: Some(body),
             span: lambda_span,
@@ -189,6 +190,8 @@ pub(crate) struct LoweringContext {
     pub(crate) tag_values: Vec<ExprId>,
     /// See [`ExprBody::pattern_holds`].
     pub(crate) pattern_holds: FxHashMap<PatId, Hold>,
+    /// What the word in front of the pattern being lowered says about its names.
+    pub(crate) pattern_hold: Hold,
     /// See [`ExprBody::marks`].
     pub(crate) marks: FxHashMap<ExprId, Hold>,
 }
@@ -222,6 +225,7 @@ impl LoweringContext {
             synthesizing: false,
             tag_values: Vec::new(),
             pattern_holds: FxHashMap::default(),
+            pattern_hold: Hold::Own,
             marks: FxHashMap::default(),
         }
     }

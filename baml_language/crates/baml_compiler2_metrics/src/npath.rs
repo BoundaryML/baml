@@ -108,6 +108,7 @@ impl NPath<'_> {
             Stmt::Return(value) => value.map_or_else(one, |value| {
                 self.expr(value) + self.boolean_complexity(value)
             }),
+            Stmt::Lend(value) => self.expr(*value) + self.boolean_complexity(*value),
             _ => {
                 let mut children = Vec::new();
                 self.body.stmt_children(id, &mut children);

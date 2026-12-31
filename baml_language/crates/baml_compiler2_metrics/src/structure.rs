@@ -212,7 +212,7 @@ impl Walker<'_> {
                 else_branch: Some(else_branch),
                 ..
             } => self.diverging_else(Some(*operand), *else_branch, nesting),
-            Stmt::Return(_) | Stmt::Throw { .. } => {
+            Stmt::Return(_) | Stmt::Lend(_) | Stmt::Throw { .. } => {
                 self.exit();
                 self.stmt_children(id, nesting);
             }

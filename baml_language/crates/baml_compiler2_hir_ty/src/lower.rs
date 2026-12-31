@@ -2194,7 +2194,7 @@ fn lower_function_signature<'db>(
 
 /// A written `lends` clause with each parameter by its position. A clause that
 /// starts at anything but a parameter is none.
-fn lower_lends(
+pub(crate) fn lower_lends(
     lends: Option<&baml_type::Lends<Name>>,
     position: impl Fn(&Name) -> Option<usize>,
 ) -> Option<Box<baml_type::Lends<u32>>> {

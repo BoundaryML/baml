@@ -717,4 +717,4 @@ error @636..639: the `own` in front of the whole pattern already covers this nam
 error @771..774: the `own` in front of the whole pattern already covers this name
 error @923..926: the `own` in front of the whole pattern already covers this name
 error @955..958: the `own` in front of the whole pattern already covers this name
-error @1540..1541: this names a new variable, so it needs an `own`: write it in front of the class
+error @1540..1541: this names a new variable: write `own` or `borrow` in front of the class

@@ -576,6 +576,45 @@ fn default_impl_target_violation(
     ))
 }
 
+/// Why the compiler can't write the `clone` that `implements baml.Clone {}` of
+/// `class` leaves out (E0206). Nothing for a block that has its own.
+fn unwritten_clone<'db>(
+    facts: &crate::facts::Facts<'db>,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+    block: &baml_compiler2_hir::item_data::ImplBlockData<'db>,
+) -> Vec<TirTypeError> {
+    use baml_compiler2_hir::item_data::{class_data, function_data};
+
+    let db = facts.db;
+    let written_by_compiler = block.methods.iter().any(|&method| {
+        function_data(db, method).metadata.origin == baml_compiler2_ast::FunctionOrigin::AutoDerive
+    });
+    let Some(clone) = DeclName::of_lang_item(lang_roots(db), baml_base::CLONE_INTERFACE)
+        .filter(|_| written_by_compiler)
+    else {
+        return Vec::new();
+    };
+    if layout::class_drop_method(db, class).is_some() {
+        return vec![TirTypeError::CloneOfClassWithDrop {
+            class_name: class_data(db, class).name.clone(),
+        }];
+    }
+    let clone = InferInterface::new(clone, Box::new([]), Box::new([]));
+    crate::lower::resolve_class_fields(db, class)
+        .iter()
+        .filter(|(_, ty)| {
+            crate::impls::try_interned_ty(ty).is_some_and(|ty| {
+                // A literal implements what its base type does.
+                crate::impls::meets_bound(facts, &ty.widen_literal(), &clone) != Ok(true)
+            })
+        })
+        .map(|(field, ty)| TirTypeError::CloneOfFieldNotClone {
+            field: field.clone(),
+            ty: ty.clone(),
+        })
+        .collect()
+}
+
 /// Signature conformance for one `implements` block: that its header may be
 /// written, and that field and method *types* match the interface's declared
 /// ones. The name-based membership checks live in [`impl_data`].
@@ -602,6 +641,11 @@ pub fn validate_impl_signatures<'db>(
     realization.insert(self_param.clone(), for_ty.clone());
 
     if let Some(class) = in_body_class(db, impl_loc) {
+        diags.extend(
+            unwritten_clone(&ctx, class, block)
+                .into_iter()
+                .map(|error| (error, ImplDiagnosticLocation::InterfaceTarget)),
+        );
         // ── E0116: field-type conformance. ──
         let class_fields = crate::lower::resolve_class_fields(db, class);
         for (index, field) in layout::interface_field_names(db, data.interface)

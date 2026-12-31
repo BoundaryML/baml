@@ -389,7 +389,7 @@ pub fn interface(
                 default,
             })
             .collect(),
-        tuple_compare_default: None,
+        derived: None,
         default_impl: None,
     })
 }

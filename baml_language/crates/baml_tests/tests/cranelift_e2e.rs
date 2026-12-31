@@ -3623,7 +3623,7 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     let eq_head = unsafe { TypeHead::new(*eq_iface.type_tag(), eq_ptr.cast::<Object>()) };
     assert_eq!(eq_head.head_display_name(), "baml.ops.Equals");
     assert_eq!(*eq_iface.has_default_impl(), 1);
-    assert_eq!(*eq_iface.is_tuple_compare(), 0);
+    assert_eq!(eq_iface.derives(), None);
 
     let tree_ptr = program
         .type_aliases()

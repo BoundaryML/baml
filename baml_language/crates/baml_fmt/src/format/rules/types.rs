@@ -8,6 +8,7 @@ use baml_syntax::{
     tree::{AnyNodeId, Id, NodeUnion as _},
 };
 
+use super::items::word;
 use crate::{
     format::{FormatNode, Formatter},
     ir::Doc,
@@ -88,7 +89,16 @@ impl FormatNode for FunctionType {
             Doc::SPACE,
             f.alt(f.tree.present(node.ret)),
         ]);
-        super::items::signature(f, params, Doc::NIL, ret, Doc::NIL, node.throws).0
+        let (signature, _) = super::items::signature(
+            f,
+            d.concat([word(f, node.word), params]),
+            Doc::NIL,
+            ret,
+            Doc::NIL,
+            node.lends,
+            node.throws,
+        );
+        signature
     }
 }
 
@@ -97,7 +107,7 @@ impl FormatNode for FunctionTypeParam {
         let node = f.tree.get(id);
         let d = f.docs;
         let ty = f.tree.present(node.ty);
-        match node.name {
+        let param = match node.name {
             Some(name) => d.concat([
                 f.node(name.name),
                 name.question.map_or(Doc::NIL, |question| f.token(question)),
@@ -105,7 +115,8 @@ impl FormatNode for FunctionTypeParam {
                 f.after_operator([name.colon.idx], ty),
             ]),
             None => f.alt(ty),
-        }
+        };
+        d.concat([word(f, node.word), param])
     }
 }
 

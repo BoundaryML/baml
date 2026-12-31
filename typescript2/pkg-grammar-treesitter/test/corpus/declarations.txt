@@ -470,7 +470,7 @@ testset "vibes" {
   (testset_declaration
     (string)
     (test_body
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (array_expression
@@ -528,7 +528,7 @@ global y = {
   (global_declaration
     (identifier)
     (block
-      (own_declaration
+      (binding_declaration
         (binding_pattern
           (identifier))
         (number))

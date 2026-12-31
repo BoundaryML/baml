@@ -213,7 +213,9 @@ impl InferenceContext<'_> {
             call: baml_type::CallKind::Shared,
             params,
             ret: ret_ty,
-            lends: None,
+            lends: crate::lower::lower_lends(def.lends.as_ref(), |root| {
+                def.params.iter().position(|param| param.name == *root)
+            }),
             throws: throws_ty,
         })
     }

@@ -779,7 +779,13 @@ impl<'db> GenericBoundWalk<'db> {
                         db,
                         &baml_type::interned::InferInterface::from_constraint(&bound),
                     )
-                    || (crate::impls::is_compare_interface(db, &bound.name) && implements);
+                    || (crate::impls::may_derive(
+                        db,
+                        &bound.name,
+                        &baml_type::interned::Ty::from_plain(&arg),
+                    )
+                    .is_some()
+                        && implements);
                 if !admissible {
                     self.errors.push(TirTypeError::BoundedTypeArgNotConcrete {
                         arg: actual.clone(),
@@ -1364,7 +1370,7 @@ fn concrete_realized_interface(
     )? {
         crate::impls::ResolvedImplementation::Explicit(resolved) => resolved,
         crate::impls::ResolvedImplementation::DefaultImpl(_)
-        | crate::impls::ResolvedImplementation::DerivedTupleCompare => {
+        | crate::impls::ResolvedImplementation::Derived(_) => {
             return Some(qualifier.clone());
         }
     };

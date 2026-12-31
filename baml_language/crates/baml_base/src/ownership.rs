@@ -74,6 +74,19 @@ fn write_word(f: &mut fmt::Formatter<'_>, word: Option<&str>) -> fmt::Result {
     word.map_or(Ok(()), |word| write!(f, "{word} "))
 }
 
+impl Hold {
+    /// An unnamed parameter of a function type: `mut Item`. The word in
+    /// `mut (int) -> void` says who may call that function, so a function type
+    /// after a word gets parentheses: `mut ((int) -> void)`.
+    pub fn unnamed(self, ty: &str, is_function: bool) -> String {
+        if is_function && self != Self::Look {
+            format!("{self}({ty})")
+        } else {
+            format!("{self}{ty}")
+        }
+    }
+}
+
 /// What goes in front of a parameter: nothing for a look.
 impl fmt::Display for Hold {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -176,11 +189,9 @@ impl<R: fmt::Display> fmt::Display for Lends<R> {
         if self.mutable {
             write!(f, "{MUT} ")?;
         }
-        f.write_str("{ ")?;
+        f.write_str("{")?;
         for (index, place) in self.places.iter().enumerate() {
-            if index > 0 {
-                f.write_str(", ")?;
-            }
+            f.write_str(if index == 0 { " " } else { ", " })?;
             if place.mutable {
                 write!(f, "{MUT} ")?;
             }

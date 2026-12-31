@@ -1,0 +1,97 @@
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Item</span> {
+  <span class="hljs-keyword">mut</span> name: <span class="hljs-type">string</span>
+}
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Cart</span> {
+  <span class="hljs-keyword">mut</span> items: Item[]
+  customer: <span class="hljs-type">string</span>
+
+  <span class="hljs-keyword">function</span> <span class="hljs-title function_">new</span>(<span class="hljs-keyword">own</span> item: Item) <span class="hljs-operator">-&gt;</span> Cart {
+    Cart { items: [<span class="hljs-keyword">own</span> item], customer: <span class="hljs-string">&quot;Ada&quot;</span> }
+  }
+
+  <span class="hljs-keyword">function</span> <span class="hljs-title function_">rename</span>(<span class="hljs-keyword">mut</span> <span class="hljs-variable language_">self</span>, index: <span class="hljs-type">int</span>, name: <span class="hljs-type">string</span>) <span class="hljs-operator">-&gt;</span> void {
+    <span class="hljs-variable language_">self</span>.items[index].name = name;
+  }
+
+  <span class="hljs-keyword">function</span> <span class="hljs-title function_">item</span>(<span class="hljs-keyword">mut</span> <span class="hljs-variable language_">self</span>, index: <span class="hljs-type">int</span>) <span class="hljs-operator">-&gt;</span> Item <span class="hljs-keyword">lends mut</span> { <span class="hljs-keyword">mut</span> <span class="hljs-variable language_">self</span>.items } {
+    <span class="hljs-keyword">lend</span> <span class="hljs-variable language_">self</span>.items[index]
+  }
+}
+
+<span class="hljs-keyword">interface</span> <span class="hljs-title class_">Shelf</span> {
+  <span class="hljs-keyword">mut</span> size: <span class="hljs-type">int</span>
+  <span class="hljs-keyword">function</span> <span class="hljs-title function_">top</span>(<span class="hljs-variable language_">self</span>) <span class="hljs-operator">-&gt;</span> Item <span class="hljs-keyword">lends</span> { <span class="hljs-variable language_">self</span> } <span class="hljs-keyword">throws</span> <span class="hljs-type">never</span>;
+  <span class="hljs-keyword">function</span> <span class="hljs-title function_">size_of</span>(<span class="hljs-variable language_">self</span>) <span class="hljs-operator">-&gt;</span> <span class="hljs-type">int</span>
+}
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Log</span> { <span class="hljs-keyword">mut</span> lines: <span class="hljs-type">int</span>[], name: <span class="hljs-type">string</span>
+
+  <span class="hljs-keyword">implements</span> <span class="hljs-built_in">baml</span>.Drop {
+    <span class="hljs-keyword">function</span> <span class="hljs-title function_">drop</span>(<span class="hljs-keyword">last</span> <span class="hljs-variable language_">self</span>) <span class="hljs-operator">-&gt;</span> void <span class="hljs-keyword">throws</span> <span class="hljs-type">never</span> {
+      print(<span class="hljs-string">&quot;writing&quot;</span>, <span class="hljs-variable language_">self</span>.lines);
+    }
+  }
+}
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Zip</span>&lt;T, U&gt; {
+  first: T[]
+  second: U[]
+  <span class="hljs-keyword">mut</span> curr: <span class="hljs-type">int</span>
+}
+
+<span class="hljs-keyword">type</span> <span class="hljs-title class_">Change</span> = (<span class="hljs-keyword">mut</span> item: Item, <span class="hljs-keyword">own</span> Item) <span class="hljs-operator">-&gt;</span> void
+<span class="hljs-keyword">type</span> <span class="hljs-title class_">Twice</span> = (<span class="hljs-keyword">mut</span> ((<span class="hljs-type">int</span>) <span class="hljs-operator">-&gt;</span> void), <span class="hljs-keyword">own</span> (<span class="hljs-keyword">mut</span> (<span class="hljs-type">int</span>) <span class="hljs-operator">-&gt;</span> void)) <span class="hljs-operator">-&gt;</span> <span class="hljs-keyword">once</span> () <span class="hljs-operator">-&gt;</span> <span class="hljs-type">int</span>
+<span class="hljs-keyword">type</span> <span class="hljs-title class_">Pick</span> = (a: Cart, b: Cart) <span class="hljs-operator">-&gt;</span> Item <span class="hljs-keyword">lends</span> { a.items, <span class="hljs-keyword">mut</span> b } <span class="hljs-keyword">throws</span> Empty
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">call_twice</span>(<span class="hljs-keyword">mut</span> step: <span class="hljs-keyword">mut</span> (<span class="hljs-type">int</span>) <span class="hljs-operator">-&gt;</span> void) <span class="hljs-operator">-&gt;</span> void {
+  step(<span class="hljs-number">2</span>);
+  step(<span class="hljs-number">1</span>);
+}
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">renamer</span>(<span class="hljs-keyword">mut</span> cart: Cart) <span class="hljs-operator">-&gt;</span> <span class="hljs-keyword">mut</span> (<span class="hljs-type">string</span>) <span class="hljs-operator">-&gt;</span> void <span class="hljs-keyword">lends mut</span> { <span class="hljs-keyword">mut</span> cart } {
+  <span class="hljs-keyword">borrow mut</span> f = (name: <span class="hljs-type">string</span>) <span class="hljs-operator">-&gt;</span> |<span class="hljs-keyword">mut</span> cart| { cart.rename(<span class="hljs-number">0</span>, name); };
+  <span class="hljs-keyword">lend</span> f
+}
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">shorter</span>&lt;T&gt;(a: T[], b: T[]) <span class="hljs-operator">-&gt;</span> T[] <span class="hljs-keyword">lends</span> { a, b } {
+  <span class="hljs-keyword">if</span> (a.length() &lt; b.length()) {
+    <span class="hljs-keyword">lend</span> a
+  } <span class="hljs-keyword">else</span> {
+    <span class="hljs-keyword">lend</span> b
+  }
+}
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">shop</span>(<span class="hljs-keyword">mut</span> cart: Cart, <span class="hljs-keyword">own</span> new_items: Item[]) <span class="hljs-operator">-&gt;</span> <span class="hljs-type">int</span> {
+  <span class="hljs-keyword">own</span> prices = [<span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>];
+  <span class="hljs-keyword">borrow</span> look = cart.items;
+  <span class="hljs-keyword">borrow mut</span> item: Item = cart.items[<span class="hljs-number">0</span>];
+  item.name = <span class="hljs-string">&quot;Lamp&quot;</span>;
+  <span class="hljs-keyword">drop</span> item;
+  <span class="hljs-keyword">borrow</span> z = Zip { first: prices, second: <span class="hljs-keyword">own</span> look, curr: <span class="hljs-number">0</span> };
+  <span class="hljs-keyword">borrow</span> Zip { first, second: rest, <span class="hljs-keyword">mut</span> curr } = z;
+  <span class="hljs-keyword">own</span> [head, ..tail] = prices <span class="hljs-keyword">else</span> { <span class="hljs-keyword">return</span> <span class="hljs-number">0</span> };
+  <span class="hljs-keyword">borrow</span> both = { <span class="hljs-string">&quot;a&quot;</span>: <span class="hljs-keyword">mut</span> prices, <span class="hljs-string">&quot;b&quot;</span>: <span class="hljs-keyword">own</span> cart.items };
+
+  <span class="hljs-keyword">if</span> (<span class="hljs-keyword">borrow</span> [<span class="hljs-keyword">mut</span> first, .., <span class="hljs-keyword">mut</span> last] = cart.items) {
+    first.name = last.name;
+  }
+  <span class="hljs-keyword">if</span> <span class="hljs-keyword">borrow</span> (a, (<span class="hljs-keyword">mut</span> b, <span class="hljs-variable language_">_</span>: <span class="hljs-type">int</span>)) = z { b = a; }
+  <span class="hljs-keyword">while</span> (<span class="hljs-keyword">own</span> next: Item = new_items.pop()) { cart.items.push(<span class="hljs-keyword">own</span> next); }
+  <span class="hljs-keyword">for</span> (<span class="hljs-keyword">borrow mut</span> each <span class="hljs-keyword">in</span> cart.items) { rename(<span class="hljs-keyword">mut</span> each, name = <span class="hljs-keyword">own</span> prices); }
+
+  <span class="hljs-keyword">match</span> (shape) {
+    <span class="hljs-keyword">borrow mut</span> c: Circle <span class="hljs-operator">=&gt;</span> { c.points.push(<span class="hljs-number">2</span>); },
+    <span class="hljs-keyword">borrow</span> Square { sides } | Hexagon { sides } <span class="hljs-operator">=&gt;</span> <span class="hljs-keyword">lend</span> sides,
+    <span class="hljs-variable language_">_</span> <span class="hljs-operator">=&gt;</span> <span class="hljs-number">0</span>
+  }
+
+  prices.for_each((x) <span class="hljs-operator">-&gt;</span> |<span class="hljs-keyword">mut</span> total, <span class="hljs-keyword">own</span> cart.items| { total += x; });
+  prices.<span class="hljs-type">map</span>((<span class="hljs-keyword">mut</span> x, <span class="hljs-keyword">own</span> y: <span class="hljs-type">int</span>) <span class="hljs-operator">-&gt;</span> <span class="hljs-type">int</span> <span class="hljs-keyword">throws</span> E |<span class="hljs-keyword">mut</span> total| { total });
+  prices.<span class="hljs-type">map</span>((c: Cart) <span class="hljs-operator">-&gt;</span> Item <span class="hljs-keyword">lends</span> { c } <span class="hljs-keyword">throws</span> E |<span class="hljs-keyword">own</span> cart| { c.items[<span class="hljs-number">0</span>] });
+  prices.<span class="hljs-type">map</span>((c) <span class="hljs-operator">-&gt;</span> <span class="hljs-keyword">lends</span> { c } { c });
+  <span class="hljs-keyword">own</span> task = <span class="hljs-keyword">spawn</span> |<span class="hljs-keyword">own</span> cart| { cart.total };
+  <span class="hljs-keyword">own</span> named = <span class="hljs-keyword">spawn</span> <span class="hljs-string">&quot;sum&quot;</span> <span class="hljs-keyword">with</span> limit(<span class="hljs-number">3</span>) |<span class="hljs-keyword">mut</span> a, <span class="hljs-keyword">own</span> b| { a + b };
+  print(<span class="hljs-keyword">binding_lifetime</span> cart.items, (<span class="hljs-keyword">binding_lifetime</span> cart).level);
+  <span class="hljs-number">1</span>
+}

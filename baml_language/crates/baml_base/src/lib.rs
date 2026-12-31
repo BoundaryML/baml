@@ -26,4 +26,11 @@ pub const DROP_INTERFACE: LangItem = LangItem::new(LangPackage::Baml, {
     PATH
 });
 
+pub const CLONE_INTERFACE: LangItem = LangItem::new(LangPackage::Baml, {
+    const PATH: &[Name] = &[Name::new_static(baml_words::CLONE_INTERFACE)];
+    PATH
+});
+
+pub const COMPARE_INTERFACE: LangItem = lang_item!(Baml: ops.Compare);
+
 pub const PANIC_INTERFACE: LangItem = lang_item!(Baml: panics.Panic);

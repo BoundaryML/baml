@@ -1,12 +1,13 @@
-use baml_base::{Literal, Name, num_lit};
+use baml_base::{Hold, Literal, Name, num_lit};
 use baml_syntax::{
+    Token,
     nodes::{
         AnyArrayElement, AnyArrayPatternElement, AnyElse, AnyExpr, AnyForHeader, AnyForInit,
         AnyForStep, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember,
         AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern,
-        BindingStmt, Block, DestructurePattern, FileTree, GenericArgs, IfBindingExpr, IfExpr,
-        LambdaExpr, ObjectLiteral, ParamList, PathExpr, QuoteExpr, ScopeExpr, StringLit, TestDef,
-        UnaryExpr, WithClause,
+        BindingStmt, Block, CaptureList, DestructurePattern, FileTree, GenericArgs, IfBindingExpr,
+        IfExpr, LambdaExpr, ObjectLiteral, ParamList, PathExpr, QuoteExpr, ScopeExpr, StringLit,
+        TestDef, UnaryExpr, WithClause,
     },
     ops,
     token::TokenKind,
@@ -18,8 +19,8 @@ use super::{View, templates, types};
 use crate::{
     EnvVarRef, LoweringDiagnostic,
     ast::{
-        ArrayExprElement, ArrayRestPat, AssignOp, AstSourceMap, BinaryOp, CallArg, CatchArm,
-        CatchClause, CatchClauseKind, DefaultExprId, Expr, ExprBody, ExprId, FieldPat,
+        ArrayExprElement, ArrayRestPat, AssignOp, AstSourceMap, BinaryOp, CallArg, CaptureDef,
+        CatchArm, CatchClause, CatchClauseKind, DefaultExprId, Expr, ExprBody, ExprId, FieldPat,
         FunctionDefaults, LambdaDef, LambdaKind, LoopOrigin, MapExprMember, MatchArm,
         ObjectExprField, ObjectExprMember, Param, PatId, Pattern, Stmt, StmtId, TypeExpr,
         TypeExprKind, UnaryOp,
@@ -60,29 +61,13 @@ pub(super) fn block_body(
     for &stmt in v.tree.list(stmts) {
         stmts_out.extend(statement(ctx, v, stmt));
     }
-    let tail_expr = match tail {
-        Some(AnyExpr::Return(id)) => {
-            let expr = *v.node(id);
-            let value = expr.value.map(|value| expression(ctx, v, value));
-            stmts_out.push(ctx.alloc_stmt(Stmt::Return(value), v.range_of(id)));
+    let tail_expr = tail.and_then(|tail| match jump(ctx, v, tail) {
+        Some(jump) => {
+            stmts_out.push(ctx.alloc_stmt(jump, v.range_any(&tail)));
             None
         }
-        Some(AnyExpr::Throw(id)) => {
-            let value = expr_or_missing(ctx, v, v.node(id).payload, v.range_of(id));
-            stmts_out.push(ctx.alloc_stmt(Stmt::Throw { value }, v.range_of(id)));
-            None
-        }
-        Some(AnyExpr::Break(id)) => {
-            stmts_out.push(ctx.alloc_stmt(Stmt::Break, v.range_of(id)));
-            None
-        }
-        Some(AnyExpr::Continue(id)) => {
-            stmts_out.push(ctx.alloc_stmt(Stmt::Continue, v.range_of(id)));
-            None
-        }
-        Some(tail) => Some(expression(ctx, v, tail)),
-        None => None,
-    };
+        None => Some(expression(ctx, v, tail)),
+    });
     ctx.alloc_expr(
         Expr::Block {
             stmts: stmts_out,
@@ -92,6 +77,23 @@ pub(super) fn block_body(
     )
 }
 
+/// An expression that leaves the code around it, as the statement it is.
+fn jump(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) -> Option<Stmt> {
+    let span = v.range_any(&expr);
+    Some(match expr {
+        AnyExpr::Return(id) => {
+            Stmt::Return(v.node(id).value.map(|value| expression(ctx, v, value)))
+        }
+        AnyExpr::Lend(id) => Stmt::Lend(expr_or_missing(ctx, v, v.node(id).value, span)),
+        AnyExpr::Throw(id) => Stmt::Throw {
+            value: expr_or_missing(ctx, v, v.node(id).payload, span),
+        },
+        AnyExpr::Break(_) => Stmt::Break,
+        AnyExpr::Continue(_) => Stmt::Continue,
+        _ => return None,
+    })
+}
+
 fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<StmtId> {
     Some(match stmt {
         AnyStmt::Binding(id) => binding_stmt(ctx, v, id),
@@ -99,25 +101,21 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
         AnyStmt::Expr(id) => {
             let node = *v.node(id);
             let span = v.range_of(id);
-            match node.expr {
-                AnyExpr::Return(id) => {
-                    let value = v.node(id).value.map(|value| expression(ctx, v, value));
-                    ctx.alloc_stmt(Stmt::Return(value), span)
-                }
-                AnyExpr::Throw(id) => {
-                    let value = expr_or_missing(ctx, v, v.node(id).payload, v.range_of(id));
-                    ctx.alloc_stmt(Stmt::Throw { value }, span)
-                }
-                AnyExpr::Break(_) => ctx.alloc_stmt(Stmt::Break, span),
-                AnyExpr::Continue(_) => ctx.alloc_stmt(Stmt::Continue, span),
-                expr => {
-                    let expr_span = v.range_any(&expr);
-                    let expr = expression(ctx, v, expr);
+            match jump(ctx, v, node.expr) {
+                Some(jump) => ctx.alloc_stmt(jump, span),
+                None => {
+                    let expr_span = v.range_any(&node.expr);
+                    let expr = expression(ctx, v, node.expr);
                     ctx.alloc_stmt(Stmt::Expr(expr), expr_span)
                 }
             }
         }
         AnyStmt::Empty(_) => return None,
+        AnyStmt::Drop(id) => {
+            let span = v.range_of(id);
+            let place = expr_or_missing(ctx, v, v.node(id).place, span);
+            ctx.alloc_stmt(Stmt::Drop(place), span)
+        }
         AnyStmt::Defer(id) => {
             let node = *v.node(id);
             let span = v.range_of(id);
@@ -183,11 +181,11 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
         AnyStmt::WhileBinding(id) => {
             let node = *v.node(id);
             let span = v.range_of(id);
-            let pattern = match node.pattern {
-                Ok(pattern) => self::pattern(ctx, v, pattern),
+            let pattern = match node.cond.pattern {
+                Ok(pattern) => pattern_after(ctx, v, node.cond.introducer, pattern),
                 Err(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
             };
-            let scrutinee = expr_or_missing(ctx, v, node.scrutinee, span);
+            let scrutinee = expr_or_missing(ctx, v, node.cond.scrutinee, span);
             let body = block_or_missing(ctx, v, node.body, span);
             ctx.alloc_stmt(
                 Stmt::WhileBinding {
@@ -281,6 +279,7 @@ fn nested_test_register_call(
         captures: Vec::new(),
         defaults: FunctionDefaults::empty(),
         return_type: None,
+        lends: None,
         throws: None,
         body: Some(body),
         span,
@@ -337,7 +336,7 @@ pub(super) fn binding_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<Bindin
     let pattern = node
         .pattern
         .ok()
-        .map(|pattern| self::pattern(ctx, v, pattern));
+        .map(|pattern| pattern_after(ctx, v, node.introducer, pattern));
     let initializer = node.init.ok().map(|init| expression(ctx, v, init));
     let else_branch = node
         .else_branch
@@ -412,7 +411,7 @@ fn for_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<baml_syntax::nodes::F
         header
             .pattern
             .ok()
-            .map(|pattern| self::pattern(ctx, v, pattern))
+            .map(|pattern| pattern_after(ctx, v, header.introducer, pattern))
     });
     let collection = header
         .and_then(|header| header.iter.ok())
@@ -667,6 +666,20 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
             let node = *v.node(id);
             let future = expr_or_missing(ctx, v, node.operand, span);
             ctx.alloc_expr(Expr::Await { future }, span)
+        }
+        AnyExpr::BindingLifetime(id) => {
+            let place = expr_or_missing(ctx, v, v.node(id).place, span);
+            ctx.alloc_expr(Expr::BindingLifetime { place }, span)
+        }
+        AnyExpr::Held(id) => {
+            let node = *v.node(id);
+            let value = expr_or_missing(ctx, v, node.value, span);
+            ctx.marks.insert(value, types::hold(v, Some(node.word)));
+            value
+        }
+        AnyExpr::Lend(id) => {
+            let value = expr_or_missing(ctx, v, v.node(id).value, span);
+            ctx.lower_jump_expr_at(Stmt::Lend(value), span)
         }
         AnyExpr::Throw(id) => {
             let value = expr_or_missing(ctx, v, v.node(id).payload, span);
@@ -1190,9 +1203,10 @@ fn spawn_expr(
     let lambda = LambdaDef {
         kind: LambdaKind::Spawn,
         params: Vec::new(),
-        captures: Vec::new(),
+        captures: captures(v, node.captures),
         defaults: FunctionDefaults::empty(),
         return_type: None,
+        lends: None,
         throws: None,
         body: Some(body),
         span: block_span,
@@ -1267,6 +1281,11 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
         &mut ctx.env_var_refs,
     );
     let return_type = node.ret.map(|ty| types::lower_type(v, &mut ctx.diags, ty));
+    let lends = node.lends.map(|clause| {
+        types::lower_lends(v, &mut ctx.diags, clause, &params, |param| {
+            Some(&param.name)
+        })
+    });
     let throws = node
         .throws
         .and_then(|clause| v.node(clause).ty.ok())
@@ -1276,14 +1295,35 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
     let lambda = LambdaDef {
         kind: LambdaKind::Anonymous,
         params,
-        captures: Vec::new(),
+        captures: captures(v, node.captures),
         defaults,
         return_type,
+        lends,
         throws,
         body,
         span,
     };
     ctx.alloc_expr(Expr::Lambda(Box::new(lambda)), span)
+}
+
+/// The list of a closure or a `spawn`.
+fn captures(v: View<'_>, list: Option<Id<CaptureList>>) -> Vec<CaptureDef> {
+    let Some(list) = list else {
+        return Vec::new();
+    };
+    let places = v.tree.list(v.node(list).places);
+    places
+        .iter()
+        .map(|item| {
+            let (hold, name, fields) = types::held_place(v, item.item);
+            CaptureDef {
+                hold,
+                name,
+                fields,
+                span: v.range_of(item.item),
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn lower_params(
@@ -1334,8 +1374,9 @@ pub(crate) fn lower_params(
                 expr.with_span(te_span)
             });
         lowered.push(Param {
-            hold: baml_base::Hold::Look,
-            is_last: false,
+            hold: types::hold(v, param.word),
+            is_last: (param.word)
+                .is_some_and(|word| v.tree.tokens().kind(word.idx) == TokenKind::Last),
             name: param_name,
             type_expr,
             default: None,
@@ -1601,11 +1642,11 @@ fn else_body(ctx: &mut LoweringContext, v: View<'_>, body: AnyElse) -> ExprId {
 fn if_binding_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<IfBindingExpr>) -> ExprId {
     let node = *v.node(id);
     let span = v.range_of(id);
-    let pattern = match node.pattern {
-        Ok(pattern) => self::pattern(ctx, v, pattern),
+    let pattern = match node.cond.pattern {
+        Ok(pattern) => pattern_after(ctx, v, node.cond.introducer, pattern),
         Err(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
     };
-    let scrutinee = expr_or_missing(ctx, v, node.scrutinee, span);
+    let scrutinee = expr_or_missing(ctx, v, node.cond.scrutinee, span);
     let then_branch = block_or_missing(ctx, v, node.then_branch, span);
     let else_branch = node
         .else_branch
@@ -1681,7 +1722,68 @@ fn match_expr(
     )
 }
 
+/// The word that a pattern starts with.
+fn introducer(v: View<'_>, pattern: AnyPattern) -> Option<Token![BindingWord]> {
+    match pattern {
+        AnyPattern::Binding(id) => v.node(id).introducer,
+        AnyPattern::Wildcard(id) => v.node(id).introducer,
+        AnyPattern::Destructure(id) => v.node(id).introducer,
+        AnyPattern::Tuple(id) => v.node(id).introducer,
+        AnyPattern::Array(id) => v.node(id).introducer,
+        AnyPattern::Paren(id) => v.node(id).introducer,
+        // It covers every alternative.
+        AnyPattern::Union(id) => introducer(v, v.node(id).first),
+        AnyPattern::Type(_) | AnyPattern::Bogus(_) => None,
+    }
+}
+
+/// A pattern whose names are bound with `introducer`.
+fn pattern_after(
+    ctx: &mut LoweringContext,
+    v: View<'_>,
+    introducer: Token![BindingWord],
+    pattern: AnyPattern,
+) -> PatId {
+    let hold = match v.tree.tokens().kind(introducer.idx) {
+        TokenKind::Borrow => Hold::Look,
+        _ => Hold::Own,
+    };
+    let outer = std::mem::replace(&mut ctx.pattern_hold, hold);
+    let pattern = pattern_inside(ctx, v, pattern);
+    ctx.pattern_hold = outer;
+    pattern
+}
+
+/// A name in a pattern, held as the word in front of the pattern says, or
+/// changed through a `mut` of its own.
+fn bind(
+    ctx: &mut LoweringContext,
+    v: View<'_>,
+    mutable: Option<Token![Mut]>,
+    name: Id<baml_syntax::nodes::Name>,
+    subpat: Option<PatId>,
+    span: TextRange,
+) -> PatId {
+    let hold = mutable.map_or(ctx.pattern_hold, |_| Hold::Mut);
+    let id = ctx.alloc_pattern(
+        Pattern::Bind {
+            name: v.name(name),
+            subpat,
+        },
+        span,
+    );
+    ctx.pattern_holds.insert(id, hold);
+    id
+}
+
 pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPattern) -> PatId {
+    match introducer(v, pattern) {
+        Some(introducer) => pattern_after(ctx, v, introducer, pattern),
+        None => pattern_inside(ctx, v, pattern),
+    }
+}
+
+fn pattern_inside(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPattern) -> PatId {
     let span = v.range_any(&pattern);
     match pattern {
         AnyPattern::Binding(id) => binding_pattern(ctx, v, id),
@@ -1745,13 +1847,12 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
 fn binding_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<BindingPattern>) -> PatId {
     let node = *v.node(id);
     let span = v.range_of(id);
-    let name = v.name(node.name);
     let name_span = v.name_range(node.name);
     let subpat = node
         .ascription
         .and_then(|ascription| ascription.pattern.ok())
         .map(|sub| pattern(ctx, v, sub));
-    let id = ctx.alloc_pattern(Pattern::Bind { name, subpat }, span);
+    let id = bind(ctx, v, node.mutable, node.name, subpat, span);
     ctx.source_map.bind_name_spans.insert(id, name_span);
     id
 }
@@ -1804,11 +1905,12 @@ fn destructure_pattern(
             let field_span = v.name_range(field.name);
             let pat = match field.sub.and_then(|sub| sub.pattern.ok()) {
                 Some(sub) => pattern(ctx, v, sub),
-                None => ctx.alloc_pattern(
-                    Pattern::Bind {
-                        name: field_name.clone(),
-                        subpat: None,
-                    },
+                None => bind(
+                    ctx,
+                    v,
+                    field.mutable,
+                    field.name,
+                    None,
                     v.range_of(field.name),
                 ),
             };
@@ -1854,6 +1956,15 @@ fn array_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<ArrayPattern>) -
             }
             AnyArrayPatternElement::Rest(id) => {
                 let pat = v.node(id).pattern.map(|pat| pattern(ctx, v, pat));
+                if let Some(pat) = pat
+                    && let Pattern::Bind { name, .. } = &ctx.patterns[pat]
+                    && ctx.pattern_holds[&pat] != Hold::Own
+                {
+                    ctx.diags.push(LoweringDiagnostic::BorrowOfListPart {
+                        name: name.clone(),
+                        span: v.range_of(id),
+                    });
+                }
                 if rest.is_none() {
                     rest = Some(ArrayRestPat { pat });
                 }

@@ -600,7 +600,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 None => continue,
             };
             let result = baml_compiler2_hir_ty::infer::infer_body(db, owner);
-            if result.diagnostics.is_empty() {
+            if result.diagnostics.is_empty() || block_says_why_unwritten(db, owner) {
                 continue;
             }
             let source_map = baml_compiler2_hir::body::body_source_map(db, owner);
@@ -1227,6 +1227,25 @@ fn new_tir_diagnostic(
     diagnostic.with_phase(DiagnosticPhase::Type)
 }
 
+/// Whether `owner` is a `clone` that the compiler wrote and whose block has
+/// errors: they say in the class's own terms what is wrong with it.
+fn block_says_why_unwritten<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: baml_compiler2_hir::body::BodyOwnerId<'db>,
+) -> bool {
+    use baml_compiler2_hir::{body::BodyOwnerId, item_data};
+    let BodyOwnerId::Function(function) = owner else {
+        return false;
+    };
+    item_data::function_data(db, function).metadata.origin
+        == baml_compiler2_ast::FunctionOrigin::AutoDerive
+        && matches!(
+            item_data::method_owner(db, function),
+            Some(item_data::MethodOwner::Impl(block))
+                if !baml_compiler2_hir_ty::interfaces::validate_impl_signatures(db, block).is_empty()
+        )
+}
+
 fn tir_type_error_to_diagnostic_id(
     error: &baml_compiler2_hir_ty::diagnostics::TirTypeError,
 ) -> DiagnosticId {
@@ -1399,6 +1418,9 @@ fn tir_type_error_to_diagnostic_id(
             DiagnosticId::OutOfBodyImplementsInClassOnlyInterface
         }
         TirTypeError::RustClassImplementsDrop { .. } => DiagnosticId::RustClassImplementsDrop,
+        TirTypeError::CloneOfFieldNotClone { .. } | TirTypeError::CloneOfClassWithDrop { .. } => {
+            DiagnosticId::CloneNotWritten
+        }
         TirTypeError::UnknownInterfaceMember { .. } => DiagnosticId::UnknownInterfaceMember,
         TirTypeError::MissingInterfaceField { .. } => DiagnosticId::MissingInterfaceField,
         TirTypeError::InterfaceFieldTypeMismatch { .. } => DiagnosticId::InterfaceFieldTypeMismatch,

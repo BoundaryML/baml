@@ -8,7 +8,11 @@ use baml_syntax::{
     tree::{AnyNodeId, Id, NodeUnion as _},
 };
 
-use super::{exprs::with_tail, patterns::union_pattern, stmts::parenthesised};
+use super::{
+    exprs::with_tail,
+    patterns::union_pattern,
+    stmts::{binding_cond, parenthesised},
+};
 use crate::{
     comments::docs,
     format::{FormatNode, Formatter, layout::braced},
@@ -43,23 +47,8 @@ impl IfHead {
             }
             Self::IfBinding(id) => {
                 let node = f.tree.get(id);
-                let pattern = f.tree.present(node.pattern);
-                let header = d.group(d.concat([
-                    f.token(node.kw),
-                    Doc::SPACE,
-                    f.token(node.introducer),
-                    Doc::SPACE,
-                    f.alt(pattern),
-                    f.continuation(
-                        pattern.node_id(),
-                        d.concat([
-                            Doc::SPACE,
-                            f.token(f.tree.present(node.eq)),
-                            Doc::SPACE,
-                            f.alt(f.tree.present(node.scrutinee)),
-                        ]),
-                    ),
-                ]));
+                let header =
+                    d.group(d.concat([f.token(node.kw), Doc::SPACE, binding_cond(f, node.cond)]));
                 (header, f.tree.present(node.then_branch), node.else_branch)
             }
         }
@@ -141,7 +130,11 @@ pub(super) fn if_chain<'a>(f: &Formatter<'a>, head: IfHead, flat: bool) -> Doc<'
 pub(crate) fn diverges(expr: AnyExpr) -> bool {
     matches!(
         expr,
-        AnyExpr::Return(_) | AnyExpr::Throw(_) | AnyExpr::Break(_) | AnyExpr::Continue(_)
+        AnyExpr::Return(_)
+            | AnyExpr::Lend(_)
+            | AnyExpr::Throw(_)
+            | AnyExpr::Break(_)
+            | AnyExpr::Continue(_)
     )
 }
 
@@ -396,9 +389,13 @@ pub(super) fn lambda<'a>(f: &Formatter<'a>, id: Id<LambdaExpr>) -> Forms<'a> {
         f.trailing_of(params),
         ret,
         Doc::NIL,
+        node.lends,
         node.throws,
     );
-    let head = d.concat([signature, Doc::HANG_LINE]);
+    let captures = node.captures.map_or(Doc::NIL, |captures| {
+        d.concat([Doc::HANG_LINE, f.node(captures)])
+    });
+    let head = d.concat([signature, captures, Doc::HANG_LINE]);
     let (flat, broken) = f.block_forms(f.tree.present(node.body));
     Forms {
         flat: d.concat([head, f.body_after(Some(group), flat, broken)]),
@@ -427,6 +424,9 @@ pub(super) fn spawn<'a>(f: &Formatter<'a>, id: Id<SpawnExpr>) -> Forms<'a> {
         }
         None => (Doc::NIL, None),
     };
+    let captures = node.captures.map_or(Doc::NIL, |captures| {
+        d.concat([Doc::HANG_LINE, f.node(captures)])
+    });
     let kw = if node.name.is_none() && node.with.is_none() {
         f.keyword(node.kw)
     } else {
@@ -439,6 +439,7 @@ pub(super) fn spawn<'a>(f: &Formatter<'a>, id: Id<SpawnExpr>) -> Forms<'a> {
                 .map_or(Doc::NIL, |name| d.concat([Doc::SPACE, f.alt(name)])),
         ),
         with,
+        captures,
         Doc::HANG_LINE,
     ]);
     let (flat, broken) = f.block_forms(f.tree.present(node.body));

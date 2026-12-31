@@ -20,7 +20,9 @@ Notable BAML shapes this definition covers:
   - backtick strings `...` (1-3 tick levels) with ${ ... } interpolation
   - byte strings b"..." with \xHH escapes, raw strings r"..."
   - string escapes, matching the compiler
-  - `own` / `global` / `type` as keywords only where they start a binding
+  - `own` / `borrow` / `global` / `type` as keywords only where they start a
+    binding, and `mut` / `lends` / `drop` / ... only where they say something
+    about what follows
   - attributes @name(...) as meta
   - env.VAR environment references
   - int / float / bigint (42n) numeric literals
@@ -209,14 +211,17 @@ export default function baml(hljs) {
     scope: { 1: 'keyword', 3: 'title.class' },
   };
 
-  // `own`, `global` and `type` are names unless a name follows them; `own` also
-  // starts a binding before a `(…)` or `[…]` that a binding can go on after.
+  // `own`, `borrow`, `global` and `type` are names unless a name follows them;
+  // `own` and `borrow` also start a binding before a `(…)` or `[…]` that a
+  // binding can go on after.
   // The words here can't be a name.
   const RESERVED =
     /(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-])/
       .source;
   const NAME = `(?!${RESERVED})${IDENT.source}`;
   const WORD_START = /(?<![\w$-])/.source;
+  // A name that doesn't go on with the expression before it, as in `own as T`.
+  const OPERAND = `(?!as(?![\\w$-]))${NAME}`;
 
   // Up to three groups in each other.
   const group = (open, close) => {
@@ -231,14 +236,43 @@ export default function baml(hljs) {
 
   // A language definition doesn't know patterns from expressions, so before a
   // `,`, a close or a `|` the space decides: `own (a)` binds, `own(a)` calls.
-  // `own[] =>` checks a type.
-  const OWN = {
+  // `own[] =>` checks a type. In `borrow mut = c` the variable is named `mut`.
+  const BINDING = {
     match: new RegExp(
-      `${WORD_START}own(?!\\s*\\[\\s*\\]\\s*=>)(?=${[
-        `\\s+(?!as(?![\\w$-]))${NAME}`,
+      `${WORD_START}(?:own|borrow(?:\\s+mut(?=\\s+${NAME}|\\s*[(\\[]))?)(?!\\s*\\[\\s*\\]\\s*=>)(?=${[
+        `\\s+${OPERAND}`,
         /\s+as\s*(?::|in\b|=(?![=>]))/.source,
         `\\s*${GROUP}\\s*(?::|in\\b|if\\b|=(?!=))`,
-        `\\s+${GROUP}\\s*(?:[,)\\]}]|\\|(?!\\|))`,
+        `\\s+${GROUP}\\s*(?:->|[,)\\]}]|\\|(?!\\|))`,
+      ].join('|')})`,
+    ),
+    scope: 'keyword',
+  };
+
+  // Words about what comes right after them, on the same line: `mut self`,
+  // `mut (int) -> void`, `drop x`. They are names elsewhere, so `drop(x)` and
+  // `mut + 1` read one.
+  const OWNERSHIP = {
+    match: new RegExp(
+      `${WORD_START}(?:${[
+        `(?:mut|drop|lend|binding_lifetime)(?=[ \\t]+${OPERAND})`,
+        `(?:mut|once)(?=[ \\t]*${GROUP}\\s*->)`,
+        `mut(?=[ \\t]+${GROUP}\\s*[,)])`,
+        /last(?=[ \t]+self(?![\w$-]))/.source,
+      ].join('|')})`,
+    ),
+    scope: 'keyword',
+  };
+
+  // `lends { a }` and `lends mut { a }` after a return type. After `->` the word
+  // is the type itself, unless a closure's body comes after the list.
+  const LENDS = {
+    match: new RegExp(
+      `${WORD_START}(?:${[
+        /(?<!(?:->|[=([{},;:|]|\b(?:return|is|in|if|for|match|throws|requires|implements?))\s*)/
+          .source + /lends(?:\s*mut)?(?=\s*\{)/.source,
+        /(?<=->\s*)lends(?:\s*mut)?(?=\s*\{[^{}]*\}\s*(?:\{|\||throws\b))/
+          .source,
       ].join('|')})`,
     ),
     scope: 'keyword',
@@ -278,7 +312,9 @@ export default function baml(hljs) {
     RAW_QUOTED_STRING,
     QUOTED_STRING,
     TYPE_BINDING,
-    OWN,
+    BINDING,
+    OWNERSHIP,
+    LENDS,
     TUPLE_SLOT,
     NUMBER,
     ENV_VAR,
@@ -299,7 +335,9 @@ export default function baml(hljs) {
       QUOTED_STRING,
       TYPE_DECL,
       TYPE_BINDING,
-      OWN,
+      BINDING,
+      OWNERSHIP,
+      LENDS,
       GLOBAL,
       FUNCTION_DECL,
       NAMED_BLOCK_DECL,

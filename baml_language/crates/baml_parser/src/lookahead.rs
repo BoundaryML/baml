@@ -6,7 +6,10 @@
 
 use baml_syntax::{
     ops::BinaryOp,
-    token::{Ident, KindSet, TokenKind, TokenSet as _, sets::StringToken},
+    token::{
+        Ident, KindSet, TokenKind, TokenSet as _,
+        sets::{CallWord, HoldWord, StringToken},
+    },
 };
 
 use crate::{cursor::Cursor, expr::at_expression_start};
@@ -47,14 +50,38 @@ const CONTINUES_AFTER_BRACE: KindSet = KindSet::new(&[
     TokenKind::LParen,
 ]);
 
+/// The words that start a binding in a body.
+const HOLDS: KindSet = KindSet::new(&[TokenKind::Own, TokenKind::Borrow]);
+
+/// Names that also go on with the expression before them: `own as T`.
+const GOES_ON: KindSet = KindSet::new(&[TokenKind::As, TokenKind::CatchAllPanics]);
+
+/// At one of `words` with the start of its operand after it on the same line:
+/// `drop x`, `lend cart.items`. An operand starts with a name, so that
+/// `drop(x)`, `lend[0]` and `drop - 1` use a variable or function of that name.
+/// Only a space tells `lend [a, b]` from `lend[0]`.
+pub(crate) fn at_word_with_operand(cur: Cursor<'_>, words: KindSet) -> bool {
+    if !cur.at_set(words) {
+        return false;
+    }
+    let on_this_line = !cur.newline_between_sig(cur.pos(), cur.pos() + 1);
+    if cur.nth_is(1, TokenKind::LParen) || cur.nth_is(1, TokenKind::LBracket) {
+        return on_this_line && cur.at(TokenKind::Lend) && cur.space_before_sig(cur.pos() + 1);
+    }
+    on_this_line
+        && at_word_before_name(cur, words)
+        && cur.kind(1).is_some_and(|next| !GOES_ON.contains(next))
+}
+
 /// At the start of a binding, where an expression could stand too: `own x = …`,
-/// `own C { a } = …`, `own (a, b) = …`. `own` is a name anywhere else: `own + 1`
-/// reads it, `own(x)` calls it. `own[i] = 1` is a pattern all the same.
+/// `borrow mut x = …`, `own C { a } = …`, `own (a, b) = …`. `own` and `borrow` are
+/// names anywhere else: `own + 1` reads one, `own(x)` calls it. `own[i] = 1` is
+/// a pattern all the same.
 pub(crate) fn at_binding(cur: Cursor<'_>) -> bool {
     if cur.at(TokenKind::Let) || at_global(cur) {
         return true;
     }
-    if !cur.at(TokenKind::Own) {
+    if !cur.at_set(HOLDS) {
         return false;
     }
     let name_ends = if cur.nth_is(1, TokenKind::LParen) || cur.nth_is(1, TokenKind::LBracket) {
@@ -62,8 +89,7 @@ pub(crate) fn at_binding(cur: Cursor<'_>) -> bool {
             return false;
         };
         close
-    } else if cur.nth_is(1, TokenKind::As) || cur.nth_is(1, TokenKind::CatchAllPanics) {
-        // Names that also go on with an expression: `own as T`.
+    } else if cur.kind(1).is_some_and(|next| GOES_ON.contains(next)) {
         cur.pos() + 1
     } else {
         return cur.nth_is_ident(1);
@@ -81,7 +107,7 @@ pub(crate) fn at_binding(cur: Cursor<'_>) -> bool {
 /// indexed. `own[]` is a type: a list of the class `own`.
 pub(crate) fn at_binding_pattern(cur: Cursor<'_>) -> bool {
     cur.at(TokenKind::Let)
-        || (cur.at(TokenKind::Own)
+        || (cur.at_set(HOLDS)
             && (cur.nth_is_ident(1)
                 || cur.nth_is(1, TokenKind::LParen)
                 || (cur.nth_is(1, TokenKind::LBracket) && !cur.nth_is(2, TokenKind::RBracket))))
@@ -137,6 +163,31 @@ fn after_implemented_interface(cur: Cursor<'_>) -> Option<TokenKind> {
 /// At the `throws` of a clause. `throws:` is the next member, named `throws`.
 pub(crate) fn at_throws_clause(cur: Cursor<'_>) -> bool {
     cur.at(TokenKind::Throws) && !cur.nth_is(1, TokenKind::Colon)
+}
+
+/// At the `lends` of a clause: `lends {`, `lends mut {`.
+pub(crate) fn at_lends_clause(cur: Cursor<'_>) -> bool {
+    let open = 1 + usize::from(cur.nth_is(1, TokenKind::Mut));
+    cur.at(TokenKind::Lends) && cur.nth_is(open, TokenKind::LBrace)
+}
+
+/// At the list of a closure: `|mut x`, `|own x`. Two words in a row are
+/// neither a type nor an expression, so this `|` joins none.
+pub(crate) fn at_captures(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Pipe) && at_word_before_name(at_sig(cur, cur.pos() + 1), HoldWord::KINDS)
+}
+
+/// At one of `words` with the name it is about right after it. A word before
+/// anything else is a name itself: `mut: int`.
+pub(crate) fn at_word_before_name(cur: Cursor<'_>, words: KindSet) -> bool {
+    cur.at_set(words) && cur.nth_is_ident(1)
+}
+
+/// At `mut (int) -> void` or `once (int) -> void`.
+pub(crate) fn at_called_function_type(cur: Cursor<'_>) -> bool {
+    cur.at_in::<CallWord>()
+        && cur.nth_is(1, TokenKind::LParen)
+        && looks_like_function_type_paren(at_sig(cur, cur.pos() + 1))
 }
 
 pub(crate) fn at_catch_clause_start(cur: Cursor<'_>) -> bool {
@@ -424,7 +475,12 @@ pub(crate) fn looks_like_map(cur: Cursor<'_>) -> bool {
 
 pub(crate) fn destructure_brace(cur: Cursor<'_>) -> Option<usize> {
     debug_assert!(cur.at_ident());
-    let mut i = cur.pos() + 1;
+    destructure_brace_after(cur, cur.pos())
+}
+
+/// [`destructure_brace`] for the name at significant index `name`.
+pub(crate) fn destructure_brace_after(cur: Cursor<'_>, name: usize) -> Option<usize> {
+    let mut i = name + 1;
     loop {
         match cur.kind_at_sig(i) {
             Some(TokenKind::Dot)

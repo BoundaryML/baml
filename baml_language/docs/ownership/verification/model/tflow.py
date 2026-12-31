@@ -154,8 +154,8 @@ T = {
 'two changes at once': ('if (borrow [mut a, mut b] = xss) { a.push(1); b.push(2); a.push(3); }\nprint(xss);', 1),
 'swap through two changes': ('if (borrow [mut a, mut b] = xss) { own t = a.take_all(); a.push(b.length()); b.push(t.length()); }', 1),
 'n changes, first and last': ('match (xss) { borrow [mut a, .., mut z] => { a.push(1); z.push(2); }, _ => { print(xss); } }', 1),
-'look at the rest, change the first': ('match (xss) { borrow [mut a, ..rest] => { a.push(rest.length()); print(rest); }, _ => {} }', 1),
-'change the rest': ('match (xss) { borrow [mut a, ..rest] => { rest.push([1]); }, _ => {} }', 0),
+'borrow the rest': ('match (xss) { borrow [a, ..rest] => { print(rest); }, _ => {} }', 0),
+'borrow the rest of a list of numbers': ('if (borrow [a, ..rest] = xs) { print(rest); }', 0),
 'the list while one is changed': ('if (borrow [mut a, mut b] = xss) { xss.push([1]); a.push(1); }', 0),
 'the list while one is looked at': ('if (borrow [a, b] = xss) { print(xss, a); }', 1),
 'an element by index while one is changed': ('if (borrow [mut a, mut b] = xss) { drop a; print(xss[0]); }', 0),
@@ -235,7 +235,7 @@ match (shape) { own c: Circle => { print(c); }, _ => { BODY } }|match (shape) { 
 while (coin()) { BODY }|for (borrow mut x in xss) { BODY print(x); }|for (own x in xss) { BODY print(x); }|scope { spawn { print(shape); }; BODY }|scope { spawn |mut box| { box.o = null; }; BODY }
 for (borrow p = list; p != null; borrow p = p.next) { BODY print(p); }|for (borrow mut p = list; p != null; borrow mut p = p.next) { BODY p.l.push(1); }|for (borrow mut p = list; p.next != null; borrow mut p = p.child()) { BODY p.l.push(1); }
 borrow A = p.l;|borrow mut A = p.next;|p.next = null;|list.next = null;|print(list);|own A = list;|A.next = null;|own A = p.l.clone();|own A = p.l.take_all();|A.l.push(1);|xss.push([1]);
-match (xss) { borrow [mut x, mut y] => { BODY x.push(1); y.push(1); }, _ => {} }|match (xss) { borrow [mut x, ..rest] => { BODY print(rest); x.push(1); }, _ => {} }|match (xss) { own [x, ..rest] => { BODY print(rest); }, _ => { BODY } }|own A = [...xss];|borrow A = [...xss];|own A = [xs, ...xss];|own A = xss.take_all();|own A = Node { ...list, l: [1] };|own A = Box { ...box, o: null };|print(xss);|x.push(2);|borrow mut A = x;|own A = x;'''
+match (xss) { borrow [mut x, mut y] => { BODY x.push(1); y.push(1); }, _ => {} }|match (xss) { borrow [mut x, ..] => { BODY x.push(1); }, _ => {} }|match (xss) { own [x, ..rest] => { BODY print(rest); }, _ => { BODY } }|own A = [...xss];|borrow A = [...xss];|own A = [xs, ...xss];|own A = xss.take_all();|own A = Node { ...list, l: [1] };|own A = Box { ...box, o: null };|print(xss);|x.push(2);|borrow mut A = x;|own A = x;'''
 def alphabet(A):
     r = []
     for a in templates(A):

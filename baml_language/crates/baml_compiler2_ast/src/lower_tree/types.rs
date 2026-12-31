@@ -1,10 +1,13 @@
-use baml_base::Literal;
+use baml_base::{
+    Literal, Name,
+    ownership::{CallKind, Hold, Lends, LentPlace},
+};
 use baml_syntax::{
     nodes::{
-        AnyLiteralTypeValue, AnyType, AnyTypeArg, AssocTypeBinding, FunctionType, LiteralType,
-        PathType, QualifiedPath, UnionType,
+        AnyLiteralTypeValue, AnyType, AnyTypeArg, AssocTypeBinding, FunctionType, HeldPlace,
+        LendsClause, LiteralType, PathType, QualifiedPath, UnionType,
     },
-    token::TokenKind,
+    token::{Token, TokenKind, TokenSet},
     tree::{AnyNodeId, Id, Missing},
 };
 
@@ -182,26 +185,88 @@ fn lower_function(
             let optional = param.name.is_some_and(|named| named.question.is_some());
             let ty = lower_type_or_missing(cx, diags, param.ty);
             FunctionTypeParam {
-                hold: baml_base::Hold::Look,
+                hold: hold(cx, param.word),
                 name,
                 optional,
                 ty,
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
     let ret = lower_type_or_missing(cx, diags, node.ret);
+    let lends = node
+        .lends
+        .map(|clause| lower_lends(cx, diags, clause, &params, |param| param.name.as_ref()));
     let throws = node
         .throws
         .and_then(|clause| cx.node(clause).ty.ok())
         .map(|ty| Box::new(lower_type(cx, diags, ty)));
     TypeExprKind::Function {
-        call: baml_base::CallKind::Shared,
+        call: node.word.map_or(CallKind::Shared, |word| {
+            match cx.tree.tokens().kind(word.idx) {
+                TokenKind::Mut => CallKind::Mut,
+                _ => CallKind::Once,
+            }
+        }),
         params,
         ret: Box::new(ret),
-        lends: None,
+        lends,
         throws,
     }
     .at(span)
+}
+
+/// What the word in front of a parameter or a place says. `last self` owns.
+pub(crate) fn hold<S: TokenSet>(cx: View<'_>, word: Option<Token<S>>) -> Hold {
+    word.map_or(Hold::Look, |word| match cx.tree.tokens().kind(word.idx) {
+        TokenKind::Mut => Hold::Mut,
+        _ => Hold::Own,
+    })
+}
+
+/// A `lends` clause. Each place starts at one of `params`.
+pub(crate) fn lower_lends<P>(
+    cx: View<'_>,
+    diags: &mut Vec<LoweringDiagnostic>,
+    id: Id<LendsClause>,
+    params: &[P],
+    name: impl Fn(&P) -> Option<&Name>,
+) -> Lends<Name> {
+    let node = *cx.node(id);
+    let mut places = Vec::new();
+    for item in cx.tree.list(node.places) {
+        let (hold, root, fields) = held_place(cx, item.item);
+        if params.iter().any(|param| name(param) == Some(&root)) {
+            places.push(LentPlace {
+                mutable: hold == Hold::Mut,
+                root,
+                fields,
+            });
+        } else {
+            diags.push(LoweringDiagnostic::LendsFromNoParameter {
+                name: root,
+                span: cx.range_of(item.item),
+            });
+        }
+    }
+    Lends {
+        mutable: node.mutable.is_some(),
+        places,
+    }
+}
+
+pub(crate) fn held_place(cx: View<'_>, id: Id<HeldPlace>) -> (Hold, Name, Vec<Name>) {
+    let node = cx.node(id);
+    let place = cx.node(node.place);
+    let fields = cx.tree.list(place.segments);
+    (
+        hold(cx, node.word),
+        cx.name(place.head),
+        fields
+            .iter()
+            .filter_map(|field| field.name.ok())
+            .map(|name| cx.name(name))
+            .collect(),
+    )
 }
 
 fn lower_union(cx: View<'_>, diags: &mut Vec<LoweringDiagnostic>, id: Id<UnionType>) -> TypeExpr {

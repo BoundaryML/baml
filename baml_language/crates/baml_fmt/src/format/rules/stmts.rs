@@ -1,8 +1,8 @@
 use baml_syntax::{
     nodes::{
-        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, BindingElse,
-        BindingStmt, Block, CForHeader, DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt,
-        ParenForInHeader, TypeBindingStmt, WhileBindingStmt, WhileStmt,
+        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, BindingCond,
+        BindingElse, BindingStmt, Block, CForHeader, DeferStmt, DropStmt, EmptyStmt, ExprStmt,
+        ForInHeader, ForStmt, ParenForInHeader, TypeBindingStmt, WhileBindingStmt, WhileStmt,
     },
     token::TokenIdx,
     tree::{Id, NodeUnion as _},
@@ -174,6 +174,18 @@ impl FormatNode for TypeBindingStmt {
     }
 }
 
+impl FormatNode for DropStmt {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.docs.concat([
+            f.token(node.kw),
+            Doc::SPACE,
+            f.alt(f.tree.present(node.place)),
+            f.separator(node.semi, ";"),
+        ])
+    }
+}
+
 impl FormatNode for DeferStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -194,6 +206,30 @@ pub(super) fn parenthesised<'a>(f: &Formatter<'a>, cond: AnyExpr) -> Doc<'a> {
     match cond {
         AnyExpr::Paren(_) => f.alt(cond),
         _ => paren_group(f, None, f.alt(cond), d.text(")")),
+    }
+}
+
+/// The binding of an `if` or a `while`, in parentheses if it is written so.
+pub(super) fn binding_cond<'a>(f: &Formatter<'a>, cond: BindingCond) -> Doc<'a> {
+    let d = f.docs;
+    let pattern = f.tree.present(cond.pattern);
+    let binding = d.concat([
+        f.token(cond.introducer),
+        Doc::SPACE,
+        f.alt(pattern),
+        f.continuation(
+            pattern.node_id(),
+            d.concat([
+                Doc::SPACE,
+                f.token(f.tree.present(cond.eq)),
+                Doc::SPACE,
+                f.alt(f.tree.present(cond.scrutinee)),
+            ]),
+        ),
+    ]);
+    match cond.l.zip(cond.r) {
+        Some((l, r)) => paren_group(f, Some(l.idx), binding, f.token(f.tree.present(r))),
+        None => binding,
     }
 }
 
@@ -230,23 +266,7 @@ impl FormatNode for WhileBindingStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         let d = f.docs;
-        let pattern = f.tree.present(node.pattern);
-        let header = d.group(d.concat([
-            f.token(node.kw),
-            Doc::SPACE,
-            f.token(node.introducer),
-            Doc::SPACE,
-            f.alt(pattern),
-            f.continuation(
-                pattern.node_id(),
-                d.concat([
-                    Doc::SPACE,
-                    f.token(f.tree.present(node.eq)),
-                    Doc::SPACE,
-                    f.alt(f.tree.present(node.scrutinee)),
-                ]),
-            ),
-        ]));
+        let header = d.group(d.concat([f.token(node.kw), Doc::SPACE, binding_cond(f, node.cond)]));
         d.concat([
             header,
             Doc::HANG_LINE,

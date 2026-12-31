@@ -1107,7 +1107,7 @@ fn build_dyn_a_scion() -> Scion {
             static_rules: vec![rule(iface.into(), BakedTag::Own { offset: 1 }, target_ty)],
             dynamic_rules: (),
             method_count: 1,
-            is_tuple_compare: 0,
+            derivable: 0,
             has_default_impl: 0,
             default_impl_methods: vec![],
             methods: vec![InterfaceMethodRecipe {

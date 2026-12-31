@@ -328,6 +328,9 @@ pub(crate) mod support {
             }
             Expr::OptionalChain { expr } => expr_desc(*expr, body),
             Expr::Await { future } => format!("await {}", expr_desc(*future, body)),
+            Expr::BindingLifetime { place } => {
+                format!("binding_lifetime {}", expr_desc(*place, body))
+            }
             Expr::Template { tag, .. } => match tag {
                 baml_compiler2_ast::TemplateTag::Custom { tag, .. } => {
                     format!("{}`...`", expr_desc(*tag, body))
@@ -727,6 +730,12 @@ pub(crate) mod support {
             Stmt::Return(None) => {
                 writeln!(output, "{pad}return").ok();
             }
+            Stmt::Lend(value) => {
+                writeln!(output, "{pad}lend {}", expr_desc(*value, body)).ok();
+            }
+            Stmt::Drop(value) => {
+                writeln!(output, "{pad}drop {}", expr_desc(*value, body)).ok();
+            }
             Stmt::Throw { value } => {
                 let desc = expr_desc(*value, body);
                 writeln!(output, "{pad}throw {desc}").ok();
@@ -867,6 +876,14 @@ pub(crate) mod support {
             }
             Stmt::Return(None) => {
                 writeln!(output, "{pad}return").ok();
+            }
+            Stmt::Lend(value) => {
+                let ty = expr_ty(vp, inference, *value);
+                let desc = expr_desc_rich(*value, body, inference);
+                writeln!(output, "{pad}lend {desc} : {ty}").ok();
+            }
+            Stmt::Drop(value) => {
+                writeln!(output, "{pad}drop {}", expr_desc(*value, body)).ok();
             }
             Stmt::Throw { value } => {
                 let ty = expr_ty(vp, inference, *value);
@@ -1896,6 +1913,10 @@ pub(crate) mod support {
                     "await {}",
                     expr_desc_hir(*future, body, prefix, local_type_names)
                 ),
+                Expr::BindingLifetime { place } => format!(
+                    "binding_lifetime {}",
+                    expr_desc_hir(*place, body, prefix, local_type_names)
+                ),
                 Expr::Template { tag, .. } => match tag {
                     baml_compiler2_ast::TemplateTag::Custom { tag, .. } => format!(
                         "{}`...`",
@@ -1967,6 +1988,14 @@ pub(crate) mod support {
                     )
                 }
                 Stmt::Return(None) => "return".into(),
+                Stmt::Lend(value) => format!(
+                    "lend {}",
+                    expr_desc_hir(*value, body, prefix, local_type_names)
+                ),
+                Stmt::Drop(value) => format!(
+                    "drop {}",
+                    expr_desc_hir(*value, body, prefix, local_type_names)
+                ),
                 Stmt::Throw { value } => {
                     format!(
                         "throw {}",

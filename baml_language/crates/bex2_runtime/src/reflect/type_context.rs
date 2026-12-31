@@ -9,8 +9,8 @@
 use std::borrow::Cow;
 
 use baml_type::{
-    FunctionShape, Interface, Literal, Name, ParamTy, RealizedFunctionParamTy, RealizedTy, Ty,
-    TyTemplate, TyTemplateFunctionParamTy,
+    Derivable, FunctionShape, Interface, Literal, Name, ParamTy, RealizedFunctionParamTy,
+    RealizedTy, Ty, TyTemplate, TyTemplateFunctionParamTy,
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use bex2_heap_types::{
@@ -122,7 +122,14 @@ impl<'a> RuntimeTypeContext<'a> {
             requested_args.to_vec(),
             requested_assoc.to_vec(),
         );
-        if stack.contains(&goal) || stack.len() >= MAX_OBLIGATION_DEPTH {
+        if stack.contains(&goal) {
+            // `Clone` of a recursive type may assume what it is proving: a
+            // value is finite, so cloning it ends.
+            return as_interface_ptr(iface).is_some_and(|iface| {
+                unsafe { iface.as_ref() }.derives() == Some(Derivable::Clone)
+            });
+        }
+        if stack.len() >= MAX_OBLIGATION_DEPTH {
             return false;
         }
         stack.push(goal);
@@ -187,9 +194,9 @@ impl<'a> RuntimeTypeContext<'a> {
 
         if requested_args.is_empty()
             && requested_assoc.is_empty()
-            && *iface_ref.is_tuple_compare() != 0
+            && let Some(derivable) = iface_ref.derives()
         {
-            return self.tuple_compare_eligible(concrete_ty, iface, stack);
+            return self.derives(derivable, concrete_ty, iface, stack);
         }
 
         false
@@ -243,12 +250,12 @@ impl<'a> RuntimeTypeContext<'a> {
             return Some((default_fn, vec![self_ty.clone()]));
         }
 
-        if *iface_ref.is_tuple_compare() != 0
+        if let Some(derivable) = iface_ref.derives()
             && self.type_implements(self_ty, iface_head, iface_args, &[])
             && let Some(method_meta) = iface_ref.methods().get(idx)
             && let Some(default_fn) = method_meta.default_fn
         {
-            let frame = if &*method_meta.name == "cmp" {
+            let frame = if &*method_meta.name == derivable.method() {
                 Vec::new()
             } else {
                 let mut f = Vec::with_capacity(1 + iface_args.len());
@@ -774,18 +781,27 @@ impl<'a> RuntimeTypeContext<'a> {
             .collect()
     }
 
-    fn tuple_compare_eligible(
+    /// The compiler's `derives`, for a type known only here.
+    fn derives(
         self,
+        derivable: Derivable,
         ty: &RealizedTy<TypeHead>,
-        compare_iface: TypeHead,
+        iface: TypeHead,
         stack: &mut Vec<Obligation>,
     ) -> bool {
-        match &*concrete_base(ty) {
-            RealizedTy::Tuple(slots) => slots
-                .iter()
-                .all(|slot| self.prove(slot, compare_iface, &[], &[], stack)),
-            _ => false,
-        }
+        let parts = match (derivable, &*concrete_base(ty)) {
+            (_, RealizedTy::TypeAlias(head)) => {
+                return as_type_alias_ref(*head)
+                    .is_some_and(|alias| self.derives(derivable, &alias.definition, iface, stack));
+            }
+            (Derivable::Clone, RealizedTy::Enum(_)) => return true,
+            (Derivable::Compare, RealizedTy::Tuple(parts)) => parts.clone(),
+            (Derivable::Clone, RealizedTy::Union(parts)) => parts.clone(),
+            _ => return false,
+        };
+        parts
+            .iter()
+            .all(|part| self.prove(part, iface, &[], &[], stack))
     }
 }
 
