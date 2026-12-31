@@ -299,6 +299,10 @@ P={
 # which kind a closure really is, when it gives its value to something it builds
 'closure keeps it in a list':('own f: AnyFunction = () -> |own xs| { own a = [xs]; };\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => {} }',1),
 'closure keeps it in an object':('class W { l: int[] }\nown f: AnyFunction = () -> |own xs| { own a = W { l: xs }; };\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => {} }',1),
+'closure hides it with its own':('own f: AnyFunction = () -> |own xs| { own xs = [2]; own a = [xs]; };\nmatch (f) { borrow g: () -> void => { g(); g(); drop ys; }, _ => {} }\nprint(ys);',0,1),
+'closure hides it in a block only':('own f: AnyFunction = () -> |own xs| { { own xs = [2]; print(xs); } own a = [xs]; };\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => { drop ys; } }\nprint(ys);',0,1),
+'closure gives it to an inner one':('own f: AnyFunction = () -> |own xs| { own g = () -> |own xs| { print(xs); }; };\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => { drop ys; } }\nprint(ys);',0,1),
+'closure matches on it':('own f: AnyFunction = () -> |own xs| { match (xs) { own a => { print(a); } } };\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => { drop ys; } }\nprint(ys);',0,1),
 'type arguments left out of a pattern, two fit':('class H<T> { f: T }\nown u: H<() -> void> | H<once () -> void> = H { f: () -> |own xs| { drop xs; } };\nmatch (u) { own H { f } => { f(); f(); } }',0,1),
 'the same, called once':('class H<T> { f: T }\nown u: H<() -> void> | H<once () -> void> = H { f: () -> |own xs| { drop xs; } };\nmatch (u) { own H { f } => { f(); } }',1),
 'element removed by a later argument':('own k = [[1], [2]];\nprint(k[0], k.remove(0));',1),
@@ -309,6 +313,8 @@ for k,(s,w,*wrong) in P.items():
     except Exception as x: e=[('CRASH',repr(x))]
     try: b=bad(s) if w or wrong else None
     except Unsupported: b=NOT_RUN
-    g=(not e)==bool(w) and bool(b)==bool(wrong) and (b==NOT_RUN)==(wrong==[NOT_RUN]) and not (e and e[0][0]=='CRASH'); bad_+=not g
+    # `print(xs);` at the end shows that the program got there: only that line may fail
+    end=wrong!=[1] or s.split('\n')[-1] not in ('print(xs);','print(ys);') or b and (b.kind,b.line)==('dead',s.count('\n')+1)
+    g=(not e)==bool(w) and bool(b)==bool(wrong) and (b==NOT_RUN)==(wrong==[NOT_RUN]) and end and not (e and e[0][0]=='CRASH'); bad_+=not g
     print('ok  ' if g else 'FAIL',k,e[:2] if not g or not w else '',b or '')
 print(f'{len(P)} programs, {bad_} wrong'); sys.exit(bool(bad_))
