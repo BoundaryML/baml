@@ -214,30 +214,45 @@ impl RealizedTy {
                 value: Box::new(value.canonicalize()),
             },
             RealizedTy::Union(members) => {
-                fn push_flat(ty: &RealizedTy, out: &mut Vec<RealizedTy>) {
+                fn collect_flat(ty: &RealizedTy, out: &mut Vec<RealizedTy>) {
                     match ty {
                         RealizedTy::Union(inner) => {
                             for m in inner {
-                                push_flat(m, out);
+                                collect_flat(m, out);
                             }
                         }
                         other => {
                             let c = other.canonicalize();
                             if let RealizedTy::Union(inner) = c {
-                                for m in inner {
-                                    if !out.iter().any(|existing| existing.exact_eq(&m)) {
-                                        out.push(m);
-                                    }
-                                }
-                            } else if !out.iter().any(|existing| existing.exact_eq(&c)) {
+                                out.extend(inner.into_vec());
+                            } else {
                                 out.push(c);
                             }
                         }
                     }
                 }
-                let mut flat: Vec<RealizedTy> = Vec::new();
+                let mut raw: Vec<RealizedTy> = Vec::new();
                 for m in members {
-                    push_flat(m, &mut flat);
+                    collect_flat(m, &mut raw);
+                }
+                // Sort most-specific (tagged / ID-bearing) heads first so dedup
+                // is 100% order-independent and never lets a tagless head drop
+                // conflicting tagged heads.
+                raw.sort_by(|a, b| {
+                    b.head_specificity()
+                        .cmp(&a.head_specificity())
+                        .then_with(|| a.cmp(b))
+                });
+                let mut flat: Vec<RealizedTy> = Vec::with_capacity(raw.len());
+                for m in raw {
+                    if flat.contains(&m) {
+                        continue;
+                    }
+                    let eq_count = flat.iter().filter(|existing| existing.exact_eq(&m)).count();
+                    if eq_count == 1 {
+                        continue;
+                    }
+                    flat.push(m);
                 }
                 flat.sort();
                 match flat.len() {
@@ -449,6 +464,51 @@ impl RealizedTy {
         }
     }
 
+    /// Counts how concretely nominal heads are identified inside `self`
+    /// (non-zero `type_tag` outweighs `describe_type_id`, which outweighs
+    /// name-only heads) so union deduplication always considers more-specific
+    /// representations first, independent of input order.
+    fn head_specificity(&self) -> usize {
+        fn head_score(h: &WireHead) -> usize {
+            usize::from(h.type_tag != 0) * 2 + usize::from(h.describe_type_id.is_some())
+        }
+        match self {
+            RealizedTy::Class(h, args) => {
+                head_score(h) + args.iter().map(Self::head_specificity).sum::<usize>()
+            }
+            RealizedTy::Interface(h, gens, assoc) => {
+                head_score(h)
+                    + gens.iter().map(Self::head_specificity).sum::<usize>()
+                    + assoc
+                        .iter()
+                        .map(|(_, t)| t.head_specificity())
+                        .sum::<usize>()
+            }
+            RealizedTy::Enum(h) | RealizedTy::EnumVariant(h, _) | RealizedTy::TypeAlias(h) => {
+                head_score(h)
+            }
+            RealizedTy::List(e) => e.head_specificity(),
+            RealizedTy::Map { key, value } => key.head_specificity() + value.head_specificity(),
+            RealizedTy::Union(ms) | RealizedTy::Tuple(ms) => {
+                ms.iter().map(Self::head_specificity).sum()
+            }
+            RealizedTy::Function {
+                params,
+                ret,
+                throws,
+            } => {
+                params
+                    .iter()
+                    .map(|p| p.ty.head_specificity())
+                    .sum::<usize>()
+                    + ret.head_specificity()
+                    + throws.head_specificity()
+            }
+            RealizedTy::Future(v, t) => v.head_specificity() + t.head_specificity(),
+            _ => 0,
+        }
+    }
+
     /// Whether a handle (specifically `List` or `Map`) of this `RealizedTy` inhabits `Json`.
     pub fn handle_inhabits_json(&self) -> bool {
         match self {
@@ -520,17 +580,32 @@ fn is_string_key_ty(ty: &RealizedTy) -> bool {
 }
 
 fn flatten_union_members<'a>(ty: &'a RealizedTy, out: &mut Vec<&'a RealizedTy>) {
-    match ty {
-        RealizedTy::Union(members) => {
-            for m in members {
-                flatten_union_members(m, out);
+    fn collect_refs<'a>(ty: &'a RealizedTy, raw: &mut Vec<&'a RealizedTy>) {
+        match ty {
+            RealizedTy::Union(members) => {
+                for m in members {
+                    collect_refs(m, raw);
+                }
             }
+            other => raw.push(other),
         }
-        other => {
-            if !out.iter().any(|existing| existing.exact_eq(other)) {
-                out.push(other);
-            }
+    }
+    let mut raw = Vec::new();
+    collect_refs(ty, &mut raw);
+    raw.sort_by(|a, b| {
+        b.head_specificity()
+            .cmp(&a.head_specificity())
+            .then_with(|| a.cmp(b))
+    });
+    for m in raw {
+        if out.contains(&m) {
+            continue;
         }
+        let eq_count = out.iter().filter(|existing| existing.exact_eq(m)).count();
+        if eq_count == 1 {
+            continue;
+        }
+        out.push(m);
     }
 }
 
@@ -645,7 +720,13 @@ impl fmt::Display for RealizedTy {
             }
             RealizedTy::Enum(head) => write!(f, "{head}"),
             RealizedTy::EnumVariant(head, var) => write!(f, "{head}.{var}"),
-            RealizedTy::List(elem) => write!(f, "{elem}[]"),
+            RealizedTy::List(elem) => {
+                if matches!(elem.as_ref(), RealizedTy::Union(_)) {
+                    write!(f, "({elem})[]")
+                } else {
+                    write!(f, "{elem}[]")
+                }
+            }
             RealizedTy::Map { key, value } => write!(f, "map<{key}, {value}>"),
             RealizedTy::Union(members) => {
                 for (i, m) in members.iter().enumerate() {
@@ -744,11 +825,12 @@ impl<'a> ProtoReader<'a> {
     }
 
     fn read_tag(&mut self) -> Result<(u32, u8), String> {
+        const MAX_PROTO_FIELD_NUM: u32 = (1 << 29) - 1; // 536_870_911
         let tag = self.read_varint()?;
         let field_num = u32::try_from(tag >> 3)
             .map_err(|_| format!("protobuf field number overflow: {tag}"))?;
-        if field_num == 0 {
-            return Err("invalid protobuf field number 0".to_string());
+        if field_num == 0 || field_num > MAX_PROTO_FIELD_NUM {
+            return Err(format!("invalid protobuf field number {field_num}"));
         }
         let wire_type = (tag & 0x07) as u8;
         Ok((field_num, wire_type))
@@ -2170,5 +2252,44 @@ mod tests {
         assert!(fn_ba.exact_eq(&fn_ab));
         assert!(fn_ab.matches_expected(&fn_ba));
         assert!(fn_ba.matches_expected(&fn_ab));
+    }
+
+    #[test]
+    fn list_of_union_display_parenthesizes_and_field_num_limit_enforced() {
+        let list_of_union = RealizedTy::List(Box::new(RealizedTy::Union(Box::new([
+            RealizedTy::Int,
+            RealizedTy::String,
+        ]))));
+        assert_eq!(list_of_union.to_string(), "(int | string)[]");
+        assert_eq!(
+            RealizedTy::List(Box::new(RealizedTy::Int)).to_string(),
+            "int[]"
+        );
+
+        // Field number 536_870_912 (`(536870912 << 3) | 0` = varint `80 80 80 80 10`)
+        // exceeds the protobuf upper limit (536_870_911) and must be rejected.
+        let invalid_field_num: &[u8] = &[0x0a, 0x00, 0x80, 0x80, 0x80, 0x80, 0x10, 0x00];
+        assert!(decode_realized_ty_pb(invalid_field_num).is_err());
+
+        // Adjacent valid max field number 536_870_911 (`(536870911 << 3) | 0` = varint `f8 ff ff ff 0f`)
+        // is skipped cleanly as an unknown varint field.
+        let valid_max_field_num: &[u8] = &[0x0a, 0x00, 0xf8, 0xff, 0xff, 0xff, 0x0f, 0x00];
+        assert_eq!(
+            decode_realized_ty_pb(valid_max_field_num).unwrap(),
+            RealizedTy::Int
+        );
+
+        // Order-independent union dedup when a tagless head collides with two tagged heads.
+        let tagless = RealizedTy::Class(WireHead::new(0, None, "Foo"), Box::new([]));
+        let tag1 = RealizedTy::Class(WireHead::new(1, None, "Foo"), Box::new([]));
+        let tag2 = RealizedTy::Class(WireHead::new(2, None, "Foo"), Box::new([]));
+        let u_a = RealizedTy::Union(Box::new([tagless.clone(), tag1.clone(), tag2.clone()]))
+            .canonicalize();
+        let u_b = RealizedTy::Union(Box::new([tag1.clone(), tag2.clone(), tagless.clone()]))
+            .canonicalize();
+        let u_c = RealizedTy::Union(Box::new([tag2, tagless, tag1])).canonicalize();
+        assert_eq!(u_a, u_b);
+        assert_eq!(u_b, u_c);
+        assert!(matches!(&u_a, RealizedTy::Union(ms) if ms.len() == 3));
     }
 }

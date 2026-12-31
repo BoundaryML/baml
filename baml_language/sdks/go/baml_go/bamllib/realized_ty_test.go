@@ -845,3 +845,31 @@ func TestFunctionOptionalParamsOrderIndependent(t *testing.T) {
 		t.Fatal("optional params with different names must not match")
 	}
 }
+
+func TestUnionCanonicalizeOrderIndependentWithTaglessCollision(t *testing.T) {
+	tagless := RTClass(WireHead{QualifiedName: "Foo"})
+	tag1 := RTClass(WireHead{TypeTag: 1, QualifiedName: "Foo"})
+	tag2 := RTClass(WireHead{TypeTag: 2, QualifiedName: "Foo"})
+
+	u1 := RTUnion(tagless, tag1, tag2)
+	u2 := RTUnion(tag1, tag2, tagless)
+	u3 := RTUnion(tag2, tagless, tag1)
+	if len(u1.Members) != 3 || len(u2.Members) != 3 || len(u3.Members) != 3 {
+		t.Fatalf("expected all 3 members retained across permutations, got %d, %d, %d", len(u1.Members), len(u2.Members), len(u3.Members))
+	}
+	if u1.canonicalKey() != u2.canonicalKey() || u2.canonicalKey() != u3.canonicalKey() {
+		t.Fatalf("canonical forms diverged across input orders: %s vs %s vs %s", u1.canonicalKey(), u2.canonicalKey(), u3.canonicalKey())
+	}
+
+	// Unambiguous tagless + single tagged head still deduplicates in either order.
+	singleA := RTUnion(tagless, tag1)
+	singleB := RTUnion(tag1, tagless)
+	if singleA.Kind != RealizedTyClass || singleA.Head.TypeTag != 1 || singleB.Kind != RealizedTyClass || singleB.Head.TypeTag != 1 {
+		t.Fatalf("expected unambiguous tagless+tagged to collapse to tag1, got %+v and %+v", singleA, singleB)
+	}
+
+	// List of union parenthesizes element in String().
+	if got := RTList(RTUnion(RTInt(), RTString())).String(); got != "(int | string)[]" {
+		t.Fatalf("List(Union) String() = %q, want %q", got, "(int | string)[]")
+	}
+}

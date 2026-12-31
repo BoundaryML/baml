@@ -259,13 +259,11 @@ func (h WireHead) Equal(other WireHead) bool {
 }
 
 func (h WireHead) canonicalKey() string {
+	idStr := "-"
 	if h.DescribeTypeID != nil {
-		return "id:" + strconv.FormatUint(uint64(*h.DescribeTypeID), 10)
+		idStr = strconv.FormatUint(uint64(*h.DescribeTypeID), 10)
 	}
-	if h.QualifiedName != "" {
-		return "qn:" + h.QualifiedName
-	}
-	return "tag:" + strconv.FormatUint(h.TypeTag, 10)
+	return "tag:" + strconv.FormatUint(h.TypeTag, 10) + ":id:" + idStr + ":qn:" + h.QualifiedName
 }
 
 func (h WireHead) clone() WireHead {
@@ -348,7 +346,7 @@ func (t *RealizedTy) Canonicalize() *RealizedTy {
 		}
 		return &RealizedTy{Kind: RealizedTyTuple, Elements: elems}
 	case RealizedTyUnion:
-		var flat []*RealizedTy
+		var raw []*RealizedTy
 		var collect func(m *RealizedTy)
 		collect = func(m *RealizedTy) {
 			if m == nil {
@@ -361,33 +359,63 @@ func (t *RealizedTy) Canonicalize() *RealizedTy {
 				return
 			}
 			cm := m.Canonicalize()
-			for _, existing := range flat {
-				if existing.Equal(cm) {
-					return
-				}
+			if cm.Kind == RealizedTyUnion {
+				raw = append(raw, cm.Members...)
+				return
 			}
-			flat = append(flat, cm)
+			raw = append(raw, cm)
 		}
 		for _, m := range t.Members {
 			collect(m)
+		}
+		if len(raw) == 0 {
+			return RTNever()
+		}
+		type specKeyed struct {
+			spec int
+			key  string
+			ty   *RealizedTy
+		}
+		specItems := make([]specKeyed, len(raw))
+		for i, m := range raw {
+			specItems[i] = specKeyed{spec: m.headSpecificity(), key: m.canonicalKey(), ty: m}
+		}
+		// Sort most-specific (tagged / ID-bearing) heads first so dedup is
+		// 100% order-independent and never lets a tagless head drop conflicting
+		// tagged heads.
+		sort.Slice(specItems, func(i, j int) bool {
+			if specItems[i].spec != specItems[j].spec {
+				return specItems[i].spec > specItems[j].spec
+			}
+			return specItems[i].key < specItems[j].key
+		})
+		var flat []specKeyed
+		for _, cand := range specItems {
+			dupExact := false
+			eqCount := 0
+			for _, ex := range flat {
+				if ex.key == cand.key && ex.ty.Equal(cand.ty) {
+					dupExact = true
+					break
+				}
+				if ex.ty.Equal(cand.ty) {
+					eqCount++
+				}
+			}
+			if dupExact || eqCount == 1 {
+				continue
+			}
+			flat = append(flat, cand)
 		}
 		if len(flat) == 0 {
 			return RTNever()
 		}
 		if len(flat) == 1 {
-			return flat[0]
+			return flat[0].ty
 		}
-		type keyed struct {
-			key string
-			ty  *RealizedTy
-		}
-		items := make([]keyed, len(flat))
-		for i, m := range flat {
-			items[i] = keyed{key: m.canonicalKey(), ty: m}
-		}
-		sort.Slice(items, func(i, j int) bool { return items[i].key < items[j].key })
-		sorted := make([]*RealizedTy, len(items))
-		for i, it := range items {
+		sort.Slice(flat, func(i, j int) bool { return flat[i].key < flat[j].key })
+		sorted := make([]*RealizedTy, len(flat))
+		for i, it := range flat {
 			sorted[i] = it.ty
 		}
 		return &RealizedTy{Kind: RealizedTyUnion, Members: sorted}
@@ -415,6 +443,68 @@ func (t *RealizedTy) Canonicalize() *RealizedTy {
 		}
 	default:
 		return t
+	}
+}
+
+func headScore(h WireHead) int {
+	score := 0
+	if h.TypeTag != 0 {
+		score += 2
+	}
+	if h.DescribeTypeID != nil {
+		score++
+	}
+	return score
+}
+
+func (t *RealizedTy) headSpecificity() int {
+	if t == nil {
+		return 0
+	}
+	switch t.Kind {
+	case RealizedTyClass:
+		s := headScore(t.Head)
+		for _, a := range t.TypeArgs {
+			s += a.headSpecificity()
+		}
+		return s
+	case RealizedTyInterface:
+		s := headScore(t.Head)
+		for _, g := range t.Generics {
+			s += g.headSpecificity()
+		}
+		for _, a := range t.AssociatedTypes {
+			s += a.Ty.headSpecificity()
+		}
+		return s
+	case RealizedTyEnum, RealizedTyEnumVariant, RealizedTyTypeAlias:
+		return headScore(t.Head)
+	case RealizedTyList:
+		return t.Elem.headSpecificity()
+	case RealizedTyMap:
+		return t.Key.headSpecificity() + t.Value.headSpecificity()
+	case RealizedTyUnion:
+		s := 0
+		for _, m := range t.Members {
+			s += m.headSpecificity()
+		}
+		return s
+	case RealizedTyTuple:
+		s := 0
+		for _, e := range t.Elements {
+			s += e.headSpecificity()
+		}
+		return s
+	case RealizedTyFunction:
+		s := t.Ret.headSpecificity() + t.Throws.headSpecificity()
+		for _, p := range t.Params {
+			s += p.Ty.headSpecificity()
+		}
+		return s
+	case RealizedTyFuture:
+		return t.Value.headSpecificity() + t.Throws.headSpecificity()
+	default:
+		return 0
 	}
 }
 
