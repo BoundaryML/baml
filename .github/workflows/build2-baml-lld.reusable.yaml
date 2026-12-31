@@ -1,7 +1,7 @@
 name: BAML Release - Build baml-lld
 
 # Builds the linker that ships in every toolchain archive, from the LLVM
-# release pinned in scripts/baml-lld. A build takes the better part of an hour,
+# release pinned in scripts/baml-lld. A build takes 20 to 45 minutes,
 # so its result is cached under a key covering every input. Runs on main warm
 # the cache that release runs read, so a release builds LLVM only when the
 # cache entry has been evicted.
