@@ -6,65 +6,6 @@ use crate::{
 };
 
 impl<N: Clone> RuntimeTy<N> {
-    pub fn int() -> Self {
-        RuntimeTy::Int
-    }
-
-    pub fn string() -> Self {
-        RuntimeTy::String
-    }
-
-    pub fn null() -> Self {
-        RuntimeTy::Null
-    }
-
-    pub fn uint8array() -> Self {
-        RuntimeTy::Uint8Array
-    }
-
-    pub fn list(inner: RuntimeTy<N>) -> Self {
-        RuntimeTy::List(Box::new(inner))
-    }
-
-    pub fn map(key: RuntimeTy<N>, value: RuntimeTy<N>) -> Self {
-        RuntimeTy::Map {
-            key: Box::new(key),
-            value: Box::new(value),
-        }
-    }
-
-    pub fn union(members: impl IntoIterator<Item = RuntimeTy<N>>) -> Self {
-        RuntimeTy::Union(members.into_iter().collect())
-    }
-
-    pub fn optional(inner: RuntimeTy<N>) -> Self {
-        match inner {
-            RuntimeTy::Union(members) => {
-                if members.iter().any(RuntimeTy::is_null) {
-                    RuntimeTy::Union(members)
-                } else {
-                    let mut members = members.into_vec();
-                    members.push(RuntimeTy::null());
-                    RuntimeTy::Union(members.into())
-                }
-            }
-            n @ RuntimeTy::Null => n,
-            other => RuntimeTy::Union(Box::new([other, RuntimeTy::null()])),
-        }
-    }
-
-    pub fn unknown() -> Self {
-        RuntimeTy::Unknown
-    }
-
-    pub fn type_type() -> Self {
-        RuntimeTy::Type
-    }
-
-    pub fn is_null(&self) -> bool {
-        matches!(self, RuntimeTy::Null)
-    }
-
     /// True if this is the unit type — a type whose only value is `null`,
     /// spelled `null` or `void`. A unit-returning function carries no
     /// information in its result, which is what a consumer that elides the
@@ -157,43 +98,6 @@ impl<N: Clone> RuntimeTy<N> {
         let mut out = Vec::new();
         splice(self, &mut out);
         out
-    }
-
-    #[must_use]
-    pub fn flatten_union(self) -> Self
-    where
-        N: PartialEq,
-    {
-        match self {
-            RuntimeTy::Union(members) => crate::flat_union(
-                members,
-                |ty| match ty {
-                    RuntimeTy::Union(members) => Ok(members),
-                    ty => Err(ty),
-                },
-                RuntimeTy::Never,
-                RuntimeTy::Union,
-            ),
-            ty => ty,
-        }
-    }
-
-    pub fn strip_null(&self) -> RuntimeTy<N> {
-        match self {
-            RuntimeTy::Union(members) => {
-                let non_null: Box<[RuntimeTy<N>]> =
-                    members.iter().filter(|m| !m.is_null()).cloned().collect();
-                match non_null.len() {
-                    0 => self.clone(),
-                    1 => non_null
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| unreachable!("len checked")),
-                    _ => RuntimeTy::Union(non_null),
-                }
-            }
-            _ => self.clone(),
-        }
     }
 }
 

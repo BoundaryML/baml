@@ -27,6 +27,7 @@ pub mod accepts_null;
 pub mod call_layout;
 mod codegen_ty;
 pub mod compiler_aliases;
+mod constructors;
 mod crossing;
 #[cfg(feature = "salsa")]
 pub mod decl_cycles;
@@ -139,18 +140,6 @@ impl BuiltinKind {
     }
 }
 
-fn dedup_and_collapse<N: Clone + PartialEq>(types: Vec<Ty<N>>) -> Ty<N> {
-    flat_union(
-        types,
-        |ty| match ty {
-            Ty::Union(members) => Ok(members),
-            ty => Err(ty),
-        },
-        Ty::Never,
-        Ty::Union,
-    )
-}
-
 /// The union of `members`, spelled flat and without repeats, in any member of
 /// the type family: a nested union (`as_union`) is spliced in place, a member
 /// structurally equal to an earlier one is dropped, a single member stands for
@@ -246,14 +235,6 @@ macro_rules! family_is_concrete {
 pub(crate) use family_is_concrete;
 
 impl<N: Clone + PartialEq> Ty<N> {
-    pub fn never() -> Self {
-        Ty::Never
-    }
-
-    pub fn error() -> Self {
-        Ty::Error
-    }
-
     /// Whether this type may be the *implementor* (`for`-target) of an interface
     /// implementation — i.e. `implement I for <Self>` is allowed.
     ///
@@ -357,67 +338,8 @@ impl<N: Clone + PartialEq> Ty<N> {
         }
     }
 
-    pub fn int() -> Self {
-        Ty::Int
-    }
-
-    pub fn float() -> Self {
-        Ty::Float
-    }
-
-    pub fn string() -> Self {
-        Ty::String
-    }
-
-    pub fn bool() -> Self {
-        Ty::Bool
-    }
-
-    pub fn null() -> Self {
-        Ty::Null
-    }
-
-    pub fn uint8array() -> Self {
-        Ty::Uint8Array
-    }
-
-    pub fn optional(inner: Ty<N>) -> Self {
-        match inner {
-            Ty::Union(members) => {
-                if members.iter().any(Ty::is_null) {
-                    Ty::Union(members)
-                } else {
-                    let mut members = members.into_vec();
-                    members.push(Ty::null());
-                    Ty::Union(members.into())
-                }
-            }
-            n @ Ty::Null => n,
-            other => Ty::Union(Box::new([other, Ty::null()])),
-        }
-    }
-
-    pub fn is_null(&self) -> bool {
-        matches!(self, Ty::Null)
-    }
-
     pub fn is_nullable_union(&self) -> bool {
         matches!(self, Ty::Union(members) if members.iter().any(Ty::is_null))
-    }
-
-    pub fn strip_null(&self) -> Ty<N> {
-        match self {
-            Ty::Union(members) => {
-                let non_null: Box<[Ty<N>]> =
-                    members.iter().filter(|m| !m.is_null()).cloned().collect();
-                match non_null.len() {
-                    0 => self.clone(),
-                    1 => non_null.into_iter().next().expect("len checked"),
-                    _ => Ty::Union(non_null),
-                }
-            }
-            _ => self.clone(),
-        }
     }
 
     #[must_use]
@@ -427,8 +349,7 @@ impl<N: Clone + PartialEq> Ty<N> {
                 Ty::from_primitive(PrimitiveType::from_literal(&lit))
             }
             Ty::Union(members) => {
-                let widened: Vec<Ty<N>> = members.into_iter().map(Ty::widen_fresh).collect();
-                dedup_and_collapse(widened)
+                Ty::union(members.into_iter().map(Ty::widen_fresh)).flatten_union()
             }
             Ty::List(inner) => Ty::List(Box::new((*inner).widen_fresh())),
             Ty::Map { key: k, value: v } => Ty::Map {
@@ -442,18 +363,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             Ty::Tuple(elements) => Ty::Tuple(elements.into_iter().map(Ty::widen_fresh).collect()),
             other => other,
         }
-    }
-
-    pub fn list(inner: Ty<N>) -> Self {
-        Ty::List(Box::new(inner))
-    }
-
-    pub fn union(members: impl IntoIterator<Item = Ty<N>>) -> Self {
-        Ty::Union(members.into_iter().collect())
-    }
-
-    pub fn unknown() -> Self {
-        Ty::Unknown
     }
 
     pub fn type_var(name: &str) -> Self {
@@ -470,81 +379,9 @@ impl<N: Clone + PartialEq> Ty<N> {
             _ => None,
         }
     }
-
-    pub fn resource() -> Self {
-        Ty::Resource
-    }
-
-    pub fn prompt_ast() -> Self {
-        Ty::PromptAst
-    }
-
-    pub fn type_type() -> Self {
-        Ty::Type
-    }
 }
 
 impl<N: Clone> LoweringTy<N> {
-    pub fn int() -> Self {
-        LoweringTy::Int
-    }
-
-    pub fn float() -> Self {
-        LoweringTy::Float
-    }
-
-    pub fn string() -> Self {
-        LoweringTy::String
-    }
-
-    pub fn bool() -> Self {
-        LoweringTy::Bool
-    }
-
-    pub fn null() -> Self {
-        LoweringTy::Null
-    }
-
-    pub fn never() -> Self {
-        LoweringTy::Never
-    }
-
-    pub fn error() -> Self {
-        LoweringTy::Error
-    }
-
-    pub fn infer() -> Self {
-        LoweringTy::Infer
-    }
-
-    pub fn list(inner: LoweringTy<N>) -> Self {
-        LoweringTy::List(Box::new(inner))
-    }
-
-    pub fn union(members: impl IntoIterator<Item = LoweringTy<N>>) -> Self {
-        LoweringTy::Union(members.into_iter().collect())
-    }
-
-    pub fn optional(inner: LoweringTy<N>) -> Self {
-        match inner {
-            LoweringTy::Union(members) => {
-                if members.iter().any(LoweringTy::is_null) {
-                    LoweringTy::Union(members)
-                } else {
-                    let mut members = members.into_vec();
-                    members.push(LoweringTy::null());
-                    LoweringTy::Union(members.into())
-                }
-            }
-            n @ LoweringTy::Null => n,
-            other => LoweringTy::Union(Box::new([other, LoweringTy::null()])),
-        }
-    }
-
-    pub fn is_null(&self) -> bool {
-        matches!(self, LoweringTy::Null)
-    }
-
     pub fn any_node(&self, pred: &mut impl FnMut(&LoweringTy<N>) -> bool) -> bool {
         if pred(self) {
             return true;
