@@ -613,23 +613,27 @@ pub struct WorkerRuntimeHeader {
     /// Not GC-traced: a [`TypeObject`] is not a GC object. Every one lives, unmoved and
     /// unchanged, until the heap drops (interned, in a package arena, or a sentinel), and the
     /// heap outlives this worker, so an address names one type for as long as the entry lives.
-    pub type_template_cache: FxHashMap<Box<[usize]>, ThinPtr<TypeObject>>,
-    /// What `resolve_virtual_trampoline` resolved: by the program's address, the interface,
-    /// method and frame capacity, the receiver's class and the address of each receiver
-    /// and interface type argument, the entry point and the address of each frame type
-    /// argument it wrote.
+    pub type_template_cache: std::cell::RefCell<FxHashMap<Box<[usize]>, ThinPtr<TypeObject>>>,
+    /// What interface lookups resolved. For `resolve_virtual_trampoline`: by the
+    /// program's address, the interface, method and frame capacity, the receiver's class
+    /// and the address of each receiver and interface type argument, the entry point and
+    /// the address of each frame type argument it wrote. Interface fields, custom hooks
+    /// and interface type tests use the same map, with a tag in the method's word and
+    /// their answer as the entry.
     ///
     /// Not GC-traced: classes, interfaces and functions live in package arenas, and a
     /// [`TypeObject`] is not a GC object (interned, in a package arena, or a sentinel). Every
     /// one lives, unmoved and unchanged, until the heap drops, and the heap outlives this
     /// worker, so an address names one object for as long as the entry lives.
-    pub virtual_cache: FxHashMap<Box<[usize]>, VirtualCacheEntry>,
+    pub virtual_cache: std::cell::RefCell<FxHashMap<Box<[usize]>, VirtualCacheEntry>>,
     /// The package registry's epoch the caches above were filled under. Both read impl
     /// rules, so a package that loads makes them stale.
-    pub cache_epoch: u64,
+    pub cache_epoch: std::cell::Cell<u64>,
 }
 
 pub struct VirtualCacheEntry {
+    /// The entry point the call resolved to, the slot of an interface field, or
+    /// the custom structural hook (`0` for none).
     pub entry: usize,
     pub frame: Box<[usize]>,
 }
@@ -845,9 +849,9 @@ impl OSWorker {
             stack_floor: AbiUsize::ZERO,
             call_args: Vec::new(),
             direct_task_id: 0,
-            type_template_cache: FxHashMap::default(),
-            virtual_cache: FxHashMap::default(),
-            cache_epoch: 0,
+            type_template_cache: std::cell::RefCell::default(),
+            virtual_cache: std::cell::RefCell::default(),
+            cache_epoch: std::cell::Cell::new(0),
         };
         (heap, safepoint, ext)
     }

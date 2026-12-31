@@ -4093,6 +4093,17 @@ pub unsafe fn is_type(w: &mut OSWorker, val: Value, ty: *const TypeObject) -> bo
         return false;
     }
     let realized = unsafe { &(*ty).ty };
+    // Whether an instance is of an interface or union depends on its type alone.
+    if matches!(realized, RealizedTy::Interface(..) | RealizedTy::Union(_))
+        && unsafe { value_layout(val) } == Some(ObjectLayout::Instance)
+        && let Some(target) = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(ty.cast()) }
+    {
+        return unsafe {
+            cached_resolution(w, val, target, (ptr::null(), 0), TYPE_TEST_MEMBER, |w| {
+                Some(usize::from(is_type_realized(w, val, realized)))
+            })
+        } == Some(1);
+    }
     unsafe { is_type_realized(w, val, realized) }
 }
 
@@ -4409,7 +4420,7 @@ pub unsafe fn resolve_virtual_trampoline(
                 iface_ptr,
                 iface_type_args,
                 n_iface_args,
-                method_idx,
+                method_idx as usize,
                 type_arg_cap,
                 &mut key,
             )
@@ -4418,7 +4429,8 @@ pub unsafe fn resolve_virtual_trampoline(
     };
     drop_stale_caches(w);
     if let Some(len) = key_len
-        && let Some(VirtualCacheEntry { entry, frame }) = w.ext.virtual_cache.get(&key[..len])
+        && let Some(VirtualCacheEntry { entry, frame }) =
+            w.ext.virtual_cache.borrow().get(&key[..len])
     {
         for (i, &ty) in frame.iter().enumerate() {
             let ty =
@@ -4506,17 +4518,7 @@ unsafe fn resolve_virtual_miss(
             })
             .collect();
         if let Some(frame) = frame {
-            let cache = &mut w.ext.virtual_cache;
-            if cache.len() >= VIRTUAL_CACHE_LIMIT {
-                cache.clear();
-            }
-            cache.insert(
-                key.into(),
-                VirtualCacheEntry {
-                    entry: entry as usize,
-                    frame,
-                },
-            );
+            remember_resolution(w, key, entry as usize, frame);
         }
     }
     entry
@@ -4526,30 +4528,94 @@ unsafe fn resolve_virtual_miss(
 /// filled, on any worker. The registry bumps its epoch after it extends a rule
 /// table, so an entry read from the old rules is dropped here.
 #[inline]
-fn drop_stale_caches(w: &mut OSWorker) {
+fn drop_stale_caches(w: &OSWorker) {
     let epoch =
         crate::reflect::program_of(w).map_or(0, |p| p.dynamic_packages().virtual_cache_epoch());
-    if w.ext.cache_epoch != epoch {
-        w.ext.cache_epoch = epoch;
-        w.ext.virtual_cache.clear();
-        w.ext.type_template_cache.clear();
+    if w.ext.cache_epoch.replace(epoch) != epoch {
+        w.ext.virtual_cache.borrow_mut().clear();
+        w.ext.type_template_cache.borrow_mut().clear();
+    }
+}
+
+fn remember_resolution(w: &OSWorker, key: &[usize], entry: usize, frame: Box<[usize]>) {
+    let mut cache = w.ext.virtual_cache.borrow_mut();
+    if cache.len() >= VIRTUAL_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(key.into(), VirtualCacheEntry { entry, frame });
+}
+
+/// Set in a cache key's member word when the member is an interface field.
+const FIELD_MEMBER: usize = 1 << 29;
+/// Set in a cache key's member word when the entry is the custom hook, if any.
+const CUSTOM_HOOK_MEMBER: usize = 1 << 30;
+/// Set in a cache key's member word when the entry answers a type test against the
+/// `TypeObject` keyed in place of the interface.
+const TYPE_TEST_MEMBER: usize = 1 << 31;
+
+/// `resolve()`, remembered by the receiver's type, `iface`, its arguments and `member`.
+/// `None` is not remembered.
+unsafe fn cached_resolution(
+    w: &mut OSWorker,
+    receiver: Value,
+    iface: ThinPtr<InterfaceObject>,
+    iface_args: (*const Value, usize),
+    member: usize,
+    resolve: impl FnOnce(&mut OSWorker) -> Option<usize>,
+) -> Option<usize> {
+    match unsafe { look_up_resolution(w, receiver, iface, iface_args, member) } {
+        Lookup::Hit(entry) => Some(entry),
+        Lookup::Miss(key) => {
+            let entry = resolve(w)?;
+            if let Some((key, len)) = key {
+                remember_resolution(w, &key[..len], entry, Box::default());
+            }
+            Some(entry)
+        }
+    }
+}
+
+enum Lookup {
+    Hit(usize),
+    /// The key and its length to remember the answer under, if it can be cached.
+    Miss(Option<([usize; VIRTUAL_CACHE_KEY_WORDS], usize)>),
+}
+
+unsafe fn look_up_resolution(
+    w: &OSWorker,
+    receiver: Value,
+    iface: ThinPtr<InterfaceObject>,
+    (args, n_args): (*const Value, usize),
+    member: usize,
+) -> Lookup {
+    let mut key = [0; VIRTUAL_CACHE_KEY_WORDS];
+    let Some(len) =
+        (unsafe { virtual_cache_key(w, receiver, iface, args, n_args, member, 0, &mut key) })
+    else {
+        return Lookup::Miss(None);
+    };
+    drop_stale_caches(w);
+    match w.ext.virtual_cache.borrow().get(&key[..len]) {
+        Some(hit) => Lookup::Hit(hit.entry),
+        None => Lookup::Miss(Some((key, len))),
     }
 }
 
 /// The most words a [`resolve_virtual_trampoline`] cache key holds: the
-/// program, interface, method and capacity, then the receiver and interface
-/// type arguments.
+/// program, interface, member (a method, or a `*_MEMBER` tag) and capacity, then
+/// the receiver and interface type arguments.
 const VIRTUAL_CACHE_KEY_WORDS: usize = 16;
 /// The most resolutions a worker caches; past it the cache starts over.
 const VIRTUAL_CACHE_LIMIT: usize = 4096;
 
 /// Writes the cache key of a virtual call into `key` and returns its length,
-/// when the receiver's type is a primitive, a class,
-/// an array or a map, and every type argument it carries and every interface
+/// when the receiver's type is a primitive, a class, an enum, a tuple, an array
+/// or a map, and every type argument it carries and every interface
 /// type argument is a type object. The receiver part is [`PRIMITIVE_RECEIVER`]
 /// and the primitive's sentinel type, or the class's address followed by the
 /// type objects in the instance's type-argument slots, or [`ARRAY_RECEIVER`]
-/// and the element type, or [`MAP_RECEIVER`] and the key and value types:
+/// and the element type, or [`MAP_RECEIVER`] and the key and value types, or
+/// [`TUPLE_RECEIVER`], the length and the slot types, or the enum's address:
 /// everything `value_concrete_ty` and the frame fill read from the receiver.
 ///
 /// A primitive receiver (`null`, `bool`, `int`, `float`, a string, a
@@ -4565,7 +4631,7 @@ unsafe fn virtual_cache_key(
     iface: ThinPtr<InterfaceObject>,
     iface_type_args: *const Value,
     n_iface_args: usize,
-    method_idx: u32,
+    member: usize,
     type_arg_cap: usize,
     key: &mut [usize; VIRTUAL_CACHE_KEY_WORDS],
 ) -> Option<usize> {
@@ -4588,6 +4654,34 @@ unsafe fn virtual_cache_key(
             for i in 0..usize::from(*inst_ref.type_args()) {
                 let arg = unsafe { (*slots.add(i)).get_relaxed() };
                 push(crate::reflect::type_val_to_ptr(arg)?.addr().as_ptr() as usize)?;
+            }
+        }
+        Some(ObjectLayout::EnumVariant) => {
+            push(
+                unsafe { (*raw.cast::<EnumVariantObject>()).owner }
+                    .addr()
+                    .as_ptr() as usize,
+            )?;
+        }
+        Some(ObjectLayout::RustInstance) => {
+            let ri = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let ri_ref = unsafe { ri.as_ref() };
+            push(ri_ref.class().addr().as_ptr() as usize)?;
+            for slot in ri_ref.slots() {
+                push(slot.addr().as_ptr() as usize)?;
+            }
+        }
+        Some(ObjectLayout::Tuple) => {
+            let tup =
+                unsafe { ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            let len = unsafe { *tup.as_ref().len() } as usize;
+            push(TUPLE_RECEIVER)?;
+            push(len)?;
+            let slots = unsafe { tuple_data_ptr(raw) };
+            for i in 0..len {
+                push(unsafe { (*slots.add(i)).ty }.addr().as_ptr() as usize)?;
             }
         }
         Some(ObjectLayout::Array) => {
@@ -4613,7 +4707,7 @@ unsafe fn virtual_cache_key(
     }
     key[0] = w.runtime().static_program() as usize;
     key[1] = iface.addr().as_ptr() as usize;
-    key[2] = method_idx as usize;
+    key[2] = member;
     key[3] = type_arg_cap;
     Some(len)
 }
@@ -4622,6 +4716,9 @@ unsafe fn virtual_cache_key(
 /// receiver has its class's address (never this small).
 const ARRAY_RECEIVER: usize = 1;
 const MAP_RECEIVER: usize = 2;
+/// Stands for a tuple receiver in a virtual-call cache key; its length and slot
+/// types follow.
+const TUPLE_RECEIVER: usize = 4;
 const PRIMITIVE_RECEIVER: usize = 3;
 
 #[allow(clippy::too_many_arguments)]
@@ -4680,24 +4777,15 @@ unsafe fn resolve_virtual_uncached(
     entry.cast::<c_void>()
 }
 
-unsafe fn resolve_virtual_field_slot(
+/// The slot `field_idx` of `iface` is on `receiver`'s class.
+unsafe fn resolve_field_link(
     w: &mut OSWorker,
     receiver: Value,
-    iface: Option<ThinPtr<InterfaceObject>>,
+    iface_ptr: ThinPtr<InterfaceObject>,
     iface_type_args: *const Value,
     n_iface_args: usize,
     field_idx: u32,
-) -> Option<(*mut u8, usize)> {
-    if unsafe { value_layout(receiver) } != Some(ObjectLayout::Instance) {
-        w.throw_panic(RtPanic::UserPanic(
-            "VirtualFieldError: receiver is not a class instance",
-        ));
-        return None;
-    }
-    let Some(iface_ptr) = iface else {
-        w.throw_panic(RtPanic::UserPanic("VirtualFieldError: null interface"));
-        return None;
-    };
+) -> Option<usize> {
     let Some(self_ty) = crate::reflect::value_concrete_ty(w, receiver) else {
         w.throw_panic(RtPanic::UserPanic(
             "VirtualFieldError: receiver does not implement interface",
@@ -4739,7 +4827,43 @@ unsafe fn resolve_virtual_field_slot(
         });
         return None;
     };
-    let slot_idx = slot.raw() as usize;
+    Some(slot.raw() as usize)
+}
+
+/// Reads an interface field from `receiver` via `iface`'s rule `field_links`.
+unsafe fn resolve_virtual_field_slot(
+    w: &mut OSWorker,
+    receiver: Value,
+    iface: Option<ThinPtr<InterfaceObject>>,
+    iface_type_args: *const Value,
+    n_iface_args: usize,
+    field_idx: u32,
+) -> Option<(*mut u8, usize)> {
+    if unsafe { value_layout(receiver) } != Some(ObjectLayout::Instance) {
+        w.throw_panic(RtPanic::UserPanic(
+            "VirtualFieldError: receiver is not a class instance",
+        ));
+        return None;
+    }
+    let Some(iface_ptr) = iface else {
+        w.throw_panic(RtPanic::UserPanic("VirtualFieldError: null interface"));
+        return None;
+    };
+    let args = if iface_type_args.is_null() {
+        0
+    } else {
+        n_iface_args
+    };
+    let slot_idx = unsafe {
+        cached_resolution(
+            w,
+            receiver,
+            iface_ptr,
+            (iface_type_args, args),
+            field_idx as usize | FIELD_MEMBER,
+            |w| resolve_field_link(w, receiver, iface_ptr, iface_type_args, args, field_idx),
+        )
+    }?;
     let raw = value_as_raw_ptr(receiver);
     let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
     let inst_ref = unsafe { inst.as_ref() };
@@ -8028,6 +8152,28 @@ pub(crate) unsafe fn resolve_custom_interface_method(
     method_idx: usize,
 ) -> Option<*const c_void> {
     let iface_ptr = iface?;
+    let member = method_idx | CUSTOM_HOOK_MEMBER;
+    let entry = match unsafe { look_up_resolution(w, val, iface_ptr, (ptr::null(), 0), member) } {
+        Lookup::Hit(entry) => entry,
+        Lookup::Miss(key) => {
+            let found = unsafe { find_custom_interface_method(w, val, iface, method_idx) }
+                .map_or(0, |f| f as usize);
+            if let Some((key, len)) = key {
+                remember_resolution(w, &key[..len], found, Box::default());
+            }
+            found
+        }
+    };
+    (entry != 0).then_some(entry as *const c_void)
+}
+
+unsafe fn find_custom_interface_method(
+    w: &OSWorker,
+    val: Value,
+    iface: Option<ThinPtr<InterfaceObject>>,
+    method_idx: usize,
+) -> Option<*const c_void> {
+    let iface_ptr = iface?;
     let rule_ptr = unsafe { resolve_interface_rule(w, val, iface_ptr) }?;
     let rule = unsafe { &*rule_ptr };
     let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
@@ -9027,7 +9173,7 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
     // `key` has room for the arguments only when the result is cacheable.
     let key = cacheable.then(|| &key[..2 + ntypeargs]);
     if let Some(key) = key
-        && let Some(&ty) = w.ext.type_template_cache.get(key)
+        && let Some(&ty) = w.ext.type_template_cache.borrow().get(key)
     {
         if !out.is_null() {
             unsafe { *out = type_obj_val(ty) };
@@ -9054,7 +9200,7 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
         .unwrap_or(RealizedTy::Unknown);
     let ty = w.alloc_type(None, realized);
     if let Some(key) = key {
-        let cache = &mut w.ext.type_template_cache;
+        let mut cache = w.ext.type_template_cache.borrow_mut();
         if cache.len() >= TYPE_TEMPLATE_CACHE_LIMIT {
             cache.clear();
         }

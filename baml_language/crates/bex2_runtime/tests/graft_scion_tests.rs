@@ -1487,7 +1487,7 @@ fn a_package_load_invalidates_a_worker_that_reuses_a_freed_workers_address() {
 
     // No legal package changes an answer the host already has, so make the
     // remembered one wrong: only a cleared cache gives the right one again.
-    let cache = &mut second.worker.ext.virtual_cache;
+    let cache = second.worker.ext.virtual_cache.get_mut();
     assert_eq!(cache.len(), 1);
     for remembered in cache.values_mut() {
         remembered.entry = dummy_method_fn as *const c_void as usize;
