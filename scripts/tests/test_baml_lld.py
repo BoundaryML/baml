@@ -129,6 +129,32 @@ class BamlLldTests(unittest.TestCase):
         ).stdout.strip()  # fmt: skip
         self.assertEqual(name, "baml-lld-aarch64-linux")
 
+    def test_licenses_name_what_each_platform_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            support = work / "llvm" / "llvm" / "lib" / "Support"
+            for path in (
+                support.parents[1] / "LICENSE.TXT", support / "COPYRIGHT.regex", support / "BLAKE3" / "LICENSE",
+                work / "zlib" / "LICENSE", work / "zstd" / "LICENSE", work / "mimalloc" / "LICENSE",
+            ):  # fmt: skip
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("license")
+            for name in ("regstrlcpy.c", "xxhash.cpp", "ConvertUTF.cpp"):
+                (support / name).write_text("/* Copyright */")
+            (support / "rpmalloc").mkdir()
+            (support / "rpmalloc" / "README.md").write_text("# rpmalloc\nfast\n\n# License\n\nfree software\n")
+            titles = {}
+            for target in ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"):
+                tool.write_licenses(target, work, Path(tmp) / target)
+                text = (Path(tmp) / target / "licenses" / "baml-lld.txt").read_text()
+                titles[target] = re.findall(r"={78}\n(.+)\n={78}", text)
+                self.assertNotIn("fast", text)
+        linux, mac, windows = titles.values()
+        self.assertIn("libc++", linux[0])
+        self.assertEqual(linux[-2:], ["mimalloc", "musl libc"])
+        self.assertEqual(mac[0], "LLVM and lld")
+        self.assertEqual(windows, [*mac, "rpmalloc (LLVMSupport)"])
+
     def test_llvm_can_read_the_pinned_rustc_bitcode(self):
         # rustc 1.100.1 embeds LLVM 23.1.5. Bump both together.
         channel = re.search(
