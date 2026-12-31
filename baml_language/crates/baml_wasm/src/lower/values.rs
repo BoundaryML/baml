@@ -1,5 +1,3 @@
-//! Operands, constants, rvalues, operators, and type tests.
-
 use baml_bcu::{
     FuncId as MirFuncId, LocalTypeDecl, TypeDefId,
     mir::{
@@ -37,9 +35,6 @@ fn tt(t: TruncatedTypeTag) -> i32 {
 }
 
 impl FnCx<'_, '_> {
-    // ---- static tables ----
-
-    /// Pushes the `i32` pointer in slot `idx` of static table segment `table`.
     pub(crate) fn push_table_ptr(&mut self, table: DataSegId, idx: usize) {
         self.inst(Inst::DataAddr {
             segment: table,
@@ -285,7 +280,6 @@ impl FnCx<'_, '_> {
         self.type_val(&TypeKey::Unknown)
     }
 
-    /// The `RawFunctionObject` of `fid`, if it has one.
     pub(crate) fn raw_func_ptr(&mut self, fid: MirFuncId) -> Option<LocalId> {
         if let Some(sc_cell) = &self.m.scion {
             let (local_alloc, foreign_slot) = {
@@ -357,7 +351,6 @@ impl FnCx<'_, '_> {
         Ok(self.ptr_val(TAG_OBJ_STRING.raw()))
     }
 
-    /// Relocatable address operand for raw byte blob `bytes` (registered in `reach`).
     pub(crate) fn raw_bytes_operand(&mut self, bytes: &[u8]) -> R<Operand> {
         let Some(idx) = self.m.reach.raw_bytes.get(bytes) else {
             return Err(self.unsupported("RawBytes", "byte blob not registered in reach"));
@@ -371,8 +364,6 @@ impl FnCx<'_, '_> {
             offset: 0,
         })
     }
-
-    // ---- operands ----
 
     pub(crate) fn lower_operand(&mut self, op: &MOp) -> R<ValueLocal> {
         match op {
@@ -418,7 +409,6 @@ impl FnCx<'_, '_> {
         Ok(self.pop_f64())
     }
 
-    /// Truthiness of an operand as an `i32` 0/1 local.
     pub(crate) fn eval_bool(&mut self, op: &MOp) -> R<LocalId> {
         match op {
             MOp::Constant(Constant::Bool(b)) => self.i32c(i32::from(*b)),
@@ -575,8 +565,6 @@ impl FnCx<'_, '_> {
             }
         })
     }
-
-    // ---- rvalues ----
 
     #[allow(clippy::too_many_lines)]
     pub(crate) fn lower_rvalue(&mut self, rv: &Rvalue, dest: Option<&Place>) -> R<Val> {
@@ -946,11 +934,6 @@ impl FnCx<'_, '_> {
         })
     }
 
-    /// Allocates an array initialized with `vals`.
-    ///
-    /// For non-empty literals fitting in the nursery TLAB (and not in
-    /// `RuntimeProfile::Checked`), bump-allocates both `ArrayObject` and
-    /// `ArrayStorageObject` inline with zero runtime calls or write barriers.
     pub(crate) fn alloc_array_with(
         &mut self,
         elem_ty: ValueLocal,
@@ -1003,7 +986,6 @@ impl FnCx<'_, '_> {
             self.i(I::I32Add);
             self.set(st_raw);
 
-            // Initialize ArrayStorageObject at st_raw: header, capacity, inline elements.
             self.get(st_raw);
             self.i64c(i64::from(ObjectLayout::ArrayStorage as u8));
             self.i(I::I64Store(mem(0, 3)));
@@ -1018,7 +1000,6 @@ impl FnCx<'_, '_> {
                 );
             }
 
-            // Initialize ArrayObject at arr_raw: header, elem_ty, len, storage ptr.
             let ep = self.derived_ptr(elem_ty);
             self.get(arr_raw);
             self.i64c(i64::from(ObjectLayout::Array as u8));
@@ -1075,10 +1056,6 @@ impl FnCx<'_, '_> {
         Ok(arr)
     }
 
-    // ---- operators ----
-
-    /// Emits a runtime trap and transfers the exception; continues in a new
-    /// (unreachable-from-here) block.
     fn trap(&mut self, trap: RtTrap, a0: LocalId, a1: Operand) {
         let _ = self.rt_nocheck(
             RtImport::Trap,
@@ -1385,7 +1362,6 @@ impl FnCx<'_, '_> {
         }
     }
 
-    /// Pushes `ord <op> 0` for an `i64` ordering.
     fn cmp_ord(&mut self, ord: LocalId, op: BinOp) {
         self.get(ord);
         self.i64c(0);
@@ -1399,7 +1375,6 @@ impl FnCx<'_, '_> {
         });
     }
 
-    /// Truthiness of a value (`i32` local).
     pub(crate) fn truthy(&mut self, v: ValueLocal, operand: &MOp) -> LocalId {
         let known = match operand {
             MOp::Constant(Constant::Bool(_) | Constant::Int(_)) => Some(RuntimeTy::Int),
@@ -1541,9 +1516,6 @@ impl FnCx<'_, '_> {
         }
     }
 
-    // ---- type tags and tests ----
-
-    /// The `baml_type::typetag` of any value.
     pub(crate) fn type_tag_i64(&mut self, v: ValueLocal) -> LocalId {
         let res = self.new_i64();
         let tid = self.new_i32();
@@ -1640,7 +1612,6 @@ impl FnCx<'_, '_> {
         res
     }
 
-    /// Materializes a type template as a `TYPE` value.
     pub(crate) fn eval_ty_template_val(
         &mut self,
         tmpl: &TyTemplate,
@@ -1663,8 +1634,6 @@ impl FnCx<'_, '_> {
         self.eval_compound_ty_template(tmpl, &type_args)
     }
 
-    /// The type that `tmpl`, from the signature of a callee, stands for in a
-    /// call with `type_args`.
     pub(crate) fn eval_callee_ty_template(
         &mut self,
         tmpl: &TyTemplate,
@@ -1714,8 +1683,6 @@ impl FnCx<'_, '_> {
         Ok(self.type_val(&key))
     }
 
-    /// Inline check that `v` is a live heap object whose `ObjectHeader::layout`
-    /// is one of `layouts` (zero runtime call, avoiding `baml_rt_is_type`).
     fn inline_layout_test(&mut self, v: ValueLocal, layouts: &[ObjectLayout]) -> LocalId {
         let res = self.new_i32();
         let obj_bb = self.block();
@@ -1723,7 +1690,6 @@ impl FnCx<'_, '_> {
 
         self.i32c(0);
         self.set(res);
-        // `is_object`: `(header as u32) > OMITTED` and `payload != 0`.
         self.get(v.header);
         self.i(I::I32WrapI64);
         self.i32c(tt(TruncatedTypeTag::OMITTED));
@@ -1760,7 +1726,6 @@ impl FnCx<'_, '_> {
         res
     }
 
-    /// A type test as an `i32` local.
     pub(crate) fn type_test(&mut self, v: ValueLocal, test: &TypeTest) -> R<LocalId> {
         if let TypeTest::Template(tmpl) = test {
             let expected = match tmpl {
@@ -1824,7 +1789,6 @@ impl FnCx<'_, '_> {
         Ok(self.rt_inline(RtImport::IsType, &[A::W, A::V(v), A::P(ty)])[0])
     }
 
-    /// `len` of an array, map, tuple, bytes, or string.
     pub(crate) fn len_i64(&mut self, v: ValueLocal) -> LocalId {
         let res = self.new_i64();
         let layout = self.new_i32();
@@ -1885,8 +1849,6 @@ impl FnCx<'_, '_> {
 }
 
 impl FnCx<'_, '_> {
-    /// `MakeClosure`: `baml_rt_alloc_closure(trampoline, raw_fn, 0, type
-    /// args, captures)`.
     fn make_closure(
         &mut self,
         lambda_idx: usize,

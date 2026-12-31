@@ -43,10 +43,6 @@ use baml_lsp::{GlobalState, OwnerEvent, discovery::NativeFs, executor::Executors
 
 use crate::lsp_runtime::{LspRuntime, SubmitResult};
 
-// ---------------------------------------------------------------------------
-// Bounded outbound frames: no transport hides an unbounded writer queue
-// ---------------------------------------------------------------------------
-
 const OUTBOUND_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_OUTBOUND_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
@@ -114,7 +110,6 @@ impl OutboundBudget {
         self.try_reserve(bytes)
     }
 
-    /// Raw pre-built JSON (transport-level null-ID protocol errors).
     fn try_raw(self: &Arc<Self>, value: &serde_json::Value) -> Option<OutboundFrame> {
         let bytes = serde_json::to_vec(value).ok()?;
         self.try_reserve(bytes).ok()
@@ -171,10 +166,6 @@ fn write_frame(output: &mut impl Write, frame: &OutboundFrame) -> std::io::Resul
     output.write_all(frame.bytes())?;
     output.flush()
 }
-
-// ---------------------------------------------------------------------------
-// Bounded stdio framing: the transport adapter only parses and frames
-// ---------------------------------------------------------------------------
 
 /// Per-message body cap. Larger than every ingress class budget, so any frame
 /// that passes here is judged (and, if needed, rejected per-message) by the
@@ -262,7 +253,6 @@ fn read_lsp_message(
         }
         read_any_header = true;
         let Some(line) = header.strip_suffix("\r\n") else {
-            // Either malformed framing or the header cap truncated mid-line.
             return Err(StdioReadError::Framing(if remaining_header_bytes == 0 {
                 format!("LSP header block exceeds {MAX_STDIO_HEADER_BYTES} bytes")
             } else {
@@ -287,9 +277,6 @@ fn read_lsp_message(
     let content_length = content_length
         .ok_or_else(|| StdioReadError::Framing("missing Content-Length".to_string()))?;
     if content_length > MAX_STDIO_FRAME_BYTES {
-        // Consume the body in bounded chunks so the next frame parses from a
-        // clean boundary; the caller answers with a per-message error and the
-        // session survives.
         discard_exact(input, content_length)?;
         return Err(StdioReadError::OversizedBody { content_length });
     }
@@ -319,10 +306,6 @@ fn discard_exact(input: &mut impl BufRead, mut remaining: usize) -> Result<(), S
 pub fn version() -> &'static str {
     baml_version::CANONICAL_VERSION
 }
-
-// ---------------------------------------------------------------------------
-// Bootstrap
-// ---------------------------------------------------------------------------
 
 /// Locate legacy stdlib files so incoming file URIs can alias embedded sources.
 /// Uses the build-time `baml_std/` checkout. Clients can override this through
@@ -386,8 +369,6 @@ pub fn run_server(
     state.set_macro_expander(macros);
     let runtime = LspRuntime::new(state)?;
 
-    // Outbound LSP frames: bounded and charged against one process budget;
-    // there is no unbounded writer queue. A writer thread drains them to stdout.
     let (writer_tx, writer_rx) = crossbeam_channel::bounded::<OutboundFrame>(512);
     let writer_tx = Arc::new(writer_tx);
     let writer_budget = OutboundBudget::new();
@@ -414,7 +395,6 @@ pub fn run_server(
     run_stdio_loop(&runtime, &writer_tx, &writer_budget, writer_rx, &lsp_sender)
 }
 
-/// The stdio session and its read loop: the editor drives the process here.
 fn run_stdio_loop(
     runtime: &Arc<LspRuntime>,
     writer_tx: &Arc<crossbeam_channel::Sender<OutboundFrame>>,
@@ -436,7 +416,6 @@ fn run_stdio_loop(
         .open_session(stdio_sink, stdio_close, None)
         .session_id;
 
-    // Spawn the stdout writer thread.
     std::thread::Builder::new()
         .name("lsp-stdout-writer".into())
         .spawn(move || {
@@ -449,9 +428,6 @@ fn run_stdio_loop(
             }
         })?;
 
-    // Main thread: bounded framing (capped headers, per-message body
-    // rejection) feeding the shared ingress runtime. Lifecycle — including
-    // shutdown/exit — is owned by the scheduler; no transport shortcuts.
     let stdin = std::io::stdin();
     let mut stdin = stdin.lock();
 
@@ -522,8 +498,6 @@ fn run_stdio_loop(
     runtime.close_session(stdio_session);
 
     if abnormal_exit {
-        // Lifecycle rule: `exit` before a completed shutdown is an abnormal
-        // termination (nonzero for stdio).
         anyhow::bail!("LSP client sent exit before completing shutdown");
     }
 
@@ -580,8 +554,6 @@ mod tests {
         ));
     }
 
-    /// Defect containment: an unbounded header line (no CRLF ever) must fail
-    /// at the header cap instead of growing an unbounded String.
     #[test]
     fn stdio_header_block_is_capped() {
         let mut endless = std::io::Cursor::new(vec![b'X'; 64 * 1024]);
@@ -591,7 +563,6 @@ mod tests {
         };
         assert!(message.contains("header block exceeds"), "{message}");
 
-        // Many small headers also hit the cap.
         let mut headers = String::new();
         for index in 0..2000 {
             std::fmt::Write::write_fmt(&mut headers, format_args!("X-Filler-{index}: value\r\n"))
@@ -605,8 +576,6 @@ mod tests {
         ));
     }
 
-    /// Defect containment: an oversized body is discarded in bounded chunks
-    /// and reading continues with the next frame — the session stays alive.
     #[test]
     fn oversized_stdio_body_is_recoverable_per_message() {
         let huge_length = MAX_STDIO_FRAME_BYTES + 1;
@@ -621,7 +590,6 @@ mod tests {
             read_lsp_message(&mut input),
             Err(StdioReadError::OversizedBody { content_length }) if content_length == huge_length
         ));
-        // The stream is still in sync: the next frame parses normally.
         let Ok(Some(lsp_server::Message::Request(request))) = read_lsp_message(&mut input) else {
             panic!("the frame after an oversized body must parse");
         };
@@ -641,11 +609,9 @@ mod tests {
             .unwrap();
         let used_with_one = budget.used.load(std::sync::atomic::Ordering::Acquire);
         assert_eq!(used_with_one, frame.bytes().len());
-        // Serialized once, with the jsonrpc member included.
         let value: serde_json::Value = serde_json::from_slice(frame.bytes()).unwrap();
         assert_eq!(value["jsonrpc"], "2.0");
 
-        // Broadcast-style clones share the allocation and the charge.
         let clone = frame.clone();
         assert_eq!(
             budget.used.load(std::sync::atomic::Ordering::Acquire),

@@ -1,8 +1,3 @@
-//! Snapshot tests for `baml_compiler2_mir`.
-//!
-//! Each test creates a minimal DB, adds a `.baml` file, lowers all functions
-//! to MIR, and snapshots the pretty-printed output.
-
 mod escape;
 
 use std::fmt::Write;
@@ -27,7 +22,6 @@ fn make_db() -> ProjectDatabase {
     db
 }
 
-/// The rendered MIR of the user function `name`, out of [`render_mir`]'s output.
 fn function_mir<'a>(output: &'a str, name: &str) -> &'a str {
     output
         .split(&format!("fn user.{name}("))
@@ -46,7 +40,6 @@ fn is_structural_container_test(line: &str) -> bool {
             .any(|spelling| line.contains(spelling))
 }
 
-/// Lower all functions in a file to MIR and pretty-print them.
 fn render_mir(db: &ProjectDatabase, file: baml_base::SourceFile) -> String {
     // Dump in source order (by declaration span) — intrinsic and
     // salsa-enumeration-independent, matching the generated `test_04_5_mir`.
@@ -233,8 +226,6 @@ function append(source: int[]) -> int[] {
 }
 "#,
     );
-    // A statement or terminator that names the parameter `source`, local `_1`
-    // (and not `_10`, `_11`, ...). Its declaration is not a use.
     let mentions_source = |line: &str| {
         !line.trim_start().starts_with("let ")
             && line.match_indices("_1").any(|(at, _)| {
@@ -257,7 +248,6 @@ function append(source: int[]) -> int[] {
     ] {
         assert!(!merge.contains(other_read), "{other_read} in:\n{merge}");
     }
-    // `source` (`_1`) is an operand of that one call and of nothing else.
     let reads_of_source = merge.lines().filter(|line| mentions_source(line)).count();
     assert_eq!(reads_of_source, 1, "{merge}");
 
@@ -389,8 +379,6 @@ function ints(a: int, b: int, c: int) -> int { a + b + c }
             function_mir(&output, name)
         );
     }
-    // Every `+` of the chain is gone; the right operand of `grouped` is not
-    // on the chain and stays a two-operand `string_concat`.
     for name in ["template", "plus", "structural"] {
         assert!(
             !function_mir(&output, name).contains("string_concat "),
@@ -404,7 +392,6 @@ function ints(a: int, b: int, c: int) -> int { a + b + c }
         1,
         "{output}"
     );
-    // `"x" + "y"` folds to one constant, so `folded` joins two parts.
     assert!(
         function_mir(&output, "folded").contains("string_concat const \"xy\", "),
         "{output}"
@@ -424,8 +411,6 @@ function bound(it: baml.iter.Iterator<Item = unknown>) -> bool {
 function widened(it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
 "#,
     );
-    // Rendering verifies each function: a `next` written into a return place
-    // or a named local declared `unknown` is the program's `unknown`.
     for (name, destination) in [("tail", "_0"), ("returned", "_0"), ("bound", "_2")] {
         let mir = function_mir(&output, name);
         assert!(
@@ -433,7 +418,6 @@ function widened(it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
             "{name}:\n{mir}"
         );
     }
-    // An `int` element is held as what `next` returns, then widened.
     let widened = function_mir(&output, "widened");
     assert!(
         widened.contains("let _2: int | baml.iter.Done"),
@@ -461,7 +445,6 @@ function aliased(rows: Rows) -> int throws never {
 }
 "#,
     );
-    // No member's `iter` or `next` throws, so neither loop does.
     assert_no_diagnostic_errors(&db);
 }
 
@@ -495,7 +478,6 @@ function through_a_lambda(x: never) -> int {
 }
 "#,
     );
-    // No call passes a value of `never`, so neither body reads one.
     for function in ["probe", "through_a_lambda"] {
         let mir = function_mir(&mir, function);
         assert!(mir.contains("unreachable;"), "{mir}");
@@ -658,8 +640,6 @@ function roundtrip(value: int) -> bool {
 }
 "#,
     );
-    // An `int` renders through the primitive formatter rather than the
-    // structural renderer (no package can override how it renders).
     for native in [
         "_to_json_default",
         "_from_json_structural_default",
@@ -919,8 +899,6 @@ function f(result: Ok | Warn | Err) -> string {
 }
 "#,
     );
-    // Canonical rendering spells every package, the unnamed root under its
-    // stand-in label.
     assert!(output.contains(".value#0 as user.HasValue"), "{output}");
 }
 
@@ -1032,8 +1010,6 @@ fn generic_class_destructure_field_projection_uses_instantiated_type() {
         }
         "#,
     );
-    // The destructured field's local carries the field type at the
-    // instantiation the pattern names, `int`, not the declaration's `T`.
     let f_body = function_mir(&output, "f");
     assert!(
         f_body
@@ -1075,8 +1051,6 @@ fn json_container_arms_test_only_the_runtime_tag() {
 /// list member is `json[]`, so the `LIST` tag alone cannot prove `int[]`.
 #[test]
 fn element_specific_list_arms_stay_structural() {
-    // An `unknown` scrutinee may hold a list of any element type, so only an
-    // element-precise test tells an `int[]` from a `string[]`.
     let output = unchecked_mir_of(
         r#"
         function ints(value: unknown) -> int {
@@ -1142,7 +1116,6 @@ fn source_param_interface_dispatch_respects_shadowed_local_binding() {
         .nth(1)
         .and_then(|tail| tail.split("\nfn ").next())
         .unwrap_or(&output);
-    // The method is small enough that its call is replaced by its body.
     assert!(
         f_body.contains("[inlined user.Shadow.iter]"),
         "shadowed source parameter should dispatch to the local class method:\n{output}"
@@ -1153,9 +1126,6 @@ fn source_param_interface_dispatch_respects_shadowed_local_binding() {
     );
 }
 
-// ─── Phase 4: reflect.Type.of concrete types ─────────────────────────────────
-
-/// `reflect.Type.of<int[]>()` — concrete array type.
 #[test]
 fn reflect_type_of_array() {
     let output = unchecked_mir_of(
@@ -1168,10 +1138,6 @@ fn reflect_type_of_array() {
     mir_snapshot!("reflect_type_of_array", output);
 }
 
-// ─── Phase 5: reflect.Type.of with generic type params ───────────────────────
-
-/// `reflect.Type.of<T[]>()` — composite array wrapping a type-var.
-/// Should lower to `_N = load_type(Array(TypeArgRef(0)))`.
 #[test]
 fn reflect_type_of_array_of_typevar() {
     let output = unchecked_mir_of(
@@ -1184,9 +1150,6 @@ fn reflect_type_of_array_of_typevar() {
     mir_snapshot!("reflect_type_of_array_of_typevar", output);
 }
 
-/// A scoped runtime type is consumed from hir_ty's durable plan: bind the
-/// lexical slot once from the operand, then read the slot for the `let x: T`
-/// downcast, the generic call's type argument, and `is T`.
 #[test]
 fn runtime_type_plan_operations_are_explicit() {
     let output = checked_mir_of(
@@ -1239,9 +1202,6 @@ function guarded(t: reflect.Type) -> bool {
     );
 }
 
-/// A source-less callable keeps its symbolic package target all the way into
-/// MIR while runtime generic operands still come exclusively from the solved
-/// call plan.
 #[test]
 fn mounted_loc_free_runtime_call_target_is_explicit() {
     let mut library = make_db();
@@ -1279,13 +1239,6 @@ function f(t: reflect.Type, value: unknown) -> unknown {
     );
 }
 
-// ============================================================================
-// Array rest-pattern bindings (B-531)
-// ============================================================================
-
-/// `[let a, ..let r, let z]` projects the middle as
-/// `baml.Array.slice(xs, prefix_len, len - suffix_len)` behind a `len >= 2`
-/// guard.
 #[test]
 fn array_rest_binding_with_suffix_slices_middle() {
     let output = unchecked_mir_of(
@@ -1301,7 +1254,6 @@ fn array_rest_binding_with_suffix_slices_middle() {
     mir_snapshot!("array_rest_binding_with_suffix_slices_middle", output);
 }
 
-/// With no suffix the slice end is the array length directly; no subtraction.
 #[test]
 fn array_rest_binding_no_suffix_slices_to_len() {
     let output = unchecked_mir_of(
@@ -1317,9 +1269,6 @@ fn array_rest_binding_no_suffix_slices_to_len() {
     mir_snapshot!("array_rest_binding_no_suffix_slices_to_len", output);
 }
 
-/// `.._` binds nothing, so it must lower exactly like bare `..`: no
-/// `baml.Array.slice` call, no copied middle. This is a requirement on the
-/// ungated implementation, not a snapshot of current behavior.
 #[test]
 fn array_rest_wildcard_skips_slice_projection() {
     let output = unchecked_mir_of(

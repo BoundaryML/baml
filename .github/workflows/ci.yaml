@@ -30,27 +30,16 @@ jobs:
     name: "Determine changes"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=small..memory=low
     outputs:
-      # Flag that is raised when any code in baml_language is changed
       code: ${{ steps.check_code.outputs.changed }}
-      # Wrapper source, harness, installer, or build inputs require conformance.
       wrapper: ${{ steps.check_wrapper.outputs.changed }}
-      # Flag for lexer changes
       lexer: ${{ steps.check_lexer.outputs.changed }}
-      # Flag for parser changes
       parser: ${{ steps.check_parser.outputs.changed }}
-      # Flag for HIR changes
       hir: ${{ steps.check_hir.outputs.changed }}
-      # Flag for THIR changes
       thir: ${{ steps.check_thir.outputs.changed }}
-      # Flag for codegen changes
       codegen: ${{ steps.check_codegen.outputs.changed }}
-      # Docs example changes need the CLI, but not the full platform/SDK matrix.
       documentation_snippets: ${{ steps.check_documentation_snippets.outputs.changed }}
-      # Flag for typescript2 grammar changes
       grammar: ${{ steps.check_grammar.outputs.changed }}
-      # Flag for unsafe code changes (bex_heap) - triggers Miri tests
       unsafe: ${{ steps.check_unsafe.outputs.changed }}
-      # Flag for SDK test changes - triggers the SDK parity analysis pipeline
       sdk_tests: ${{ steps.check_sdk_tests.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
@@ -366,7 +355,6 @@ jobs:
     uses: ./.github/workflows/wrapper-tests.reusable.yaml
     secrets: inherit
 
-  # Lint checks
   prek:
     name: "Pre-commit Checks"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=large..memory=low
@@ -424,8 +412,6 @@ jobs:
         uses: ./.github/actions/setup-mise
         with:
           cache: "false"
-          # Temporarily omit Hawk while its CI check is disabled.
-          # install_args: "cargo:prek cargo:https://github.com/astral-sh/hawk python uv node clang-format"
           install_args: "sccache cargo:prek python uv node clang-format"
 
       - name: "Cache prek"
@@ -434,7 +420,6 @@ jobs:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch
         working-directory: baml_language
@@ -546,13 +531,11 @@ jobs:
             test "$shipping_version" != "$canary"
           done
 
-  # Call reusable workflows
   cargo-tests:
     name: "Cargo Tests"
     needs: determine_changes
     if: needs.determine_changes.outputs.code == 'true' || needs.determine_changes.outputs.sdk_tests == 'true' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/cargo-tests.reusable.yaml
-    # Map repository Actions secrets into the reusable-workflow contract.
     secrets:
       BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
       BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
@@ -631,13 +614,10 @@ jobs:
         working-directory: typescript2
 
       - name: "Run highlight.js grammar tests"
-        # The hljs port validates against pkg-grammar's fixtures, so a grammar
-        # change that the port doesn't handle fails here (conformance gate).
         run: pnpm --filter @b/pkg-grammar-hljs test
         working-directory: typescript2
 
       - name: "Run tree-sitter grammar tests"
-        # Generates the parser and runs the corpus + fixture parse gate.
         run: pnpm --filter @b/pkg-grammar-treesitter test
         working-directory: typescript2
 

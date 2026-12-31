@@ -1,5 +1,3 @@
-//! Simplification of [`IntrinsicOp::KeepAlive`] barriers.
-
 use std::collections::VecDeque;
 
 use rustc_hash::FxHashSet;
@@ -289,9 +287,6 @@ pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
     }
 }
 
-/// Whether a value of `RuntimeTy` is guaranteed not to be (or transitively
-/// hold) an instance of a class implementing `baml.Drop`, purely from its
-/// type structure without needing linked class tables.
 fn runtime_ty_cannot_contain_drop_hook(ty: &RuntimeTy) -> bool {
     match ty {
         RuntimeTy::Int

@@ -1,5 +1,3 @@
-// Selector precedence and project discovery.
-
 testset "toolchain selection" {
     let candidate = root.harness.Candidate.from_environment();
 
@@ -157,7 +155,6 @@ testset "toolchain selection" {
     test "workspace version applies inside its packages" {
         let fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        // A project above the workspace is not part of it.
         fixture.project(BASE_VERSION);
         fixture.workspace(NEXT_VERSION);
         fixture.write(
@@ -606,5 +603,4 @@ testset "toolchain selection" {
         fixture.check(candidate, BASE_VERSION, args = args);
         root.harness.require(!fixture.requests(), "installed explicit project used the network");
     }
-    // Installed selection must preserve selectors and avoid release requests.
 }

@@ -76,7 +76,6 @@ class Invocation {
     env: map<string, string?>,
 }
 
-// Data returned by the OS helper before the fixture's server is started.
 class FixtureHost {
     cpu_count: int,
     platform: string,
@@ -111,7 +110,6 @@ class Fixture {
             stdin = "ignore",
             stdout = "pipe",
         ) catch (error) {
-            // Resource cleanup must also happen when process creation fails.
             _ => {
                 helper(["remove", environment.root, "."]);
                 throw error
@@ -133,7 +131,6 @@ class Fixture {
                     throw baml.errors.InvalidArgument { message: "fixture server did not start" }
                 },
             } catch (error) {
-                // A failed readiness handshake must not leak the child or its files.
                 _ => {
                     fixture.close();
                     throw error
@@ -163,7 +160,6 @@ class Fixture {
         baml.fs.read(`${self.root}/${path}`)
     }
 
-    /// Every path under `path` with file sizes and modification times, to detect any write.
     function tree(self, path: string) -> string[] {
         let entries: string[] = [];
         let directories = [path];
@@ -223,7 +219,6 @@ class Fixture {
         )
     }
 
-    // A workspace in `project/desk` with the folder of one package.
     function desk(self) -> null {
         baml.fs.mkdir(
             `${self.root}/project/desk/packages/auth`,
@@ -232,7 +227,6 @@ class Fixture {
         self.write("project/desk/baml.workspace.toml", "");
     }
 
-    // [`desk`], pinned to `version`.
     function workspace(self, version: string) -> null {
         self.desk();
         self.write(
@@ -540,8 +534,6 @@ function helper(args: string[]) -> baml.sys.ProcessOutput {
     )
 }
 
-// Unsupported tests are excluded while their testset is collected, before any
-// fixture is created. Their bodies never appear as passed tests.
 enum Capability {
     Posthog,
     Windows,
@@ -586,7 +578,6 @@ class InventoryResult {
     installed: string[],
 }
 
-// Fixture corruption modes are wire values accepted by fixture.py.
 type FixtureReleaseMode = "valid"
     | "missing-cli"
     | "non-executable-cli"
@@ -624,8 +615,6 @@ function failure_intended(
                 ""
             };
             if (report.outcome == "pass") {
-                // Intermittent platform gaps can pass on individual runs. Their
-                // successful runs still execute every normal assertion.
                 if (!strict) {
                     return report;
                 }
@@ -658,8 +647,6 @@ function failure_intended(
     }
 }
 
-// Process environment overrides allow null to remove variables. Copy the fixture's
-// non-null environment into that type without sharing a mutable map of another type.
 function process_environment(values: map<string, string>) -> map<string, string?> {
     let environment: map<string, string?> = {};
     for (let key in values.keys()) {

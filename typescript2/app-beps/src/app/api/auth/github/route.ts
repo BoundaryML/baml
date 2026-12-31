@@ -17,7 +17,6 @@ export async function GET(request: NextRequest) {
   // This ensures preview deployments work with a single registered callback
   const redirectUri = `${PRODUCTION_URL}/api/auth/github/callback`;
 
-  // Encode the original URL in state so we can redirect back after auth
   const state = JSON.stringify({
     nonce: crypto.randomUUID(),
     returnTo: isProduction ? null : currentUrl,

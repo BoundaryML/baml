@@ -1,4 +1,3 @@
-// Opening: title + sign-up QR, about me, the next 3 hours.
 (() => {
   const qr = (size) => `<img src="assets/qr-cloud.svg" alt="QR code for cloud.boundaryml.com" style="width:${size}px;height:${size}px;display:block">`;
 

@@ -61,7 +61,6 @@ impl Group {
         })
     }
 
-    /// Kinds in these groups are spelled one fixed way.
     fn is_fixed(self) -> bool {
         matches!(self, Self::Keyword | Self::Contextual | Self::Punct)
     }
@@ -86,11 +85,9 @@ struct Variant {
     ident: Ident,
     group: Group,
     describe: String,
-    /// The fixed spelling, for `Token!["…"]`.
     spelling: Option<String>,
 }
 
-/// The string literal a `#[token("…", …)]` attribute starts with.
 fn token_spelling(attr: &Attribute) -> syn::Result<String> {
     let Meta::List(list) = &attr.meta else {
         return Err(syn::Error::new(attr.span(), "expected `#[token(\"…\")]`"));
@@ -110,7 +107,6 @@ fn token_spelling(attr: &Attribute) -> syn::Result<String> {
     }
 }
 
-/// The string of a `#[name = "…"]` attribute.
 fn name_value_str(attr: &Attribute) -> syn::Result<String> {
     let Meta::NameValue(nv) = &attr.meta else {
         return Err(syn::Error::new(attr.span(), "expected `#[… = \"…\"]`"));
@@ -257,7 +253,6 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         });
         quote! {
-            /// Marker types for `Token<K>`, one per kind in this group.
             pub mod #module { #(#markers)* }
         }
     });
@@ -283,27 +278,16 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     Ok(quote! {
         impl #name {
-            /// Every kind, in declaration order.
             pub const ALL: &'static [#name] = &[#(Self::#all,)*];
 
-            /// Whitespace, newlines and comments: never part of a node's shape.
             #is_trivia
             #is_doc
-            /// A reserved word.
             #is_keyword
-            /// A word with meaning only in some positions; a name elsewhere.
             #is_contextual
-            /// Punctuation and operators.
             #is_punct
-            /// A value with variable text: a name, a number, a string or
-            /// template piece.
             #is_literal
-            /// Text that could not be lexed as intended: a stray character or
-            /// an unclosed literal. Never part of a valid tree; the parser
-            /// reports it.
             #is_invalid
 
-            /// The spelling of a fixed token, or a description of a variable one.
             pub const fn describe(self) -> &'static str {
                 match self { #(#describe_arms)* }
             }
@@ -324,7 +308,6 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
             ($name_:ident) => { $crate::token::Token<$crate::token::by_name::$name_> };
         }
 
-        /// The kind of a fixed token, by its spelling: `TokenKind!["?"]`.
         #[macro_export]
         macro_rules! TokenKind {
             #(#kind_arms)*

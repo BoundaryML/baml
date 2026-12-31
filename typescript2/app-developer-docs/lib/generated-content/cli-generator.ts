@@ -131,7 +131,6 @@ function parseUsage(lines: string[], fallbackUsage?: string): string {
 
 function parseDescription(lines: string[]): string | null {
   const usageIndex = lines.findIndex((line) => line.startsWith('Usage:'));
-  // Without a Usage line the description runs up to the first section.
   const end =
     usageIndex === -1
       ? lines.findIndex((line) => /^[A-Za-z][A-Za-z ]+:\s*$/.test(line))

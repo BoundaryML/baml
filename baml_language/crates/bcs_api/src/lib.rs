@@ -18,11 +18,9 @@ pub use bcs_sdk::{CloudClient, cloud};
 #[cfg(feature = "auth")]
 pub mod diagnostics;
 
-/// The control plane of Boundary's own cloud, which serves the default API endpoint's logins.
 #[cfg(feature = "cloud")]
 pub const DEFAULT_SERVICES_URL: &str = "https://services.cloud.boundaryml.com";
 
-/// Studio, the web console of Boundary's own cloud.
 #[cfg(feature = "cloud")]
 pub const DEFAULT_STUDIO_URL: &str = "https://cloud.boundaryml.com";
 
@@ -30,7 +28,6 @@ pub const DEFAULT_STUDIO_URL: &str = "https://cloud.boundaryml.com";
 /// own.
 #[cfg(feature = "auth")]
 pub fn endpoint(configured: Option<&str>) -> error::Result<Endpoint> {
-    // Reading a string variable fails only when its value is not Unicode.
     let override_url = baml_env::string_var("BOUNDARY_API_URL")
         .map_err(|_| Error::Endpoint("BOUNDARY_API_URL is not valid Unicode"))?;
     Endpoint::resolve(override_url.as_deref(), configured)

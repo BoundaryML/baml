@@ -105,12 +105,8 @@ pub fn fold_constants(body: &mut MirFunctionBody, arity: usize) -> bool {
     changed
 }
 
-/// Longest string constant folding builds.
 const MAX_FOLDED_STRING: usize = 4096;
 
-/// Join the adjacent constant parts of a [`Rvalue::ConcatStrings`], as
-/// [`fold`] joins a `+` of two constants. Two parts left are a plain `+`, so
-/// [`fold`] can finish the job; one is the value itself.
 fn fold_concat_parts(value: &mut Rvalue) -> bool {
     let Rvalue::ConcatStrings(parts) = value else {
         return false;
@@ -408,7 +404,6 @@ pub fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptL
     }
 }
 
-/// Which locals may still be read, per block and local.
 pub struct Liveness {
     words: usize,
     on_entry: Vec<u64>,
@@ -437,13 +432,11 @@ impl Liveness {
         bitset_get(&self.on_entry[block * self.words..], local)
     }
 
-    /// Just before the block's terminator, whose own reads count.
     pub fn before_terminator(&self, block: usize, local: usize) -> bool {
         bitset_get(&self.before_terminator[block * self.words..], local)
     }
 }
 
-/// The locals live on entry to each block, `words` words per block.
 fn live_in(body: &MirFunctionBody, words: usize) -> Vec<u64> {
     let mut live_in = vec![0u64; body.blocks.len() * words];
     let mut live = vec![0u64; words];

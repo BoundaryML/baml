@@ -1,6 +1,3 @@
-// The event catalog: the typed things that can appear in a root.Journal.
-// Only the runner produces events — clients and tools never append.
-
 class RunStarted {
     spec_name: string,
     arguments: map<string, unknown>,
@@ -43,7 +40,6 @@ class UserMessage {
 
 class AssistantMessage {
     content: root.content.ModelBlock[],
-    // The answering client's; see `ModelTurn`.
     resolved_model: ModelKey?,
     requested_model: string?,
 }
@@ -165,7 +161,6 @@ function merge_usage(into: ModelUsage[], from: ModelUsage[]) -> void {
                 entry.usage = _sum_usage(entry.usage, added.usage);
                 null
             },
-            // A copy, so summing into it later leaves `from` unchanged.
             null => {
                 into.push(ModelUsage {
                     resolved_model: added.resolved_model,
@@ -203,17 +198,9 @@ class FinalProduced {
     value_json: string,
 }
 
-// ---------------------------------------------------------------------------
-// Call records (v0-Collector-shaped). One ModelCall per call to a model,
-// including the calls of failed retry/fallback attempts.
-
 class Timing {
-    // Wall-clock start of the call. Null for a failed attempt's call, whose
-    // start was never measured — never fabricated.
     start_time: baml.time.Instant?,
-    // Null when the attempt failed before it was measured.
     duration: baml.time.Duration?,
-    // Time to first data event; streams only.
     ttft: baml.time.Duration?,
 }
 
@@ -222,7 +209,6 @@ class Timing {
 class HttpResponse {
     status: int,
     headers: map<string, string>,
-    // Only when the client set capture_wire.
     body: string?,
 }
 
@@ -235,10 +221,7 @@ class SseEventRecord {
 }
 
 class ModelCall {
-    // Who the call billed. The model is null when no response named one,
-    // as for a failed attempt's call.
     resolved_model: ModelKey,
-    // The tokens the call reported; null when the provider reported none.
     usage: Usage?,
     timing: Timing,
     // The request as sent; only when capture_wire. It carried credentials, so
@@ -246,9 +229,7 @@ class ModelCall {
     // `ai.wire.redact_request_headers` and `ai.wire.redact_url_secrets`).
     // Null for a call that is not an HTTP request.
     http_request: baml.http.Request?,
-    // Null on transport failure and for a call that is not an HTTP request.
     http_response: HttpResponse?,
-    // Streams, only when capture_wire.
     sse_responses: SseEventRecord[]?,
 }
 

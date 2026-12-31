@@ -1,10 +1,3 @@
-//! Shared STW Generational Immix (`GenImmix`) + Large Object Space (LOS) +
-//! 512-byte Conditional Card Table heap with lock-free Nursery TLAB carving,
-//! zero-cost proof-gated access ([`NoGc`], [`StwGuard`]),
-//! first-class [`PackageArena`] registration, permanent [`Sentinels`],
-//! immortal interned [`TypeObject`]s, and generational droppable-object /
-//! drop-hook instance tracking.
-
 use std::{
     cell::UnsafeCell,
     collections::{BTreeMap, VecDeque},
@@ -36,23 +29,17 @@ use crate::{
     va_arena::HeapVaLayout,
 };
 
-/// Default initial Nursery semi-space size (16 MiB for production heaps;
-/// smaller `with_initial_size` values are honored for tests).
 pub const INITIAL_SPACE_SIZE: usize = 16 * 1024 * 1024;
 
 /// Minimum number of newly allocated `RustInstanceObject`s before forcing a collection.
 pub const OWNED_GC_THRESHOLD: usize = 128;
 
-/// Default off-heap external-buffer allocation threshold (32 MiB) before triggering GC.
 pub const EXTERNAL_BYTES_GC_THRESHOLD: usize = 32 * 1024 * 1024;
 
-/// Default private TLAB refill chunk size (64 KiB).
 pub const DEFAULT_TLAB_SIZE: usize = 64 * 1024;
 
-/// Minimum private TLAB refill chunk size (16 KiB).
 pub const MIN_TLAB_SIZE: usize = 16 * 1024;
 
-/// Maximum private TLAB refill chunk size (256 KiB).
 pub const MAX_TLAB_SIZE: usize = 256 * 1024;
 
 /// Number of Nursery semi-space VA slots carved inside `[nursery_base, nursery_end)`.
@@ -65,8 +52,6 @@ pub const NURSERY_SLOT_COUNT: usize = 2;
 /// Minor GC #1 into `to_space` below `age_mark`, promotes on Minor GC #2).
 pub const NURSERY_PROMOTION_MINOR_CYCLES: u8 = 2;
 
-/// Returns `true` if `layout` has ZERO outgoing GC pointers and should live in
-/// Old-Gen `noscan_blocks` / `noscan` LOS entries.
 #[inline]
 pub const fn is_noscan_layout(layout: ObjectLayout) -> bool {
     matches!(
@@ -82,8 +67,6 @@ pub const fn is_noscan_layout(layout: ObjectLayout) -> bool {
     )
 }
 
-/// Returns `true` if GC-heap-allocated objects of `layout` own Rust resources
-/// that must be registered in `droppables` and extracted on collection.
 #[inline]
 pub const fn is_droppable_layout(layout: ObjectLayout) -> bool {
     matches!(
@@ -97,8 +80,6 @@ pub const fn is_droppable_layout(layout: ObjectLayout) -> bool {
     )
 }
 
-/// Computes the per-mutator TLAB chunk size for a Nursery of `space_size` bytes
-/// shared across `num_mutators` active mutators.
 #[inline]
 pub fn compute_tlab_size(space_size: usize, num_mutators: usize) -> usize {
     let mutators = num_mutators.max(1);
@@ -109,7 +90,6 @@ pub fn compute_tlab_size(space_size: usize, num_mutators: usize) -> usize {
     desired & !(VALUE_ALIGN - 1)
 }
 
-/// Tracks one of the `NURSERY_SLOT_COUNT` virtual slots inside `va.nursery_base..va.nursery_end`.
 #[derive(Clone, Copy, Debug)]
 pub struct NurserySlotMeta {
     pub base: usize,
@@ -117,26 +97,17 @@ pub struct NurserySlotMeta {
     pub pages_released: bool,
 }
 
-/// Mutable Nursery & Old-Gen Immix state mutated exclusively under [`StwGuard`].
 pub struct GenSpaces {
-    /// Active Nursery (`from_space`) slot index in `0..NURSERY_SLOT_COUNT`.
     pub active_slot: usize,
-    /// Logical byte size of the active Nursery semi-space (`<= slot_stride`).
     pub nursery_size: usize,
-    /// Minimum/initial logical Nursery size.
     pub initial_nursery_size: usize,
-    /// Maximum byte stride of each Nursery VA slot.
     pub slot_stride: usize,
     /// Age-mark pointer inside the active Nursery: objects at `addr < age_mark`
     /// survived at least one Minor GC and promote to Old-Gen Immix on the next Minor GC.
     pub age_mark: usize,
-    /// Per-slot virtual address & commit metadata.
     pub nursery_slots: [NurserySlotMeta; NURSERY_SLOT_COUNT],
-    /// Old-Gen Immix 32 KiB block space (`scan_blocks` + `noscan_blocks`).
     pub immix: ImmixSpace,
-    /// Minimum Old-Gen + LOS allocation trigger before escalating to a Major GC.
     pub min_major_trigger: usize,
-    /// Current Old-Gen + LOS allocation delta threshold before triggering a Major GC.
     pub major_gc_trigger: usize,
 }
 
@@ -178,10 +149,7 @@ impl GenSpaces {
     }
 }
 
-/// A [`PackageArena`] registered with [`Heap`] for lifetime management and
-/// optional GC root scanning (`PackageObject::global_consts`).
 pub struct RegisteredArena {
-    /// Pointer to the arena header.
     pub arena: ThinPtr<PackageArena>,
     /// When `true`, [`Heap::drop`] releases this arena via [`PackageArena::release`].
     /// Set `false` for static `'static` arenas whose lifetime is process-wide.
@@ -229,8 +197,6 @@ impl Drop for TypeInterner {
     }
 }
 
-/// A queued `InstanceObject` awaiting execution of its `baml.Drop` hook on the
-/// scheduler's single persistent `run_finalizer_queue` task. Traced directly as a GC root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingFinalizer {
     pub instance: ThinPtr<InstanceObject>,
@@ -275,7 +241,6 @@ impl FinalizerQueue {
         epoch
     }
 
-    /// Enqueues a newly revived drop-hook instance during a Stop-The-World GC pause.
     #[inline]
     pub(crate) fn push_stw(
         &self,
@@ -290,37 +255,31 @@ impl FinalizerQueue {
         self.push_locked(&mut guard, instance, drop_method_index)
     }
 
-    /// Pops the oldest pending finalizer item in FIFO order.
     #[inline]
     pub fn pop(&self) -> Option<PendingFinalizer> {
         self.inner.lock().unwrap().pop_front()
     }
 
-    /// Returns `true` if no queued finalizer items are currently waiting to be popped.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.inner.lock().unwrap().is_empty()
     }
 
-    /// Returns the number of queued finalizer items currently waiting to be popped.
     #[inline]
     pub fn len(&self) -> usize {
         self.inner.lock().unwrap().len()
     }
 
-    /// Returns the highest epoch assigned to any enqueued finalizer item (`0` if none).
     #[inline]
     pub fn enqueued_epoch(&self) -> u64 {
         self.enqueued_epoch.load(Ordering::SeqCst)
     }
 
-    /// Returns the highest epoch whose `drop()` execution has completed (`0` if none).
     #[inline]
     pub fn completed_epoch(&self) -> u64 {
         self.completed_epoch.load(Ordering::SeqCst)
     }
 
-    /// Advances `completed_epoch` to at least `epoch` and returns the resulting completed epoch.
     #[inline]
     pub fn mark_completed(&self, epoch: u64) -> u64 {
         self.completed_epoch
@@ -329,61 +288,36 @@ impl FinalizerQueue {
     }
 }
 
-/// Shared Generational Immix (`GenImmix`) + Large Object Space (LOS) +
-/// 512-byte Conditional Card Table garbage-collected heap.
 pub struct Heap {
-    /// Contiguous OS virtual memory arena (`[Nursery | Old Immix | LOS]`).
     pub(crate) va: HeapVaLayout,
-    /// Flat 512-byte conditional card table covering `va`.
     pub(crate) cards: CardTable,
-    /// STW-exclusive Nursery & Old-Gen Immix state.
     pub(crate) spaces: UnsafeCell<GenSpaces>,
-    /// Non-moving Large Object Space (`> 8 KiB`), locked on rare LOS allocations.
     pub(crate) large_object_space: Mutex<LargeObjectSpace>,
-    /// Bytes allocated in LOS since the last Major GC (lock-free trigger check).
     pub(crate) large_object_bytes_since_major: AtomicUsize,
-    /// Cached copy of `spaces.major_gc_trigger` for lock-free LOS trigger checks.
     pub(crate) major_gc_trigger: AtomicUsize,
-    /// Cached start address of the active Nursery semi-space.
     space_start: AtomicUsize,
-    /// Cached exclusive end address of the active Nursery semi-space.
     space_end: AtomicUsize,
-    /// Lock-free bump cursor inside `[space_start, space_end]` for carving TLABs.
     pub(crate) bump: AtomicUsize,
-    /// Droppable objects residing in Nursery (swept on every Minor GC).
     pub(crate) young_droppables: Mutex<Vec<ThinPtr<Object>>>,
-    /// Droppable objects residing in Old-Gen Immix (swept ONLY on Major GC!).
     pub(crate) old_droppables: Mutex<Vec<ThinPtr<Object>>>,
-    /// Droppable objects residing in LOS (swept ONLY on Major GC!).
     pub(crate) large_object_droppables: Mutex<Vec<ThinPtr<Object>>>,
     /// Replaced copy-on-write `BytesObject` backing arcs deferred until the next STW pause
     /// so lock-free `as_atomic_slice()` readers cannot UAF.
     pub(crate) retired_cow_bytes: Mutex<Vec<ThinArc<[u8]>>>,
-    /// Number of `RustInstanceObject`s allocated since the last GC (Minor or Major).
     pub(crate) owned_since_gc: AtomicUsize,
-    /// Number of `RustInstanceObject`s promoted to Old-Gen or allocated in LOS since the last Major GC.
     pub(crate) old_owned_since_major: AtomicUsize,
-    /// Number of `RustInstanceObject`s that survived the last Major GC.
     pub(crate) owned_live_after_gc: AtomicUsize,
-    /// Drop-hook registered instances residing in Nursery (checked on Minor GC).
     pub(crate) young_drop_hook_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
-    /// Drop-hook registered instances residing in Old-Gen / LOS (checked on Major GC).
     pub(crate) old_drop_hook_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
-    /// GC-traced FIFO queue of revived drop-hook instances awaiting `run_finalizer_queue`.
     pub(crate) finalizer_queue: FinalizerQueue,
-    /// Settled failed futures watched until GC so embedders can report unobserved errors.
     pub(crate) watched_futures: Mutex<Vec<WatchedFuture>>,
     pub user_drops: crate::collector::UserDrops,
-    /// Latch set on the first `register_drop_hook_instance` call so programs without
+    /// Latch set on the first `register_drop_instance` call so programs without
     /// `baml.Drop` classes pay zero exit-drain overhead.
     ever_registered_drop_hook: AtomicBool,
-    /// Off-heap bytes allocated via `BytesObject` / `StringObject` since the last GC (Minor or Major).
     pub(crate) external_bytes_since_gc: AtomicUsize,
-    /// Off-heap bytes surviving in Nursery across a Minor GC (cleared on Major GC).
     pub(crate) young_external_bytes_live: AtomicUsize,
-    /// Off-heap bytes promoted to Old-Gen or allocated in LOS since the last Major GC.
     pub(crate) old_external_bytes_since_major: AtomicUsize,
-    /// Off-heap bytes that survived the last Major GC.
     pub(crate) external_bytes_live: AtomicUsize,
     /// Live GC wrapper refcounts for off-heap backing-buffer pointers currently
     /// counted against `external_bytes_hard_limit` (populated only when
@@ -395,9 +329,7 @@ pub struct Heap {
     tracked_external_backings: Mutex<std::collections::HashMap<usize, usize>>,
     #[cfg(test)]
     test_external_bytes_hard_limit: AtomicUsize,
-    /// Immortal interned [`TypeObject`] arena (deduplicated, never moved or collected).
     type_interner: Mutex<TypeInterner>,
-    /// Registered `PackageArena`s (for GC root tracing and teardown release).
     pub(crate) arenas: Mutex<Vec<RegisteredArena>>,
     /// Remembered set of `TraceRustPayload` instances that may hold Nursery `Value`
     /// references after their owning `RustInstanceObject` promotes to Old-Gen.
@@ -405,15 +337,10 @@ pub struct Heap {
     /// and cleared on Major GC so unreachable payloads are reclaimed without
     /// floating garbage.
     pub(crate) dirty_traced_payloads: Mutex<Vec<Weak<dyn TraceRustPayload>>>,
-    /// Permanently-live singleton objects (`EMPTY_ARRAY_STORAGE`, `EMPTY_MAP_ENTRIES`, `UNKNOWN_TYPE`).
     sentinels: Sentinels,
-    /// Total completed STW GC cycles (minor + major).
     collections: AtomicU64,
-    /// Total completed Minor GC cycles.
     minor_collections: AtomicU64,
-    /// Total completed Major GC cycles.
     major_collections: AtomicU64,
-    /// When `true`, triggers a GC cycle on every allocation (from `BAML_GC_STRESS=1`).
     stress_gc: AtomicBool,
 }
 
@@ -421,7 +348,6 @@ unsafe impl Send for Heap {}
 unsafe impl Sync for Heap {}
 
 impl Heap {
-    /// Creates a new shared `GenImmix` heap with the specified initial Nursery size.
     pub fn with_initial_size(initial_size: usize) -> Self {
         let compact = initial_size < 1024 * 1024;
         let va = HeapVaLayout::new(initial_size);
@@ -505,30 +431,25 @@ impl Heap {
         }
     }
 
-    /// Creates a new shared `GenImmix` heap with the default 16 MiB Nursery.
     pub fn new() -> Self {
         Self::with_initial_size(INITIAL_SPACE_SIZE)
     }
 
-    /// Returns the permanently-live [`Sentinels`] owned by this heap.
     #[inline]
     pub fn sentinels(&self) -> &Sentinels {
         &self.sentinels
     }
 
-    /// Biased 512B card-table base pointer cached in `MutatorHeader::card_table_bias`.
     #[inline]
     pub fn card_table_bias(&self) -> *mut u8 {
         self.cards.bias_ptr()
     }
 
-    /// Returns the start address of the currently active Nursery semi-space.
     #[inline]
     pub fn space_start(&self) -> usize {
         self.space_start.load(Ordering::Acquire)
     }
 
-    /// Returns the logical byte size of the currently active Nursery semi-space.
     #[inline]
     pub fn space_size(&self) -> usize {
         let start = self.space_start.load(Ordering::Acquire);
@@ -547,26 +468,21 @@ impl Heap {
         Some((spaces.nursery_slots[spare_idx].base, spaces.nursery_size))
     }
 
-    /// Returns `true` if `addr` lies anywhere inside this heap's managed regions
-    /// (active Nursery, Old-Gen Immix, or LOS).
     #[inline]
     pub fn contains(&self, addr: usize) -> bool {
         self.va.contains(addr)
     }
 
-    /// Returns `true` if `addr` lies inside the Nursery virtual range.
     #[inline]
     pub fn in_nursery(&self, addr: usize) -> bool {
         self.va.in_nursery(addr)
     }
 
-    /// Returns `true` if `addr` lies inside the Old-Gen Immix virtual range.
     #[inline]
     pub fn in_old(&self, addr: usize) -> bool {
         self.va.in_old(addr)
     }
 
-    /// Returns `true` if `addr` lies inside the Large Object Space virtual range.
     #[inline]
     pub fn in_large_object_space(&self, addr: usize) -> bool {
         self.va.in_large_object_space(addr)
@@ -602,12 +518,10 @@ impl Heap {
         spaces.immix.live_bytes_after_major + large_object_live
     }
 
-    /// Returns total live LOS bytes.
     pub fn large_object_live_bytes(&self) -> usize {
         self.large_object_space.lock().unwrap().total_live_bytes()
     }
 
-    /// Returns the total number of completed Stop-The-World GC cycles (minor + major).
     #[inline]
     pub fn collections(&self) -> u64 {
         self.collections.load(Ordering::Acquire)
@@ -621,25 +535,21 @@ impl Heap {
         self.collections.load(Ordering::Acquire)
     }
 
-    /// Returns the total number of completed Minor GC cycles.
     #[inline]
     pub fn minor_collections(&self) -> u64 {
         self.minor_collections.load(Ordering::Acquire)
     }
 
-    /// Returns the total number of completed Major GC cycles.
     #[inline]
     pub fn major_collections(&self) -> u64 {
         self.major_collections.load(Ordering::Acquire)
     }
 
-    /// Returns whether `BAML_GC_STRESS` mode is active.
     #[inline]
     pub fn is_stress_gc(&self) -> bool {
         self.stress_gc.load(Ordering::Relaxed)
     }
 
-    /// Enables or disables stress-GC mode (useful in deterministic unit tests).
     #[inline]
     pub fn set_stress_gc(&self, enabled: bool) {
         self.stress_gc.store(enabled, Ordering::Relaxed);
@@ -713,8 +623,6 @@ impl Heap {
             .dirty_range(arr as usize, std::mem::size_of::<ArrayObject>());
     }
 
-    /// Proof-gated atomic publication of `(entries, index)` on a locked
-    /// [`MapObject`], dirtying `map`'s card for generational tracking.
     #[inline]
     pub unsafe fn publish_map_backing(
         &self,
@@ -740,10 +648,6 @@ impl Heap {
         unsafe { &mut *self.spaces.get() }
     }
 
-    // ========================================================================
-    // Allocation & Pressure Heuristics
-    // ========================================================================
-
     #[inline]
     const fn owned_gc_threshold() -> usize {
         HeapVaLayout::owned_gc_threshold()
@@ -754,19 +658,16 @@ impl Heap {
         self.va.external_bytes_gc_threshold()
     }
 
-    /// Number of `RustInstanceObject`s allocated since the last GC.
     #[inline]
     pub fn owned_since_gc(&self) -> usize {
         self.owned_since_gc.load(Ordering::Relaxed)
     }
 
-    /// Number of `RustInstanceObject`s promoted to Old-Gen since the last Major GC.
     #[inline]
     pub fn old_owned_since_major(&self) -> usize {
         self.old_owned_since_major.load(Ordering::Relaxed)
     }
 
-    /// Returns `true` if enough `RustInstanceObject`s have been allocated to warrant a GC.
     #[inline]
     pub fn should_collect_for_owned(&self) -> bool {
         let live = self.owned_live_after_gc.load(Ordering::Relaxed);
@@ -774,8 +675,6 @@ impl Heap {
         self.owned_since_gc.load(Ordering::Relaxed) >= limit
     }
 
-    /// Returns `true` if enough off-heap external bytes have been allocated
-    /// since the last GC to warrant collecting unreachable buffers.
     #[inline]
     pub fn should_collect_for_external(&self) -> bool {
         let live = self.external_bytes_live.load(Ordering::Relaxed);
@@ -785,9 +684,6 @@ impl Heap {
         self.external_bytes_since_gc.load(Ordering::Relaxed) >= limit
     }
 
-    /// Returns `true` if Old-Gen + LOS growth (or promoted off-heap external
-    /// bytes / `RustInstanceObject`s / low Immix block headroom) since the last
-    /// Major GC warrants escalating to a Major GC.
     pub(crate) fn should_run_major_after_minor(&self, stw: &StwGuard<'_>) -> bool {
         let _ = stw;
         let spaces = unsafe { &*self.spaces.get() };
@@ -818,9 +714,6 @@ impl Heap {
         self.old_owned_since_major.load(Ordering::Relaxed) >= owned_limit
     }
 
-    /// Returns `true` if allocating `aligned_size` bytes in LOS would push
-    /// `large_object_bytes_since_major` at or above `major_gc_trigger`, warranting a
-    /// proactive Major GC before allocating in LOS (`NB-69`).
     #[inline]
     pub fn should_collect_major_for_large_object(&self, aligned_size: usize) -> bool {
         let page = os_page_size();
@@ -830,10 +723,6 @@ impl Heap {
         since.saturating_add(mapped_len) >= trigger
     }
 
-    /// Attempts to allocate a `> LARGE_OBJECT_THRESHOLD` object directly in the non-moving
-    /// Large Object Space (thread-safe via `los` mutex), returning `None` on size
-    /// overflow or LOS virtual address exhaustion so the caller can run a Major GC
-    /// and retry (`NB-68`).
     pub fn try_alloc_large_object(&self, aligned_size: usize, is_noscan: bool) -> Option<*mut u8> {
         debug_assert!(
             aligned_size > LARGE_OBJECT_THRESHOLD && aligned_size.is_multiple_of(VALUE_ALIGN)
@@ -916,9 +805,6 @@ impl Heap {
         }
     }
 
-    /// Under `--features gc_verifier`, poisons the retired Nursery semi-space
-    /// immediately at the end of STW (all dead droppable resources have already
-    /// been extracted into `DeferredDrop`!).
     #[cfg(feature = "gc_verifier")]
     pub(crate) fn poison_nursery_slot(&self, _stw: &StwGuard<'_>, slot_idx: usize) {
         let spaces = unsafe { &*self.spaces.get() };
@@ -943,10 +829,6 @@ impl Heap {
         self.record_external_bytes(old.len());
         self.retired_cow_bytes.lock().unwrap().push(old);
     }
-
-    // ========================================================================
-    // PackageArena, Droppable, & Drop-hook Registration
-    // ========================================================================
 
     pub unsafe fn register_arena(
         &self,
@@ -1012,8 +894,6 @@ impl Heap {
             .fetch_add(byte_len, Ordering::Relaxed);
     }
 
-    /// Conservative upper bound of all live external bytes (last Major GC survivors
-    /// plus young survivors, promoted bytes, and new allocations since Major GC).
     #[inline]
     pub(crate) fn estimated_external_bytes_live(&self) -> usize {
         self.external_bytes_live
@@ -1023,8 +903,6 @@ impl Heap {
             .saturating_add(self.external_bytes_since_gc.load(Ordering::Relaxed))
     }
 
-    /// Hard cap on live external bytes (`Some(max_bytes)` on wasm32, `None` on
-    /// native production builds; overridable in unit tests).
     #[inline]
     pub(crate) fn external_bytes_hard_limit(&self) -> Option<usize> {
         #[cfg(test)]
@@ -1043,9 +921,6 @@ impl Heap {
             .store(max_bytes, Ordering::Relaxed);
     }
 
-    /// Returns `true` if `backing_ptr` is currently held by at least one live
-    /// GC wrapper counted against this heap's external-byte cap (always `false`
-    /// on native production builds where no hard cap exists).
     #[inline]
     pub(crate) fn is_external_backing_tracked(&self, backing_ptr: usize) -> bool {
         if self.external_bytes_hard_limit().is_none() {
@@ -1057,9 +932,6 @@ impl Heap {
             .contains_key(&backing_ptr)
     }
 
-    /// Increments the live-wrapper refcount for `backing_ptr` and returns
-    /// `true` if another live GC wrapper already held this backing (no-op
-    /// returning `false` on native production builds).
     #[inline]
     pub(crate) fn track_external_backing(&self, backing_ptr: usize) -> bool {
         if self.external_bytes_hard_limit().is_none() {
@@ -1098,8 +970,6 @@ impl Heap {
         }
     }
 
-    /// Replaces the tracked external-backing refcounts with the exact live
-    /// wrapper counts observed during Major GC (no-op on native production builds).
     #[inline]
     pub(crate) fn replace_tracked_external_backings(
         &self,
@@ -1125,7 +995,6 @@ impl Heap {
         }
     }
 
-    /// Returns the GC-traced FIFO [`FinalizerQueue`] for this heap.
     #[inline]
     /// Registers a settled [`FutureObject`] to be watched until it becomes garbage.
     ///
@@ -1155,17 +1024,12 @@ impl Heap {
         &self.finalizer_queue
     }
 
-    /// Returns `true` if any `baml.Drop` instance has ever been registered or
-    /// queued on this heap.
     #[inline]
     pub fn has_drop_hook_activity(&self) -> bool {
         self.ever_registered_drop_hook.load(Ordering::Acquire)
             || self.finalizer_queue.enqueued_epoch() > 0
     }
 
-    /// Enqueues all remaining registered non-`DROP_HOOK_STARTED` instances onto
-    /// [`Heap::finalizer_queue`] for final process teardown and returns the
-    /// resulting `enqueued_epoch` (`0` if none were ever enqueued).
     pub fn enqueue_all_remaining_drop_hooks_for_shutdown(&self) -> u64 {
         let mut fq = self.finalizer_queue.inner.lock().unwrap();
         for list in [
@@ -1270,7 +1134,6 @@ impl Heap {
         self.register_dirty_traced_arc(&arc);
     }
 
-    /// Updates cached Nursery space bounds and bump cursor during Stop-The-World GC.
     #[inline]
     pub(crate) fn publish_space_after_gc(
         &self,
@@ -1298,7 +1161,6 @@ impl Default for Heap {
     }
 }
 
-/// One watched settled future (see [`Heap::watch_future`]).
 pub(crate) struct WatchedFuture {
     pub(crate) future: ThinPtr<FutureObject>,
     pub(crate) on_unobserved: unsafe extern "C" fn(*mut c_void),
@@ -1331,13 +1193,11 @@ impl Drop for Heap {
         // 2. Release interned TypeObjects before releasing arenas.
         self.type_interner.get_mut().unwrap().clear();
 
-        // 3. Release every owned `PackageArena` in reverse registration order (LIFO).
         let arenas = self.arenas.get_mut().unwrap();
         while let Some(entry) = arenas.pop() {
             if entry.owned {
                 unsafe { PackageArena::release(entry.arena) };
             }
         }
-        // 4. `sentinels`, `los`, `spaces`, `cards`, and `va` drop next.
     }
 }

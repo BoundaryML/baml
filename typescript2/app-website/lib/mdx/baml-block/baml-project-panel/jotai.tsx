@@ -4,15 +4,6 @@
 
 import { type createStore, Provider } from 'jotai';
 
-// export const atomStore = createStore();
-
-// export const vscodeLocalStorageStore: SyncStorage<any> = createJSONStorage(
-//   () => window.localStorage
-// );
-// export const sessionStore: SyncStorage<any> = createJSONStorage(
-//   () => sessionStorage
-// );
-
 export default function JotaiProvider({
   children,
   store,

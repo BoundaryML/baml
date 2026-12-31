@@ -28,18 +28,12 @@ import (
 //
 // retargetThrown rewrites the bytes accordingly.
 
-// forwardHeld is what a BAML error made from library bytes keeps besides
-// them: the host values they carry and the declared type they were read
-// against (the nested call's throws type; nil for a panic).
 type forwardHeld struct {
 	values  []heldValue
 	handles []*Handle
 	throws  *TypeNode
 }
 
-// retargetThrown turns a thrown value (or panic) the library wrote under the
-// declared type nested into a host reply for a site declaring callback (nil:
-// none known, or a panic).
 func (p *Program) retargetThrown(data []byte, nested, callback *TypeNode) ([]byte, error) {
 	t := retargeter{r: Reader{B: data, prog: p}, p: p, out: make([]byte, 0, len(data)+8)}
 	t.sd(nested, callback, 0)
@@ -59,7 +53,6 @@ func (t *retargeter) u8(b byte) { t.out = append(t.out, b) }
 
 func (t *retargeter) u32(x uint32) { t.out = binary.LittleEndian.AppendUint32(t.out, x) }
 
-// copyN copies the next n bytes.
 func (t *retargeter) copyN(n int) {
 	if len(t.r.B)-t.r.P < n {
 		t.r.short()
@@ -69,7 +62,6 @@ func (t *retargeter) copyN(n int) {
 	t.r.P += n
 }
 
-// copyLen copies a length-prefixed string or byte array.
 func (t *retargeter) copyLen() {
 	start := t.r.P
 	n := t.r.Len()
@@ -85,7 +77,6 @@ func (t *retargeter) copyBigint() {
 	t.copyLen()
 }
 
-// count reads and copies a count.
 func (t *retargeter) count() int {
 	n := t.r.Len()
 	t.u32(uint32(n))
@@ -99,8 +90,6 @@ func stripOptional(n *TypeNode) *TypeNode {
 	return n
 }
 
-// item is the declared type of position k inside n (a list, tuple or map:
-// key 0 and value 1 of each entry), or nil.
 func item(n *TypeNode, tag byte, k int) *TypeNode {
 	n = stripOptional(n)
 	if n == nil {
@@ -128,8 +117,6 @@ func (t *retargeter) enter(depth int) bool {
 	return t.r.err == nil
 }
 
-// sd copies a self-describing value whose declared type was nested where
-// the library wrote it and is callback where it goes back.
 func (t *retargeter) sd(nested, callback *TypeNode, depth int) {
 	if !t.enter(depth) {
 		return
@@ -217,7 +204,6 @@ func (t *retargeter) sd(nested, callback *TypeNode, depth int) {
 	}
 }
 
-// instance copies the typed fields of an instance of library type id.
 func (t *retargeter) instance(id uint32, args []*TypeNode, depth int) {
 	if int(id) >= len(t.p.lib.desc.Types) {
 		t.r.Failf("class type id %d out of range", id)
@@ -245,8 +231,6 @@ func classID(t *retargeter, n *TypeNode) (uint32, bool) {
 	return *n.ID, true
 }
 
-// typed copies a value in the typed form of n, as the library writes it,
-// into the typed form a host writes.
 func (t *retargeter) typed(n *TypeNode, depth int) {
 	if !t.enter(depth) {
 		return
@@ -324,8 +308,6 @@ func (t *retargeter) typed(n *TypeNode, depth int) {
 	}
 }
 
-// plain copies a value in the typed form of n, as the library writes it,
-// into the self-describing form.
 func (t *retargeter) plain(n *TypeNode, depth int) {
 	if !t.enter(depth) {
 		return

@@ -45,11 +45,9 @@ rust "std_crypto" class HmacSha256 {
         h._finish()
     }
 
-    /// (internal) The Rust implementation of `update`.
     //rust:allow_object_writes
     rust function _update(self, data: uint8array) -> void throws never
 
-    /// (internal) The Rust implementation of `finish`.
     //rust:allow_object_writes
     rust function _finish(self) -> uint8array throws never
 

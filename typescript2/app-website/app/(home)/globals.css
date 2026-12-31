@@ -1,32 +1,10 @@
-/* The stylesheet for boundaryml.com's homepage and blog (./layout.tsx), copied from the BAML site's
-   (typescript2/app-website-baml/app/globals.css) so the homepage renders as it does there. The blog
-   additions are at the end.
-
-   BAML's brand tokens, from the @boundaryml/brand package. First, so this file's @theme wins where a
-   name is shared (--font-display). */
 @import "@boundaryml/brand/tokens.css" layer(theme);
 @import "tailwindcss";
-/* Blog posts are MDX, set with the typography plugin's `prose` and recoloured under "Blog posts" below. */
 @plugin "@tailwindcss/typography";
 
-/* Dark is the default theme and the reference; light is the same design re-grounded. Every colour is
-   a variable, so the two swap on one [data-theme] attribute. The three bands that sit on the
-   hand-painted art (hero editor, toolchain, closing CTA) stay dark in both themes and take their
-   colours from .on-paint below; the footer stays dark through its own --footer-* tokens.
-
-   An explicit choice has to beat the system preference, so the light palette is declared twice: once
-   behind prefers-color-scheme for visitors who haven't chosen, once for [data-theme="light"]. Keep
-   the two in sync. The dark palette is the default and only needs declaring once. */
-
-/* Tokens that don't change with the theme: the frame the page is drawn on, and the hairline colour
-   derived from whatever --ink resolves to. */
 :root {
-  /* The page grid's hairlines (rails + section dividers): 7% of whatever --ink resolves to on <html>,
-     so it follows the theme without a value per block. Declared once; color-mix reads the final --ink. */
   --grid-line: color-mix(in srgb, var(--ink) 7%, transparent);
 
-  /* The page frame, shared by WRAP (content) and the grid rails. Gutter = viewport/1440 edge to the
-     rail; inset = rail to content. No rails below 640, so the phone keeps its plain 20px. */
   --frame-gutter: 0px;
   --frame-inset: 1.25rem;
   --frame-pad: calc(var(--frame-gutter) + var(--frame-inset));
@@ -49,10 +27,6 @@
   }
 }
 
-/* --muted carries 13–14px labels, so both themes are tuned to clear 4.5:1 against the ground *and*
-   against --raised, which is the harder of the two: #828280 on the dark side (5.3 / 4.9), #6f6f6a on
-   the light (5.1 / 4.6). */
-
 :root,
 [data-theme="dark"] {
   --ground: #0a0a0a;
@@ -72,7 +46,6 @@
   --on-accent: var(--color-black);
   --chip-ink: #f4f4f2;
 
-  /* The painted bands are scrimmed with the ground colour in dark, deep aubergine in light. */
   --scrim: 10 10 10;
 
   --footer: #141414;
@@ -84,7 +57,6 @@
   --selection: rgb(202 170 242 / 0.35);
   --selection-ink: #fff;
 
-  /* Drives the light/dark asset swap and the toggle's icons (see .dark-only / .light-only). */
   --show-dark: block;
   --show-light: none;
   --logo-invert: 1;
@@ -130,7 +102,6 @@
   }
 }
 
-/* An explicit light choice, declared last so it beats the media query above. */
 [data-theme="light"] {
   --ground: var(--color-white);
   --raised: #f6f1fc;
@@ -191,8 +162,6 @@
   --color-footer-rule: var(--footer-rule);
   --color-footer-accent: var(--footer-accent);
 
-  /* Fixed colours, used only on the surfaces that stay dark in both themes. Clover is BAML's core
-     colour; the numbered brand steps are below. Periwinkle (strings in code) is the site's own. */
   --color-clover: var(--color-clover-core);
   --color-periwinkle: #a3b2ee;
 
@@ -201,9 +170,6 @@
   --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
 }
 
-/* The brand's colours, by reference: the utilities (bg-clover-900, bg-pasture-800) read the brand's
-   own variables from tokens.css, and no copy of them is emitted. Black is the brand's type black
-   (#0F0F0F), not Tailwind's #000. */
 @theme inline reference {
   --color-black: var(--color-black);
   --color-white: var(--color-white);
@@ -228,7 +194,6 @@ html {
 /* @theme inline resolves the --color-* names into the utilities rather than publishing them, so
    hand-written rules below read the raw variables instead — those are the ones .on-paint overrides. */
 
-/* One focus style everywhere: an accent ring for keyboard users only. */
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
@@ -241,12 +206,6 @@ body {
   background: var(--ground);
 }
 
-/* The page grid: two 1px rails marking the outer frame (1440 max, rails
-   --frame-gutter in from its edges) and running the full height, with the content held
-   --frame-inset inside them; 1px dividers between the major sections run rail to rail. Nothing here
-   takes space. The rails are a fixed overlay under the sticky nav (z-30); the dividers are
-   pseudo-elements on the sections. The painted bands stay full-bleed beneath the rails. Below 640
-   the rails go (a 350px column has no room for an inset) and the dividers run the full width. */
 .grid-rails {
   position: fixed;
   inset: 0;
@@ -272,9 +231,6 @@ body {
   border-inline: 1px solid var(--grid-line);
 }
 
-/* The hero and the proof grid (numbers + "feels like", drawn as cells) read as one opening block,
-   so the first divider lands above Why. Every section is centred,
-   so 50% is the frame's centre whether the section is WRAP'd (≤1440) or a full-bleed band. */
 main > section:nth-child(n + 3),
 body > footer {
   position: relative;
@@ -293,10 +249,6 @@ body > footer::before {
   translate: -50% 0;
 }
 
-/* Proof grid cells (components/Proof.tsx). The grid spans rail to rail, so the outer cells take
-   --frame-inset on their outer side (text lands on the page's content column) and every inner side
-   keeps the cell padding: 12px on a phone, 24 from 640, 28 from lg. Which cells are outer changes
-   with the column count: odd/even at 2 across, first/last at 4 across (lg, 1024). */
 .proof-cells > li {
   --cell-px: 0.75rem;
 }
@@ -337,8 +289,6 @@ body > footer::before {
   }
 }
 
-/* Assets that only make sense in one theme — the two BAML wordmarks, the two Rust marks, the two
-   toggle icons. Both are in the DOM so the swap costs no paint and survives a JS-free load. */
 .dark-only {
   display: var(--show-dark);
 }
@@ -346,9 +296,6 @@ body > footer::before {
   display: var(--show-light);
 }
 
-/* The surfaces that stay dark in both themes: the three painted bands, because the paintings are
-   dark, and the walkthrough's code panels, which match them. Re-declaring the variables inside them
-   keeps every token class honest instead of hard-coding hexes section by section. */
 .on-paint {
   --raised: #121212;
   --rule: #262626;
@@ -370,8 +317,6 @@ body > footer::before {
 }
 
 @layer components {
-  /* Section headings: Geist Medium 56/60, -4%. Utilities still override, which is how the
-     headings sitting on the paintings keep their white. */
   .h2 {
     font-family: var(--font-sans);
     font-size: clamp(38px, 4vw, 56px);
@@ -381,10 +326,6 @@ body > footer::before {
     letter-spacing: -0.04em;
   }
 
-  /* Below 640 the desktop clamp bottoms out at 38px while the hero's headline is sized off the
-     viewport down to 34 — which made every section heading larger than the page's own title. The
-     phone gets its own clamp, meeting the desktop one exactly at 640, so the hero stays the
-     biggest thing on the page and the scale reads 35 / 30 / 28 / 24 / 21 the whole way down. */
   @media (max-width: 639px) {
     .h2 {
       font-size: clamp(30px, 8.4vw, 38px);
@@ -427,11 +368,6 @@ body > footer::before {
   }
 }
 
-/* Code panes wrap rather than scroll sideways. Every line is its own block with a hanging indent,
-   so a wrapped line reads as a continuation and the hero's line numbers stay aligned with it. The
-   indent is the gutter width where there is one, otherwise a couple of characters.
-   .code-pane is the safety net: a single unbreakable token (a long URL) can still scroll, but the
-   scrollbar never shows — a scrollbar under the code is chrome the design doesn't call for. */
 .code-pane {
   overflow-x: auto;
   scrollbar-width: none;
@@ -446,7 +382,6 @@ body > footer::before {
   white-space: pre-wrap;
 }
 
-/* The blinking cursor the hero editor shows while its run output is pending. */
 @keyframes caret {
   50% {
     opacity: 0;
@@ -456,7 +391,6 @@ body > footer::before {
   animation: caret 1s steps(1) infinite;
 }
 
-/* The hero's load-in. Each element sets its own delay in --d. */
 @keyframes rise {
   from {
     opacity: 0;
@@ -479,8 +413,6 @@ body > footer::before {
   }
 }
 
-/* Customer logos (components/logos.tsx), in grey at reduced opacity. Most marks are dark ink, so the
-   dark theme inverts them to light; Feather's mark is white, so it inverts the other way. */
 .logo-mark {
   filter: grayscale(1) invert(var(--logo-invert));
 }
@@ -510,20 +442,12 @@ body > footer::before {
   --color-ring: var(--accent);
 }
 
-/* Blog pages sit on pure black, a step darker than the homepage, so long white text has the most
-   contrast. The nav's translucent bar follows the ground. */
 .blog-page {
   --ground: #000;
 }
 
-/* The MDX body of a post (blog/[slug]/content.tsx): Geist with Lexend headings. The brand's Body style
-   (20px, 140%) is for short runs; a whole post set that way reads large and heavy, so the body is
-   16px on 28px, as long-form posts on x.ai/news are. The brand defines no sizes for headings inside
-   long text, so those steps are this page's own, below its H3. The colours are the typography
-   plugin's own variables. */
 .blog-prose {
   --muted: #1a1a1a;
-  /* The headings' white: full contrast on the near-black ground, for long reading. */
   --tw-prose-body: var(--head);
   --tw-prose-headings: var(--head);
   --tw-prose-lead: var(--head);
@@ -571,7 +495,6 @@ body > footer::before {
 .blog-prose :where(h1 + h2, h2 + h3):not(:where(.not-prose *)) {
   margin-top: 1.25rem;
 }
-/* rehype-autolink-headings wraps each heading's text in a link back to itself; it stays plain. */
 .blog-prose :where(h1, h2, h3, h4) > a {
   font-weight: inherit;
   color: inherit;
@@ -612,12 +535,9 @@ body > footer::before {
   border: 1px solid var(--rule);
   border-radius: 12px;
 }
-/* A long inline name or URL (`reflect.errors.InvalidArgument`) breaks where it must instead of widening
-   the page on a narrow phone. Code blocks keep their own horizontal scroll. */
 .blog-prose :where(code, a):not(:where(pre *, .not-prose *)) {
   overflow-wrap: anywhere;
 }
-/* Embeds are written at a fixed 560px; cap them at the column, and keep video embeds at 16:9. */
 .blog-prose iframe {
   max-width: 100%;
 }
@@ -625,16 +545,13 @@ body > footer::before {
   height: auto;
   aspect-ratio: 16 / 9;
 }
-/* Code in a note or tip (which opts out of the prose styles) scrolls inside the callout too. */
 .blog-prose .not-prose pre {
   overflow-x: auto;
 }
-/* The function-calling leaderboard's "Compare by" radio row wraps on a phone. */
 .blog-prose [role="radiogroup"],
 .blog-prose :has(> [role="radiogroup"]) {
   flex-wrap: wrap;
 }
-/* A wide table scrolls inside the post instead of widening the page on a phone. */
 .blog-prose :where(table):not(:where(.not-prose *)) {
   display: block;
   overflow-x: auto;
@@ -650,7 +567,6 @@ body > footer::before {
   letter-spacing: -0.02em;
   border-left-width: 2px;
 }
-/* A highlighted figure in a post: the accent at low strength, not the browser's yellow. */
 .blog-prose :where(mark):not(:where(.not-prose *)) {
   padding: 0.05em 0.3em;
   color: var(--head);
@@ -661,7 +577,6 @@ body > footer::before {
 .blog-prose :where(blockquote p):not(:where(.not-prose *))::after {
   content: none;
 }
-/* shadcn components set their borders with a bare `border` and expect this base colour. */
 @layer base {
   .blog-prose *,
   .blog-prose ::before,
@@ -670,8 +585,6 @@ body > footer::before {
   }
 }
 
-/* /baml is set as a post to be read, so its headings are in the body face (Geist), which is
-   narrower than the display face the rest of the site's headings use. */
 .baml-post .blog-prose :where(h1, h2, h3, h4) {
   font-family: var(--font-sans);
   font-weight: 600;

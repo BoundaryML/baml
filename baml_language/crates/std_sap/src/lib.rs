@@ -16,7 +16,6 @@ use crate::bindings::{
 
 pub struct Natives;
 
-/// Strips diacritics and expands common European ligatures for fuzzy matching.
 pub fn remove_accents(s: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
 

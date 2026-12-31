@@ -21,12 +21,10 @@ pub struct MapObject {
     pub(crate) header: ObjectHeader,
     pub key_ty: ThinPtr<TypeObject>,
     pub value_ty: ThinPtr<TypeObject>,
-    /// How many keys the map has.
     pub len: u32,
     /// How many records are used, deleted ones included.
     pub used: u32,
     pub entries: ThinPtr<MapEntriesObject>,
-    /// `None` while the entries are few enough to search without one.
     pub index: Option<ThinPtr<MapIndexObject>>,
     /// The slot count of the index, less one.
     pub mask: u32,
@@ -167,7 +165,6 @@ impl MapObject {
 pub struct MapEntries {
     records: *const MapRecord,
     hashes: *const AtomicU32,
-    /// How many records were not read yet, deleted ones included.
     left: usize,
 }
 

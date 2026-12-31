@@ -5,7 +5,6 @@ import {
   languageTabDefinition,
 } from '@/lib/content/language-tabs';
 
-/** Show the reader's familiar idiom and its BAML equivalent together. */
 export function CodeComparison({
   children,
   from,

@@ -1,23 +1,15 @@
-/// The most function rows the table shows.
 const MAX_ROWS = 50;
 
-/// The largest radius the radar draws, as a percentage of the base. Larger
-/// values are drawn at the edge; the axis label still gives the real figure.
 const RADAR_CAP = 300n;
 
-/// The smallest top the radar's scale gets, so the base's 100% ring always
-/// has room outside it.
 const RADAR_MIN_TOP = 150n;
 
-/// Where the comment points and what it calls things.
 class Context {
     server_url: string,
     repo: string,
     head_sha: string,
     base_label: string,
-    /// Project directory relative to the repository root: empty, or ending in `/`.
     project_prefix: string,
-    /// The `project` input, which keys the comment marker.
     project: string,
 
     /// Takes `server_url` with or without trailing slashes, and `project_prefix`
@@ -32,7 +24,6 @@ class Context {
         project: string,
     ) -> Self {
         Context {
-            // Trailing slashes, as in "https://github.com/".
             server_url: server_url.trim_end().replace(baml.regex.new("/+$"), ""),
             repo: repo,
             head_sha: head_sha,
@@ -75,7 +66,6 @@ class Context {
     }
 }
 
-/// What a metric rewards, so that a bigger value on the radar reads as better.
 function health_name(metric: Metric) -> string {
     match (metric) {
         Metric.Cognitive => "Readable",
@@ -127,9 +117,6 @@ class RadarAxis {
     }
 }
 
-/// A Mermaid radar of code health per function, with the base at 100% on
-/// every axis so metrics of very different sizes share one chart. Null when
-/// the base has no functions or no average moved.
 function radar(c: Comparison, ctx: Context) -> string? {
     if (!c.before.functions) {
         return null;
@@ -150,7 +137,6 @@ function radar(c: Comparison, ctx: Context) -> string? {
         },
         RADAR_MIN_TOP,
     );
-    // Round the scale up to a multiple of 50.
     let top = (largest + 49n) / 50n * 50n;
     let spokes = axes
         .map((a) -> {
@@ -209,8 +195,6 @@ function radar(c: Comparison, ctx: Context) -> string? {
     ````
 }
 
-/// One row per function whose change is significant, worse first. Null when
-/// none is.
 function function_table(c: Comparison, ctx: Context) -> string? {
     let rows = c.worse.concat(c.better)
         .filter((change) -> {
@@ -229,7 +213,6 @@ function function_table(c: Comparison, ctx: Context) -> string? {
     table
 }
 
-/// The comment body: blocks separated by blank lines.
 function render(outcome: Outcome, ctx: Context) -> string {
     let blocks: (string | null)[] = match (outcome) {
         Unmeasured => {

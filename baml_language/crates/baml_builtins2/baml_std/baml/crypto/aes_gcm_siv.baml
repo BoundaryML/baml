@@ -35,7 +35,6 @@ rust "std_crypto" class Aes256GcmSiv {
     //rust:allow_object_writes
     rust function new(key: uint8array) -> Aes256GcmSiv throws root.errors.InvalidArgument
 
-    /// (internal) The Rust implementation of `encrypt`.
     //rust:allow_object_writes
     rust function _encrypt(
         self,
@@ -44,7 +43,6 @@ rust "std_crypto" class Aes256GcmSiv {
         aad: uint8array,
     ) -> uint8array throws root.errors.InvalidArgument
 
-    /// (internal) The Rust implementation of `decrypt`.
     //rust:allow_object_writes
     rust function _decrypt(
         self,
@@ -119,7 +117,6 @@ rust "std_crypto" class Aes128GcmSiv {
     //rust:allow_object_writes
     rust function new(key: uint8array) -> Aes128GcmSiv throws root.errors.InvalidArgument
 
-    /// (internal) The Rust implementation of `encrypt`.
     //rust:allow_object_writes
     rust function _encrypt(
         self,
@@ -128,7 +125,6 @@ rust "std_crypto" class Aes128GcmSiv {
         aad: uint8array,
     ) -> uint8array throws root.errors.InvalidArgument
 
-    /// (internal) The Rust implementation of `decrypt`.
     //rust:allow_object_writes
     rust function _decrypt(
         self,

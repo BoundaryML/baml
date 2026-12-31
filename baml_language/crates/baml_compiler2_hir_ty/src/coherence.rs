@@ -29,18 +29,10 @@ use crate::{
     interfaces::{impl_span, normalized_alias_map},
 };
 
-/// A coherence violation: two implementations of the same interface that overlap,
-/// or that could not be proven disjoint. With no specialization, either is a hard
-/// error; `indeterminate` lets the caller word the diagnostic correctly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoherenceViolation {
-    /// The offending impl. Always owned by the package being checked, so the
-    /// diagnostic lands on a file the user can edit.
     pub primary: Span,
-    /// The impl it overlaps with. May live in a dependency package.
     pub secondary: Span,
-    /// `true` when overlap could be neither proven nor disproven (conservatively
-    /// rejected) rather than a definite overlap.
     pub indeterminate: bool,
 }
 
@@ -237,9 +229,6 @@ fn impls_overlap(
     vars.extend((0..b.generic_params.len()).map(|i| renamed_var('b', i)));
 
     let mut bindings = TypeBindings::default();
-    // Unify the for-type and each interface arg. A provably-disjoint part
-    // short-circuits the whole pair to disjoint; an undecidable part downgrades a
-    // would-be overlap to `Unknown`.
     let mut result = unify_into(&a_for, &b_for, &vars, aliases, &mut bindings);
     if result == Overlap::No {
         return Overlap::No;
@@ -356,13 +345,10 @@ fn bounds_hold_at_common_instance(
             continue;
         }
         let var_i = renamed_var(prefix, i);
-        // Non-principal (union-cover) binding ⇒ the witness is arbitrary; don't disprove.
         if subject.iter().any(|t| var_under_union(&var_i, t)) {
             continue;
         }
         let witness = &param_witnesses[param];
-        // An unpinned witness (still a coherence var, or otherwise not fully realized)
-        // is undecidable in an open world.
         if RealizedTy::try_from(witness).is_err() {
             continue;
         }
@@ -387,8 +373,6 @@ fn bounds_hold_at_common_instance(
     outcome
 }
 
-/// Fresh unification parameter for the `idx`-th generic param of the impl on
-/// side `prefix`.
 fn renamed_var(prefix: char, idx: usize) -> ParamTy {
     ParamTy::new(
         u32::try_from(idx).expect("coherence variable index fits in u32"),
@@ -396,9 +380,6 @@ fn renamed_var(prefix: char, idx: usize) -> ParamTy {
     )
 }
 
-/// The impl's subject — for-type and interface args — normalized (CNF) with its generic
-/// params renamed to side-`prefix` unification variables. Associated bindings are
-/// dropped (interface outputs, not part of overlap).
 fn renamed_subject(side: &ImplHeader, prefix: char, enum_variants: EnumVariants) -> (Ty, Vec<Ty>) {
     let rename: TypeBindings = side
         .generic_params

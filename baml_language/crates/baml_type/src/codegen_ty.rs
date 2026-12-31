@@ -1,5 +1,3 @@
-//! Generator-independent normalization for [`CodegenTy`].
-
 use std::fmt;
 
 use crate::{CodegenTy, Freshness, Ty};
@@ -73,9 +71,6 @@ fn push_canonical_member(canonical: &mut Vec<CodegenTy>, member: CodegenTy) {
     }
 }
 
-/// `ty` with each media leaf as what it names in the compiler's members,
-/// none of which carry media: a kind as its `baml.media` class, and media of
-/// any kind as the interface those classes implement.
 fn without_media(ty: &CodegenTy) -> CodegenTy {
     match ty {
         CodegenTy::Media(kind) => match kind.concrete() {
@@ -114,10 +109,6 @@ impl From<CodegenTy> for Ty<crate::TypeName> {
 }
 
 impl CodegenTy {
-    /// This type with each associated-type projection as `unknown`, and
-    /// canonical again (two projections in one union are one `unknown`):
-    /// the type the codegen family gave before it carried projections. A
-    /// type without a projection is returned as it is.
     #[must_use]
     pub fn projections_unknown(&self) -> CodegenTy {
         if has_projection(self) {
@@ -134,7 +125,6 @@ fn has_projection(ty: &CodegenTy) -> bool {
     found
 }
 
-/// `ty` with each associated-type projection as `unknown`.
 fn without_projections(ty: &CodegenTy) -> CodegenTy {
     match ty {
         CodegenTy::AssociatedTypeProjection { .. } => CodegenTy::Unknown,
@@ -213,7 +203,6 @@ mod tests {
         );
     }
 
-    /// `T.Item` with `T extends Source`.
     fn item_of_t() -> CodegenTy {
         CodegenTy::AssociatedTypeProjection {
             base: Box::new(CodegenTy::TypeVar(crate::ParamTy::new(0, Name::new("T")))),
@@ -228,7 +217,6 @@ mod tests {
 
     #[test]
     fn a_projection_is_one_union_member_and_a_list_item() {
-        // `null | T.Item | (T.Item | null)`: one projection, `null` last.
         let union = CodegenTy::Union(Box::new([
             CodegenTy::Null,
             item_of_t(),
@@ -237,8 +225,6 @@ mod tests {
         let optional_item = CodegenTy::Union(Box::new([item_of_t(), CodegenTy::Null]));
         assert_eq!(union.clone().canonicalize(), optional_item);
 
-        // `(T.Item | T.Item)[]` is `T.Item[]`; inside a list the union
-        // canonicalizes too.
         let list = CodegenTy::List(Box::new(CodegenTy::Union(Box::new([
             item_of_t(),
             item_of_t(),
@@ -251,7 +237,6 @@ mod tests {
             CodegenTy::List(Box::new(union)).canonicalize(),
             CodegenTy::List(Box::new(optional_item))
         );
-        // Canonical already: unchanged.
         assert_eq!(item_of_t().canonicalize(), item_of_t());
     }
 

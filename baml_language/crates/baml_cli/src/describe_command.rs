@@ -106,15 +106,11 @@ pub struct DescribeArgs {
     pub limit: Option<u16>,
 }
 
-/// Rows or lines shown in text mode when `--limit` is not given.
 const DEFAULT_LIMIT: u16 = 30;
 
-/// Rendering options for [`write_description_with_options`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DescribeOptions {
-    /// Whether to include the `references` section.
     pub include_refs: bool,
-    /// When `true`, render the complete item body without line-limit truncation.
     pub full_body: bool,
 }
 
@@ -127,8 +123,6 @@ impl Default for DescribeOptions {
     }
 }
 
-/// What `describe` found. Owns the database so text rendering can highlight
-/// source; JSON is never truncated.
 pub(crate) struct DescribeReport {
     db: ProjectDatabase,
     root: PathBuf,
@@ -142,7 +136,6 @@ enum Found {
     Search(Vec<baml_ide::SearchHit>),
     Keyword(String),
     Listing(Vec<baml_ide::ListingEntry>),
-    /// A whole package's surface, for `--output-format json`.
     Export(serde_json::Value),
     One(Box<SymbolDescription>),
     Many(Vec<SymbolDescription>),
@@ -236,11 +229,6 @@ impl Report for DescribeReport {
     }
 }
 
-/// Find FQNs across the packages `viewer` can name — its own and the ones it
-/// reaches by name — that are fuzzy-similar to `name`.
-///
-/// Used to power "did you mean?" hints when a path doesn't resolve. Returns up
-/// to `limit` candidates sorted by Jaro-Winkler similarity (descending).
 pub fn suggest_similar(
     db: &ProjectDatabase,
     viewer: SourceRoot,
@@ -253,8 +241,6 @@ pub fn suggest_similar(
         .collect()
 }
 
-/// Like [`suggest_similar`], but pairs each suggestion with its definition kind
-/// (`None` for namespace/package paths) so callers can color the leaf by kind.
 pub fn suggest_similar_kinded(
     db: &ProjectDatabase,
     viewer: SourceRoot,
@@ -271,8 +257,6 @@ pub fn suggest_similar_kinded(
     // which is exactly when suggesting its neighbours helps.
     let internals = baml_ide::Internals::for_query(name);
 
-    // The viewer's own package: items (kinded) + namespace dotted paths (no
-    // kind).
     for entry in baml_ide::list_package_items(db, viewer, viewer, internals) {
         all_paths.push((entry.fqn(), Some(entry.kind)));
     }
@@ -290,8 +274,6 @@ pub fn suggest_similar_kinded(
         }
     }
 
-    // Every package the viewer reaches by name: the name itself + item paths
-    // + namespaces.
     for dependency in viewer.dependencies(db) {
         let (pkg_name, pkg) = (&dependency.name, dependency.root);
         all_paths.push((pkg_name.as_str().to_string(), None));
@@ -319,8 +301,6 @@ pub fn suggest_similar_kinded(
         .into_iter()
         .map(|(p, kind)| {
             let p_lower = p.to_ascii_lowercase();
-            // Jaro-Winkler on lowercased strings handles typos; substring
-            // presence is an extra boost for cases like "Confg" → "Config".
             let mut score = strsim::jaro_winkler(&p_lower, &needle_lower);
             if p_lower.contains(&needle_lower) {
                 score += 0.15;
@@ -330,13 +310,11 @@ pub fn suggest_similar_kinded(
         .filter(|(s, _, _)| *s > 0.7)
         .collect();
 
-    // Sort by score desc, then alphabetically for stability.
     scored.sort_by(|a, b| {
         b.0.partial_cmp(&a.0)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.1.cmp(&b.1))
     });
-    // Dedup adjacent duplicates after sort.
     scored.dedup_by(|a, b| a.1 == b.1);
     scored
         .into_iter()
@@ -345,14 +323,11 @@ pub fn suggest_similar_kinded(
         .collect()
 }
 
-/// Print a "Did you mean?" hint for `name` to stderr if any similar paths exist.
 fn print_did_you_mean(db: &ProjectDatabase, viewer: SourceRoot, name: &str) {
     let suggestions = suggest_similar_kinded(db, viewer, name, 5);
     if !suggestions.is_empty() {
         eprintln!();
         eprintln!("did you mean:");
-        // did-you-mean writes to stderr, so use a stderr-bound painter (gets the
-        // stderr color decision, never stdout's).
         let painter = crate::paint::Painter::stderr();
         for (s, kind) in suggestions {
             eprintln!("  {}", painter.fqn_opt(&s, kind));
@@ -411,7 +386,6 @@ fn workspace_local_prefix(
     }
 }
 
-/// Qualify `local_path` inside `member_root` for `describe --workspace`.
 fn qualify_workspace_local_path(
     db: &ProjectDatabase,
     member_root: SourceRoot,
@@ -423,8 +397,6 @@ fn qualify_workspace_local_path(
     format!("{prefix}.{local_path}")
 }
 
-/// Qualify a [`baml_ide::ListingEntry`] for `describe --workspace` output so
-/// both text and JSON paths resolve unambiguously back to the owning package.
 #[allow(clippy::too_many_arguments)]
 fn qualify_workspace_listing_entry(
     db: &ProjectDatabase,
@@ -461,8 +433,6 @@ fn qualify_workspace_listing_entry(
     }
 }
 
-/// Print a "Did you mean?" hint aggregated across every workspace member,
-/// with every suggestion qualified for `describe --workspace` lookup.
 fn print_did_you_mean_workspace(
     db: &ProjectDatabase,
     viewers: &[SourceRoot],
@@ -618,18 +588,15 @@ fn dispatch_with_options<'db>(
             return Some(target);
         }
 
-        // Check for keyword (BAML or TS/JS crosswalk) before package routing.
         if baml_builtins2::has_describe_topic(name) {
             return Some(ResolvedTarget::Keyword(name.to_string()));
         }
     }
 
-    // `root` is the viewer's own package, as it is in source.
     if name == baml_compiler2_hir::package::ROOT_SEGMENT {
         return Some(ResolvedTarget::Package(viewer));
     }
 
-    // Force own-package resolution with the `root.` prefix.
     if let Some(rest) = name.strip_prefix("root.") {
         return baml_ide::resolve_target(db, viewer, rest);
     }
@@ -648,7 +615,6 @@ fn dispatch_with_options<'db>(
         };
     }
 
-    // The viewer's own package.
     if let Some(target) = baml_ide::resolve_target(db, viewer, name) {
         return Some(target);
     }
@@ -704,8 +670,6 @@ impl Command for DescribeArgs {
             "baml describe",
         ) {
             Ok(session) => session,
-            // The standard library is the same whichever package is meant, and
-            // whatever is wrong with them.
             Err(error) if self.package.package.is_none() => {
                 return self.in_stdlib(cx, json, options)?.ok_or(error);
             }
@@ -731,7 +695,6 @@ impl Command for DescribeArgs {
 }
 
 impl DescribeArgs {
-    /// Search, list, or describe across every package of the workspace (`--workspace`).
     fn in_workspace(
         &self,
         cx: &CommandContext,
@@ -794,9 +757,6 @@ impl DescribeArgs {
             let mut seen_hits: std::collections::HashSet<(&'static str, String)> =
                 std::collections::HashSet::new();
 
-            // 1. Search each workspace member with itself as viewer, rewriting
-            //    `root.` prefixes via `qualify_workspace_local_path` so shadowed
-            //    dependency aliases and builtin-name collisions stay addressable.
             for (&root, member_name) in member_roots.iter().zip(member_names.iter()) {
                 for mut hit in baml_ide::search_ranked(&db, root, &[root], name, usize::MAX) {
                     if let Some(rest) = hit.path.strip_prefix("root.") {
@@ -817,9 +777,6 @@ impl DescribeArgs {
                 }
             }
 
-            // 2. Search non-member dependencies (stdlib keeps `baml.*`; external
-            //    deps use the manifest alias `<member_name>.<dep.name>.*` so
-            //    shadowed display labels still resolve back to the dependency).
             for (&root, member_name) in member_roots.iter().zip(member_names.iter()) {
                 for dep in root.dependencies(&db) {
                     if !seen_pkgs.insert(dep.root) {
@@ -930,7 +887,6 @@ impl DescribeArgs {
                 }
                 (found, status)
             } else {
-                // Try resolving across every workspace member package.
                 let mut descs: Vec<SymbolDescription> = Vec::new();
                 let mut seen_spans: std::collections::HashSet<(
                     baml_db::SourceFile,
@@ -1087,7 +1043,6 @@ impl DescribeArgs {
                         if let Some(best_tier) = descs.iter().map(exact_tier).min() {
                             descs.retain(|d| exact_tier(d) == best_tier);
                         }
-                        // Fall back to remaining compiler-visible files (stdlib/deps).
                         if descs.is_empty() {
                             for desc in describe::describe(&db, primary, &all_files, name) {
                                 if seen_spans.insert((desc.file, desc.item_range)) {
@@ -1121,7 +1076,6 @@ impl DescribeArgs {
         ))
     }
 
-    /// What the name means in the standard library alone, if anything.
     fn in_stdlib(
         &self,
         cx: &CommandContext,
@@ -1137,7 +1091,6 @@ impl DescribeArgs {
         let (db, package, root) = (session.db, session.package, session.resolved.package.root);
         if dispatch(&db, package, name).is_none() {
             let files = baml_compiler2_hir::compiler2_all_files(&db);
-            // A parameter or a field may share its name with anything.
             let is_item = |found: &SymbolDescription| {
                 !matches!(
                     found.kind,
@@ -1193,14 +1146,9 @@ impl DescribeArgs {
             Ok((Found::Nothing, ExitCode::Failure))
         };
         let found = |found| Ok((found, ExitCode::Success));
-        // A listing is a menu of a package or namespace, so the stdlib's
-        // internal helpers stay out of it, by the same rule every other
-        // surface uses: what the reader wrote decides.
         let listed_internals = baml_ide::Internals::for_query(name);
 
         if self.search {
-            // The user's package and every package it reaches by name: the
-            // ones a hit's path can address.
             let packages: Vec<SourceRoot> = std::iter::once(package)
                 .chain(
                     package
@@ -1240,9 +1188,6 @@ impl DescribeArgs {
                     eprintln!("no symbols found");
                     return Ok((Found::Nothing, ExitCode::Failure));
                 }
-                // Check for name collision: does the user also have an item
-                // matching the package name? Only hint when the bare name named
-                // a package the user's package reaches, not a user item.
                 let pkg_name = name.split('.').next().unwrap_or(name);
                 let names_dependency = baml_compiler2_hir::package::dependency_named(
                     db,
@@ -1293,17 +1238,10 @@ impl DescribeArgs {
                 match descs.len() {
                     0 => not_found(),
                     1 => found(Found::One(Box::new(descs.remove(0)))),
-                    // Several impls of the class provide a method of this
-                    // name; each description carries its block's head, so
-                    // show them all, exactly like an ambiguous bare name.
                     _ => found(Found::Many(descs)),
                 }
             }
             None => {
-                // Exact-name fallback: an unqualified name may live in any
-                // namespace of any package (`Point` declared under
-                // `shapes/`), or be a local (parameter, let binding). Scan
-                // the allowed files and show every match.
                 let owned_files;
                 let files = match fallback_files {
                     Some(files) => files,
@@ -1322,7 +1260,6 @@ impl DescribeArgs {
     }
 }
 
-/// Render keyword documentation to a writer.
 pub fn write_keyword(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
@@ -1351,7 +1288,6 @@ pub fn write_keyword(
     Ok(())
 }
 
-/// Render keyword documentation as JSON.
 fn render_keyword_json(name: &str) -> serde_json::Value {
     if let Some(doc) = baml_builtins2::language_topic(name) {
         serde_json::json!({
@@ -1380,7 +1316,6 @@ const SECTION_HEADER_COST: usize = 2;
 const CONTAINER_SECTION_COST: usize = 3;
 const LIST_ENTRY_COST: usize = 1;
 
-/// Render a SymbolDescription to a writer with default options.
 pub fn write_description(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
@@ -1400,7 +1335,6 @@ pub fn write_description(
     )
 }
 
-/// Render a SymbolDescription to a writer with explicit [`DescribeOptions`].
 pub fn write_description_with_options(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
@@ -1413,10 +1347,6 @@ pub fn write_description_with_options(
     let file_path = db.file_location(desc.file);
     let (start_line, end_line) = written_lines(db, desc.file, desc.item_range);
 
-    // ── Header: kind name  (canonical-fqn)  file:start-end ──────────────────
-    // The canonical FQN appears in parentheses only when it differs from the
-    // bare name (a builtin alias like `string`, or a namespaced/dependency type
-    // like `root.ns.Foo`).
     let definition_kind = desc.kind.definition_kind();
     let kind_str = definition_kind.as_str();
     let rel_path = relative_path(file_path, project_root);
@@ -1427,9 +1357,6 @@ pub fn write_description_with_options(
         .canonical_fqn()
         .map(|f| format!("  ({})", painter.fqn(f, definition_kind)))
         .unwrap_or_default();
-    // An impl-tier method names the block it belongs to — the one thing that
-    // tells `Duration.mul` for `Multiply<int>` from the one for
-    // `Multiply<bigint>`.
     let implements_part = desc
         .kind
         .implements()
@@ -1546,9 +1473,6 @@ pub fn write_description_with_options(
             budget.saturating_sub(lines_used)
         };
 
-        // Colored TTY output renders the verbatim definition slice through the
-        // compiler's semantic tokens. Plain output (pipes, JSON, tests) uses
-        // the cleaned body representation.
         if let Some(lines) = highlighted_body_lines.as_deref() {
             lines_used += write_highlighted_body(w, lines, available_for_body, full_output_budget)?;
         } else {
@@ -1598,7 +1522,6 @@ pub fn write_description_with_options(
     let mut render_budget =
         RenderBudget::new(budget.saturating_sub(lines_used), full_output_budget);
 
-    // ── Methods (concrete types) ─────────────────────────────────────────────
     if let baml_ide::SymbolKind::ConcreteType {
         instance_methods,
         static_methods,
@@ -1625,9 +1548,6 @@ pub fn write_description_with_options(
         )?;
     }
 
-    // ── Container ────────────────────────────────────────────────────────────
-    // Always shown in full: it's a single entry and part of the symbol's
-    // identity, like the header.
     if let Some(c) = desc.kind.container() {
         writeln!(w)?;
         writeln!(w, "container:")?;
@@ -1646,7 +1566,6 @@ pub fn write_description_with_options(
         render_budget.consume(CONTAINER_SECTION_COST);
     }
 
-    // ── Dependencies ─────────────────────────────────────────────────────────
     if !desc.dependencies.is_empty() {
         writeln!(w)?;
         writeln!(w, "dependencies:")?;
@@ -1674,14 +1593,6 @@ pub fn write_description_with_options(
         write_elision_marker(w, elided, render_budget.full_output)?;
     }
 
-    // ── Implementations ──────────────────────────────────────────────────────
-    // Interfaces: the impl blocks whose head names this interface — the "who
-    // implements it" list, separate from references (which no longer repeat
-    // the head mentions these rows own). Concrete types: every impl that
-    // applies to the type — of the type first, then the blanket/pattern
-    // impls it falls under (rustdoc parity) — each with the methods it
-    // provides listed under it, since those belong to that instantiation and
-    // target; a dependency's precompiled impl has no site.
     let implementations = kind_implementations(&desc.kind);
     if !implementations.is_empty() {
         writeln!(w)?;
@@ -1709,7 +1620,6 @@ pub fn write_description_with_options(
                 None => writeln!(w, "  {display}")?,
             }
             render_budget.consume(LIST_ENTRY_COST);
-            // What the impl binds and provides, as its block spells them.
             let bindings =
                 imp.associated_types
                     .iter()
@@ -1738,9 +1648,6 @@ pub fn write_description_with_options(
         write_elision_marker(w, elided, render_budget.full_output)?;
     }
 
-    // ── References ───────────────────────────────────────────────────────────
-    // Lowest priority: references are the first thing to give way under a
-    // tight budget. Omitted entirely when `--no-refs` is passed.
     if options.include_refs {
         writeln!(w)?;
         writeln!(w, "references ({}):", desc.references.len())?;
@@ -1779,11 +1686,6 @@ pub fn write_description_with_options(
     Ok(())
 }
 
-/// Every line an interface body renders at full disclosure: the item
-/// docstring, the block skeleton (header + one declaration per member +
-/// closing brace), each member docstring, and each defaulted body's extra
-/// lines beyond the declaration it replaces. Shared by the renderer's
-/// truncation report and the full-output budget planner.
 fn interface_full_line_count(
     desc: &SymbolDescription,
     members: &[baml_ide::InterfaceMember],
@@ -1796,9 +1698,6 @@ fn interface_full_line_count(
     doc_lines + interface_skeleton_lines(desc, members) + facets
 }
 
-/// The always-rendered part of the interface body: header + one declaration
-/// line per member + closing brace. An interface with no structured members
-/// (empty, or a resolver-less fallback) falls back to its shape's line count.
 fn interface_skeleton_lines(
     desc: &SymbolDescription,
     members: &[baml_ide::InterfaceMember],
@@ -1814,7 +1713,6 @@ fn doc_line_count(docstring: Option<&str>) -> usize {
     docstring.map_or(0, |doc| doc.lines().count())
 }
 
-/// A defaulted body's cost beyond the declaration line it replaces.
 fn member_body_extra_lines(member: &baml_ide::InterfaceMember) -> usize {
     member
         .body
@@ -1887,12 +1785,8 @@ fn write_interface_body(
     available: usize,
     full_output_budget: usize,
 ) -> std::io::Result<usize> {
-    // Facet admission. `remaining` covers only the disclosure layers; the
-    // skeleton is unconditional.
     let mut remaining = available.saturating_sub(interface_skeleton_lines(desc, members));
     let admit = |cost: usize, remaining: &mut usize| -> bool {
-        // A zero-cost facet (an absent docstring; a one-line body that costs
-        // nothing over its declaration) is always disclosed.
         if cost == 0 {
             return true;
         }
@@ -1951,13 +1845,8 @@ fn write_interface_body(
     }
 
     if members.is_empty() {
-        // No structured members: the shape (bare header, or a resolver-less
-        // fallback) is the whole block.
         lines.extend(desc.shape.lines().map(|line| (line.to_string(), false)));
     } else {
-        // The header line (`interface Foo<T> requires Bar {`) is the shape's
-        // first line; declarations and the close come from the structured
-        // surface, so the two renderings cannot disagree about a member.
         let header = desc.shape.lines().next().unwrap_or_default();
         lines.push((header.to_string(), false));
         for (i, member) in members.iter().enumerate() {
@@ -1971,8 +1860,6 @@ fn write_interface_body(
             {
                 lines.extend(body.lines().map(|line| (line.to_string(), false)));
             } else if let Some(bare) = member.declaration.strip_suffix(" { ... }") {
-                // Only a defaulted method's declaration carries the marker;
-                // stripping it here is what re-appends it below.
                 lines.push((format!("    {bare}"), true));
             } else {
                 lines.push((format!("    {}", member.declaration), false));
@@ -2197,8 +2084,6 @@ fn minimum_full_output_budget(
     required.minimum
 }
 
-/// The implementations a described symbol lists: an interface's implementors,
-/// a class's applicable impls; empty for every other kind.
 fn kind_implementations(kind: &baml_ide::SymbolKind) -> &[baml_ide::ImplRow] {
     match kind {
         baml_ide::SymbolKind::Interface {
@@ -2226,16 +2111,12 @@ fn method_line_cost(method: &describe::MethodRef) -> usize {
     1 + usize::from(method.docstring.is_some())
 }
 
-/// The lines an impl row renders: its header, its bindings (associated
-/// types, field links), and every method under it.
 fn impl_row_cost(imp: &describe::ImplRow) -> usize {
     LIST_ENTRY_COST
         + (imp.associated_types.len() + imp.field_links.len()) * LIST_ENTRY_COST
         + imp.methods.iter().map(method_line_cost).sum::<usize>()
 }
 
-/// Write the soft-budget elision marker for `elided` hidden lines (no-op when
-/// nothing was elided).
 fn write_elision_marker(
     w: &mut impl std::io::Write,
     elided: usize,
@@ -2290,7 +2171,6 @@ pub(crate) fn definition_line_range(
     let end_off = end_off.min(text.len());
     let span = text.get(start_off..end_off).unwrap_or("");
 
-    // Forward to the first non-blank, non-comment line.
     let mut real_start = start_off;
     let mut cursor = start_off;
     for chunk in span.split_inclusive('\n') {
@@ -2304,7 +2184,6 @@ pub(crate) fn definition_line_range(
         }
     }
 
-    // Backward over trailing whitespace to the last content byte.
     let bytes = text.as_bytes();
     let mut real_end = end_off.saturating_sub(1);
     while real_end > real_start && bytes[real_end].is_ascii_whitespace() {
@@ -2359,9 +2238,6 @@ fn write_method_section(
     Ok(())
 }
 
-/// One method's lines at `indent`: its first-line docstring (when present),
-/// then its canonical signature and definition line range — no range for a
-/// dependency's precompiled impl method, which has no source here.
 fn write_method_row(
     w: &mut impl std::io::Write,
     db: &ProjectDatabase,
@@ -2371,7 +2247,6 @@ fn write_method_row(
     m: &describe::MethodRef,
 ) -> std::io::Result<()> {
     if let Some(doc) = &m.docstring {
-        // `fragment` renders `///` lines as comments (and self-gates on color).
         let doc_line = painter.fragment(&format!("/// {doc}"));
         writeln!(w, "{indent}{doc_line}")?;
     }
@@ -2392,7 +2267,6 @@ fn write_method_row(
     }
 }
 
-/// Render a flat listing of entries to a writer.
 pub fn write_listing(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
@@ -2408,8 +2282,6 @@ pub fn write_listing(
     Ok(())
 }
 
-/// Write one `kind  name  location` row, colored by kind. `indent` is prepended
-/// verbatim and `location` is preformatted (e.g. `path:line`).
 fn write_symbol_row(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
@@ -2426,7 +2298,6 @@ fn write_symbol_row(
     )
 }
 
-/// Write an indented dependency / container row, colored by kind.
 fn write_kind_row(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
@@ -2440,7 +2311,6 @@ fn write_kind_row(
     write_symbol_row(w, painter, "  ", kind, name, &loc)
 }
 
-/// Convert listing entries to JSON array.
 fn listing_to_json(
     entries: &[baml_ide::ListingEntry],
     project_root: &std::path::Path,
@@ -2459,13 +2329,6 @@ fn listing_to_json(
         .collect()
 }
 
-/// Truncate a function body to fit within a line budget while preserving key content.
-///
-/// When the budget is too tight for even truncated output, produce a shape
-/// with `{ ... }` appended to indicate a body was elided.
-///
-/// If the full body contains a `{` block but the shape doesn't end with one,
-/// appends ` { ... }`. Otherwise returns the shape as-is.
 pub fn shape_with_elision(shape: &str, full_body: &str) -> String {
     let has_block = full_body.contains('{');
     let shape_already_has_block = shape.contains('{');
@@ -2486,14 +2349,11 @@ pub fn truncate_body(body_lines: &[&str], available_lines: usize) -> Vec<String>
         return body_lines.iter().map(|s| s.to_string()).collect();
     }
 
-    // Find annotated comment blocks (lines starting with `//#` after trimming).
     let mut annotated_ranges: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     while i < body_lines.len() {
         if body_lines[i].trim().starts_with("//#") {
             let start = i;
-            // Include the comment and following non-empty, non-comment lines
-            // until we hit another //# or a blank line or end of body.
             i += 1;
             while i < body_lines.len() {
                 let trimmed = body_lines[i].trim();
@@ -2508,13 +2368,11 @@ pub fn truncate_body(body_lines: &[&str], available_lines: usize) -> Vec<String>
         }
     }
 
-    // Calculate how many lines annotated blocks consume.
     let annotated_line_count: usize = annotated_ranges
         .iter()
         .map(|(start, end)| end - start)
         .sum();
 
-    // Reserve lines for: header (1), skip messages (up to 2).
     let skip_line_reserve = 2;
     let header_reserve = 1;
     let remaining_for_content = available_lines
@@ -2522,44 +2380,36 @@ pub fn truncate_body(body_lines: &[&str], available_lines: usize) -> Vec<String>
         .saturating_sub(skip_line_reserve)
         .saturating_sub(annotated_line_count);
 
-    // Distribute remaining between head and tail.
     let head_lines_count = remaining_for_content / 2;
     let tail_lines_count = remaining_for_content.saturating_sub(head_lines_count);
 
     let mut included: std::collections::HashSet<usize> = std::collections::HashSet::new();
 
-    // Always include header (line 0).
     included.insert(0);
 
-    // Include head lines (after header).
     for idx in 1..(1 + head_lines_count).min(body_lines.len()) {
         included.insert(idx);
     }
 
-    // Include tail lines.
     let tail_start = body_lines.len().saturating_sub(tail_lines_count);
     for idx in tail_start..body_lines.len() {
         included.insert(idx);
     }
 
-    // Include annotated ranges.
     for (start, end) in &annotated_ranges {
         for idx in *start..*end {
             included.insert(idx);
         }
     }
 
-    // Build output with skip markers.
     let mut result = Vec::new();
     let mut last_included: Option<usize> = None;
 
     for (idx, line) in body_lines.iter().enumerate() {
         if included.contains(&idx) {
-            // Check if we need a skip marker.
             if let Some(last) = last_included {
                 let skipped = idx - last - 1;
                 if skipped > 0 {
-                    // Detect indentation from the current line.
                     let indent = line.len() - line.trim_start().len();
                     let indent_str: String = line.chars().take(indent).collect();
                     result.push(format!("{}[... skipped {} lines ...]", indent_str, skipped));
@@ -2684,7 +2534,6 @@ fn description_to_json(
             })
         }).collect::<Vec<_>>(),
         "implementations": implementations.iter().map(|imp| {
-            // `null` site fields: a dependency's precompiled impl.
             let site = imp.location.as_ref().map(|location| {
                 let path = relative_path(db.file_location(location.file), project_root);
                 (

@@ -1,5 +1,3 @@
-//! BEP-066 package-interface schema and source-less resolution checkpoints.
-
 use baml_base::{Name, SourceFile, SourceRoot};
 use baml_compiler2_hir::{
     loc::{DeclRef, FunctionLoc},
@@ -183,9 +181,6 @@ fn mounted_interface_skew_is_rejected_before_installation() {
     );
 }
 
-/// The library's wire interface with `forge` applied, encoded. The forge
-/// edits the rows spelled by edge name ([`named`]); they go back onto the
-/// blob's own dependency table ([`slotted`]).
 fn forged_library_blob(forge: impl FnOnce(&mut PackageInterface<TypeName>)) -> Vec<u8> {
     let db = library_db();
     assert_no_diagnostic_errors(&db);
@@ -221,9 +216,6 @@ fn named(wire: &BcuMeta) -> PackageInterface<TypeName> {
         .unwrap_or_else(|never| match never {})
 }
 
-/// The name a dependency-table entry is spelled by in these forges: its
-/// direct edge, a language package's fixed name, or a digest-based spelling
-/// for transitive dependencies.
 fn slot_spelling(table: &Dependencies, slot: DepSlot) -> Name {
     match table.get(slot).expect("a slot of the table") {
         Locator::Prelude(language) => Name::new(language.manifest_name()),
@@ -234,8 +226,6 @@ fn slot_spelling(table: &Dependencies, slot: DepSlot) -> Name {
     }
 }
 
-/// A table of direct dependencies: each edge of the owner's, with the
-/// interface digest its package is checked against.
 fn direct(edges: &[(&str, [u8; 32])]) -> Dependencies {
     let mut table = Dependencies::default();
     for (edge, digest) in edges {
@@ -287,7 +277,6 @@ fn slotted(own: &str, mut table: Dependencies, rows: PackageInterface<TypeName>)
     .in_deterministic_form()
 }
 
-/// The message mounting `blob` as `app` is refused with.
 fn mount_refusal(blob: Vec<u8>) -> String {
     let mut db = ProjectDatabase::new();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-forged"));
@@ -526,9 +515,6 @@ fn an_impl_header_pinning_associated_types_is_refused() {
     );
 }
 
-/// An impl row's methods are judged against the interface's own row: what it
-/// provides the interface declares, and what the interface requires it
-/// provides. The source compile rejects both (E0115, E0113).
 #[test]
 fn an_impl_row_disagreeing_with_its_interface_is_refused() {
     let undeclared = forged_library_blob(|interface| {
@@ -793,9 +779,6 @@ fn an_interface_row_framing_self_elsewhere_is_refused_before_installation() {
     );
 }
 
-/// A faithful export always re-imports: the validator that refuses forged
-/// rows never refuses a compiler-built blob, for the fixture, the mounted
-/// copy of it, and every stdlib package.
 #[test]
 fn every_compiler_built_interface_reimports_as_a_faithful_export() {
     let db = mounted_consumer();
@@ -853,7 +836,6 @@ fn enriched_interface_is_symbolic_loc_free_and_borsh_stable() {
     assert_eq!(required_methods.len(), 1);
     assert_eq!(default_methods.len(), 1);
 
-    // A class field's lowered attributes export as they were written.
     let ExportedType::Class {
         body: ExportedClassBody::Fields(box_fields),
         ..
@@ -1126,7 +1108,6 @@ fn reflect_package_resolution_uses_ordinary_builtin_items() {
     db.workspace(std::path::Path::new(
         "/hir-ty-reflect-package-export-surface",
     ));
-    // Joins the stdlib `reflect` root: reflect is its own root package.
     db.file(
         "<builtin>/reflect/raw_only.baml",
         "interface RawOnly {}\nconst raw_only = openai.ResponsesClient.new(model = \"gpt-4\");\n",
@@ -1655,12 +1636,6 @@ function optional() -> int? throws never {
     );
 }
 
-/// A served dependency answers from its interface alone, and that interface
-/// cannot tell a declaration it does not carry from a misspelling: a value
-/// path into it that names nothing reports exactly as the source lane
-/// reports it — the unresolved-name code, never a lane-dependent one — and a
-/// missing member on an exported type keeps the ordinary
-/// first-invalid-segment report.
 #[test]
 fn served_interface_value_path_that_names_nothing_reports_as_the_source_lane_does() {
     let mut db = ProjectDatabase::new();
@@ -1710,8 +1685,6 @@ function missing_member_on_exported_type() -> int throws never {
     );
 }
 
-// ── The External lane's substrate: locs minted from rows ─────────────────────
-
 const GENERIC_IMPL_LIBRARY: &str = r#"
 interface Marker<T> {
     function mark(self) -> T throws never
@@ -1758,8 +1731,6 @@ fn app_root(db: &ProjectDatabase) -> SourceRoot {
     db.dependency_named("app")
 }
 
-/// Every function row `root` exports, each with the loc minted from the key
-/// it was found under.
 fn minted_rows<'db>(
     db: &'db ProjectDatabase,
     root: SourceRoot,
@@ -1811,8 +1782,6 @@ fn minted_rows<'db>(
     rows
 }
 
-/// Every function the library file declares, paired with the extern loc its
-/// export mints — `None` for a function the interface does not carry.
 fn source_and_extern_locs<'db>(
     db: &'db ProjectDatabase,
     file: baml_base::SourceFile,
@@ -1862,7 +1831,6 @@ fn extern_locs_are_interned_per_row_and_never_reach_across_families() {
     let get_value = extern_class_method(&db, &r#box, &Name::new("get_value"))
         .expect("Box.get_value is exported");
     assert_ne!(choose, get_value);
-    // A type is not a function row, and a class row holds no interface method.
     assert!(extern_function_named(&db, app, &[], &Name::new("Box")).is_none());
     assert!(extern_class_method(&db, &r#box, &Name::new("twice")).is_none());
     let view = DeclName::in_root(app, Vec::new(), Name::new("View"));
@@ -1889,8 +1857,6 @@ fn extern_function_row_is_total_over_every_minted_row() {
             total += 1;
         }
     }
-    // choose, Box.get_value, Parent.root, View.get, View.twice, and the `get`
-    // Entry's View impl provides.
     assert_eq!(minted_rows(&db, app).len(), 6);
     assert!(
         total > 6,
@@ -1992,9 +1958,6 @@ fn impl_identity_agrees_between_a_source_block_and_its_exported_row() {
     }
 }
 
-/// A written reorder of a parameter's bound conjunction (`A & B` vs
-/// `B & A`) does not fork the identity: each bound list is canonically
-/// sorted.
 #[test]
 fn impl_identity_ignores_bound_order() {
     const TWO_BOUNDS: &str = r#"
@@ -2073,11 +2036,6 @@ fn structural_defaults_export_no_generated_impl_rows() {
     }
 }
 
-// ── What an exported row spells ──────────────────────────────────────────────
-
-/// `Self` and its associated types stay symbolic everywhere an interface
-/// row can mention them, `requires` arguments and pins included, and the
-/// closure carries the child's own parameters.
 #[test]
 fn exported_interface_rows_keep_self_symbolic() {
     let db = dependency_db(
@@ -2185,9 +2143,6 @@ interface Method {
     );
 }
 
-/// `Self` is the for-type in every position of an impl row's methods, and the
-/// row carries the associated bindings and field links as written. (An omitted
-/// binding is the interface row's default, realized where it is read.)
 #[test]
 fn exported_impl_rows_realize_self_and_keep_written_bindings() {
     let db = dependency_db(
@@ -2238,7 +2193,6 @@ class Deck {
             .map(|ty| ty.render_with(&viewpoint))
             .collect();
         assert_eq!(spelled, [for_ty; 3]);
-        // The impl's parameters are the row's, not the method's.
         assert!(merge.generic_params.is_empty());
     }
 
@@ -2275,8 +2229,6 @@ fn an_interface_only_namespace_is_exported() {
     ));
 }
 
-/// A dependency's item is reached by the full path from its edge name, in a
-/// language package (`baml`) and a mounted one (`app`) alike.
 #[test]
 fn a_dependency_item_resolves_only_from_its_edge_name() {
     let mut db = mounted_consumer();
@@ -2369,11 +2321,6 @@ fn callable_takes_self_agrees_across_lanes() {
     assert!(seen_instance && seen_static);
 }
 
-// ── Re-exports ───────────────────────────────────────────────────────────────
-
-/// The library served as `app`, reached only through `view` (the consumer
-/// has no edge to `app`), which re-exports `app`'s declarations as
-/// `reexports` says.
 fn view_world(reexports: &[(&str, ReExport<TypeName>)]) -> Result<ProjectDatabase, String> {
     let mut db = ProjectDatabase::new();
     let workspace = db.workspace(std::path::Path::new("/hir-ty-package-interface-view"));
@@ -2398,8 +2345,6 @@ fn view_world(reexports: &[(&str, ReExport<TypeName>)]) -> Result<ProjectDatabas
             .map(|(name, reexport)| (Name::new(*name), reexport.clone()))
             .collect(),
     );
-    // The view's one edge, `app`, is its one direct entry, bound to the
-    // library's interface as mounted here.
     let blob = encode_wire(&slotted(
         "view",
         direct(&[("app", interface_digest(&db, lib))]),
@@ -2469,13 +2414,11 @@ fn a_re_export_resolves_to_the_defining_declaration() {
     ])
     .expect("a faithful view mounts");
     let view = db.dependency_named("view");
-    // The workspace has no edge to the library: only the view reaches it.
     let lib = baml_compiler2_hir::package::dependency_named(&db, view, &Name::new("app"))
         .expect("the view reaches the library as `app`");
     let workspace = db.workspace_root().unwrap();
     let entry = DeclName::in_root(lib, Vec::new(), Name::new("Entry"));
 
-    // Both names read the library's row, whose head is the identity.
     for name in ["Entry", "Twin"] {
         let row = exported_type_row(&db, view, &[], &Name::new(name))
             .unwrap_or_else(|| panic!("`view.{name}` resolves"));
@@ -2485,13 +2428,10 @@ fn a_re_export_resolves_to_the_defining_declaration() {
         exported_function_head(&db, view, &[], &Name::new("choose")),
         Some(DeclName::in_root(lib, Vec::new(), Name::new("choose")))
     );
-    // The consumer has no edge to `lib`: it RENDERS the declaration by the
-    // re-export that reaches it.
     let viewpoint = Viewpoint::user_facing(&db, workspace);
     assert_eq!(viewpoint.path(&entry), "view.Entry");
     assert_eq!(viewpoint.source_path(&entry).as_deref(), Some("view.Entry"));
 
-    // Source sees one type under both spellings.
     db.file(
         "main.baml",
         "function f(value: view.Twin) -> view.Entry throws never { value }\n\
@@ -2602,8 +2542,6 @@ fn a_blob_compiled_against_another_interface_is_refused_at_the_mount() {
         "{stale}"
     );
 
-    // Slot 2 names an edge the view does not have; the binder stops there
-    // (slot 1 carries `app`, so the rows have a slot to spell it by).
     assert_eq!(
         refusal(direct(&[("nope", [7; 32]), ("app", [7; 32])])),
         "dependency slot 2: edge `nope` names no package"
@@ -2712,10 +2650,8 @@ function apply(f: () -> int) -> int { f() }
     let union_facts = facts("fail_or_int");
     assert!(union_facts.contains(&baml_type::Ty::Int) && union_facts.contains(&t_var));
 
-    // Synthetic callback effect params still drop from `runtime_throw_facts`.
     assert!(facts("apply").is_empty());
 
-    // Round-trip through `.bmeta` (`BcuMeta`).
     let root = db.workspace_root().expect("workspace root");
     let bytes = export_interface(&db, root).encode_artifact().unwrap();
     let imported = import_interface(&db, root, &BcuMeta::decode_artifact(&bytes).unwrap()).unwrap();

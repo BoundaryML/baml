@@ -56,7 +56,6 @@ pub use union_order::{Describe, LiteralKey};
 /// ```
 #[macro_export]
 macro_rules! render_fn {
-    // Entry point
     (
         $(#[$doc:meta])*
         $vis:vis fn $fn_name:ident($($params:tt)*) -> String;
@@ -72,7 +71,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Reference parameter (handles optional trailing comma/more params)
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],
@@ -93,7 +91,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Non-reference parameter (handles optional trailing comma/more params)
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],
@@ -114,7 +111,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Done: generate the function
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],

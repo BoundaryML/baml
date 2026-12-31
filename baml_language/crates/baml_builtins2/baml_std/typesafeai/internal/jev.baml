@@ -1,6 +1,3 @@
-// Reflection owns traversal, metadata precedence, routing, and validation.
-// Reflected enums and classes are constructed through `let type` +
-// `reflect.Enum.value_of` / `reflect.Class.instantiate`.
 class ChoiceOption {
     key: string,
     description: string?,
@@ -441,7 +438,6 @@ function assemble(ty: reflect.Type, path: string[], values: map<string, unknown>
 
 function invoke(c: root.Client, input: ai.ModelTurnInput) -> ai.ModelTurn {
     let p = plan(input);
-    // No streaming here: only the two transport deadlines apply.
     let sent = ai.wire.send_as_with_wire<Response>(
         ai.LlmTimeoutOptions._resolve(c.timeout)._apply(request(c, input, p, false)),
         ai.events.ModelKey {

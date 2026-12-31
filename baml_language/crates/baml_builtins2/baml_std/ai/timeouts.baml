@@ -1,7 +1,3 @@
-// The deadlines an LLM client runs one request attempt under. Every stdlib
-// client constructor takes `timeout: baml.time.Duration | LlmTimeoutOptions |
-// null`; a bare Duration is the end-to-end total.
-
 /// The four deadlines of one LLM request attempt. Each retry or fallback
 /// attempt starts its own clocks.
 ///
@@ -37,9 +33,6 @@ class LlmTimeoutOptions {
     /// another one resets it. `null` is not enforced.
     stream_token_timeout: baml.time.Duration?,
 
-    /// (internal) A client's `timeout` argument as options: a bare `Duration`
-    /// is the end-to-end total, and `null` leaves every deadline at its
-    /// default.
     function _resolve(timeout: baml.time.Duration | LlmTimeoutOptions | null) -> LlmTimeoutOptions
         throws never
     {
@@ -64,9 +57,6 @@ class LlmTimeoutOptions {
         }
     }
 
-    /// (internal) Puts the two transport deadlines on `request`, which
-    /// `baml.http` then enforces, and returns it. The two token deadlines are
-    /// enforced by `ai.stream.TurnStream`.
     function _apply(self, request: baml.http.Request) -> baml.http.Request throws never {
         request.timeout = self.timeout;
         request.connect_timeout = self.connect_timeout;

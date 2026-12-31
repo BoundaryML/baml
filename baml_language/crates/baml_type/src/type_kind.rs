@@ -1,5 +1,3 @@
-//! Closed BEP-066 reflection-kind classification.
-
 use baml_base::{LangItem, lang_item};
 #[cfg(feature = "salsa")]
 use baml_base::{LangPackage, LangRoots, SourceRoot};
@@ -47,7 +45,6 @@ impl TypeKind {
         Self::TypeAlias,
     ];
 
-    /// The kind's lowercase name, as messages spell it (`class-kind`).
     pub const fn name(self) -> &'static str {
         match self {
             Self::Class => "class",
@@ -67,9 +64,6 @@ impl TypeKind {
         }
     }
 
-    /// The builtin class that is the sealed view for this kind, by identity:
-    /// `reflect.<Kind>` at the root of the package. [`Self::class_name`] and
-    /// `Self::class_decl` derive from it.
     pub const fn class(self) -> LangItem {
         match self {
             Self::Class => lang_item!(Reflect: Class),
@@ -89,12 +83,10 @@ impl TypeKind {
         }
     }
 
-    /// [`Self::class`] by wire name.
     pub fn class_name(self) -> QualifiedTypeName {
         TypeName::of_lang_item(self.class())
     }
 
-    /// [`Self::class`] in the installed `reflect` package.
     #[cfg(feature = "salsa")]
     pub fn class_decl(self, reflect: SourceRoot) -> DeclName {
         let class = self.class();
@@ -102,10 +94,6 @@ impl TypeKind {
     }
 }
 
-/// Classify every realized runtime type into exactly one reflection kind,
-/// consulting declaration arities to distinguish instantiated `Class` /
-/// `Interface` views from uninstantiated `GenericClass` / `GenericInterface`
-/// declarations.
 pub fn classify_type_with<N: Clone>(
     ty: &RealizedTy<N>,
     class_type_params: impl FnOnce(&N) -> usize,
@@ -152,38 +140,27 @@ pub fn classify_type_with<N: Clone>(
     }
 }
 
-/// Shape-only classification assuming zero unbound generic or associated
-/// parameters. Runtimes that can hold uninstantiated generic declarations
-/// should call [`classify_type_with`].
 pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
     classify_type_with(ty, |_| 0, |_| (0, 0))
 }
 
-/// by wire name.
 pub fn is_type_kind_class(name: &QualifiedTypeName) -> bool {
     name.package().as_str() == "reflect" && is_type_kind_class_path(name.namespace(), name.name())
 }
 
-/// [`is_type_kind_class`] for a compile-time head: the class must live in the
-/// installed `reflect` package.
 #[cfg(feature = "salsa")]
 pub fn is_type_kind_class_decl(lang: LangRoots, name: &DeclName) -> bool {
     lang.is(LangPackage::Reflect, name.root())
         && is_type_kind_class_path(name.namespace(), name.name())
 }
 
-/// A root-level `<Kind>` class inside the `reflect` package.
 fn is_type_kind_class_path(namespace: &[Name], name: &Name) -> bool {
     namespace.is_empty() && TypeKind::ALL.iter().any(|kind| kind.class().name() == name)
 }
 
-/// A builtin type and where its values actually come from, for the
-/// companion carrier class that stands in for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinCompanion {
-    /// The builtin type this class is the companion of.
     pub builtin: &'static str,
-    /// How a value of that builtin is produced instead.
     pub origin: &'static str,
     /// Whether the class actually declares methods. `baml.Bool` and
     /// `baml.Null` have entirely empty bodies — they exist only to give
@@ -250,7 +227,6 @@ mod tests {
     use super::*;
     use crate::test_roots;
 
-    /// `path` as a compile-time head over the test roots.
     fn decl(path: &str) -> DeclName {
         let wire = TypeName::from_dotted_path(path);
         test_roots::new(
@@ -264,7 +240,6 @@ mod tests {
     fn kind_names_are_closed_and_recognized() {
         for kind in TypeKind::ALL {
             assert!(is_type_kind_class(&kind.class_name()));
-            // Every view is a root-level class of `reflect`.
             assert!(kind.class().namespace().is_empty());
         }
         for path in ["reflect.Type", "reflect.class.Field", "reflect.enum.Value"] {
@@ -334,18 +309,12 @@ mod tests {
             );
         }
         for path in [
-            // A user package may name a class whatever it likes.
             "user.Int",
             "user.Map",
-            // Namespaced `baml` classes are out of scope, including the
-            // field-carrying reflect classes the stdlib itself constructs.
             "reflect.class.Field",
             "reflect.Class",
             "baml.iter.Done",
-            // A root-namespace `baml` class that really does hold fields.
             "baml.TaggedString",
-            // The media classes are ordinary classes that `image` and the
-            // rest name.
             "baml.media.Image",
         ] {
             assert_eq!(

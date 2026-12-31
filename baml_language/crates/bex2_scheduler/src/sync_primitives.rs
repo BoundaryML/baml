@@ -1,8 +1,3 @@
-//! Atomic & synchronization primitives switched between `std::sync` (production)
-//! and `loom::sync` (`cfg(baml_loom)`) so Gate 1 `loom` model checks exercise
-//! the exact production algorithms (`ChaseLevDeque`, `SchedulerParkState`,
-//! `OSWorkerParker`, and sharded intrusive `CancelNode`).
-
 #[cfg(not(baml_loom))]
 pub(crate) use std::sync::atomic::{
     AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering, fence,
@@ -128,7 +123,6 @@ impl SpinLock {
 impl Drop for SpinLockGuard<'_> {
     #[inline]
     fn drop(&mut self) {
-        // Release pairs with next lock()'s Acquire CAS.
         self.lock.locked.store(false, Ordering::Release);
     }
 }

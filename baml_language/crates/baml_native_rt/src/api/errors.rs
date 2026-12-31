@@ -1,5 +1,3 @@
-//! What a Rust function can raise.
-
 use std::fmt;
 
 use super::{
@@ -47,7 +45,6 @@ unsafe impl<T: ReadOwned<T> + IntoBaml<T> + BamlType + Send> Thrown for T {
     }
 }
 
-/// Strings and bytes have another name in Rust than as a BAML type.
 macro_rules! thrown_as {
     ($($value:ty => $ty:ty;)*) => {$(
         unsafe impl Thrown for $value {
@@ -88,7 +85,6 @@ unsafe impl Thrown for AnyError {
     }
 }
 
-/// What a BAML function raised, in the table of the Rust function that called it.
 struct Caught {
     op: u64,
     slot: u32,
@@ -116,11 +112,7 @@ impl Caught {
 pub struct Panic(Repr);
 
 enum Repr {
-    New {
-        /// Index in the runtime's table of well-known classes.
-        class: usize,
-        fields: Vec<Json>,
-    },
+    New { class: usize, fields: Vec<Json> },
     Caught(Caught),
 }
 
@@ -248,7 +240,6 @@ macro_rules! panics {
             $($name,)*
         }
 
-        /// Lets `?` and `.into()` turn each panic into the package's `Throws`.
         #[doc(hidden)]
         #[macro_export]
         macro_rules! __baml_throws_panics {
@@ -297,7 +288,6 @@ mod tests {
 
     use super::{FIELDS, NAMES};
 
-    /// BAML cannot see which class an index stands for before it is wrong.
     #[test]
     fn panic_classes_match_the_runtime_table() {
         let ours = NAMES.iter().copied().zip(FIELDS.iter().copied());

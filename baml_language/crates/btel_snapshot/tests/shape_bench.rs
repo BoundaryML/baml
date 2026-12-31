@@ -69,8 +69,6 @@ fn declaration(b: &mut Builder) -> ObjectId {
     b.leaves().object(declaration).unwrap()
 }
 
-/// A class instance the size of a typical LLM function input: eight short
-/// strings, an int, a bool and a list of three ints.
 fn record(b: &mut Builder, declaration: ObjectId, seed: i64) -> V {
     let mut fields = Vec::with_capacity(11);
     for index in 0..8 {

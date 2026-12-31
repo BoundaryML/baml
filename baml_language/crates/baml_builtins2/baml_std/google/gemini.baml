@@ -57,9 +57,6 @@ class GeminiClient {
     // endpoint.
     query_params: map<string, string>?,
 
-    // ── typed generationConfig ───────────────────────────────────────────
-    // Each is sent only when non-null; `generationConfig` itself is omitted
-    // when they all are.
     temperature: float?,
     max_output_tokens: int?,
     top_p: float?,
@@ -68,7 +65,6 @@ class GeminiClient {
     // e.g. ["TEXT", "IMAGE"] for the image-out models.
     response_modalities: string[]?,
 
-    // Sent as `safetySettings`.
     safety_settings: SafetySetting[]?,
 
     // Record request/response bodies (and raw SSE events) on the ModelCall wire

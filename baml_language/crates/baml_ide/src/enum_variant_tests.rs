@@ -1,7 +1,3 @@
-//! The IDE over a path that starts with an enum variant
-//! (`root.signs.Turn.Left.degrees()`): each segment is what it names, as it is
-//! in a path that ends at the variant.
-
 use text_size::TextSize;
 
 use crate::{
@@ -19,7 +15,6 @@ function exact() -> Turn { Turn.Left }
 function inside() -> int { Turn.Left.degrees() }
 ";
 
-/// A project with [`SIGNS`] in the namespace `signs`, and `main` beside it.
 fn project(main: &str, signs: &str) -> CursorTest {
     let mut builder = CursorTest::builder();
     builder.source("main.baml", main);

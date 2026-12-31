@@ -42,11 +42,8 @@ use crate::{
 /// each state allows everything the ones before it allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum EscapeState {
-    /// Allocated by this invocation and unreachable once it returns.
     #[default]
     Frame,
-    /// Allocated by this invocation, may outlive it, reachable only from this
-    /// thread.
     Thread,
     /// May be reachable from another thread, or was not allocated by this
     /// invocation.
@@ -78,7 +75,6 @@ pub enum Shared {
 pub struct ParamFlow {
     /// What of the argument may become reachable from another thread.
     pub leaks: Shared,
-    /// The result and the argument may share an object.
     pub to_return: bool,
     /// One object may sit at several depths of the argument: the caller must
     /// not tell its levels apart.
@@ -88,23 +84,17 @@ pub struct ParamFlow {
     pub into_params: u64,
 }
 
-/// What a function does with its arguments and its result, as far as escape
-/// goes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FnEscapeSummary {
-    /// One entry per parameter.
     pub params: Box<[ParamFlow]>,
     /// What of the result may be an object that is not fresh: one from a
     /// global, an unknown call, or another thread. An argument flowing to the
     /// result is [`ParamFlow::to_return`] instead.
     pub returns_shared: Shared,
-    /// [`ParamFlow::levels_merged`], for the result.
     pub result_levels_merged: bool,
 }
 
 impl FnEscapeSummary {
-    /// The summary of a function that does nothing with its arguments: the
-    /// starting point of a fixpoint.
     fn bottom(arity: usize) -> Self {
         Self {
             params: vec![ParamFlow::default(); arity].into_boxed_slice(),
@@ -113,7 +103,6 @@ impl FnEscapeSummary {
         }
     }
 
-    /// Least upper bound: a summary covering both.
     fn join(&self, other: &Self) -> Self {
         Self {
             params: self
@@ -145,7 +134,6 @@ pub struct ProgramEscape {
 }
 
 impl ProgramEscape {
-    /// Summarize every function of `program`.
     pub fn analyze(program: &LinkedMirProgram) -> Self {
         let mut escape = Self::without_summaries(program);
         escape.summarize(&program.type_defs, &program.funcs, |_| true);
@@ -231,13 +219,10 @@ impl ProgramEscape {
         }
     }
 
-    /// The summary of source function `fid`, if it has a body.
     pub fn summary(&self, fid: FuncId) -> Option<&FnEscapeSummary> {
         self.summaries.get(fid.as_usize())?.as_ref()
     }
 
-    /// Classify every object `body` names. `arity` is the parameter count;
-    /// parameters are `_1..=_arity`.
     pub fn facts(
         &self,
         type_defs: &[(PackageIdx, LocalTypeDef)],
@@ -251,7 +236,6 @@ impl ProgramEscape {
         };
         let mut graph = Graph::new(body.locals.len(), &types);
 
-        // The return place outlives the invocation.
         graph.mark(0, EscapeState::Thread);
         for param in 1..=arity.min(body.locals.len().saturating_sub(1)) {
             if param <= MASKED_PARAMS {
@@ -437,17 +421,14 @@ fn single_op_effect(func: &MirFunction) -> Option<CallEscapeEffect> {
     })
 }
 
-/// Dead memory a function can hand back before it returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Release {
-    /// The array the local holds.
     Array(Local),
     /// The arrays in the fields of the object the local holds.
     FieldsOf(Local),
 }
 
 impl Release {
-    /// The local to read the dead memory through.
     pub fn local(self) -> Local {
         match self {
             Self::Array(local) | Self::FieldsOf(local) => local,
@@ -455,10 +436,8 @@ impl Release {
     }
 }
 
-/// The escape state of every object one function body names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EscapeFacts {
-    /// The node each local's value belongs to.
     local_node: Vec<usize>,
     /// Per node: the node every field and element of its objects belongs to.
     contents: Vec<Option<usize>>,
@@ -478,7 +457,6 @@ impl EscapeFacts {
             .map_or(EscapeState::Global, |node| self.node_state(node))
     }
 
-    /// Whether no other thread can reach the object `place` evaluates to.
     pub fn object_is_thread_local(&self, place: &Place) -> bool {
         self.place_state(place) < EscapeState::Global
     }
@@ -512,7 +490,6 @@ impl EscapeFacts {
             .filter(|&local| is_array(local))
             .map(|local| self.local_node[local])
             .collect();
-        // Each candidate with the node whose death releases it.
         let candidates: Vec<(Release, usize)> = (1..body.locals.len())
             .filter(|&local| self.local_is_frame_local(Local(local)))
             .filter_map(|local| {
@@ -531,7 +508,6 @@ impl EscapeFacts {
             return releases;
         }
 
-        // Per node: the locals whose objects lead to its objects.
         let mut holders: Vec<Vec<usize>> = vec![Vec::new(); self.contents.len()];
         for (local, &node) in self.local_node.iter().enumerate() {
             for reached in self.chain(node) {
@@ -540,7 +516,6 @@ impl EscapeFacts {
         }
         let live = Liveness::of(body);
         let predecessors = predecessors(body);
-        // Blocks entered where a call returns or unwinds.
         let mut after_call = vec![false; blocks];
         for block in &body.blocks {
             let jumps = matches!(
@@ -555,8 +530,6 @@ impl EscapeFacts {
             }
         }
 
-        // Per block and local: whether the block names the local, so that its
-        // value at the block's end is one the block itself had in hand.
         let locals = body.locals.len();
         let mut named: Vec<Vec<bool>> = (0..blocks)
             .map(|block| {
@@ -649,7 +622,6 @@ impl EscapeFacts {
         }
     }
 
-    /// `node`, its contents, their contents, and so on, each once.
     fn chain(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
         let mut seen: Vec<usize> = Vec::new();
         let mut next = Some(node);
@@ -670,7 +642,6 @@ impl EscapeFacts {
             .is_some_and(|last| self.contents[last].is_some())
     }
 
-    /// What this body does with its arguments and its result.
     fn summary(&self, arity: usize) -> FnEscapeSummary {
         let returned = self.local_node.first().copied();
         let returned_params = returned.map_or(0, |node| {
@@ -691,8 +662,6 @@ impl EscapeFacts {
         let param_nodes: Vec<Option<usize>> = (1..=arity)
             .map(|param| self.local_node.get(param).copied())
             .collect();
-        // Per parameter: the parameters found in its contents, itself always
-        // among them.
         let held: Vec<u64> = param_nodes
             .iter()
             .map(|node| {
@@ -740,7 +709,6 @@ impl EscapeFacts {
     }
 }
 
-/// The static call graph of the source functions in a program.
 struct CallGraph {
     edges: Vec<Vec<usize>>,
 }
@@ -775,8 +743,6 @@ impl CallGraph {
         Self { edges }
     }
 
-    /// The strongly connected components of the graph's source functions,
-    /// each after every component it calls into (Tarjan, iterative).
     fn components(&self) -> Vec<Vec<usize>> {
         const UNVISITED: usize = usize::MAX;
         let n = self.edges.len();
@@ -786,7 +752,6 @@ impl CallGraph {
         let mut stack = Vec::new();
         let mut components = Vec::new();
         let mut next_index = 0;
-        // (node, next edge to visit)
         let mut work: Vec<(usize, usize)> = Vec::new();
 
         for root in 0..n {
@@ -890,7 +855,6 @@ impl<'a> LocalTypes<'a> {
         }
     }
 
-    /// The declared type of field `field` of the class the local `base` holds.
     fn field_ty(&self, base: &Place, field: usize) -> Option<&'a RuntimeTy> {
         let RuntimeTy::Class(class, _) = self.local_ty(base)? else {
             return None;
@@ -1011,7 +975,6 @@ fn is_primitive(ty: &RuntimeTy) -> bool {
     }
 }
 
-/// Marks every object used as a map key.
 struct MapKeys<'g, 'a>(&'g mut Graph<'a>);
 
 impl<'m> MirVisitor<'m> for MapKeys<'_, '_> {
@@ -1126,7 +1089,6 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// Applies [`Self::map_key`] to every map `place` looks a key up in.
     fn map_keys(&mut self, place: &Place) {
         let (Place::Field { base, .. } | Place::Index { base, .. }) = place else {
             return;
@@ -1449,8 +1411,6 @@ impl<'a> Graph<'a> {
     }
 }
 
-// Rust tests: escape facts are a compiler-internal property no BAML program
-// can observe directly.
 #[cfg(test)]
 mod tests {
     use baml_bcu::{
@@ -1486,11 +1446,9 @@ mod tests {
     const PING: FuncId = FuncId::new(4);
     const PONG: FuncId = FuncId::new(5);
 
-    /// Callees shared by every test, at the ids above, followed by `callers`.
     fn program(callers: Vec<baml_bcu::LocalFunc>) -> LinkedMirProgram {
         let one_list = || vec![tmp(RuntimeTy::Null), named("xs", list())];
         let mut funcs = vec![
-            // keep(xs) {}
             func(
                 free("keep"),
                 bytecode(
@@ -1501,7 +1459,6 @@ mod tests {
                     ),
                 ),
             ),
-            // leak(xs) { GLOBAL = xs }
             func(
                 free("leak"),
                 bytecode(
@@ -1519,7 +1476,6 @@ mod tests {
                     ),
                 ),
             ),
-            // id(xs) -> xs
             func(
                 free("id"),
                 bytecode(
@@ -1527,12 +1483,10 @@ mod tests {
                     returns(vec![tmp(list()), named("xs", list())], Rvalue::Use(copy(1))),
                 ),
             ),
-            // make() -> []
             func(
                 free("make"),
                 bytecode(0, returns(vec![tmp(list())], new_array())),
             ),
-            // ping(xs) { pong(xs) }
             func(
                 free("ping"),
                 bytecode(
@@ -1546,7 +1500,6 @@ mod tests {
                     ),
                 ),
             ),
-            // pong(xs) { leak(xs); ping(xs) }
             func(
                 free("pong"),
                 bytecode(
@@ -1566,8 +1519,6 @@ mod tests {
         linked_program("escape_test", Vec::new(), Vec::new(), funcs)
     }
 
-    /// The state of each of `locals` in function `fid`, and whether each is
-    /// frame-local.
     fn states(
         program: &LinkedMirProgram,
         fid: usize,
@@ -1592,12 +1543,6 @@ mod tests {
 
     #[test]
     fn callee_summaries_see_through_calls() {
-        // caller() -> int {
-        //   let a = []; keep(a);       // dies here
-        //   let b = []; leak(b);       // reaches a global
-        //   let r = make();            // fresh from the callee, dies here
-        //   0
-        // }
         let caller = func(
             free("caller"),
             bytecode(
@@ -1640,7 +1585,6 @@ mod tests {
 
     #[test]
     fn an_argument_returned_by_the_callee_outlives_the_caller() {
-        // caller() -> int[] { let a = []; id(a) }
         let caller = func(
             free("caller"),
             bytecode(
@@ -1667,7 +1611,6 @@ mod tests {
 
     #[test]
     fn recursion_reaches_a_fixpoint_that_keeps_the_leak() {
-        // caller() -> int { let a = []; ping(a); 0 }
         let caller = func(
             free("caller"),
             bytecode(
@@ -1731,7 +1674,6 @@ mod tests {
         })
     }
 
-    /// Whether each of `locals` in function `fid` is thread-local.
     fn thread_local(program: &LinkedMirProgram, fid: usize, locals: &[usize]) -> Vec<bool> {
         let escape = ProgramEscape::analyze(program);
         let func = &program.funcs[fid].1.body;
@@ -1745,8 +1687,6 @@ mod tests {
             .collect()
     }
 
-    /// `main() { let inner = []; let xs = [inner]; let r = callee(xs); GLOBAL = <leaked> }`
-    /// with `callee` at id 0, returning whether `r` and `xs` are thread-local.
     fn after_call(callee: baml_bcu::LocalFunc, leaked: Place, result: RuntimeTy) -> Vec<bool> {
         let main = func(
             free("main"),
@@ -1781,7 +1721,6 @@ mod tests {
 
     #[test]
     fn a_returned_element_shares_the_fate_of_its_container() {
-        // first(xs) -> xs[0]; the caller publishes xs[0], which is r.
         let first = func(
             free("first"),
             bytecode(
@@ -1807,7 +1746,6 @@ mod tests {
 
     #[test]
     fn an_argument_wrapped_in_the_result_shares_its_fate() {
-        // wrap(x) -> [x]; the caller publishes r[0], which is xs.
         let wrap = func(
             free("wrap"),
             bytecode(
@@ -1833,8 +1771,6 @@ mod tests {
 
     #[test]
     fn a_result_stored_into_an_argument_shares_its_fate() {
-        // stash(y) { let t = []; y.push(t); t }; the caller publishes xs[1],
-        // which is r.
         let stash = func(
             free("stash"),
             bytecode(
@@ -1857,7 +1793,6 @@ mod tests {
 
     #[test]
     fn an_argument_stored_inside_itself_shares_its_fate() {
-        // selfstore(a) { a.push([a]) }; the caller publishes a[0][0], which is a.
         let selfstore = func(
             free("selfstore"),
             bytecode(
@@ -1909,8 +1844,6 @@ mod tests {
         RuntimeTy::List(Box::new(nested()))
     }
 
-    /// `main() { let x = []; let r = callee(x); let a = v[i]; let b = v[i][i]; GLOBAL = b }`
-    /// with `v` the local `viewed`, returning whether `a` is thread-local.
     fn shallow_after_publishing_deep(callee: baml_bcu::LocalFunc, viewed: usize) -> bool {
         let main = func(
             free("main"),
@@ -1953,7 +1886,6 @@ mod tests {
 
     #[test]
     fn a_fresh_result_holding_one_object_at_two_depths_merges_them() {
-        // make(_) { let t = []; [t, [t]] }
         let make = func(
             free("make"),
             bytecode(
@@ -1982,7 +1914,6 @@ mod tests {
 
     #[test]
     fn a_fresh_object_stored_at_two_depths_of_an_argument_merges_them() {
-        // fill(x) { let t = []; x.push(t); x.push([t]) }
         let fill = func(
             free("fill"),
             bytecode(
@@ -2012,7 +1943,6 @@ mod tests {
 
     #[test]
     fn a_store_into_a_parameter_past_the_mask_is_a_leak() {
-        // wide(p1, ..., p65) { p65.push(p1) }
         let mut locals = vec![tmp(RuntimeTy::Int)];
         locals.extend((0..65).map(|_| tmp(nested())));
         let wide = func(
@@ -2044,7 +1974,6 @@ mod tests {
         );
     }
 
-    /// `summarize` sees through a callee only when its package is final.
     #[test]
     fn a_replaceable_callee_stays_opaque() {
         let program = program(Vec::new());
@@ -2121,7 +2050,6 @@ mod tests {
         assert_eq!(leaks(copy(1)), vec![false, false]);
     }
 
-    /// A pruned body is empty, which says nothing about what the function does.
     #[test]
     fn a_pruned_callee_stays_opaque() {
         let mut program = program(Vec::new());
@@ -2130,19 +2058,15 @@ mod tests {
         crate::prune_inactive_function_bodies(&mut program, &active);
         let escape = ProgramEscape::analyze(&program);
         assert!(escape.summary(LEAK).is_none());
-        // `pong` calls it.
         assert_eq!(
             escape.summary(PONG).expect("summarized").params[0].leaks,
             Shared::Whole
         );
     }
 
-    /// The class of a mounted package is a stub that does not say it has a
-    /// `drop`, but an allocation of it does.
     #[test]
     fn a_field_of_a_finalizable_instance_is_shared() {
         for finalizable in [false, true] {
-            // main() { let xs = []; let holder = Holder { xs }; }
             let holder = TypeDefId::new(0);
             let main = func(
                 free("main"),
@@ -2177,8 +2101,6 @@ mod tests {
         }
     }
 
-    /// Two functions that call each other, where only one leaks: whichever is
-    /// visited first, the other's leak must come back around.
     #[test]
     fn a_leak_travels_both_ways_around_a_cycle() {
         let (first, second) = (FuncId::new(0), FuncId::new(1));
@@ -2232,9 +2154,6 @@ mod tests {
         }
     }
 
-    /// An object key runs its own `hash` and `eq` on the map's keys, so the
-    /// key and everything in the map is shared, whatever the map's values are.
-    /// A string key runs nothing.
     #[test]
     fn an_object_used_as_a_map_key_is_shared() {
         let assigned = Rvalue::Use as fn(Operand) -> Rvalue;
@@ -2246,7 +2165,6 @@ mod tests {
             (RuntimeTy::String, list(), assigned, true),
             (RuntimeTy::String, RuntimeTy::Int, assigned, true),
         ] {
-            // main() { let m = map; let k = key; let v = lookup(m[k]); }
             let value = Place::Index {
                 base: Box::new(local(1)),
                 index: Local(2),
@@ -2298,7 +2216,6 @@ mod tests {
         }
     }
 
-    /// The releases of a function of no parameters, per block.
     fn releases(locals: Vec<LocalDecl>, blocks: Vec<BasicBlock>) -> Vec<Vec<Release>> {
         let body = body(locals, blocks);
         let main = func(free("main"), bytecode(0, body.clone()));
@@ -2308,14 +2225,10 @@ mod tests {
             .releases(&body)
     }
 
-    /// `_4 = _1.push(_4)`, the only use of array `_1` in a loop.
     fn push_to_1() -> baml_bcu::mir::Statement {
         assign(4, push(copy(1), copy(4)))
     }
 
-    /// `_1` is an array pushed to in the loop at block 1, `_2` holds whatever
-    /// `second` gives, `_3` is the loop condition. Block 3, after the loop,
-    /// runs `after`.
     fn loop_then(second: Rvalue, after: Vec<baml_bcu::mir::Statement>) -> Vec<Vec<Release>> {
         releases(
             vec![
@@ -2354,7 +2267,6 @@ mod tests {
 
     #[test]
     fn an_array_a_live_local_still_leads_to_is_not_dead() {
-        // `other` is the array itself, or holds it, and is read after the loop.
         for second in [Rvalue::Use(copy(1)), array_of(vec![copy(1)])] {
             let read_other = assign(4, push(copy(2), int(0)));
             let dead = loop_then(second, vec![read_other]);
@@ -2362,8 +2274,6 @@ mod tests {
         }
     }
 
-    /// `xs` (`_1`) is last named before block 1, and the object in `_2` holds
-    /// it until the loop at blocks 2 and 3 ends. Block 1 runs `between`.
     fn held_through_loop(between: Terminator) -> Vec<Vec<Release>> {
         releases(
             vec![
@@ -2405,13 +2315,10 @@ mod tests {
 
     #[test]
     fn an_array_unnamed_since_a_call_is_left_to_the_collector() {
-        // Across `make()`, `xs` is no root: only `holder` can be read after it.
         let dead = held_through_loop(call(MAKE, Vec::new(), 5, 2));
         assert_eq!(dead[4], vec![Release::Array(Local(2))]);
     }
 
-    /// An iterator over `xs`: `xs` (`_1`) is last named before the calls of
-    /// the loop at blocks 1 and 2, and only the object in `_2` still holds it.
     #[test]
     fn an_array_unnamed_since_a_call_is_released_through_its_holder() {
         let holder = RuntimeTy::Tuple(Box::new([list()]));
@@ -2464,8 +2371,6 @@ mod tests {
 
     #[test]
     fn an_array_is_not_kept_alive_across_a_call_to_release_it() {
-        // let xs = []; make(); 0: dead before the call or after it, never
-        // listed at the block the call returns to.
         let locals = vec![tmp(RuntimeTy::Int), named("xs", list()), tmp(list())];
         let blocks = vec![
             block(

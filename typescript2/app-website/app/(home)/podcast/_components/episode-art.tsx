@@ -3,7 +3,6 @@ import Image from 'next/image';
 import type { PodcastEpisode } from '../podcast-data';
 import { formatLength } from '../youtube-views';
 
-/** The video ID from a YouTube watch, short, or embed URL, or null if there isn't one. */
 export const getYouTubeVideoId = (url: string) => {
   const match = url.match(
     /(?:youtu\.be\/|youtube\.com\/watch\?v=|youtube\.com\/embed\/)([^&\n?#]+)/,
@@ -11,8 +10,6 @@ export const getYouTubeVideoId = (url: string) => {
   return match ? match[1] : null;
 };
 
-/** The top of an episode card: the YouTube thumbnail with a play button, or, for an episode with no
- *  video yet, its number and title set on the page ground. Fills its (relative) parent. */
 export function EpisodeArt({
   episode,
   isUpcoming,

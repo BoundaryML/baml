@@ -13,7 +13,6 @@ class ProjectConfiguration {
 
     function validate(self) -> null {
         let doc = parse_document(self.path, self.text);
-        // A field of the wrong type is reported with the file it is in.
         baml.json.to<ProjectShape>(doc.to_json(), naming = baml.json.Naming.Aliased) catch (error) {
             baml.json.DecodeError => fail(`${self.path}: ${error.message}`),
         };

@@ -195,7 +195,6 @@ mod imp {
                 out: vec![0u8; 1 << 20],
             }
         };
-        // An input as the library builds it, rewritten to the host form.
         let input_of = |l: &mut Lib, make: &str, make_args: &[u8]| -> Vec<u8> {
             let id = l.id(make);
             let n = l.call(id, make_args);
@@ -251,7 +250,6 @@ mod imp {
             .filter(|(label, _, _)| only.is_empty() || only.iter().any(|o| label.starts_with(o)))
             .collect();
         let ids: Vec<u64> = cases.iter().map(|(_, f, _)| l.id(f)).collect();
-        // Results come back equal to the input (echo cases).
         for ((label, _, a), id) in cases.iter().zip(&ids) {
             let n = l.call(*id, a);
             if std::path::Path::new(label)
@@ -269,7 +267,6 @@ mod imp {
         }
         let mut samples: Vec<Vec<f64>> = vec![Vec::new(); cases.len()];
         for round in 0..rounds {
-            // Alternate the order by round.
             let order: Vec<usize> = if round % 2 == 0 {
                 (0..cases.len()).collect()
             } else {

@@ -6,13 +6,11 @@ import { NextLive } from './next-live';
 const HOST_LINK =
   'inline-flex items-baseline gap-1.5 text-head underline decoration-accent decoration-1 underline-offset-[3px] hover:text-clover transition-colors';
 
-// The hosts, each with their X photo, linking to their X profile.
 const HOSTS = [
   { handle: 'vaibcode', photo: '/profile-vbv.jpeg' },
   { handle: 'dexhorthy', photo: '/host-dexhorthy.jpg' },
 ];
 
-// The show streams on Vaibhav's Twitch; the recordings go to YouTube; the calendar has every session.
 export const TWITCH = 'https://www.twitch.tv/vaibcode';
 export const CALENDAR = 'https://lu.ma/baml';
 
@@ -37,7 +35,6 @@ function Host({ handle, photo }: (typeof HOSTS)[number]) {
   );
 }
 
-/** The podcast page's header: the show, its hosts, when it's on, and the numbers behind it. */
 export function HeroSection({
   episodes,
   since,

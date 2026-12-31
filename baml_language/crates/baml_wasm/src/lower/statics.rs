@@ -64,7 +64,6 @@ use crate::{
     module::{DataReloc, ExportedDataSym, OBJECT_SITE_BASE},
 };
 
-/// Segment ids of static data tables referenced by lowered code.
 #[derive(Default)]
 pub(crate) struct StaticLayout {
     pub(crate) classes: Option<DataSegId>,
@@ -85,7 +84,6 @@ pub(crate) struct StaticLayout {
     pub(crate) long_string_idx: FxHashMap<usize, u32>,
 }
 
-/// Fixed-size data segment builder carrying relocations alongside raw bytes.
 struct StructWriter {
     buf: Vec<u8>,
     relocs: Vec<DataReloc>,
@@ -126,7 +124,6 @@ impl StructWriter {
         });
     }
 
-    /// Writes a relocatable 4-byte `u32` data address (e.g. inside `ProgramDescriptor`).
     fn data_addr_u32(&mut self, off: usize, seg: DataSegId, addend: u32) {
         self.u32(off, 0);
         self.relocs.push(DataReloc::DataAddr {
@@ -136,7 +133,6 @@ impl StructWriter {
         });
     }
 
-    /// Writes a relocatable function pointer (`FuncTableIndex`) into an 8-byte `AbiSlot` slot.
     fn func_ptr_word64(&mut self, off: usize, func: FuncId) {
         self.u64(off, 0);
         self.relocs.push(DataReloc::FuncTableIndex {
@@ -145,7 +141,6 @@ impl StructWriter {
         });
     }
 
-    /// Writes a relocatable 4-byte `FnPtr` (`FuncTableIndex`).
     fn func_ptr_u32(&mut self, off: usize, func: FuncId) {
         self.u32(off, 0);
         self.relocs.push(DataReloc::FuncTableIndex {
@@ -160,7 +155,6 @@ impl StructWriter {
     }
 }
 
-/// Interned byte strings referenced by the export and pack tables.
 #[derive(Default)]
 struct BytesPool {
     cache: FxHashMap<Vec<u8>, DataSegId>,
@@ -203,7 +197,6 @@ impl BytesPool {
     }
 }
 
-/// Runs the backend-independent static metadata planner.
 pub(crate) fn prepare_plan(cx: &mut ModCx<'_>, stubs: &Stubs) -> StaticMetadataPlan<FuncId> {
     let mut hooks: FxHashMap<TypeDefId, ClassHookFuncs<FuncId>> = FxHashMap::default();
     for h in &stubs.class_hooks {
@@ -244,7 +237,6 @@ pub(crate) fn emit_statics(
         Vec::new(),
     );
 
-    // Emit 4-byte `FnPtr` entries (`R_WASM_TABLE_INDEX_I32`) directly.
     let fn_ptrs_seg = if plan.fn_ptrs.is_empty() {
         None
     } else {
@@ -333,7 +325,6 @@ pub(crate) fn emit_statics(
     let class_slots = emit_symbol_slots(cx, "class", &plan.class_symbols);
     let enum_slots = emit_symbol_slots(cx, "enum", &plan.enum_symbols);
 
-    // Inline static SmallStringObjects.
     for (idx, text) in cx.reach.strings.iter().enumerate() {
         let bytes = text.as_bytes();
         if bytes.len() > SmallStringObject::MAX_LEN {
@@ -548,8 +539,6 @@ fn fill_descriptor_v2(
     dw.u32(PD_HOST_IMAGE_LEN * 4, 0);
 }
 
-/// Writes the export table. Returns `(exported_func_count, export_table_seg, patches)`
-/// where each patch is `(target_seg, byte_offset_in_seg, type_index)`.
 #[allow(clippy::too_many_lines)]
 fn emit_export_table(
     cx: &mut ModCx<'_>,

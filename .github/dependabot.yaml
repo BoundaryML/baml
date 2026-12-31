@@ -1,6 +1,5 @@
 version: 2
 updates:
-  # npm packages
   - package-ecosystem: "npm"
     directory: "/" # root directory or adjust if packages are located elsewhere
     schedule:
@@ -15,7 +14,6 @@ updates:
         patterns:
           - "*"
 
-  # GitHub Actions
   - package-ecosystem: "github-actions"
     directory: "/" # root directory or location of the workflows
     schedule:

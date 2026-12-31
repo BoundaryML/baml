@@ -1,5 +1,3 @@
-/// The collapsed reference at the end of the comment.
-/// Every example's score was checked with `baml codequality`.
 const EXPLANATIONS = ````
     <details>
     <summary>What these mean</summary>

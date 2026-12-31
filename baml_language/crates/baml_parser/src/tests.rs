@@ -1,6 +1,3 @@
-//! Declaration-layer tests: the tree shape and diagnostics for small inputs.
-//! Bodies and expressions are `Bogus` until their layers land.
-
 use std::fmt::Write as _;
 
 use baml_syntax::token::TokenIdx;
@@ -34,7 +31,6 @@ fn smoke() {
     insta::assert_snapshot!(tree(text));
 }
 
-/// Print the tree and diagnostics of one file: `BAML_PARSE_DUMP=<path>`.
 #[test]
 #[ignore = "manual tool: set BAML_PARSE_DUMP=<file> and run with `--ignored --nocapture` (nextest: `--run-ignored all --no-capture`)"]
 fn dump() {
@@ -92,7 +88,6 @@ fn missing_pieces_are_reported_once() {
     ));
 }
 
-/// `//#` is lexed as an ordinary line comment trivia and accepted everywhere.
 #[test]
 fn hash_line_comments_parse_as_ordinary_comments() {
     let parsed = parse(
@@ -105,8 +100,6 @@ fn hash_line_comments_parse_as_ordinary_comments() {
     );
 }
 
-/// A prefix operator binds above every binary operator: `-a * b` is
-/// `(-a) * b`; its operand still takes the postfix forms (`-a.b()`).
 #[test]
 fn prefix_operators_bind_above_binary_operators() {
     insta::assert_snapshot!(tree(
@@ -114,8 +107,6 @@ fn prefix_operators_bind_above_binary_operators() {
     ));
 }
 
-/// BAML has no `++`/`--`: `--x` is two negations and `++x` is an error at
-/// its first `+`.
 #[test]
 fn there_are_no_increment_operators() {
     insta::assert_snapshot!(tree(
@@ -123,9 +114,6 @@ fn there_are_no_increment_operators() {
     ));
 }
 
-/// A `-` opening a line continues the expression before it unless it is
-/// glued to its operand: blanks, trailing blanks, a comment or a line break
-/// after it all subtract; `-1` on a line of its own negates.
 #[test]
 fn a_line_opening_minus_subtracts_unless_glued() {
     for (name, body) in [
@@ -142,7 +130,6 @@ fn a_line_opening_minus_subtracts_unless_glued() {
     }
 }
 
-/// Both `;` of a C-style `for` header are required.
 #[test]
 fn a_c_style_for_header_demands_both_semicolons() {
     insta::assert_snapshot!(tree(
@@ -150,8 +137,6 @@ fn a_c_style_for_header_demands_both_semicolons() {
     ));
 }
 
-/// A `<` inside a parenthesised argument is a comparison: the generic
-/// look-ahead skips bracket groups whole and stops at an unmatched closer.
 #[test]
 fn a_comparison_inside_a_parenthesised_argument_is_not_a_generic() {
     insta::assert_snapshot!(tree(
@@ -162,8 +147,6 @@ fn a_comparison_inside_a_parenthesised_argument_is_not_a_generic() {
     ));
 }
 
-/// A quoted key in a constructed object is reported where it stands; the
-/// constructor is not left behind as a bare path.
 #[test]
 fn a_quoted_object_key_is_an_error_at_the_key() {
     insta::assert_snapshot!(tree(
@@ -171,9 +154,6 @@ fn a_quoted_object_key_is_an_error_at_the_key() {
     ));
 }
 
-/// Shapes whose recovery once consumed nothing and looped forever: a map or
-/// object member at a token that starts no expression, a nameless `@`
-/// in an `implements` body, a catch arm whose pattern fails before its `=>`.
 #[test]
 fn zero_progress_shapes_terminate() {
     insta::assert_snapshot!(tree(
@@ -181,7 +161,6 @@ fn zero_progress_shapes_terminate() {
     ));
 }
 
-/// The errors of `text`, one per line, with no tree.
 fn errors(text: &str) -> String {
     let mut out = String::new();
     for error in &parse(text).errors {
@@ -190,8 +169,6 @@ fn errors(text: &str) -> String {
     out
 }
 
-/// A `...operand` is an element of a list literal in any position: first,
-/// middle, last, repeated, before a trailing comma, with no commas at all.
 #[test]
 fn list_spreads_are_elements_in_any_position() {
     let text = "function f() -> int[] {\n  [...a, 1, ...b, 2, ...c,]\n}\nfunction g() -> int[] {\n  [0 ...a ...b.c() 1]\n}\n";
@@ -199,9 +176,6 @@ fn list_spreads_are_elements_in_any_position() {
     insta::assert_snapshot!(tree(text));
 }
 
-/// A `...operand` is a member of a map literal in any position, with or
-/// without the `map` keyword. A `{` followed by `...` is a map, never a
-/// block: no statement begins with `...`.
 #[test]
 fn map_spreads_are_members_in_any_position() {
     let text = "function f() -> map<string, int> {\n  let only = { ...a };\n  let kw = map { ...a, \"k\": 1 };\n  { ...a, \"k\": 1, ...b, \"j\": 2, ...c, }\n}\n";
@@ -209,8 +183,6 @@ fn map_spreads_are_members_in_any_position() {
     insta::assert_snapshot!(tree(text));
 }
 
-/// Spreads nest: the operand is any expression, a literal with its own
-/// spreads included.
 #[test]
 fn spreads_nest_in_lists_and_maps() {
     let text = "function f() -> int {\n  let a = [...[...xs, 1], ...{ ...m }.keys()];\n  let b = { ...{ ...m, \"k\": [...xs] } };\n  1\n}\n";
@@ -218,10 +190,6 @@ fn spreads_nest_in_lists_and_maps() {
     insta::assert_snapshot!(tree(text));
 }
 
-/// `...` begins no expression: it is an element of a list or map literal (or
-/// a member of a constructed object) and nothing else. A braced body is a
-/// block, so a spread inside one is an error rather than a map; `..` stays
-/// the rest of a pattern.
 #[test]
 fn a_spread_outside_a_literal_is_an_error() {
     insta::assert_snapshot!(errors(
@@ -229,7 +197,6 @@ fn a_spread_outside_a_literal_is_an_error() {
     ));
 }
 
-/// A spread with no operand is reported once and never loops.
 #[test]
 fn a_spread_without_an_operand_is_reported() {
     insta::assert_snapshot!(tree(
@@ -237,8 +204,6 @@ fn a_spread_without_an_operand_is_reported() {
     ));
 }
 
-/// Lookaheads that accepted more than the grammar: a disagreement is a
-/// diagnostic, never a panic.
 #[test]
 fn lookahead_disagreements_are_reported() {
     insta::assert_snapshot!(tree(
@@ -246,8 +211,6 @@ fn lookahead_disagreements_are_reported() {
     ));
 }
 
-/// `for x in xs` names its missing `let`; a backtick string is not a type;
-/// an unclosed multi-tick template is reported at its opener.
 #[test]
 fn header_shapes_are_reported_in_place() {
     insta::assert_snapshot!(tree(
@@ -255,8 +218,6 @@ fn header_shapes_are_reported_in_place() {
     ));
 }
 
-/// Nesting is bounded: past the limit the construct is reported and skipped
-/// instead of exhausting the stack.
 #[test]
 fn nesting_is_bounded() {
     let n = 400;
@@ -279,9 +240,6 @@ fn nesting_is_bounded() {
         "]".repeat(n)
     );
     assert!(!parse(&text).errors.is_empty());
-    // A block entered at the limit: its first statement is reported and
-    // skipped, whatever exact level the block itself landed on (no panic at
-    // any depth around the limit; past it, an error).
     for n in 120..=136 {
         let text = format!(
             "function f() -> int {{\n  {}{{ x }}{}\n}}\n",
@@ -291,7 +249,6 @@ fn nesting_is_bounded() {
         let parsed = parse(&text);
         assert!(n < 130 || !parsed.errors.is_empty(), "{n}");
     }
-    // Lambdas nest about four levels each; template interpolations one.
     let text = format!(
         "function f() -> int {{\n  {}1{}\n}}\n",
         "g((x) -> {{ let y = g(".repeat(40),
@@ -304,7 +261,6 @@ fn nesting_is_bounded() {
         "}}`".repeat(140)
     );
     assert!(!parse(&text).errors.is_empty());
-    // A prefix operator or an `await` nests one level per operator.
     for prefix in ["-", "!", "await "] {
         let text = format!(
             "function f() -> int {{\n  {}x\n}}\n",
@@ -312,7 +268,6 @@ fn nesting_is_bounded() {
         );
         assert!(!parse(&text).errors.is_empty(), "{prefix:?}");
     }
-    // A flat assignment chain is not nesting: one error, no stack per link.
     let text = format!(
         "function f() -> int {{\n  x {}= 1;\n  1\n}}\n",
         "= x ".repeat(20_000)
@@ -334,7 +289,6 @@ fn nesting_is_bounded() {
     assert!(!parse(&text).errors.is_empty());
 }
 
-/// Malformed inputs that once panicked or swallowed the items after them.
 #[test]
 fn recovery_decides_after_parsing() {
     insta::assert_snapshot!(tree(
@@ -418,7 +372,6 @@ fn docs_and_directives_are_fields_of_their_declaration() {
 
 #[test]
 fn docs_that_document_nothing_are_errors() {
-    // In a body, at the end of a class, and an unknown directive.
     insta::assert_snapshot!(tree(
         "function f() -> int {\n  /// not here\n  1\n}\nclass C {\n  x: int\n  /// orphan\n}\n//baml:nope\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction h() -> int { 1 }\n"
     ));
@@ -426,13 +379,9 @@ fn docs_that_document_nothing_are_errors() {
 
 #[test]
 fn string_escapes_are_reported_where_the_literal_is() {
-    // An expression offers a raw string as the fix; a type, a pattern and an
-    // attribute argument do not; byte strings and backtick text have their
-    // own rules; a raw literal has no escapes.
     insta::assert_snapshot!(tree(
         "function f(x: \"a\\d\") -> int {\n  let s = \"\\d\";\n  let b = b\"\\u{41}\u{e9}\";\n  let t = `a\\q${x}b\\z`;\n  let r = r\"\\d\";\n  match (x) { \"\\d\" => 1, _ => 2 }\n}\nclass C { @alias(\"\\d\") x: string }\n"
     ));
-    // An unclosed literal has its missing closer as its one diagnostic.
     let parse = parse("function f() -> string { \"\\d }");
     assert!(
         parse
@@ -446,10 +395,6 @@ fn string_escapes_are_reported_where_the_literal_is() {
 
 #[test]
 fn directives_belong_to_function_definitions() {
-    // On a class, a field, an enum, a variant, an alias, an interface method
-    // signature and a `let`, a directive is an error with the wording of the
-    // rowan lowering's check; a second trace hook and a malformed one are
-    // reported by function name, or without one when the name is missing.
     insta::assert_snapshot!(tree(
         "/// baml:$trace=hook\nclass C {\n  //rust:allow_object_writes\n  x: int\n  /// baml:$trace=hook\n  function m(self) -> int { 1 }\n}\n//baml:trace_passthrough\nenum E {\n  //rust:async\n  A\n}\n/// baml:$trace=bad()\ntype T = int;\ninterface I {\n  //rust:allow_object_writes\n  function s(self) -> int;\n}\n//baml:nope\nlet g = 1;\n/// baml:$trace=a\n/// baml:$trace=b\nfunction f() -> int { 1 }\n/// baml:$trace=bad()\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction () -> int { 1 }\n"
     ));
@@ -457,7 +402,6 @@ fn directives_belong_to_function_definitions() {
 
 #[test]
 fn attributes_precede_the_declaration_they_annotate() {
-    // On lines of their own or on the declaration's, among its docs.
     insta::assert_snapshot!(tree(
         "/// doc\n@a.b(1)\n/// more\n@c\nclass C { @d x: int, @e @f y: int }\n@g\nenum E {\n  @h\n  A\n  @i B\n}\n@j\ninterface I {\n  @k\n  x: int\n}\n"
     ));
@@ -488,7 +432,6 @@ fn functions_and_methods_take_attributes() {
 
 #[test]
 fn an_attribute_after_its_declaration_is_an_error() {
-    // Never the next declaration's: that would move it silently.
     insta::assert_snapshot!(tree(
         "class C {\n  x: int @a(\"x\") @b,\n  y: int @c\n  z: int\n}\nenum E {\n  A @d\n  B\n}\ntype T = int @e\ninterface I {\n  function f(self) -> int @g\n  y: int\n}\nlet g = 1 @f\nclass D {}\n"
     ));
@@ -544,7 +487,6 @@ fn tree_index_links_parents_owners_and_covering_nodes() {
     assert_eq!(index.ancestors(sum).last(), Some(root));
     assert!(index.ancestors(sum).any(|id| id == f));
 
-    // The `+` belongs to the binary expression; the whitespace before it to no node.
     let plus = tree
         .tokens()
         .iter()
@@ -561,12 +503,8 @@ fn tree_index_links_parents_owners_and_covering_nodes() {
         )
     };
     assert_eq!(index.covering_node(tree, range(start, start + 5)), sum);
-    // A range inside the `+`'s surrounding whitespace is covered by the sum.
     assert_eq!(index.covering_node(tree, range(start + 1, start + 1)), sum);
-    // The whole text: the deepest node spanning its first and last owned
-    // tokens is the one item, not the root (spans never include trivia).
     assert_eq!(index.covering_node(tree, range(0, text.len())), f);
-    // Between `)` and `->`: the signature is the smallest node spanning both.
     let gap = text.find(") ->").expect(") ->") + 1;
     assert_eq!(
         index.covering_node(tree, range(gap, gap)).kind(),
@@ -579,10 +517,6 @@ fn tree_index_links_parents_owners_and_covering_nodes() {
     assert!(descendants(tree, sum).count() >= 3);
 }
 
-/// `value.upcast<Interface>()` is the interface view: written like a call,
-/// its parentheses part of the expression. `upcast` is the operator only
-/// before a `<` that any other name would read as type arguments; anywhere
-/// else it is a member name, as `as` is.
 #[test]
 fn upcast_is_written_with_call_parentheses() {
     let accepted = parse(
@@ -591,26 +525,14 @@ fn upcast_is_written_with_call_parentheses() {
     assert_eq!(accepted.errors, [], "the accepted spelling parses clean");
     let tree = accepted.tree.debug_tree();
     assert_eq!(tree.matches("UpcastExpr").count(), 3, "{tree}");
-    // `q.upcast()`, `q.as()` and `h(…)` are calls, `h`'s arguments two
-    // comparisons; the three views own their parentheses, so no call wraps
-    // them.
     assert_eq!(tree.matches("CallExpr").count(), 5, "{tree}");
 }
 
-/// The spellings of the interface view that are rejected. Each reports
-/// exactly once and stays an `UpcastExpr`, so its base and target are still
-/// checked and nothing cascades:
-///
-/// - `value.upcast<T>` without the parentheses is told to add them;
-/// - arguments between the parentheses are an error.
-///
-/// Every message spells the replacement with the written type arguments.
 #[test]
 fn rejected_spellings_of_upcast_name_the_accepted_one() {
     use crate::ParseError;
 
     for (source, pointed_at, said) in [
-        // No parentheses.
         (
             "p.upcast<Named>.name",
             "upcast<Named>",
@@ -626,13 +548,11 @@ fn rejected_spellings_of_upcast_name_the_accepted_one() {
             "upcast<Boxed<int>>",
             "write `.upcast<Boxed<int>>()` instead",
         ),
-        // Parentheses never attach across a line break, as for a call.
         (
             "p.upcast<Named>\n  (1)",
             "upcast<Named>",
             "write `.upcast<Named>()` instead",
         ),
-        // Arguments.
         (
             "p.upcast<Named>(1).name",
             "(1)",
@@ -662,19 +582,12 @@ fn rejected_spellings_of_upcast_name_the_accepted_one() {
     }
 }
 
-/// `upcast` is a keyword only in `.upcast<T>()`. Everywhere a plain word may
-/// stand it reads as that word did before it was a token kind of its own: the
-/// tree and the diagnostics of each source below are those of the same source
-/// with an ordinary word in its place.
 #[test]
 fn upcast_is_an_ordinary_word_outside_the_view() {
-    // The same length as `upcast`, so every range is comparable.
     const PLAIN: &str = "upcasx";
     let sources = [
-        // `env.NAME`
         "function f() -> string { env.upcast }",
         "function f() -> string? { env.upcast ?? env.OTHER }",
-        // bindings
         "function f() -> int { let upcast = 1; upcast }",
         "function f() -> int { const upcast = 1; upcast }",
         "function f(xs: int[]) -> int { for (let upcast in xs) { upcast; } 0 }",
@@ -685,11 +598,9 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "function f() -> int { g() catch (upcast) { _ => 1 } }",
         "function f() -> int { let g = (upcast) => upcast; g(1) }",
         "function f() -> int { let g = (upcast: int) -> int => upcast; g(1) }",
-        // parameters and arguments
         "function f(upcast: int) -> int { upcast }",
         "function f() -> int { g(upcast = 1) }",
         "function f() -> int { g(1, upcast = 1, other = 2) }",
-        // fields
         "class C { upcast: int }",
         "class C { upcast: int, other: string }",
         "class C { other: int, upcast: string? = null }",
@@ -700,7 +611,6 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "interface I { upcast: int }",
         "class C { real: int, implements I { upcast as real } }",
         "class C { upcast: int, implements I { real as upcast } }",
-        // functions and methods
         "function upcast() -> int { 1 }",
         "function upcast<T>(x: T) -> T { x }",
         "function f() -> int { upcast() + upcast(1) + upcast<int>(1) }",
@@ -708,7 +618,6 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "class C { function upcast<T>(self, x: T) -> T { x } }",
         "interface I { function upcast(self) -> int throws never }",
         "function f() -> int { C.upcast() + C.upcast }",
-        // types and namespaces
         "class upcast { x: int }",
         "interface upcast { x: int }",
         "enum upcast { A, B }",
@@ -721,17 +630,14 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "function f(x: int) -> bool { x is upcast }",
         "implements upcast for C { }",
         "implements I for upcast { }",
-        // enum variants
         "enum E { upcast, Other }",
         "enum E { Other upcast }",
         "function f() -> E { E.upcast }",
         "function f(e: E) -> int { match (e) { E.upcast => 1, _ => 0 } }",
-        // map keys and other literals
         "function f() -> map<string, int> { { upcast: 1 } }",
         "function f() -> map<string, int> { map { upcast: 1, other: 2 } }",
         "function f(upcast: int) -> int[] { [upcast, upcast] }",
         "function f(upcast: string) -> string { `a ${upcast} b` }",
-        // declarations with their own keywords
         "test upcast { }",
         "test \"t\" { let upcast = 1; assert.equal(upcast, 1) }",
         "function upcast(x: string) -> string { x }",
@@ -834,7 +740,6 @@ class Plain {
         ]
     );
 
-    // `builtin` never takes a crate name.
     let bad_builtin = parse("builtin \"http\" function nope() -> int\n");
     assert!(
         !bad_builtin.errors.is_empty(),
@@ -890,14 +795,12 @@ function f(v: int | string, xs: (int | string)[], b: Box, pair: (int | string, s
         .count();
     assert_eq!(ascribed_count, 11, "expected 11 ascribed wildcard patterns");
 
-    // Incomplete `let _:` reports a clean missing-pattern error.
     let missing_ty = parse("function g(v: int) -> int { match (v) { let _: => 1 } }\n");
     assert!(
         !missing_ty.errors.is_empty(),
         "expected parse error for incomplete `let _:`"
     );
 
-    // Bare `_: Type` without `let` remains rejected.
     let bare_ascribed = parse("function g(v: int) -> int { match (v) { _: int => 1 } }\n");
     assert!(
         !bare_ascribed.errors.is_empty(),

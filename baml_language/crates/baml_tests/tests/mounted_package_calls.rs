@@ -7,9 +7,6 @@ use baml_compiler2_hir_ty::package_interface::export_interface;
 use baml_db::{ProjectDatabase, collect_diagnostics, testing::assert_no_diagnostic_errors};
 use baml_tests::engine::TestDbExt;
 
-/// A mounted compiler/VM builtin has no ordinary bytecode-unit symbol. This
-/// E0158 residue must stay in Rust because the fixture deliberately constructs
-/// a privileged package-interface artifact without a native implementation.
 #[test]
 fn mounted_builtin_call_stays_reserved() {
     let mut lib_db = ProjectDatabase::new();

@@ -1,8 +1,3 @@
-//! Transport-independent types shared by BAML telemetry producers.
-//!
-//! Identity, time, invocation vocabulary and telemetry function registration.
-//! No buffering, event transport, collection, decoding, or storage.
-
 #![allow(unsafe_code)]
 #![allow(
     clippy::inline_always,
@@ -48,7 +43,6 @@ impl TelemetryId {
         self.0.get()
     }
 
-    /// An ID handed back from BAML code; `None` for 0.
     pub const fn from_raw(raw: u64) -> Option<Self> {
         match NonZeroU64::new(raw) {
             Some(raw) => Some(Self(raw)),
@@ -126,7 +120,6 @@ thread_local! {
 
 static NEXT_ID_RANGE: AtomicU64 = AtomicU64::new(1);
 
-/// Allocate an ID from the current worker thread's reserved range.
 #[inline(always)]
 pub fn allocate_telemetry_id() -> TelemetryId {
     TELEMETRY_IDS.with(|slot| {
@@ -168,7 +161,6 @@ fn refill_and_allocate(slot: &Cell<IdRange>) -> TelemetryId {
     }
 }
 
-/// Stable aggregation identity for repeated calls along one call path.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct CallPathId(u32);
@@ -225,17 +217,14 @@ impl CallPathNodeId {
 
 const _: () = assert!(size_of::<CallPathNodeId>() == 8);
 
-/// A raw reading from the producer clock. The unit is supplied by run metadata.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ClockInstant(u64);
 
-/// An elapsed amount in producer clock ticks.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ClockDuration(u64);
 
-/// Invocation-local accumulated self-await time.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct AwaitDuration(ClockDuration);
@@ -304,7 +293,6 @@ pub enum InvocationOutcome {
 }
 
 impl InvocationOutcome {
-    /// Errored, panicked included.
     #[inline(always)]
     pub const fn is_error(self) -> bool {
         matches!(self, Self::Errored | Self::Panicked)

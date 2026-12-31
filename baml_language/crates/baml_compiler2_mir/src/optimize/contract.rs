@@ -24,7 +24,6 @@ use crate::{
     Terminator, TyTemplate, TyTemplateInterface,
 };
 
-/// One rule of the contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rule {
     /// A dispatched call or method value names its implementation by a
@@ -99,7 +98,6 @@ pub enum Rule {
 }
 
 impl Rule {
-    /// Every rule, in the order a report lists them.
     pub const ALL: [Rule; 24] = [
         Rule::DispatchOperand,
         Rule::OmittedOutsideCallArgument,
@@ -179,7 +177,6 @@ impl Rule {
         self.is_asserted() && !matches!(self, Rule::DispatchOperand)
     }
 
-    /// The short name a report lists the rule by.
     pub const fn name(self) -> &'static str {
         match self {
             Rule::DispatchOperand => "dispatch-operand",
@@ -209,7 +206,6 @@ impl Rule {
         }
     }
 
-    /// What a site of this rule is, in one line.
     pub const fn statement(self) -> &'static str {
         match self {
             Rule::DispatchOperand => {
@@ -283,16 +279,11 @@ impl Rule {
     }
 }
 
-/// Where in a function a rule is broken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Site {
-    /// The function as a whole.
     Function,
-    /// A local's declaration.
     Local(Local),
-    /// The `index`-th statement of `block`.
     Statement { block: BlockId, index: usize },
-    /// The terminator of a block.
     Terminator(BlockId),
 }
 
@@ -307,29 +298,20 @@ impl std::fmt::Display for Site {
     }
 }
 
-/// One site that breaks a rule, or that a rule cannot judge.
 #[derive(Debug, Clone)]
 pub struct Violation {
     pub rule: Rule,
     pub site: Site,
-    /// What is at the site, for a reader.
     pub detail: String,
 }
 
-/// What counting the rules over one function found.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
-    /// The function's display name.
     pub function: String,
-    /// Every site that breaks a rule.
     pub violations: Vec<Violation>,
-    /// Sites a rule applies to but cannot judge from MIR alone (an operand
-    /// whose type no declaration states), so the rule's count is a floor.
     pub unjudged: Vec<Violation>,
 }
 
-/// What the verifier checks: a function paired with its [`InlineCallee`]
-/// identity (a global's initializer and a package's `$init` are functions too).
 #[derive(Debug, Clone, Copy)]
 pub enum Subject<'a> {
     Function {
@@ -339,7 +321,6 @@ pub enum Subject<'a> {
 }
 
 impl<'a> Subject<'a> {
-    /// The body, with its parameter count, when there is one.
     pub(super) fn body(self) -> Option<(&'a MirFunctionBody, usize)> {
         let Subject::Function { function, .. } = self;
         match &function.kind {
@@ -354,9 +335,6 @@ impl<'a> Subject<'a> {
     }
 }
 
-/// Run every rule over `subject` and report the sites that break each, and
-/// those a rule cannot judge. Never panics on a broken rule. Lambdas are
-/// separate functions: count each.
 pub fn count_violations<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     subject: Subject<'_>,
@@ -379,7 +357,6 @@ pub(super) fn assert_rules<'db>(
     let mut checker = Checker::new(lookup, &is_asserted);
     checker.subject(subject);
     if let Some(violation) = checker.violations.first() {
-        // Without the panic hook: [`super::verify_compiled`] reports it.
         std::panic::resume_unwind(Box::new(format!(
             "{} at {} of MIR function {}: {}",
             violation.rule.statement(),
@@ -425,7 +402,6 @@ fn rethrown_only_landing_errors(body: &MirFunctionBody) -> Vec<Local> {
         .collect()
 }
 
-/// Whether `ty` holds a projection whose base has no type variable.
 fn has_ground_projection(ty: &RuntimeTy) -> bool {
     baml_type::contains_ty_where(&Ty::from(ty), &|node| match node {
         Ty::AssociatedTypeProjection { base, .. } => {
@@ -435,7 +411,6 @@ fn has_ground_projection(ty: &RuntimeTy) -> bool {
     })
 }
 
-/// Whether `ty` holds a union one of whose members is `unknown`.
 fn has_unknown_member(ty: &RuntimeTy) -> bool {
     baml_type::contains_ty_where(
         &Ty::from(ty),
@@ -443,7 +418,6 @@ fn has_unknown_member(ty: &RuntimeTy) -> bool {
     )
 }
 
-/// The [`OperandKind`] of `ty`, if it has one.
 pub fn operand_kind<H: baml_type::Head>(ty: &baml_type::RuntimeTy<H>) -> Option<OperandKind> {
     use baml_type::RuntimeTy as RT;
     match ty {
@@ -510,9 +484,6 @@ pub(crate) fn constant_fits<'db>(
     Some(operand_kind(ty) == Some(kind))
 }
 
-/// Whether `constant` is the one value of the literal type `literal`. A
-/// float literal type is spelled as written, so it is read the way lowering
-/// reads a float literal.
 fn constant_is(constant: &Constant, literal: &Literal) -> bool {
     match (literal, constant) {
         (Literal::Int(value), Constant::Int(own)) => value == own,
@@ -530,9 +501,6 @@ fn constant_is(constant: &Constant, literal: &Literal) -> bool {
     }
 }
 
-/// The type of the value a constant is: the literal type of an int,
-/// bigint, string or bool, the variant's type of an enum variant, else the
-/// constant's own type (`float`, `null`, a global's declared type).
 pub(super) fn constant_ty<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     constant: &Constant,
@@ -567,12 +535,10 @@ pub(super) fn constant_ty<'db>(
     ))
 }
 
-/// The constant that is the one value of the literal type `literal`.
 pub(crate) fn literal_constant(literal: &Literal) -> Constant {
     match literal {
         Literal::Int(value) => Constant::Int(*value),
         Literal::Bigint(value) => Constant::Bigint(value.clone()),
-        // Kept as it is spelled.
         Literal::Float(spelled) => Constant::Float(spelled.parse().unwrap_or(0.0)),
         Literal::String(value) => Constant::String(value.clone()),
         Literal::Bool(value) => Constant::Bool(*value),
@@ -652,8 +618,6 @@ pub(crate) fn meet(
     (!rest.is_empty()).then(|| crate::ir::union_of(facts, covered.into_iter().cloned()))
 }
 
-/// [`type_change`] of `operand` into `destination`, each at its declared
-/// type in `body`: a plain use where MIR states no type for either.
 pub(crate) fn move_into<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
@@ -670,9 +634,6 @@ pub(crate) fn move_into<'db>(
     }
 }
 
-/// The subtype oracle for the body of `callee`: the checker's, with the
-/// bounds of the type parameters of the function it is (or is lowered
-/// inside).
 pub(crate) fn facts_for<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     callee: &InlineCallee,
@@ -688,9 +649,6 @@ pub(crate) fn facts_for<'db>(
     }
 }
 
-/// The enum a value of `ty` is a member of: an enum, a variant of one, or
-/// a union of variants of one. A variant's type counts as its enum, as a
-/// literal's counts as its primitive ([`operand_kind`]).
 pub(crate) fn enum_of(ty: &DeclRuntimeTy) -> Option<&DeclName> {
     match ty {
         DeclRuntimeTy::Enum(name) | DeclRuntimeTy::EnumVariant(name, _) => Some(name),
@@ -705,16 +663,11 @@ pub(crate) fn enum_of(ty: &DeclRuntimeTy) -> Option<&DeclName> {
 
 struct Checker<'a, 'db, L: BcuLookup<'db> + ?Sized> {
     lookup: &'a L,
-    /// The subtype oracle, with the bounds of the subject's type
-    /// parameters.
     facts: baml_compiler2_hir_ty::facts::Facts<'db>,
     viewpoint: Viewpoint<'db>,
-    /// The type parameters the subject's frame has a slot for.
     params: Vec<baml_type::ParamTy>,
-    /// See [`MirFunction::scoped_type_params`].
     scoped_params: Vec<u32>,
     select: &'a dyn Fn(Rule) -> bool,
-    /// Whether the body is a package's `$init`.
     in_init: bool,
     violations: Vec<Violation>,
     unjudged: Vec<Violation>,
@@ -794,9 +747,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// `retyping-copy` at each `make_closure`: the cell each capture hands
-    /// the lambda holds a value of the type the lambda's body declares for
-    /// that capture.
     fn closure_captures(&mut self, body: &MirFunctionBody, lambdas: &[MirFunction]) {
         if !self.wants(Rule::RetypingCopy) {
             return;
@@ -870,7 +820,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// What a declaration breaks, apart from its body.
     fn function_declaration(&mut self, callee: &InlineCallee, function: &MirFunction) {
         use baml_compiler2_ast::BuiltinKind;
         let MirFunctionKind::Builtin {
@@ -903,8 +852,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// A parameter is `maybe omitted` exactly when its slot in the
-    /// function's layout is a defaulted one.
     fn omittable_parameters(&mut self, function: &MirFunction) {
         let MirFunctionKind::Bytecode(body) = &function.kind else {
             return;
@@ -1249,7 +1196,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         self.omittable_uses(body, site, statement);
         match statement {
             StatementKind::Assign { destination, value } => {
-                // The values that read a place, not an operand.
                 match value {
                     Rvalue::Discriminant(place)
                     | Rvalue::TypeTag(place)
@@ -1301,8 +1247,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// A `maybe omitted` local is read only whole, by `is_omitted` and
-    /// `take`, and nothing writes it. Operands are [`Self::read`]'s.
     fn omittable_uses(&mut self, body: &MirFunctionBody, site: Site, statement: &StatementKind) {
         if !self.wants(Rule::MaybeOmitted) {
             return;
@@ -1513,7 +1457,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         self.facts.is_subtype(&Ty::from(sub), &Ty::from(sup))
     }
 
-    /// Each operand of the typed instruction `name` is of `kind`.
     fn typed_operands<'o>(
         &mut self,
         body: &MirFunctionBody,
@@ -1538,8 +1481,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// The destination of the typed instruction `name` is declared its
-    /// result type, `result`.
     fn typed_result(
         &mut self,
         body: &MirFunctionBody,
@@ -1562,7 +1503,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// A declared type for a reader, or that there is none.
     fn declared_text(&self, ty: Option<&DeclRuntimeTy>) -> String {
         ty.map_or_else(
             || "<no declared type>".to_string(),
@@ -1570,8 +1510,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         )
     }
 
-    /// A copy, move or constant keeps its type; `narrow` moves to a
-    /// narrower type and `widen` to a wider one.
     fn type_change(
         &mut self,
         body: &MirFunctionBody,
@@ -1587,7 +1525,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         };
         let declared = body.declared();
         let to = crate::dispatch::place_ty(self.lookup, declared, destination);
-        // What the site moves, with the types it does declare.
         let undeclared = |this: &Self, to: Option<&DeclRuntimeTy>| {
             let from = match operand {
                 Operand::Constant(_) => String::new(),
@@ -1609,9 +1546,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             return;
         };
         if let Operand::Constant(constant) = operand {
-            // A constant fits a destination of its own kind as it is, and
-            // is widened into a union with a member of its own kind, or into
-            // a supertype of its own type ([`constant_ty`]).
             let fits = |ty: &DeclRuntimeTy| constant_fits(self.lookup, &self.facts, constant, ty);
             let broken = match (change, fits(&to)) {
                 (_, None) => {
@@ -1672,8 +1606,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         let broken = match change {
             None => !same,
             Some(_) if same => true,
-            // A narrowing to a subtype, or to a type a member of the
-            // source may share a value with.
             Some("narrow") => {
                 let shares = |from: &DeclRuntimeTy| match from {
                     DeclRuntimeTy::Union(members) => {
@@ -1824,10 +1756,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// A call's value arguments against the slots of its layout: one value
-    /// per slot ([`Rule::CallLayout`]), `<omitted>` only in a defaulted slot
-    /// ([`Rule::OmittedOutsideCallArgument`]), and no result written into a
-    /// `maybe omitted` local ([`Rule::MaybeOmitted`]).
     fn call_layout(&mut self, body: &MirFunctionBody, site: Site, terminator: &Terminator) {
         let (args, ntypeargs, has_trace, destination) = match terminator {
             Terminator::Call {
@@ -1863,13 +1791,8 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                 format!("{destination} is written by a call"),
             );
         }
-        // The slots this call's value arguments are in, and how many operands
-        // after them are not value arguments (an I/O function's trailing type
-        // arguments).
         let (layout, trailing) = match terminator {
             Terminator::Call { callee, .. } => match callee {
-                // A function with its type arguments baked in is called as a
-                // value, or directly with them as operands.
                 Operand::Constant(Constant::Function(func_id)) => {
                     let function = match self.lookup.resolve_func(*func_id) {
                         Some(crate::ResolvedFunc::Function(function)) => function,
@@ -1908,8 +1831,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                         },
                     )
                 }
-                // Only a package's `$init` calls an initializer, which takes
-                // nothing: no value, type argument or trace operand.
                 Operand::Constant(Constant::GlobalInitializer(_)) => {
                     if self.wants(Rule::CallLayout)
                         && (!self.in_init || !args.is_empty() || ntypeargs != 0 || has_trace)
@@ -1976,8 +1897,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             }
             _ => return,
         };
-        // The type arguments and the trace attachment are operands too: a
-        // call with fewer operands than those is missing some of them.
         let Some(values) = args.len().checked_sub(ntypeargs + usize::from(has_trace)) else {
             if self.wants(Rule::CallLayout) {
                 self.report(
@@ -2022,8 +1941,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// An operand read at `site`; `call_argument` when it is a call's, or an
-    /// operand a more specific rule judges `<omitted>` in.
     fn read(&mut self, body: &MirFunctionBody, site: Site, operand: &Operand, call_argument: bool) {
         match operand {
             Operand::Constant(Constant::OmittedArg) => {
@@ -2063,8 +1980,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// A read of `place`, which reads its base and each local it indexes by:
-    /// none is declared `never` ([`Rule::NeverRead`]).
     fn never_read(&mut self, body: &MirFunctionBody, site: Site, place: &Place) {
         if !self.wants(Rule::NeverRead) {
             return;
@@ -2120,7 +2035,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// A site when the dispatch decision does not leave it dispatched.
     fn judge_dispatch(
         &mut self,
         site: Site,
@@ -2143,8 +2057,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         );
     }
 
-    /// An intrinsic's operands against [`crate::IntrinsicOp::signature`]. An
-    /// `<omitted>` operand is [`Rule::IntrinsicOmitted`]'s.
     fn intrinsic_signature(
         &mut self,
         body: &MirFunctionBody,
@@ -2166,7 +2078,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             return;
         }
         for (param, operand) in params.iter().zip(args) {
-            // Every value is an `unknown`, typed or not.
             if is_omitted(operand) || matches!(param.ty, RuntimeTy::Unknown) {
                 continue;
             }
@@ -2211,7 +2122,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             Operand::Constant(Constant::GenericFunction { func, type_args }) => {
                 (*func, type_args.len())
             }
-            // An initializer has no frame.
             Operand::Constant(Constant::GlobalInitializer(_)) => {
                 if leading != 0 {
                     self.report(
@@ -2271,15 +2181,11 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    /// Whether the method `method` of the interface `iface` is declared to
-    /// return `never`.
     fn method_returns_never(&self, iface: &crate::TyTemplateInterface, method: &str) -> bool {
         crate::signature::interface_method(self.lookup, iface, method)
             .is_some_and(|function| crate::dispatch::returns_never(self.db(), function))
     }
 
-    /// A call to `callee`, which returns `never`, writes a local declared
-    /// `never` and continues to an `unreachable` block.
     fn never_destination(
         &mut self,
         body: &MirFunctionBody,
@@ -2327,7 +2233,6 @@ fn is_omitted(operand: &Operand) -> bool {
     matches!(operand, Operand::Constant(Constant::OmittedArg))
 }
 
-/// An operand as a reader names it: its place, or the kind of constant.
 fn operand_text(operand: &Operand) -> String {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => place.to_string(),
@@ -2347,8 +2252,6 @@ fn operand_text(operand: &Operand) -> String {
     }
 }
 
-/// Every local a use of `place` reads: the one it is rooted at, and each one
-/// it indexes by.
 fn place_locals(place: &Place) -> Vec<Local> {
     let mut locals = Vec::new();
     let mut at = place;
@@ -2381,7 +2284,6 @@ impl<'o, F: FnMut(&'o Operand)> MirVisitor<'o> for Operands<F> {
     }
 }
 
-/// Every operand a statement reads.
 fn for_each_statement_operand<'o>(statement: &'o StatementKind, f: &mut impl FnMut(&'o Operand)) {
     let ControlFlow::Continue(()) = Operands(f).visit_statement_kind(statement);
 }
@@ -2419,9 +2321,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::{BasicBlock, LocalDecl, Statement};
 
-    /// A database for the bodies these tests build. Its root table is empty
-    /// until `db_with` fills it; the default one serves bodies that name no
-    /// package. Shared with `intrinsic_tests`.
     #[salsa::db]
     #[derive(Clone)]
     pub(crate) struct TestDb {
@@ -2470,7 +2369,6 @@ pub(crate) mod tests {
         block
     }
 
-    /// `() -> never`, the type of the callee local `_1`.
     fn never_function() -> RuntimeTy {
         RuntimeTy::Function {
             params: Box::new([]),
@@ -2479,8 +2377,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// `_1 = make_closure lambda[0]()` and `_destination = call copy _1() ->
-    /// [bb1]`, then `bb1` ends in `then`.
     fn calls_never(destination: usize, then: Terminator) -> Vec<BasicBlock> {
         vec![
             block(
@@ -2510,7 +2406,6 @@ pub(crate) mod tests {
         ]
     }
 
-    /// Minimal [`BcuLookup`] for unit tests that construct synthetic MIR bodies.
     pub(crate) struct TestLookup<'db> {
         pub(super) db: &'db TestDb,
         pub(super) root: SourceRoot,
@@ -2626,7 +2521,6 @@ pub(crate) mod tests {
         )
     }
 
-    /// `body` as a function the verifier checks.
     pub(crate) fn as_function(body: &MirFunctionBody) -> MirFunction {
         MirFunction {
             arity: 0,
@@ -2645,13 +2539,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// The sites of `rule` in `body`, and whether the verifier rejects it
-    /// for breaking `rule`.
     fn judge(body: &MirFunctionBody, rule: Rule) -> (usize, bool) {
         judge_function(&as_function(body), rule)
     }
 
-    /// [`judge`] for a whole function.
     pub(crate) fn judge_function(function: &MirFunction, rule: Rule) -> (usize, bool) {
         let db = TestDb::default();
         let root = test_root(&db);
@@ -2673,7 +2564,6 @@ pub(crate) mod tests {
             Err(panic) => {
                 let message = panic.downcast_ref::<String>().map_or("", String::as_str);
                 if !message.starts_with(rule.statement()) {
-                    // Rejected for another rule, or not a rejection at all.
                     std::panic::resume_unwind(panic);
                 }
                 true
@@ -2684,9 +2574,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_never_call_that_writes_another_type_and_returns_is_rejected() {
-        // `_0: int = call copy _1()` where `_1: () -> never`, continuing to
-        // `return`: the shape lowering gave `exit()` as the value of an
-        // `int` function.
         let wrong = MirFunctionBody {
             blocks: calls_never(0, Terminator::Return),
             entry: BlockId(0),
@@ -2725,7 +2612,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_read_of_a_never_local_is_rejected() {
-        // The call is right, but its `never` result is then copied out.
         let mut blocks = calls_never(2, Terminator::Unreachable);
         blocks[1] = block(
             1,
@@ -2751,8 +2637,6 @@ pub(crate) mod tests {
         assert_eq!(judge(&body, Rule::NeverRead), (1, true));
     }
 
-    /// `_1 = make_closure lambda[0]()` and `_0 = call_value copy _1(args)` in
-    /// slots `layout`, then `return`.
     fn calls_value(layout: baml_type::CallLayout, args: Vec<Operand>) -> MirFunctionBody {
         MirFunctionBody {
             blocks: vec![
@@ -2842,8 +2726,6 @@ pub(crate) mod tests {
         assert_eq!(judge(&body, Rule::OmittedCompare), (1, true));
     }
 
-    /// `calls_value`'s body with `_2: bool`, and `_destination = value` in
-    /// `bb1`.
     fn with_operator(value: Rvalue, destination: usize) -> MirFunctionBody {
         let mut body = calls_value(named("b"), vec![Operand::Constant(Constant::Int(1))]);
         body.locals.push(local(RuntimeTy::Bool));
@@ -2870,7 +2752,6 @@ pub(crate) mod tests {
                 destination,
             )
         };
-        // `_0: int = int_add copy _0, const 1_i64` is the instruction.
         assert_eq!(
             judge(
                 &int_add(Operand::copy_local(Local(0)), 0),
@@ -2878,7 +2759,6 @@ pub(crate) mod tests {
             ),
             (0, false)
         );
-        // An operand of another kind: a `float`.
         assert_eq!(
             judge(
                 &int_add(Operand::Constant(Constant::Float(1.5)), 0),
@@ -2886,7 +2766,6 @@ pub(crate) mod tests {
             ),
             (1, true)
         );
-        // A destination not declared the result: `_2` is a `bool`.
         assert_eq!(
             judge(
                 &int_add(Operand::copy_local(Local(0)), 2),
@@ -2894,7 +2773,6 @@ pub(crate) mod tests {
             ),
             (1, true)
         );
-        // A pair the table has no instruction for: `bool_add`.
         let bool_add = with_operator(
             Rvalue::BinaryOp {
                 op: crate::BinOp::Add,
@@ -2905,7 +2783,6 @@ pub(crate) mod tests {
             2,
         );
         assert_eq!(judge(&bool_add, Rule::OperandKind), (1, true));
-        // A conversion the table has no instruction for: `float_to_int`.
         let float_to_int = with_operator(
             Rvalue::Convert {
                 from: OperandKind::Float,
@@ -2915,7 +2792,6 @@ pub(crate) mod tests {
             0,
         );
         assert_eq!(judge(&float_to_int, Rule::OperandKind), (1, true));
-        // `bool_not` on an `int`.
         let not_int = with_operator(
             Rvalue::UnaryOp {
                 op: crate::UnaryOp::Not,
@@ -2924,8 +2800,6 @@ pub(crate) mod tests {
             2,
         );
         assert_eq!(judge(&not_int, Rule::OperandKind), (1, true));
-        // `concat` joins strings into a `string`: into `_3: string` it is
-        // the instruction, into `_2: bool` it is not.
         let concat = |destination| {
             let mut body = with_operator(
                 Rvalue::ConcatStrings(vec![
@@ -2955,8 +2829,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_maybe_omitted_local_that_is_no_parameter_is_rejected() {
-        // An initializer has no parameters: a flagged local in it breaks the
-        // rule, and so does each write and each read of it as a value.
         let mut body = calls_value(named("b"), vec![OMITTED]);
         body.locals.push(LocalDecl {
             maybe_omitted: true,
@@ -2982,7 +2854,6 @@ pub(crate) mod tests {
         assert_eq!(judge(&body, Rule::MaybeOmitted), (3, true));
     }
 
-    /// A database holding one workspace file with `source`, and that file.
     fn db_with(source: &str) -> (TestDb, SourceFile) {
         let mut db = TestDb {
             storage: salsa::Storage::default(),
@@ -3044,7 +2915,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The panic message the verifier stops with on `function`.
     fn rejection(lookup: &TestLookup<'_>, callee: &InlineCallee, function: &MirFunction) -> String {
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::verify(lookup, crate::Subject::Function { callee, function });
@@ -3059,7 +2929,6 @@ pub(crate) mod tests {
         let binding = file_lets(&db, file)[0];
         let mut lookup = TestLookup::new(&db, file.source_root(&db));
         let init_id = lookup.push_func(ResolvedFunc::GlobalInit(DeclRef::Source(binding)));
-        // `_0` is declared `string`; the global's value type is `int`.
         let initializer = function(
             vec![local(RuntimeTy::String)],
             vec![assign(0, Operand::Constant(Constant::String("x".into())))],
@@ -3149,8 +3018,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_made_up_unknown_temporary_is_rejected() {
-        // `bb0` throws into the pad `bb1 [landing _1, _2]`, which rethrows:
-        // the shape of a `defer` pad. `_3` is a temporary declared `unknown`.
         let rethrow = Terminator::Rethrow {
             value: Operand::copy_local(Local(1)),
             context: Operand::copy_local(Local(2)),
@@ -3194,7 +3061,6 @@ pub(crate) mod tests {
                 },
             ],
         };
-        // A pad's error local that only `rethrow` reads is the one exception.
         assert_eq!(
             judge(&body(false, false), Rule::UnknownTemporary),
             (1, true)
@@ -3219,7 +3085,6 @@ pub(crate) mod tests {
             judge(&body(unknown_or_null.clone()), Rule::UnknownMember),
             (1, true)
         );
-        // Inside another type too.
         assert_eq!(
             judge(
                 &body(RuntimeTy::List(Box::new(unknown_or_null))),
@@ -3235,8 +3100,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// `_1: from`, `_2: to`, and `_2 = value` where `value` reads `_1`,
-    /// which holds a value of its type first.
     fn moves(from: RuntimeTy, to: RuntimeTy, value: Rvalue) -> MirFunctionBody {
         let initial = match from {
             RuntimeTy::Int => Rvalue::Use(Operand::Constant(Constant::Int(1))),
@@ -3276,9 +3139,6 @@ pub(crate) mod tests {
         let root = test_root(&db);
         let lookup = TestLookup::new(&db, root);
         let callee = lookup.init_callee();
-        // `_1 = make_closure lambda[0](copy capture[0])` in a body whose
-        // capture 0 holds an `int`, the lambda's body declaring its capture
-        // `declared`.
         let judge_capture = |declared: RuntimeTy| {
             let body = MirFunctionBody {
                 blocks: vec![block(
@@ -3336,8 +3196,6 @@ pub(crate) mod tests {
     #[test]
     fn a_write_into_a_capture_is_judged_at_the_captured_type() {
         let int_or_null = RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::Null]));
-        // `*capture[0] = <value> _1` with `_1: int` and the captured binding
-        // declared `int | null`.
         let into_capture = |value: Rvalue| {
             let mut body = moves(RuntimeTy::Int, RuntimeTy::Int, value);
             let StatementKind::Assign { destination, .. } = &mut body.blocks[0].statements[1].kind
@@ -3363,7 +3221,6 @@ pub(crate) mod tests {
     fn a_copy_that_changes_type_is_rejected() {
         let int_or_null = RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::Null]));
         let read = || Operand::Copy(Place::Local(Local(1)));
-        // A copy keeps its type; a change of type says which way it goes.
         assert_eq!(
             judge(
                 &moves(RuntimeTy::Int, int_or_null.clone(), Rvalue::Use(read())),
@@ -3385,7 +3242,6 @@ pub(crate) mod tests {
             ),
             (0, false)
         );
-        // The wrong way round, or between one type.
         assert_eq!(
             judge(
                 &moves(RuntimeTy::Int, int_or_null.clone(), Rvalue::Narrow(read())),
@@ -3407,7 +3263,6 @@ pub(crate) mod tests {
             ),
             (1, Rule::RetypingCopy.is_asserted())
         );
-        // Neither type the other's subtype: no single change states it.
         assert_eq!(
             judge(
                 &moves(RuntimeTy::Int, RuntimeTy::String, Rvalue::Narrow(read())),
@@ -3421,7 +3276,6 @@ pub(crate) mod tests {
     fn a_constant_of_another_kind_is_widened() {
         let int_or_null = RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::Null]));
         let constant = || Operand::Constant(Constant::Int(3));
-        // `null` is in `_1` first; `_2` gets the constant.
         let literal = RuntimeTy::Literal(Literal::Int(3), baml_type::Freshness::Regular);
         assert_eq!(
             judge(
@@ -3510,7 +3364,6 @@ mod intrinsic_tests {
     };
     use crate::{BasicBlock, InlineScope, IntrinsicOp, LocalDecl, Statement};
 
-    /// A body whose one block holds `statement` and returns.
     fn body_with(statement: StatementKind) -> MirFunctionBody {
         let mut block = BasicBlock::new(BlockId(0));
         block.statements = vec![Statement {
@@ -3543,7 +3396,6 @@ mod intrinsic_tests {
         Operand::Constant(Constant::String(value.into()))
     }
 
-    /// The sites `rule` finds in `body`, and whether the verifier rejects it.
     fn judge(lookup: &TestLookup<'_>, function: &MirFunction, rule: Rule) -> (usize, bool) {
         let callee = lookup.init_callee();
         let subject = Subject::Function {
@@ -3653,13 +3505,11 @@ mod intrinsic_tests {
             name: Some(Name::new("x")),
             ..body.locals[0].clone()
         });
-        // `(string as Iterable).Item | null` names `string | null`.
         body.locals[1].ty = RuntimeTy::union([item_of(RuntimeTy::String), RuntimeTy::Null]);
         assert_eq!(
             judge(&lookup, &as_function(&body), Rule::GroundProjection),
             (1, Rule::GroundProjection.is_asserted())
         );
-        // `(T as Iterable).Item` names no one type.
         body.locals[1].ty = item_of(RuntimeTy::TypeVar(baml_type::ParamTy::new(
             0,
             Name::new("T"),

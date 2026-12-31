@@ -1,8 +1,3 @@
-//! Shared, embedded language-reference documentation.
-//!
-//! The CLI and editor tooling consume these typed registries instead of
-//! maintaining presentation-specific keyword and attribute tables.
-
 use std::{collections::HashMap, sync::LazyLock};
 
 #[derive(Debug, Clone, serde::Deserialize)]
