@@ -65,7 +65,7 @@ repos:
         entry: bash -c 'cd baml_language && mise run stow'
         language: system
         pass_filenames: false
-        files: ^baml_language/(Cargo\.toml|stow\.toml|crates/.*/Cargo\.toml|crates/tools_stow/)
+        files: ^baml_language/((.*/)?Cargo\.toml|stow\.toml|crates/tools_stow/)
         priority: 2
 
       - id: validate-markdown

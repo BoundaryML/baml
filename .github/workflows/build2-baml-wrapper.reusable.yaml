@@ -37,9 +37,9 @@ jobs:
         with:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: ./.github/actions/setup-mise
         with:
-          python-version: '3.12'
+          install_args: python
       - uses: actions/download-artifact@v8
         with:
           pattern: toolchain-*

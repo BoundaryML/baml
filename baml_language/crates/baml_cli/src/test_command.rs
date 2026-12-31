@@ -309,27 +309,6 @@ impl TestOutputOverrides {
     }
 }
 
-fn validate_selectors<'a>(selectors: impl Iterator<Item = &'a String>) -> Result<()> {
-    for selector in selectors {
-        let is_canonical_root =
-            selector == "root" || selector.starts_with("root.") || selector.starts_with("root::");
-        // Canonical ids may contain a literal `/` inside a user-provided test
-        // name. Only diagnose the recognizable legacy shape: an unrooted
-        // two-column selector whose test tail used `/` for further nesting.
-        if selector.contains('/')
-            && selector.contains("::")
-            && !selector.contains('*')
-            && !is_canonical_root
-        {
-            anyhow::bail!(
-                "test selector `{selector}` uses the old `/` hierarchy separator; use `::` instead (for example `{}`)",
-                selector.replace('/', "::")
-            );
-        }
-    }
-    Ok(())
-}
-
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TestReport {
     pub tests: Vec<TestResult>,
@@ -770,14 +749,6 @@ impl TestArgs {
                 .or_else(|| profile_args.as_ref().and_then(|p| p.logs))
                 .unwrap_or(self.log),
         };
-        validate_selectors(
-            invocation
-                .profile_include
-                .iter()
-                .chain(&invocation.profile_exclude)
-                .chain(&invocation.cli_include)
-                .chain(&invocation.cli_exclude),
-        )?;
         Ok(invocation)
     }
 

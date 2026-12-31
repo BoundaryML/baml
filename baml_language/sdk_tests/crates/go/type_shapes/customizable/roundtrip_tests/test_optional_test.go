@@ -20,13 +20,13 @@ func Test_round_trip_optional_int(t *testing.T) {
 
 func Test_round_trip_optional_union(t *testing.T) {
 	ctx := context.Background()
-	integer := baml_sdk.NewStringOrIntFromInt(3)
+	integer := baml_sdk.NewIntOrStringFromInt(3)
 	if got, err := baml_sdk.OptionalRoundTripOptionalUnion(ctx, &integer); err != nil || got == nil {
 		t.Fatalf("integer = %#v, %v", got, err)
 	} else if value, ok := got.AsInt(); !ok || value != 3 {
 		t.Fatalf("integer arm = %v, %v", value, ok)
 	}
-	text := baml_sdk.NewStringOrIntFromString("s")
+	text := baml_sdk.NewIntOrStringFromString("s")
 	if got, err := baml_sdk.OptionalRoundTripOptionalUnion(ctx, &text); err != nil || got == nil {
 		t.Fatalf("string = %#v, %v", got, err)
 	} else if value, ok := got.AsString(); !ok || value != "s" {
@@ -58,7 +58,7 @@ func Test_round_trip_required_resume(t *testing.T) {
 
 func Test_round_trip_optional_container(t *testing.T) {
 	resume := baml_sdk.OptionalResume{Name: "x"}
-	union := baml_sdk.NewStringOrIntFromString("y")
+	union := baml_sdk.NewIntOrStringFromString("y")
 	want := baml_sdk.OptionalOptionalContainer{
 		OptionalInt:   nil,
 		OptionalClass: &resume,

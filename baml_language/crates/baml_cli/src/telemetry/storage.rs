@@ -16,8 +16,6 @@ const SCHEMA_VERSION: u32 = 1;
 
 const CONFIG_FILE_NAME: &str = "telemetry.toml";
 
-const LEGACY_ID_FILE_NAME: &str = "telemetry_id";
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Config {
     #[serde(default = "default_schema_version")]
@@ -68,7 +66,7 @@ impl Telemetry {
 
     pub(crate) fn load() -> Self {
         let config_path = config_path();
-        let config = load_or_init_config(&config_path, &legacy_id_path());
+        let config = load_or_init_config(&config_path);
         let session_id = random_hex_32();
         let disabled_by_env = env_disables();
         let live_path = queue::new_live_path_in(&queue::queue_dir());
@@ -257,41 +255,21 @@ fn config_path() -> PathBuf {
     baml_release::baml_home().join(CONFIG_FILE_NAME)
 }
 
-fn legacy_id_path() -> PathBuf {
-    baml_release::baml_home().join(LEGACY_ID_FILE_NAME)
-}
-
-fn load_or_init_config(path: &Path, legacy_path: &Path) -> Config {
+fn load_or_init_config(path: &Path) -> Config {
     if let Ok(contents) = std::fs::read_to_string(path) {
         if let Ok(cfg) = toml::from_str::<Config>(&contents) {
             return cfg;
         }
     }
 
-    let legacy = std::fs::read_to_string(legacy_path).ok();
-    let anonymous_id = legacy
-        .as_ref()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(random_hex_32);
-
     let cfg = Config {
         schema_version: SCHEMA_VERSION,
         enabled: true,
-        // Deliberately 0: existing installs migrating from `telemetry_id`
-        // should still see the notice on their next invocation. This is
-        // exactly the transparency gap #4018 flagged.
         notified_at: 0,
-        anonymous_id,
+        anonymous_id: random_hex_32(),
         salt: random_hex_16(),
     };
-
     let _ = write_config(path, &cfg);
-
-    if legacy.is_some() {
-        let _ = std::fs::remove_file(legacy_path);
-    }
-
     cfg
 }
 
@@ -354,8 +332,7 @@ mod tests {
     fn fresh_config_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("telemetry.toml");
-        let legacy = dir.path().join("no_such_legacy_file");
-        let cfg = load_or_init_config(&path, &legacy);
+        let cfg = load_or_init_config(&path);
 
         assert_eq!(cfg.schema_version, SCHEMA_VERSION);
         assert!(cfg.enabled);
@@ -369,31 +346,10 @@ mod tests {
     fn config_persists_across_loads() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("telemetry.toml");
-        let legacy = dir.path().join("no_such_legacy_file");
-        let first = load_or_init_config(&path, &legacy);
-        let second = load_or_init_config(&path, &legacy);
+        let first = load_or_init_config(&path);
+        let second = load_or_init_config(&path);
         assert_eq!(first.anonymous_id, second.anonymous_id);
         assert_eq!(first.salt, second.salt);
-    }
-
-    #[test]
-    fn legacy_id_migrates_and_shows_notice() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(CONFIG_FILE_NAME);
-        let legacy = dir.path().join(LEGACY_ID_FILE_NAME);
-
-        let legacy_id = "abc123def456abc123def456abc123de";
-        std::fs::write(&legacy, legacy_id).unwrap();
-
-        let cfg = load_or_init_config(&path, &legacy);
-
-        assert_eq!(cfg.anonymous_id, legacy_id);
-        assert_eq!(
-            cfg.notified_at, 0,
-            "existing users must still see the notice"
-        );
-        assert!(!legacy.exists(), "legacy file should be removed");
-        assert!(path.exists(), "new telemetry.toml should exist");
     }
 
     #[test]

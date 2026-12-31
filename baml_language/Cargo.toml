@@ -142,7 +142,6 @@ bitflags = "2"
 borsh = { version = "1.5", features = [ "derive", "indexmap" ] }
 bumpalo = { version = "3", features = [ "collections" ] }
 bytes = "1"
-cargo_metadata = { version = "0.23.1" }
 caseless = "0.2.2"
 clap = { version = "4.4.6", features = [ "cargo", "derive" ] }
 console = "0.16"
@@ -232,7 +231,6 @@ strsim = { version = "0.11.1" }
 syn = { version = "2", features = [ "full" ] }
 tar = "0.4"
 zip = { version = "2", default-features = false, features = [ "deflate" ] }
-taplo = { version = "0.13" }
 tempfile = { version = "3" }
 time = { version = "0.3", features = [ "formatting", "macros", "parsing" ] }
 text-size = { version = "1.1", features = [ "serde" ] }

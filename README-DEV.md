@@ -97,7 +97,7 @@ mise run fmt                # Format Rust code with the repo's import grouping r
 mise run clippy             # Run workspace clippy with -D warnings
 mise run clippy-fix         # Auto-fix clippy warnings
 mise run clippy-wasm        # Run WASM clippy check across WASM-enabled crates
-mise run stow               # Validate/fix workspace crate dependency layout (cargo-stow)
+mise run stow               # Check crate names, layout and dependencies (cargo-stow)
 mise run insta-update       # Update insta snapshots (INSTA_UPDATE=always)
 mise run fmt-stdlib         # Format BAML standard library sources
 mise run validate-markdown  # Validate markdown files in baml_language/

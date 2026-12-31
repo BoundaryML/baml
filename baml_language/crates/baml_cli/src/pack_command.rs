@@ -317,9 +317,6 @@ pub struct PackArgs {
     /// The global `--project-dir`, set by [`Command::run`].
     #[arg(skip)]
     pub project_dir: Option<PathBuf>,
-
-    #[arg(short = 'e', long = "expression", value_name = "EXPR", hide = true)]
-    pub expression: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -843,12 +840,6 @@ impl PackArgs {
     }
 
     fn validate_flags(&self) -> Result<BuildBackend> {
-        if self.expression.is_some() {
-            crate::usage_bail!(
-                "expression mode (`-e` / `--expression`) is not buildable; \
-                 pass a positional `<TARGET>` or `-f <NAME>` instead."
-            );
-        }
         let backend = self.resolve_backend()?;
         let is_native = matches!(backend, BuildBackend::Native);
         let is_wasm = matches!(backend, BuildBackend::Wasm);
@@ -1257,7 +1248,6 @@ mod tests {
             native_flags: NativeBuildFlags::default(),
             project_dir: None,
             package: crate::project_load::PackageArg::default(),
-            expression: None,
         }
     }
 
@@ -1271,22 +1261,6 @@ mod tests {
         let msg = format!("{err}");
         assert!(msg.contains("mutually exclusive"), "got: {msg}");
         assert!(msg.contains("--file"), "got: {msg}");
-    }
-
-    #[test]
-    fn test_build_binary_rejects_expression_mode() {
-        let mut args = pack_args();
-        args.expression = Some("2 + 2".to_string());
-        let err = args.run_with_reporter(&Reporter::new()).unwrap_err();
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("not buildable"),
-            "error should mention non-buildable; got: {msg}"
-        );
-        assert!(
-            msg.contains("-e") || msg.contains("--expression"),
-            "error should name the rejected flag; got: {msg}"
-        );
     }
 
     #[test]
