@@ -100,7 +100,7 @@ class Gen:
              f'archive(own {a()});', f'eat(own {f});', f'append(mut {a()}, {a()});', f'{f}.items.push(own {g.pl("Car")});', f'{f}.items = [];',
              f'drop {r.choice(names)};', f'drop {r.choice(names)};', f'{c} = Cursor {{ items: {a()}, at: 1 }};', f'{z} = Zip {{ first: {a()}, second: [1], curr: 0 }};',
              f'{f}.items.swap(0, 1);', f'print({z}.first);', f'{z}.first.push(1);',
-             f'{a()}.for_each((q) -> {{ print(q, {a()}); }});', f'{a()}.for_each((q) -> |mut {a().split('[')[0] or 'xs'}| {{ {a()}.push(1); }});']
+             f'{a()}.for_each((q) -> {{ print(q, {a()}); }});', f'{a()}.for_each((q) -> |mut {a().split("[")[0] or "xs"}| {{ {a()}.push(1); }});']
         t = g.pl('Tape'); c += [f'print({t});', f'{t} = tape();', f'{t}.items = [2];', f'{t}.items.push(1);', f'drop {t};', f'print({g.pl("Rack")});']
         l, k = g.pl('int[][]'), g.pl('Cursor[]')
         c += [f'print({l});', f'{l}.push({r.choice(["", "own "])}{a()});', f'{l}.swap(0, 1);', f'{l} = [{a()}];', f'{l}[0] = [1];', f'print([{a()}, {a()}]);', f'{k}[0].step();', f'{k}.remove(0);',

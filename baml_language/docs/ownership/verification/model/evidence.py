@@ -2,7 +2,8 @@
    evidence.py small K : check EVERY program of up to K statements over a fixed alphabet"""
 import sys, json, subprocess, time
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
-from checker import RULES, Checker
+from checker import RULES, DOC, Checker
+from syntax import templates
 from fuzz import ok, bad, PP, GT
 
 # found by hand where random search is slow; each is accepted only with the rule off
@@ -19,8 +20,14 @@ WITNESS = {
  'store-borrow': 'own x = smallest(xs, ys);\nprint(xs);',
  'guard': 'own q = Mutex.new(Cursor { items: [1], at: 0 });\nborrow mut c = q.lock().items;\nborrow mut d = q.lock();\nd.step();\nprint(c);',
  'capture-mut': 'xs.for_each((q) -> { xs.push(1); });',
+ 'defer-needs': 'class L { mut l: int[] implements baml.Drop { function drop(last self) -> void throws never { own k = self; print(k.l); } } }\nown t = L { l: [1] };',
+ 'closure-kind': 'function twice(f: () -> void) -> void { f(); f(); }\ntwice(() -> |own xs| { archive(own xs); });',
+ 'catch-dead': '{ archive(own xs); throw "a"; } catch { print(xs); }',
+ 'global-look': 'global table = [[1]];\nfunction reset_it() -> void { borrow mut t = table; t = []; }\nborrow row = table[0];\nreset_it();\nprint(row);',
  'loans-clause': 'function f(a: int[], b: int[]) -> int[] lends { a } { lend b }\nborrow x = f(xs, ys);\nys.push(1);\nprint(x);',
 }
+
+UNSHOWN = {'mark': 'only makes calls readable', 'no-copy': 'rests on a proof'}
 
 def knock1(rule):
     w = WITNESS.get(rule)
@@ -35,28 +42,27 @@ def knock1(rule):
     return rule, None, None, None
 
 def knock():
-    miss = 0
+    rules = [r for r in RULES if r not in DOC]; miss = []
     with ThreadPoolExecutor(4) as ex:
-        for r, how, b, src in ex.map(knock1, RULES):
+        for r, how, b, src in ex.map(knock1, rules):
             print(f'{r:20} {how or "NOTHING FOUND":22} {b or ""}')
-            miss += how is None
+            if how is None: miss.append(r)
             if '-v' in sys.argv and src: print('    ' + src.replace('\n', '\n    '))
-    print(f'{len(RULES) - miss} of {len(RULES)} rules shown necessary (`mark` only makes calls readable)')
+    print(f'{len(rules) - len(miss)} of {len(rules)} rules shown necessary; not shown: ' + ', '.join(f'`{r}` ({UNSHOWN.get(r, "SHOULD BE")})' for r in miss))
+    return set(miss) - set(UNSHOWN)
 
 ALPHA = '''own A = xs;|borrow A = xs;|borrow mut A = xs;|borrow A = foo.items;|borrow mut A = foo.items[0];|borrow A = foo.get(0);|borrow mut A = zip(xs, ys);
 borrow mut A = Cursor { items: mut xs, at: 0 };|borrow A = smallest(xs, ys);|borrow A = B;|borrow mut A = B;|borrow mut A = B.items;|borrow A = B.first;|own A = B;
 drop A;|drop xs;|xs.push(1);|ys.push(1);|print(xs);|print(A);|print(B);|A.push(1);|A.curr += 1;|A.step();|foo.register(0, "s");|foo.name;|foo.items = [];|print(foo);
-borrow mut A = () -> |mut xs| { xs.push(1); };|borrow A = () -> { print(xs); };|A();|scope { spawn { print(xs); }; xs.push(1); }|archive(own xs);'''.replace('\n', '|').split('|')
-# '|mut xs|' was split; rebuild it
-ALPHA = [a for a in ALPHA if a and not a.startswith((' { xs', 'mut xs')) and a != 'borrow mut A = () -> '] + ['borrow mut A = () -> |mut xs| { xs.push(1); };', 'scope { spawn |mut xs| { xs.push(1); }; print(ys); }',
-    'borrow A = [xs, ys];', 'borrow A = [mut xs];', 'borrow mut A = [own xs, [2]];', 'borrow mut A = [xs];', 'borrow A = B[0];', 'own A = B.remove(0);', 'print([xs, ys]);',
-    'borrow mut A = made();', 'borrow A = open(mut foo);', 'borrow A = tail(xs, ys);', 'borrow A = tail(made(), ys);', 'drop foo;']
+borrow mut A = () -> |mut xs| { xs.push(1); };|borrow A = () -> { print(xs); };|A();|scope { spawn { print(xs); }; xs.push(1); }|archive(own xs);
+scope { spawn |mut xs| { xs.push(1); }; print(ys); }|borrow A = [xs, ys];|borrow A = [mut xs];|borrow mut A = [own xs, [2]];|borrow mut A = [xs];|borrow A = B[0];|own A = B.remove(0);|print([xs, ys]);
+borrow mut A = made();|borrow A = open(mut foo);|borrow A = tail(xs, ys);|borrow A = tail(made(), ys);|drop foo;'''
 G = lambda: {'xs': [1, 2], 'ys': [4], 'foo': {'_': 'Foo', 'items': [{'_': 'Car', 'name': 'd'}], 'name': 'g'}}
 GG = {k: GT[k] for k in ('xs', 'ys', 'foo')}
 
 def alphabet():
     out = []
-    for a in ALPHA:
+    for a in templates(ALPHA):
         for n in ('p', 'q'):
             if 'A' not in a.replace('Array', '') and n == 'q': continue
             s = a.replace('A', n) if 'A' in a else a
@@ -86,11 +92,11 @@ def grow(args):
 
 def small(K):
     AL = alphabet(); t = time.time()
-    with ProcessPoolExecutor(4) as ex: rs = list(ex.map(grow, [((i, j), K) for i in range(len(AL)) for j in range(len(AL))], chunksize=8))
+    with ProcessPoolExecutor(4) as ex: rs = list(ex.map(grow, [((i,), K) for i in range(len(AL))]))
     f = [x for r in rs for x in r[2]]
     print(f'alphabet {len(AL)}, up to {K} statements: {sum(r[0] for r in rs)} programs tried, {sum(r[1] for r in rs)} accepted, {len(f)} went wrong, {time.time() - t:.0f}s')
     for b, s in sorted(f, key=lambda x: len(x[1]))[:3]: print(b, '\n' + s)
+    return len(f)
 
 if __name__ == '__main__':
-    if sys.argv[1] == 'knock': knock()
-    else: small(int(sys.argv[2]))
+    sys.exit(bool(knock() if sys.argv[1] == 'knock' else small(int(sys.argv[2]))))

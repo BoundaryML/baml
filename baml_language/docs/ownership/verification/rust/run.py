@@ -36,7 +36,10 @@ def doc_blocks():
             k = re.sub(r"[^a-z0-9]+", "_", k.lower()).strip("_")
             k = re.sub(r"^you_want_(to_|the_|a_)?", "", k)[:48].strip("_")
             seen[k] = seen.get(k, 0) + 1
-            out[k + (f"_{seen[k]}" if seen[k] > 1 else "")], cur = cur, None
+            k += f"_{seen[k]}" if seen[k] > 1 else ""
+            if k in out:
+                sys.exit(f"lines {out[k]['line']} and {cur['line']} of the doc both give the name {k}: reword one heading")
+            out[k], cur = cur, None
         else:
             cur["first"] = cur["first"] or l.strip()
             cur["text"] += " ".join(l.split()) + "\n"
