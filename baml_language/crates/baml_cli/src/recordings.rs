@@ -31,6 +31,7 @@ use crate::{
         layout::{Align, Column, Table},
         run_command,
     },
+    optional_duration::parse_duration,
     project_load::{find_project_root_from, one_project_root},
 };
 
@@ -571,20 +572,4 @@ fn folder_or(root: Option<PathBuf>, project_dir: Option<&Path>) -> anyhow::Resul
             None => std::env::current_dir()?,
         },
     })
-}
-
-fn parse_duration(value: &str) -> Result<Duration, String> {
-    let value = value.trim();
-    if let Some(ms) = value.strip_suffix("ms") {
-        return ms
-            .trim()
-            .parse::<u64>()
-            .map(Duration::from_millis)
-            .map_err(|e| e.to_string());
-    }
-    let seconds = value.strip_suffix('s').unwrap_or(value).trim();
-    seconds
-        .parse::<u64>()
-        .map(Duration::from_secs)
-        .map_err(|e| e.to_string())
 }
