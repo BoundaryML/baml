@@ -595,3 +595,17 @@ test "one package under two aliases is one package" {
     let main = generated.get_function<() -> int>("root.main");
     assert.equal(main(), 7)
 }
+
+test "an implementation overlapping a standard library blanket is rejected" {
+    let codes = {
+        reflect.Package.compile({ "main.baml": `
+            class Point { x: int }
+            implement baml.Concrete for Point {}
+        ` });
+        []
+    } catch (e) {
+        reflect.errors.CompilationError =>
+            e.diagnostics.map((diagnostic) -> string { diagnostic.code }),
+    };
+    assert.equal(codes, ["E0132"])
+}

@@ -1022,11 +1022,6 @@ fn check_interfaces(
         };
         for &mounted_package in baml_compiler2_hir::package::package_dependency_closure(db, pkg_id)
         {
-            // Precompiled stdlib rows are rehydrated like source-backed
-            // facts and take the ordinary coherence road above.
-            if baml_compiler2_hir::package::is_precompiled_stdlib(db, mounted_package) {
-                continue;
-            }
             let Some(interface) =
                 baml_compiler2_hir_ty::package_interface::mounted_interface(db, mounted_package)
             else {
