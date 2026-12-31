@@ -1,5 +1,6 @@
-use baml_base::Name;
+use baml_base::{Hold, Name};
 use la_arena::Arena;
+use rustc_hash::FxHashMap;
 use text_size::TextRange;
 
 use crate::{
@@ -78,6 +79,8 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
     let model_name = Name::new("model");
     let string_ty = || (TypeExprKind::String).at(span);
     let param = |name: &Name| Param {
+        hold: baml_base::Hold::Look,
+        is_last: false,
         name: name.clone(),
         type_expr: Some(string_ty()),
         default: None,
@@ -145,6 +148,7 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
         Expr::Lambda(Box::new(LambdaDef {
             kind: LambdaKind::Anonymous,
             params: vec![param(&prefix_name), param(&model_name)],
+            captures: Vec::new(),
             defaults: FunctionDefaults::empty(),
             return_type: Some(return_type),
             throws: None,
@@ -183,6 +187,10 @@ pub(crate) struct LoweringContext {
     /// — see [`AstSourceMap::synthetic_exprs`]. Consumed by inlay hints.
     pub(crate) synthesizing: bool,
     pub(crate) tag_values: Vec<ExprId>,
+    /// See [`ExprBody::pattern_holds`].
+    pub(crate) pattern_holds: FxHashMap<PatId, Hold>,
+    /// See [`ExprBody::marks`].
+    pub(crate) marks: FxHashMap<ExprId, Hold>,
 }
 
 /// The elaborated form of a single `${…}` interpolation in an untagged
@@ -213,6 +221,8 @@ impl LoweringContext {
             needs_chain_wrap: std::collections::HashSet::new(),
             synthesizing: false,
             tag_values: Vec::new(),
+            pattern_holds: FxHashMap::default(),
+            marks: FxHashMap::default(),
         }
     }
 
@@ -300,6 +310,8 @@ impl LoweringContext {
             catch_arms: self.catch_arms,
             type_annotations: self.type_annotations,
             tag_values: self.tag_values,
+            pattern_holds: self.pattern_holds,
+            marks: self.marks,
             root_expr,
         };
         (body, self.source_map, self.diags, self.env_var_refs)

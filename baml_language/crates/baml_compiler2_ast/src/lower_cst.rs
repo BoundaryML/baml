@@ -153,6 +153,8 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
     // The single parameter: `__registry: testing.TestCollector`, spelled
     // with a leading space so no test body can name it.
     let registry_param = Param {
+        hold: baml_base::Hold::Mut,
+        is_last: false,
         name: Name::new(" __registry"),
         type_expr: Some(
             crate::ast::TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector))
@@ -169,6 +171,7 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         params: vec![registry_param],
         defaults: FunctionDefaults::empty(),
         return_type: Some(crate::ast::TypeExprKind::Null.at(span)),
+        lends: None,
         throws: None,
         body: Some(FunctionBodyDef::Expr(body, source_map)),
         metadata: crate::ast::FunctionMetadata::language_internal(
@@ -288,6 +291,8 @@ fn synthesize_register_call<R: TestRegistration>(
 ) -> ExprId {
     let span = text_size::TextRange::default();
     let collector_param = || Param {
+        hold: baml_base::Hold::Mut,
+        is_last: false,
         name: Name::new("testset"),
         type_expr: Some(
             crate::ast::TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector))
@@ -306,6 +311,7 @@ fn synthesize_register_call<R: TestRegistration>(
     let lambda_def = LambdaDef {
         kind: LambdaKind::Anonymous,
         params,
+        captures: Vec::new(),
         defaults: FunctionDefaults::empty(),
         return_type: Some(crate::ast::TypeExprKind::Null.at(span)),
         throws: None,

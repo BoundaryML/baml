@@ -181,7 +181,12 @@ fn lower_function(
             let name = param.name.map(|named| cx.name(named.name));
             let optional = param.name.is_some_and(|named| named.question.is_some());
             let ty = lower_type_or_missing(cx, diags, param.ty);
-            FunctionTypeParam { name, optional, ty }
+            FunctionTypeParam {
+                hold: baml_base::Hold::Look,
+                name,
+                optional,
+                ty,
+            }
         })
         .collect();
     let ret = lower_type_or_missing(cx, diags, node.ret);
@@ -190,8 +195,10 @@ fn lower_function(
         .and_then(|clause| cx.node(clause).ty.ok())
         .map(|ty| Box::new(lower_type(cx, diags, ty)));
     TypeExprKind::Function {
+        call: baml_base::CallKind::Shared,
         params,
         ret: Box::new(ret),
+        lends: None,
         throws,
     }
     .at(span)

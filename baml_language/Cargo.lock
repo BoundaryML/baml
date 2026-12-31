@@ -402,6 +402,7 @@ dependencies = [
  "divan",
  "la-arena",
  "num-bigint",
+ "rustc-hash 2.1.2",
  "smol_str",
  "text-size",
 ]

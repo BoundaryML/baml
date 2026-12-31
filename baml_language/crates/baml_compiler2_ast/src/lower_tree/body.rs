@@ -261,6 +261,8 @@ fn nested_test_register_call(
     };
     let (params, register) = if is_set {
         let collector_param = Param {
+            hold: baml_base::Hold::Mut,
+            is_last: false,
             name: Name::new("testset"),
             type_expr: Some(
                 TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector)).at(span),
@@ -276,6 +278,7 @@ fn nested_test_register_call(
     let lambda = LambdaDef {
         kind: LambdaKind::Anonymous,
         params,
+        captures: Vec::new(),
         defaults: FunctionDefaults::empty(),
         return_type: None,
         throws: None,
@@ -1187,6 +1190,7 @@ fn spawn_expr(
     let lambda = LambdaDef {
         kind: LambdaKind::Spawn,
         params: Vec::new(),
+        captures: Vec::new(),
         defaults: FunctionDefaults::empty(),
         return_type: None,
         throws: None,
@@ -1272,6 +1276,7 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
     let lambda = LambdaDef {
         kind: LambdaKind::Anonymous,
         params,
+        captures: Vec::new(),
         defaults,
         return_type,
         throws,
@@ -1329,6 +1334,8 @@ pub(crate) fn lower_params(
                 expr.with_span(te_span)
             });
         lowered.push(Param {
+            hold: baml_base::Hold::Look,
+            is_last: false,
             name: param_name,
             type_expr,
             default: None,

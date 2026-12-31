@@ -7,6 +7,7 @@ edition = "2024"
 workspace = true
 
 [dependencies]
+rustc-hash = { workspace = true }
 baml_base = { workspace = true, features = [ "salsa" ] }
 baml_compiler_diagnostics = { workspace = true }
 baml_syntax = { workspace = true }

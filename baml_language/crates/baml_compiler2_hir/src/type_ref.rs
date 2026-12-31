@@ -495,8 +495,10 @@ mod tests {
         };
         let func = |params, ret, throws| {
             TypeExprKind::Function {
+                call: baml_base::CallKind::Shared,
                 params,
                 ret: Box::new(ret),
+                lends: None,
                 throws,
             }
             .at(sp)
@@ -539,11 +541,13 @@ mod tests {
             func(
                 vec![
                     FunctionTypeParam {
+                        hold: baml_base::Hold::Look,
                         name: Some(Name::new("a")),
                         optional: false,
                         ty: prim(TypeExprKind::Int),
                     },
                     FunctionTypeParam {
+                        hold: baml_base::Hold::Look,
                         name: Some(Name::new("b")),
                         optional: true,
                         ty: prim(TypeExprKind::String),
