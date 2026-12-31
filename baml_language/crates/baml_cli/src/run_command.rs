@@ -19,6 +19,7 @@ use crate::{
     },
     project_session::ProjectSession,
     reporter::Reporter,
+    util::until_exit,
 };
 
 pub(crate) const LOG_ENV: &str = "BAML_LOG";
@@ -761,7 +762,8 @@ impl RunArgs {
     ) -> Result<crate::ExitCode> {
         let ExpressionDb { db, package, .. } =
             expression_db(self.file.as_deref(), self.project_dir.as_deref(), expr_body)?;
-        let mut linked = {
+        let db = until_exit(db);
+        let linked = {
             let diagnostics = ProjectDiagnostics::collect(&db);
             let world = crate::check_command::checked_world(
                 &diagnostics,
@@ -772,6 +774,7 @@ impl RunArgs {
                 .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?
         };
+        let mut linked = until_exit(linked);
         let callables = crate::pack_command::collect_native_callables(&linked);
         let entry = crate::pack_command::find_native_callable(&callables, EXPRESSION_ENTRY)?
             .ok_or_else(|| anyhow!("synthetic expression entry `{EXPRESSION_ENTRY}` not found"))?;

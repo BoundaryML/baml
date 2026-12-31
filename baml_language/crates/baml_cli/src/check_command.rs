@@ -18,6 +18,7 @@ use crate::{
     project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
     reporter::Reporter,
     rust::{self, RustOptions, Written},
+    util::until_exit,
 };
 
 /// Check BAML source files for compiler errors.
@@ -95,6 +96,7 @@ impl Command for CheckArgs {
         // One database for all of them, so an error in a package that others
         // depend on is reported once.
         let (db, roots) = build_db_from_packages(&packages)?;
+        let db = until_exit(db);
 
         reporter.spin("Checking", &what);
         let diagnostics = ProjectDiagnostics::collect(&db);
@@ -136,7 +138,7 @@ impl Command for CheckArgs {
             reporter.spin("Checking", format!("{what} (native)"));
             let jobs: Vec<_> = worlds
                 .iter()
-                .map(|world| (db.clone(), world.detach()))
+                .map(|world| (ProjectDatabase::clone(&db), world.detach()))
                 .collect();
             let checked = first_error_in_order(jobs, |(db, world)| {
                 let mut linked = world

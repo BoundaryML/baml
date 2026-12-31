@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     io::{self, Write},
+    mem::ManuallyDrop,
     path::{Path, PathBuf},
 };
 
@@ -19,6 +20,7 @@ use crate::{
     project_load::{Scope, validate_file_project_flags},
     reporter::Reporter,
     rust::RustOptions,
+    util::until_exit,
 };
 
 pub(crate) fn validate_help_param_names<'a>(
@@ -143,12 +145,24 @@ pub(crate) fn load_linked_mir_unoptimized(
     file: Option<&Path>,
     project_dir: Option<&Path>,
     error_context: &str,
-) -> Result<(ProjectDatabase, SourceRoot, LinkedMirProgram, bool)> {
-    load_checked_world(file, project_dir, error_context, |world| {
-        world
-            .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
-            .map_err(|e| anyhow!("compilation failed: {e}"))
-    })
+) -> Result<(
+    ManuallyDrop<ProjectDatabase>,
+    SourceRoot,
+    ManuallyDrop<LinkedMirProgram>,
+    bool,
+)> {
+    let (db, package, linked, needs_format_hint) =
+        load_checked_world(file, project_dir, error_context, |world| {
+            world
+                .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+                .map_err(|e| anyhow!("compilation failed: {e}"))
+        })?;
+    Ok((
+        until_exit(db),
+        package,
+        until_exit(linked),
+        needs_format_hint,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]

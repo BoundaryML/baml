@@ -1,4 +1,28 @@
-use std::path::{Path, PathBuf};
+use std::{
+    mem::ManuallyDrop,
+    path::{Path, PathBuf},
+};
+
+use baml_db::ProjectDatabase;
+use baml_mir_linker::LinkedMirProgram;
+
+/// What does nothing but free memory when it is dropped. A temporary folder, a
+/// child process, a lock or a buffered writer must never be one: dropping those
+/// has effects that the user needs.
+pub(crate) trait OnlyMemory {}
+
+impl OnlyMemory for ProjectDatabase {}
+impl OnlyMemory for LinkedMirProgram {}
+
+/// Keeps `value` until the process exits, which returns its memory to the system
+/// at once. Freeing the many small allocations of a compile one by one takes up
+/// to a quarter of a command's time.
+///
+/// Only for the last value of its kind that a command makes. What is made in a
+/// loop, or by code that the language server runs too, would pile up.
+pub(crate) fn until_exit<T: OnlyMemory>(value: T) -> ManuallyDrop<T> {
+    ManuallyDrop::new(value)
+}
 
 /// 1-based line number at a byte `offset` within `text`.
 ///

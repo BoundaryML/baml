@@ -18,6 +18,7 @@ use crate::{
     project_session::ProjectSession,
     reporter::Reporter,
     run_command::{LOG_ENV, LogFilter},
+    util::until_exit,
 };
 
 /// Run BAML tests.
@@ -539,10 +540,11 @@ impl TestArgs {
         let mut runs = runs.into_iter();
         while let Some((package, invocation)) = runs.next() {
             let immediate = invocation.fail_fast == FailFast::Immediate;
+            let is_last = runs.len() == 0;
             listed |= invocation.list;
             let (name, label) = (package.name.clone(), invocation.package.clone());
             let mut part = TestReport::default();
-            let ran = ProjectSession::open_package(&package).and_then(|session| {
+            let ran = ProjectSession::open_package(&package).and_then(|mut session| {
                 if several {
                     loaded.push(session.resolved.clone());
                 }
@@ -551,8 +553,16 @@ impl TestArgs {
                     return Ok(None);
                 }
                 let mut errors = None;
-                let ran =
-                    self.execute_package(session, invocation, &reporter, &mut part, &mut errors);
+                let ran = self.execute_package(
+                    &mut session,
+                    invocation,
+                    &reporter,
+                    &mut part,
+                    &mut errors,
+                );
+                if is_last {
+                    until_exit(session.db);
+                }
                 match errors {
                     Some(_) if several => refused = true,
                     Some(errors) => eprintln!("{errors}"),
@@ -637,7 +647,7 @@ impl TestArgs {
 
     fn execute_package(
         &self,
-        session: ProjectSession,
+        session: &mut ProjectSession,
         invocation: TestInvocation,
         reporter: &Reporter,
         report: &mut TestReport,
@@ -837,7 +847,7 @@ impl TestArgs {
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn execute_native(
         &self,
-        mut session: ProjectSession,
+        session: &mut ProjectSession,
         invocation: TestInvocation,
         reporter: &Reporter,
         report: &mut TestReport,
@@ -1812,11 +1822,11 @@ impl TestArgs {
                             // open a clean per-package session to isolate errors.
                             let item = &batched[batch_idx];
                             let mut part = TestReport::default();
-                            let ran =
-                                ProjectSession::open_package(&item.selected).and_then(|session| {
+                            let ran = ProjectSession::open_package(&item.selected).and_then(
+                                |mut session| {
                                     let mut errors = None;
                                     let ran = self.execute_package(
-                                        session,
+                                        &mut session,
                                         item.invocation.clone(),
                                         reporter,
                                         &mut part,
@@ -1828,7 +1838,8 @@ impl TestArgs {
                                         refused_rendered = Some(errs);
                                     }
                                     ran
-                                });
+                                },
+                            );
                             let exit = match ran {
                                 Ok(ran) => ran,
                                 Err(error) => {
@@ -1871,10 +1882,10 @@ impl TestArgs {
                     listed |= invocation.list;
                     let (name, label) = (selected.name.clone(), invocation.package.clone());
                     let mut part = TestReport::default();
-                    let ran = ProjectSession::open_package(&selected).and_then(|session| {
+                    let ran = ProjectSession::open_package(&selected).and_then(|mut session| {
                         let mut errors = None;
                         let ran = self.execute_package(
-                            session,
+                            &mut session,
                             *invocation,
                             reporter,
                             &mut part,
