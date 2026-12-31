@@ -7,16 +7,16 @@
 
 /// Invokes `$emit!` with every shared corpus suite.
 ///
-/// Each entry has the form:
+/// Each entry has the form below. `excludes`, `wasm_excludes` and
+/// `cranelift_envs` are optional, in that order:
 /// ```ignore
 /// test_fn_ident:
 ///     root = "baml_src" | "native_baml_src",
 ///     suite = "suite_name",
 ///     files = [ ... ],
-///     excludes = [ ... ],            // shared excludes (Cranelift + WASM)
-///     cranelift_excludes = [ ... ],  // Cranelift-only excludes
-///     wasm_excludes = [ ... ],       // WASM-only excludes
-///     cranelift_envs = [ ... ],      // extra env vars for Cranelift
+///     excludes = [ ... ],        // shared excludes (Cranelift + WASM)
+///     wasm_excludes = [ ... ],   // WASM-only excludes
+///     cranelift_envs = [ ... ];  // extra env vars for Cranelift
 /// ```
 macro_rules! for_each_corpus_suite {
     ($emit:ident) => {
@@ -30,8 +30,6 @@ macro_rules! for_each_corpus_suite {
                     "fs/same_on_all_targets.baml",
                     "glob/glob.baml",
                 ],
-                excludes = [],
-                cranelift_excludes = [],
                 // Node.js has no advisory file locks (documented on `baml.fs.lock`),
                 // and wasm has no `baml.sys.shell`, which makes the files that the
                 // `glob_scan_*` tests look for. `same_on_all_targets.baml` scans too.
@@ -41,26 +39,17 @@ macro_rules! for_each_corpus_suite {
                     "*install_closed_lock_*",
                     "*install_lock_file_*",
                     "*install_atomic_replacement_*",
-                ],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_reflect_type_of:
                 root = "baml_src",
                 suite = "reflect_type_of",
-                files = ["reflect_type_of/reflect_type_of.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["reflect_type_of/reflect_type_of.baml"];
 
             e2e_baml_suite_reflect_type_of_generic:
                 root = "baml_src",
                 suite = "reflect_type_of_generic",
-                files = ["reflect_type_of_generic/reflect_type_of_generic.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["reflect_type_of_generic/reflect_type_of_generic.baml"];
 
             e2e_baml_suite_type_kinds:
                 root = "baml_src",
@@ -71,10 +60,7 @@ macro_rules! for_each_corpus_suite {
                     "*enum_rebuilt_from_reflected_rows_keeps_skip*",
                     "*nested_views_of_a_runtime_type_keep_its_definitions*",
                     "*map_key_type_view_keeps_runtime_definitions*",
-                ],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_reflect_type_method:
                 root = "baml_src",
@@ -83,10 +69,7 @@ macro_rules! for_each_corpus_suite {
                     "reflect_type_method/reflect_type_method.baml",
                     "reflect_type_method/models/models.baml",
                 ],
-                excludes = ["*class.Builder.type()*"],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                excludes = ["*class.Builder.type()*"];
 
             e2e_baml_suite_reflect_instantiate:
                 root = "baml_src",
@@ -95,19 +78,12 @@ macro_rules! for_each_corpus_suite {
                 excludes = [
                     "*instantiate builds a class created at runtime*",
                     "*value_of works on an enum created at runtime*",
-                ],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_reflect_shadowing:
                 root = "baml_src",
                 suite = "reflect_shadowing",
-                files = ["reflect_shadowing/main.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["reflect_shadowing/main.baml"];
 
             e2e_baml_suite_tuples_reflection:
                 root = "baml_src",
@@ -122,10 +98,7 @@ macro_rules! for_each_corpus_suite {
                     "*non_equivalent_same_name_classes_in_tuple_slots_fail_before_render*",
                     "*equivalent_same_name_classes_behind_tuple_fields_still_render*",
                     "*open_interface_in_a_tuple_slot_is_rejected*",
-                ],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_tuples:
                 root = "baml_src",
@@ -135,56 +108,32 @@ macro_rules! for_each_corpus_suite {
                     "tuples/patterns.baml",
                     "tuples/recursive_aliases.baml",
                     "tuples/element_tests.baml",
-                ],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_list_map_spread:
                 root = "baml_src",
                 suite = "list_map_spread",
-                files = ["list_map_spread/list_map_spread.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["list_map_spread/list_map_spread.baml"];
 
             e2e_baml_suite_escape:
                 root = "baml_src",
                 suite = "escape",
-                files = ["escape/escape.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["escape/escape.baml"];
 
             e2e_baml_suite_optional_chain_once:
                 root = "baml_src",
                 suite = "optional_chain_once",
-                files = ["optional_chain_once/once.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["optional_chain_once/once.baml"];
 
             e2e_baml_suite_match_guard_writes:
                 root = "baml_src",
                 suite = "match_guard_writes",
-                files = ["match_guard_writes/guard_writes.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["match_guard_writes/guard_writes.baml"];
 
             e2e_baml_suite_type_reflection:
                 root = "baml_src",
                 suite = "type_reflection",
-                files = ["type_reflection/type_reflection.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["type_reflection/type_reflection.baml"];
 
             e2e_baml_suite_reflect_call_any_and_signature:
                 root = "baml_src",
@@ -219,164 +168,92 @@ macro_rules! for_each_corpus_suite {
                     "reflect_call_any_phase1/signature_object_literal_construction/signature_object_literal_construction.baml",
                     "reflect_call_any_phase1/signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
                     "spec_support/spec_support.baml",
-                ],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_typesys_class_type_args_at_runtime:
                 root = "baml_src",
                 suite = "class_type_args_at_runtime",
-                files = ["class_type_args_at_runtime/class_type_args_at_runtime.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["class_type_args_at_runtime/class_type_args_at_runtime.baml"];
 
             e2e_baml_typesys_generic_match_rigid:
                 root = "baml_src",
                 suite = "generic_match_rigid",
-                files = ["generic_match_rigid/generic_match_rigid.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["generic_match_rigid/generic_match_rigid.baml"];
 
             e2e_baml_typesys_generic_match_subtype:
                 root = "baml_src",
                 suite = "generic_match_subtype",
-                files = ["generic_match_subtype/generic_match_subtype.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["generic_match_subtype/generic_match_subtype.baml"];
 
             e2e_baml_typesys_generic_match_typevar:
                 root = "baml_src",
                 suite = "generic_match_typevar",
-                files = ["generic_match_typevar/generic_match_typevar.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["generic_match_typevar/generic_match_typevar.baml"];
 
             e2e_baml_suite_catch_clauses:
                 root = "baml_src",
                 suite = "catch_clauses",
-                files = ["catch_clauses/catch_clauses.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["catch_clauses/catch_clauses.baml"];
 
             e2e_baml_suite_class_spread_runtime:
                 root = "baml_src",
                 suite = "class_spread_runtime",
-                files = ["class_spread_runtime/class_spread_runtime.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["class_spread_runtime/class_spread_runtime.baml"];
 
             e2e_baml_suite_default_method_values:
                 root = "baml_src",
                 suite = "default_method_values",
-                files = ["default_method_values/default_method_values.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["default_method_values/default_method_values.baml"];
 
             e2e_baml_suite_for_loops:
                 root = "baml_src",
                 suite = "for_loops",
-                files = ["for_loops/for_loops.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["for_loops/for_loops.baml"];
 
             e2e_baml_suite_null_handling:
                 root = "baml_src",
                 suite = "null_handling",
-                files = ["null_handling/null_handling.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["null_handling/null_handling.baml"];
 
             e2e_baml_suite_recorded_member_resolution:
                 root = "baml_src",
                 suite = "recorded_member_resolution",
-                files = ["interfaces/recorded_member_resolution.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["interfaces/recorded_member_resolution.baml"];
 
             e2e_baml_suite_patterns_new_runtime:
                 root = "baml_src",
                 suite = "patterns_new_runtime",
-                files = ["patterns_new_runtime/patterns_new_runtime.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["patterns_new_runtime/patterns_new_runtime.baml"];
 
             e2e_baml_typesys_literal_pattern_membership:
                 root = "baml_src",
                 suite = "literal_pattern_membership",
-                files = ["literal_pattern_membership/literal_pattern_membership.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["literal_pattern_membership/literal_pattern_membership.baml"];
 
             e2e_baml_typesys_match_container_types:
                 root = "baml_src",
                 suite = "match_container_types",
-                files = ["match_container_types/match_container_types.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["match_container_types/match_container_types.baml"];
 
             e2e_baml_typesys_match_enum_types:
                 root = "baml_src",
                 suite = "match_enum_types",
-                files = ["match_enum_types/match_enum_types.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["match_enum_types/match_enum_types.baml"];
 
             e2e_baml_typesys_match_types:
                 root = "baml_src",
                 suite = "match_types",
-                files = ["match_types/match_types.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["match_types/match_types.baml"];
 
             e2e_baml_typesys_match_union_typevar:
                 root = "baml_src",
                 suite = "match_union_typevar",
-                files = ["match_union_typevar/match_union_typevar.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["match_union_typevar/match_union_typevar.baml"];
 
             e2e_baml_typesys_recursive_alias_membership:
                 root = "baml_src",
                 suite = "recursive_alias_membership",
-                files = ["recursive_alias_membership/recursive_alias_membership.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["recursive_alias_membership/recursive_alias_membership.baml"];
 
             e2e_baml_typesys_scoped_type_bindings:
                 root = "baml_src",
@@ -387,19 +264,12 @@ macro_rules! for_each_corpus_suite {
                     "scoped_type_bindings/scoped_type_bindings.baml",
                     "spec_support/spec_support.baml",
                 ],
-                excludes = ["*an agent spec takes a scoped runtime type*"],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                excludes = ["*an agent spec takes a scoped runtime type*"];
 
             e2e_baml_typesys_type_value_narrowing:
                 root = "baml_src",
                 suite = "type_value_narrowing",
-                files = ["type_value_narrowing/type_value_narrowing.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["type_value_narrowing/type_value_narrowing.baml"];
 
             e2e_baml_typesys_unit_type:
                 root = "baml_src",
@@ -407,75 +277,44 @@ macro_rules! for_each_corpus_suite {
                 files = ["unit_type/unit_type.baml"],
                 excludes = [
                     "*a compiled package's tests are members of their declared type*",
-                ],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_typesys_function_union_members:
                 root = "baml_src",
                 suite = "function_union_members",
-                files = ["function_union_members/function_union_members.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["function_union_members/function_union_members.baml"];
 
             e2e_baml_typesys_future_types:
                 root = "baml_src",
                 suite = "future_types",
-                files = ["future_types/future_types.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["future_types/future_types.baml"];
 
             e2e_baml_typesys_interfaces_associated_types:
                 root = "baml_src",
                 suite = "interfaces_associated_types",
-                files = ["interfaces_associated_types/interfaces_associated_types.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["interfaces_associated_types/interfaces_associated_types.baml"];
 
             e2e_baml_typesys_interfaces_class_generics:
                 root = "baml_src",
                 suite = "interfaces_class_generics",
-                files = ["interfaces_class_generics/interfaces_class_generics.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["interfaces_class_generics/interfaces_class_generics.baml"];
 
             e2e_baml_typesys_bound_method_assignment:
                 root = "baml_src",
                 suite = "bound_method_assignment",
-                files = ["bound_method_assignment/main.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["bound_method_assignment/main.baml"];
 
             e2e_baml_typesys_optional_chain_interface_assignment:
                 root = "baml_src",
                 suite = "optional_chain_interface_assignment",
                 files = [
                     "optional_chain_interface_assignment/optional_chain_interface_assignment.baml",
-                ],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_typesys_generic_function_values:
                 root = "baml_src",
                 suite = "generic_function_values",
-                files = ["generic_function_values/generic_function_values.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["generic_function_values/generic_function_values.baml"];
 
             e2e_baml_typesys_let_type_bounds:
                 root = "baml_src",
@@ -483,10 +322,7 @@ macro_rules! for_each_corpus_suite {
                 files = ["let_type_bounds/let_type_bounds.baml"],
                 excludes = [
                     "a runtime class extracts through a bounded generic function",
-                ],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_typesys_kind_views_as_types:
                 root = "baml_src",
@@ -505,64 +341,37 @@ macro_rules! for_each_corpus_suite {
                     "a builder field and a pending union take user views",
                     "with_types mounts a user view",
                     "a user view of int behaves like reflect.Type.of<int>()",
-                ],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_typesys_alias_bounds:
                 root = "baml_src",
                 suite = "alias_bounds",
-                files = ["alias_bounds/alias_bounds.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["alias_bounds/alias_bounds.baml"];
 
             e2e_baml_typesys_intersection_bounds:
                 root = "baml_src",
                 suite = "intersection_bounds",
-                files = ["intersection_bounds/intersection_bounds.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["intersection_bounds/intersection_bounds.baml"];
 
             e2e_baml_typesys_inferred_generic_type_args:
                 root = "baml_src",
                 suite = "inferred_generic_type_args",
-                files = ["inferred_generic_type_args/inferred_generic_type_args.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["inferred_generic_type_args/inferred_generic_type_args.baml"];
 
             e2e_baml_typesys_optional_chain_type_args:
                 root = "baml_src",
                 suite = "optional_chain_type_args",
-                files = ["optional_chain_type_args/optional_chain_type_args.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["optional_chain_type_args/optional_chain_type_args.baml"];
 
             e2e_baml_hash_runtime:
                 root = "baml_src",
                 suite = "hash_runtime",
-                files = ["hash_runtime/hashing.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["hash_runtime/hashing.baml"];
 
             e2e_baml_map_hash:
                 root = "baml_src",
                 suite = "map_hash",
-                files = ["map_hash/map_hash.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["map_hash/map_hash.baml"];
 
             e2e_baml_suite_crypto:
                 root = "baml_src",
@@ -571,30 +380,19 @@ macro_rules! for_each_corpus_suite {
                     "crypto/sha2.baml",
                     "crypto/hmac.baml",
                     "crypto/rsa.baml",
-                ],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_aws_auth:
                 root = "baml_src",
                 suite = "aws_auth",
-                files = ["aws_auth/aws_auth.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["aws_auth/aws_auth.baml"];
 
             e2e_baml_suite_gcp_auth:
                 root = "baml_src",
                 suite = "gcp_auth",
                 files = ["gcp_auth/gcp_auth.baml"],
-                excludes = [],
-                cranelift_excludes = [],
                 // Loopback tests bind `baml.http.Server`, which is unavailable on WASM.
-                wasm_excludes = ["*loopback*"],
-                cranelift_envs = [];
+                wasm_excludes = ["*loopback*"];
 
             e2e_baml_suite_values_and_dispatch:
                 root = "baml_src",
@@ -630,21 +428,15 @@ macro_rules! for_each_corpus_suite {
                     "*string_rendering_terminates_on_cycles_through_tuples*",
                     "*override_rendering_terminates_on_cycles_through_tuples*",
                 ],
-                cranelift_excludes = [],
                 wasm_excludes = [
                     // Holds two 32 MiB bigints; the default wasm heap limit is 64 MiB.
                     "*test_bigint_add_and_sub_at_the_cap*",
-                ],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_virtual_call_layout:
                 root = "baml_src",
                 suite = "virtual_call_layout",
-                files = ["virtual_call_layout/virtual_call_layout.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["virtual_call_layout/virtual_call_layout.baml"];
 
             e2e_baml_suite_reflection:
                 root = "baml_src",
@@ -666,11 +458,7 @@ macro_rules! for_each_corpus_suite {
                     "type_kinds/adversarial_edge_cases/adversarial_edge_cases.baml",
                     "type_kinds/forged_receivers/forged_receivers.baml",
                     "type_kinds/implements_and_renderable/implements_and_renderable.baml",
-                ],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_core_language:
                 root = "baml_src",
@@ -695,11 +483,7 @@ macro_rules! for_each_corpus_suite {
                     "interfaces/virtual_field_offsets.baml",
                     "defer_blocks/defer.baml",
                     "defer_blocks/multi_frame_throw_unwind.baml",
-                ],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_concurrency:
                 root = "baml_src",
@@ -740,17 +524,12 @@ macro_rules! for_each_corpus_suite {
                     "*reflection refuses a run-time witness for a user in_class_only interface*",
                     "*reflection refuses a dynamic class for an interface requiring baml.panics.Panic*",
                 ],
-                cranelift_excludes = [],
-                wasm_excludes = [],
                 cranelift_envs = [("BAML_WORKERS", "4")];
 
             e2e_baml_suite_task_report:
                 root = "baml_src",
                 suite = "task_report",
                 files = ["task_report/task_report.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
                 cranelift_envs = [("BAML_WORKERS", "4")];
 
             e2e_baml_suite_native_only:
@@ -771,82 +550,52 @@ macro_rules! for_each_corpus_suite {
                     "url/url_collections_json_and_io.baml",
                     "url/url_parsing_and_codecs.baml",
                 ],
-                excludes = [],
-                cranelift_excludes = [],
                 // `std_url` intentionally returns `ErrorKind::Unsupported` for
                 // `from_file_path` / `to_file_path` on `wasm32-unknown-unknown`.
                 wasm_excludes = [
                     "*file_paths_round_trip*",
                     "*file_path_errors_report_their_kind*",
-                ],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_ns_sync_channel:
                 root = "native_baml_src",
                 suite = "sync_channel",
-                files = ["sync/channel.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["sync/channel.baml"];
 
             e2e_baml_suite_ns_spawn:
                 root = "native_baml_src",
                 suite = "spawn",
                 files = ["spawn/task_id.baml", "spawn/os_thread.baml"],
-                excludes = [],
-                cranelift_excludes = [],
                 wasm_excludes = [
                     "spawn with OsThread preserves thread affinity across sleep and does not inherit into child spawn",
                     "spawn with two OsThreads overrides to the last OsThread",
                     "OsThread equality and map keys reflect underlying thread identity",
-                ],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_ns_rust_functions:
                 root = "native_baml_src",
                 suite = "rust_functions",
-                files = ["rust_functions/values.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["rust_functions/values.baml"];
 
             e2e_baml_suite_compiled_package_identity:
                 root = "baml_src",
                 suite = "compiled_package_identity",
-                files = ["compiled_package_identity/compiled_package_identity.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["compiled_package_identity/compiled_package_identity.baml"];
 
             e2e_baml_suite_mount_transitive_identity:
                 root = "baml_src",
                 suite = "mount_transitive_identity",
-                files = ["mount_transitive_identity/mount_transitive_identity.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["mount_transitive_identity/mount_transitive_identity.baml"];
 
             e2e_baml_suite_mounted_package_calls:
                 root = "baml_src",
                 suite = "mounted_package_calls",
-                files = ["mounted_package_calls/mounted_package_calls.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["mounted_package_calls/mounted_package_calls.baml"];
 
             e2e_baml_suite_mounted_package_patterns:
                 root = "baml_src",
                 suite = "mounted_package_patterns",
-                files = ["mounted_package_patterns/mounted_package_patterns.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["mounted_package_patterns/mounted_package_patterns.baml"];
 
             e2e_baml_suite_runtime_package_compile_phase1:
                 root = "baml_src",
@@ -861,10 +610,7 @@ macro_rules! for_each_corpus_suite {
                 excludes = [
                     "*finish refuses the base of the view*",
                     "*mounted runtime types do not leak into phantom stub diagnostics*",
-                ],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_type_checker:
                 root = "baml_src",
@@ -876,65 +622,37 @@ macro_rules! for_each_corpus_suite {
                     "global_variables/syntax_calls/syntax_calls.baml",
                     "impl_matching/type_heads.baml",
                     "interface_associated_diagnostics/interface_associated_diagnostics.baml",
-                ],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
 
             e2e_baml_suite_dynamic_package_deps:
                 root = "native_baml_src",
                 suite = "dynamic_package_deps",
-                files = ["dynamic_package_deps/dynamic_package_deps.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["dynamic_package_deps/dynamic_package_deps.baml"];
 
             e2e_baml_suite_reflect_package_diagnostics:
                 root = "native_baml_src",
                 suite = "reflect_package_diagnostics",
-                files = ["reflect_package_diagnostics/reflect_package_diagnostics.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["reflect_package_diagnostics/reflect_package_diagnostics.baml"];
 
             e2e_baml_suite_reflect_introspection:
                 root = "native_baml_src",
                 suite = "reflect_introspection",
-                files = ["reflect_introspection/reflect_introspection.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["reflect_introspection/reflect_introspection.baml"];
 
             e2e_baml_suite_typed_tags:
                 root = "native_baml_src",
                 suite = "typed_tags",
-                files = ["typed_tags/typed_tags.baml", "typed_tags/function_tags.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["typed_tags/typed_tags.baml", "typed_tags/function_tags.baml"];
 
             e2e_baml_suite_default_impls:
                 root = "native_baml_src",
                 suite = "default_impls",
-                files = ["default_impls/default_impls.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["default_impls/default_impls.baml"];
 
             e2e_baml_suite_inline_functions:
                 root = "native_baml_src",
                 suite = "inline_functions",
-                files = ["inline_functions/inline_functions.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["inline_functions/inline_functions.baml"];
 
             // ================================================================
             // `ai.Prompt` Assembly, Accessors, and Tagged Templates
@@ -949,11 +667,7 @@ macro_rules! for_each_corpus_suite {
             e2e_baml_suite_ai_prompt_assemble:
                 root = "baml_src",
                 suite = "ai_prompt_assemble",
-                files = ["ai_prompt_assemble/ai_prompt_assemble.baml"],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                files = ["ai_prompt_assemble/ai_prompt_assemble.baml"];
 
             e2e_baml_suite_tagged_template_runtime:
                 root = "baml_src",
@@ -961,11 +675,7 @@ macro_rules! for_each_corpus_suite {
                 files = [
                     "tagged_template_runtime/tagged_template_runtime.baml",
                     "prompt_parameter/prompt_parameter.baml",
-                ],
-                excludes = [],
-                cranelift_excludes = [],
-                wasm_excludes = [],
-                cranelift_envs = [];
+                ];
         }
     };
 }
