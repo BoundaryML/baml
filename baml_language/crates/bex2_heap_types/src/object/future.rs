@@ -5,7 +5,7 @@ use std::{
 
 use bitflags::bitflags;
 
-use crate::{AbiPtr, Object, ObjectHeader, ObjectLayout, SharedValue, ThinPtr, TypeObject, Value};
+use crate::{AbiSlot, Object, ObjectHeader, ObjectLayout, SharedValue, ThinPtr, TypeObject, Value};
 
 #[repr(C, align(16))]
 pub struct FutureObject {
@@ -74,7 +74,7 @@ bitflags! {
 #[derive(Debug, Default)]
 pub struct StartedCall {
     pub task: u64,
-    pub scheduler: AbiPtr<c_void>,
+    pub scheduler: AbiSlot<*const c_void>,
     /// Root slot, in the Rust function's async operation, of its future and
     /// later its result.
     pub slot: u32,

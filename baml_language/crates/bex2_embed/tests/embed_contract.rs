@@ -25,7 +25,7 @@ use bex2_embed::{
     },
     version::{CONTRACT_VERSION, runtime_contract_version},
 };
-use bex2_heap_types::{AbiFn, AbiPtr};
+use bex2_heap_types::AbiSlot;
 
 static SYSOPS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -140,32 +140,32 @@ fn export_table_v3_describe_reads_throws_ty_and_rejects_old_versions() {
     let fdoc = b"Says hello";
     let pname = b"name";
     let param = ExportedParam {
-        name_ptr: AbiPtr::new(pname.as_ptr()),
+        name_ptr: AbiSlot::new(pname.as_ptr()),
         name_len: pname.len() as u64,
-        ty: AbiPtr::new(ptr::null()),
+        ty: AbiSlot::new(ptr::null()),
         has_default: 1,
         _pad: [0; 7],
     };
     let sentinel_throws = 0x1234usize as *const bex2_embed::heap::TypeObject;
     let func = ExportedFunc {
-        name_ptr: AbiPtr::new(fname.as_ptr()),
+        name_ptr: AbiSlot::new(fname.as_ptr()),
         name_len: fname.len() as u64,
-        doc_ptr: AbiPtr::new(fdoc.as_ptr()),
+        doc_ptr: AbiSlot::new(fdoc.as_ptr()),
         doc_len: fdoc.len() as u64,
-        trampoline: AbiFn::new(dummy_trampoline),
-        params_ptr: AbiPtr::new(&raw const param),
+        trampoline: AbiSlot::new(dummy_trampoline),
+        params_ptr: AbiSlot::new(&raw const param),
         param_count: 1,
-        return_ty: AbiPtr::new(ptr::null()),
-        throws_ty: AbiPtr::new(sentinel_throws),
+        return_ty: AbiSlot::new(ptr::null()),
+        throws_ty: AbiSlot::new(sentinel_throws),
     };
     let table = ExportTable {
         version: EXPORT_TABLE_VERSION,
         _pad: 0,
-        funcs_ptr: AbiPtr::new(&raw const func),
+        funcs_ptr: AbiSlot::new(&raw const func),
         func_count: 1,
-        types_ptr: AbiPtr::new(ptr::null()),
+        types_ptr: AbiSlot::new(ptr::null()),
         type_count: 0,
-        globals_ptr: AbiPtr::new(ptr::null()),
+        globals_ptr: AbiSlot::new(ptr::null()),
         global_count: 0,
     };
 

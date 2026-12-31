@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use bex2_heap_types::AbiMutPtr;
+use bex2_heap_types::AbiSlot;
 pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT};
 
 use crate::{
@@ -27,7 +27,7 @@ pub const CARD_CLEAN: u8 = 0xFF;
 mod backend {
     use std::sync::Mutex;
 
-    use bex2_heap_types::{AbiMutPtr, CARD_SHIFT};
+    use bex2_heap_types::{AbiSlot, CARD_SHIFT};
 
     use super::CARD_SIZE;
     use crate::{
@@ -76,7 +76,7 @@ mod backend {
 
         #[inline]
         #[allow(clippy::unused_self)]
-        pub(super) fn sync_bias(&self, _slot: &mut AbiMutPtr<u8>) {}
+        pub(super) fn sync_bias(&self, _slot: &mut AbiSlot<*mut u8>) {}
 
         #[inline]
         pub(super) fn addr_in_bounds(&self, addr: HeapAddr) -> bool {
@@ -118,7 +118,7 @@ mod backend {
         atomic::{AtomicPtr, AtomicUsize, Ordering},
     };
 
-    use bex2_heap_types::{AbiMutPtr, CARD_SHIFT};
+    use bex2_heap_types::{AbiSlot, CARD_SHIFT};
 
     use super::CARD_CLEAN;
     use crate::addr::{AddrRange, HeapAddr};
@@ -152,7 +152,7 @@ mod backend {
         pub(super) const NEEDS_BIAS_SYNC: bool = true;
 
         #[inline]
-        pub(super) fn sync_bias(&self, slot: &mut AbiMutPtr<u8>) {
+        pub(super) fn sync_bias(&self, slot: &mut AbiSlot<*mut u8>) {
             slot.set(self.bias_ptr());
         }
 
@@ -207,7 +207,7 @@ impl CardTable {
     }
 
     #[inline]
-    pub fn sync_bias(&self, slot: &mut AbiMutPtr<u8>) {
+    pub fn sync_bias(&self, slot: &mut AbiSlot<*mut u8>) {
         self.0.sync_bias(slot);
     }
 

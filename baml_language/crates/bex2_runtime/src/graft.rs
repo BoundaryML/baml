@@ -731,7 +731,7 @@ pub unsafe fn commit_prepared_scion(
                     if needed_globals > cur_len {
                         let (new_ptr, new_len) = rt.grow_globals(needed_globals);
                         for ext in exts.iter_mut() {
-                            ext.globals_ptr = bex2_heap_types::AbiMutPtr::new(new_ptr);
+                            ext.globals_ptr = bex2_heap_types::AbiSlot::new(new_ptr);
                             ext.globals_len = new_len as u64;
                         }
                     }

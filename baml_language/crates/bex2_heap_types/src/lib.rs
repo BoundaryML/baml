@@ -1,8 +1,7 @@
 // The offsets and sizes here are what compiled code is given, and they are
 // asserted as numbers that hold for 32- and 64-bit targets alike: every
-// pointer-sized field is an 8-byte ABI slot (`AbiPtr`, `AbiMutPtr`, `AbiUsize`,
-// `AbiAtomicPtr`, `AbiArc`, etc., with the pointer in the low half), and
-// the flags of a value header are in the top byte of its word.
+// pointer-sized field is an 8-byte `AbiSlot` (with the pointer in the low
+// half), and the flags of a value header are in the top byte of its word.
 #[cfg(not(target_endian = "little"))]
 compile_error!("the heap layouts are for little-endian targets");
 #[cfg(not(any(target_pointer_width = "32", target_pointer_width = "64")))]

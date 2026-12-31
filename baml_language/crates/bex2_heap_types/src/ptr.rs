@@ -5,12 +5,12 @@ use std::{
     mem,
     ops::{Deref, DerefMut},
     ptr::{self, NonNull},
-    sync::atomic::{self, AtomicU64, Ordering},
+    sync::atomic::{self, AtomicPtr, AtomicU64, Ordering},
 };
 
 use ptr_meta::Pointee;
 
-use crate::{AbiAtomicPtr, AbiSlot};
+use crate::AbiSlot;
 
 /// A non-null pointer to a `T`, stored in 8 bytes on every target (see
 /// [`AbiSlot`]), so that a struct holding one has the same layout on wasm32 as
@@ -29,17 +29,17 @@ impl<T: ?Sized> Copy for ThinPtr<T> {}
 /// An `Option<ThinPtr<T>>` that any thread replaces whole: what an arena
 /// holds of something that is made after the arena is. Unlike a
 /// [`ThinPtr`], it may be absent; all zeroes is `None`. Stored in 8 bytes on
-/// every target via [`AbiAtomicPtr`].
+/// every target via [`AbiSlot`].
 #[repr(transparent)]
 pub struct AtomicOptionThinPtr<T: ?Sized> {
-    address: AbiAtomicPtr<()>,
+    address: AbiSlot<AtomicPtr<()>>,
     points_at: PhantomData<ThinPtr<T>>,
 }
 
 impl<T: ?Sized> AtomicOptionThinPtr<T> {
     pub const fn none() -> Self {
         Self {
-            address: AbiAtomicPtr::null(),
+            address: AbiSlot::new(AtomicPtr::new(std::ptr::null_mut())),
             points_at: PhantomData,
         }
     }

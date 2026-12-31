@@ -40,7 +40,7 @@ use bex2_abi::{
     value_layout, value_raw_payload,
 };
 use bex2_heap_types::{
-    AbiPtr, ArrayObject, CellObject, ClassObject, EnumObject, InstanceObject, InterfaceObject,
+    AbiSlot, ArrayObject, CellObject, ClassObject, EnumObject, InstanceObject, InterfaceObject,
     MapObject, ObjectLayout, RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr,
     TupleObject, TypeHead, TypeObject, Value, usize_from_u64,
 };
@@ -388,7 +388,7 @@ unsafe fn resolve_virtual_hook_call(
     let mut frame = VirtualFrameArgs {
         count: 0,
         appended: 0,
-        spilled: AbiPtr::default(),
+        spilled: AbiSlot::new(ptr::null()),
     };
     let recv = pool.get(w, r_recv);
     let fn_ptr = unsafe {

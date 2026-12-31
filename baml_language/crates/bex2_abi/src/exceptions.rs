@@ -1010,7 +1010,7 @@ impl OSWorker {
 
 #[cfg(test)]
 mod fn_symtab_tests {
-    use bex2_heap_types::{AbiPtr, AbiUsize};
+    use bex2_heap_types::AbiSlot;
 
     use super::*;
 
@@ -1018,11 +1018,11 @@ mod fn_symtab_tests {
     fn duplicate_registration_skips_republication() {
         static NAME: &[u8] = b"test_pkg::idempotent_fn";
         let entry = CompiledFnSymbol {
-            start_pc: AbiUsize::new(0x7000_0000_1000),
+            start_pc: AbiSlot::new(0x7000_0000_1000),
             code_size: 64,
             #[allow(clippy::cast_possible_truncation)]
             name_len: NAME.len() as u32,
-            name_ptr: AbiPtr::new(NAME.as_ptr()),
+            name_ptr: AbiSlot::new(NAME.as_ptr()),
         };
 
         // SAFETY: `NAME` is `'static` UTF-8 bytes.

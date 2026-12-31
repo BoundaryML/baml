@@ -20,12 +20,11 @@ use bex2_heap::{
     rust_instance_to_value,
 };
 use bex2_heap_types::{
-    AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, ArenaOption, CalleeLayout,
-    CellObject, ClassField, ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject,
-    FunctionIdentity, FunctionSignatureMeta, Object, ObjectLayout, PackageKind, PackageObject,
-    RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam, RustInstanceData,
-    RustPayloadKind, SharedStr, ThinArc, ThinPtr, TombstoneObject, TypeHead, TypeObject, TypeTag,
-    Value, write_header,
+    AbiSlot, ArenaList, ArenaMap, ArenaOption, CalleeLayout, CellObject, ClassField,
+    ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject, FunctionIdentity,
+    FunctionSignatureMeta, Object, ObjectLayout, PackageKind, PackageObject, RawFunctionObject,
+    RawFunctionTypeParam, RawFunctionValueParam, RustInstanceData, RustPayloadKind, SharedStr,
+    ThinArc, ThinPtr, TombstoneObject, TypeHead, TypeObject, TypeTag, Value, write_header,
 };
 use rustc_hash::FxHashMap;
 
@@ -649,8 +648,8 @@ impl Drop for Runtime {
 /// (`+0..+48`) and these fields (`+48..`) off one pinned register (`x21` on aarch64,
 /// `r15` on `x86_64`) with zero extra indirection.
 ///
-/// Pointer-sized fields use 8-byte ABI newtypes (`AbiPtr`, `AbiMutPtr`, `AbiArc`,
-/// `AbiUsize`) and counts are `u64`, so all compiled-code offsets `+0..+272` are
+/// Pointer-sized fields use 8-byte [`AbiSlot`]s and counts are `u64`, so all
+/// compiled-code offsets `+0..+272` are
 /// identical on wasm32 and 64-bit targets.
 /// Per-worker `WorkerRuntimeHeader::park_flags` bit: when set and
 /// `current_task == null` (`rust_depth == 0`), an unexpected suspension in an
@@ -665,7 +664,7 @@ pub const PARK_FLAG_INLINE_PARKED: u32 = 1 << 1;
 #[repr(C, align(16))]
 #[expect(clippy::pub_underscore_fields)]
 pub struct WorkerRuntimeHeader {
-    pub globals_ptr: AbiMutPtr<Value>,
+    pub globals_ptr: AbiSlot<*mut Value>,
     pub globals_len: u64,
     pub thrown_value: Value,
     pub thrown_context: Value,
@@ -676,26 +675,26 @@ pub struct WorkerRuntimeHeader {
     pub has_exception: u64,
     pub worker_id: u32,
     pub rust_depth: u32,
-    pub current_task: AbiMutPtr<c_void>,
-    pub scheduler_sp: AbiUsize,
-    pub runtime_ptr: AbiPtr<c_void>,
+    pub current_task: AbiSlot<*mut c_void>,
+    pub scheduler_sp: AbiSlot<usize>,
+    pub runtime_ptr: AbiSlot<*const c_void>,
     pub park_flags: u32,
     pub _pad0: u32,
-    pub telemetry_state: AbiMutPtr<c_void>,
-    pub scheduler_teb_save: AbiMutPtr<c_void>,
+    pub telemetry_state: AbiSlot<*mut c_void>,
+    pub scheduler_teb_save: AbiSlot<*mut c_void>,
     pub handling_ctx: Value,
     pub transfer_target: Value,
     pub transfer_ctx: Value,
     pub async_fast_result: Value,
-    pub runtime: AbiArc<Runtime>,
-    pub active_async_op: AbiMutPtr<c_void>,
+    pub runtime: AbiSlot<Arc<Runtime>>,
+    pub active_async_op: AbiSlot<*mut c_void>,
     pub resume_value: Value,
-    pub top_fp: AbiUsize,
+    pub top_fp: AbiSlot<usize>,
     pub fuel: i32,
     pub _pad1: u32,
     /// Lowest address of the running task's linear-memory stack (`OSWorker` offset +272).
     /// `stack_limit` may lie above it: see `baml_rt_stack_suspend`. Unused on native targets.
-    pub stack_floor: AbiUsize,
+    pub stack_floor: AbiSlot<usize>,
     /// Arguments and type arguments of the indirect call this worker is about to make
     /// (`OSWorker` offset +280; trailing target-sized Rust fields start here).
     ///
@@ -912,31 +911,31 @@ impl OSWorker {
             // Populated via `refresh_globals()` immediately after mutator
             // registration so we never read `Runtime::globals` concurrently
             // with an STW `grow_globals` before this worker is registered.
-            globals_ptr: AbiMutPtr::null(),
+            globals_ptr: AbiSlot::new(ptr::null_mut()),
             globals_len: 0,
             thrown_value: Value::NULL,
             thrown_context: Value::NULL,
             has_exception: 0,
             worker_id: 0,
             rust_depth: 0,
-            current_task: AbiMutPtr::null(),
-            scheduler_sp: AbiUsize::ZERO,
-            runtime_ptr: AbiPtr::new(runtime_ptr),
+            current_task: AbiSlot::new(ptr::null_mut()),
+            scheduler_sp: AbiSlot::new(0),
+            runtime_ptr: AbiSlot::new(runtime_ptr),
             park_flags: 0,
             _pad0: 0,
-            telemetry_state: AbiMutPtr::null(),
-            scheduler_teb_save: AbiMutPtr::null(),
+            telemetry_state: AbiSlot::new(ptr::null_mut()),
+            scheduler_teb_save: AbiSlot::new(ptr::null_mut()),
             handling_ctx: Value::NULL,
             transfer_target: Value::NULL,
             transfer_ctx: Value::NULL,
             async_fast_result: Value::NULL,
-            runtime: AbiArc::new(runtime),
-            active_async_op: AbiMutPtr::null(),
+            runtime: AbiSlot::new(runtime),
+            active_async_op: AbiSlot::new(ptr::null_mut()),
             resume_value: Value::NULL,
-            top_fp: AbiUsize::ZERO,
+            top_fp: AbiSlot::new(0),
             fuel: 0,
             _pad1: 0,
-            stack_floor: AbiUsize::ZERO,
+            stack_floor: AbiSlot::new(0),
             call_args: Vec::new(),
             direct_task_id: 0,
             type_template_cache: FxHashMap::default(),
@@ -1078,7 +1077,7 @@ impl OSWorker {
     #[inline]
     pub fn refresh_globals(&mut self) {
         let (ptr, len) = self.ext.runtime.globals_raw_parts();
-        self.ext.globals_ptr = AbiMutPtr::new(ptr);
+        self.ext.globals_ptr = AbiSlot::new(ptr);
         self.ext.globals_len = len as u64;
     }
 

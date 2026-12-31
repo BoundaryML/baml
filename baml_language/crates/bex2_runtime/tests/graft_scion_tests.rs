@@ -19,8 +19,8 @@ use bex2_abi::{
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
-    AbiMutPtr, AbiPtr, BakedGlobalSlotRecipe, BakedPtr, BakedTag, CalleeLayout, ClassKind,
-    ClassObject, ClassObjectRecipe, Definition, EdgeKind, EdgeRecipe, EnumObject, FixupValue,
+    AbiSlot, BakedGlobalSlotRecipe, BakedPtr, BakedTag, CalleeLayout, ClassKind, ClassObject,
+    ClassObjectRecipe, Definition, EdgeKind, EdgeRecipe, EnumObject, FixupValue,
     FunctionIdentityRecipe, ImplRuleObjectRecipe, InterfaceMethodRecipe, InterfaceObject,
     InterfaceObjectRecipe, LocalNameRecipe, MapEntry, MapEntryRecipe, MethodImplRecipe, Object,
     OwnArena, PackageKindRecipe, PackageObject, PackageObjectRecipe, Place, Pointer,
@@ -82,24 +82,24 @@ impl Tables {
             raw: unsafe { std::mem::zeroed() },
         });
         t.raw = StaticRuntimeTables {
-            classes_ptr: AbiMutPtr::new(t.classes.as_mut_ptr().cast()),
+            classes_ptr: AbiSlot::new(t.classes.as_mut_ptr().cast()),
             class_count: t.classes.len() as u64,
-            enums_ptr: AbiMutPtr::new(t.enums.as_mut_ptr().cast()),
+            enums_ptr: AbiSlot::new(t.enums.as_mut_ptr().cast()),
             enum_count: t.enums.len() as u64,
-            variants_ptr: AbiMutPtr::new(t.variants.as_mut_ptr().cast()),
+            variants_ptr: AbiSlot::new(t.variants.as_mut_ptr().cast()),
             variant_count: t.variants.len() as u64,
-            interfaces_ptr: AbiMutPtr::new(t.ifaces.as_mut_ptr().cast()),
+            interfaces_ptr: AbiSlot::new(t.ifaces.as_mut_ptr().cast()),
             interface_count: t.ifaces.len() as u64,
-            types_ptr: AbiMutPtr::new(t.types.as_mut_ptr().cast()),
+            types_ptr: AbiSlot::new(t.types.as_mut_ptr().cast()),
             type_count: t.types.len() as u64,
-            funcs_ptr: AbiMutPtr::new(t.funcs.as_mut_ptr().cast()),
+            funcs_ptr: AbiSlot::new(t.funcs.as_mut_ptr().cast()),
             func_count: t.funcs.len() as u64,
-            strings_ptr: AbiMutPtr::new(t.strings.as_mut_ptr().cast()),
+            strings_ptr: AbiSlot::new(t.strings.as_mut_ptr().cast()),
             string_count: t.strings.len() as u64,
-            export_type_patches_ptr: AbiPtr::null(),
+            export_type_patches_ptr: AbiSlot::new(ptr::null()),
             export_type_patch_count: 0,
-            class_symbol_slots_ptr: AbiPtr::null(),
-            enum_symbol_slots_ptr: AbiPtr::null(),
+            class_symbol_slots_ptr: AbiSlot::new(ptr::null()),
+            enum_symbol_slots_ptr: AbiSlot::new(ptr::null()),
         };
         t
     }

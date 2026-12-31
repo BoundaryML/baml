@@ -30,7 +30,7 @@ use bex2_abi::{
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
-    AbiPtr, ArenaOption, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
+    AbiSlot, ArenaOption, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
     BytesObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
     FutureObject, ImplRuleObject, InstanceObject, InterfaceObject, MapEntriesObject, MapEntry,
     MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
@@ -5253,7 +5253,7 @@ unsafe fn resolve_virtual_miss(
         spilled.clear();
         spilled.resize(n_frame + appended, Value::NULL);
         let entry = resolve(w, spilled.as_mut_ptr(), n_frame, &mut n_frame);
-        unsafe { (*out_frame).spilled = AbiPtr::new(spilled.as_ptr()) };
+        unsafe { (*out_frame).spilled = AbiSlot::new(spilled.as_ptr()) };
         w.ext.call_args = spilled;
         return entry;
     }

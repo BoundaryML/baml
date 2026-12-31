@@ -17,8 +17,8 @@ use bex2_abi::{
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
-    AbiMutPtr, AbiPtr, ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED,
-    FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
+    AbiSlot, ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_READY,
+    FutureObject, MapObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
     RustPayloadVTable, StartedCall, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
 };
 use bex2_scheduler::{
@@ -1195,7 +1195,7 @@ pub unsafe extern "C" fn baml_native_rt_waker_drop(data: *const c_void) {
 #[derive(Clone, Copy)]
 enum AsyncOpOwner {
     Task(*mut *mut c_void),
-    Worker(*mut AbiMutPtr<c_void>),
+    Worker(*mut AbiSlot<*mut c_void>),
 }
 
 impl AsyncOpOwner {
@@ -1211,7 +1211,7 @@ impl AsyncOpOwner {
     unsafe fn set(self, val: *mut c_void) {
         match self {
             Self::Task(p) => unsafe { *p = val },
-            Self::Worker(p) => unsafe { *p = AbiMutPtr::new(val) },
+            Self::Worker(p) => unsafe { *p = AbiSlot::new(val) },
         }
     }
 }
@@ -2044,7 +2044,7 @@ pub unsafe extern "C" fn baml_native_rt_call_start(
     unsafe {
         *out = StartedCall {
             task: (*fut_ptr).task.load(Ordering::Acquire),
-            scheduler: AbiPtr::new(sched.cast::<c_void>()),
+            scheduler: AbiSlot::new(sched.cast::<c_void>()),
             slot: op.push_root(fut_val),
         };
     }

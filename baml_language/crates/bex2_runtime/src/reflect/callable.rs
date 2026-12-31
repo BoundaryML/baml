@@ -102,9 +102,9 @@ fn write_call_args(
     );
     let (args, type_args) = buf.split_at(args.len());
     PreparedCallArgs {
-        args: bex2_heap_types::AbiPtr::new(args.as_ptr()),
+        args: bex2_heap_types::AbiSlot::new(args.as_ptr()),
         arg_count: args.len() as u64,
-        type_args: bex2_heap_types::AbiPtr::new(type_args.as_ptr()),
+        type_args: bex2_heap_types::AbiSlot::new(type_args.as_ptr()),
         type_arg_count: type_args.len() as u64,
     }
 }
@@ -116,9 +116,9 @@ fn write_call_args_vals(w: &mut OSWorker, args: &[Value], type_args: &[Value]) -
     buf.extend_from_slice(type_args);
     let (args, type_args) = buf.split_at(args.len());
     PreparedCallArgs {
-        args: bex2_heap_types::AbiPtr::new(args.as_ptr()),
+        args: bex2_heap_types::AbiSlot::new(args.as_ptr()),
         arg_count: args.len() as u64,
-        type_args: bex2_heap_types::AbiPtr::new(type_args.as_ptr()),
+        type_args: bex2_heap_types::AbiSlot::new(type_args.as_ptr()),
         type_arg_count: type_args.len() as u64,
     }
 }

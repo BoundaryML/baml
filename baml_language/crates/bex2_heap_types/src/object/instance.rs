@@ -11,8 +11,8 @@ use std::{
 };
 
 use crate::{
-    AbiMutPtr, AbiOptRef, ClassObject, ObjectHeader, ObjectTail, RootVisitor, SharedValue,
-    ThinAccess, ThinPtr, TypeObject, TypeTag,
+    AbiSlot, ClassObject, ObjectHeader, ObjectTail, RootVisitor, SharedValue, ThinAccess, ThinPtr,
+    TypeObject, TypeTag,
 };
 
 #[derive(ThinAccess)]
@@ -124,16 +124,16 @@ pub struct RustPayloadVTable {
 
 #[repr(C)]
 pub struct RustInstanceData {
-    data: AbiMutPtr<c_void>,
-    vtable: AbiOptRef<'static, RustPayloadVTable>,
+    data: AbiSlot<*mut c_void>,
+    vtable: AbiSlot<Option<&'static RustPayloadVTable>>,
 }
 const _: () = assert!(::core::mem::size_of::<RustInstanceData>() == 16);
 const _: () = assert!(::core::mem::align_of::<RustInstanceData>() == 8);
 
 impl RustInstanceData {
     pub const EMPTY: Self = Self {
-        data: AbiMutPtr::null(),
-        vtable: AbiOptRef::none(),
+        data: AbiSlot::new(ptr::null_mut()),
+        vtable: AbiSlot::new(None),
     };
 
     /// # Safety
@@ -151,8 +151,8 @@ impl RustInstanceData {
     #[expect(unsafe_code)]
     pub const unsafe fn new(data: *mut c_void, vtable: Option<&'static RustPayloadVTable>) -> Self {
         Self {
-            data: AbiMutPtr::new(data),
-            vtable: AbiOptRef::new(vtable),
+            data: AbiSlot::new(data),
+            vtable: AbiSlot::new(vtable),
         }
     }
 
