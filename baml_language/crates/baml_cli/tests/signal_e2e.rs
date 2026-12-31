@@ -175,6 +175,7 @@ function main() -> void {
 /// The first signal prints where every task is and names the deadlock before
 /// it cancels the root call; the process then dies by the signal.
 #[test]
+#[ignore = "waits for Mutex"]
 fn first_signal_reports_where_each_task_is() {
     let tmp = tempfile::tempdir().unwrap();
     common::write_project(tmp.path(), DEADLOCK);

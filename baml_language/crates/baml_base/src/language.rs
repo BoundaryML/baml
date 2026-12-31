@@ -115,14 +115,11 @@ pub enum RustPayloadKind {
     Lock,
     /// A `baml.sync.Permit`: one slot of a semaphore, held or queued for.
     Permit,
-    /// A `baml.sync.Ticket`: a task's place in line for the keys a
-    /// `baml.sync.atomic` block waits on.
-    Ticket,
 }
 
 impl RustPayloadKind {
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 38] = [
         Self::Foreign,
         Self::DefaultHasher,
         Self::Sha256,
@@ -161,7 +158,6 @@ impl RustPayloadKind {
         Self::OutputFormat,
         Self::Lock,
         Self::Permit,
-        Self::Ticket,
     ];
 
     /// The name of the kind's payload type and runtime variant, or `None` for
@@ -206,7 +202,6 @@ impl RustPayloadKind {
             Self::OutputFormat => Some("OutputFormat"),
             Self::Lock => Some("Lock"),
             Self::Permit => Some("Permit"),
-            Self::Ticket => Some("Ticket"),
         }
     }
 
@@ -252,7 +247,6 @@ impl RustPayloadKind {
             Self::OutputFormat => Some("ai.OutputFormat"),
             Self::Lock => Some("baml.fs.Lock"),
             Self::Permit => Some("baml.sync.Permit"),
-            Self::Ticket => Some("baml.sync.Ticket"),
         }
     }
 
@@ -356,7 +350,6 @@ mod tests {
                 RustPayloadKind::OutputFormat => 35,
                 RustPayloadKind::Lock => 36,
                 RustPayloadKind::Permit => 37,
-                RustPayloadKind::Ticket => 38,
             }
         }
         for (index, kind) in RustPayloadKind::ALL.into_iter().enumerate() {

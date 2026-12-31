@@ -410,13 +410,16 @@ function channel_cancel_and_conservation_stress() -> int {
     };
 
     let sum = SyncCounter { n: 0 };
+    let guard = baml.sync.Semaphore.new(1) catch (_) {
+        baml.errors.InvalidArgument => baml.sys.panic("the capacity is positive"),
+    };
     let w = 0;
     while (w < 20) {
         let f = spawn {
             let v = ch.recv() catch (_) {
                 baml.sync.ChannelClosed => 0,
             };
-            baml.sync.atomic(sum, () -> void {
+            guard.with(() -> void {
                 sum.n += v;
             });
         };
@@ -430,7 +433,7 @@ function channel_cancel_and_conservation_stress() -> int {
     }
 
     for (let x in ch) {
-        baml.sync.atomic(sum, () -> void {
+        guard.with(() -> void {
             sum.n += x;
         });
     }

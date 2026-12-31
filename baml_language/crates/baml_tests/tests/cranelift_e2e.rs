@@ -1309,6 +1309,7 @@ function main_test() -> string throws never {
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
+#[ignore = "waits for Mutex"]
 fn e2e_concurrency_sync_atomic_mutex_and_reentrancy() {
     let src = r#"
 class Account {

@@ -35,7 +35,7 @@ use crate::{
     future::{AwaitAnyGroup, WaiterNode},
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
-    sync::{AtomicWaitTicket, CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
+    sync::{CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
 };
 
 // ============================================================================
@@ -88,7 +88,6 @@ pub const PARK_OP_AWAIT_ANY: u32 = 5;
 pub const PARK_OP_SLEEP: u32 = 6;
 pub const PARK_OP_IO_WAIT: u32 = 7;
 pub const PARK_OP_YIELD: u32 = 8;
-pub const PARK_OP_ATOMIC_WAIT: u32 = 9;
 pub const PARK_OP_SEMAPHORE_WAIT: u32 = 10;
 pub const PARK_OP_ASYNC_AWAIT: u32 = 11;
 pub const PARK_OP_NET_WAIT: u32 = 12;
@@ -112,7 +111,7 @@ pub const NET_WAIT_CLOSED: i64 = -1;
 // ============================================================================
 
 /// Generation-checked identity for a [`BexTask`] slab slot, eliminating pointer-reuse
-/// ABA bugs in `PackageInitTable` ownership and `AtomicLockTable` lock slots.
+/// ABA bugs in `PackageInitTable` ownership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BexTaskRef {
     pub ptr: *mut BexTask,
@@ -1054,11 +1053,6 @@ pub enum ActiveWait {
         timer: Option<TimerHandle>,
         shielded: bool,
     },
-    /// Waiting on a `baml.sync.atomic` ticket.
-    AtomicLock {
-        ticket: Arc<AtomicWaitTicket>,
-        shielded: bool,
-    },
     /// Waiting on a `baml.sync.Semaphore` single-permit hold.
     SemaphorePermit {
         hold: Arc<PermitHold>,
@@ -1271,8 +1265,6 @@ pub struct BexTask {
     pub cancel: CancelNode,
     /// Semaphores held for the lifetime of this task (`Plan.semaphores`).
     pub held_semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
-    /// Count of active `baml.sync.atomic` lock holds/tickets entered by this task (0 = skip mutex on exit).
-    pub atomic_lock_depth: u32,
     /// Active wait registration while parked.
     pub active_wait: ActiveWait,
     /// Reusable per-task [`ChannelWaiter`] cache eliminating `Arc::new` allocation per channel park.
@@ -1397,7 +1389,6 @@ impl BexTask {
             transfer_ctx: Value::NULL,
             cancel: CancelNode::new(ptr::null_mut()),
             held_semaphores: Vec::new(),
-            atomic_lock_depth: 0,
             active_wait: ActiveWait::None,
             cached_channel_waiter: None,
             active_async_op: ptr::null_mut(),
@@ -1604,7 +1595,6 @@ impl BexTask {
         self.transfer_target = Value::NULL;
         self.transfer_ctx = Value::NULL;
         self.held_semaphores.clear();
-        self.atomic_lock_depth = 0;
         self.active_wait = ActiveWait::None;
         self.cached_channel_waiter = None;
         self.active_async_op = ptr::null_mut();

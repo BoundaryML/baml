@@ -15,8 +15,8 @@
 //! - Single-CAS batch-stealing [`ChaseLevDeque`] ([`deque`]).
 //! - Unified [`SchedulerParkState`] (`num_searching` + LIFO [`OSWorkerParker`]),
 //!   Vyukov intrusive MPSC global queue, and 4-ary timer heaps ([`park`]).
-//! - Lazy sharded intrusive [`CancelNode`], explicit [`CancelTokenInner`], `Semaphore`,
-//!   and GC-relocation-safe `sync.atomic` locks ([`sync`]).
+//! - Lazy sharded intrusive [`CancelNode`], explicit [`CancelTokenInner`], and `Semaphore`
+//!   ([`sync`]).
 //! - Unified [`BexScheduler`] (`Scheduler`) with null-default [`IoPollerOps`] plugin
 //!   vtable, cooperative preemption, direct-call `spawn`, and stack-safe `baml_rt_async_await`
 //!   ([`scheduler`]).
@@ -113,37 +113,34 @@ pub use stack::{
 pub use stackless::{
     StacklessConfig, baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow,
     baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_sync_atomic_wait, baml_rt_yield,
-    call_on_thread_stack,
+    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_yield, call_on_thread_stack,
 };
 #[cfg(not(stackless))]
 pub use switch::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
     baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_thread_stack, enter_task,
-    return_to_scheduler,
+    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_task_boot_trampoline,
+    baml_rt_yield, call_on_thread_stack, enter_task, return_to_scheduler,
 };
 pub use sync::{
-    AtomicLockTable, AtomicWaitTicket, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode,
-    CancelTokenInner, ChannelInner, ChannelWaitStatus, ChannelWaiter, FinishCancelOutcome,
-    PaddedChildShard, PermitDropGuard, PermitHandle, PermitHold, SemaphoreCoordinator,
-    SemaphoreInner, TaskIdInner, TryRecvOutcome, TrySendOutcome, extract_atomic_key_ids,
-    instance_identity_id, snapshot_array_len_and_storage,
+    CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode, CancelTokenInner, ChannelInner,
+    ChannelWaitStatus, ChannelWaiter, FinishCancelOutcome, PaddedChildShard, PermitDropGuard,
+    PermitHandle, PermitHold, SemaphoreCoordinator, SemaphoreInner, TaskIdInner, TryRecvOutcome,
+    TrySendOutcome, snapshot_array_len_and_storage,
 };
 pub use task::{
     ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK,
     CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_BATCH, LOCAL_TASK_CACHE_CAP, MAX_TASK_SLAB_CHUNKS,
     NET_WAIT_CLOSED, NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask,
-    PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
-    PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-    PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
-    PARK_OP_SPAWN_PLAN, PARK_OP_YIELD, RUN_ITEM_TAG_NATIVE_FUTURE, RootCall, RootCallEnd, RunItem,
-    SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING,
-    TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB, pack_state_gen, pack_task_handle,
-    set_task_embedder_data, task_embedder_data, unpack_state_gen, unpack_task_handle,
+    PARK_OP_ASYNC_AWAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT,
+    PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT,
+    PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN,
+    PARK_OP_YIELD, RUN_ITEM_TAG_NATIVE_FUTURE, RootCall, RootCallEnd, RunItem, SWITCH_FRAME_SIZE,
+    SwitchFrame, TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE,
+    TASK_RUNNING, TASKS_PER_SLAB, pack_state_gen, pack_task_handle, set_task_embedder_data,
+    task_embedder_data, unpack_state_gen, unpack_task_handle,
 };
-pub use task_report::{StuckTask, TaskReport, Waiting, WaitsOn};
+pub use task_report::{StuckTask, TaskReport, Waiting};
 #[cfg(stackless)]
 pub use task_stack::{
     BexStackArenaPool, BexTaskStack, DEFAULT_TASK_STACK_USABLE, LOCAL_STACK_CACHE_CAP,
@@ -665,129 +662,6 @@ pub unsafe extern "C" fn baml_rt_permit_release(
         let wakes = sched.semaphores.release_single(&hold);
         for (task, task_gen) in wakes {
             sched.wake_task(task, task_gen);
-        }
-    }
-}
-
-// ── baml.sync.atomic helpers ────────────────────────────────────────────────
-
-/// `baml.sync._held(key)`: returns `key` directly if single instance, or a shallow
-/// copy of the array if `key` is an `ArrayObject`.
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_sync_held(
-    worker: *mut OSWorker,
-    key_hdr: u64,
-    key_pay: u64,
-    out: *mut Value,
-) {
-    let w = unsafe { &mut *worker };
-    let key = value_from_parts(key_hdr, key_pay);
-    let result = if unsafe { value_layout(key) } == Some(ObjectLayout::Array) {
-        let mark = w.root_mark();
-        let r_arr = w.push_root(key);
-        let arr0 = value_as_raw_ptr(key).cast::<ArrayObject>();
-        let (len, _) = unsafe { snapshot_array_len_and_storage(arr0) };
-        let elem_ty = unsafe { (*arr0).ty };
-        let copy_val = w.alloc_array_val(len, elem_ty);
-        let cur_src = w.get_root(r_arr);
-        w.pop_roots_to(mark);
-
-        let src_arr = value_as_raw_ptr(cur_src).cast::<ArrayObject>();
-        let (src_len, src_storage) = unsafe { snapshot_array_len_and_storage(src_arr) };
-        let dst_arr = value_as_raw_ptr(copy_val).cast::<ArrayObject>();
-        let copy_len = src_len.min(len);
-        if copy_len > 0 {
-            let dst_storage = unsafe { (*dst_arr).ptr };
-            let src_data =
-                unsafe { array_storage_data_ptr(src_storage.addr().as_ptr().cast::<u8>()) };
-            let dst_data =
-                unsafe { array_storage_data_ptr(dst_storage.addr().as_ptr().cast::<u8>()) };
-            let no_gc = w.no_gc();
-            for i in 0..copy_len {
-                let v = unsafe { (*src_data.add(i)).get_relaxed() };
-                w.heap().store_slot(no_gc, unsafe { &*dst_data.add(i) }, v);
-            }
-            unsafe { (*dst_arr).len = copy_len as u64 };
-        }
-        copy_val
-    } else {
-        key
-    };
-    unsafe { write_out(out, result) };
-}
-
-/// `baml.sync._enter(held) -> $rust_type?` (returns `Value::NULL` if acquired immediately,
-/// else a `RustInstanceObject` wrapping `Arc<AtomicWaitTicket>`).
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_sync_enter(
-    worker: *mut OSWorker,
-    key_hdr: u64,
-    key_pay: u64,
-    out: *mut Value,
-) {
-    let w = unsafe { &mut *worker };
-    let key = value_from_parts(key_hdr, key_pay);
-    let task_ptr = w.ext.current_task.cast::<BexTask>();
-    let Some(sched) = Scheduler::from_worker(w) else {
-        unsafe { write_out(out, Value::NULL) };
-        return;
-    };
-    if task_ptr.is_null() {
-        unsafe { write_out(out, Value::NULL) };
-        return;
-    }
-    let task_gen = unsafe { (*task_ptr).generation(std::sync::atomic::Ordering::Acquire) };
-    let ids = extract_atomic_key_ids(
-        key,
-        &w.runtime().heap,
-        sched.atomic_locks.identity_counter(),
-    );
-    if !ids.is_empty() {
-        // Track active atomic lock depth on the `BexTask` so abnormal unwinds clean up
-        // via `release_all_for_task`, while normal tasks skip `AtomicLockTable`'s mutex!
-        // SAFETY: `task_ptr` is the active `BexTask` exclusively owned by this `OSWorker`.
-        #[allow(clippy::cast_possible_truncation)]
-        unsafe {
-            (*task_ptr).atomic_lock_depth = (*task_ptr)
-                .atomic_lock_depth
-                .saturating_add(ids.len() as u32);
-        }
-    }
-    let result = match sched.atomic_locks.enter(task_ptr, task_gen, &ids) {
-        None => Value::NULL,
-        Some(ticket) => w.alloc_rust_arc(None, ticket),
-    };
-    unsafe { write_out(out, result) };
-}
-
-/// `baml.sync._exit(held) -> void`.
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_sync_exit(worker: *mut OSWorker, key_hdr: u64, key_pay: u64) {
-    let w = unsafe { &*worker };
-    let key = value_from_parts(key_hdr, key_pay);
-    let task_ptr = w.ext.current_task.cast::<BexTask>();
-    if task_ptr.is_null() {
-        return;
-    }
-    if let Some(sched) = Scheduler::from_worker(w) {
-        let task_gen = unsafe { (*task_ptr).generation(std::sync::atomic::Ordering::Acquire) };
-        let ids = extract_atomic_key_ids(
-            key,
-            &w.runtime().heap,
-            sched.atomic_locks.identity_counter(),
-        );
-        if !ids.is_empty() {
-            // SAFETY: `task_ptr` is the active `BexTask` exclusively owned by this `OSWorker`.
-            #[allow(clippy::cast_possible_truncation)]
-            unsafe {
-                (*task_ptr).atomic_lock_depth = (*task_ptr)
-                    .atomic_lock_depth
-                    .saturating_sub(ids.len() as u32);
-            }
-        }
-        let wakes = sched.atomic_locks.exit(task_ptr, task_gen, &ids);
-        for (t, g) in wakes {
-            sched.wake_task(t, g);
         }
     }
 }

@@ -8,8 +8,8 @@
 //   - `ai.internal._gcp_quota_project_id`
 //
 // Runs identically across native, Wasm, and VM runtimes using
-// `baml.crypto.RsaSha256` for RS256 JWT signing and `baml.sync.atomic` for
-// concurrent-safe per-engine token caching.
+// `baml.crypto.RsaSha256` for RS256 JWT signing and a lock for concurrent-safe
+// per-engine token caching.
 
 // ─── Constants & token cache ─────────────────────────────────────────────────
 
@@ -36,9 +36,14 @@ class _GcpToken {
 
 class _GcpTokenCache {
     tokens: map<string, _GcpToken>,
+    /// Held to read or write `tokens`. `Mutex` will replace it.
+    lock: baml.sync.Semaphore,
 }
 
-const _GCP_TOKEN_CACHE: _GcpTokenCache = _GcpTokenCache { tokens: {} };
+const _GCP_TOKEN_CACHE: _GcpTokenCache = _GcpTokenCache {
+    tokens: {},
+    lock: baml.sync._lock(),
+};
 
 class _GcpHttpResponse {
     status: int,
@@ -310,7 +315,7 @@ function _gcp_metadata_cache_key(scope: string) -> string throws never {
 
 function _gcp_cached_token(key: string) -> string? throws never {
     let now = _gcp_now_unix();
-    baml.sync.atomic(_GCP_TOKEN_CACHE, () -> string? throws never {
+    _GCP_TOKEN_CACHE.lock.with(() -> string? throws never {
         match (_GCP_TOKEN_CACHE.tokens.get(key)) {
             null => null,
             let entry: _GcpToken => match (entry.expires_at) {
@@ -326,7 +331,7 @@ function _gcp_cached_token(key: string) -> string? throws never {
 }
 
 function _gcp_store_token(key: string, token: _GcpToken) -> void throws never {
-    baml.sync.atomic(_GCP_TOKEN_CACHE, () -> void throws never {
+    _GCP_TOKEN_CACHE.lock.with(() -> void throws never {
         let _ = _GCP_TOKEN_CACHE.tokens.set(key, token);
     })
 }

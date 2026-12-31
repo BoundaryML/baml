@@ -729,6 +729,8 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
 class _TestRun {
     // Free slots.
     free: int,
+    // Held to change `free` and `waiters`. `Mutex` will replace it.
+    lock: baml.sync.Semaphore,
     // Per-test deadline in milliseconds. Zero or negative means no deadline.
     timeout_ms: int,
     waiters: _Waiter[],
@@ -737,7 +739,7 @@ class _TestRun {
     /// Wait for a concurrency slot.
     function acquire(self) -> null throws never {
         let me = _Waiter { granted: false };
-        baml.sync.atomic(self, () -> null {
+        self.lock.with(() -> null {
             self.waiters.push(me);
             self._grant()
         });
@@ -751,14 +753,14 @@ class _TestRun {
     }
 
     function release(self) -> null throws never {
-        baml.sync.atomic(self, () -> null {
+        self.lock.with(() -> null {
             self.free = self.free + 1;
             self._grant()
         })
     }
 
     // Hand free slots to waiting leaves in FIFO order. Callers hold
-    // `atomic(self)`.
+    // `self.lock`.
     function _grant(self) -> null throws never {
         while (self.free > 0 && self.waiters.length() > 0) {
             self.free = self.free - 1;
@@ -794,10 +796,9 @@ class _Schedule {
         if (self.fail_fast == "off") {
             return null;
         }
-        baml.sync.atomic(self, () -> null {
-            self.stopped = true;
-            null
-        })
+        // One flag, only ever set, needs no lock. `Mutex` will guard it.
+        self.stopped = true;
+        null
     }
 }
 
@@ -827,6 +828,7 @@ function _test_run(max_concurrency: int, timeout_ms: int) -> _TestRun {
     };
     _TestRun {
         free: capacity,
+        lock: baml.sync._lock(),
         timeout_ms: timeout_ms,
         waiters: [],
         schedule: root._schedule("off"),

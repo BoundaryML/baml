@@ -4,7 +4,6 @@
 //! - Pooled refcounted `WaiterNode`s & `FutureObject` lock-free settlement
 //! - `CancelToken` DAG propagation
 //! - `SemaphoreCoordinator` single & multi-semaphore atomic admission
-//! - GC-relocation-invariant `AtomicLockTable` identity IDs
 //! - `AArch64` naked `enter_task`, `baml_rt_yield`, `baml_rt_sleep`, `baml_rt_io_wait`,
 //!   `wake_task_from_io`, and `TelemetryHooks`
 
@@ -17,7 +16,7 @@ use std::{
     ptr::{self, NonNull},
     sync::{
         Arc, Barrier,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -28,11 +27,10 @@ use std::{sync::atomic::AtomicI64, time::Instant};
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{FUTURE_PENDING, OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
-use bex2_heap::{StackMaps, class_alloc_size, instance_alloc_size};
+use bex2_heap::{StackMaps, class_alloc_size};
 use bex2_heap_types::{
-    ArenaMap, ClassKind, ClassObject, FUTURE_CANCELLED, FUTURE_READY, FutureObject, InstanceObject,
-    ObjectLayout, RustPayloadKind, SharedStr, ThinPtr, TombstoneObject, TypeTag, Value,
-    write_header,
+    ArenaMap, ClassKind, ClassObject, FUTURE_CANCELLED, FUTURE_READY, FutureObject, ObjectLayout,
+    RustPayloadKind, SharedStr, TombstoneObject, TypeTag, Value, write_header,
 };
 use bex2_scheduler::{
     AwaitAnyGroup, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
@@ -40,9 +38,9 @@ use bex2_scheduler::{
     RUNTIME_STACK_RESERVE, Scheduler, SchedulerParkState, StackPool, TaskIdInner,
     WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, baml_rt_channel_deadline_ns,
     baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
-    baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids,
-    extract_delay_nanos, extract_rust_handle_arc, future_read_settled, future_settle,
-    future_status, future_try_push_waiter, instance_identity_id,
+    baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq, extract_delay_nanos,
+    extract_rust_handle_arc, future_read_settled, future_settle, future_status,
+    future_try_push_waiter,
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler::{
@@ -82,10 +80,6 @@ impl TestClassBox {
             (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         }
         Self { ptr, layout }
-    }
-
-    fn thin(&self) -> ThinPtr<ClassObject> {
-        unsafe { ThinPtr::from_addr(self.ptr.cast()) }
     }
 
     #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -363,72 +357,6 @@ fn cancel_token_dag_is_one_directional_and_cascades() {
     assert!(!parent.is_cancelled());
 }
 
-#[test]
-fn atomic_lock_identity_survives_moving_cheney_gc() {
-    let test_class = TestClassBox::new("Account", 1, ClassKind::empty());
-
-    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
-    let mut worker = OSWorker::new(Arc::clone(&rt));
-    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
-
-    let inst_a = unsafe { worker.alloc_instance_val(test_class.thin()) };
-    let r_a = worker.push_root(inst_a);
-    let inst_b = unsafe { worker.alloc_instance_val(test_class.thin()) };
-    let r_b = worker.push_root(inst_b);
-    let inst_a = worker.get_root(r_a);
-    let inst_b = worker.get_root(r_b);
-
-    let id_a_before = unsafe {
-        instance_identity_id(
-            inst_a.as_object().cast::<InstanceObject>(),
-            &rt.heap,
-            sched.atomic_locks.identity_counter(),
-        )
-    };
-    let id_b_before = unsafe {
-        instance_identity_id(
-            inst_b.as_object().cast::<InstanceObject>(),
-            &rt.heap,
-            sched.atomic_locks.identity_counter(),
-        )
-    };
-    assert_ne!(id_a_before, 0);
-    assert_ne!(id_b_before, 0);
-    assert_ne!(id_a_before, id_b_before);
-
-    // Force a Cheney semi-space flip relocating both instances!
-    let addr_a_before = value_as_raw_ptr(worker.get_root(r_a));
-    worker.collect(0);
-    let inst_a_after = worker.get_root(r_a);
-    assert_ne!(
-        value_as_raw_ptr(inst_a_after),
-        addr_a_before,
-        "Cheney GC must relocate across semi-spaces"
-    );
-    // Run several more GC cycles to verify multi-cycle preservation.
-    for _ in 0..4 {
-        worker.collect(0);
-    }
-    let inst_a_after = worker.get_root(r_a);
-    let inst_b_after = worker.get_root(r_b);
-
-    // Identity IDs MUST remain identical after relocation!
-    let ids_a = extract_atomic_key_ids(
-        inst_a_after,
-        &rt.heap,
-        sched.atomic_locks.identity_counter(),
-    );
-    let ids_b = extract_atomic_key_ids(
-        inst_b_after,
-        &rt.heap,
-        sched.atomic_locks.identity_counter(),
-    );
-    assert_eq!(ids_a, vec![id_a_before]);
-    assert_eq!(ids_b, vec![id_b_before]);
-
-    sched.detach();
-}
-
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
@@ -616,71 +544,6 @@ fn future_id_is_invariant_across_settlement_and_gc_relocation() {
     let (h2f, p2f) = value_to_parts(f2_final);
     assert_eq!(unsafe { baml_rt_future_id(h1f, p1f) }, id1_pending);
     assert_eq!(unsafe { baml_rt_future_id(h2f, p2f) }, id2_pending);
-}
-
-#[test]
-fn atomic_lock_table_release_all_cleans_queued_tickets_and_static_instance_does_not_write_rodata() {
-    let static_cls = TestClassBox::new("StaticKey", 0, ClassKind::empty());
-
-    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
-    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
-
-    // Non-heap InstanceObject (simulating read-only `.rodata` memory).
-    let inst_layout = Layout::from_size_align(instance_alloc_size(0), 16).unwrap();
-    let inst_mem = NonNull::new(unsafe { alloc_zeroed(inst_layout) }).unwrap();
-    let prefix = ptr::slice_from_raw_parts_mut(inst_mem.cast::<TombstoneObject>().as_ptr(), 0)
-        as *mut InstanceObject;
-    unsafe {
-        write_header(inst_mem.as_ptr(), ObjectLayout::Instance);
-        (&raw mut (*prefix).type_args).write(0);
-        (&raw mut (*prefix).fields).write(0);
-        (&raw mut (*prefix).type_tag).write(TypeTag::from_raw(100));
-        (&raw mut (*prefix).class).write(static_cls.thin());
-        (&raw mut (*prefix).identity_id).write(AtomicU32::new(0));
-    }
-    let static_inst = unsafe { ThinPtr::<InstanceObject>::from_addr(inst_mem.cast()) };
-
-    let id1 = unsafe {
-        instance_identity_id(static_inst, &rt.heap, sched.atomic_locks.identity_counter())
-    };
-    let id2 = unsafe {
-        instance_identity_id(static_inst, &rt.heap, sched.atomic_locks.identity_counter())
-    };
-    assert_ne!(id1, 0);
-    assert_eq!(id1, id2);
-    assert_eq!(
-        unsafe { static_inst.as_ref().identity_id().load(Ordering::Acquire) },
-        0,
-        "non-heap instance identity_id must never be mutated"
-    );
-    unsafe { dealloc(inst_mem.as_ptr(), inst_layout) };
-
-    // Queue task_b and task_c behind task_a on key `id1`; terminate task_b abnormally
-    // while its ticket is still queued, then release task_a -> task_c MUST be granted!
-    let task_a = 0x3000usize as *mut BexTask;
-    let task_b = 0x3100usize as *mut BexTask;
-    let task_c = 0x3200usize as *mut BexTask;
-
-    assert!(sched.atomic_locks.enter(task_a, 1, &[id1]).is_none());
-    let ticket_b = sched
-        .atomic_locks
-        .enter(task_b, 2, &[id1])
-        .expect("task_b must wait");
-    let ticket_c = sched
-        .atomic_locks
-        .enter(task_c, 3, &[id1])
-        .expect("task_c must wait");
-
-    // Abnormal termination of task_b must cancel & remove ticket_b from waiters.
-    let _ = sched.atomic_locks.release_all_for_task(task_b, 2);
-    assert!(ticket_b.cancelled.load(Ordering::Acquire));
-
-    // Releasing task_a must skip cancelled task_b and immediately grant & wake task_c!
-    let wakes = sched.atomic_locks.exit(task_a, 1, &[id1]);
-    assert_eq!(wakes, vec![(task_c, 3)]);
-    assert!(sched.atomic_locks.is_granted(&ticket_c));
-
-    sched.detach();
 }
 
 #[test]
@@ -957,54 +820,6 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
     assert_eq!(res.as_int(), Some(i64::try_from(ITERS).unwrap()));
     assert_eq!(COMPLETED.load(Ordering::Acquire), ITERS);
     sched.detach();
-}
-
-/// `NB-48`: Verifies multi-key `AtomicLockTable` waiters never block unrelated free keys,
-/// and canonical nested order (`A -> B` while another waiter wants `[A, B]`) never deadlocks!
-#[test]
-fn nb48_atomic_lock_multi_key_nonblocking_and_canonical_nested_order() {
-    let table = bex2_scheduler::AtomicLockTable::new();
-    let task_a = 0x4000usize as *mut BexTask;
-    let task_b = 0x4100usize as *mut BexTask;
-    let task_c = 0x4200usize as *mut BexTask;
-
-    // Task A acquires key 1.
-    assert!(table.enter(task_a, 1, &[1]).is_none());
-
-    // Task B waits on [1, 2] (blocked because key 1 is held by A).
-    let ticket_b = table
-        .enter(task_b, 2, &[1, 2])
-        .expect("task_b must wait on [1, 2]");
-
-    // Task C asks for FREE key 2 — MUST acquire immediately (NOT blocked by B's ungrantable [1, 2])!
-    assert!(
-        table.enter(task_c, 3, &[2]).is_none(),
-        "free key 2 must not be blocked by multi-key waiter B"
-    );
-    let wakes_c = table.exit(task_c, 3, &[2]);
-    assert!(wakes_c.is_empty());
-
-    // Canonical nested order: Task A (already holding 1) now acquires 2 while B waits on [1, 2].
-    // With cross-key blocking removed, A acquires 2 immediately with ZERO deadlock!
-    assert!(
-        table.enter(task_a, 1, &[2]).is_none(),
-        "canonical nested lock 1 -> 2 must not deadlock behind waiter B on [1, 2]"
-    );
-
-    // Task A releases 2, then 1 -> Task B is granted BOTH [1, 2] and woken!
-    assert!(table.exit(task_a, 1, &[2]).is_empty());
-    let wakes_a = table.exit(task_a, 1, &[1]);
-    assert_eq!(wakes_a, vec![(task_b, 2)]);
-    assert!(table.is_granted(&ticket_b));
-
-    // Generation safety (`NB-113`): stale gen for task_b cannot release task_b's lock!
-    assert!(table.exit(task_b, 999, &[1, 2]).is_empty());
-    let ticket_c2 = table
-        .enter(task_c, 4, &[1])
-        .expect("key 1 still held by task_b");
-    let wakes_b = table.exit(task_b, 2, &[1, 2]);
-    assert_eq!(wakes_b, vec![(task_c, 4)]);
-    assert!(table.is_granted(&ticket_c2));
 }
 
 /// `NB-58`: Verifies the wait-free-consumer Treiber batch stack preserves exact FIFO order

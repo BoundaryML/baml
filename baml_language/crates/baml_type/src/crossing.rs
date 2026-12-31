@@ -97,8 +97,7 @@ impl ClassCrossing {
             | RustPayloadKind::TlsKeys
             | RustPayloadKind::OutputFormat
             | RustPayloadKind::Lock
-            | RustPayloadKind::Permit
-            | RustPayloadKind::Ticket => Self::Opaque,
+            | RustPayloadKind::Permit => Self::Opaque,
         }
     }
 
