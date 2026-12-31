@@ -2,6 +2,10 @@
 //! URL, method and header is, which credentials a URL carries, and how limits
 //! and header values convert. The crates that use it only move bytes.
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 mod headers;
 mod json;
 mod limits;

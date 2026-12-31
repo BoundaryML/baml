@@ -19,5 +19,8 @@ std_common_bindings = { workspace = true }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 url = { workspace = true }
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [package.metadata.ci]
 wasm_support = true

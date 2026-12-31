@@ -1,5 +1,8 @@
 //! Native BEP-092 implementation for `baml.time` (`Instant`, `ZonedDateTime`,
 //! system timezone, and IANA timezone resolution).
+//!
+//! Timezone rules come from the `jiff-tzdb` crate, compiled in. A new IANA release
+//! needs `cargo update -p jiff-tzdb`.
 
 #![allow(
     non_snake_case,
