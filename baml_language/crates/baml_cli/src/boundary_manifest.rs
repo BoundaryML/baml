@@ -30,6 +30,7 @@ use baml_bcu::{
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
+use baml_native_plan::reach::runs_natively;
 use serde_json::{Value as Json, json};
 
 const EXPORT_PACKAGES_ENV: &str = "BAML_BOUNDARY_EXPORT_PACKAGES";
@@ -532,6 +533,11 @@ pub(crate) fn plan_exports_for_targets(
     } else {
         HashSet::new()
     };
+    let requested = |fid: FuncId| {
+        selected_roots
+            .as_ref()
+            .is_some_and(|roots| roots.contains(&fid))
+    };
     let other_selected = |selected_as: &str, method_of: Option<&str>| -> bool {
         select.takes(selected_as) || method_of.is_some_and(|c| reachable_handles.contains(c))
     };
@@ -630,6 +636,7 @@ pub(crate) fn plan_exports_for_targets(
                 }
             };
             if !is_root
+                && !requested(fid)
                 && (is_private(&selected_as) || !other_selected(&selected_as, method_of.as_deref()))
             {
                 continue;
@@ -639,12 +646,9 @@ pub(crate) fn plan_exports_for_targets(
                 // Runnable `rust function`s (those with a compiler-synthesized
                 // value wrapper in `lambdas[0]`) can be exported directly via
                 // `CompiledFuncKey::RustValue(fid)` trampolines.
-                MirFunctionKind::Builtin {
-                    rust: Some(meta), ..
-                } if !lf.body.lambdas.is_empty() && runs_natively(linked, pkg_idx, lf, meta).0 => {}
-                MirFunctionKind::Builtin {
-                    rust: Some(meta), ..
-                } if !runs_natively(linked, pkg_idx, lf, meta).0 => {
+                MirFunctionKind::Builtin { rust: Some(_), .. }
+                    if !lf.body.lambdas.is_empty() && runs_natively(linked, fid) => {}
+                MirFunctionKind::Builtin { rust: Some(_), .. } if !runs_natively(linked, fid) => {
                     // Fall through to `unimplemented.reach(fid)` below so the
                     // `not_exported` reason names the unimplemented builtin.
                 }
@@ -765,6 +769,20 @@ pub(crate) fn plan_exports_for_targets(
         let _ = std::fs::write(path, plan_json(&plan).to_string());
     }
     plan
+}
+
+impl ExportPlan {
+    /// Fails if the function `fid`, which the user asked for as `name`, is not
+    /// exported.
+    pub(crate) fn require(&self, fid: FuncId, name: &str) -> anyhow::Result<()> {
+        if self.funcs.iter().any(|(exported, _)| *exported == fid) {
+            return Ok(());
+        }
+        match self.not_exported.iter().find(|(left, _)| left == name) {
+            Some((_, reason)) => anyhow::bail!("cannot export `{name}`: {reason}"),
+            None => anyhow::bail!("cannot export `{name}`: `--export-packages` leaves it out"),
+        }
+    }
 }
 
 /// The plan as JSON, for `BAML_BOUNDARY_PLAN_OUT` (tests and reports).
@@ -1948,12 +1966,10 @@ impl<'l> UnimplementedReach<'l> {
             return (None, low);
         }
         let linked = self.linked;
-        let (pkg, lf) = linked.func(fid);
+        let (_, lf) = linked.func(fid);
         let (found, low) = match &lf.body.kind {
-            MirFunctionKind::Builtin {
-                rust: Some(meta), ..
-            } => (
-                (!runs_natively(linked, *pkg, lf, meta).0).then(|| {
+            MirFunctionKind::Builtin { rust: Some(_), .. } => (
+                (!runs_natively(linked, fid)).then(|| {
                     names_of(linked, fid).map_or_else(|| format!("#{raw}"), |(_, q, _)| q)
                 }),
                 usize::MAX,
@@ -2000,104 +2016,11 @@ impl<'l> UnimplementedReach<'l> {
     }
 }
 
-/// How a `rust function` runs in a native program: the rule of
-/// `classify_bep092_dispatch` in `baml_cranelift/src/reach.rs` (kept in
-/// step by hand). `true`: it runs (a symbol of the runtime or of a
-/// `lib<crate>.a`); `false`: calling it panics as an unimplemented builtin.
-fn runs_natively(
-    linked: &LinkedMirProgram,
-    pkg: PackageIdx,
-    lf: &baml_bcu::LocalFunc,
-    meta: &baml_bcu::RustFnMeta,
-) -> (bool, &'static str) {
-    let crate_name = meta.crate_name.as_deref().or_else(|| {
-        if let FuncKey::Method { class, .. } = &lf.key
-            && let LocalTypeDecl::Class(cls) = &linked.type_def(*class).1.decl
-        {
-            cls.rust.as_ref().and_then(|r| r.crate_name.as_deref())
-        } else {
-            None
-        }
-    });
-    match linked.package(pkg).kind {
-        PackageKind::Ordinary => (true, "external crate"),
-        PackageKind::Language(lang) => match crate_name.or_else(|| lang.default_rust_crate()) {
-            Some("baml_runtime") => (false, "rust \"baml_runtime\" (not in the native runtime)"),
-            Some(_) => (true, "external crate"),
-            None => {
-                let runtime_builtin = match lang {
-                    baml_db::LangPackage::Reflect => match &lf.key {
-                        FuncKey::Method { class, name } => {
-                            let td = &linked.type_def(*class).1;
-                            (td.namespace.is_empty()
-                                && !matches!(
-                                    (td.name.as_str(), name.as_str()),
-                                    ("Class", "_new" | "_extends" | "builder")
-                                        | ("Enum", "new")
-                                        | ("Interface", "implementation")
-                                        | ("Package", "_with_types")
-                                )
-                                && matches!(
-                                    td.name.as_str(),
-                                    "Type"
-                                        | "Class"
-                                        | "GenericClass"
-                                        | "Enum"
-                                        | "EnumVariant"
-                                        | "Union"
-                                        | "Literal"
-                                        | "Array"
-                                        | "Map"
-                                        | "Interface"
-                                        | "GenericInterface"
-                                        | "Primitive"
-                                        | "Function"
-                                        | "Tuple"
-                                        | "TypeAlias"
-                                        | "Package"
-                                ))
-                                || (td.namespace.len() == 1
-                                    && ((td.namespace[0].as_str() == "class"
-                                        && td.name.as_str() == "Field")
-                                        || (td.namespace[0].as_str() == "enum"
-                                            && td.name.as_str() == "Value")))
-                        }
-                        FuncKey::Free(ln) => {
-                            ln.namespace().is_empty()
-                                && matches!(ln.name().as_str(), "signature" | "_render_cause")
-                        }
-                        _ => false,
-                    },
-                    baml_db::LangPackage::Trace | baml_db::LangPackage::Ast => true,
-                    baml_db::LangPackage::Ai => match &lf.key {
-                        FuncKey::Free(ln) => {
-                            ln.namespace().len() == 1
-                                && ln.namespace()[0].as_str() == "internal"
-                                && matches!(
-                                    ln.name().as_str(),
-                                    "_sanitize_text" | "_sanitize_request_header"
-                                )
-                        }
-                        _ => false,
-                    },
-                    _ => false,
-                };
-                if runtime_builtin {
-                    (true, "runtime builtin")
-                } else {
-                    (false, "bare `rust function` of a language package")
-                }
-            }
-        },
-    }
-}
-
 /// The standard library's coverage: every `rust function` of the language
 /// packages, by whether it runs natively ([`runs_natively`]).
 fn coverage(linked: &LinkedMirProgram) -> Json {
     let mut total = 0usize;
     let mut native = 0usize;
-    let mut by_reason: HashMap<&'static str, usize> = HashMap::new();
     let mut by_package: HashMap<String, (usize, usize)> = HashMap::new();
     let mut unimplemented: Vec<String> = Vec::new();
     let mut intrinsics = 0usize;
@@ -2108,18 +2031,16 @@ fn coverage(linked: &LinkedMirProgram) -> Json {
         let MirFunctionKind::Builtin { rust, .. } = &lf.body.kind else {
             continue;
         };
-        let Some(meta) = rust else {
+        if rust.is_none() {
             intrinsics += 1;
             continue;
-        };
+        }
         total += 1;
-        let (runs, why) = runs_natively(linked, *pkg, lf, meta);
-        *by_reason.entry(why).or_default() += 1;
-        let name = names_of(linked, FuncId::new(raw as u32))
-            .map_or_else(|| format!("#{raw}"), |(_, q, _)| q);
+        let fid = FuncId::new(raw as u32);
+        let name = names_of(linked, fid).map_or_else(|| format!("#{raw}"), |(_, q, _)| q);
         let top = name.split('.').take(2).collect::<Vec<_>>().join(".");
         let e = by_package.entry(top).or_default();
-        if runs {
+        if runs_natively(linked, fid) {
             native += 1;
             e.0 += 1;
         } else {
@@ -2134,7 +2055,6 @@ fn coverage(linked: &LinkedMirProgram) -> Json {
         "rust_functions": total,
         "native": native,
         "unimplemented": total - native,
-        "by_reason": by_reason,
         "by_namespace": packages.iter().map(|(p, (n, u))| json!({"namespace": p, "native": n, "unimplemented": u})).collect::<Vec<_>>(),
         "builtin_intrinsics": intrinsics,
         "unimplemented_names": unimplemented,

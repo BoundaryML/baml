@@ -999,6 +999,32 @@ fn init_with_non_utf8_argv() {
     );
 }
 
+/// `log.info` and `reflect.call_any` have no Rust symbol, because the compiler
+/// lowers them itself. Functions that use them are exported and run.
+#[test]
+fn functions_that_log_are_exported_and_run() {
+    let h = Host::load(&pack("lib_log", "library_log.baml"), true);
+    assert_eq!(h.sync("logged", &int_arg(41)), (RETURNED, i64b(42)));
+    let (status, _) = h.sync("called_any", &int_arg(41));
+    assert_eq!(status, RETURNED);
+}
+
+/// A function asked for by name that cannot be exported fails the build, and
+/// leaves no library.
+#[test]
+fn a_requested_function_that_cannot_be_exported_is_an_error() {
+    let source = fixture("library_log.baml");
+    let args = ["-f", "logged", "-f", "made"].map(OsString::from);
+    let (path, out) = pack_with("lib_log_refused", &source, &args);
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("cannot export `made`") && text.contains("reflect.Class.builder"),
+        "{text}"
+    );
+    assert!(!path.exists());
+}
+
 /// The library exports exactly the `baml_lib_*` functions.
 #[test]
 fn exports_only_the_c_functions() {

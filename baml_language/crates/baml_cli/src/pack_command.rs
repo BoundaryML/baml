@@ -486,18 +486,20 @@ impl PackArgs {
                 .build_config(target_triple, NativeBuildProfile::Release, reporter);
 
         if self.shared {
-            let selected_roots: Option<Vec<baml_bcu::FuncId>> =
-                if self.target.is_some() || !self.functions.is_empty() {
-                    let (_, targets) = self.resolve_native_targets(&linked)?;
-                    Some(targets.into_iter().map(|t| t.func_id).collect())
-                } else {
-                    None
-                };
+            let requested = if self.target.is_some() || !self.functions.is_empty() {
+                self.resolve_native_targets(&linked)?.1
+            } else {
+                Vec::new()
+            };
+            let selected_roots: Vec<FuncId> = requested.iter().map(|t| t.func_id).collect();
             let plan = crate::boundary_manifest::plan_exports_for_targets(
                 &linked,
                 self.export_packages.as_deref(),
-                selected_roots.as_deref(),
+                (!requested.is_empty()).then_some(selected_roots.as_slice()),
             );
+            for target in &requested {
+                plan.require(target.func_id, &target.display_name)?;
+            }
             let manifest = crate::boundary_manifest::manifest_json(&linked, &plan);
             let roots = baml_cranelift::CompileRoots {
                 funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
