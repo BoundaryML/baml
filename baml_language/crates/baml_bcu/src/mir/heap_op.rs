@@ -80,6 +80,7 @@ macro_rules! heap_op_table {
                 TaskIdHash = task_id_hash(id) => [task_id_hash(M, V(0))];
                 TaskIdToString = task_id_to_string(id) => [task_id_to_string(M, V(0))];
                 DeepCopy = deep_copy(val) => [deep_copy(M, V(0))];
+                DropsIn = drops_in(val, from, taken) => [drops_in(M, V(0), I(1), V(2), DestListElemTy)];
                 OsThreadHash = os_thread_hash(thread) => [os_thread_hash(M, V(0))];
             }
             /// In-place mutation, zero GC allocation, infallible.

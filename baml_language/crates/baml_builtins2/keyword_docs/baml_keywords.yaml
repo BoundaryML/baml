@@ -659,13 +659,13 @@ defer:
     `defer { ... }` registers a block that runs on every exit of the enclosing block — normal completion, `return`, `break`/`continue`, and error unwinding — so it is the standard way to release a resource exactly once on all paths. Several defers in the same scope run in LIFO order: the last one declared runs first. The body reads the live enclosing scope at exit; it is not a closure that captures values at the `defer` site. A `throw` inside the body is allowed, but a `return`/`break`/`continue` that would escape the body is rejected. See `baml describe drop` for the per-instance finalizer that `defer` commonly invokes.
 
 drop:
-  summary: "Finalizer interface `baml.Drop` whose `drop(self)` runs at most once per instance."
+  summary: "Finalizer interface `baml.Drop` whose `drop(last self)` runs at most once per instance."
   syntax: |
     class FileHandle {
       path: string
 
       implements baml.Drop {
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
           baml.fs.remove(self.path) catch_all (e) {
             _ => null,
           };
@@ -673,7 +673,7 @@ drop:
       }
     }
   details: |
-    `baml.Drop` is an in-class-only interface (`//baml:in_class_only`) that opts a class into per-instance finalization. Implementing `baml.Drop` inside a class body registers its `function drop(self) -> void throws never` method as the class's finalizer. It runs at most once per instance — a per-instance latch skips every call after the first — whether invoked explicitly (`value.drop()`), scheduled with `defer`, called generically via `T extends baml.Drop`, or reclaimed by the garbage collector. Because a finalizer cannot propagate errors, handle them internally with a `catch_all` arm, as in `baml.fs.remove(self.path) catch_all (e) { _ => null };`. Classes that do not implement `baml.Drop` are free to declare unrelated methods named `drop(...)` without destructor semantics. See `baml describe defer`.
+    `baml.Drop` is an in-class-only interface (`//baml:in_class_only`) that opts a class into per-instance finalization. Implementing `baml.Drop` inside a class body registers its `function drop(last self) -> void throws never` method as the class's finalizer. It runs at most once per instance — a per-instance latch skips every call after the first — whether invoked explicitly (`value.drop()`), scheduled with `defer`, called generically via `T extends baml.Drop`, or reclaimed by the garbage collector. Because a finalizer cannot propagate errors, handle them internally with a `catch_all` arm, as in `baml.fs.remove(self.path) catch_all (e) { _ => null };`. Classes that do not implement `baml.Drop` are free to declare unrelated methods named `drop(...)` without destructor semantics. See `baml describe defer`.
 
 match:
   summary: "Pattern matching — branches based on the shape or type of a value."

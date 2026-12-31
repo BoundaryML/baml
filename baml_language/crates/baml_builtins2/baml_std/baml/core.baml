@@ -47,7 +47,7 @@ implement<T> Concrete for T {}
 /// class TempFile {
 ///     path: string,
 ///     implements baml.Drop {
-///         function drop(self) -> void throws never {
+///         function drop(last self) -> void throws never {
 ///             baml.fs.remove(self.path) catch_all (_) { _ => null };
 ///         }
 ///     }
@@ -55,7 +55,7 @@ implement<T> Concrete for T {}
 /// ```
 //baml:in_class_only
 interface Drop {
-    function drop(self) -> void throws never;
+    function drop(last self) -> void throws never;
 }
 
 /// The structured value a tagged template literal produces.

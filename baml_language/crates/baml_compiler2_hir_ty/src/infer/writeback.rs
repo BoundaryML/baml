@@ -555,6 +555,7 @@ impl<'db> InferenceContext<'db> {
         // the same coercion `if (0)` does.
         self.decide_deferred_conditions(&mut result);
         self.mismatch_diagnostics(&result, &mut diags);
+        self.lent_for_change_diagnostics(&result, &mut diags);
         // One implicit unit can fail both its join and its expectation; it
         // reports once.
         let mut reported_units: Vec<DiagnosticLocation> = Vec::new();
@@ -564,7 +565,6 @@ impl<'db> InferenceContext<'db> {
         if let Some(body) = body {
             reachability::add_diagnostics(&self, body, &result, &mut diags);
         }
-        self.drop_reference_diagnostics(&result, &mut diags);
         // By anchor for determinism; the check layer re-sorts globally by
         // span.
         let place = |d: &TirDiagnostic| match d.primary {
@@ -852,6 +852,28 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
+    fn lent_for_change_diagnostics(
+        &mut self,
+        result: &WorkingResult<'db>,
+        diags: &mut Vec<TirDiagnostic<'db>>,
+    ) {
+        for (expr, place, lent) in std::mem::take(&mut self.journals.lent_for_change) {
+            // The place's type doesn't fit at all: that is the report.
+            if result.type_mismatches.contains_key(&expr) {
+                continue;
+            }
+            if let Some((place, lent)) = self.failed_provisional_check(&place, &lent) {
+                diags.push(TirDiagnostic::error(
+                    expr,
+                    TirTypeError::LentAsAnotherType {
+                        place: self.materialize_ty(&place),
+                        lent: self.materialize_ty(&lent),
+                    },
+                ));
+            }
+        }
+    }
+
     /// The specific report for a finalized `value` that fails to be an
     /// `interface`, when there is one (rustc's `on_unimplemented`): the
     /// for-desugar's iterability demand, or a value that ALMOST implements
@@ -876,31 +898,6 @@ impl<'db> InferenceContext<'db> {
             value_type: self.materialize_ty(value),
             bound,
         })
-    }
-
-    /// Bans user calls of and references to `baml.Drop.drop` in every
-    /// dispatch form (direct, optional, bound method value, class-static
-    /// UFCS, interface-qualified, generic bound, intermediate path
-    /// segments). The garbage collector's own finalizer dispatch goes
-    /// through no expression.
-    fn drop_reference_diagnostics(
-        &self,
-        result: &WorkingResult<'db>,
-        diags: &mut Vec<TirDiagnostic<'db>>,
-    ) {
-        let members = result
-            .member_resolutions
-            .iter()
-            .map(|(expr, resolution)| (*expr, resolution));
-        let segments = result
-            .path_resolutions
-            .iter()
-            .flat_map(|(expr, path)| path.resolutions().map(|resolution| (*expr, resolution)));
-        for (expr, resolution) in members.chain(segments) {
-            if is_drop_method_resolution(self.db, resolution) {
-                diags.push(TirDiagnostic::error(expr, TirTypeError::ExplicitDropCall));
-            }
-        }
     }
 
     /// `pending` as the user sees it, judged on solved types; `None` when

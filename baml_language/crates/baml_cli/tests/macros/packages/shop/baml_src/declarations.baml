@@ -321,6 +321,13 @@ class Crate {
     }
 }
 
+#[again]
+class Lamp {
+    implements baml.Drop {
+        function drop(last self) -> void throws never {}
+    }
+}
+
 test "a declaration keeps how it holds its values" {
     // Each type says all that the method does.
     own rename: (mut Crate, own string) -> void throws never = Crate.rename;

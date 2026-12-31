@@ -37,6 +37,8 @@ pub(crate) fn lower_generic_params(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldData {
     pub name: Name,
+    /// `mut name: T`: the field can change after construction.
+    pub mutable: bool,
     /// Always present. A field written without a type is reported by the parser and
     /// recovers as [`TypeRefKind::Error`](crate::type_ref::TypeRefKind::Error),
     /// which suppresses follow-on diagnostics while the rest of the declaration still

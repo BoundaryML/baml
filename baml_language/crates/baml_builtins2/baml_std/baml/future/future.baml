@@ -184,7 +184,7 @@ class Panicked {
 /// Cancelling the collector stops the wait; it is not an input outcome. Inputs
 /// remain governed by their own cancellation tokens and task groups.
 function all_settled<T, E>(
-    futures: root.future.Future<T, E>[],
+    own futures: root.future.Future<T, E>[],
 ) -> root.future.Future<
     (root.future.Success<T> | root.future.Failure<E> | root.future.Panicked)[],
     never,
@@ -225,7 +225,7 @@ function all_settled<T, E>(
 ///
 /// Failures are observed in input order, not strictly first-to-fail in
 /// wall-clock time. Panics propagate normally.
-function all<T, E>(futures: root.future.Future<T, E>[]) -> root.future.Future<T[], E> {
+function all<T, E>(own futures: root.future.Future<T, E>[]) -> root.future.Future<T[], E> {
     spawn {
         futures.map((f) -> {
             // `(await f)` is parenthesized so `catch` binds to the await (not to the
@@ -279,7 +279,7 @@ function __await_any<T, E>(futures: root.future.Future<T, E>[]) -> int throws ne
 /// remaining futures are cancelled (JS `Promise.race`). A fast failure from
 /// one input therefore wins the race — use `any` when you want the first
 /// SUCCESS. Racing an empty array never settles (matching JS).
-function race<T, E>(futures: root.future.Future<T, E>[]) -> root.future.Future<T, E> {
+function race<T, E>(own futures: root.future.Future<T, E>[]) -> root.future.Future<T, E> {
     spawn {
         own i = root.future.__await_any(futures);
         futures.map((f) -> { f.cancel() });
@@ -292,7 +292,7 @@ function race<T, E>(futures: root.future.Future<T, E>[]) -> root.future.Future<T
 /// carrying all the errors in input order. Cancelled inputs are skipped (they
 /// neither win nor contribute an error).
 function any<T, Err>(
-    futures: root.future.Future<T, Err>[],
+    own futures: root.future.Future<T, Err>[],
 ) -> root.future.Future<T, root.future.AllFailed<Err>> {
     spawn {
         own winners: T[] = [];

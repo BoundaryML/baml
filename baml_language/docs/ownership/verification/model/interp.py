@@ -709,7 +709,7 @@ class Interp:
             if old.bor: raise Bad('2-owners', e.line, 'a list made of borrows was taken as a value')
             return old
         if n == 'push': v.e.append(self.newslot(args[0], '[]')); return None
-        if n in ('remove', 'pop'):
+        if n in ('remove_at', 'pop'):
             i = args[0] if args else len(v.e) - 1
             if not 0 <= i < len(v.e): raise Jump('throw', 'no such element')
             if v.k: v.k.pop(i)

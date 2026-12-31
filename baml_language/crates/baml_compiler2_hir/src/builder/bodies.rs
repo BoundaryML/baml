@@ -334,7 +334,16 @@ impl BodyWalker<'_, '_> {
 
     fn walk_lambda(&mut self, expr: ast::ExprId, lambda: &ast::LambdaDef) {
         let (body, source_map) = (self.body, self.source_map);
+        let outside = self.builder.current_scope_id();
         self.with_lambda_scope(expr, |this, scope| {
+            // What the list takes belongs to the lambda, read or not.
+            for listed in &lambda.captures {
+                let at = listed.span.start();
+                let index = &this.builder.index;
+                if let Some(binding) = index.visible_binding_at(outside, at, &listed.name) {
+                    this.builder.record_capture(scope, &listed.name, binding);
+                }
+            }
             for param in &lambda.params {
                 this.builder.reject_root_name(&param.name, param.name_span);
                 this.builder.index.scope_bindings[scope.index() as usize]
@@ -360,6 +369,7 @@ impl BodyWalker<'_, '_> {
                 this.builder
                     .body_walker(body, source_map, namespace, captures)
                     .walk_in_current_scope(root);
+                this.capture_for_inner(scope);
             }
         });
     }
@@ -379,23 +389,19 @@ impl BodyWalker<'_, '_> {
             let enclosing = this.lambda.replace(scope);
             this.walk_in_current_scope(template_body);
             this.lambda = enclosing;
-
-            // For the same reason, a lambda around the template must itself
-            // capture whatever the template reads from beyond that lambda.
-            if let Some(enclosing) = enclosing {
-                let at = this.source_map.expr_span(expr).start();
-                let captures = this.builder.index.scope_bindings[scope.index() as usize]
-                    .captures
-                    .clone();
-                for (name, _) in captures {
-                    if let Some(binding) =
-                        this.builder.index.visible_binding_at(enclosing, at, &name)
-                    {
-                        this.builder.record_capture(enclosing, &name, binding);
-                    }
-                }
-            }
+            this.capture_for_inner(scope);
         });
+    }
+
+    /// A lambda around the one of `inner` must itself capture whatever that one
+    /// captures from beyond both.
+    fn capture_for_inner(&mut self, inner: FileScopeId) {
+        if let Some(enclosing) = self.lambda {
+            let captures = &self.builder.index.scope_bindings[inner.index() as usize].captures;
+            for (name, binding) in captures.clone() {
+                self.builder.record_capture(enclosing, &name, binding);
+            }
+        }
     }
 
     /// Record how the path's first segment reads here. A path source wrote

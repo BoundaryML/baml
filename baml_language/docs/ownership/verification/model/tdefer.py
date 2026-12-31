@@ -2,7 +2,7 @@
 import sys
 from fuzz import *
 import interp
-OPEN = 'function open(mut f: Foo) -> Car[] lends mut { mut f } { f.items.push(Car { name: "door" }); defer { log("shut"); f.items.remove(0); } lend f.items }\n'
+OPEN = 'function open(mut f: Foo) -> Car[] lends mut { mut f } { f.items.push(Car { name: "door" }); defer { log("shut"); f.items.remove_at(0); } lend f.items }\n'
 T = {
 'own value': ('function f() -> int[] lends { } { own t = [1]; lend t }\nborrow x = f();\nprint(x);', 1),
 'own value, mut': ('function f() -> int[] lends mut { } { own t = [1]; defer { log("bye"); print(t); } lend t }\nborrow mut x = f();\nx.push(2);\nlog("use");', 1, 'use bye'),
@@ -14,7 +14,7 @@ T = {
 'unnamed': ('function f() -> int[] lends { } { own t = [1]; defer { log("bye"); } lend t }\nprint(f());\nlog("after");', 1, 'bye after'),
 'unnamed, passed on': ('function f() -> int[] lends { } { own t = [1]; defer { log("bye"); } lend t }\nborrow y = smallest(f(), ys);\nlog("use");\nprint(y);', 0),
 'passed through': ('function f() -> int[] lends { } { own t = [1]; defer { log("in"); } lend t }\nfunction g() -> int[] lends { } { defer { log("out"); } borrow x = f(); lend x }\nborrow y = g();\nlog("use");\nprint(y);', 1, 'use in out'),
-'open': (OPEN + 'borrow mut c = open(mut foo);\nlog("use");\nc.remove(0);\ndrop c;\nprint(foo);', 1, 'use shut'),
+'open': (OPEN + 'borrow mut c = open(mut foo);\nlog("use");\nc.remove_at(0);\ndrop c;\nprint(foo);', 1, 'use shut'),
 'open, peek': (OPEN + 'borrow mut c = open(mut foo);\nprint(foo.name);\nprint(c);', 0),
 'defer not in clause': ('function f(mut f: Foo) -> Car[] lends { f.items } { defer { f.items = []; } lend f.items }\nborrow x = f(mut foo);\nborrow y = foo.items;\ndrop x;\nprint(y);', 0),
 'defer reads, not in clause': ('function f(a: int[], b: int[]) -> int[] lends { a } { defer { print(b); } lend a }\nborrow x = f(xs, ys);\ndrop ys;\nprint(x);', 0),

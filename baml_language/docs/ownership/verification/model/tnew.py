@@ -48,13 +48,13 @@ P={
 'list of borrows, element kept':('borrow a = { borrow z = [xs, ys]; borrow b = z[0]; b };\nprint(a);',1),
 'list of borrows, pushed':('borrow z = [xs];\nz.push([1]);',0),
 'list of borrows, for change':('borrow mut z = [xs];',0),
-'list of borrows, mut marks, for change':('borrow mut z = [mut xs, mut ys];\nown a = z.remove(0);',0),
+'list of borrows, mut marks, for change':('borrow mut z = [mut xs, mut ys];\nown a = z.remove_at(0);',0),
 'list of borrows, mut mark, one twice':('borrow z = [mut xs, xs];',0),
 'list of borrows, mut mark, source read':('borrow z = [mut xs];\nprint(xs);\nprint(z);',0),
 'list for change, fresh and own':('borrow mut z = [own xs, [1], ys.clone()];\nz.push([2]);\nz[0].push(3);\nprint(z);',1),
 'list for change, nested borrow':('borrow mut z = [[xs]];',0),
 'list for change, object of borrows':('borrow mut z = [Cursor { items: mut xs, at: 0 }];',0),
-'list for change, in a view':('class T { mut l: int[][] }\nborrow mut t = T { l: [xs] };\nown a = t.l.remove(0);',0),
+'list for change, in a view':('class T { mut l: int[][] }\nborrow mut t = T { l: [xs] };\nown a = t.l.remove_at(0);',0),
 'list of borrows, in an own object':('borrow a = xs;\nclass T { l: int[][] }\nown t = T { l: [a] };',0),
 'loop over a list of borrows':('for (borrow p in [xs, ys]) { print(p, xs); }\nxs.push(1);',1),
 'loop over a list of borrows, source changed':('for (borrow p in [xs, ys]) { xs.push(1); }',0),
@@ -305,7 +305,7 @@ P={
 'closure matches on it':('own f: AnyFunction = () -> |own xs| { match (xs) { own a => { print(a); } } };\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => { drop ys; } }\nprint(ys);',0,1),
 'type arguments left out of a pattern, two fit':('class H<T> { f: T }\nown u: H<() -> void> | H<once () -> void> = H { f: () -> |own xs| { drop xs; } };\nmatch (u) { own H { f } => { f(); f(); } }',0,1),
 'the same, called once':('class H<T> { f: T }\nown u: H<() -> void> | H<once () -> void> = H { f: () -> |own xs| { drop xs; } };\nmatch (u) { own H { f } => { f(); } }',1),
-'element removed by a later argument':('own k = [[1], [2]];\nprint(k[0], k.remove(0));',1),
+'element removed by a later argument':('own k = [[1], [2]];\nprint(k[0], k.remove_at(0));',1),
 }
 bad_=0
 for k,(s,w,*wrong) in P.items():

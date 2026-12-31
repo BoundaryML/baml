@@ -687,7 +687,7 @@ class Checker:
 
     BUILTIN = {
         ('arr', 'length'): ('look', [], ('int',)), ('arr', 'push'): ('mut', [('own', 'T')], ('void',)),
-        ('arr', 'remove'): ('mut', [('look', ('int',))], 'T'), ('arr', 'pop'): ('mut', [], 'T'),
+        ('arr', 'remove_at'): ('mut', [('look', ('int',))], 'T'), ('arr', 'pop'): ('mut', [], 'T'),
         ('arr', 'swap'): ('mut', [('look', ('int',))] * 2, ('void',)), ('arr', 'take_all'): ('mut', [], 'L'),
         ('arr', 'for_each'): ('look', [('look', 'each')], ('void',)), ('arr', 'par_each'): ('look', [('look', ('fn', 'look', (UNK,), UNK))], ('void',)),
         ('Channel', 'sender'): ('look', [], ('Sender',)), ('Sender', 'send'): ('look', [('own', 'T')], ('void',)),

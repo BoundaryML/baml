@@ -240,6 +240,26 @@ pub fn class_field_ty<'db>(
         .map(|(_, ty)| ty.clone())
 }
 
+/// Whether the class declares `field` with `mut`. `false` for a field it
+/// doesn't have.
+pub fn class_field_is_mutable<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassRef<'db>,
+    field: &Name,
+) -> bool {
+    match class {
+        DeclRef::Source(class) => item_data::class_data(db, class)
+            .fields
+            .iter()
+            .any(|declared| declared.name == *field && declared.mutable),
+        DeclRef::External(class) => extern_class_row(db, class)
+            .body
+            .fields()
+            .iter()
+            .any(|(name, _, attrs)| name == field && attrs.mutable),
+    }
+}
+
 pub fn class_generic_params<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassRef<'db>,
@@ -376,6 +396,112 @@ pub fn class_drop_method<'db>(
         .find(|&method| is_named_drop(db, method))
 }
 
+/// `ty` with a name for another type replaced by that type.
+pub fn unfold_alias(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
+    let mut ty = ty.clone();
+    while let Ty::TypeAlias(head) = &ty
+        && let Some(alias) = alias_ref_of(db, head)
+    {
+        ty = alias_value(db, alias);
+    }
+    ty
+}
+
+/// Whether a value of this type is copied silently, because it can't
+/// change. True for a type with an error, which was reported.
+pub fn is_copied(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
+    match unfold_alias(db, ty) {
+        Ty::Int
+        | Ty::Bigint
+        | Ty::Float
+        | Ty::String
+        | Ty::Bool
+        | Ty::Null
+        | Ty::Literal(..)
+        | Ty::Enum(_)
+        | Ty::EnumVariant(..)
+        | Ty::Type
+        | Ty::Never
+        | Ty::Error => true,
+        Ty::Union(members) => members.iter().all(|member| is_copied(db, member)),
+        Ty::Class(..)
+        | Ty::Uint8Array
+        | Ty::Interface(..)
+        | Ty::List(_)
+        | Ty::Map { .. }
+        | Ty::Function { .. }
+        | Ty::Future(..)
+        | Ty::Resource
+        | Ty::PromptAst
+        | Ty::TypeAlias(_)
+        | Ty::TypeVar(_)
+        | Ty::AssociatedTypeProjection { .. }
+        | Ty::Unknown
+        | Ty::Tuple(_) => false,
+    }
+}
+
+/// Whether `class` cleans up after itself.
+pub fn class_has_drop<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassRef<'db>) -> bool {
+    match class {
+        DeclRef::External(class) => extern_class_row(db, class).has_drop,
+        DeclRef::Source(class) => class_drop_method(db, class).is_some(),
+    }
+}
+
+/// Whether something with a `drop` may be in a value of this type, so that the
+/// value has to end when its owner does.
+pub fn may_have_drop(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
+    /// `inside`: the classes and the aliases `ty` is a part of. What the type
+    /// parameters of a class stand for is looked at where they are given.
+    fn may(db: &dyn baml_compiler2_hir::Db, ty: &Ty, inside: &mut Vec<DeclName>) -> bool {
+        match ty {
+            Ty::TypeAlias(head) => {
+                if inside.contains(head) {
+                    return false;
+                }
+                inside.push(head.clone());
+                let found = may(db, &unfold_alias(db, ty), inside);
+                inside.pop();
+                found
+            }
+            Ty::Class(head, args) => {
+                if args.iter().any(|arg| may(db, arg, inside)) {
+                    return true;
+                }
+                let Some(class) = class_ref_of(db, head) else {
+                    return false;
+                };
+                if class_has_drop(db, class) {
+                    return true;
+                }
+                if inside.contains(head) {
+                    return false;
+                }
+                inside.push(head.clone());
+                let fields = class_fields(db, class);
+                let found = fields.iter().any(|(_, ty)| may(db, ty, inside));
+                inside.pop();
+                found
+            }
+            Ty::Union(members) | Ty::Tuple(members) => {
+                members.iter().any(|member| may(db, member, inside))
+            }
+            Ty::List(element) => may(db, element, inside),
+            Ty::Map { key, value } => may(db, key, inside) || may(db, value, inside),
+            Ty::TypeVar(_) => inside.is_empty(),
+            // The result or the error of a task that nobody awaited ends with its
+            // future.
+            Ty::Future(result, error) => may(db, result, inside) || may(db, error, inside),
+            // It may own what it captured.
+            Ty::Function { .. } => true,
+            Ty::Interface(..) | Ty::AssociatedTypeProjection { .. } | Ty::Unknown => true,
+            _ => false,
+        }
+    }
+    may(db, ty, &mut Vec::new())
+}
+
 fn is_named_drop<'db>(db: &'db dyn baml_compiler2_hir::Db, function: FunctionLoc<'db>) -> bool {
     item_data::function_data(db, function).name.as_str() == baml_words::DROP_METHOD
 }
@@ -393,6 +519,22 @@ pub fn is_drop_finalizer<'db>(
     };
     item_data::impl_enclosing_class(db, block)
         .is_some_and(|class| class_drop_method(db, class) == Some(function))
+}
+
+/// Whether `function` is the `drop` of `baml.Drop`: its declaration there, or
+/// a class's own.
+pub fn is_drop_of_interface<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+) -> bool {
+    is_named_drop(db, function)
+        && match item_data::method_owner(db, function) {
+            Some(MethodOwner::Impl(block)) => impl_is_drop(db, DeclRef::Source(block)),
+            Some(MethodOwner::Interface(interface)) => {
+                interface_is_drop(db, DeclRef::Source(interface))
+            }
+            Some(MethodOwner::Class(_)) | None => false,
+        }
 }
 
 pub fn interface_is_drop<'db>(
@@ -947,6 +1089,24 @@ pub fn interface_field_ty<'db>(
             .fields
             .get(index)
             .map(|(_, ty, ..)| ty.clone()),
+    }
+}
+
+/// Whether the interface declares its field `index` with `mut`.
+pub fn interface_field_is_mutable<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    index: usize,
+) -> bool {
+    match interface {
+        DeclRef::Source(interface) => item_data::interface_data(db, interface)
+            .fields
+            .get(index)
+            .is_some_and(|field| field.mutable),
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .fields
+            .get(index)
+            .is_some_and(|(_, _, attrs)| attrs.mutable),
     }
 }
 

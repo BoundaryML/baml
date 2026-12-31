@@ -1,11 +1,15 @@
+mod ends;
+mod lent;
+mod ownership;
+
 use std::{borrow::Cow, collections::HashMap};
 
-use baml_base::Name;
+use baml_base::{Hold, Name};
 use baml_compiler2_hir::loc::DeclRef;
 use baml_compiler2_hir_ty::{
     callable::{
         SelfDispatch, callable_display_name, callable_generic_frame, callable_owner_type,
-        callable_self_dispatch, lang_class_method, lang_function,
+        callable_self_dispatch, lang_class_method, lang_function, takes_a_place,
     },
     extern_loc::{
         ClassRef, EnumRef, ExternFunctionLoc, FunctionRef, InterfaceRef, extern_function_row,
@@ -15,10 +19,15 @@ use baml_compiler2_hir_ty::{
     package_interface::ExportedFunction,
     render::Viewpoint,
 };
+use baml_compiler2_ownership::{At, OwnershipResult, ownership as ownership_of};
 use baml_type::{
     DeclName, ParamTy, PrimitiveType, ResolvedAliases, RuntimeGenericLayout, TypeName,
 };
 
+use self::{
+    ends::Owner,
+    lent::{Lent, LentStart, Origins, PutBack, Step, Tails},
+};
 use crate::{
     BcuLookup, CellId, FuncId, InlineCallee, ModuleInterner,
     builder::MirBuilder,
@@ -62,6 +71,8 @@ enum SwitchOtherwise {
         error_local: Local,
         context_local: Local,
         wildcard_skips_panics: bool,
+        /// Where the clause names the error, or doesn't.
+        binding: AstPatId,
         bindings: CatchBindings,
     },
 }
@@ -85,15 +96,30 @@ struct LoopContext {
     temp_keep_alive_depth: usize,
 }
 
-/// A `defer` body armed in the scope being lowered (BEP-042), with the
-/// handler in force where it was armed. Every copy of the body — the inline
+/// What runs when a block, or a call, ends, whichever way it ends.
+#[derive(Clone)]
+enum Ending {
+    /// The body of a `defer`.
+    Defer(AstExprId),
+    /// What was lent for change goes back to where it came from.
+    PutBack(Box<PutBack>),
+    /// An owner ends, and its value with it.
+    Owner(Owner),
+}
+
+/// An [`Ending`] armed in the scope being lowered (BEP-042), with the
+/// handler in force where it was armed. Every copy of it — the inline
 /// replays at the non-throwing exits and the landing pad — unwinds to that
-/// handler: the pad of the defer armed before it, or the enclosing `catch`.
-/// Never to its own pad, and never to the pad of a defer armed after it.
-#[derive(Clone, Copy)]
-struct ArmedDefer {
-    body: AstExprId,
+/// handler: the pad of the one armed before it, or the enclosing `catch`.
+/// Never to its own pad, and never to the pad of one armed after it.
+#[derive(Clone)]
+struct Armed {
+    ending: Ending,
     unwind: Option<BlockId>,
+    pad: BlockId,
+    landing: Landing,
+    /// How many locals were kept alive when it was armed.
+    keep_alive_depth: usize,
 }
 
 /// A `scope` whose block is being lowered.
@@ -103,18 +129,19 @@ struct OpenScope {
     expr: AstExprId,
     /// The list of the futures of the tasks started in it so far.
     tasks: Local,
+    /// The bodies of those of them that own something.
+    bodies: Option<Local>,
     /// Where the block unwinds to: it cancels the tasks, waits for them and
     /// throws the error on.
     pad: BlockId,
 }
 
 /// What a non-throwing exit runs on its way out of a block.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Cleanup {
-    /// The body of a `defer`.
-    Defer(ArmedDefer),
-    /// The wait for the tasks of a `scope`. It comes after the `defer`s of
-    /// the scope's block, which are armed later.
+    Armed(Armed),
+    /// The wait for the tasks of a `scope`. It comes after what is armed in
+    /// the scope's block, later.
     Scope(OpenScope),
 }
 
@@ -1211,6 +1238,7 @@ struct InterfaceMethodShape {
     frame_len: usize,
 }
 
+#[derive(Clone)]
 struct VirtualFieldTarget {
     receiver: Local,
     field: Name,
@@ -1324,6 +1352,16 @@ struct BodyState {
     /// `replay_defers_to_depth`. Swapped at lambda boundaries so a lambda body
     /// never replays the parent's defers.
     defer_stack: Vec<Cleanup>,
+    /// The depth of `defer_stack` where the block being lowered began.
+    block_start: usize,
+    /// What was lent for change and is not armed yet.
+    lent: Vec<Lent>,
+    /// Where what the call being lowered lends begins.
+    call_lends: Option<LentStart>,
+    /// What the borrow being lowered may borrow, when it stands for a place.
+    tails: Tails,
+    /// Where the value of a scrutinee came from.
+    scrutinee_origins: FxHashMap<Local, Origins>,
     /// Stack of definitely-initialized locals in the current lexical scopes
     /// whose type may hold a `baml.Drop` finalizer. Emitted via
     /// `IntrinsicOp::KeepAlive` on every scope exit so GC stack maps keep the
@@ -1373,6 +1411,11 @@ impl BodyState {
             current_scope,
             current_metadata_scope,
             defer_stack: Vec::new(),
+            block_start: 0,
+            lent: Vec::new(),
+            call_lends: None,
+            tails: Tails::default(),
+            scrutinee_origins: FxHashMap::default(),
             keep_alive_stack: Vec::new(),
             temp_keep_alives: Vec::new(),
             pending_lambdas: Vec::new(),
@@ -1463,6 +1506,8 @@ struct LoweringContext<'a, 'db> {
     // The inference result of the arena `body` holds: it types the expressions being
     // lowered, lambdas within it included.
     inference: &'db crate::inference_provider::InferenceResult<'db>,
+    /// The ownership check of the same arena.
+    ownership: &'db OwnershipResult,
 
     body: Cow<'a, AstExprBody>,
     source_map: Option<&'db AstSourceMap>,
@@ -1776,7 +1821,22 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let coll_ty = self.expr_ty(collection)?;
         let coll_local = self.checked_temp(coll_ty);
         self.lower_expr(collection, Place::local(coll_local))?;
+        self.with_endings(|this| {
+            let taken = this.arm_rest(collection, coll_local);
+            this.lower_loop_over(stmt_id, binding, (collection, coll_local), taken, body)
+        })
+    }
 
+    /// The loop over what is in the local of `collection`. `taken` counts the
+    /// elements it takes, when it owns them.
+    fn lower_loop_over(
+        &mut self,
+        stmt_id: AstStmtId,
+        binding: AstPatId,
+        (collection, coll_local): (AstExprId, Local),
+        taken: Option<Local>,
+        body: AstExprId,
+    ) -> Lowered<()> {
         // Dispatch is by base type: a literal's element is its base's.
         let base = widen_literal_bases(self.tir_expr_type(collection)?);
         let iterable_tn = self.baml_decl("iter", "Iterable");
@@ -1818,6 +1878,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             &Place::local(iter_local),
         )?;
         self.push_keep_alive(iter_local);
+        let passes = self.count_passes(binding, collection)?;
 
         let bb_header = self.builder.create_block();
         let bb_body = self.builder.create_block();
@@ -1858,14 +1919,27 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let Place::Local(elem_local) = self.value_at(Place::local(next_local), elem_ty) else {
             unreachable!("a local's value at a type is a local");
         };
-        self.bind_pattern(elem_local, binding, DefinitionSite::Statement(stmt_id))?;
-        self.push_keep_alive(elem_local);
-        self.push_keep_alive_for_pattern(binding, DefinitionSite::Statement(stmt_id));
+        let site = DefinitionSite::Statement(stmt_id);
+        self.with_endings(|this| {
+            let lent = this.begin_lent();
+            if let Some(passes) = passes {
+                this.note_element(passes, coll_local, elem_local);
+            }
+            this.bind_pattern(elem_local, binding, site)?;
+            this.arm_lent(lent, None);
+            if let Some(taken) = taken {
+                this.count_up(taken);
+            }
+            this.arm_names(binding, site, elem_local)?;
+            this.push_keep_alive(elem_local);
+            this.push_keep_alive_for_pattern(binding, site);
 
-        let body_temp = self.checked_temp(self.expr_ty(body)?);
-        self.lower_expr(body, Place::local(body_temp))?;
+            let body_temp = this.checked_temp(this.expr_ty(body)?);
+            this.lower_expr(body, Place::local(body_temp))?;
 
-        self.pop_temp_keep_alives_to_depth(body_temp_depth);
+            this.pop_temp_keep_alives_to_depth(body_temp_depth);
+            Ok(())
+        })?;
         if !self.builder.is_current_terminated() {
             self.emit_keep_alives_to_depth(body_keep_alive_depth);
             self.builder.goto(bb_header);
@@ -2066,6 +2140,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 runtime_types: std::cell::RefCell::default(),
             },
             inference,
+            ownership: ownership_of(db, owner),
             body: with_bare_value_bases(Cow::Borrowed(body), inference),
             source_map: baml_compiler2_hir::body::body_source_map(db, owner),
             file,
@@ -2160,11 +2235,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// The place holding the value of `binding`: a local, or the value behind
     /// a cell for a captured binding or a capture.
     fn binding_place(&self, binding: BindingId) -> Option<Place> {
-        if let Some(&local) = self.state.binding_locals.get(&binding) {
-            return Some(self.value_place(local));
-        }
-        let capture = *self.state.capture_indices.as_ref()?.get(&binding)?;
-        Some(Place::Deref(CellId::Capture(capture)))
+        let place = match self.state.binding_locals.get(&binding) {
+            Some(&local) => self.value_place(local),
+            None => {
+                let capture = *self.state.capture_indices.as_ref()?.get(&binding)?;
+                Place::Deref(CellId::Capture(capture))
+            }
+        };
+        Some(place)
     }
 
     fn pattern_binding_is_captured(
@@ -2247,16 +2325,35 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// Declare the local for parameter `param_idx` of the function or lambda
     /// being lowered. A captured parameter is celled by the frame preamble
     /// rather than here: the caller has already written its value into the
-    /// slot.
-    fn declare_parameter(&mut self, param_idx: usize, name: &Name, ty: RuntimeTy) -> Local {
+    /// slot. One that is passed as a `baml.sys._Place` gets a local for its
+    /// value in [`Self::take_from_place`].
+    fn declare_parameter(
+        &mut self,
+        param_idx: usize,
+        name: &Name,
+        hold: Hold,
+        ty: RuntimeTy,
+    ) -> Local {
         let binding_id = BindingId::parameter(self.state.current_scope, param_idx);
-        let local = if self.binding_is_captured(binding_id) {
+        let local = if takes_a_place(hold, Some(name)) {
+            let place = self.declare_local(Some(name.clone()), ty);
+            self.state.binding_locals.insert(binding_id, place);
+            place
+        } else {
+            self.declare_value(binding_id, name, ty)
+        };
+        self.push_keep_alive(local);
+        local
+    }
+
+    /// Declares the local for the value of the parameter `binding`.
+    fn declare_value(&mut self, binding: BindingId, name: &Name, ty: RuntimeTy) -> Local {
+        let local = if self.binding_is_captured(binding) {
             self.declare_captured_local(Some(name.clone()), ty)
         } else {
             self.declare_local(Some(name.clone()), ty)
         };
-        self.record_binding(binding_id, local);
-        self.push_keep_alive(local);
+        self.record_binding(binding, local);
         local
     }
 
@@ -2587,7 +2684,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// block and eliminated.
     ///
     /// A body is lowered unwinding to the handler in force where its defer was
-    /// armed (`ArmedDefer`): the pad of the defer armed before it, or the
+    /// armed ([`Armed`]): the pad of the defer armed before it, or the
     /// enclosing `catch` — never its own pad, nor those of the defers armed
     /// after it, which have already run here. So a throw out of a replayed
     /// body runs the remaining (earlier-armed) defers once each, through
@@ -2605,18 +2702,153 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 break;
             }
             match cleanup {
-                Cleanup::Defer(armed) => {
+                Cleanup::Armed(armed) => {
                     self.builder.transition_unwind(armed.unwind);
-                    self.lower_shielded_defer_body(armed.body)?;
+                    self.lower_ending(&armed.ending, false)?;
                 }
                 Cleanup::Scope(scope) => {
                     self.builder.transition_unwind(Some(scope.pad));
                     self.call_scope_function("_scope_join", scope.tasks);
+                    if let Some(bodies) = scope.bodies {
+                        self.end_value(Place::local(bodies));
+                    }
                 }
             }
         }
         self.builder.transition_unwind(exit_unwind);
         Ok(())
+    }
+
+    /// Lowers a test between what was armed since `endings` and the code after
+    /// it, which starts in `passes`. When the test fails, what was armed runs
+    /// on the way to `fails`.
+    fn test_among_endings(
+        &mut self,
+        endings: usize,
+        passes: BlockId,
+        fails: BlockId,
+        test: impl FnOnce(&mut Self, BlockId) -> Lowered<()>,
+    ) -> Lowered<()> {
+        if self.state.defer_stack.len() == endings {
+            return test(self, fails);
+        }
+        self.builder.move_block_here(passes);
+        let leaves = self.builder.create_block();
+        test(self, leaves)?;
+        self.builder.set_current_block(leaves);
+        self.replay_defers_to_depth(endings)?;
+        self.builder.goto(fails);
+        Ok(())
+    }
+
+    /// Makes what follows in the block end with `ending`, whichever way it
+    /// leaves (BEP-042).
+    ///
+    /// The non-throwing exits — fall-through, return, break/continue — run it
+    /// inline ([`Self::replay_defers_to_depth`]). A throw reaches its landing
+    /// pad, which runs it and goes on to the pad of the one armed before it,
+    /// so a throw runs exactly those armed before it.
+    fn arm(&mut self, ending: Ending) {
+        // The pads of a block share one error slot and one
+        // `baml.errors.Context` slot: a throw inside a pad is "during handling
+        // of" the error in flight, and chains onto it.
+        let shared = self.state.defer_stack[self.state.block_start..]
+            .iter()
+            .find_map(|cleanup| match cleanup {
+                Cleanup::Armed(armed) => Some(armed.landing),
+                Cleanup::Scope(_) => None,
+            });
+        let landing = match shared {
+            Some(landing) => landing,
+            None => {
+                // `unknown`: it receives whatever reaches the pad. Only
+                // `rethrow` reads it, which the verifier's rule for compiler
+                // temporaries declared `unknown` allows.
+                let error_local = self.declare_local(None, RuntimeTy::Unknown);
+                let context_ty = self.error_context_ty();
+                Landing {
+                    error_local,
+                    context_local: self.declare_local(None, context_ty),
+                }
+            }
+        };
+        let pad = self.builder.create_handler_block(landing);
+        let unwind = self.builder.unwind();
+        self.builder.transition_unwind(Some(pad));
+        self.state.defer_stack.push(Cleanup::Armed(Armed {
+            ending,
+            unwind,
+            pad,
+            landing,
+            keep_alive_depth: self.state.keep_alive_stack.len(),
+        }));
+    }
+
+    /// Emits the landing pads of what was armed since `block`, out of line, the
+    /// last one first, and forgets them. `keep_alive_depth` is how many locals
+    /// were kept alive where the block began.
+    ///
+    /// A pad only has the locals that were initialized when it was armed, so
+    /// neither it nor its rethrow touches a later one. Expression temporaries
+    /// from before the block do not belong to the pad's unwind context.
+    fn close_armed(&mut self, block: usize, keep_alive_depth: usize) -> Lowered<()> {
+        let armed: Vec<(usize, Armed)> = (block..)
+            .zip(&self.state.defer_stack[block..])
+            .filter_map(|(depth, cleanup)| match cleanup {
+                Cleanup::Armed(armed) => Some((depth, armed.clone())),
+                Cleanup::Scope(_) => None,
+            })
+            .collect();
+        let saved_temps = std::mem::take(&mut self.state.temp_keep_alives);
+        for (index, (depth, this)) in armed.iter().enumerate().rev() {
+            // A `defer` can still give away what was armed before it.
+            self.state.defer_stack.truncate(*depth);
+            self.state.keep_alive_stack.truncate(this.keep_alive_depth);
+            let next_depth = match index.checked_sub(1) {
+                Some(before) => armed[before].1.keep_alive_depth,
+                None => keep_alive_depth,
+            };
+            let out_of_line = self
+                .builder
+                .begin_out_of_line(this.pad, this.unwind, Some(this.pad));
+            self.lower_cleanup_of_error(this.landing, |lowering| {
+                lowering.lower_ending(&this.ending, true)
+            })?;
+            self.pop_temp_keep_alives_to_depth(0);
+            // One that completes normally re-raises the error in flight, to
+            // the handler in force where it was armed. Landing there fills
+            // that handler's error AND context slots, as any throw does. A
+            // rethrow, not a fresh throw, so the cause pre-walk does not chain
+            // the error onto its own context (a self-link).
+            if !self.builder.is_current_terminated() {
+                self.emit_keep_alives_to_depth(next_depth);
+                debug_assert_eq!(
+                    self.builder.unwind(),
+                    this.unwind,
+                    "a pad unwinds to the handler it was armed under"
+                );
+                self.builder.rethrow(
+                    Operand::Copy(Place::Local(this.landing.error_local)),
+                    this.landing.context_local,
+                );
+            }
+            self.builder.end_out_of_line(out_of_line);
+        }
+        self.state.defer_stack.truncate(block);
+        self.state.temp_keep_alives = saved_temps;
+        Ok(())
+    }
+
+    /// Runs `ending`. `fails`: the block is left because of an error.
+    fn lower_ending(&mut self, ending: &Ending, fails: bool) -> Lowered<()> {
+        match ending {
+            Ending::Defer(body) => self.lower_shielded_defer_body(*body),
+            Ending::PutBack(put_back) => self.lower_put_back(put_back),
+            Ending::Owner(owner) => {
+                self.lower_end(owner, fails);
+                Ok(())
+            }
+        }
     }
 
     /// Lower one copy of a `defer` body shielded from cancellation: its
@@ -2679,6 +2911,18 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         if spawns.is_empty() {
             return self.lower_expr(body, dest);
         }
+        self.with_endings(|this| {
+            this.arm_passing();
+            this.lower_scope_with_tasks(expr_id, body, dest)
+        })
+    }
+
+    fn lower_scope_with_tasks(
+        &mut self,
+        expr_id: AstExprId,
+        body: AstExprId,
+        dest: Place,
+    ) -> Lowered<()> {
         let future_ty =
             RuntimeTy::Future(Box::new(RuntimeTy::Unknown), Box::new(RuntimeTy::Unknown));
         let template = self.ty_to_template(&Tir2Ty::from(&future_ty), &[]);
@@ -2686,6 +2930,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let tasks = self.temp(RuntimeTy::List(Box::new(future_ty)));
         self.builder
             .assign(Place::local(tasks), Rvalue::Array(template, Vec::new()));
+        let bodies = self.list_for_bodies();
 
         let outer_unwind = self.builder.unwind();
         let error = self.declare_local(None, RuntimeTy::Unknown);
@@ -2700,6 +2945,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.state.defer_stack.push(Cleanup::Scope(OpenScope {
             expr: expr_id,
             tasks,
+            bodies,
             pad,
         }));
 
@@ -2708,6 +2954,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let body_ty = self.expr_ty(body)?;
         let value = self.checked_temp(body_ty.clone());
         self.lower_expr(body, Place::local(value))?;
+        self.note_passing(body, &Place::local(value), self.state.block_start);
         if !self.builder.is_current_terminated() {
             self.replay_defers_to_depth(depth)?;
         }
@@ -2720,6 +2967,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let saved_temps = std::mem::take(&mut self.state.temp_keep_alives);
         let out_of_line = self.builder.begin_out_of_line(pad, outer_unwind, Some(pad));
         self.shielded(|this| this.call_scope_function("_scope_abandon", tasks));
+        if let Some(bodies) = bodies {
+            self.end_value(Place::local(bodies));
+        }
         self.builder
             .rethrow(Operand::Copy(Place::Local(error)), context);
         self.builder.end_out_of_line(out_of_line);
@@ -2740,19 +2990,23 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     AstExpr::Scope { spawns, .. } if spawns.contains(&spawn) => Some(scope.tasks),
                     _ => None,
                 },
-                Cleanup::Defer(_) => None,
+                Cleanup::Armed(_) => None,
             });
         let Some(tasks) = tasks else {
             return;
         };
+        self.push_to_list(tasks, future);
+    }
+
+    fn push_to_list(&mut self, list: Local, item: &Place) {
         let length = self.temp(RuntimeTy::Int);
         self.builder.assign(
             Place::local(length),
             Rvalue::Heap {
                 op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
                 args: vec![
-                    Operand::Copy(Place::Local(tasks)),
-                    Operand::Copy(future.clone()),
+                    Operand::Copy(Place::Local(list)),
+                    Operand::Copy(item.clone()),
                 ],
             },
         );
@@ -3697,16 +3951,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         let mut takes_never = false;
         for (param_idx, param) in signature.params.iter().enumerate() {
-            let param_ty = self.convert_tir_ty_for_runtime(&param.ty);
-            takes_never |= matches!(param_ty, RuntimeTy::Never);
+            let param_ty = self.parameter_type(Some(&param.name), param.hold, &param.ty);
+            takes_never |= matches!(param.ty, Tir2Ty::Never);
             if parameter_defaults.param_default(param_idx).is_some() {
                 let local = self.declare_maybe_omitted(param_ty);
-                self.state.binding_locals.insert(
-                    BindingId::parameter(self.state.current_scope, param_idx),
-                    local,
-                );
+                let binding = BindingId::parameter(self.state.current_scope, param_idx);
+                self.state.binding_locals.insert(binding, local);
             } else {
-                self.declare_parameter(param_idx, &param.name, param_ty);
+                self.declare_parameter(param_idx, &param.name, param.hold, param_ty);
             }
             if param.name.as_str() == "self" {
                 self.self_binding = Some(BindingId::parameter(self.state.current_scope, param_idx));
@@ -3763,16 +4015,23 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.never_entered();
         }
 
-        self.lower_default_parameter_prologue(func_data, parameter_defaults)?;
-        self.lower_trace_hook_prologue(func_loc)?;
-        self.lower_drop_guard_prologue(func_loc, ret);
-
-        let root_expr = self.body.root_expr;
-        if let Some(root) = root_expr {
-            self.lower_expr(root, Place::local(ret))?;
-        } else {
-            self.assign_constant(Place::local(ret), Constant::Null);
-        }
+        self.with_endings(|this| {
+            for (index, param) in signature.params.iter().enumerate() {
+                if parameter_defaults.param_default(index).is_none() {
+                    this.take_from_place(index, &param.name, param.hold, &param.ty);
+                    this.arm_parameter(index);
+                }
+            }
+            this.lower_default_parameter_prologue(signature, func_data, parameter_defaults)?;
+            this.lower_trace_hook_prologue(func_loc)?;
+            this.lower_drop_guard_prologue(func_loc, ret);
+            if let Some(root) = this.body.root_expr {
+                this.lower_expr(root, Place::local(ret))?;
+            } else {
+                this.assign_constant(Place::local(ret), Constant::Null);
+            }
+            Ok(())
+        })?;
 
         self.close_body(self.state.current_scope, None);
         let callee = self.builder.callee().clone();
@@ -3929,9 +4188,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 HookArgument::Default => Operand::Constant(Constant::OmittedArg),
                 HookArgument::Settings => Operand::copy_local(settings),
                 HookArgument::Target(index) => {
-                    let local = self.state.binding_locals
-                        [&BindingId::parameter(self.state.current_scope, *index)];
-                    Operand::Copy(self.value_place(local))
+                    let binding = BindingId::parameter(self.state.current_scope, *index);
+                    let Some(place) = self.binding_place(binding) else {
+                        unreachable!("every parameter is declared before the hooks")
+                    };
+                    Operand::Copy(place)
                 }
             });
         }
@@ -4006,8 +4267,19 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
+    /// Whether the call left out the argument in `param`.
+    fn is_omitted(&mut self, param: Local) -> Local {
+        let is_omitted = self.temp(RuntimeTy::Bool);
+        self.builder.assign(
+            Place::local(is_omitted),
+            Rvalue::IsOmitted(Place::local(param)),
+        );
+        is_omitted
+    }
+
     fn lower_default_parameter_prologue(
         &mut self,
+        signature: &baml_compiler2_hir_ty::lower::FunctionSignature,
         func_data: &baml_compiler2_hir::item_data::FunctionData,
         parameter_defaults: &'db baml_compiler2_hir::signature::FunctionParameterDefaults,
     ) -> Lowered<()> {
@@ -4015,9 +4287,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return Ok(());
         }
         // The defaults share an arena of their own.
-        let inference = self.tables.parameter_defaults().ok_or_else(|| {
-            self.internal_error_here("a parameter default in an owner with no parameters")
-        })?;
+        let (Some(inference), Some(function)) = (self.tables.parameter_defaults(), self.func_loc)
+        else {
+            return Err(
+                self.internal_error_here("a parameter default in an owner with no parameters")
+            );
+        };
         let defaults = &parameter_defaults.defaults;
         let saved_body = std::mem::replace(
             &mut self.body,
@@ -4029,6 +4304,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             MetadataScope::ParameterDefault(self.state.current_scope),
         );
         let saved_inference = std::mem::replace(&mut self.inference, inference);
+        let with_default: Vec<usize> = (0..func_data.params.len())
+            .filter(|&index| parameter_defaults.param_default(index).is_some())
+            .collect();
+        let waiting = self.arm_arguments(&with_default);
+        let saved_ownership = std::mem::replace(
+            &mut self.ownership,
+            ownership_of(self.db, BodyOwnerId::ParameterDefaults(function)),
+        );
 
         for (index, param) in func_data.params.iter().enumerate() {
             let Some(default_ref) = parameter_defaults.param_default(index) else {
@@ -4040,31 +4323,32 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 unreachable!("every parameter is declared before the prologue")
             };
             let ty = self.local_decl_ty(param_local);
-            let value = if self.binding_is_captured(binding) {
-                self.declare_captured_local(Some(param.name.clone()), ty)
-            } else {
+            let is_place = takes_a_place(param.hold, Some(&param.name));
+            let value = if is_place {
                 self.declare_local(Some(param.name.clone()), ty)
+            } else {
+                self.declare_value(binding, &param.name, ty)
             };
-            self.record_binding(binding, value);
 
-            let test_local = self.temp(RuntimeTy::Bool);
-            self.builder.assign(
-                Place::local(test_local),
-                Rvalue::IsOmitted(Place::local(param_local)),
-            );
+            let is_omitted = self.is_omitted(param_local);
 
             let default_block = self.builder.create_block();
             let passed_block = self.builder.create_block();
             let next_block = self.builder.create_block();
-            self.builder.branch(
-                Operand::Copy(Place::local(test_local)),
-                default_block,
-                passed_block,
-            );
+            self.builder
+                .branch(Operand::copy_local(is_omitted), default_block, passed_block);
 
             self.builder.set_current_block(default_block);
             let value_place = self.value_place(value);
-            self.with_temp_scope(|this| this.lower_expr(default_ref.expr(), value_place.clone()))?;
+            self.with_temp_scope(|this| {
+                if !is_place {
+                    return this.lower_expr(default_ref.expr(), value_place.clone());
+                }
+                let default = this.lower_to_operand(default_ref.expr())?;
+                let ty = this.tir_expr_type(default_ref.expr())?;
+                this.make_place(value_place.clone(), default, ty);
+                Ok(())
+            })?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(next_block);
             }
@@ -4076,9 +4360,23 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
             self.builder.set_current_block(next_block);
             self.push_keep_alive(value);
+            if is_place {
+                self.state.binding_locals.insert(binding, value);
+            }
+            // These are about the body of the function.
+            let of_defaults = std::mem::replace(&mut self.ownership, saved_ownership);
+            if is_place {
+                self.take_from_place(index, &param.name, param.hold, &signature.params[index].ty);
+            }
+            self.arm_parameter(index);
+            self.ownership = of_defaults;
+            if let Some((_, waits)) = waiting.iter().find(|(param, _)| *param == index) {
+                self.assign_constant(Place::local(*waits), Constant::Bool(false));
+            }
         }
 
         self.inference = saved_inference;
+        self.ownership = saved_ownership;
         self.state.current_metadata_scope = saved_metadata_scope;
         self.source_map = saved_source_map;
         self.body = saved_body;
@@ -4197,7 +4495,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         &mut self,
         func_def: &baml_compiler2_ast::LambdaDef,
         expr_id: AstExprId,
-        dest: Place,
+        dest: &Place,
     ) -> Lowered<()> {
         let lambda_callee = InlineCallee::Synthetic {
             parent: Box::new(self.builder.callee().clone()),
@@ -4274,11 +4572,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let mut takes_never = false;
         for (param_idx, param) in func_def.params.iter().enumerate() {
             let tir_ty = &param_types[param_idx].ty;
-            let param_ty = self.convert_tir_ty_for_runtime(tir_ty);
+            let hold = param_types[param_idx].hold;
+            let param_ty = self.parameter_type(Some(&param.name), hold, tir_ty);
             sig_param_types.push(sig_template(self, tir_ty));
             sig_display_param_types.push(tir_ty.render_with(&self.display_viewpoint()));
-            takes_never |= matches!(param_ty, RuntimeTy::Never);
-            self.declare_parameter(param_idx, &param.name, param_ty);
+            takes_never |= matches!(tir_ty, Tir2Ty::Never);
+            self.declare_parameter(param_idx, &param.name, hold, param_ty);
         }
         let sig_throws_type = sig_template(self, &throws_type);
 
@@ -4286,7 +4585,17 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         if takes_never {
             self.never_entered();
         }
-        self.lower_expr(lambda_root, Place::local(ret))?;
+        let is_task = func_def.kind == baml_compiler2_ast::LambdaKind::Spawn;
+        let once = is_task || call == baml_type::CallKind::Once;
+        self.with_endings(|this| {
+            this.open_captures(expr_id, &closure.captures, once);
+            for (param_idx, param) in func_def.params.iter().enumerate() {
+                let taken = &param_types[param_idx];
+                this.take_from_place(param_idx, &param.name, taken.hold, &taken.ty);
+                this.arm_parameter(param_idx);
+            }
+            this.lower_expr(lambda_root, Place::local(ret))
+        })?;
 
         let closure = self.exit_closure(closure, expr_id, None, |this, lambda_mir| {
             let param_types = sig_param_types
@@ -4316,7 +4625,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 throws_type,
             });
         });
-        self.builder.assign(dest, closure?);
+        self.builder.assign(dest.clone(), closure?);
+        if is_task {
+            self.keep_task_body(expr_id, dest);
+        }
         Ok(())
     }
 
@@ -4414,7 +4726,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         let mut capture_operands: Vec<Operand> = Vec::with_capacity(extended_captures.len());
         for (_, binding_id) in &extended_captures {
-            if let Some(&local) = self.state.binding_locals.get(binding_id) {
+            if let Some(own) = self.capture_value(expr_id, *binding_id)? {
+                capture_operands.push(Operand::Copy(Place::Local(own)));
+            } else if let Some(&local) = self.state.binding_locals.get(binding_id) {
                 if !self.builder.local_decl(local).is_captured {
                     return Err(self.internal_error(
                         &format!("closure captures {local}, which was not declared captured"),
@@ -4746,68 +5060,22 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         let type_binding_scope_start = self.scoped_type_binding_params.len();
         let defer_depth = self.state.defer_stack.len();
+        let outer_start = std::mem::replace(&mut self.state.block_start, defer_depth);
         let keep_alive_depth = self.state.keep_alive_stack.len();
         let incoming_unwind = self.builder.unwind();
 
-        // BEP-042 Stage 2: a defer must also run when an exception propagates
-        // out of a *call* inside the block. Each defer makes the rest of the
-        // block unwind to a landing pad that replays that defer, then
-        // cascades to the next-outer pad / enclosing handler; a throw thus
-        // runs exactly the defers armed before it. The non-throwing exits —
-        // fall-through, return, break/continue — run the defers inline via
-        // `replay_defers_to_depth`, each unwinding to the handler in force
-        // where it was armed, so those copies never reach their own pad.
-        // (landing-pad block, the defer, keep_alive_stack depth when armed)
-        let mut defer_pads: Vec<(BlockId, ArmedDefer, usize)> = Vec::new();
-        let mut shared_error: Option<Local> = None;
-        // BEP-042 cause chain: a throw inside a defer pad — a sibling defer that
-        // throws while the scope is already unwinding — is "during handling of"
-        // the in-flight error. All pads in this block share one baml.errors.Context
-        // slot; the throw funnel materializes the in-flight error into it when
-        // an error reaches a pad, and the next sibling defer's throw chains onto
-        // it. Lazily declared alongside `shared_error`.
-        let mut shared_ctx: Option<Local> = None;
-
+        let is_defer = |&stmt: &AstStmtId| matches!(self.body.stmts[stmt], AstStmt::Defer { .. });
+        if stmts.iter().any(is_defer) {
+            self.arm_passing();
+        }
         for &stmt_id in stmts {
-            let defer_body = match &self.body.stmts[stmt_id] {
-                AstStmt::Defer { body } => Some(*body),
-                _ => None,
-            };
-            match defer_body {
-                Some(body) => {
-                    // The error local stays `unknown`: it receives whatever
-                    // reaches the pad, and the checker records no throws
-                    // type for the region a defer protects. Only `rethrow`
-                    // reads it, which the verifier's rule for compiler
-                    // temporaries declared `unknown` allows.
-                    let error_local = *shared_error
-                        .get_or_insert_with(|| self.declare_local(None, RuntimeTy::Unknown));
-                    let context_ty = self.error_context_ty();
-                    let ctx_local =
-                        *shared_ctx.get_or_insert_with(|| self.declare_local(None, context_ty));
-                    // The pad unwinds to the handler in force here — the
-                    // previous pad or the enclosing catch — never to itself.
-                    // `ctx_local` receives the in-flight error's
-                    // baml.errors.Context so a sibling defer that throws while
-                    // unwinding chains onto it (BEP-042 cause chain).
-                    let pad = self.builder.create_handler_block(Landing {
-                        error_local,
-                        context_local: ctx_local,
-                    });
-                    let armed = ArmedDefer {
-                        body,
-                        unwind: self.builder.unwind(),
-                    };
-                    self.builder.transition_unwind(Some(pad));
-                    self.state.defer_stack.push(Cleanup::Defer(armed));
-                    defer_pads.push((pad, armed, self.state.keep_alive_stack.len()));
-                }
-                None => {
-                    self.lower_stmt(stmt_id)?;
-                    if self.builder.is_current_terminated() {
-                        break;
-                    }
-                }
+            if let AstStmt::Defer { body } = self.body.stmts[stmt_id] {
+                self.arm(Ending::Defer(body));
+                continue;
+            }
+            self.lower_stmt(stmt_id)?;
+            if self.builder.is_current_terminated() {
+                break;
             }
         }
 
@@ -4816,7 +5084,8 @@ impl LoweringContext<'_, '_> {
             match tail_expr {
                 Some(tail) => {
                     let tail_temp_depth = self.state.temp_keep_alives.len();
-                    self.lower_expr(tail, dest)?;
+                    self.lower_expr(tail, dest.clone())?;
+                    self.note_passing(tail, &dest, defer_depth);
                     self.pop_temp_keep_alives_to_depth(tail_temp_depth);
                 }
                 // A block the checker typed `never` (it ends in a loop that
@@ -4842,59 +5111,9 @@ impl LoweringContext<'_, '_> {
             self.emit_keep_alives_to_depth(keep_alive_depth);
         }
 
+        self.state.block_start = outer_start;
         self.builder.transition_unwind(incoming_unwind);
-
-        // Emit the landing pads out of line (reached via the exception table).
-        // Reverse order so the innermost (last-armed) pad is laid out first.
-        // Each pad only has the locals that were already initialized when that
-        // `defer` was armed; truncating `keep_alive_stack` to each pad's depth
-        // ensures neither its body nor its rethrow touches locals declared
-        // after the `defer`. Expression temporaries from before the block do
-        // not belong to the pad's unwind context, so swap `temp_keep_alives`
-        // out while lowering pads.
-        let saved_temps = std::mem::take(&mut self.state.temp_keep_alives);
-        for (pad_idx, &(pad, armed, pad_keep_alive_depth)) in defer_pads.iter().enumerate().rev() {
-            self.state.keep_alive_stack.truncate(pad_keep_alive_depth);
-            let next_depth = if pad_idx == 0 {
-                keep_alive_depth
-            } else {
-                defer_pads[pad_idx - 1].2
-            };
-            // The pad body unwinds to the handler in force where its defer
-            // was armed (see `replay_defers_to_depth`) and is its own handler
-            // body: a throw inside it is "during handling of" the in-flight
-            // error.
-            let out_of_line = self.builder.begin_out_of_line(pad, armed.unwind, Some(pad));
-            self.lower_shielded_defer_body(armed.body)?;
-            self.pop_temp_keep_alives_to_depth(0);
-            // A body that completes normally re-raises the in-flight error.
-            // This block unwinds to the handler in force where the defer was
-            // armed — an enclosing pad or `catch` in this function, or the
-            // caller — and landing there fills that handler's error AND
-            // context slots, as any throw does. Jumping to an enclosing
-            // handler directly would have to write both by hand; leaving the
-            // context unwritten made a same-function `catch (e, ctx)` read an
-            // uninitialized `ctx`, and an enclosing pad lose the error's cause
-            // chain. A rethrow, not a fresh throw, so the cause pre-walk does
-            // not chain the error onto its own context (a self-link).
-            if !self.builder.is_current_terminated() {
-                self.emit_keep_alives_to_depth(next_depth);
-                let error = shared_error.expect("a defer pad implies a shared error local exists");
-                let context =
-                    shared_ctx.expect("a defer pad implies a shared context local exists");
-                debug_assert_eq!(
-                    self.builder.unwind(),
-                    armed.unwind,
-                    "a pad's cascade unwinds to the handler its defer was armed under"
-                );
-                self.builder
-                    .rethrow(Operand::Copy(Place::Local(error)), context);
-            }
-            self.builder.end_out_of_line(out_of_line);
-        }
-        self.state.temp_keep_alives = saved_temps;
-
-        self.state.defer_stack.truncate(defer_depth);
+        self.close_armed(defer_depth, keep_alive_depth)?;
         self.state.keep_alive_stack.truncate(keep_alive_depth);
         self.scoped_type_binding_params
             .truncate(type_binding_scope_start);
@@ -4902,6 +5121,27 @@ impl LoweringContext<'_, '_> {
     }
 
     fn lower_expr(&mut self, expr_id: AstExprId, dest: Place) -> Lowered<()> {
+        if self.names_changing_method(expr_id) {
+            return self.lower_changing_method(expr_id, dest);
+        }
+        self.in_frame(At::Expr(expr_id), |this| {
+            if !this.is_noted(expr_id) {
+                return this.lower_expr_unnoted(expr_id, dest);
+            }
+            let value = Place::local(this.checked_temp(this.expr_ty(expr_id)?));
+            this.lower_expr_unnoted(expr_id, value.clone())?;
+            this.note_made(expr_id, Operand::Copy(value.clone()));
+            if !this.builder.is_current_terminated() {
+                this.assign_operand(dest, Operand::Copy(value));
+            }
+            Ok(())
+        })
+    }
+
+    fn lower_expr_unnoted(&mut self, expr_id: AstExprId, dest: Place) -> Lowered<()> {
+        if self.state.tails.lends(expr_id) {
+            return self.lower_tail(expr_id, dest);
+        }
         if let Some(&value) = self.state.evaluated.get(&self.expr_metadata_key(expr_id)) {
             self.assign_operand(dest, Operand::Copy(Place::local(value)));
             return Ok(());
@@ -5191,6 +5431,7 @@ impl LoweringContext<'_, '_> {
                 let element_ty = self.array_element_template(expr_id)?;
                 let bcu_element_ty = self.intern_template(&element_ty);
                 if leading == elements.len() {
+                    self.hand_over(elements.iter().map(|element| element.expr()));
                     self.builder
                         .assign(dest, Rvalue::Array(bcu_element_ty, operands));
                 } else {
@@ -5201,6 +5442,7 @@ impl LoweringContext<'_, '_> {
                         &elements[leading..],
                         dest,
                     )?;
+                    self.hand_over(elements.iter().map(|element| element.expr()));
                 }
             }
 
@@ -5209,6 +5451,7 @@ impl LoweringContext<'_, '_> {
                     .iter()
                     .map(|&e| self.lower_to_operand(e))
                     .collect::<Lowered<Vec<_>>>()?;
+                self.hand_over(elements.iter().copied());
                 let element_templates = self
                     .tuple_element_templates(expr_id, fields.len())?
                     .iter()
@@ -5229,29 +5472,30 @@ impl LoweringContext<'_, '_> {
                 let bcu_value_ty = self.intern_template(&value_ty);
                 let map_ty = self.expr_ty(expr_id)?;
                 let map = Place::local(self.checked_temp(map_ty));
+                let overwrites = self.ownership.ends.overwritten.contains(&expr_id);
                 self.builder.assign(
                     map.clone(),
                     Rvalue::Map(bcu_key_ty, bcu_value_ty, Vec::new()),
                 );
-                for member in members {
+                for member in &members {
                     match member {
                         AstMapMember::Entry(entry) => {
                             let key = self.lower_to_operand(entry.key)?;
                             let value = self.lower_to_operand(entry.value)?;
-                            self.emit_map_call(
-                                Operand::Copy(map.clone()),
-                                key,
-                                IndexAccess::Store(value),
-                            )?;
+                            self.emit_map_entry(&map, key, value, overwrites)?;
                         }
-                        AstMapMember::Spread(operand) => {
+                        &AstMapMember::Spread(operand) => {
                             let operand_ty = self.expr_ty(operand)?;
                             let source = self.temp(operand_ty);
                             self.lower_expr(operand, Place::local(source))?;
-                            self.emit_map_spread(&map, source)?;
+                            self.emit_map_spread(&map, source, overwrites)?;
                         }
                     }
                 }
+                self.hand_over(members.iter().flat_map(|member| match member {
+                    AstMapMember::Entry(entry) => vec![entry.key, entry.value],
+                    AstMapMember::Spread(from) => vec![*from],
+                }));
                 self.assign_operand(dest, Operand::Copy(map));
             }
 
@@ -5353,7 +5597,7 @@ impl LoweringContext<'_, '_> {
             AstExpr::Return { value } => self.lower_return(value)?,
 
             AstExpr::Lambda(func_def) => {
-                self.lower_lambda(&func_def, expr_id, dest)?;
+                self.lower_lambda(&func_def, expr_id, &dest)?;
             }
 
             AstExpr::OptionalChain { expr } => {
@@ -5376,9 +5620,7 @@ impl LoweringContext<'_, '_> {
                 }
             },
 
-            AstExpr::BindingLifetime { .. } => {
-                return Err(self.internal_error("a binding's lifetime has no answer", expr_id));
-            }
+            AstExpr::BindingLifetime { .. } => self.lower_binding_lifetime(expr_id, dest)?,
 
             AstExpr::Await { future } => {
                 self.lower_await(expr_id, future, dest)?;
@@ -5393,7 +5635,10 @@ impl LoweringContext<'_, '_> {
         self.emit_temp_keep_alives_to_depth(0);
         self.emit_keep_alives_to_depth(0);
         match self.caught_error_context(&value) {
-            Some(context) => self.builder.rethrow(value, context),
+            Some(context) => {
+                self.throws_on(context);
+                self.builder.rethrow(value, context);
+            }
             None => self.builder.throw(value),
         }
     }
@@ -5422,10 +5667,14 @@ impl LoweringContext<'_, '_> {
 
         let (await_dest, projection) =
             self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
-        let resume = self.builder.create_block();
-        self.builder
-            .await_(future_place, await_dest.clone(), resume);
-        self.builder.set_current_block(resume);
+        self.with_endings(|this| {
+            this.arm_awaited(future, future_local);
+            let resume = this.builder.create_block();
+            this.builder
+                .await_(future_place, await_dest.clone(), resume);
+            this.builder.set_current_block(resume);
+            Ok(())
+        })?;
         self.store_call_result(await_dest, projection);
         Ok(())
     }
@@ -6913,11 +7162,22 @@ impl<'db> LoweringContext<'_, 'db> {
         let provided_args: Vec<_> = plan.provided_args().collect();
         let trace_arg = self.call_trace_arg(expr_id);
         let mut lowered_args: FxHashMap<AstExprId, Operand> = FxHashMap::default();
+        let mut lent = Vec::new();
         for &arg in args {
             if provided_args.contains(&arg) || trace_arg == Some(arg) {
-                lowered_args.insert(arg, self.lower_to_operand(arg)?);
+                if let Some(origin) = self.lent_origin(arg)? {
+                    lent.push((arg, origin));
+                    continue;
+                }
+                let value = self.lower_to_operand(arg)?;
+                lowered_args.insert(arg, self.lent_value(arg, value));
             }
         }
+        for (arg, origin) in lent {
+            lowered_args.insert(arg, self.lower_lent_place(arg, origin)?);
+        }
+        self.hand_over_to_call(expr_id, args);
+        self.arm_lent_to_call();
 
         let mut operands = plan
             .bindings
@@ -7075,6 +7335,20 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 
     fn lower_call_with_callee(
+        &mut self,
+        expr_id: AstExprId,
+        callee: AstExprId,
+        callee_expr: &AstExpr,
+        args: &[AstExprId],
+        dest: Place,
+    ) -> Lowered<()> {
+        self.with_call_lends(|this| {
+            this.take_receiver(callee);
+            this.lower_call_into(expr_id, callee, callee_expr, args, dest)
+        })
+    }
+
+    fn lower_call_into(
         &mut self,
         expr_id: AstExprId,
         callee: AstExprId,
@@ -7821,120 +8095,124 @@ impl<'db> LoweringContext<'_, 'db> {
             return Ok(None);
         };
 
-        let ordinal = self.synthetic_ordinals.next(SyntheticKind::Lambda);
-        let lambda_callee = InlineCallee::Synthetic {
+        let thunk = match kind {
+            CallSiteBuiltinThunk::Spawn => {
+                self.forwarding_closure(expr_id, &[], |_, builder, params, ret| {
+                    let done = builder.create_block();
+                    let plan = Operand::copy_local(params[0].1);
+                    builder.spawn(plan, Place::local(ret), done);
+                    builder.set_current_block(done);
+                })?
+            }
+        };
+        Ok(Some(thunk))
+    }
+
+    /// A closure of the type of `expr_id` whose body is what `emit` writes,
+    /// given the locals of its parameters, with the names of the optional ones,
+    /// and of its result.
+    fn forwarding_closure(
+        &mut self,
+        expr_id: AstExprId,
+        captures: &[Local],
+        emit: impl FnOnce(&mut Self, &mut MirBuilder, &[(Option<Name>, Local)], Local),
+    ) -> Lowered<Rvalue> {
+        let Tir2Ty::Function {
+            call,
+            params,
+            ret: returns,
+            lends,
+            throws,
+        } = self.tir_expr_type(expr_id)?.clone()
+        else {
+            return Err(self.internal_error("the checker typed a function as none", expr_id));
+        };
+        let callee = InlineCallee::Synthetic {
             parent: Box::new(self.builder.callee().clone()),
             kind: SyntheticKind::Lambda,
-            ordinal,
+            ordinal: self.synthetic_ordinals.next(SyntheticKind::Lambda),
         };
-        let span = self
-            .span_for_expr(expr_id)
-            .and_then(|s| self.interner.intern_span(s));
+        let mut builder = MirBuilder::new(callee.clone(), params.len());
+        if let Some(span) = self.span_for_expr(expr_id)
+            && let Some(span) = self.interner.intern_span(span)
+        {
+            builder.set_span(span);
+        }
+        for (index, &capture) in captures.iter().enumerate() {
+            let ty = self.local_decl_ty(capture);
+            builder.declare_capture(index, Some(self.interner.intern_runtime_ty(&ty)));
+        }
+
         let generic_params = self.enclosing_generic_params();
-        let thunk_builder = |arity| {
-            let mut b = MirBuilder::new(lambda_callee.clone(), arity);
-            if let Some(s) = span {
-                b.set_span(s);
-            }
-            b
+        let template = |this: &mut Self, ty: &Tir2Ty| {
+            this.interner
+                .intern_template(&this.ty_to_template(ty, &generic_params))
         };
+        let result_ty = self.convert_tir_ty_for_runtime(&returns);
+        let result = builder.declare_local(None, self.interner.intern_runtime_ty(&result_ty));
+        let locals: Vec<(Option<Name>, Local)> = params
+            .iter()
+            .map(|param| {
+                let ty = self.parameter_type(None, param.hold, &param.ty);
+                let ty = self.interner.intern_runtime_ty(&ty);
+                if param.mode == baml_type::FunctionParamMode::Optional {
+                    return (param.name.clone(), builder.declare_maybe_omitted(ty));
+                }
+                let name = param.name.clone().unwrap_or_else(|| Name::new("value"));
+                (None, builder.declare_local(Some(name), ty))
+            })
+            .collect();
+        let entry = builder.create_block();
+        builder.set_current_block(entry);
+        emit(self, &mut builder, &locals, result);
+        builder.return_();
 
-        let (
-            mut lambda_mir,
-            sig_param_names,
-            sig_param_has_default,
-            sig_param_types,
-            sig_return_type,
-            sig_display_param_types,
-            sig_display_return_type,
-        ) = match kind {
-            CallSiteBuiltinThunk::Spawn => {
-                let Tir2Ty::Function { params, ret, .. } = self.tir_expr_type(expr_id)? else {
-                    return Err(self.internal_error(
-                        "the checker typed a builtin function item as no function",
-                        expr_id,
-                    ));
-                };
-                let [plan_param] = &params[..] else {
-                    return Err(self.internal_error(
-                        "the checker typed `spawn` with other than one parameter",
-                        expr_id,
-                    ));
-                };
-                let plan_tir = plan_param.ty.clone();
-                let plan_rt = self.convert_tir_ty_for_runtime(&plan_tir);
-                let (ret_tir, ret_rt) =
-                    (ret.as_ref().clone(), self.convert_tir_ty_for_runtime(ret));
-                let plan_bcu = self.interner.intern_runtime_ty(&plan_rt);
-                let ret_bcu = self.interner.intern_runtime_ty(&ret_rt);
-                let plan_tmpl_decl = self.ty_to_template(&plan_tir, &generic_params);
-                let plan_tmpl = self.interner.intern_template(&plan_tmpl_decl);
-                let ret_tmpl_decl = self.ty_to_template(&ret_tir, &generic_params);
-                let ret_tmpl = self.interner.intern_template(&ret_tmpl_decl);
-                let plan_display = plan_tir.render_with(&self.display_viewpoint());
-                let ret_display = ret_tir.render_with(&self.display_viewpoint());
-
-                let mut b = thunk_builder(1);
-                let ret = b.declare_local(None, ret_bcu);
-                let p_plan = b.declare_local(Some(Name::new("plan")), plan_bcu);
-
-                let bb_entry = b.create_block();
-                let bb_done = b.create_block();
-                b.set_current_block(bb_entry);
-                b.spawn(
-                    Operand::Copy(Place::local(p_plan)),
-                    Place::local(ret),
-                    bb_done,
-                );
-                b.set_current_block(bb_done);
-                b.return_();
-
-                let mir = b.build(baml_type::CallLayout::positional(1));
-                (
-                    mir,
-                    vec!["plan".to_string()],
-                    vec![false],
-                    vec![plan_tmpl],
-                    ret_tmpl,
-                    vec![plan_display],
-                    ret_display,
-                )
-            }
-        };
-
-        lambda_mir.scoped_type_params = self.scoped_type_params();
-        optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
-        lambda_mir.signature = Some(crate::ir::RuntimeSignature {
-            call: baml_type::CallKind::Shared,
-            param_holds: vec![baml_type::Hold::Look; sig_param_names.len()],
-            lends: None,
+        let layout =
+            baml_type::CallLayout::from_modes(params.iter().map(|p| (p.name.clone(), p.mode)));
+        let mut function = builder.build(layout);
+        function.scoped_type_params = self.scoped_type_params();
+        optimize::optimize_function(self.interner, &callee, &mut function, self.opt);
+        let viewpoint = self.display_viewpoint();
+        let display = |ty: &Tir2Ty| ty.render_with(&viewpoint);
+        function.signature = Some(crate::ir::RuntimeSignature {
+            call,
+            param_holds: params.iter().map(|param| param.hold).collect(),
             docstring: None,
             display_type_params: Vec::new(),
             type_param_names: frame_type_param_names(&generic_params),
             generic_param_bounds: Vec::new(),
-            display_param_types: sig_display_param_types,
-            display_return_type: sig_display_return_type,
-            param_names: sig_param_names,
-            param_has_default: sig_param_has_default,
-            param_types: sig_param_types,
-            return_type: sig_return_type,
-            throws_type: baml_bcu::mir::TyTemplate::Never,
+            display_param_types: params.iter().map(|param| display(&param.ty)).collect(),
+            display_return_type: display(&returns),
+            param_names: params
+                .iter()
+                .map(|param| param.name.as_ref().map(ToString::to_string))
+                .map(Option::unwrap_or_default)
+                .collect(),
+            param_has_default: params
+                .iter()
+                .map(|param| param.mode == baml_type::FunctionParamMode::Optional)
+                .collect(),
+            param_types: params
+                .iter()
+                .map(|param| template(self, &param.ty))
+                .collect(),
+            return_type: template(self, &returns),
+            throws_type: template(self, &throws),
+            lends,
         });
 
         let lambda_idx = self.state.pending_lambdas.len();
-        self.state.pending_lambdas.push(lambda_mir);
-
+        self.state.pending_lambdas.push(function);
         let type_arg_templates = self
             .enclosing_runtime_type_arg_templates()
             .iter()
-            .map(|t| self.intern_template(t))
+            .map(|ty| self.intern_template(ty))
             .collect();
-
-        Ok(Some(Rvalue::MakeClosure {
+        Ok(Rvalue::MakeClosure {
             lambda_idx,
-            captures: Vec::new(),
+            captures: captures.iter().copied().map(Operand::copy_local).collect(),
             type_arg_templates,
-        }))
+        })
     }
 
     /// `dest = receiver.m` as a bound method value. An inherent method's owner
@@ -7945,6 +8223,19 @@ impl<'db> LoweringContext<'_, 'db> {
     /// The reference's inferred own type arguments, when it has any, follow the
     /// owner frame.
     fn assign_bound_method_value(
+        &mut self,
+        expr_id: AstExprId,
+        dest: Place,
+        callee: &MethodCallee<'db>,
+        receiver: Operand,
+    ) -> Lowered<()> {
+        if self.ownership.ends.captures.contains_key(&expr_id) {
+            return self.lower_method_that_owns(expr_id, dest, callee, receiver);
+        }
+        self.assign_bound_method(expr_id, dest, callee, receiver)
+    }
+
+    fn assign_bound_method(
         &mut self,
         expr_id: AstExprId,
         dest: Place,
@@ -8208,7 +8499,9 @@ impl<'db> LoweringContext<'_, 'db> {
             && let [name] = segments.segments()
             && let Some(local) = self.local_for_path(expr_id, name)
         {
-            return Ok(Operand::Copy(self.value_place(local)));
+            let value = Operand::Copy(self.value_place(local));
+            self.note_made(expr_id, value.clone());
+            return Ok(value);
         }
         self.lower_to_operand(expr_id)
     }
@@ -8217,7 +8510,10 @@ impl<'db> LoweringContext<'_, 'db> {
     fn lower_return(&mut self, value: Option<AstExprId>) -> Result<(), MirInternalError> {
         let ret = Local(0);
         match value {
-            Some(value) => self.lower_expr(value, Place::local(ret))?,
+            Some(value) => {
+                self.lower_expr(value, Place::local(ret))?;
+                self.note_passing(value, &Place::local(ret), 0);
+            }
             // A bare `return` in a void function returns null. Write it: the
             // return place is defined by the IR, never by the frame's zeroed
             // slots.
@@ -8350,9 +8646,11 @@ impl<'db> LoweringContext<'_, 'db> {
 
         self.builder.set_current_block(bb_then);
         let then_keep_alive_depth = self.state.keep_alive_stack.len();
-        self.with_temp_scope(|this| {
-            bind(this)?;
-            this.lower_expr(then_branch, dest.clone())
+        self.with_endings(|this| {
+            this.with_temp_scope(|this| {
+                bind(this)?;
+                this.lower_expr(then_branch, dest.clone())
+            })
         })?;
         self.pop_keep_alives_to_depth(then_keep_alive_depth);
         if !self.builder.is_current_terminated() {
@@ -8385,18 +8683,18 @@ impl<'db> LoweringContext<'_, 'db> {
         else_branch: Option<AstExprId>,
         dest: Place,
     ) -> Lowered<()> {
-        let scrutinee_local = self.scrutinee_local(scrutinee)?;
+        let lent = self.begin_lent();
+        let scrutinee_local = self.scrutinee_for(scrutinee, &[pattern])?;
         self.lower_if_arms(
             |this, bb_then, bb_else| {
                 this.lower_pattern_test(scrutinee_local, pattern, bb_then, bb_else)
             },
             |this| {
-                this.bind_pattern(
-                    scrutinee_local,
-                    pattern,
-                    DefinitionSite::PatternBinding(pattern),
-                )?;
-                this.push_keep_alive_for_pattern(pattern, DefinitionSite::PatternBinding(pattern));
+                let site = DefinitionSite::PatternBinding(pattern);
+                this.bind_pattern(scrutinee_local, pattern, site)?;
+                this.arm_lent(lent, None);
+                this.arm_names(pattern, site, scrutinee_local)?;
+                this.push_keep_alive_for_pattern(pattern, site);
                 Ok(())
             },
             then_branch,
@@ -8424,6 +8722,8 @@ impl<'db> LoweringContext<'_, 'db> {
         // admitted leaving it out.
         let mut slots =
             vec![Operand::Constant(Constant::Null); layout::class_field_count(self.db, class)];
+        let mut lent = Vec::new();
+        let mut taken_apart = Vec::new();
         for (position, member) in members.iter().enumerate() {
             match member {
                 AstObjectMember::Field(field) => {
@@ -8437,13 +8737,28 @@ impl<'db> LoweringContext<'_, 'db> {
                             class_display_name(self.db, class)
                         )));
                     };
-                    slots[usize::try_from(slot).expect("u32 fits usize")] =
-                        self.lower_to_operand(field.value)?;
+                    let slot = usize::try_from(slot).expect("u32 fits usize");
+                    slots[slot] = if self.ownership.places.contains(&field.value) {
+                        let origin = self.origin_of(field.value)?;
+                        let value = self.read_from(&origin, field.value)?;
+                        lent.push((slot, origin));
+                        value
+                    } else {
+                        self.lower_to_operand(field.value)?
+                    };
+                    if self.ownership.ends.overwritten.contains(&field.value) {
+                        let ty = self.expr_ty(field.value)?;
+                        let value = self.operand_to_local(slots[slot].clone(), ty);
+                        taken_apart.push(Place::local(value));
+                    }
                 }
                 AstObjectMember::Spread(spread) => {
                     let operand = self.lower_to_operand(*spread)?;
                     let spread_ty = self.expr_ty(*spread)?;
                     let source = Place::Local(self.operand_to_local(operand, spread_ty));
+                    if self.ownership.ends.spreads.contains(spread) {
+                        taken_apart.push(source.clone());
+                    }
                     // The fields a later member does not replace are read at
                     // the spread's own position: a value evaluated later
                     // cannot change what was copied.
@@ -8471,14 +8786,22 @@ impl<'db> LoweringContext<'_, 'db> {
                 }
             }
         }
+        self.hand_over(members.iter().map(|member| match member {
+            AstObjectMember::Field(field) => field.value,
+            AstObjectMember::Spread(from) => *from,
+        }));
         let kind = self.class_aggregate(class, type_arg_templates);
         self.builder.assign(
-            dest,
+            dest.clone(),
             Rvalue::Aggregate {
                 kind,
                 fields: slots,
             },
         );
+        for source in taken_apart {
+            self.end_left(source, vec![dest.clone()]);
+        }
+        self.lend_to_fields(dest, ty, lent);
         Ok(())
     }
 
@@ -8783,6 +9106,10 @@ impl<'db> LoweringContext<'_, 'db> {
                     kind: IndexKind::Array,
                 };
                 match access {
+                    IndexAccess::Replace(value, old) => {
+                        self.assign_operand(Place::local(old), Operand::Copy(element.clone()));
+                        self.assign_operand(element, value);
+                    }
                     IndexAccess::Store(value) => self.assign_operand(element, value),
                     IndexAccess::Read(dest) => self.assign_operand(dest, Operand::Copy(element)),
                 }
@@ -8835,7 +9162,7 @@ impl<'db> LoweringContext<'_, 'db> {
                     None => Tir2Ty::Unknown,
                 };
                 match access {
-                    IndexAccess::Store(value) => {
+                    IndexAccess::Store(ref value) | IndexAccess::Replace(ref value, _) => {
                         let key_ty = widened(crate::dispatch::operand_ty(
                             self.interner,
                             self.builder.declared(),
@@ -8844,16 +9171,12 @@ impl<'db> LoweringContext<'_, 'db> {
                         let value_ty = widened(crate::dispatch::operand_ty(
                             self.interner,
                             self.builder.declared(),
-                            &value,
+                            value,
                         ));
                         let value_runtime_ty = self.runtime().convert(&value_ty);
                         let mut args = self.emit_frame_type_arg_ops(&[key_ty, value_ty]);
                         args.extend([receiver, key]);
-                        self.emit_map_method_call(
-                            IndexAccess::Store(value),
-                            value_runtime_ty,
-                            args,
-                        );
+                        self.emit_map_method_call(access, value_runtime_ty, args);
                     }
                     IndexAccess::Read(dest) => {
                         let declared_key = crate::dispatch::operand_ty(
@@ -8978,6 +9301,10 @@ impl<'db> LoweringContext<'_, 'db> {
         value_ty: RuntimeTy,
         mut args: Vec<Operand>,
     ) {
+        let old = match access {
+            IndexAccess::Replace(_, old) => Some(Place::local(old)),
+            _ => None,
+        };
         let (method, call_dest, copy_to) = match access {
             IndexAccess::Read(dest @ Place::Local(_)) => ("index", dest, None),
             IndexAccess::Read(dest) => (
@@ -8985,10 +9312,10 @@ impl<'db> LoweringContext<'_, 'db> {
                 Place::local(self.checked_temp(value_ty)),
                 Some(dest),
             ),
-            IndexAccess::Store(value) => {
+            IndexAccess::Store(value) | IndexAccess::Replace(value, _) => {
                 args.push(value);
                 let result_ty = crate::ir::union_of(self.hir_facts(), [value_ty, RuntimeTy::Null]);
-                ("set", Place::local(self.checked_temp(result_ty)), None)
+                ("set", Place::local(self.checked_temp(result_ty)), old)
             }
         };
         let map_fn = self.lang_class_method(baml_base::LangPackage::Baml, "Map", method);
@@ -9073,6 +9400,25 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
+    /// Puts an entry in a map literal. `overwrites`: when there is one for that
+    /// key already, its value ends.
+    fn emit_map_entry(
+        &mut self,
+        map: &Place,
+        key: Operand,
+        value: Operand,
+        overwrites: bool,
+    ) -> Lowered<()> {
+        let map = Operand::Copy(map.clone());
+        if !overwrites {
+            return self.emit_map_call(map, key, IndexAccess::Store(value));
+        }
+        let old = self.checked_temp(RuntimeTy::Unknown);
+        self.emit_map_call(map, key, IndexAccess::Replace(value, old))?;
+        self.end_value(Place::local(old));
+        Ok(())
+    }
+
     /// Copies every entry of the map in `source` into `map`, a map literal
     /// under construction: one `set` per entry, in `source`'s iteration
     /// order.
@@ -9091,7 +9437,7 @@ impl<'db> LoweringContext<'_, 'db> {
     ///
     /// Both lists have the operand's own key and value types, which the
     /// checker already proved fit the literal's.
-    fn emit_map_spread(&mut self, map: &Place, source: Local) -> Lowered<()> {
+    fn emit_map_spread(&mut self, map: &Place, source: Local, overwrites: bool) -> Lowered<()> {
         let source_ty = self
             .unfold_index_receiver(&self.local_decl_ty(source), &mut Vec::new())
             .strip_null();
@@ -9164,10 +9510,11 @@ impl<'db> LoweringContext<'_, 'db> {
             );
             element
         });
-        self.emit_map_call(
-            Operand::Copy(map.clone()),
+        self.emit_map_entry(
+            map,
             Operand::Copy(Place::local(key)),
-            IndexAccess::Store(Operand::Copy(Place::local(value))),
+            Operand::Copy(Place::local(value)),
+            overwrites,
         )?;
         self.builder.assign(
             Place::local(index),
@@ -9981,6 +10328,14 @@ impl<'db> LoweringContext<'_, 'db> {
 
 impl LoweringContext<'_, '_> {
     fn lower_stmt(&mut self, stmt_id: AstStmtId) -> Lowered<()> {
+        // Each pass of a loop ends what it made itself.
+        if let AstStmt::While { .. } | AstStmt::WhileBinding { .. } = self.body.stmts[stmt_id] {
+            return self.lower_stmt_unframed(stmt_id);
+        }
+        self.in_frame(At::Stmt(stmt_id), |this| this.lower_stmt_unframed(stmt_id))
+    }
+
+    fn lower_stmt_unframed(&mut self, stmt_id: AstStmtId) -> Lowered<()> {
         let prev_span = self.builder.current_source_span;
         if let Some(span) = self.span_for_stmt(stmt_id)
             && let Some(bcu_span) = self.interner.intern_span(span)
@@ -10039,8 +10394,10 @@ impl LoweringContext<'_, '_> {
                     None => self.pat_ty(pattern)?,
                 };
                 let scrutinee = self.checked_temp(scrutinee_ty);
+                self.arm_held(pattern)?;
+                let lent = self.begin_lent();
                 if let Some(init) = initializer {
-                    self.lower_expr(init, Place::local(scrutinee))?;
+                    self.lower_scrutinee(init, scrutinee, &[pattern])?;
                 } else {
                     self.assign_constant(Place::local(scrutinee), Constant::Null);
                 }
@@ -10050,6 +10407,7 @@ impl LoweringContext<'_, '_> {
                 self.lower_pattern_test(scrutinee, pattern, bb_match, bb_fail)?;
 
                 self.builder.set_current_block(bb_fail);
+                self.end_unfit(pattern, scrutinee);
                 let else_temp_depth = self.state.temp_keep_alives.len();
                 let else_ty = self.expr_ty(else_expr)?;
                 let else_dest = self.checked_temp(else_ty);
@@ -10064,9 +10422,12 @@ impl LoweringContext<'_, '_> {
                 }
 
                 self.builder.set_current_block(bb_match);
-                self.bind_pattern(scrutinee, pattern, DefinitionSite::Statement(stmt_id))?;
+                let site = DefinitionSite::Statement(stmt_id);
+                self.bind_pattern(scrutinee, pattern, site)?;
+                self.arm_lent(lent, None);
+                self.arm_names(pattern, site, scrutinee)?;
                 self.push_keep_alive(scrutinee);
-                self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
+                self.push_keep_alive_for_pattern(pattern, site);
             }
 
             AstStmt::Binding {
@@ -10077,15 +10438,19 @@ impl LoweringContext<'_, '_> {
                 let local_ty = self.pat_ty(pattern)?;
                 let scrutinee = self.checked_temp(local_ty);
 
+                let lent = self.begin_lent();
                 if let Some(init) = initializer {
-                    self.lower_expr(init, Place::local(scrutinee))?;
+                    self.lower_scrutinee(init, scrutinee, &[pattern])?;
                 } else {
                     self.assign_constant(Place::local(scrutinee), Constant::Null);
                 }
 
-                self.bind_pattern(scrutinee, pattern, DefinitionSite::Statement(stmt_id))?;
+                let site = DefinitionSite::Statement(stmt_id);
+                self.bind_pattern(scrutinee, pattern, site)?;
+                self.arm_lent(lent, None);
+                self.arm_names(pattern, site, scrutinee)?;
                 self.push_keep_alive(scrutinee);
-                self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
+                self.push_keep_alive_for_pattern(pattern, site);
             }
 
             AstStmt::Binding {
@@ -10116,7 +10481,8 @@ impl LoweringContext<'_, '_> {
 
                 let value = self.value_place(local);
                 if let Some(init) = initializer {
-                    self.lower_expr(init, value)?;
+                    self.arm_held(pattern)?;
+                    self.lower_named_borrow(init, &value, pattern)?;
                 } else {
                     self.assign_constant(value, Constant::Null);
                 }
@@ -10128,6 +10494,7 @@ impl LoweringContext<'_, '_> {
                     self.push_keep_alive(alias);
                 }
                 self.push_keep_alive(local);
+                self.arm_owners(pattern, site)?;
             }
 
             AstStmt::While {
@@ -10174,14 +10541,20 @@ impl LoweringContext<'_, '_> {
                 if after.is_none() {
                     self.recell_per_iteration(&per_iteration_cells);
                 }
-                self.lower_condition(condition, bb_body, bb_exit)?;
+                let endings = self.state.defer_stack.len();
+                self.in_frame(At::Stmt(stmt_id), |this| {
+                    this.test_among_endings(endings, bb_body, bb_exit, |this, bb_leave| {
+                        this.lower_condition(condition, bb_body, bb_leave)
+                    })?;
 
-                self.builder.set_current_block(bb_body);
-                let body_temp_depth = self.state.temp_keep_alives.len();
-                let body_ty = self.expr_ty(body)?;
-                let body_temp = self.checked_temp(body_ty);
-                self.lower_expr(body, Place::local(body_temp))?;
-                self.pop_temp_keep_alives_to_depth(body_temp_depth);
+                    this.builder.set_current_block(bb_body);
+                    let body_temp_depth = this.state.temp_keep_alives.len();
+                    let body_ty = this.expr_ty(body)?;
+                    let body_temp = this.checked_temp(body_ty);
+                    this.lower_expr(body, Place::local(body_temp))?;
+                    this.pop_temp_keep_alives_to_depth(body_temp_depth);
+                    Ok(())
+                })?;
 
                 if !self.builder.is_current_terminated() {
                     self.builder.goto(bb_after);
@@ -10224,20 +10597,32 @@ impl LoweringContext<'_, '_> {
                 }
 
                 self.builder.set_current_block(bb_header);
-                let header_temp_depth = self.state.temp_keep_alives.len();
-                let scrutinee_local = self.scrutinee_local(scrutinee)?;
-                self.pop_temp_keep_alives_to_depth(header_temp_depth);
-                self.lower_pattern_test(scrutinee_local, pattern, bb_body, bb_exit)?;
-
-                self.builder.set_current_block(bb_body);
                 let body_keep_alive_depth = self.state.keep_alive_stack.len();
-                let body_temp_depth = self.state.temp_keep_alives.len();
-                self.bind_pattern(scrutinee_local, pattern, DefinitionSite::Statement(stmt_id))?;
-                self.push_keep_alive(scrutinee_local);
-                self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
-                let body_temp = self.checked_temp(self.expr_ty(body)?);
-                self.lower_expr(body, Place::local(body_temp))?;
-                self.pop_temp_keep_alives_to_depth(body_temp_depth);
+                let endings = self.state.defer_stack.len();
+                self.in_frame(At::Stmt(stmt_id), |this| {
+                    let header_temp_depth = this.state.temp_keep_alives.len();
+                    let lent = this.begin_lent();
+                    let scrutinee_local = this.scrutinee_for(scrutinee, &[pattern])?;
+                    this.pop_temp_keep_alives_to_depth(header_temp_depth);
+                    this.test_among_endings(endings, bb_body, bb_exit, |this, bb_leave| {
+                        this.lower_pattern_test(scrutinee_local, pattern, bb_body, bb_leave)
+                    })?;
+
+                    this.builder.set_current_block(bb_body);
+                    let body_temp_depth = this.state.temp_keep_alives.len();
+                    let site = DefinitionSite::Statement(stmt_id);
+                    this.with_endings(|this| {
+                        this.bind_pattern(scrutinee_local, pattern, site)?;
+                        this.arm_lent(lent, None);
+                        this.arm_names(pattern, site, scrutinee_local)?;
+                        this.push_keep_alive(scrutinee_local);
+                        this.push_keep_alive_for_pattern(pattern, site);
+                        let body_temp = this.checked_temp(this.expr_ty(body)?);
+                        this.lower_expr(body, Place::local(body_temp))?;
+                        this.pop_temp_keep_alives_to_depth(body_temp_depth);
+                        Ok(())
+                    })
+                })?;
                 if !self.builder.is_current_terminated() {
                     self.emit_keep_alives_to_depth(body_keep_alive_depth);
                     self.builder.goto(bb_header);
@@ -10263,8 +10648,7 @@ impl LoweringContext<'_, '_> {
             AstStmt::Return(expr) => self.lower_return(expr)?,
             AstStmt::Lend(expr) => self.lower_return(Some(expr))?,
 
-            // Ends a name; there is no value to compute.
-            AstStmt::Drop(_) => {}
+            AstStmt::Drop(name) => self.lower_drop(name)?,
 
             AstStmt::Throw { value } => {
                 let val_op = self.lower_throw_operand(value)?;
@@ -10296,6 +10680,22 @@ impl LoweringContext<'_, '_> {
                 )
             }
 
+            AstStmt::Assign { target, value } if self.is_replaced(stmt_id) => {
+                if let AstExpr::OptionalChain { expr } = self.body.exprs[target] {
+                    self.in_optional_chain(|this| this.lower_replace(expr, value), |_| ())?;
+                } else {
+                    self.lower_replace(target, value)?;
+                }
+            }
+
+            AstStmt::AssignOp { target, op, value } if self.is_replaced(stmt_id) => {
+                if let AstExpr::OptionalChain { expr } = self.body.exprs[target] {
+                    self.in_optional_chain(|this| this.lower_replace_op(expr, op, value), |_| ())?;
+                } else {
+                    self.lower_replace_op(target, op, value)?;
+                }
+            }
+
             AstStmt::Assign { target, value } => {
                 let target_expr = &self.body.exprs[target];
                 if let AstExpr::OptionalChain { expr: inner } = target_expr {
@@ -10310,7 +10710,8 @@ impl LoweringContext<'_, '_> {
                         _ => None,
                     };
                     if let Some(local) = target_local
-                        && self.state.keep_alive_stack.contains(&local)
+                        && (self.state.keep_alive_stack.contains(&local)
+                            || !self.ownership.places.is_empty())
                     {
                         let rhs_ty = self.expr_ty(value)?;
                         let rhs_tmp = self.checked_temp(rhs_ty);
@@ -10571,7 +10972,11 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         let is_exhaustive = self.tir_is_exhaustive_match(expr_id);
 
-        let mut scrutinee_local = self.scrutinee_local(scrutinee)?;
+        let patterns: Vec<AstPatId> = arm_ids
+            .iter()
+            .map(|arm| self.body.match_arms[*arm].pattern)
+            .collect();
+        let mut scrutinee_local = self.scrutinee_for(scrutinee, &patterns)?;
         // Every arm asks about the value the match began with, which a guard
         // can replace in the variable it was read from.
         if arm_ids
@@ -10584,6 +10989,10 @@ impl LoweringContext<'_, '_> {
                 Operand::Copy(Place::local(scrutinee_local)),
             );
             self.push_temp_keep_alive(value);
+            if let Some(origins) = self.state.scrutinee_origins.get(&scrutinee_local) {
+                let origins = origins.clone();
+                self.state.scrutinee_origins.insert(value, origins);
+            }
             scrutinee_local = value;
         }
 
@@ -11005,28 +11414,66 @@ impl LoweringContext<'_, '_> {
         let site = DefinitionSite::PatternBinding(arm.pattern);
         let keep_alive_depth = self.state.keep_alive_stack.len();
         let arm_temp_depth = self.state.temp_keep_alives.len();
-        if let AstPattern::Or(parts) = self.body.patterns[arm.pattern].clone() {
-            self.declare_or_pattern_bindings(arm.pattern, arm.pattern, site)?;
-            self.lower_or_pattern_assign_existing(scrutinee, &parts, arm.pattern, site, bb_next)?;
-        } else {
-            let bb_body = self.builder.create_block();
-            self.lower_pattern_test(scrutinee, arm.pattern, bb_body, bb_next)?;
-            self.builder.set_current_block(bb_body);
-            self.bind_pattern(scrutinee, arm.pattern, site)?;
-        }
-        self.push_keep_alive_for_pattern(arm.pattern, site);
-        if let Some(guard) = arm.guard {
-            let bb_guarded = self.builder.create_block();
-            self.lower_condition(guard, bb_guarded, bb_next)?;
-            self.builder.set_current_block(bb_guarded);
-        }
-        self.lower_expr(arm.body, dest.clone())?;
-        self.pop_temp_keep_alives_to_depth(arm_temp_depth);
-        self.pop_keep_alives_to_depth(keep_alive_depth);
+        self.with_endings(|this| {
+            let endings = this.state.defer_stack.len();
+            let lent = this.begin_lent();
+            if let AstPattern::Or(parts) = this.body.patterns[arm.pattern].clone() {
+                this.declare_or_pattern_bindings(arm.pattern, arm.pattern, site)?;
+                let origins = this.scrutinee_origins(scrutinee);
+                this.lower_or_pattern_assign_existing(
+                    scrutinee,
+                    &origins,
+                    &parts,
+                    arm.pattern,
+                    site,
+                    bb_next,
+                )?;
+            } else {
+                let bb_body = this.builder.create_block();
+                this.lower_pattern_test(scrutinee, arm.pattern, bb_body, bb_next)?;
+                this.builder.set_current_block(bb_body);
+                this.bind_pattern(scrutinee, arm.pattern, site)?;
+            }
+            this.arm_lent(lent, None);
+            this.push_keep_alive_for_pattern(arm.pattern, site);
+            if let Some(guard) = arm.guard {
+                let bb_guarded = this.builder.create_block();
+                this.test_among_endings(endings, bb_guarded, bb_next, |this, bb_refused| {
+                    this.lower_condition(guard, bb_guarded, bb_refused)
+                })?;
+                this.builder.set_current_block(bb_guarded);
+            }
+            // The next arm still has the value when the guard says no.
+            this.arm_names(arm.pattern, site, scrutinee)?;
+            this.lower_expr(arm.body, dest.clone())?;
+            this.pop_temp_keep_alives_to_depth(arm_temp_depth);
+            this.pop_keep_alives_to_depth(keep_alive_depth);
+            Ok(())
+        })?;
         if !self.builder.is_current_terminated() {
             self.builder.goto(join);
         }
         Ok(())
+    }
+
+    /// Names what `pattern` binds in `scrutinee`, which it matches, and lowers
+    /// the arm's `body`.
+    fn lower_arm_body(
+        &mut self,
+        scrutinee: Local,
+        pattern: AstPatId,
+        body: AstExprId,
+        dest: Place,
+    ) -> Lowered<()> {
+        let site = DefinitionSite::PatternBinding(pattern);
+        self.with_endings(|this| {
+            let lent = this.begin_lent();
+            this.bind_pattern(scrutinee, pattern, site)?;
+            this.arm_lent(lent, None);
+            this.arm_names(pattern, site, scrutinee)?;
+            this.push_keep_alive_for_pattern(pattern, site);
+            this.lower_expr(body, dest)
+        })
     }
 
     fn lower_match_chain(
@@ -11088,16 +11535,7 @@ impl LoweringContext<'_, '_> {
             }
             let keep_alive_depth = self.state.keep_alive_stack.len();
             let arm_temp_depth = self.state.temp_keep_alives.len();
-            self.bind_pattern(
-                scrutinee,
-                arm.pattern,
-                DefinitionSite::PatternBinding(arm.pattern),
-            )?;
-            self.push_keep_alive_for_pattern(
-                arm.pattern,
-                DefinitionSite::PatternBinding(arm.pattern),
-            );
-            self.lower_expr(arm.body, dest)?;
+            self.lower_arm_body(scrutinee, arm.pattern, arm.body, dest)?;
             self.pop_temp_keep_alives_to_depth(arm_temp_depth);
             self.pop_keep_alives_to_depth(keep_alive_depth);
             if !self.builder.is_current_terminated() {
@@ -11447,6 +11885,19 @@ impl LoweringContext<'_, '_> {
                 field,
             );
         }
+        let (place, ty) = self.class_pattern_field(scrutinee, class_pat_id, field_pat_id, field)?;
+        Ok(self.copied_out(place, ty))
+    }
+
+    /// The place of `field` in the value a pattern of a class matched, and its
+    /// type.
+    fn class_pattern_field(
+        &mut self,
+        scrutinee: Local,
+        class_pat_id: AstPatId,
+        field_pat_id: AstPatId,
+        field: &Name,
+    ) -> Lowered<(Place, RuntimeTy)> {
         let class_tn = self.class_pattern_type_name(class_pat_id)?.ok_or_else(|| {
             self.internal_error_here("a class pattern's type is neither a class nor an interface")
         })?;
@@ -11468,15 +11919,11 @@ impl LoweringContext<'_, '_> {
             Some(ty) => self.value_at(Place::Local(scrutinee), ty),
             None => Place::Local(scrutinee),
         };
-        let field_local = self.checked_temp(field_ty);
-        self.assign_operand(
-            Place::local(field_local),
-            Operand::Copy(Place::Field {
-                base: Box::new(object),
-                field: field_idx,
-            }),
-        );
-        Ok(field_local)
+        let place = Place::Field {
+            base: Box::new(object),
+            field: field_idx,
+        };
+        Ok((place, field_ty))
     }
 
     /// The type `view`'s interface declares `field`, with the view's type
@@ -11615,6 +12062,11 @@ impl LoweringContext<'_, '_> {
         elem_pat: AstPatId,
         index_from_end: usize,
     ) -> Lowered<Local> {
+        let index_local = self.index_from_end(scrutinee, index_from_end);
+        self.project_array_pattern_element(scrutinee, elem_pat, index_local)
+    }
+
+    fn index_from_end(&mut self, scrutinee: Local, index_from_end: usize) -> Local {
         let len_local = self.array_len_local(scrutinee);
         let offset = self.const_usize_int_local(index_from_end);
         let index_local = self.temp(RuntimeTy::Int);
@@ -11627,7 +12079,7 @@ impl LoweringContext<'_, '_> {
                 right: Operand::Copy(Place::local(offset)),
             },
         );
-        self.project_array_pattern_element(scrutinee, elem_pat, index_local)
+        index_local
     }
 
     fn parts_of_members<T>(
@@ -12314,12 +12766,17 @@ impl LoweringContext<'_, '_> {
         // match-arm's pattern, etc.), never by the inner Bind. To wire up
         // closure capture lookups correctly, we register the local against
         // that root.
-        self.bind_pattern_parts(scrutinee, pat_id, pat_id, site, PatternBindMode::Declare)
+        let origins = self.scrutinee_origins(scrutinee);
+        let mode = PatternBindMode::Declare;
+        self.bind_pattern_parts(scrutinee, &origins, pat_id, pat_id, site, mode)
     }
 
+    /// `origins` is where the value of `scrutinee` came from, when the pattern
+    /// has a name that stands for a place.
     fn bind_pattern_parts(
         &mut self,
         scrutinee: Local,
+        origins: &Origins,
         pat_id: AstPatId,
         root: AstPatId,
         site: DefinitionSite,
@@ -12332,8 +12789,9 @@ impl LoweringContext<'_, '_> {
             .get(&self.pat_metadata_key(pat_id))
             .copied()
             .unwrap_or(scrutinee);
-        let recurse = |this: &mut Self, part: Local, part_pat: AstPatId| {
-            this.bind_pattern_parts(part, part_pat, root, site, mode)
+        let recurse = |this: &mut Self, part: Local, part_pat: AstPatId, step: Step<'_>| {
+            let origins = this.origins_of_part(scrutinee, pat_id, part_pat, root, step)?;
+            this.bind_pattern_parts(part, &origins, part_pat, root, site, mode)
         };
         match self.body.patterns[pat_id].clone() {
             AstPattern::Bind { name, subpat } => {
@@ -12368,9 +12826,10 @@ impl LoweringContext<'_, '_> {
                         }),
                 };
                 let value = self.value_place(local);
-                self.assign_place(value, Place::Local(bound_scrutinee));
+                self.assign_place(value.clone(), Place::Local(bound_scrutinee));
+                self.lend_to_name(root, &name, &value, origins);
                 if let Some(sp) = subpat {
-                    recurse(self, bound_scrutinee, sp)?;
+                    self.bind_pattern_parts(bound_scrutinee, origins, sp, root, site, mode)?;
                 }
             }
             AstPattern::Or(parts) => {
@@ -12383,7 +12842,9 @@ impl LoweringContext<'_, '_> {
                     self.declare_or_pattern_bindings(pat_id, root, site)?;
                 }
                 let failure = self.builder.create_block();
-                self.lower_or_pattern_assign_existing(scrutinee, &parts, root, site, failure)?;
+                self.lower_or_pattern_assign_existing(
+                    scrutinee, origins, &parts, root, site, failure,
+                )?;
                 let matched = self.builder.current_block();
                 self.builder.set_current_block(failure);
                 self.throw_no_arm_matched();
@@ -12394,7 +12855,7 @@ impl LoweringContext<'_, '_> {
                     let field_local = self.tested_part(f.pat, |this| {
                         this.project_class_pattern_field(scrutinee, pat_id, f.pat, &f.field)
                     })?;
-                    recurse(self, field_local, f.pat)?;
+                    recurse(self, field_local, f.pat, Step::Field(&f.field))?;
                 }
             }
             AstPattern::Tuple(elements) => {
@@ -12406,7 +12867,7 @@ impl LoweringContext<'_, '_> {
                     let elem_local = self.tested_part(elem_pat, |this| {
                         this.project_tuple_pattern_element(scrutinee, elem_pat, idx, arity)
                     })?;
-                    recurse(self, elem_local, elem_pat)?;
+                    recurse(self, elem_local, elem_pat, Step::Slot(idx))?;
                 }
             }
             AstPattern::Array {
@@ -12419,7 +12880,7 @@ impl LoweringContext<'_, '_> {
                     let elem_local = self.tested_part(elem_pat, |this| {
                         this.project_array_pattern_element_from_start(scrutinee, elem_pat, idx)
                     })?;
-                    recurse(self, elem_local, elem_pat)?;
+                    recurse(self, elem_local, elem_pat, Step::FromStart(idx))?;
                 }
                 if let Some(rest) = rest
                     && let Some(rest_pat) = rest.pat
@@ -12434,7 +12895,7 @@ impl LoweringContext<'_, '_> {
                             suffix.len(),
                         )
                     })?;
-                    recurse(self, rest_local, rest_pat)?;
+                    recurse(self, rest_local, rest_pat, Step::Rest)?;
                 }
                 for (suffix_idx, elem_pat) in suffix.iter().copied().enumerate() {
                     let absolute_idx_from_end = suffix.len() - suffix_idx;
@@ -12445,7 +12906,8 @@ impl LoweringContext<'_, '_> {
                             absolute_idx_from_end,
                         )
                     })?;
-                    recurse(self, elem_local, elem_pat)?;
+                    let step = Step::FromEnd(absolute_idx_from_end);
+                    recurse(self, elem_local, elem_pat, step)?;
                 }
             }
             AstPattern::Wildcard | AstPattern::Type(_) => {}
@@ -12581,6 +13043,7 @@ impl LoweringContext<'_, '_> {
     fn lower_or_pattern_assign_existing(
         &mut self,
         scrutinee: Local,
+        origins: &Origins,
         parts: &[AstPatId],
         root: AstPatId,
         site: DefinitionSite,
@@ -12598,7 +13061,14 @@ impl LoweringContext<'_, '_> {
             self.lower_pattern_test(scrutinee, part, body, next)?;
 
             self.builder.set_current_block(body);
-            self.bind_pattern_parts(scrutinee, part, root, site, PatternBindMode::Assign)?;
+            self.bind_pattern_parts(
+                scrutinee,
+                origins,
+                part,
+                root,
+                site,
+                PatternBindMode::Assign,
+            )?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(join);
             }
@@ -12819,6 +13289,7 @@ impl LoweringContext<'_, '_> {
             error_local,
             context_local,
             wildcard_skips_panics: arms.iter().any(|(_, skips)| *skips),
+            binding: clause.binding,
             bindings: clause_bindings,
         };
         let lowered_as_switch =
@@ -12934,9 +13405,18 @@ impl LoweringContext<'_, '_> {
         let keep_alive_depth = self.state.keep_alive_stack.len();
         let arm_temp_depth = self.state.temp_keep_alives.len();
         let rethrow_mark = self.enter_switch_arm(otherwise, pattern)?;
-        self.bind_pattern(scrutinee, pattern, DefinitionSite::PatternBinding(pattern))?;
-        self.push_keep_alive_for_pattern(pattern, DefinitionSite::PatternBinding(pattern));
-        self.lower_expr(body, dest)?;
+        self.with_endings(|this| {
+            if let SwitchOtherwise::Catch {
+                error_local,
+                context_local,
+                binding,
+                ..
+            } = otherwise
+            {
+                this.arm_error(binding, error_local, context_local)?;
+            }
+            this.lower_arm_body(scrutinee, pattern, body, dest)
+        })?;
         self.pop_temp_keep_alives_to_depth(arm_temp_depth);
         self.pop_keep_alives_to_depth(keep_alive_depth);
         self.state.catch_rethrow_locals.truncate(rethrow_mark);
@@ -13226,6 +13706,8 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
 enum IndexAccess {
     Read(Place),
     Store(Operand),
+    /// Stores the value and reads what was there: `null` for a new key.
+    Replace(Operand, Local),
 }
 
 fn plain_tys(tys: &[RuntimeTy]) -> Vec<Tir2Ty> {

@@ -130,7 +130,7 @@ class Array<T> {
     /// [10, 20, 30].at(99)   // null
     /// ```
     //baml:trust_me_bro
-    function at(self, index: int) -> T? throws never {
+    function at(self, index: int) -> T? lends { self } throws never {
         `
             bb0: {
                 _0 = heap.array_at(copy _1, copy _2);
@@ -142,7 +142,7 @@ class Array<T> {
     /// Appends `item` to the end of the array and returns the new length.
     /// Amortized `O(1)`.
     //baml:trust_me_bro
-    function push(self, item: T) -> int throws never {
+    function push(mut self, own item: T) -> int throws never {
         `
             bb0: {
                 _0 = heap.array_push(copy _1, copy _2);
@@ -158,7 +158,7 @@ class Array<T> {
     /// last element was `null`". Drive a drain loop off `length()` in that
     /// case.
     //baml:trust_me_bro
-    function pop(self) -> T? throws never {
+    function pop(mut self) -> T? throws never {
         `
             bb0: {
                 _0 = heap.array_pop(copy _1);
@@ -181,7 +181,7 @@ class Array<T> {
     /// xs.remove_at(99)  // null
     /// ```
     //baml:trust_me_bro
-    function remove_at(self, index: int) -> T? throws never {
+    function remove_at(mut self, index: int) -> T? throws never {
         `
             bb0: {
                 _0 = heap.array_remove_at(copy _1, copy _2);
@@ -203,7 +203,7 @@ class Array<T> {
     }
 
     /// Calls `fn` once for each element, left to right.
-    function for_each<E>(self, fn: (T) -> void throws E) -> void throws E {
+    function for_each<E>(self, mut fn: mut (T) -> void throws E) -> void throws E {
         for (own x in self.slice(0, self.length())) {
             fn(x);
         }
@@ -729,7 +729,7 @@ class Array<T> {
     /// it observes the empty array too. Rebind to a fresh `[]` to leave the
     /// original alone.
     //baml:trust_me_bro
-    function clear(self) -> null throws never {
+    function clear(mut self) -> null throws never {
         `
             bb0: {
                 _0 = heap.array_clear(copy _1);
@@ -753,7 +753,7 @@ class Array<T> {
     /// xs              // []
     /// xs.take_all()   // []
     /// ```
-    function take_all(self) -> T[] throws never {
+    function take_all(mut self) -> T[] throws never {
         own taken = self.slice(0, self.length());
         self.clear();
         taken
@@ -772,7 +772,7 @@ class Array<T> {
     /// xs              // [2, 3]
     /// [].shift()      // null
     /// ```
-    function shift(self) -> T? throws never {
+    function shift(mut self) -> T? throws never {
         self.remove_at(0)
     }
 
@@ -787,7 +787,7 @@ class Array<T> {
     /// xs.unshift(1)   // 3   (new length)
     /// xs              // [1, 2, 3]
     /// ```
-    function unshift(self, item: T) -> int throws never {
+    function unshift(mut self, own item: T) -> int throws never {
         self.insert(item, 0) catch (e) {
             _ => self.length(),
         }
@@ -814,7 +814,7 @@ class Array<T> {
     /// xs.insert(0, 100)      // throws — idx beyond length
     /// ```
     //baml:trust_me_bro
-    function insert(self, item: T, idx: int) -> int throws root.errors.InvalidArgument {
+    function insert(mut self, own item: T, idx: int) -> int throws root.errors.InvalidArgument {
         `
             bb0: {
                 _0 = do_not_use_heap_call array_insert(copy _1, copy _2, copy _3) -> [bb1];
@@ -855,7 +855,7 @@ class Array<T> {
     /// xs.splice(99, 0, [])         // throws — start out of range
     /// ```
     //baml:trust_me_bro
-    function splice(self, start: int, count: int, replace: T[]) -> null
+    function splice(mut self, start: int, count: int, own replace: T[]) -> null
         throws root.errors.InvalidArgument
     {
         `
@@ -1013,7 +1013,7 @@ class Map<K, V> {
     /// m.set("a", 2)         // 1     (returns the old value)
     /// ```
     //baml:trust_me_bro
-    function set(self, key: K, value: V) -> V? throws never {
+    function set(mut self, own key: K, own value: V) -> V? throws never {
         `
             bb0: {
                 _0 = do_not_use_heap_call map_set(copy _1, copy _2, copy _3) -> [bb1];
@@ -1036,7 +1036,7 @@ class Map<K, V> {
     /// m.get("b")     // null
     /// ```
     //baml:trust_me_bro
-    function get(self, key: K) -> V? throws never {
+    function get(self, key: K) -> V? lends { self } throws never {
         `
             bb0: {
                 _0 = do_not_use_heap_call map_get(copy _1, copy _2) -> [bb1];
@@ -1049,7 +1049,7 @@ class Map<K, V> {
 
     /// Reads `key`, raising `baml.panics.MapKeyNotFound` if it is absent.
     //baml:trust_me_bro
-    function index(self, key: K) -> V throws never {
+    function index(self, key: K) -> V lends { self } throws never {
         `
             bb0: {
                 _0 = do_not_use_heap_call map_index(copy _1, copy _2) -> [bb1];
@@ -1075,7 +1075,7 @@ class Map<K, V> {
     /// m.delete("a")     // null  (already gone)
     /// ```
     //baml:trust_me_bro
-    function delete(self, key: K) -> V? throws never {
+    function delete(mut self, key: K) -> V? throws never {
         `
             bb0: {
                 _0 = do_not_use_heap_call map_delete(copy _1, copy _2) -> [bb1];
@@ -1104,7 +1104,9 @@ class Map<K, V> {
     /// m.get_or_insert("k", 99)   // 10  (existing — `99` ignored)
     /// ```
     //baml:trust_me_bro
-    function get_or_insert(self, key: K, default: V) -> V throws never {
+    function get_or_insert(mut self, own key: K, own default: V) -> V lends mut { mut self }
+        throws never
+    {
         `
             bb0: {
                 _0 = do_not_use_heap_call map_get_or_insert(copy _1, copy _2, copy _3) -> [bb1];
@@ -1121,7 +1123,7 @@ class Map<K, V> {
     /// observes the empty map too. Rebind to a fresh `{}` to leave the original
     /// alone.
     //baml:trust_me_bro
-    function clear(self) -> null throws never {
+    function clear(mut self) -> null throws never {
         `
             bb0: {
                 _0 = heap.map_clear(copy _1);
@@ -1145,7 +1147,7 @@ class Map<K, V> {
     /// m              // {}
     /// m.take_all()   // {}
     /// ```
-    function take_all(self) -> map<K, V> throws never {
+    function take_all(mut self) -> map<K, V> throws never {
         own taken: map<K, V> = { ...self };
         self.clear();
         taken
@@ -1200,7 +1202,7 @@ class Set<T> {
 
     /// Inserts `item` into the set. Returns `true` if `item` was newly
     /// inserted, or `false` if it was already present. `O(1)`.
-    function add(self, item: T) -> bool throws never {
+    function add(mut self, own item: T) -> bool throws never {
         if (self._entries.has(item)) {
             return false;
         }
@@ -1216,7 +1218,7 @@ class Set<T> {
     /// Removes `item` from the set. Returns `true` if `item` was present and
     /// removed, or `false` if it was absent. Preserves the insertion order of
     /// the remaining elements.
-    function remove(self, item: T) -> bool throws never {
+    function remove(mut self, item: T) -> bool throws never {
         if (!self._entries.has(item)) {
             return false;
         }
@@ -1236,7 +1238,7 @@ class Set<T> {
     }
 
     /// Removes every element from the set, leaving `length() == 0`.
-    function clear(self) -> void throws never {
+    function clear(mut self) -> void throws never {
         self._entries.clear();
     }
 

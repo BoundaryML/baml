@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 
-use baml_base::{LangPackage, LangRoots};
+use baml_base::{Hold, LangPackage, LangRoots};
 use baml_compiler2_hir::{
     body::{FunctionBody, function_body},
     contributions::Definition,
@@ -2559,6 +2559,12 @@ pub fn signature_lowering_diagnostics<'db>(
             check.annotation(type_ref);
         } else if param.name.as_str() == "self" && method_owner(db, function).is_none() {
             check.out.push((span, TirTypeError::SelfParamOutsideMethod));
+        }
+        // Another word than `own` is a mismatch with the interface.
+        let takes_last =
+            param.hold == Hold::Own && crate::layout::is_drop_of_interface(db, function);
+        if param.name.as_str() == "self" && param.is_last != takes_last {
+            check.out.push((span, TirTypeError::MisplacedLast));
         }
     }
     if let Some(ret) = data.return_type {

@@ -28,6 +28,53 @@ pub enum BodyNode {
 }
 
 impl ExprBody {
+    /// The expressions `expr` may take its value from: the last ones of its
+    /// blocks, in each of its branches. A place seen as an interface
+    /// (`x as I`) is one of them itself.
+    pub fn value_tails(&self, expr: ExprId) -> Vec<ExprId> {
+        let mut tails = Vec::new();
+        let mut open = vec![expr];
+        while let Some(expr) = open.pop() {
+            match &self.exprs[expr] {
+                Expr::Block {
+                    tail_expr: Some(tail),
+                    ..
+                }
+                | Expr::Scope { body: tail, .. } => open.push(*tail),
+                Expr::Upcast { base, .. } if !self.is_place(*base) => open.push(*base),
+                Expr::If {
+                    then_branch,
+                    else_branch: Some(else_branch),
+                    ..
+                }
+                | Expr::IfBinding {
+                    then_branch,
+                    else_branch: Some(else_branch),
+                    ..
+                } => open.extend([*else_branch, *then_branch]),
+                Expr::Match { arms, .. } => {
+                    open.extend(arms.iter().rev().map(|arm| self.match_arms[*arm].body));
+                }
+                Expr::Catch { base, clause } => {
+                    let handlers = clause.arms.iter().rev();
+                    open.extend(handlers.map(|arm| self.catch_arms[*arm].body));
+                    open.push(*base);
+                }
+                _ => tails.push(expr),
+            }
+        }
+        tails
+    }
+
+    /// Whether `expr` is written like a place: a name or a part of something.
+    fn is_place(&self, expr: ExprId) -> bool {
+        match &self.exprs[expr] {
+            Expr::Path(_) | Expr::MemberAccess { .. } | Expr::Index { .. } => true,
+            Expr::Upcast { base, .. } => self.is_place(*base),
+            _ => false,
+        }
+    }
+
     /// Append the direct children of `id` to `out`, in source order.
     ///
     /// A lambda's body is deliberately *not* a child. It is an `ExprId` in this

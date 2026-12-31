@@ -596,7 +596,7 @@ class Resource<T> {
   }
 
   implements baml.Drop {
-    function drop(self) -> null throws never {
+    function drop(last self) -> null throws never {
       null
     }
   }

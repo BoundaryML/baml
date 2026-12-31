@@ -1949,6 +1949,7 @@ mod tests {
                     )]),
                     methods: Vec::new(),
                     is_panic: false,
+                    has_drop: false,
                     crossing: baml_type::ClassCrossing::Fields,
                     json_omit_nulls: false,
                 },

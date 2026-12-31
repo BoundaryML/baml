@@ -1138,7 +1138,7 @@ fn fields_of_a_finalized_instance_are_shared() {
 class Resource {
     log: int[],
     implements baml.Drop {
-        function drop(self) -> void throws never { self.log.push(0); }
+        function drop(last self) -> void throws never { self.log.push(0); }
     }
 }
 class Plain {
@@ -1171,7 +1171,7 @@ fn fields_of_a_finalized_instance_built_in_a_callee_are_shared() {
 class Resource {
     log: int[],
     implements baml.Drop {
-        function drop(self) -> void throws never { self.log.push(0); }
+        function drop(last self) -> void throws never { self.log.push(0); }
     }
 }
 function abandon(log: int[]) -> void throws never {
@@ -1205,7 +1205,7 @@ class Box {
 class Resource {
     items: int[],
     implements baml.Drop {
-        function drop(self) -> void throws never { self.items.push(0); }
+        function drop(last self) -> void throws never { self.items.push(0); }
     }
 }
 "#,

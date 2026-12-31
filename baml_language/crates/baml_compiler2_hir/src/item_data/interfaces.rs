@@ -72,6 +72,7 @@ fn lower<'db>(
         .iter()
         .map(|field| FieldData {
             name: field.name.clone(),
+            mutable: field.mutable,
             type_ref: type_refs.lower(&field.type_expr),
             docstring: field.docstring.clone(),
         })

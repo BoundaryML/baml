@@ -407,8 +407,16 @@ namespace baml.sys:
   type Stdio
   class Subprocess { methods: [pid, wait, kill, close] }
   class WritePipe { methods: [close, _write_some, _flush] }
+  class _Place<T> { methods: [] }
   class _ProcessOptions { methods: [] }
   class _SubprocessState { methods: [wait, kill, close] }
+  function _drop_from
+  function _drops_in
+  function _end
+  function _end_inside
+  function _end_left
+  function _end_lost
+  function _end_rest
   function _os_thread_eq
   function _os_thread_hash
   function _os_thread_spawn

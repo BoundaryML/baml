@@ -1,6 +1,6 @@
 // BEP-042 / BEP-093 `baml.Drop` finalizer tests.
 //
-// A class registers a finalizer via an in-body `implements baml.Drop { function drop(self) -> void throws never { ... } }`.
+// A class registers a finalizer via an in-body `implements baml.Drop { function drop(last self) -> void throws never { ... } }`.
 // Explicit user calls to `drop()` are a compile error (E0195); the finalizer
 // body runs automatically when the garbage collector reclaims an unreachable
 // instance, at most once per instance.
@@ -12,7 +12,7 @@ class DropResource {
     log: string[],
 
     implements baml.Drop {
-        function drop(self) -> void {
+        function drop(last self) -> void {
             self.log.push("cleaned");
         }
     }
@@ -59,7 +59,7 @@ class DropThrowsNeverR {
     log: string[],
 
     implements baml.Drop {
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
             self.log.push("cleaned");
         }
     }
@@ -86,7 +86,7 @@ class Resource {
     log: string[],
 
     implements baml.Drop {
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
             self.log.push("cleaned");
         }
     }
@@ -642,7 +642,7 @@ class DropIter {
     }
 
     implements baml.Drop {
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
             self.log.push("cleaned");
         }
     }

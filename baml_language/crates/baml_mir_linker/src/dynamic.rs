@@ -572,6 +572,7 @@ mod tests {
                     body: ExportedClassBody::Fields(Vec::new()),
                     methods: ["get", "skip"].map(exported_int_fn).to_vec(),
                     is_panic: false,
+                    has_drop: false,
                     crossing: ClassCrossing::Fields,
                     json_omit_nulls: false,
                 },

@@ -6,6 +6,7 @@
 //! pattern as `crate::exhaustiveness` reads it, which judges the arms of a
 //! `match` together.
 
+use baml_base::Hold;
 use baml_compiler2_ast::{ExprBody, ExprId, FieldPat, MatchArmId, PatId, Pattern};
 use baml_compiler2_hir::{contributions::Definition, loc::DeclRef, semantic_index::BindingId};
 use baml_type::{
@@ -154,6 +155,7 @@ impl<'db> InferenceContext<'db> {
                     .any(|pending| matches!(pending, PendingDiag::Final(_)));
             if let Some((binding, held)) = &scrut_local {
                 let narrowed = self.narrow_meet(held, &outcome.matched_ty);
+                let narrowed = self.after_borrow(body, arm.pattern, narrowed);
                 self.flow.insert(*binding, narrowed);
             }
             self.set_diverges(super::Diverges::Maybe);
@@ -300,19 +302,36 @@ impl<'db> InferenceContext<'db> {
     /// widened or normalized form the pattern lowers against.
     pub(super) fn pattern_facts(
         &mut self,
+        body: &ExprBody,
         binding: Option<BindingId>,
+        pattern: PatId,
         outcome: &PatternOutcome,
     ) -> CondFacts {
         let Some(binding) = binding else {
             return CondFacts::default();
         };
         let held = self.held_ty(binding);
-        self.type_test_facts(
+        let mut facts = self.type_test_facts(
             binding,
             &held,
             &outcome.matched_ty,
             outcome.consumes_matched,
-        )
+        );
+        for ty in facts.when_true.values_mut() {
+            *ty = self.after_borrow(body, pattern, ty.clone());
+        }
+        facts
+    }
+
+    /// What a value of type `ty` may be once `pattern` has matched it: a name
+    /// that borrows it for change may have put any value of its own type
+    /// there.
+    fn after_borrow(&self, body: &ExprBody, pattern: PatId, ty: Ty) -> Ty {
+        if lends_whole_value(body, pattern) {
+            self.widen_fresh(&ty)
+        } else {
+            ty
+        }
     }
 
     pub(super) fn infer_pattern_test(
@@ -336,7 +355,7 @@ impl<'db> InferenceContext<'db> {
         } else {
             self.lower_pattern(body, pattern, &scrut)
         };
-        self.pattern_facts(binding, &outcome)
+        self.pattern_facts(body, binding, pattern, &outcome)
     }
 
     /// `expr is pattern`, a `bool`. Asking whether a value has a type it
@@ -1504,6 +1523,21 @@ impl<'db> InferenceContext<'db> {
         layout::interface_ref_of(self.db, name).map_or_else(Vec::new, |interface| {
             layout::interface_field_names(self.db, interface)
         })
+    }
+}
+
+/// Whether `pattern` gives all of the value it matches to a name that borrows
+/// it for change.
+pub(super) fn lends_whole_value(body: &ExprBody, pattern: PatId) -> bool {
+    match &body.patterns[pattern] {
+        Pattern::Bind { subpat, .. } => {
+            body.pattern_holds.get(&pattern) == Some(&Hold::Mut)
+                || subpat.is_some_and(|inner| lends_whole_value(body, inner))
+        }
+        Pattern::Or(alternatives) => alternatives
+            .iter()
+            .any(|&alternative| lends_whole_value(body, alternative)),
+        _ => false,
     }
 }
 

@@ -1,5 +1,6 @@
 //! What an expectation says about containers, spreads and constructors.
 
+use baml_base::Hold;
 use baml_type::DeclName;
 
 use super::{
@@ -244,6 +245,9 @@ impl InferenceContext<'_> {
             None => {
                 self.check_expr(body, value, &declared);
             }
+        }
+        if body.marks.get(&value) == Some(&Hold::Mut) {
+            self.check_lent_for_change(body, value, &declared);
         }
     }
 

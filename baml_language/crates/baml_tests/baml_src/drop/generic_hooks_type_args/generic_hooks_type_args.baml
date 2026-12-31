@@ -48,7 +48,7 @@ class HookBox<T> {
     }
 
     implements baml.Drop {
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
             self.log.entries.push(`clean:${ty_tag<T>()}:${self.id}`);
         }
     }
@@ -61,7 +61,7 @@ class PanicResource<T> {
     implements baml.panics.Panic {}
 
     implements baml.Drop {
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
             own is_p = self is baml.panics.Panic;
             self.log.entries.push(`panic_clean:${is_p}:${ty_tag<T>()}:${self.code}`);
         }

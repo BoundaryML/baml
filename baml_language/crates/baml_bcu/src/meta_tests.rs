@@ -125,6 +125,7 @@ fn sample_meta() -> BcuMeta {
             generic_params: vec![t_param],
             generic_param_bounds: vec![vec![show_iface.clone()]],
             is_panic: false,
+            has_drop: false,
             crossing: baml_type::ClassCrossing::Fields,
             json_omit_nulls: false,
         },

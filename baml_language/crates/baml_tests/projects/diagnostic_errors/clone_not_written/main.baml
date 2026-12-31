@@ -19,7 +19,7 @@ class File {
     name: string,
 
     implements baml.Drop {
-        function drop(self) -> void throws never {}
+        function drop(last self) -> void throws never {}
     }
 
     implements baml.Clone {} // error: it has a `drop`

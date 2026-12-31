@@ -81,7 +81,7 @@ The examples write `Clone` and `Mutex`. Real code writes `baml.Clone` and `baml.
 | `lends { ... }` | after the result type and before `throws`. A closure can have one too |
 | `mut` in a pattern | before one name, only under a `borrow`: `borrow [mut first, .., last] = ...` |
 | `own x`, `mut x` | before an argument, or before a value in an object, a list or a map. Nowhere else |
-| `last` | only before `self` |
+| `last` | only before `self`, in the `drop` of `baml.Drop` |
 | `drop`, `lend`, `binding_lifetime` | on the same line as what follows. `drop` takes one name, not a part like `x.y` |
 
 In a function type, a `mut` before a function without a name is part of that function's own type. Name the parameter, or add parentheses, to mark the parameter instead:
@@ -241,7 +241,7 @@ print(extras);
 
 ```baml
 own item = cart.items[0];         // error: `cart.items` still owns it
-own gone = cart.items.remove(0);  // ok: the list gives it up
+own gone = cart.items.remove_at(0);  // ok: the list gives it up
 ```
 
 **You want to give away something while it is borrowed.** **Not possible.** The new owner could end it, or change it, while the borrow still looks at it.
@@ -653,7 +653,7 @@ A class with a `drop` can't be taken apart, because its `drop` needs all of it. 
 
 ```baml
 borrow mut z = Zip { first: prices, second: sale, curr: 0 };
-borrow Zip { first, second, mut curr } = z;
+borrow Zip<int, int> { first, second, mut curr } = z;
 curr += 1;                        // ok
 print(first, second);             // ok
 ```
@@ -694,6 +694,14 @@ This works for any fixed number of names, and each can go to its own task ([sect
 
 ```baml
 if (borrow [first, ..rest] = cart.items) { }  // error: a borrow can't name part of a list, write `..`
+```
+
+**You don't want a value.** `_` names nothing. A new value ends with the line, and something that has a name stays where it is. To end that, write `drop prices;`.
+
+```baml
+own _ = open_file();              // the file is closed here
+own _ = prices;
+print(prices);                    // ok: nothing was taken
 ```
 
 **You want to spread.** `...x` means the same as writing out every piece of `x`. Pieces that copy silently are copied. Otherwise `own` uses up `x`, and `borrow` borrows the pieces.
@@ -827,6 +835,16 @@ match (shape) {
     print(c);
   },
   _ => {}
+}
+```
+
+**You want a condition on an arm.** The condition may only look at what the arm owns. When it says no, the next arm gets the value.
+
+```baml
+match (prices) {
+  own p if archive_all(own p) => {},   // error: `p` can only be looked at here
+  own p if p.length() > 3 => { archive(own p); },
+  own p => { print(p); }
 }
 ```
 
@@ -1672,7 +1690,7 @@ own report = () -> { print(cart); };  // error: this closure borrows `cart`
 **You want to return one that borrows.** Lend it, like any view.
 
 ```baml
-function renamer(mut cart: Cart) -> mut (string) -> void lends mut { mut cart } {
+function renamer(mut cart: Cart) -> (mut (string) -> void) lends mut { mut cart } {
   borrow mut f = (name: string) -> |mut cart| { cart.rename(0, name); };
   lend f
 }
@@ -2297,6 +2315,7 @@ function run_tool(f: SharedFunction, own args: map<string, unknown>) -> void {
 | pass to an `own` parameter without `own` | write `own` at the call |
 | give away something you only borrowed | ask for `own` in the signature |
 | give away a `last self` | clone what you want to keep |
+| write `last` outside the `drop` of `baml.Drop` | write `own self` |
 | change something through a look | ask for `mut` |
 | change a field not marked `mut` | mark it, or replace the object |
 | look at something lent for change | `drop` the borrow first |
@@ -2433,6 +2452,7 @@ What was tried, what was found, and what isn't covered is in `verification/READM
 - **Stuck tasks are cancelled,** but only when we can prove they're stuck.
 - **Ending borrows early.** No. Every borrow lasts to `drop` or the end of the block, whether it is direct or lent by a function. Ending all of them after the last use would run cleanup early, so a lock you take but never mention again would open straight away. Direct borrows have no cleanup, so ending only those early can be added later without changing what any working program does.
 - **A `defer` that throws after a loan.** Allowed. The error surfaces in the caller, on the line where the borrow ends: at `drop`, or at the closing `}` by default. To catch it, put the borrow in a block and catch on the block: `{ borrow x = f(); … } catch (e) { … }`.
+- **A condition on a `match` arm only looks** at what the arm owns, because the next arm may still need it.
 - **Showing that a loan has cleanup.** No. The signature lists what is locked, and doesn't say that code runs when the borrow ends.
 
 ### 11.6 Still open

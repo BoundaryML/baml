@@ -15,7 +15,7 @@ use baml_compiler2_hir::{
     loc::FunctionLoc,
 };
 use baml_type::{DeclName, Ty};
-use baml_words::{CLONE_METHOD, DROP_METHOD, OWN};
+use baml_words::{CLONE_METHOD, DROP_METHOD, LAST, OWN};
 use text_size::TextRange;
 
 use crate::render::{Spell, Viewpoint};
@@ -319,6 +319,12 @@ pub enum TirTypeError {
         expected: Ty,
         got: Ty,
     },
+    /// Lent for change to something that may put any `lent` there, in a place
+    /// that admits only `place`.
+    LentAsAnotherType {
+        place: Ty,
+        lent: Ty,
+    },
     ListPatternNeverMatches {
         scrutinee: Ty,
     },
@@ -418,7 +424,8 @@ pub enum TirTypeError {
     NotIterable {
         ty: Ty,
     },
-    ExplicitDropCall,
+    /// `last self` outside the `drop` of a class, or that `drop` without it.
+    MisplacedLast,
     InvalidSpreadOperand {
         ty: Ty,
         container: SpreadContainer,
@@ -1035,6 +1042,13 @@ impl TirTypeError {
                     .text(", found ")
                     .type_expr(t(got));
             }
+            Self::LentAsAnotherType { place, lent } => {
+                return DiagnosticText::new()
+                    .text("this is lent for change, so its type must be exactly ")
+                    .type_expr(t(lent))
+                    .text("; it is ")
+                    .type_expr(t(place));
+            }
             Self::ListPatternNeverMatches { scrutinee } => {
                 return DiagnosticText::new()
                     .text("a list pattern never matches a value of type ")
@@ -1219,9 +1233,8 @@ impl TirTypeError {
                     .text("cannot iterate over type ")
                     .type_expr(t(ty));
             }
-            Self::ExplicitDropCall => format!(
-                "cannot explicitly call or reference `{DROP_INTERFACE}.{DROP_METHOD}`; \
-                 {DROP_METHOD} finalizers are invoked automatically by the garbage collector"
+            Self::MisplacedLast => format!(
+                "the `{DROP_METHOD}` of `{DROP_INTERFACE}` takes `{LAST} self`, and nothing else does"
             ),
             Self::InvalidSpreadOperand { ty, container } => {
                 let noun = container.noun();

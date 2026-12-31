@@ -35,6 +35,14 @@ pub(crate) struct OutOfLine {
     handling: Option<BlockId>,
 }
 
+/// The block that was being built before [`MirBuilder::reopen`], and how the
+/// reopened one ended.
+#[must_use]
+pub(crate) struct Reopened {
+    left: (Option<BlockId>, Option<BlockId>, Option<BlockId>, u32),
+    terminator: Option<Terminator>,
+}
+
 #[must_use = "a shield is closed by handing this back to `leave_shield`"]
 pub(crate) struct Shield {
     depth: u32,
@@ -122,6 +130,10 @@ impl MirBuilder {
         local
     }
 
+    pub(crate) fn local_count(&self) -> usize {
+        self.locals.len()
+    }
+
     pub(crate) fn temp(&mut self, ty: RuntimeTy) -> Local {
         self.declare_local(None, ty)
     }
@@ -165,12 +177,17 @@ impl MirBuilder {
 
     pub(crate) fn create_block(&mut self) -> BlockId {
         let id = BlockId(self.blocks.len());
-        let mut block = BasicBlock::new(id);
+        self.blocks.push(BasicBlock::new(id));
+        self.move_block_here(id);
+        id
+    }
+
+    /// Makes `block` unwind, handle and shield as a block created now does.
+    pub(crate) fn move_block_here(&mut self, block: BlockId) {
+        let block = &mut self.blocks[block.0];
         block.unwind = self.current_unwind;
         block.handling = self.current_handling;
         block.shielded = self.shield_depth > 0;
-        self.blocks.push(block);
-        id
     }
 
     pub(crate) fn set_current_block(&mut self, block: BlockId) {
@@ -368,6 +385,52 @@ impl MirBuilder {
             },
             None,
         );
+    }
+
+    /// Goes back to `block` to add to its end.
+    pub(crate) fn reopen(&mut self, block: BlockId) -> Reopened {
+        let left = (
+            self.current_block.replace(block),
+            self.current_unwind,
+            self.current_handling,
+            self.shield_depth,
+        );
+        let block = &mut self.blocks[block.0];
+        self.current_unwind = block.unwind;
+        self.current_handling = block.handling;
+        self.shield_depth = u32::from(block.shielded);
+        Reopened {
+            left,
+            terminator: block.terminator.take(),
+        }
+    }
+
+    pub(crate) fn close(&mut self, reopened: Reopened) {
+        self.current_block_mut().terminator = reopened.terminator;
+        (
+            self.current_block,
+            self.current_unwind,
+            self.current_handling,
+            self.shield_depth,
+        ) = reopened.left;
+    }
+
+    /// Whether every path from `from` to `to` goes through `block`.
+    pub(crate) fn always_passes(&self, from: BlockId, block: BlockId, to: BlockId) -> bool {
+        let mut seen = vec![false; self.blocks.len()];
+        let mut open = vec![from];
+        while let Some(next) = open.pop() {
+            if next == block || std::mem::replace(&mut seen[next.0], true) {
+                continue;
+            }
+            if next == to {
+                return false;
+            }
+            let next = &self.blocks[next.0];
+            open.extend(next.unwind);
+            open.extend(next.terminator.iter().flat_map(Terminator::successors));
+        }
+        true
     }
 
     fn set_terminator(&mut self, terminator: Terminator) {

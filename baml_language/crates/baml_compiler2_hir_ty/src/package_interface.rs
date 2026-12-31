@@ -1280,6 +1280,7 @@ fn lower_class_export<'db>(
         .zip(&class_data.fields)
         .map(|(field, data)| {
             let attrs = ExportedFieldAttrs {
+                mutable: data.mutable,
                 alias: field.tags.alias,
                 description: field.tags.description,
                 docstring: data.docstring.clone(),
@@ -1317,6 +1318,7 @@ fn lower_class_export<'db>(
         ),
         generic_params: class_frame,
         is_panic: crate::layout::class_is_panic(db, crate::extern_loc::ClassRef::Source(class_loc)),
+        has_drop: crate::layout::class_has_drop(db, crate::extern_loc::ClassRef::Source(class_loc)),
         crossing,
         json_omit_nulls: crate::tags::stdlib_tags(db, class_tags).json_omit_nulls,
     }
@@ -1421,6 +1423,7 @@ fn lower_interface_export<'db>(
         .zip(&data.fields)
         .map(|((field, ty), field_data)| {
             let exported = ExportedFieldAttrs {
+                mutable: field_data.mutable,
                 docstring: field_data.docstring.clone(),
                 ..Default::default()
             };

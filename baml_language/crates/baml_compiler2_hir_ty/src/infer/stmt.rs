@@ -1,6 +1,8 @@
 //! Statement typing: `own` and `own … else`, assignment, loops and their jumps,
 //! and block-scoped `type`.
 
+use baml_base::Hold;
+
 use super::{
     BindingId, BodyNode, DeclRef, Diverges, Expectation, Expr, ExprBody, ExprId, FrameKind,
     FxHashMap, InferTy, InferenceContext, LoopHeaderSlot, MemberResolution, PatId, PathBase,
@@ -50,6 +52,12 @@ impl InferenceContext<'_> {
                     Some(*value),
                     crate::diagnostics::DiagnosticLocation::Stmt(stmt),
                 );
+                let returns = self.return_frame();
+                if returns.lends_mut
+                    && let Some(expected) = returns.expected.clone()
+                {
+                    self.check_lent_for_change(body, *value, &expected);
+                }
                 self.set_diverges(Diverges::Always);
             }
             Stmt::Drop(value) => {
@@ -491,6 +499,21 @@ impl InferenceContext<'_> {
         self.report_scoped_type_escape(at, escaped, value, ScopedTypeEscapeKind::Value)
     }
 
+    /// The type of a name that borrows `place` for change and says none: `ty`,
+    /// what is in it now, or what the place was declared to hold when that
+    /// doesn't admit all of `ty`.
+    fn settle_borrow(&mut self, body: &ExprBody, place: ExprId, ty: Ty) -> Ty {
+        let declared = self
+            .narrowable_binding(body, place)
+            .map(|binding| self.binding_declared_ty(binding));
+        let ty = match declared {
+            Some(declared) if !self.provable_subtype(&ty, &declared) => declared,
+            _ => ty,
+        };
+        self.check_lent_for_change(body, place, &ty);
+        ty
+    }
+
     /// Drops the narrowings typed by a binding that is no longer in scope:
     /// each local they are about reverts to its declared type.
     fn drop_closed_narrowings(&mut self) {
@@ -720,7 +743,7 @@ impl InferenceContext<'_> {
             // CHECKED against the written type.
             let outcome = self.infer_destructuring_binding(body, pattern, initializer, true);
             let binding = initializer.and_then(|init| self.narrowable_binding(body, init));
-            let facts = self.pattern_facts(binding, &outcome);
+            let facts = self.pattern_facts(body, binding, pattern, &outcome);
             self.finish_binding_else(body, else_branch, &facts.when_false);
             self.apply_facts(&facts.when_true);
             return;
@@ -739,6 +762,9 @@ impl InferenceContext<'_> {
         let settled = match (annotation, initializer) {
             (Some(annotation), Some(init)) => {
                 self.check_expr(body, init, &annotation);
+                if body.pattern_holds.get(&pattern) == Some(&Hold::Mut) {
+                    self.check_lent_for_change(body, init, &annotation);
+                }
                 annotation
             }
             (Some(annotation), None) => annotation,
@@ -748,7 +774,12 @@ impl InferenceContext<'_> {
             }
             (None, Some(init)) => {
                 let init_ty = self.infer_expr(body, init, &Expectation::None);
-                self.widen_fresh(&init_ty)
+                let settled = self.widen_fresh(&init_ty);
+                if body.pattern_holds.get(&pattern) == Some(&Hold::Mut) {
+                    self.settle_borrow(body, init, settled)
+                } else {
+                    settled
+                }
             }
             (None, None) => Ty::error(),
         };

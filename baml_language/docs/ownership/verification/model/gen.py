@@ -82,7 +82,7 @@ class Gen:
              lambda: (f'lent(Cursor {{ items: [3], at: 0 }}, {a()})', 'Cursor'), lambda: (f'lent(own {g.pl("Cursor")}, {a()})', 'Cursor'),
              lambda: r.choice([('mlock(mz)', 'Cursor'), ('mlock(mz).items', A), (f'open(mut {g.pl("Foo")})[0]', 'Car')]),
              lambda: (f'grow(mut {a()})', A), lambda: (f'either(mut {a()}, mut {a()})', A), lambda: (f'{g.pl(A)}.clone()', A),
-             lambda: (f'{g.pl("Car[]")}.remove(0)', 'Car'), lambda: ('m.lock()', A), lambda: ('mz.lock()', 'Cursor'), lambda: r.choice([('mz.lock().items', A),  ('mf.lock().get(0)', 'Car'), ('mf.lock().items', 'Car[]'), ('ident(mut mz.lock())', 'Cursor'), ('grow(mut m.lock())', A), ('Cursor { items: m.lock(), at: 0 }', 'Cursor')]), lambda: (f'Foo {{ items: {g.pl("Car[]")}, name: "w" }}', 'Foo')]
+             lambda: (f'{g.pl("Car[]")}.remove_at(0)', 'Car'), lambda: ('m.lock()', A), lambda: ('mz.lock()', 'Cursor'), lambda: r.choice([('mz.lock().items', A),  ('mf.lock().get(0)', 'Car'), ('mf.lock().items', 'Car[]'), ('ident(mut mz.lock())', 'Cursor'), ('grow(mut m.lock())', A), ('Cursor { items: m.lock(), at: 0 }', 'Cursor')]), lambda: (f'Foo {{ items: {g.pl("Car[]")}, name: "w" }}', 'Foo')]
         w = lambda: r.choice(['', '', '', 'mut ', 'own '])
         c += [lambda: ('tape()', 'Tape'), lambda: (f'Tape {{ items: {w()}{a()}, at: 0 }}', 'Tape'), lambda: (g.pl('Tape'), 'Tape'), lambda: (f'tlend({a()})', 'Tape'), lambda: (f'Rack {{ tape: {w()}{g.pl("Tape")}, z: {a()} }}', 'Rack'), lambda: (f'Rack {{ tape: tape(), z: {a()} }}', 'Rack'), lambda: (g.pl('Rack'), 'Rack')]
         c += 2 * [lambda: (f'[{w()}{a()}, {w()}{a()}]', 'int[][]'), lambda: (f'[{w()}{a()}]', 'int[][]'), lambda: (f'[{w()}{g.pl("Cursor")}, Cursor {{ items: {w()}{a()}, at: 0 }}]', 'Cursor[]'),
@@ -103,7 +103,7 @@ class Gen:
              f'{a()}.for_each((q) -> {{ print(q, {a()}); }});', f'{a()}.for_each((q) -> |mut {a().split("[")[0] or "xs"}| {{ {a()}.push(1); }});']
         t = g.pl('Tape'); c += [f'print({t});', f'{t} = tape();', f'{t}.items = [2];', f'{t}.items.push(1);', f'drop {t};', f'print({g.pl("Rack")});']
         l, k = g.pl('int[][]'), g.pl('Cursor[]')
-        c += [f'print({l});', f'{l}.push({r.choice(["", "own "])}{a()});', f'{l}.swap(0, 1);', f'{l} = [{a()}];', f'{l}[0] = [1];', f'print([{a()}, {a()}]);', f'{k}[0].step();', f'{k}.remove(0);',
+        c += [f'print({l});', f'{l}.push({r.choice(["", "own "])}{a()});', f'{l}.swap(0, 1);', f'{l} = [{a()}];', f'{l}[0] = [1];', f'print([{a()}, {a()}]);', f'{k}[0].step();', f'{k}.remove_at(0);',
               f'for ({r.choice(["borrow", "borrow", "borrow mut", "own"])} p in [{a()}, {a()}]) {{ {a()}.push(1); print(p); }}', f'for (borrow p in [{a()}, {a()}]) {{ print(p); }}', f'for ({r.choice(["borrow", "borrow mut", "own"])} p in {l}) {{ print(p); }}']
         return r.choice(c)
 

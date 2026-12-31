@@ -625,6 +625,7 @@ mod tests {
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
             is_panic: false,
+            has_drop: false,
             crossing,
             json_omit_nulls: false,
         }

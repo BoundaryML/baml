@@ -3,9 +3,9 @@
 
 class Res { x: int }
 implement baml.Drop for Res {
-    function drop(self) -> void throws never {}
+    function drop(last self) -> void throws never {}
 }
 
 implement baml.Drop for string {
-    function drop(self) -> void throws never {}
+    function drop(last self) -> void throws never {}
 }

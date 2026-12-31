@@ -76,6 +76,7 @@ baml_compiler2_hir = { path = "crates/baml_compiler2_hir" }
 baml_compiler2_hir_ty = { path = "crates/baml_compiler2_hir_ty" }
 baml_compiler2_metrics = { path = "crates/baml_compiler2_metrics" }
 baml_compiler2_mir = { path = "crates/baml_compiler2_mir" }
+baml_compiler2_ownership = { path = "crates/baml_compiler2_ownership" }
 baml_compiler_diagnostics = { path = "crates/baml_compiler_diagnostics" }
 sys_regex = { path = "crates/sys_regex" }
 baml_env = { path = "crates/baml_env" }

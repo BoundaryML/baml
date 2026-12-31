@@ -773,7 +773,7 @@ function f(xs: int[]?) -> int? {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "xs?.push"),
-        "(item: int) -> int throws never"
+        "mut (own item: int) -> int throws never"
     );
 }
 

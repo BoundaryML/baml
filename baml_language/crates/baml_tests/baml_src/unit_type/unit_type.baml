@@ -196,7 +196,7 @@ class UnitNullDrop {
     log: string[],
 
     implements baml.Drop {
-        function drop(self) -> null {
+        function drop(last self) -> null {
             self.log.push("cleaned");
         }
     }
@@ -220,7 +220,7 @@ class UnitAliasDrop {
     log: string[],
 
     implements baml.Drop {
-        function drop(self) -> UnitFinalizerReturn {
+        function drop(last self) -> UnitFinalizerReturn {
             self.log.push("cleaned");
         }
     }

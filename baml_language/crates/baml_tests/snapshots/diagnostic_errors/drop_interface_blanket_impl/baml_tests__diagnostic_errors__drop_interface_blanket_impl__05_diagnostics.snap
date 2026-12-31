@@ -7,7 +7,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × overlapping interface implementations for the same receiver/interface
    ╭─[drop_interface_blanket_impl.baml:2:1]
  2 │ ╭─▶ implement<T> baml.Drop for T {
- 3 │ │       function drop(self) -> void throws never {}
+ 3 │ │       function drop(last self) -> void throws never {}
  4 │ ╰─▶ }
    ╰────
   ╰─▶   ☞ conflicting implementation is here

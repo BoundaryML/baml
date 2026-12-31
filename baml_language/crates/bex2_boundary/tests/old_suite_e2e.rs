@@ -2595,7 +2595,7 @@ class Res {
     id: int,
 
     implements baml.Drop {
-        function drop(self) -> null {
+        function drop(last self) -> null {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
             null
         }

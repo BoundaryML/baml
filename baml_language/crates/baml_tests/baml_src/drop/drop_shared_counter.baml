@@ -10,7 +10,7 @@ class CscTracked {
     counter: CscCounter,
 
     implements baml.Drop {
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
             self.counter.value += self.id;
         }
     }

@@ -1038,15 +1038,27 @@ fn verify_operand_types<'db>(
             let Ok(wanted) = DeclRuntimeTy::try_from(&param.ty) else {
                 continue;
             };
-            if let Some(held) = local_ty(argument)
-                && exact_type_fits(&wanted, &held) == Some(false)
-            {
-                panic!(
-                    "argument {index} of the call in {:?} of MIR function {name} is \
+            let Some(held) = local_ty(argument) else {
+                continue;
+            };
+            // A `mut` parameter is handed a `baml.sys._Place` of its type.
+            let held = match &held {
+                RuntimeTy::Class(_, args)
+                    if baml_compiler2_hir_ty::callable::takes_a_place(
+                        param.hold,
+                        param.name.as_ref(),
+                    ) =>
+                {
+                    &args[0]
+                }
+                held => held,
+            };
+            assert!(
+                exact_type_fits(&wanted, held) != Some(false),
+                "argument {index} of the call in {:?} of MIR function {name} is \
                      {argument:?}, a `{held:?}`, where the callee declares `{wanted:?}`",
-                    block.id,
-                );
-            }
+                block.id,
+            );
         }
     }
 }

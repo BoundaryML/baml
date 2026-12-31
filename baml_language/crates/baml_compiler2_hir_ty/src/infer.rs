@@ -14,6 +14,7 @@
 
 mod annotation;
 mod call;
+mod closure_kind;
 mod const_fold;
 mod expect;
 mod expr;
@@ -257,6 +258,9 @@ struct Journals<'db> {
     /// binds its parameter to close and is reported at that block's tail.
     anchorless_escapes: Vec<(baml_type::ParamTy, Ty)>,
     provisional_checks: Vec<(ExprId, Ty, Ty)>,
+    /// What is lent for change: where, the type it has, and the one that may
+    /// be put there.
+    lent_for_change: Vec<(ExprId, Ty, Ty)>,
     /// User-source origins for ordinary inference variables that require a
     /// concrete solution, in registration order: the order makes diagnostic
     /// selection stable when several source variables unify into one
@@ -272,6 +276,7 @@ struct JournalMark {
     pending_diags: usize,
     anchorless_escapes: usize,
     provisional_checks: usize,
+    lent_for_change: usize,
     infer_var_origins: usize,
 }
 
@@ -283,6 +288,7 @@ impl Journals<'_> {
             pending_diags,
             anchorless_escapes,
             provisional_checks,
+            lent_for_change,
             infer_var_origins,
         } = self;
         JournalMark {
@@ -291,6 +297,7 @@ impl Journals<'_> {
             pending_diags: pending_diags.len(),
             anchorless_escapes: anchorless_escapes.len(),
             provisional_checks: provisional_checks.len(),
+            lent_for_change: lent_for_change.len(),
             infer_var_origins: infer_var_origins.len(),
         }
     }
@@ -302,6 +309,7 @@ impl Journals<'_> {
             pending_diags,
             anchorless_escapes,
             provisional_checks,
+            lent_for_change,
             infer_var_origins,
         } = mark;
         self.deferred_subs.truncate(deferred_subs);
@@ -309,6 +317,7 @@ impl Journals<'_> {
         self.pending_diags.truncate(pending_diags);
         self.anchorless_escapes.truncate(anchorless_escapes);
         self.provisional_checks.truncate(provisional_checks);
+        self.lent_for_change.truncate(lent_for_change);
         self.infer_var_origins.truncate(infer_var_origins);
     }
 }
@@ -1010,6 +1019,15 @@ impl<'db> InferenceContext<'db> {
         let owner_file = owner.file(db);
         let owner_scope =
             baml_compiler2_hir::body::body_scope(db, owner).map(|scope| scope.file_scope_id(db));
+        let lends_mut = match owner {
+            BodyOwnerId::Function(function) => {
+                baml_compiler2_hir::item_data::function_data(db, function)
+                    .lends
+                    .as_ref()
+                    .is_some_and(|lends| lends.mutable)
+            }
+            _ => false,
+        };
         InferenceContext {
             db,
             facts: lower.facts(),
@@ -1022,7 +1040,11 @@ impl<'db> InferenceContext<'db> {
             owner,
             param_tys,
             type_refs: baml_compiler2_hir::body_type_refs::body_type_refs(db, owner),
-            frames: nunny::Vec::of(frames::ControlFrame::owner(return_ty, owner_scope)),
+            frames: nunny::Vec::of(frames::ControlFrame::owner(
+                return_ty,
+                lends_mut,
+                owner_scope,
+            )),
             throws_channels: vec![ThrowsChannel {
                 clause,
                 contributions: Vec::new(),
@@ -1591,33 +1613,6 @@ fn diagnostic_example_ty(ty: &Ty) -> Ty {
     match ty.kind() {
         InferTy::Error => Ty::int(),
         kind => Ty::intern(kind.map_children(diagnostic_example_ty)),
-    }
-}
-
-fn is_drop_method_resolution<'db, T>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    resolution: &MemberResolution<'db, T>,
-) -> bool {
-    match resolution {
-        MemberResolution::Method {
-            callee: MethodCallee::Virtual {
-                interface, method, ..
-            },
-            ..
-        } => {
-            method.as_str() == baml_words::DROP_METHOD
-                && crate::layout::interface_is_drop(db, *interface)
-        }
-        MemberResolution::Method {
-            callee: MethodCallee::Concrete {
-                impl_block, func, ..
-            },
-            ..
-        } => {
-            crate::callable::callable_display_name(db, *func).as_str() == baml_words::DROP_METHOD
-                && crate::layout::impl_is_drop(db, *impl_block)
-        }
-        _ => false,
     }
 }
 

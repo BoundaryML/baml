@@ -1,5 +1,7 @@
 //! Calls: callee resolution and argument checking.
 
+use baml_base::Hold;
+
 use super::{
     DeclRef, Expectation, Expr, ExprBody, ExprId, InferTy, InferenceContext, Literal,
     MemberResolution, Name, OwnArgs, ParamBinding, PathBase, PathHead, PendingDiag, Receiver,
@@ -237,10 +239,15 @@ impl InferenceContext<'_> {
                 if matches!(body.exprs[arg.expr], Expr::Lambda(_)) != lambda_pass {
                     continue;
                 }
-                match param_index {
-                    Some(index) => self.check_expr(body, arg.expr, &params[*index].ty),
-                    None => self.infer_expr(body, arg.expr, &Expectation::None),
+                let Some(index) = *param_index else {
+                    self.infer_expr(body, arg.expr, &Expectation::None);
+                    continue;
                 };
+                let param = &params[index];
+                self.check_expr(body, arg.expr, &param.ty);
+                if param.hold == Hold::Mut {
+                    self.check_lent_for_change(body, arg.expr, &param.ty);
+                }
             }
         }
         if !matched.arity_issues.is_empty() {

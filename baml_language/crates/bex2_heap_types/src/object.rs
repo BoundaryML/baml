@@ -98,6 +98,10 @@ impl ObjectHeader {
             .fetch_or(ObjectHeaderFlags::DROP_HOOK_STARTED, Ordering::AcqRel)
             .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
     }
+
+    pub fn set_flag(&self, flag: ObjectHeaderFlags) {
+        self.flags.fetch_or(flag, Ordering::AcqRel);
+    }
 }
 
 /// Writes an [`ObjectHeader`] with empty flags at `ptr`.
@@ -179,6 +183,9 @@ bitflags! {
     pub struct ObjectHeaderFlags: u8 {
         const SLICE_MARK = 1 << 0;
         const DROP_HOOK_STARTED = 1 << 1;
+        /// The context of an error with a lost one among its causes: see
+        /// `lose_error`.
+        const PASSED_ON = 1 << 2;
         const LOCKED = 1 << 7;
     }
 }

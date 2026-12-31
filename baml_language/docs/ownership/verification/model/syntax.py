@@ -97,6 +97,7 @@ class P:
             t = ts[0] if len(ts) == 1 else ('tuple',) + tuple(ts)
         else:
             n = self.adv(); args = []
+            if n == 'baml' and self.acc('.'): n = self.adv()
             if self.acc('<'):
                 while not self.acc('>'):
                     args.append(self.type()); self.acc(',')
@@ -108,6 +109,10 @@ class P:
             elif self.acc('?'): pass                # `T?` follows the rules of `T`; reading a null field just stops the program
             else:
                 return t
+
+    def bound(self):
+        n = self.adv()
+        return self.adv() if self.acc('.') else n       # `baml.Clone`
 
     # ---- items
     def program(self):
@@ -146,7 +151,7 @@ class P:
         bounds = {}
         if self.acc('<'):
             while not self.acc('>'):
-                t = self.adv(); bounds[t] = self.adv() if self.acc('extends') else ''; self.acc(',')
+                t = self.adv(); bounds[t] = self.bound() if self.acc('extends') else ''; self.acc(',')
         self.exp('('); ps, static = [], True
         while not self.acc(')'):
             mode = 'last' if self.p(1) == 'self' and self.acc('last') else 'own' if self.acc('own') else 'mut' if self.acc('mut') else 'look'
@@ -194,6 +199,8 @@ class P:
                 self.acc(',')
             return ('arr', len(ns) if pre is None else pre, ns, rest)
         n = self.adv()
+        if self.acc('<'):                           # Zip<int, int> { a, b }
+            while not self.acc('>'): self.type(); self.acc(',')
         if self.acc('{'):
             fs = []
             while not self.acc('}'):

@@ -18,12 +18,13 @@ use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
     AbiPtr, ArenaOption, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
     BytesObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
-    FutureObject, HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject,
-    MapEntriesObject, MapEntry, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
-    RealizedFunctionObject, Ref, RustInstanceObject, SmallStringObject, StringObject,
-    StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead, TypeObject, Value,
-    atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
+    FUTURE_ERROR, FUTURE_READY, FutureFlags, FutureObject, HostClosureObject, ImplRuleObject,
+    InstanceObject, InterfaceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject, Object,
+    ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject, Ref, RustInstanceObject,
+    SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead,
+    TypeObject, Value, atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
 };
+use bex2_scheduler::{future_mark_observed, future_status};
 use num_bigint::{BigInt, Sign};
 
 pub(crate) use crate::static_materialize::HookKind;
@@ -58,12 +59,16 @@ pub(crate) fn lookup_structural_iface(
     crate::reflect::program_of(w)?.structural_iface(kind)
 }
 
+/// Whether the class is declared in `namespace` of the package `baml`.
+fn is_in_baml(class: Ref<'_, ClassObject>, namespace: &str) -> bool {
+    let baml = bex2_heap_types::PackageKind::Language(bex2_heap_types::LangPackage::Baml);
+    let package = class.package();
+    package.is_some_and(|package| unsafe { package.as_ref() }.kind == baml)
+        && class.namespace_path().as_deref() == Some(namespace)
+}
+
 pub(crate) fn is_concrete_media_class(cls_ref: Ref<'_, ClassObject>) -> bool {
-    cls_ref.package().is_some_and(|p| unsafe {
-        p.as_ref().kind
-            == bex2_heap_types::PackageKind::Language(bex2_heap_types::LangPackage::Baml)
-    }) && cls_ref.namespace_path().as_deref() == Some("media")
-        && matches!(&**cls_ref.name(), "Image" | "Audio" | "Pdf" | "Video")
+    is_in_baml(cls_ref, "media") && matches!(&**cls_ref.name(), "Image" | "Audio" | "Pdf" | "Video")
 }
 
 #[inline]
@@ -8472,6 +8477,269 @@ unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
             }
         }
     }
+}
+
+/// The parts of `value` that an owner of it owns, in the order they end: the
+/// items of a list from its start, the fields of an object as its class declares
+/// them.
+unsafe fn push_owned_parts(value: Value, parts: &mut Vec<Value>) {
+    match unsafe { value_layout(value) } {
+        Some(ObjectLayout::Array) => {
+            let array = value_as_raw_ptr(value).cast::<ArrayObject>();
+            let (len, storage) = unsafe { snapshot_array_len_and_storage(array) };
+            if len > 0 {
+                let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
+                parts.extend((0..len).map(|i| unsafe { (*data.add(i)).get_relaxed() }));
+            }
+        }
+        Some(ObjectLayout::Tuple) => {
+            let raw = value_as_raw_ptr(value);
+            let tuple =
+                unsafe { ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            let len = unsafe { *tuple.as_ref().len() } as usize;
+            let slots = unsafe { tuple_data_ptr(raw) };
+            parts.extend((0..len).map(|i| unsafe { (*slots.add(i)).value }));
+        }
+        Some(ObjectLayout::Map) => {
+            let mut entries = Vec::new();
+            let map = value_as_raw_ptr(value).cast::<MapObject>();
+            unsafe { MapObject::copy_entries(map, &mut entries) };
+            parts.extend(entries.iter().flat_map(|&(key, value, _)| [key, value]));
+        }
+        Some(ObjectLayout::Instance) => {
+            let count = *unsafe { instance_class(value) }.field_count();
+            parts.extend((0..usize::from(count)).map(|i| unsafe { instance_field(value, i) }));
+        }
+        Some(ObjectLayout::Closure) => {
+            // What is in another cell than a `baml.sys._Owned` is only borrowed.
+            let closure = value_as_raw_ptr(value).cast();
+            let cells = unsafe {
+                let closure =
+                    ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(closure)).as_ref();
+                let types = (*closure.function()).as_ref().type_args.len();
+                closure.captures().iter().skip(usize_from_u64(types))
+            };
+            let captured =
+                cells.map(|capture| unsafe { capture.cell.as_ref() }.value.get_relaxed());
+            parts.extend(captured.filter_map(|holder| unsafe {
+                let is_holder = value_layout(holder) == Some(ObjectLayout::Instance)
+                    && is_owned_holder(instance_class(holder));
+                (is_holder && instance_field(holder, 1).as_boolean() == Some(false))
+                    .then(|| instance_field(holder, 0))
+            }));
+        }
+        _ => {}
+    }
+}
+
+/// Field `index` of `value`, an instance.
+unsafe fn instance_field(value: Value, index: usize) -> Value {
+    let types = usize::from(*unsafe { instance_class(value) }.type_args());
+    let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(value)) };
+    unsafe { (*slots.add(types + index)).get_relaxed() }
+}
+
+/// Whether `class` is `baml.sys._Owned<T> { value, taken }`, in which a closure
+/// keeps what it owns.
+fn is_owned_holder(class: Ref<'_, ClassObject>) -> bool {
+    &**class.name() == "_Owned" && is_in_baml(class, "sys")
+}
+
+/// The result of the future `value`, now that its owner ended, unless someone
+/// awaited it. One that isn't there yet ends when the task is done: see
+/// [`DropsFrom::Abandoned`].
+unsafe fn abandon_future(value: Value) -> Option<Value> {
+    let future = unsafe { &*value_as_raw_ptr(value).cast::<FutureObject>() };
+    let flags = FutureFlags::from_bits_retain(future.flags.load(Ordering::Acquire));
+    if flags.contains(FutureFlags::OBSERVED) {
+        return None;
+    }
+    match unsafe { future_status(future) } {
+        FUTURE_READY => {
+            unsafe { future_mark_observed(future) };
+            Some(future.value.get_relaxed())
+        }
+        // The `scope` may still throw the error of the task.
+        _ => {
+            let abandoned = FutureFlags::ABANDONED.bits();
+            future.flags.fetch_or(abandoned, Ordering::AcqRel);
+            None
+        }
+    }
+}
+
+/// What the task of `future` left when nobody can await it any more: its result
+/// or its error.
+unsafe fn abandoned_outcome(future: Value) -> Option<Value> {
+    let future = unsafe { &*value_as_raw_ptr(future).cast::<FutureObject>() };
+    let flags = FutureFlags::from_bits_retain(future.flags.load(Ordering::Acquire));
+    let status = unsafe { future_status(future) };
+    let is_left = flags.contains(FutureFlags::ABANDONED)
+        && !flags.contains(FutureFlags::OBSERVED)
+        && matches!(status, FUTURE_READY | FUTURE_ERROR);
+    is_left.then(|| future.value.get_relaxed())
+}
+
+/// The contexts of the errors that caused the one of `context`, the last one
+/// first.
+unsafe fn causes(context: Value) -> impl Iterator<Item = (Value, ThinPtr<Object>)> {
+    let cause = |context| {
+        let cause = unsafe { instance_field(context, 2) };
+        cause.as_ptr().map(|object| (cause, object))
+    };
+    std::iter::successors(cause(context), move |&(context, _)| cause(context))
+}
+
+/// The error of `context` took the place of the one of `lost`, whose cleanup
+/// failed with it. The errors between the two were caught.
+unsafe fn lose_error(context: Value, lost: Value) {
+    for (cause, object) in unsafe { causes(context) } {
+        let header = unsafe { object.as_ref() }.header();
+        if value_raw_payload(cause) == value_raw_payload(lost) {
+            header.set_flag(ObjectHeaderFlags::DROP_HOOK_STARTED);
+            return;
+        }
+        header.set_flag(ObjectHeaderFlags::PASSED_ON);
+    }
+}
+
+/// The errors that [`lose_error`] noted for the error of `context`, the oldest
+/// first.
+unsafe fn lost_errors(context: Value) -> Vec<Value> {
+    let mut lost = Vec::new();
+    for (cause, object) in unsafe { causes(context) } {
+        let flags = unsafe { object.as_ref() }.header().flags();
+        if flags.contains(ObjectHeaderFlags::DROP_HOOK_STARTED) {
+            lost.push(unsafe { instance_field(cause, 0) });
+        } else if !flags.contains(ObjectHeaderFlags::PASSED_ON) {
+            break;
+        }
+    }
+    lost.reverse();
+    lost
+}
+
+/// The class of `value`, an instance.
+unsafe fn instance_class<'a>(value: Value) -> Ref<'a, ClassObject> {
+    let raw = value_as_raw_ptr(value).cast();
+    unsafe {
+        let object = ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw));
+        (*object.as_ref().class()).as_ref()
+    }
+}
+
+/// Which part of its value [`drops_in`] looks at.
+#[derive(Clone, Copy)]
+enum DropsFrom {
+    Whole,
+    /// What is inside the object: its own `drop` has run.
+    Inside,
+    /// A list of futures whose tasks are done: the results, and the errors, that
+    /// nobody can await any more.
+    Abandoned,
+    /// The context of an error: the errors whose cleanup failed with it.
+    Lost,
+    /// Nothing: the context of an error that took the place of the one of the
+    /// context `taken`, which this notes.
+    LostTo,
+    /// A list or a map without its first items. Of anything else, all.
+    Item(usize),
+}
+
+/// The objects in `value` whose class has a `drop`, in the order they end. One
+/// of them ends what is inside it itself, so the walk stops there. What is in
+/// `taken` has another owner.
+unsafe fn drops_in(
+    w: &mut OSWorker,
+    value: Value,
+    from: DropsFrom,
+    taken: Value,
+    element_ty: ThinPtr<TypeObject>,
+) -> Value {
+    // Nothing is allocated before the list, so the addresses stay as they are.
+    let mut found = Vec::new();
+    // An owned value is a tree. Code whose ownership isn't checked yet can
+    // still make a cycle.
+    let mut seen = std::collections::HashSet::new();
+    let mut walk = |mut stack: Vec<Value>, mut found: Option<&mut Vec<Value>>| {
+        // The first part ends first, so it has to be on top.
+        stack.reverse();
+        while let Some(value) = stack.pop() {
+            if !value.is_object() || !seen.insert(value_raw_payload(value)) {
+                continue;
+            }
+            let first = stack.len();
+            match (unsafe { value_layout(value) }, &mut found) {
+                (Some(ObjectLayout::Instance), found)
+                    if unsafe { instance_class(value) }.drop_hook().is_some() =>
+                {
+                    if let Some(found) = found {
+                        found.push(value);
+                    }
+                }
+                (Some(ObjectLayout::Future), Some(_)) => {
+                    stack.extend(unsafe { abandon_future(value) });
+                }
+                _ => unsafe { push_owned_parts(value, &mut stack) },
+            }
+            stack[first..].reverse();
+        }
+    };
+    walk(vec![taken], None);
+    let mut parts = Vec::new();
+    match (from, unsafe { value_layout(value) }) {
+        (DropsFrom::Inside, _) => unsafe { push_owned_parts(value, &mut parts) },
+        (DropsFrom::Item(first), Some(layout @ (ObjectLayout::Array | ObjectLayout::Map))) => {
+            unsafe { push_owned_parts(value, &mut parts) };
+            // A key and its value.
+            let size = if layout == ObjectLayout::Map { 2 } else { 1 };
+            parts.drain(..(size * first).min(parts.len()));
+        }
+        (DropsFrom::Abandoned, _) => {
+            unsafe { push_owned_parts(value, &mut parts) };
+            parts = parts
+                .into_iter()
+                .filter_map(|future| unsafe { abandoned_outcome(future) })
+                .collect();
+        }
+        (DropsFrom::Lost, _) => parts = unsafe { lost_errors(value) },
+        (DropsFrom::LostTo, _) => unsafe { lose_error(value, taken) },
+        _ => parts.push(value),
+    }
+    walk(parts, Some(&mut found));
+    let found = w.alloc_array(element_ty, &found);
+    unsafe { Value::object(bex2_abi::TAG_OBJ_ARRAY, found.cast::<Object>()) }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn baml_rt_drops_in(
+    worker: *mut OSWorker,
+    val_hdr: u64,
+    val_pay: u64,
+    from: i64,
+    taken_hdr: u64,
+    taken_pay: u64,
+    element_ty: *const u8,
+    out: *mut Value,
+) {
+    let element_ty = unsafe { ThinPtr::<TypeObject>::from_raw_addr(element_ty) };
+    let w = unsafe { &mut *worker };
+    let element_ty = element_ty.unwrap_or_else(|| w.sentinels().unknown_type);
+    let value = value_from_parts(val_hdr, val_pay);
+    let taken = value_from_parts(taken_hdr, taken_pay);
+    let from = match usize::try_from(from) {
+        Ok(first) => DropsFrom::Item(first),
+        Err(_) => match from {
+            -2 => DropsFrom::Inside,
+            -3 => DropsFrom::Abandoned,
+            -4 => DropsFrom::Lost,
+            -5 => DropsFrom::LostTo,
+            _ => DropsFrom::Whole,
+        },
+    };
+    let res = unsafe { drops_in(w, value, from, taken, element_ty) };
+    unsafe { write_out(out, res) };
 }
 
 /// Returns `true` iff the freshly copied object graph rooted at `root` can

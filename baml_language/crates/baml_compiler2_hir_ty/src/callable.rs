@@ -218,6 +218,13 @@ pub fn callable_throws_of<'db>(
     }
 }
 
+/// Whether a parameter may get another value that its caller then sees. It is
+/// handed a place, a `baml.sys._Place`, instead of the value. A `mut self` only
+/// changes what is inside the object.
+pub fn takes_a_place(hold: baml_type::Hold, name: Option<&Name>) -> bool {
+    hold == baml_type::Hold::Mut && name.is_none_or(|name| name.as_str() != "self")
+}
+
 pub fn callable_takes_self(db: &dyn baml_compiler2_hir::Db, callable: FunctionRef<'_>) -> bool {
     callable_signature(db, callable)
         .params

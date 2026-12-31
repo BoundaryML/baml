@@ -10,7 +10,7 @@ from fuzz import ok, bad, PP, GT
 WITNESS = {
  'mut-exact': 'function s(mut g: once () -> void, own ys: int[]) -> void { g = () -> |own ys| { archive(own ys); }; }\nown f = () -> { print(1); };\ns(mut f, own xs);\nf();\nf();',
  'drop-owns': 'class V { mut l: int[] implements baml.Drop { function drop(last self) -> void throws never { self.l = []; } } }\nfunction f(a: int[]) -> void { borrow v = V { l: a }; }\nf(xs);\nprint(xs);',
- 'array-owns': 'borrow mut z = [xs];\nown a = z.remove(0);\nprint(xs);',
+ 'array-owns': 'borrow mut z = [xs];\nown a = z.remove_at(0);\nprint(xs);',
  'once': 'own f = () -> |own xs| { archive(own xs); };\nf();\nf();',
  'detached-borrow': '{ own t = [1];\nglobal_spawn { print(t); };\n}',
  'escape-block': 'borrow x = {\n  own t = [1, 2];\n  borrow y = t;\n  y\n};\nprint(x);',
@@ -55,7 +55,7 @@ ALPHA = '''own A = xs;|borrow A = xs;|borrow mut A = xs;|borrow A = foo.items;|b
 borrow mut A = Cursor { items: mut xs, at: 0 };|borrow A = smallest(xs, ys);|borrow A = B;|borrow mut A = B;|borrow mut A = B.items;|borrow A = B.first;|own A = B;
 drop A;|drop xs;|xs.push(1);|ys.push(1);|print(xs);|print(A);|print(B);|A.push(1);|A.curr += 1;|A.step();|foo.register(0, "s");|foo.name;|foo.items = [];|print(foo);
 borrow mut A = () -> |mut xs| { xs.push(1); };|borrow A = () -> { print(xs); };|A();|scope { spawn { print(xs); }; xs.push(1); }|archive(own xs);
-scope { spawn |mut xs| { xs.push(1); }; print(ys); }|borrow A = [xs, ys];|borrow A = [mut xs];|borrow mut A = [own xs, [2]];|borrow mut A = [xs];|borrow A = B[0];|own A = B.remove(0);|print([xs, ys]);
+scope { spawn |mut xs| { xs.push(1); }; print(ys); }|borrow A = [xs, ys];|borrow A = [mut xs];|borrow mut A = [own xs, [2]];|borrow mut A = [xs];|borrow A = B[0];|own A = B.remove_at(0);|print([xs, ys]);
 borrow mut A = made();|borrow A = open(mut foo);|borrow A = tail(xs, ys);|borrow A = tail(made(), ys);|drop foo;'''
 G = lambda: {'xs': [1, 2], 'ys': [4], 'foo': {'_': 'Foo', 'items': [{'_': 'Car', 'name': 'd'}], 'name': 'g'}}
 GG = {k: GT[k] for k in ('xs', 'ys', 'foo')}

@@ -178,6 +178,7 @@ pub struct ClassRow<'db> {
     pub generic_params: &'db [ParamTy],
     pub generic_param_bounds: &'db [Vec<baml_type::Interface>],
     pub is_panic: bool,
+    pub has_drop: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -221,6 +222,7 @@ fn class_row_at<'db>(db: &'db dyn baml_compiler2_hir::Db, head: &DeclName) -> Cl
         generic_params,
         generic_param_bounds,
         is_panic,
+        has_drop,
         ..
     }) = type_row_at(db, head)
     else {
@@ -232,6 +234,7 @@ fn class_row_at<'db>(db: &'db dyn baml_compiler2_hir::Db, head: &DeclName) -> Cl
         generic_params,
         generic_param_bounds,
         is_panic: *is_panic,
+        has_drop: *has_drop,
     }
 }
 

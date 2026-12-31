@@ -478,6 +478,7 @@ dependencies = [
  "baml_compiler2_ast",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
+ "baml_compiler2_ownership",
  "baml_type",
  "baml_type_runtime",
  "baml_words",
@@ -490,6 +491,22 @@ dependencies = [
  "smol_str",
  "text-size",
  "toml",
+]
+
+[[package]]
+name = "baml_compiler2_ownership"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_base",
+ "baml_compiler2_ast",
+ "baml_compiler2_hir",
+ "baml_compiler2_hir_ty",
+ "baml_compiler_diagnostics",
+ "baml_type",
+ "baml_words",
+ "rustc-hash 2.1.2",
+ "salsa",
+ "text-size",
 ]
 
 [[package]]
@@ -539,6 +556,7 @@ dependencies = [
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
  "baml_compiler2_mir",
+ "baml_compiler2_ownership",
  "baml_compiler_diagnostics",
  "baml_env",
  "baml_mir_linker",

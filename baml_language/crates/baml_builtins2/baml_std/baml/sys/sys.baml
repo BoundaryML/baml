@@ -145,7 +145,7 @@ class Subprocess {
 
     implements root.Drop {
         /// Release the process handle; also invoked by GC. Termination stays explicit.
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
             self.close();
         }
     }
@@ -353,6 +353,88 @@ rust "std_process" function _subprocess(
     args: string[],
     options: _ProcessOptions,
 ) -> Subprocess throws root.errors.Io | root.errors.InvalidArgument
+
+/// (internal) What a `mut` parameter is handed: the caller reads `value` back
+/// when the call ends.
+class _Place<T> {
+    mut value: T,
+}
+
+/// (internal) Where a closure or a task keeps a value it owns.
+class _Owned<T> {
+    value: T,
+    /// Whether the only call it gets has started, which then has the value.
+    mut taken: bool,
+}
+
+/// (internal) `value` is at its end: runs the `drop` of every object in it.
+function _end(value: unknown) -> void throws never {
+    _drop_from(_drops_in(value, -1, null), 0);
+}
+
+/// (internal) The `drop` of `object` has run: now what is inside it ends.
+function _end_inside(object: unknown) -> void throws never {
+    _drop_from(_drops_in(object, -2, null), 0);
+}
+
+/// (internal) A loop that took `passes` elements of `collection` is left.
+function _end_rest(collection: unknown, passes: int) -> void throws never {
+    _drop_from(_drops_in(collection, passes, null), 0);
+}
+
+/// (internal) `value` was taken apart: what isn't in `taken` ends.
+function _end_left(value: unknown, taken: unknown) -> void throws never {
+    _drop_from(_drops_in(value, -1, taken), 0);
+}
+
+/// (internal) An error is at its end: so are those whose cleanup failed with
+/// it, the oldest first.
+function _end_lost(context: root.errors.Context) -> void throws never {
+    _drop_from(_drops_in(context, -4, null), 0);
+}
+
+/// (internal) The cleanup for the error of `lost` failed with the error of
+/// `context`, which took its place.
+function _lose(context: root.errors.Context, lost: root.errors.Context) -> void throws never {
+    own _ = _drops_in(context, -5, lost);
+}
+
+function _drop_from(found: root.Drop[], index: int) -> void throws never {
+    if (index < found.length()) {
+        // The others end too when this one panics.
+        defer {
+            _drop_from(found, index + 1);
+        }
+        found[index].drop();
+    }
+}
+
+/// (internal) All `tasks` are done: ends the results and the errors that nobody
+/// can await any more.
+function _end_abandoned(tasks: unknown) -> void throws never {
+    _drop_from(_drops_in(tasks, -3, null), 0);
+}
+
+/// (internal) The objects in `value` whose class has a `drop`, in the order
+/// they end. What is inside one of them isn't listed: it ends with that object.
+/// Neither is what is in `taken`, which has another owner.
+///
+/// `from` is -1 for all of `value`, and -2 for what is inside the object
+/// `value`. -3 is for a list of futures whose tasks are done: the results and
+/// the errors that nobody can await any more. -4 is for the context of an error:
+/// the errors whose cleanup failed with it. -5 finds nothing, and notes that the
+/// error of the context `value` took the place of the one of `taken`. Otherwise
+/// it is how many items at the start of the list or the map `value` are left
+/// out; anything else counts as a whole.
+//baml:trust_me_bro
+function _drops_in(value: unknown, from: int, taken: unknown) -> root.Drop[] throws never {
+    `
+        bb0: {
+            _0 = heap.drops_in(copy _1, copy _2, copy _3);
+            return;
+        }
+    `
+}
 
 /// Suspends the current thread for `delay`. A zero or negative `delay` does
 /// not wait.

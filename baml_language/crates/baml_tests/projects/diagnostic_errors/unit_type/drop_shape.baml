@@ -6,19 +6,19 @@ type Nothing = void
 
 class ViaVoid {
   implements baml.Drop {
-    function drop(self) -> void {}
+    function drop(last self) -> void {}
   }
 }
 
 class ViaNull {
   implements baml.Drop {
-    function drop(self) -> null {}
+    function drop(last self) -> null {}
   }
 }
 
 class ViaAlias {
   implements baml.Drop {
-    function drop(self) -> Nothing {}
+    function drop(last self) -> Nothing {}
   }
 }
 
@@ -26,12 +26,12 @@ class ViaAlias {
 
 class ReturnsValue {
   implements baml.Drop {
-    function drop(self) -> int { 5 }
+    function drop(last self) -> int { 5 }
   }
 }
 
 class ReturnsOptional {
   implements baml.Drop {
-    function drop(self) -> int? { null }
+    function drop(last self) -> int? { null }
   }
 }

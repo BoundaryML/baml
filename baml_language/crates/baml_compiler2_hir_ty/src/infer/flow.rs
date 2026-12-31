@@ -27,12 +27,15 @@
 //! - A failed pattern rules out what it matches only if the pattern is
 //!   refutable by type alone ([`super::pat::PatternOutcome::consumes_matched`]).
 
+use baml_base::Hold;
 use baml_compiler2_ast::{Expr, ExprBody, ExprId, Stmt, StmtId, traverse::BodyNode};
 use baml_compiler2_hir::semantic_index::BindingId;
 use baml_type::interned::{InferTy, Ty};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Diverges, Expectation, InferenceContext, truthy::member_truthiness};
+use super::{
+    Diverges, Expectation, InferenceContext, pat::lends_whole_value, truthy::member_truthiness,
+};
 use crate::{diagnostics::LoopHeaderSlot, exhaustiveness::type_values};
 
 pub(super) type Flow = FxHashMap<BindingId, Ty>;
@@ -599,6 +602,14 @@ impl InferenceContext<'_> {
         }
     }
 
+    /// The names `expr`, borrowed for change, may be.
+    fn lent_bindings(&self, body: &ExprBody, expr: ExprId) -> Vec<BindingId> {
+        body.value_tails(expr)
+            .into_iter()
+            .filter_map(|tail| self.narrowable_binding(body, tail))
+            .collect()
+    }
+
     pub(super) fn assigned_bindings(&self, body: &ExprBody, root: ExprId) -> FxHashSet<BindingId> {
         self.assigned_bindings_in(body, [BodyNode::Expr(root)])
     }
@@ -618,13 +629,51 @@ impl InferenceContext<'_> {
                 continue;
             }
             match node {
-                BodyNode::Expr(expr) => body.expr_children(expr, &mut stack),
+                BodyNode::Expr(expr) => {
+                    if body.marks.get(&expr) == Some(&Hold::Mut)
+                        && let Some(binding) = self.narrowable_binding(body, expr)
+                    {
+                        out.insert(binding);
+                    }
+                    let (scrutinee, lends) = match &body.exprs[expr] {
+                        Expr::IfBinding {
+                            pattern, scrutinee, ..
+                        } => (*scrutinee, lends_whole_value(body, *pattern)),
+                        Expr::Match {
+                            scrutinee, arms, ..
+                        } => {
+                            let mut arms = arms.iter();
+                            let lends = arms
+                                .any(|arm| lends_whole_value(body, body.match_arms[*arm].pattern));
+                            (*scrutinee, lends)
+                        }
+                        _ => (expr, false),
+                    };
+                    if lends {
+                        out.extend(self.lent_bindings(body, scrutinee));
+                    }
+                    body.expr_children(expr, &mut stack);
+                }
                 BodyNode::Stmt(stmt) => {
                     if let Stmt::Assign { target, .. } | Stmt::AssignOp { target, .. } =
                         &body.stmts[stmt]
                         && let Some(binding) = self.narrowable_binding(body, *target)
                     {
                         out.insert(binding);
+                    }
+                    if let Stmt::Binding {
+                        pattern,
+                        initializer: Some(lent),
+                        ..
+                    }
+                    | Stmt::WhileBinding {
+                        pattern,
+                        scrutinee: lent,
+                        ..
+                    } = body.stmts[stmt]
+                        && lends_whole_value(body, pattern)
+                    {
+                        out.extend(self.lent_bindings(body, lent));
                     }
                     body.stmt_children(stmt, &mut stack);
                 }

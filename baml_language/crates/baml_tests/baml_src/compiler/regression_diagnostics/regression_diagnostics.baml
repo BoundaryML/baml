@@ -83,7 +83,7 @@ test "baml.Drop signature mismatch matrix reports E0120" {
             class Bad {
                 x: int,
                 implements baml.Drop {
-                    function drop(self, force: bool) -> void {}
+                    function drop(last self, force: bool) -> void {}
                 }
             }
             function main() -> int { 0 }
@@ -95,7 +95,7 @@ test "baml.Drop signature mismatch matrix reports E0120" {
             class Bad {
                 x: int,
                 implements baml.Drop {
-                    function drop(self) -> string { "nope" }
+                    function drop(last self) -> string { "nope" }
                 }
             }
             function main() -> int { 0 }
@@ -107,7 +107,7 @@ test "baml.Drop signature mismatch matrix reports E0120" {
             class Bad {
                 x: int,
                 implements baml.Drop {
-                    function drop(self = null) -> void {}
+                    function drop(last self = null) -> void {}
                 }
             }
             function main() -> int { 0 }
@@ -119,7 +119,7 @@ test "baml.Drop signature mismatch matrix reports E0120" {
             class Bad {
                 x: int,
                 implements baml.Drop {
-                    function drop(self) -> void throws baml.json.ParseError {
+                    function drop(last self) -> void throws baml.json.ParseError {
                         throw baml.json.ParseError { message: "boom" }
                     }
                 }

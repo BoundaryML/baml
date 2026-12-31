@@ -84,6 +84,8 @@ pub struct FunctionData {
 pub struct FunctionParamData {
     pub name: Name,
     pub hold: Hold,
+    /// `last self`, which only the `drop` of a class takes.
+    pub is_last: bool,
     /// The annotation as written; `None` when there is none.
     pub type_ref: Option<TypeRefId>,
     /// For a callback parameter that omits its `throws`, the annotation with
@@ -190,6 +192,7 @@ fn lower<'db>(
             FunctionParamData {
                 name: param.name.clone(),
                 hold: param.hold,
+                is_last: param.is_last,
                 type_ref,
                 opened_type_ref: type_ref
                     .and_then(|root| open_callback_root(&mut type_refs, root, &mut omitted_throws)),

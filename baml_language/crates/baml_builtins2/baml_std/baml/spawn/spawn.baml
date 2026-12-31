@@ -110,7 +110,7 @@ class Plan<T, E> {
     os_thread: root.sys.OsThread?,
 
     /// A plan that runs `body`, with nothing added to it.
-    function new(body: () -> T throws E, name: string? = null) -> Plan<T, E> throws never {
+    function new(own body: () -> T throws E, name: string? = null) -> Plan<T, E> throws never {
         Plan {
             body: body,
             name: name,
@@ -149,7 +149,7 @@ class Plan<T, E> {
     ///
     /// Whatever `modifier.apply` throws.
     function with<Output, Error, ApplyError>(
-        self,
+        own self,
         modifier: Modifier<T, E, Output = Output, Error = Error, ApplyError = ApplyError>,
     ) -> Plan<Output, Error> throws ApplyError {
         modifier.apply(self)
@@ -186,7 +186,7 @@ implement<T, E> Modifier<T, E> for CancelToken {
     }
 }
 
-builtin function __spawn<T, E>(plan: Plan<T, E>) -> root.future.Future<T, E> throws never
+builtin function __spawn<T, E>(own plan: Plan<T, E>) -> root.future.Future<T, E> throws never
 
 /// (internal) The end of a `scope` that no error is leaving: waits for each of
 /// its `tasks`, in the order they were spawned, and throws the error of the
@@ -202,6 +202,7 @@ function _scope_join(tasks: root.future.Future<unknown, unknown>[]) -> void thro
             own _ = await task;
         }
     }
+    root.sys._end_abandoned(tasks);
 }
 
 /// (internal) The end of a `scope` that an error is leaving: cancels its
@@ -214,6 +215,7 @@ function _scope_abandon(tasks: root.future.Future<unknown, unknown>[]) -> void t
     for (own task in tasks) {
         own _ = root.future.__await_any([task]);
     }
+    root.sys._end_abandoned(tasks);
 }
 
 /// An opaque, non-numeric identity for a running green thread.

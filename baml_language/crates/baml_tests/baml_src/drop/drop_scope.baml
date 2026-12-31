@@ -9,7 +9,7 @@ class GenericDropRes<T> {
     value: T,
 
     implements baml.Drop {
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
             self.log.push(`generic:${self.value}`);
         }
     }
@@ -73,7 +73,7 @@ class InherentAndFinalizer {
     }
 
     implements baml.Drop {
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
             self.log.push("finalizer");
         }
     }

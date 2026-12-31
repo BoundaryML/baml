@@ -142,7 +142,8 @@ impl InferenceContext<'_> {
         });
         let ret_ty = match def.body {
             Some(lambda_body) => {
-                self.infer_lambda_body(body, lambda_body, lambda_scope, ret_expectation)
+                let lends_mut = def.lends.as_ref().is_some_and(|lends| lends.mutable);
+                self.infer_lambda_body(body, lambda_body, lambda_scope, ret_expectation, lends_mut)
             }
             None => ret_expectation.unwrap_or_else(Ty::error),
         };
@@ -210,7 +211,7 @@ impl InferenceContext<'_> {
             })
             .collect();
         Ty::intern(InferTy::Function {
-            call: baml_type::CallKind::Shared,
+            call: self.closure_kind(body, expr, def, &ret_ty),
             params,
             ret: ret_ty,
             lends: crate::lower::lower_lends(def.lends.as_ref(), |root| {
@@ -230,10 +231,12 @@ impl InferenceContext<'_> {
         lambda_body: ExprId,
         scope: Option<FileScopeId>,
         expected: Option<Ty>,
+        lends_mut: bool,
     ) -> Ty {
         self.enter_frame(FrameKind::Callable {
             returns: ReturnFrame {
                 expected: expected.clone(),
+                lends_mut,
                 candidates: Vec::new(),
                 scoped_bindings_floor: self.scoped_type_bindings.len(),
             },

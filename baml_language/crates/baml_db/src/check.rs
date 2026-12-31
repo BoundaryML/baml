@@ -589,6 +589,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
     //
     {
         use baml_compiler2_hir::body::BodyOwnerId;
+        let checks_ownership = baml_compiler2_ownership::is_checked(db, file);
         for owner in baml_compiler2_hir::body::file_inferred_owners(db, file) {
             // A scopeless owner (a builtin declaration's parameter
             // defaults) has no parse-taint surface; it still infers.
@@ -600,10 +601,22 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 None => continue,
             };
             let result = baml_compiler2_hir_ty::infer::infer_body(db, owner);
+            let source_map = baml_compiler2_hir::body::body_source_map(db, owner);
+            if checks_ownership && !owner_tainted {
+                for found in &baml_compiler2_ownership::ownership(db, owner).diagnostics {
+                    let range = source_map
+                        .map(|map| found.at.range(map))
+                        .unwrap_or_default();
+                    diagnostics.push(
+                        Diagnostic::error(found.error.id(), found.error.to_string())
+                            .with_primary_span(Span { file_id, range })
+                            .with_phase(DiagnosticPhase::Type),
+                    );
+                }
+            }
             if result.diagnostics.is_empty() || block_says_why_unwritten(db, owner) {
                 continue;
             }
-            let source_map = baml_compiler2_hir::body::body_source_map(db, owner);
             let type_ref_spans = baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, owner);
             for diagnostic in &result.diagnostics {
                 let rendered = diagnostic.render(db, file, source_map, type_ref_spans.as_ref());
@@ -1187,6 +1200,7 @@ fn new_tir_diagnostic(
     if matches!(
         error,
         TirTypeError::TypeMismatch { .. }
+            | TirTypeError::LentAsAnotherType { .. }
             | TirTypeError::UnitExpected { .. }
             | TirTypeError::SpreadTypeMismatch { .. }
             | TirTypeError::ListPatternNeverMatches { .. }
@@ -1254,9 +1268,9 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::InvalidTraceHook { .. } | TirTypeError::InvalidTrustMeBroBody { .. } => {
             DiagnosticId::MalformedAttribute
         }
-        TirTypeError::TypeMismatch { .. } | TirTypeError::ListPatternNeverMatches { .. } => {
-            DiagnosticId::TypeMismatch
-        }
+        TirTypeError::TypeMismatch { .. }
+        | TirTypeError::LentAsAnotherType { .. }
+        | TirTypeError::ListPatternNeverMatches { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::UnresolvedMember { .. } => DiagnosticId::NoSuchField,
         TirTypeError::UnionMemberNoCommonInterface { .. } => DiagnosticId::NoSuchField,
         TirTypeError::UnionMemberAssociatedTypeConflict { .. } => DiagnosticId::TypeMismatch,
@@ -1292,7 +1306,7 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::InvalidSpreadOperand { .. } => DiagnosticId::InvalidSpreadOperand,
         TirTypeError::NotCallable { .. } => DiagnosticId::NotCallable,
         TirTypeError::NotIterable { .. } => DiagnosticId::NotCallable,
-        TirTypeError::ExplicitDropCall => DiagnosticId::ExplicitDropCall,
+        TirTypeError::MisplacedLast => DiagnosticId::MisplacedLast,
         TirTypeError::NotIndexable { .. } => DiagnosticId::NotIndexable,
         TirTypeError::InvalidBinaryOp { .. } => DiagnosticId::InvalidOperator,
         TirTypeError::OrderingDifferentTypes { .. }

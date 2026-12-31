@@ -305,7 +305,7 @@ pub enum DiagnosticId {
     RustNameReserved,
     InvalidRustCrateName,
     RustMethodCrateMismatch,
-    ExplicitDropCall,
+    MisplacedLast,
     RustClassImplementsDrop,
     /// `implements baml.Clone {}` on a class that the compiler can't write
     /// `clone` for (E0206).
@@ -324,6 +324,23 @@ pub enum DiagnosticId {
     /// An associated type is bound to a type that never resolves, because it
     /// leads back to itself or takes too many steps (E0205).
     UnresolvableAssociatedTypeBinding,
+    /// A name is used after its value was given away (E0207).
+    GivenAway,
+    /// Something is used in the way of a borrow that still lives (E0208).
+    Lent,
+    /// Something that isn't the name's to give away (E0209).
+    NotGiven,
+    /// A change to something that can only be looked at (E0210).
+    NotChangeable,
+    /// The word in front of an argument isn't the one the function asks for
+    /// (E0211).
+    ArgumentWord,
+    /// A borrow lives longer than what it borrows (E0212).
+    EndsTooSoon,
+    /// A `lend` that doesn't fit the function's `lends` (E0213).
+    InvalidLend,
+    /// A `spawn` that no `scope` of its function waits for (E0214).
+    SpawnWithoutScope,
 }
 
 impl DiagnosticId {
@@ -507,7 +524,7 @@ impl DiagnosticId {
             DiagnosticId::RustNameReserved => "E0192",
             DiagnosticId::InvalidRustCrateName => "E0193",
             DiagnosticId::RustMethodCrateMismatch => "E0194",
-            DiagnosticId::ExplicitDropCall => "E0195",
+            DiagnosticId::MisplacedLast => "E0195",
             DiagnosticId::RustClassImplementsDrop => "E0196",
             DiagnosticId::InvalidFolderName => "E0197",
             DiagnosticId::InvalidDefaultImpl => "E0198",
@@ -519,6 +536,14 @@ impl DiagnosticId {
             DiagnosticId::TypeAliasUseTooLarge => "E0204",
             DiagnosticId::UnresolvableAssociatedTypeBinding => "E0205",
             DiagnosticId::CloneNotWritten => "E0206",
+            DiagnosticId::GivenAway => "E0207",
+            DiagnosticId::Lent => "E0208",
+            DiagnosticId::NotGiven => "E0209",
+            DiagnosticId::NotChangeable => "E0210",
+            DiagnosticId::ArgumentWord => "E0211",
+            DiagnosticId::EndsTooSoon => "E0212",
+            DiagnosticId::InvalidLend => "E0213",
+            DiagnosticId::SpawnWithoutScope => "E0214",
         }
     }
 }

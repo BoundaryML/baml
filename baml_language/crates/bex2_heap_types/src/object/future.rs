@@ -66,6 +66,9 @@ bitflags! {
         const OBSERVED = 1 << 0;
         /// Single-writer settlement latch claimed before publishing `value` and `trace`.
         const SETTLING = 1 << 1;
+        /// The owner of the future ended before its task did, so nobody can
+        /// await the result.
+        const ABANDONED = 1 << 2;
     }
 }
 

@@ -147,6 +147,50 @@ impl InferenceContext<'_> {
         fits
     }
 
+    /// The borrower may put any `lent` there, so the place must admit all of
+    /// it: together with the ordinary check, the two types are the same.
+    pub(super) fn check_lent_for_change(&mut self, body: &ExprBody, expr: ExprId, lent: &Ty) {
+        for expr in body.value_tails(expr) {
+            match &body.exprs[expr] {
+                // What is put back is another value of the interface, which
+                // doesn't have to be of the type the place holds.
+                Expr::Upcast { base, .. } => self.check_lent_for_change(body, *base, lent),
+                Expr::Path(_) | Expr::MemberAccess { .. } | Expr::Index { .. } => {
+                    // A narrowed name is lent as what it was declared to be.
+                    let binding = self.narrowable_binding(body, expr);
+                    let place = match binding {
+                        Some(binding) => self.binding_declared_ty(binding),
+                        None => self.result.type_of_expr[&expr].clone(),
+                    };
+                    if let Some(binding) = binding
+                        && let Some(narrowed) = self.flow.get(&binding).cloned()
+                        && !self.provable_subtype(lent, &narrowed)
+                    {
+                        self.flow.remove(&binding);
+                    }
+                    self.journals
+                        .lent_for_change
+                        .push((expr, place, lent.clone()));
+                }
+                Expr::Call { callee, .. } => {
+                    let ty = self.result.type_of_expr[callee].clone();
+                    let callee = self.structurally_resolve(&ty);
+                    if let InferTy::Function {
+                        lends: Some(lends), ..
+                    } = callee.kind()
+                        && lends.mutable
+                    {
+                        let place = self.result.type_of_expr[&expr].clone();
+                        self.journals
+                            .lent_for_change
+                            .push((expr, place, lent.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Supplies value context without checking the outer relation, which the
     /// caller judges in its own way.
     pub(super) fn infer_expr_with_hint(

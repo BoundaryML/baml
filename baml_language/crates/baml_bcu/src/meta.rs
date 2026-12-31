@@ -426,6 +426,8 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         generic_params: Vec<ParamTy>,
         generic_param_bounds: Vec<Vec<Interface<N>>>,
         is_panic: bool,
+        /// Whether the class cleans up after itself: it has a `drop`.
+        has_drop: bool,
         crossing: ClassCrossing,
         json_omit_nulls: bool,
     },
@@ -471,6 +473,7 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
                 generic_params,
                 generic_param_bounds,
                 is_panic,
+                has_drop,
                 crossing,
                 json_omit_nulls,
             } => ExportedType::Class {
@@ -481,6 +484,7 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
                 generic_params: generic_params.clone(),
                 generic_param_bounds: generic_param_bounds.try_map_heads(f)?,
                 is_panic: *is_panic,
+                has_drop: *has_drop,
                 crossing: *crossing,
                 json_omit_nulls: *json_omit_nulls,
             },
@@ -587,6 +591,8 @@ impl<N: Head> ExportedType<N> {
 
 #[derive(Debug, Clone, Default, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedFieldAttrs {
+    /// `mut name: T`: the field can change after construction.
+    pub mutable: bool,
     pub alias: Option<String>,
     pub description: Option<String>,
     pub docstring: Option<String>,
