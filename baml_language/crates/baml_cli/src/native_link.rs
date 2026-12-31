@@ -99,7 +99,7 @@ pub(crate) struct ToolchainEnv {
 impl ToolchainEnv {
     pub(crate) fn from_process() -> Self {
         let exe_dir = std::env::current_exe().ok().and_then(|exe| {
-            let resolved = fs::canonicalize(&exe).unwrap_or(exe);
+            let resolved = dunce::canonicalize(&exe).unwrap_or(exe);
             resolved.parent().map(Path::to_path_buf)
         });
         Self {
@@ -1505,6 +1505,7 @@ pub fn link_native_artifact(
         baml_sysroot: baml_sysroot.as_deref(),
         has_user_rust,
         runtime_lib,
+        std_libs,
         target: target_triple,
         output_kind,
     }
@@ -1599,16 +1600,16 @@ pub fn link_native_artifact(
                 runtime_lib.display()
             ));
         }
-        if has_user_rust
-            && baml_sysroot.is_none()
+        if baml_sysroot.is_none()
             && matches!(linker, Linker::Lld { .. })
             && !is_linux_musl(target_triple)
             && stderr.contains("undefined symbol")
         {
             detail.push_str(&format!(
-                "\nThe libraries that BAML ships for `{target_triple}` only have what BAML itself \
-                 uses. For Rust that needs more, set `{BAML_SYSROOT_ENV}` to a sysroot of the \
-                 target, or `{BAML_CC_ENV}` to a cross-linker."
+                "\nThe libraries that BAML ships for `{target_triple}` only have what its own \
+                 archives use. For Rust code or other archives that need more, set \
+                 `{BAML_SYSROOT_ENV}` to a sysroot of the target, or `{BAML_CC_ENV}` to a \
+                 linker for it."
             ));
         }
         anyhow::bail!(

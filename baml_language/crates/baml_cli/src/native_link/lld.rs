@@ -4,8 +4,8 @@
 //! A program without user Rust links with the toolchain's own `baml-lld` and
 //! `lib/<target>/sysroot/`, on every host and for every target, so it needs
 //! nothing else installed. The stub libraries in a sysroot name only what the
-//! archives beside them import, so projects with user Rust keep the linkers that
-//! they had before.
+//! archives beside them import, so projects with user Rust, and host builds with
+//! archives from elsewhere, keep the linkers that they had before.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -44,6 +44,7 @@ pub(super) struct Choice<'a> {
     pub baml_sysroot: Option<&'a OsStr>,
     pub has_user_rust: bool,
     pub runtime_lib: &'a Path,
+    pub std_libs: &'a [PathBuf],
     pub target: &'a str,
     pub output_kind: NativeOutputKind,
 }
@@ -82,10 +83,26 @@ impl Choice<'_> {
             .is_some_and(|dir| dir.join("sysroot").is_dir())
             && self.toolchain_lld().is_some();
         has_system_linker
-            && !is_staged
-            && installed_toolchain_root(&self.env).is_none()
             && self.baml_lld.is_none()
             && self.baml_sysroot.is_none()
+            && (self.has_archive_from_elsewhere()
+                || (!is_staged && installed_toolchain_root(&self.env).is_none()))
+    }
+
+    /// Whether an archive is not one of those that the stub libraries were made
+    /// from. A musl sysroot has the whole libc, so it serves any archive.
+    fn has_archive_from_elsewhere(&self) -> bool {
+        if is_linux_musl(self.target) {
+            return false;
+        }
+        let Ok(sysroot) = self.sysroot() else {
+            return false;
+        };
+        let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let own_dir = sysroot.parent().map(real);
+        std::iter::once(self.runtime_lib)
+            .chain(self.std_libs.iter().map(PathBuf::as_path))
+            .any(|archive| archive.parent().map(real) != own_dir)
     }
 
     fn toolchain_lld(&self) -> Option<PathBuf> {
@@ -235,7 +252,8 @@ impl Link<'_> {
         let mut args = flavor(lld, "darwin", "ld64.lld");
         args.extend(["-arch", arch, "-platform_version", "macos"].map(OsString::from));
         args.extend([min_version, MACOS_SDK, "-syslibroot"].map(OsString::from));
-        args.push(self.sysroot.into());
+        // lld adds `/usr/lib` to it, and Windows takes no `/` after `\\?\`.
+        args.push(dunce::simplified(self.sysroot).into());
         // `-w`: some C objects in our archives were compiled for a newer macOS,
         // which is a warning for each of them.
         args.extend(["-dead_strip", "-dead_strip_dylibs", "-w"].map(OsString::from));
@@ -372,6 +390,7 @@ mod tests {
                 baml_sysroot: None,
                 has_user_rust: false,
                 runtime_lib: &self.runtime_lib,
+                std_libs: &[],
                 target,
                 output_kind: NativeOutputKind::Executable,
             }
@@ -483,6 +502,57 @@ mod tests {
     }
 
     #[test]
+    fn archives_from_elsewhere_keep_the_system_linker_of_the_host() {
+        for (host, target) in [
+            (LINUX, LINUX),
+            (WINDOWS, WINDOWS),
+            (MAC, MAC),
+            (MAC, "x86_64-apple-darwin"),
+        ] {
+            let sysroot = format!("lib/{target}/sysroot/a");
+            let toolchain = Toolchain::new(host, target, &["VERSION", &lld_file(), &sysroot]);
+            let elsewhere = tempfile::tempdir().unwrap();
+            let other = elsewhere.path().join("libbex2_boundary.a");
+            let own = [toolchain.runtime_lib.with_file_name("libstd_fs.a")];
+            let choice = || Choice {
+                std_libs: &own,
+                ..toolchain.choice(target)
+            };
+            assert!(matches!(choice().linker().unwrap(), Linker::Lld { .. }));
+            let with_runtime = Choice {
+                runtime_lib: &other,
+                ..choice()
+            };
+            assert_eq!(with_runtime.linker().unwrap(), Linker::System, "{target}");
+            let others = [own[0].clone(), other.clone()];
+            let with_std = Choice {
+                std_libs: &others,
+                ..choice()
+            };
+            assert_eq!(with_std.linker().unwrap(), Linker::System, "{target}");
+            let lld = toolchain.lld();
+            let with_lld = Choice {
+                runtime_lib: &other,
+                baml_lld: Some(lld.as_os_str()),
+                ..choice()
+            };
+            assert!(matches!(with_lld.linker().unwrap(), Linker::Lld { .. }));
+        }
+
+        // There is no system linker for another system, and musl is not a stub.
+        let musl = "x86_64-unknown-linux-musl";
+        for (host, target) in [(LINUX, MAC), (LINUX, WINDOWS), (musl, musl)] {
+            let sysroot = format!("lib/{target}/sysroot/a");
+            let toolchain = Toolchain::new(host, target, &["VERSION", &lld_file(), &sysroot]);
+            let choice = Choice {
+                runtime_lib: Path::new("/elsewhere/libbex2_boundary.a"),
+                ..toolchain.choice(target)
+            };
+            assert!(matches!(choice.linker().unwrap(), Linker::Lld { .. }));
+        }
+    }
+
+    #[test]
     fn user_rust_keeps_the_system_linker_of_the_host() {
         for (host, kind) in [
             (LINUX, NativeOutputKind::Executable),
@@ -562,6 +632,17 @@ mod tests {
             "{shared}"
         );
         assert_eq!(Link::exports_file(MAC, &["a", "b"]), "_a\n_b\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mach_o_sysroot_is_an_ordinary_windows_path() {
+        let sysroot = Path::new(r"\\?\C:\baml\lib\aarch64-apple-darwin\sysroot");
+        let args = args_with(sysroot, MAC, NativeOutputKind::Executable, "baml-lld").join(" ");
+        assert!(
+            args.contains(r"-syslibroot C:\baml\lib\aarch64-apple-darwin\sysroot "),
+            "{args}"
+        );
     }
 
     #[test]

@@ -48,11 +48,12 @@ The first row that applies:
 | Build | Linker |
 |---|---|
 | `BAML_CC` is set | That command, as a C compiler driver (macOS, Linux) or an MSVC-style linker (Windows). It brings its own system libraries. |
-| Pure BAML | `BAML_LLD`, or the toolchain's `baml-lld`, with `BAML_SYSROOT`, or `lib/<target>/sysroot/` |
+| Pure BAML, for the host, with an archive from outside the toolchain (`--boundary-lib`, `--runtime-lib`, `--std-lib-dir`, or their variables) | The system linker, unless `BAML_LLD` or `BAML_SYSROOT` is set. The stubs only have what the toolchain's own archives import. Linux musl uses the next row, as its sysroot has all of libc. |
+| Other pure BAML | `BAML_LLD`, or the toolchain's `baml-lld`, with `BAML_SYSROOT`, or `lib/<target>/sysroot/` |
 | `rust` items, for the host | The system linker, or the one in `CC` (not on Windows). Linux uses `BAML_LLD` when that is set. |
 | `rust` items, for another target | See [Cross-compiling](#cross-compiling---target-triple). |
 
-- Pure BAML builds ignore `CC`, which often names a compiler for something else.
+- Builds that use `baml-lld` ignore `CC`, which often names a compiler for something else.
 - `BAML_LLD` names any LLVM linker: a program called `ld.lld`, `ld64.lld` or `lld-link` is used as that linker, and any other name is called with `-flavor`.
 - `BAML_SYSROOT` holds libraries for the target: on Linux, startup objects and libc; on macOS, an SDK; on Windows, a folder of `.lib` files, all of which are linked.
 - `baml-lld` uses no libraries of Visual Studio or Xcode, so a program links the same way on every machine.
