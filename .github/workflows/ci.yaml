@@ -105,6 +105,10 @@ jobs:
             ':tools/baml_nightly_select.py' \
             ':tools/notify-release-failure.py' \
             ':tools/bctl_src/tests/test_release_notification.py' \
+            ':scripts/baml-lld' \
+            ':scripts/baml-native-toolchain' \
+            ':scripts/baml-verify-native-release' \
+            ':scripts/link_stubs/**' \
             ':scripts/tests/**' \
             ':release/platforms.json' \
             ':scripts/install.sh' \

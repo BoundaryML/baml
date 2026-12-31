@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "scripts" / "baml-native-toolchain"
@@ -111,6 +112,7 @@ class SdkManifestTests(unittest.TestCase):
 
 class LayoutCheckTests(unittest.TestCase):
     def stage(self, root: Path, target: str, std=("std_fs",)):
+        libc = next(file for suffix, file in tool.SYSROOT_LIBC.items() if target.endswith(suffix))
         lib = root / "lib" / target
         lib.mkdir(parents=True)
         for crate in ("bex2_runtime", tool.NATIVE_COMPILER_CRATE, *std):
@@ -121,9 +123,14 @@ class LayoutCheckTests(unittest.TestCase):
                     "runtime": "bex2_runtime",
                     "compiler": tool.NATIVE_COMPILER_CRATE,
                     "std": list(std),
+                    "sysroot": [libc, "extra"],
                 }
             )
         )
+        for file in (libc, "extra"):
+            path = lib / "sysroot" / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"stub")
         sdk = root / "rust" / "baml_native_rt" / "src"
         sdk.mkdir(parents=True)
         (sdk / "lib.rs").write_text("")
@@ -151,8 +158,34 @@ class LayoutCheckTests(unittest.TestCase):
     def test_musl_requires_sysroot(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.stage(Path(tmp), "x86_64-unknown-linux-musl")
+            tool.check(Path(tmp), "x86_64-unknown-linux-musl")
+            (Path(tmp) / "lib/x86_64-unknown-linux-musl/sysroot/libc.a").unlink()
             with self.assertRaises(SystemExit):
                 tool.check(Path(tmp), "x86_64-unknown-linux-musl")
+
+    def test_every_target_requires_its_whole_sysroot(self):
+        for target in (
+            "aarch64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+            "aarch64-pc-windows-msvc",
+        ):
+            with self.subTest(target), tempfile.TemporaryDirectory() as tmp:
+                self.stage(Path(tmp), target)
+                tool.check(Path(tmp), target)
+                (Path(tmp) / "lib" / target / "sysroot/extra").unlink()
+                with self.assertRaises(SystemExit):
+                    tool.check(Path(tmp), target)
+
+    def test_a_staged_toolchain_requires_the_linker(self):
+        for target, name in (("aarch64-apple-darwin", "baml-lld"), ("x86_64-pc-windows-msvc", "baml-lld.exe")):
+            with self.subTest(target), tempfile.TemporaryDirectory() as tmp:
+                self.stage(Path(tmp), target)
+                (Path(tmp) / "bin").mkdir()
+                with self.assertRaises(SystemExit):
+                    tool.check(Path(tmp), target)
+                (Path(tmp) / "bin" / name).write_bytes(b"lld")
+                tool.check(Path(tmp), target)
 
     def test_workspace_inheritance_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -217,6 +250,33 @@ class LayoutCheckTests(unittest.TestCase):
             (Path(tmp) / "lib/wasm32-unknown-unknown/link.a").symlink_to("libstd_core.a")
             with self.assertRaises(SystemExit):
                 tool.check(Path(tmp), tool.WASM_TARGET)
+
+
+class SysrootTests(unittest.TestCase):
+    def test_stubs_are_made_from_the_staged_archives(self):
+        calls = []
+
+        def stage(target, lib_dir, out_dir):
+            calls.append((target, lib_dir, out_dir))
+            (out_dir / "usr").mkdir(parents=True)
+            (out_dir / "usr/libSystem.tbd").write_text("stub")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            (dest / "sysroot").mkdir()
+            (dest / "sysroot/stale").write_text("from an earlier build")
+            with mock.patch.object(tool, "link_stubs", return_value=mock.Mock(stage=stage)):
+                files = tool.stage_sysroot("aarch64-apple-darwin", dest)
+            self.assertEqual(files, ["usr/libSystem.tbd"])
+            self.assertEqual(calls, [("aarch64-apple-darwin", dest, dest / "sysroot")])
+
+    def test_each_target_has_a_stub_module(self):
+        platforms = json.loads((ROOT / "release/platforms.json").read_text(encoding="utf-8"))
+        for platform in platforms["targets"]:
+            target = platform["triple"]
+            if "toolchain" in platform["artifacts"] and not target.endswith("-linux-musl"):
+                with self.subTest(target):
+                    self.assertTrue(callable(tool.link_stubs(target).stage))
 
 
 ELF = b"\x7fELF\x02\x01\x01\0fake"

@@ -73,7 +73,7 @@ Used by `baml build`, `baml run`, and `baml test` when locating toolchains, preb
 | `BAML_RUNTIME_LIB`, `BAML_BOUNDARY_LIB`, `BAML_NATIVE_COMPILER_LIB`, `BAML_NATIVE_STD_LIB_DIR` | Override the prebuilt native runtime (`bex2_runtime`), shared-library boundary (`bex2_boundary`), native compiler (`baml_native_compiler`), and native stdlib archives. |
 | `BAML_WASM_RUNTIME_LIB`, `BAML_WASM_STD_LIB_DIR`, `BAML_WASM_COMPILER` | Override the `wasm32-unknown-unknown` runtime archive, stdlib directory, and `baml_wasm_compiler.wasm` sidecar (`BAML_WASM_COMPILER` is also read by generated Node.js WASM launchers). |
 | `BAML_RUST_SDK_DIR` | Override the `baml_native_rt` Rust SDK directory. |
-| `BAML_LLD`, `BAML_SYSROOT`, `BAML_RUSTC`, `BAML_CC` | Override the linker, sysroot, `rustc`, and C compiler used for native linking and Rust builds. |
+| `BAML_LLD`, `BAML_SYSROOT`, `BAML_RUSTC`, `BAML_CC` | Override the linker, sysroot, `rustc`, and C compiler used for native linking and Rust builds. `BAML_CC` replaces `baml-lld` and its sysroot; see [docs/native-toolchain.md](docs/native-toolchain.md#which-linker-a-build-uses). |
 | `BAML_BOUNDARY_EXPORT_PACKAGES` | Override which non-root packages `baml build --shared` exports: `none`, `all`, or a comma-separated list of qualified prefixes (default `baml.spawn.CancelToken`). Overridden by `--export-packages`. |
 
 ## Bridges
