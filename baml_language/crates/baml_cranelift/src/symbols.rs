@@ -31,6 +31,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     CompileError,
+    codegen::is_arm64_coff,
     reach::{
         BuiltinCallee, CallValAbi, CompiledFuncId, CompiledFuncSpec, HookKind, Hooks, ReachableSet,
         RustCallAbi, ScalarAbi, TypeKey,
@@ -901,13 +902,20 @@ impl CompiledSymbols {
 
         let nominal_cases_cache = precompute_nominal_cases(program, reach, &static_meta_plan);
 
+        let all_colocated = is_arm64_coff(module.isa().triple());
         let mut funcs_snap = FxHashMap::default();
         for (fid, decl) in module.declarations().get_functions() {
-            funcs_snap.insert(fid, (decl.signature.clone(), decl.linkage.is_final()));
+            funcs_snap.insert(
+                fid,
+                (
+                    decl.signature.clone(),
+                    all_colocated || decl.linkage.is_final(),
+                ),
+            );
         }
         let mut data_snap = FxHashMap::default();
         for (did, decl) in module.declarations().get_data_objects() {
-            data_snap.insert(did, decl.linkage.is_final());
+            data_snap.insert(did, all_colocated || decl.linkage.is_final());
         }
 
         Ok(Self {
