@@ -3,16 +3,24 @@ use std::os::fd::{BorrowedFd, RawFd};
 use std::{
     future::Future,
     io,
-    net::{
-        IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs,
-    },
-    pin::{Pin, pin},
+    mem::MaybeUninit,
+    net::{Shutdown, SocketAddr, ToSocketAddrs},
+    pin::pin,
+    ptr,
     sync::Arc,
-    task::{Context, Poll},
     time::Duration,
 };
+#[cfg(feature = "hyper")]
+use std::{
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
 
-use bex2_netpoll::{Interest, OwnedPollHandle, PollDescriptor, PollMode};
+#[cfg(unix)]
+use bex2_netpoll::Interest;
+#[cfg(windows)]
+use bex2_netpoll::RawFd;
+use bex2_netpoll::{OwnedPollHandle, PollMode};
 use futures::future::{Either, select};
 #[cfg(feature = "hyper")]
 use hyper::rt::{Read, ReadBufCursor, Write};
@@ -37,16 +45,18 @@ pub async fn resolve_socket_addrs(addr: &str) -> io::Result<Vec<SocketAddr>> {
 
 #[cfg(unix)]
 mod sys_sock {
-    use std::ptr;
-
-    use super::{
-        IpAddr, Ipv4Addr, Ipv6Addr, RawFd, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6, io,
+    use std::{
+        mem::MaybeUninit,
+        net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6},
+        ptr,
     };
 
+    use super::{Interest, OwnedPollHandle, RawFd, Shutdown, SocketAddr, io};
+
     #[cfg(target_os = "linux")]
-    pub(super) const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
+    const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
     #[cfg(not(target_os = "linux"))]
-    pub(super) const SEND_FLAGS: libc::c_int = 0;
+    const SEND_FLAGS: libc::c_int = 0;
 
     pub(super) fn configure_nonblocking_cloexec(fd: RawFd) -> io::Result<()> {
         // SAFETY: Valid `fd`.
@@ -315,34 +325,136 @@ mod sys_sock {
         Ok(())
     }
 
-    pub(super) fn default_any_addr(v6: bool) -> SocketAddr {
-        if v6 {
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
-        } else {
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+    fn byte_count(n: libc::ssize_t) -> io::Result<usize> {
+        usize::try_from(n).map_err(|_| io::Error::last_os_error())
+    }
+
+    pub(super) fn recv(fd: RawFd, buf: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
+        // SAFETY: Valid `fd`; `buf` is writable memory.
+        byte_count(unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) })
+    }
+
+    pub(super) fn send(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
+        // SAFETY: Valid `fd`; `buf` is readable memory.
+        byte_count(unsafe { libc::send(fd, buf.as_ptr().cast(), buf.len(), SEND_FLAGS) })
+    }
+
+    pub(super) fn send_to(fd: RawFd, buf: &[u8], target: SocketAddr) -> io::Result<usize> {
+        let (storage, len) = socket_addr_to_storage(target);
+        // SAFETY: Valid `fd`, buffer and `sockaddr`.
+        byte_count(unsafe {
+            libc::sendto(
+                fd,
+                buf.as_ptr().cast(),
+                buf.len(),
+                SEND_FLAGS,
+                (&raw const storage).cast(),
+                len,
+            )
+        })
+    }
+
+    pub(super) fn recv_from(fd: RawFd, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        // SAFETY: Zeroed storage.
+        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        // SAFETY: Valid `fd`, writable buffer and storage.
+        let n = byte_count(unsafe {
+            libc::recvfrom(
+                fd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                (&raw mut storage).cast(),
+                &raw mut len,
+            )
+        })?;
+        Ok((n, storage_to_socket_addr(&storage, len)?))
+    }
+
+    pub(super) fn accept(fd: RawFd) -> io::Result<(RawFd, SocketAddr)> {
+        // SAFETY: Zeroed storage.
+        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        // SAFETY: Valid listener `fd` and out storage.
+        let peer_fd = unsafe { libc::accept(fd, (&raw mut storage).cast(), &raw mut len) };
+        if peer_fd < 0 {
+            return Err(io::Error::last_os_error());
         }
+        let peer_addr = storage_to_socket_addr(&storage, len)
+            .unwrap_or_else(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
+        Ok((peer_fd, peer_addr))
+    }
+
+    /// Registers a socket that [`accept`] returned, or closes it on an error.
+    pub(super) fn register_accepted(peer_fd: RawFd) -> io::Result<OwnedPollHandle> {
+        let registered = configure_nonblocking_cloexec(peer_fd).and_then(|()| {
+            let _ = set_tcp_nodelay(peer_fd, true);
+            OwnedPollHandle::register(peer_fd, Interest::ReadWrite)
+        });
+        if registered.is_err() {
+            // SAFETY: Closing unregistered `peer_fd`.
+            unsafe { libc::close(peer_fd) };
+        }
+        registered
     }
 }
 
-struct SocketInner {
-    handle: OwnedPollHandle,
+/// `connect_addr` and `bind_addr` fail on Windows, so none of these has a socket
+/// to work on.
+#[cfg(windows)]
+mod sys_sock {
+    use std::mem::MaybeUninit;
+
+    use bex2_netpoll::RawFd;
+
+    use super::{OwnedPollHandle, Shutdown, SocketAddr, io};
+
+    fn unsupported<T>() -> io::Result<T> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
+    }
+
+    pub(super) fn getsockname(_fd: RawFd) -> io::Result<SocketAddr> {
+        unsupported()
+    }
+
+    pub(super) fn shutdown_fd(_fd: RawFd, _how: Shutdown) -> io::Result<()> {
+        unsupported()
+    }
+
+    pub(super) fn recv(_fd: RawFd, _buf: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
+        unsupported()
+    }
+
+    pub(super) fn send(_fd: RawFd, _buf: &[u8]) -> io::Result<usize> {
+        unsupported()
+    }
+
+    pub(super) fn send_to(_fd: RawFd, _buf: &[u8], _target: SocketAddr) -> io::Result<usize> {
+        unsupported()
+    }
+
+    pub(super) fn recv_from(_fd: RawFd, _buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        unsupported()
+    }
+
+    pub(super) fn accept(_fd: RawFd) -> io::Result<(RawFd, SocketAddr)> {
+        unsupported()
+    }
+
+    pub(super) fn register_accepted(_peer_fd: RawFd) -> io::Result<OwnedPollHandle> {
+        unsupported()
+    }
 }
 
-impl SocketInner {
-    #[cfg(unix)]
-    fn register(fd: RawFd, interest: Interest) -> io::Result<Arc<Self>> {
-        let handle = OwnedPollHandle::register(fd, interest)?;
-        Ok(Arc::new(Self { handle }))
-    }
-
-    #[inline]
-    fn close(&self) {
-        self.handle.close();
-    }
+/// `buf` as the uninitialized memory that `recv` takes.
+fn as_uninit(buf: &mut [u8]) -> &mut [MaybeUninit<u8>] {
+    // SAFETY: Same layout, and `recv` writes only initialized bytes.
+    unsafe { &mut *(ptr::from_mut(buf) as *mut [MaybeUninit<u8>]) }
 }
 
 pub struct AsyncTcpStream {
-    inner: Arc<SocketInner>,
+    handle: Arc<OwnedPollHandle>,
     #[cfg(feature = "hyper")]
     hyper_read_waker: u64,
     #[cfg(feature = "hyper")]
@@ -352,7 +464,7 @@ pub struct AsyncTcpStream {
 impl Clone for AsyncTcpStream {
     fn clone(&self) -> Self {
         Self {
-            inner: Arc::clone(&self.inner),
+            handle: Arc::clone(&self.handle),
             #[cfg(feature = "hyper")]
             hyper_read_waker: 0,
             #[cfg(feature = "hyper")]
@@ -366,25 +478,15 @@ impl Drop for AsyncTcpStream {
     fn drop(&mut self) {
         if self.hyper_read_waker != 0 {
             let _ = self
-                .inner
                 .handle
                 .clear_waker(PollMode::Read, self.hyper_read_waker);
         }
         if self.hyper_write_waker != 0 {
             let _ = self
-                .inner
                 .handle
                 .clear_waker(PollMode::Write, self.hyper_write_waker);
         }
     }
-}
-
-pub struct AsyncTcpReadHalf {
-    inner: Arc<SocketInner>,
-}
-
-pub struct AsyncTcpWriteHalf {
-    inner: Arc<SocketInner>,
 }
 
 /// How long the address family resolved first has to connect before the other
@@ -417,9 +519,9 @@ async fn connect_in_turn<T, F: Future<Output = io::Result<T>>>(
 
 impl AsyncTcpStream {
     #[inline]
-    fn from_inner(inner: Arc<SocketInner>) -> Self {
+    fn from_handle(handle: OwnedPollHandle) -> Self {
         Self {
-            inner,
+            handle: Arc::new(handle),
             #[cfg(feature = "hyper")]
             hyper_read_waker: 0,
             #[cfg(feature = "hyper")]
@@ -494,8 +596,8 @@ impl AsyncTcpStream {
             }
         };
 
-        let inner = match SocketInner::register(fd, Interest::ReadWrite) {
-            Ok(inner) => inner,
+        let handle = match OwnedPollHandle::register(fd, Interest::ReadWrite) {
+            Ok(handle) => handle,
             Err(e) => {
                 // SAFETY: Not registered in poller; close owned `fd`.
                 unsafe { libc::close(fd) };
@@ -506,13 +608,21 @@ impl AsyncTcpStream {
         if in_progress {
             // Poll connect completion using `SO_ERROR` + `getpeername` + `EVFILT_WRITE`/`EPOLLOUT`
             // so edge-triggered wakeups never re-park once the TCP handshake completes.
-            ConnectFuture {
-                inner: &inner,
-                registered_waker: 0,
-            }
-            .await?;
+            handle
+                .io(PollMode::Write, |fd| {
+                    if let Some(so_err) = sys_sock::take_so_error(fd)? {
+                        return Err(so_err);
+                    }
+                    match sys_sock::getpeername(fd) {
+                        Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => {
+                            Err(io::ErrorKind::WouldBlock.into())
+                        }
+                        peer => peer.map(drop),
+                    }
+                })
+                .await?;
         }
-        Ok(Self::from_inner(inner))
+        Ok(Self::from_handle(handle))
     }
 
     #[cfg(windows)]
@@ -524,73 +634,18 @@ impl AsyncTcpStream {
     }
 
     #[inline]
-    pub fn split(&self) -> (AsyncTcpReadHalf, AsyncTcpWriteHalf) {
-        (
-            AsyncTcpReadHalf {
-                inner: Arc::clone(&self.inner),
-            },
-            AsyncTcpWriteHalf {
-                inner: Arc::clone(&self.inner),
-            },
-        )
-    }
-
-    #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.inner.handle.poll_desc()
-    }
-
-    #[inline]
     pub fn is_closed(&self) -> bool {
-        self.inner.handle.is_closed()
-    }
-
-    #[inline]
-    pub fn raw_fd(&self) -> i64 {
-        self.inner.handle.raw_fd()
+        self.handle.is_closed()
     }
 
     #[inline]
     pub fn readiness_gen(&self, mode: PollMode) -> u64 {
-        self.inner.handle.readiness_gen(mode)
+        self.handle.readiness_gen(mode)
     }
 
     #[inline]
     pub fn close(&self) {
-        self.inner.close();
-    }
-
-    #[cfg(unix)]
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        let guard = self.inner.handle.try_acquire()?;
-        sys_sock::getsockname(guard.raw_fd() as RawFd)
-    }
-
-    #[cfg(windows)]
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
-    #[cfg(unix)]
-    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
-        let guard = self.inner.handle.try_acquire()?;
-        sys_sock::getpeername(guard.raw_fd() as RawFd)
-    }
-
-    #[cfg(windows)]
-    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
-    #[cfg(unix)]
-    pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
-        let guard = self.inner.handle.try_acquire()?;
-        sys_sock::set_tcp_nodelay(guard.raw_fd() as RawFd, nodelay)
-    }
-
-    #[cfg(windows)]
-    pub fn set_nodelay(&self, _nodelay: bool) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
+        self.handle.close();
     }
 
     /// Has the kernel probe the connection once it is idle for `time`, every
@@ -604,7 +659,7 @@ impl AsyncTcpStream {
         interval: Duration,
         retries: u32,
     ) -> io::Result<()> {
-        let guard = self.inner.handle.try_acquire()?;
+        let guard = self.handle.try_acquire()?;
         // SAFETY: `guard` keeps the descriptor open while it is borrowed.
         let fd = unsafe { BorrowedFd::borrow_raw(guard.raw_fd() as RawFd) };
         let socket = socket2::SockRef::from(&fd);
@@ -621,7 +676,7 @@ impl AsyncTcpStream {
 
     #[cfg(unix)]
     pub fn keepalive(&self) -> io::Result<bool> {
-        let guard = self.inner.handle.try_acquire()?;
+        let guard = self.handle.try_acquire()?;
         // SAFETY: `guard` keeps the descriptor open while it is borrowed.
         let fd = unsafe { BorrowedFd::borrow_raw(guard.raw_fd() as RawFd) };
         socket2::SockRef::from(&fd).keepalive()
@@ -639,146 +694,43 @@ impl AsyncTcpStream {
 
     #[cfg(unix)]
     pub fn set_recv_buffer_size(&self, size: usize) -> io::Result<()> {
-        let guard = self.inner.handle.try_acquire()?;
+        let guard = self.handle.try_acquire()?;
         sys_sock::set_sock_buf_size(guard.raw_fd() as RawFd, libc::SO_RCVBUF, size)
-    }
-
-    #[cfg(windows)]
-    pub fn set_recv_buffer_size(&self, _size: usize) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
     #[cfg(unix)]
     pub fn set_send_buffer_size(&self, size: usize) -> io::Result<()> {
-        let guard = self.inner.handle.try_acquire()?;
+        let guard = self.handle.try_acquire()?;
         sys_sock::set_sock_buf_size(guard.raw_fd() as RawFd, libc::SO_SNDBUF, size)
     }
 
-    #[cfg(windows)]
-    pub fn set_send_buffer_size(&self, _size: usize) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
-    #[cfg(unix)]
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        let guard = self.inner.handle.try_acquire()?;
+        let guard = self.handle.try_acquire()?;
         sys_sock::shutdown_fd(guard.raw_fd() as RawFd, how)
     }
 
-    #[cfg(windows)]
-    pub fn shutdown(&self, _how: Shutdown) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
-    #[cfg(unix)]
-    fn try_read_with_gen(&self, buf: &mut [u8]) -> Result<usize, (io::Error, u64)> {
-        let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.readiness_gen(PollMode::Read);
-        let fd = guard.raw_fd() as RawFd;
-        loop {
-            // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid writable memory.
-            let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
-            if n >= 0 {
-                return Ok(n as usize);
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
-    }
-
-    #[cfg(unix)]
     pub fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
-        self.try_read_with_gen(buf).map_err(|(e, _)| e)
+        self.handle
+            .try_io(PollMode::Read, |fd| sys_sock::recv(fd, as_uninit(buf)))
+            .map_err(|(e, _)| e)
     }
 
-    #[cfg(all(unix, feature = "hyper"))]
-    fn try_read_raw_with_gen(&self, dst: *mut u8, len: usize) -> Result<usize, (io::Error, u64)> {
-        let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.readiness_gen(PollMode::Read);
-        let fd = guard.raw_fd() as RawFd;
-        loop {
-            // SAFETY: Holding `in_flight` ref; caller guarantees `dst..dst+len` is writable.
-            let n = unsafe { libc::recv(fd, dst.cast(), len, 0) };
-            if n >= 0 {
-                return Ok(n as usize);
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    fn try_read_with_gen(&self, _buf: &mut [u8]) -> Result<usize, (io::Error, u64)> {
-        Err((io::Error::new(io::ErrorKind::Unsupported, "unsupported"), 0))
-    }
-
-    #[cfg(windows)]
-    pub fn try_read(&self, _buf: &mut [u8]) -> io::Result<usize> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
-    #[cfg(unix)]
-    fn try_write_with_gen(&self, buf: &[u8]) -> Result<usize, (io::Error, u64)> {
-        let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.readiness_gen(PollMode::Write);
-        let fd = guard.raw_fd() as RawFd;
-        loop {
-            // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid readable memory.
-            let n = unsafe { libc::send(fd, buf.as_ptr().cast(), buf.len(), sys_sock::SEND_FLAGS) };
-            if n >= 0 {
-                return Ok(n as usize);
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Write, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
-    }
-
-    #[cfg(unix)]
     pub fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
-        self.try_write_with_gen(buf).map_err(|(e, _)| e)
-    }
-
-    #[cfg(windows)]
-    fn try_write_with_gen(&self, _buf: &[u8]) -> Result<usize, (io::Error, u64)> {
-        Err((io::Error::new(io::ErrorKind::Unsupported, "unsupported"), 0))
-    }
-
-    #[cfg(windows)]
-    pub fn try_write(&self, _buf: &[u8]) -> io::Result<usize> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
+        self.handle
+            .try_io(PollMode::Write, |fd| sys_sock::send(fd, buf))
+            .map_err(|(e, _)| e)
     }
 
     pub async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-        ReadSliceFuture {
-            stream: self,
-            buf,
-            registered_waker: 0,
-        }
-        .await
+        self.handle
+            .io(PollMode::Read, |fd| sys_sock::recv(fd, as_uninit(buf)))
+            .await
     }
 
     pub async fn write(&self, buf: &[u8]) -> io::Result<usize> {
-        WriteSliceFuture {
-            stream: self,
-            buf,
-            registered_waker: 0,
-        }
-        .await
+        self.handle
+            .io(PollMode::Write, |fd| sys_sock::send(fd, buf))
+            .await
     }
 
     pub async fn write_all(&self, mut buf: &[u8]) -> io::Result<()> {
@@ -795,298 +747,10 @@ impl AsyncTcpStream {
         Ok(())
     }
 
-    pub async fn read_exact(&self, mut buf: &mut [u8]) -> io::Result<()> {
-        while !buf.is_empty() {
-            let n = self.read(buf).await?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "failed to fill whole buffer",
-                ));
-            }
-            buf = &mut buf[n..];
-        }
-        Ok(())
-    }
-
-    pub async fn readable(&self) -> io::Result<()> {
-        ReadyFuture {
-            inner: &self.inner,
-            mode: PollMode::Read,
-            observed_gen: None,
-            registered_waker: 0,
-        }
-        .await
-    }
-
     /// Waits asynchronously until a readiness edge arrives after `observed_gen`
     /// (snapshotted via [`Self::readiness_gen`] BEFORE `try_read` returned `WouldBlock`).
     pub async fn readable_since(&self, observed_gen: u64) -> io::Result<()> {
-        ReadyFuture {
-            inner: &self.inner,
-            mode: PollMode::Read,
-            observed_gen: Some(observed_gen),
-            registered_waker: 0,
-        }
-        .await
-    }
-
-    pub async fn writable(&self) -> io::Result<()> {
-        ReadyFuture {
-            inner: &self.inner,
-            mode: PollMode::Write,
-            observed_gen: None,
-            registered_waker: 0,
-        }
-        .await
-    }
-}
-
-struct ReadyFuture<'a> {
-    inner: &'a SocketInner,
-    mode: PollMode,
-    observed_gen: Option<u64>,
-    registered_waker: u64,
-}
-
-impl Future for ReadyFuture<'_> {
-    type Output = io::Result<()>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let (res, waiter_id) = if let Some(obs_gen) = self.observed_gen {
-            self.inner
-                .handle
-                .poll_ready_since(self.mode, obs_gen, self.registered_waker, cx)
-        } else {
-            self.inner
-                .handle
-                .poll_ready(self.mode, self.registered_waker, cx)
-        };
-        self.registered_waker = waiter_id;
-        res
-    }
-}
-
-impl Drop for ReadyFuture<'_> {
-    fn drop(&mut self) {
-        if self.registered_waker != 0 {
-            let _ = self
-                .inner
-                .handle
-                .clear_waker(self.mode, self.registered_waker);
-        }
-    }
-}
-
-impl AsyncTcpReadHalf {
-    pub async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-        let stream = AsyncTcpStream::from_inner(Arc::clone(&self.inner));
-        stream.read(buf).await
-    }
-
-    pub async fn read_exact(&self, buf: &mut [u8]) -> io::Result<()> {
-        let stream = AsyncTcpStream::from_inner(Arc::clone(&self.inner));
-        stream.read_exact(buf).await
-    }
-}
-
-impl AsyncTcpWriteHalf {
-    pub async fn write(&self, buf: &[u8]) -> io::Result<usize> {
-        let stream = AsyncTcpStream::from_inner(Arc::clone(&self.inner));
-        stream.write(buf).await
-    }
-
-    pub async fn write_all(&self, buf: &[u8]) -> io::Result<()> {
-        let stream = AsyncTcpStream::from_inner(Arc::clone(&self.inner));
-        stream.write_all(buf).await
-    }
-
-    pub fn shutdown(&self) -> io::Result<()> {
-        let stream = AsyncTcpStream::from_inner(Arc::clone(&self.inner));
-        stream.shutdown(Shutdown::Write)
-    }
-}
-
-#[cfg(unix)]
-struct ConnectFuture<'a> {
-    inner: &'a SocketInner,
-    registered_waker: u64,
-}
-
-#[cfg(unix)]
-impl Future for ConnectFuture<'_> {
-    type Output = io::Result<()>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        loop {
-            let (connected, obs_gen) = {
-                let guard = match self.inner.handle.try_acquire() {
-                    Ok(v) => v,
-                    Err(e) => {
-                        self.registered_waker = 0;
-                        return Poll::Ready(Err(e));
-                    }
-                };
-                let obs_gen = guard.readiness_gen(PollMode::Write);
-                let raw_fd = guard.raw_fd() as RawFd;
-                if let Some(so_err) = match sys_sock::take_so_error(raw_fd) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        self.registered_waker = 0;
-                        return Poll::Ready(Err(e));
-                    }
-                } {
-                    self.registered_waker = 0;
-                    return Poll::Ready(Err(so_err));
-                }
-                let conn = match sys_sock::getpeername(raw_fd) {
-                    Ok(_) => true,
-                    Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => {
-                        guard.clear_ready_if_gen(PollMode::Write, obs_gen);
-                        false
-                    }
-                    Err(e) => {
-                        self.registered_waker = 0;
-                        return Poll::Ready(Err(e));
-                    }
-                };
-                (conn, obs_gen)
-            };
-
-            if connected {
-                self.registered_waker = 0;
-                return Poll::Ready(Ok(()));
-            }
-
-            let (res, waiter_id) = self.inner.handle.poll_ready_since(
-                PollMode::Write,
-                obs_gen,
-                self.registered_waker,
-                cx,
-            );
-            self.registered_waker = waiter_id;
-            match res {
-                Poll::Ready(Ok(())) => continue,
-                Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for ConnectFuture<'_> {
-    fn drop(&mut self) {
-        if self.registered_waker != 0 {
-            let _ = self
-                .inner
-                .handle
-                .clear_waker(PollMode::Write, self.registered_waker);
-        }
-    }
-}
-
-struct ReadSliceFuture<'a> {
-    stream: &'a AsyncTcpStream,
-    buf: &'a mut [u8],
-    registered_waker: u64,
-}
-
-impl Future for ReadSliceFuture<'_> {
-    type Output = io::Result<usize>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.as_mut().get_mut();
-        loop {
-            match this.stream.try_read_with_gen(this.buf) {
-                Ok(n) => {
-                    this.registered_waker = 0;
-                    return Poll::Ready(Ok(n));
-                }
-                Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
-                    let (res, waiter_id) = this.stream.inner.handle.poll_ready_since(
-                        PollMode::Read,
-                        obs_gen,
-                        this.registered_waker,
-                        cx,
-                    );
-                    this.registered_waker = waiter_id;
-                    match res {
-                        Poll::Ready(Ok(())) => continue,
-                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                        Poll::Pending => return Poll::Pending,
-                    }
-                }
-                Err((e, _)) => {
-                    this.registered_waker = 0;
-                    return Poll::Ready(Err(e));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for ReadSliceFuture<'_> {
-    fn drop(&mut self) {
-        if self.registered_waker != 0 {
-            let _ = self
-                .stream
-                .inner
-                .handle
-                .clear_waker(PollMode::Read, self.registered_waker);
-        }
-    }
-}
-
-struct WriteSliceFuture<'a> {
-    stream: &'a AsyncTcpStream,
-    buf: &'a [u8],
-    registered_waker: u64,
-}
-
-impl Future for WriteSliceFuture<'_> {
-    type Output = io::Result<usize>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.as_mut().get_mut();
-        loop {
-            match this.stream.try_write_with_gen(this.buf) {
-                Ok(n) => {
-                    this.registered_waker = 0;
-                    return Poll::Ready(Ok(n));
-                }
-                Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
-                    let (res, waiter_id) = this.stream.inner.handle.poll_ready_since(
-                        PollMode::Write,
-                        obs_gen,
-                        this.registered_waker,
-                        cx,
-                    );
-                    this.registered_waker = waiter_id;
-                    match res {
-                        Poll::Ready(Ok(())) => continue,
-                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                        Poll::Pending => return Poll::Pending,
-                    }
-                }
-                Err((e, _)) => {
-                    this.registered_waker = 0;
-                    return Poll::Ready(Err(e));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for WriteSliceFuture<'_> {
-    fn drop(&mut self) {
-        if self.registered_waker != 0 {
-            let _ = self
-                .stream
-                .inner
-                .handle
-                .clear_waker(PollMode::Write, self.registered_waker);
-        }
+        self.handle.ready_since(PollMode::Read, observed_gen).await
     }
 }
 
@@ -1098,53 +762,20 @@ impl Read for AsyncTcpStream {
         mut buf: ReadBufCursor<'_>,
     ) -> Poll<Result<(), io::Error>> {
         let this = self.get_mut();
-        let cap = buf.remaining();
-        if cap == 0 {
+        if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-        #[cfg(unix)]
-        {
-            loop {
-                // SAFETY: `recv` writes `n <= cap` initialized bytes into `unfilled`, and we
-                // immediately call `buf.advance(n)` on success.
-                let unfilled = unsafe { buf.as_mut() };
-                let dst = unfilled.as_mut_ptr().cast::<u8>();
-                match this.try_read_raw_with_gen(dst, unfilled.len()) {
-                    Ok(n) => {
-                        this.hyper_read_waker = 0;
-                        // SAFETY: Kernel initialized the first `n` bytes.
-                        unsafe { buf.advance(n) };
-                        return Poll::Ready(Ok(()));
-                    }
-                    Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
-                        let (res, waiter_id) = this.inner.handle.poll_ready_since(
-                            PollMode::Read,
-                            obs_gen,
-                            this.hyper_read_waker,
-                            cx,
-                        );
-                        this.hyper_read_waker = waiter_id;
-                        match res {
-                            Poll::Ready(Ok(())) => continue,
-                            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                            Poll::Pending => return Poll::Pending,
-                        }
-                    }
-                    Err((e, _)) => {
-                        this.hyper_read_waker = 0;
-                        return Poll::Ready(Err(e));
-                    }
-                }
-            }
-        }
-        #[cfg(windows)]
-        {
-            let _ = (this, cx);
-            Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "unsupported",
-            )))
-        }
+        // SAFETY: `recv` writes only initialized bytes.
+        let unfilled = unsafe { buf.as_mut() };
+        let n = ready!(this.handle.poll_io(
+            PollMode::Read,
+            &mut this.hyper_read_waker,
+            cx,
+            |fd| sys_sock::recv(fd, unfilled),
+        ))?;
+        // SAFETY: Kernel initialized the first `n` bytes.
+        unsafe { buf.advance(n) };
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -1156,32 +787,10 @@ impl Write for AsyncTcpStream {
         buf: &[u8],
     ) -> Poll<Result<usize, io::Error>> {
         let this = self.get_mut();
-        loop {
-            match this.try_write_with_gen(buf) {
-                Ok(n) => {
-                    this.hyper_write_waker = 0;
-                    return Poll::Ready(Ok(n));
-                }
-                Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
-                    let (res, waiter_id) = this.inner.handle.poll_ready_since(
-                        PollMode::Write,
-                        obs_gen,
-                        this.hyper_write_waker,
-                        cx,
-                    );
-                    this.hyper_write_waker = waiter_id;
-                    match res {
-                        Poll::Ready(Ok(())) => continue,
-                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                        Poll::Pending => return Poll::Pending,
-                    }
-                }
-                Err((e, _)) => {
-                    this.hyper_write_waker = 0;
-                    return Poll::Ready(Err(e));
-                }
-            }
-        }
+        this.handle
+            .poll_io(PollMode::Write, &mut this.hyper_write_waker, cx, |fd| {
+                sys_sock::send(fd, buf)
+            })
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
@@ -1194,7 +803,7 @@ impl Write for AsyncTcpStream {
 }
 
 pub struct AsyncTcpListener {
-    inner: Arc<SocketInner>,
+    handle: Arc<OwnedPollHandle>,
 }
 
 impl AsyncTcpListener {
@@ -1231,15 +840,17 @@ impl AsyncTcpListener {
             unsafe { libc::close(fd) };
             return Err(err);
         }
-        let inner = match SocketInner::register(fd, Interest::ReadOnly) {
-            Ok(inner) => inner,
+        let handle = match OwnedPollHandle::register(fd, Interest::ReadOnly) {
+            Ok(handle) => handle,
             Err(e) => {
                 // SAFETY: Not registered; close `fd`.
                 unsafe { libc::close(fd) };
                 return Err(e);
             }
         };
-        Ok(Self { inner })
+        Ok(Self {
+            handle: Arc::new(handle),
+        })
     }
 
     #[cfg(windows)]
@@ -1250,154 +861,26 @@ impl AsyncTcpListener {
         ))
     }
 
-    #[cfg(unix)]
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        let guard = self.inner.handle.try_acquire()?;
+        let guard = self.handle.try_acquire()?;
         sys_sock::getsockname(guard.raw_fd() as RawFd)
-    }
-
-    #[cfg(windows)]
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
-    #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.inner.handle.poll_desc()
-    }
-
-    #[inline]
-    pub fn is_closed(&self) -> bool {
-        self.inner.handle.is_closed()
-    }
-
-    #[inline]
-    pub fn raw_fd(&self) -> i64 {
-        self.inner.handle.raw_fd()
     }
 
     #[inline]
     pub fn close(&self) {
-        self.inner.close();
-    }
-
-    #[cfg(unix)]
-    fn try_accept_with_gen(&self) -> Result<(AsyncTcpStream, SocketAddr), (io::Error, u64)> {
-        let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.readiness_gen(PollMode::Read);
-        let fd = guard.raw_fd() as RawFd;
-        loop {
-            // SAFETY: Zeroed storage.
-            let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-            let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-            // SAFETY: Holding `in_flight` ref on listener `fd`.
-            let peer_fd = unsafe { libc::accept(fd, (&raw mut storage).cast(), &raw mut len) };
-            if peer_fd >= 0 {
-                if let Err(e) = sys_sock::configure_nonblocking_cloexec(peer_fd) {
-                    // SAFETY: Closing accepted `peer_fd` on setup error.
-                    unsafe { libc::close(peer_fd) };
-                    return Err((e, obs_gen));
-                }
-                let _ = sys_sock::set_tcp_nodelay(peer_fd, true);
-                let peer_addr = sys_sock::storage_to_socket_addr(&storage, len)
-                    .unwrap_or_else(|_| sys_sock::default_any_addr(false));
-                let inner = match SocketInner::register(peer_fd, Interest::ReadWrite) {
-                    Ok(inner) => inner,
-                    Err(e) => {
-                        // SAFETY: Closing unregistered `peer_fd`.
-                        unsafe { libc::close(peer_fd) };
-                        return Err((e, obs_gen));
-                    }
-                };
-                return Ok((AsyncTcpStream::from_inner(inner), peer_addr));
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    pub fn try_accept(&self) -> io::Result<(AsyncTcpStream, SocketAddr)> {
-        self.try_accept_with_gen().map_err(|(e, _)| e)
-    }
-
-    #[cfg(windows)]
-    fn try_accept_with_gen(&self) -> Result<(AsyncTcpStream, SocketAddr), (io::Error, u64)> {
-        Err((io::Error::new(io::ErrorKind::Unsupported, "unsupported"), 0))
-    }
-
-    #[cfg(windows)]
-    pub fn try_accept(&self) -> io::Result<(AsyncTcpStream, SocketAddr)> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
+        self.handle.close();
     }
 
     pub async fn accept(&self) -> io::Result<(AsyncTcpStream, SocketAddr)> {
-        AcceptFuture {
-            listener: self,
-            registered_waker: 0,
-        }
-        .await
-    }
-}
-
-struct AcceptFuture<'a> {
-    listener: &'a AsyncTcpListener,
-    registered_waker: u64,
-}
-
-impl Future for AcceptFuture<'_> {
-    type Output = io::Result<(AsyncTcpStream, SocketAddr)>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        loop {
-            match self.listener.try_accept_with_gen() {
-                Ok(pair) => {
-                    self.registered_waker = 0;
-                    return Poll::Ready(Ok(pair));
-                }
-                Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
-                    let (res, waiter_id) = self.listener.inner.handle.poll_ready_since(
-                        PollMode::Read,
-                        obs_gen,
-                        self.registered_waker,
-                        cx,
-                    );
-                    self.registered_waker = waiter_id;
-                    match res {
-                        Poll::Ready(Ok(())) => continue,
-                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                        Poll::Pending => return Poll::Pending,
-                    }
-                }
-                Err((e, _)) => {
-                    self.registered_waker = 0;
-                    return Poll::Ready(Err(e));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for AcceptFuture<'_> {
-    fn drop(&mut self) {
-        if self.registered_waker != 0 {
-            let _ = self
-                .listener
-                .inner
-                .handle
-                .clear_waker(PollMode::Read, self.registered_waker);
-        }
+        let (peer_fd, peer_addr) = self.handle.io(PollMode::Read, sys_sock::accept).await?;
+        let handle = sys_sock::register_accepted(peer_fd)?;
+        Ok((AsyncTcpStream::from_handle(handle), peer_addr))
     }
 }
 
 #[derive(Clone)]
 pub struct AsyncUdpSocket {
-    inner: Arc<SocketInner>,
+    handle: Arc<OwnedPollHandle>,
 }
 
 impl AsyncUdpSocket {
@@ -1426,15 +909,17 @@ impl AsyncUdpSocket {
             unsafe { libc::close(fd) };
             return Err(err);
         }
-        let inner = match SocketInner::register(fd, Interest::ReadWrite) {
-            Ok(inner) => inner,
+        let handle = match OwnedPollHandle::register(fd, Interest::ReadWrite) {
+            Ok(handle) => handle,
             Err(e) => {
                 // SAFETY: Close unregistered `fd`.
                 unsafe { libc::close(fd) };
                 return Err(e);
             }
         };
-        Ok(Self { inner })
+        Ok(Self {
+            handle: Arc::new(handle),
+        })
     }
 
     #[cfg(windows)]
@@ -1445,300 +930,55 @@ impl AsyncUdpSocket {
         ))
     }
 
-    #[cfg(unix)]
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        let guard = self.inner.handle.try_acquire()?;
+        let guard = self.handle.try_acquire()?;
         sys_sock::getsockname(guard.raw_fd() as RawFd)
-    }
-
-    #[cfg(windows)]
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
-    #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.inner.handle.poll_desc()
-    }
-
-    #[inline]
-    pub fn is_closed(&self) -> bool {
-        self.inner.handle.is_closed()
-    }
-
-    #[inline]
-    pub fn raw_fd(&self) -> i64 {
-        self.inner.handle.raw_fd()
-    }
-
-    #[inline]
-    pub fn readiness_gen(&self, mode: PollMode) -> u64 {
-        self.inner.handle.readiness_gen(mode)
     }
 
     #[inline]
     pub fn close(&self) {
-        self.inner.close();
+        self.handle.close();
     }
 
-    #[cfg(unix)]
-    fn try_send_to_with_gen(
-        &self,
-        buf: &[u8],
-        target: SocketAddr,
-    ) -> Result<usize, (io::Error, u64)> {
-        let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.readiness_gen(PollMode::Write);
-        let fd = guard.raw_fd() as RawFd;
-        let (storage, len) = sys_sock::socket_addr_to_storage(target);
-        loop {
-            // SAFETY: Holding `in_flight` ref; valid buffer and `sockaddr`.
-            let n = unsafe {
-                libc::sendto(
-                    fd,
-                    buf.as_ptr().cast(),
-                    buf.len(),
-                    sys_sock::SEND_FLAGS,
-                    (&raw const storage).cast(),
-                    len,
-                )
-            };
-            if n >= 0 {
-                return Ok(n as usize);
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Write, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
+    #[inline]
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
     }
 
-    #[cfg(unix)]
-    pub fn try_send_to(&self, buf: &[u8], target: SocketAddr) -> io::Result<usize> {
-        self.try_send_to_with_gen(buf, target).map_err(|(e, _)| e)
+    #[inline]
+    pub fn readiness_gen(&self, mode: PollMode) -> u64 {
+        self.handle.readiness_gen(mode)
     }
 
-    #[cfg(windows)]
-    fn try_send_to_with_gen(
-        &self,
-        _buf: &[u8],
-        _target: SocketAddr,
-    ) -> Result<usize, (io::Error, u64)> {
-        Err((io::Error::new(io::ErrorKind::Unsupported, "unsupported"), 0))
-    }
-
-    #[cfg(windows)]
-    pub fn try_send_to(&self, _buf: &[u8], _target: SocketAddr) -> io::Result<usize> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
-    #[cfg(unix)]
-    fn try_recv_from_with_gen(
-        &self,
-        buf: &mut [u8],
-    ) -> Result<(usize, SocketAddr), (io::Error, u64)> {
-        let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.readiness_gen(PollMode::Read);
-        let fd = guard.raw_fd() as RawFd;
-        loop {
-            // SAFETY: Zeroed storage.
-            let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-            let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-            // SAFETY: Holding `in_flight` ref; valid writable buffer and storage.
-            let n = unsafe {
-                libc::recvfrom(
-                    fd,
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    0,
-                    (&raw mut storage).cast(),
-                    &raw mut len,
-                )
-            };
-            if n >= 0 {
-                let peer =
-                    sys_sock::storage_to_socket_addr(&storage, len).map_err(|e| (e, obs_gen))?;
-                return Ok((n as usize, peer));
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
-    }
-
-    #[cfg(unix)]
     pub fn try_recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        self.try_recv_from_with_gen(buf).map_err(|(e, _)| e)
-    }
-
-    #[cfg(windows)]
-    fn try_recv_from_with_gen(
-        &self,
-        _buf: &mut [u8],
-    ) -> Result<(usize, SocketAddr), (io::Error, u64)> {
-        Err((io::Error::new(io::ErrorKind::Unsupported, "unsupported"), 0))
-    }
-
-    #[cfg(windows)]
-    pub fn try_recv_from(&self, _buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
+        self.handle
+            .try_io(PollMode::Read, |fd| sys_sock::recv_from(fd, buf))
+            .map_err(|(e, _)| e)
     }
 
     pub async fn send_to(&self, buf: &[u8], target: SocketAddr) -> io::Result<usize> {
-        UdpSendToFuture {
-            socket: self,
-            buf,
-            target,
-            registered_waker: 0,
-        }
-        .await
+        self.handle
+            .io(PollMode::Write, |fd| sys_sock::send_to(fd, buf, target))
+            .await
     }
 
     pub async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        UdpRecvFromFuture {
-            socket: self,
-            buf,
-            registered_waker: 0,
-        }
-        .await
-    }
-
-    pub async fn readable(&self) -> io::Result<()> {
-        ReadyFuture {
-            inner: &self.inner,
-            mode: PollMode::Read,
-            observed_gen: None,
-            registered_waker: 0,
-        }
-        .await
+        self.handle
+            .io(PollMode::Read, |fd| sys_sock::recv_from(fd, buf))
+            .await
     }
 
     pub async fn readable_since(&self, observed_gen: u64) -> io::Result<()> {
-        ReadyFuture {
-            inner: &self.inner,
-            mode: PollMode::Read,
-            observed_gen: Some(observed_gen),
-            registered_waker: 0,
-        }
-        .await
-    }
-}
-
-struct UdpSendToFuture<'a> {
-    socket: &'a AsyncUdpSocket,
-    buf: &'a [u8],
-    target: SocketAddr,
-    registered_waker: u64,
-}
-
-impl Future for UdpSendToFuture<'_> {
-    type Output = io::Result<usize>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.as_mut().get_mut();
-        loop {
-            match this.socket.try_send_to_with_gen(this.buf, this.target) {
-                Ok(n) => {
-                    this.registered_waker = 0;
-                    return Poll::Ready(Ok(n));
-                }
-                Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
-                    let (res, waiter_id) = this.socket.inner.handle.poll_ready_since(
-                        PollMode::Write,
-                        obs_gen,
-                        this.registered_waker,
-                        cx,
-                    );
-                    this.registered_waker = waiter_id;
-                    match res {
-                        Poll::Ready(Ok(())) => continue,
-                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                        Poll::Pending => return Poll::Pending,
-                    }
-                }
-                Err((e, _)) => {
-                    this.registered_waker = 0;
-                    return Poll::Ready(Err(e));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for UdpSendToFuture<'_> {
-    fn drop(&mut self) {
-        if self.registered_waker != 0 {
-            let _ = self
-                .socket
-                .inner
-                .handle
-                .clear_waker(PollMode::Write, self.registered_waker);
-        }
-    }
-}
-
-struct UdpRecvFromFuture<'a> {
-    socket: &'a AsyncUdpSocket,
-    buf: &'a mut [u8],
-    registered_waker: u64,
-}
-
-impl Future for UdpRecvFromFuture<'_> {
-    type Output = io::Result<(usize, SocketAddr)>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.as_mut().get_mut();
-        loop {
-            match this.socket.try_recv_from_with_gen(this.buf) {
-                Ok(res) => {
-                    this.registered_waker = 0;
-                    return Poll::Ready(Ok(res));
-                }
-                Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
-                    let (res, waiter_id) = this.socket.inner.handle.poll_ready_since(
-                        PollMode::Read,
-                        obs_gen,
-                        this.registered_waker,
-                        cx,
-                    );
-                    this.registered_waker = waiter_id;
-                    match res {
-                        Poll::Ready(Ok(())) => continue,
-                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                        Poll::Pending => return Poll::Pending,
-                    }
-                }
-                Err((e, _)) => {
-                    this.registered_waker = 0;
-                    return Poll::Ready(Err(e));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for UdpRecvFromFuture<'_> {
-    fn drop(&mut self) {
-        if self.registered_waker != 0 {
-            let _ = self
-                .socket
-                .inner
-                .handle
-                .clear_waker(PollMode::Read, self.registered_waker);
-        }
+        self.handle.ready_since(PollMode::Read, observed_gen).await
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::sync::Mutex;
+    use std::{
+        sync::Mutex,
+        task::{Context, Poll, Waker},
+    };
 
     use super::*;
 
@@ -1746,7 +986,7 @@ mod tests {
     const V4: &str = "127.0.0.1:1";
 
     fn now<F: Future>(fut: F) -> F::Output {
-        match pin!(fut).poll(&mut Context::from_waker(std::task::Waker::noop())) {
+        match pin!(fut).poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(out) => out,
             Poll::Pending => panic!("the connect waited"),
         }

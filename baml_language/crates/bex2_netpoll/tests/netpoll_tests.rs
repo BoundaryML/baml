@@ -491,6 +491,81 @@ fn nb51_two_concurrent_waiters_both_woken_on_single_edge() {
     drop(handle);
 }
 
+#[test]
+fn io_retries_after_a_signal_and_after_the_next_edge() {
+    use std::{future::Future, io, pin::pin};
+
+    use bex2_netpoll::{Interest, PollMode};
+
+    let poller: &'static BexNetPoller =
+        Box::leak(Box::new(BexNetPoller::new().expect("create poller")));
+    let mut fds = [0 as libc::c_int; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    set_nonblocking(fds[0]);
+    let handle = poller
+        .register_fd_handle(fds[0], Interest::ReadOnly)
+        .expect("register pipe");
+
+    let calls = AtomicUsize::new(0);
+    let read_byte = || {
+        handle.io(PollMode::Read, |fd| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let mut byte = 0u8;
+            match unsafe { libc::read(fd, (&raw mut byte).cast(), 1) } {
+                1 => Ok(byte),
+                _ => Err(io::Error::last_os_error()),
+            }
+        })
+    };
+
+    let dropped = Arc::new(FlagWaker(AtomicBool::new(false)));
+    let kept = Arc::new(FlagWaker(AtomicBool::new(false)));
+    let (dropped_waker, kept_waker) = (
+        Waker::from(Arc::clone(&dropped)),
+        Waker::from(Arc::clone(&kept)),
+    );
+    let mut cx = Context::from_waker(&kept_waker);
+    let mut read = pin!(read_byte());
+    assert!(read.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    {
+        let mut cancelled = pin!(read_byte());
+        assert!(
+            cancelled
+                .as_mut()
+                .poll(&mut Context::from_waker(&dropped_waker))
+                .is_pending()
+        );
+    }
+
+    assert_eq!(
+        unsafe { libc::write(fds[1], [0x42u8].as_ptr().cast(), 1) },
+        1
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !kept.0.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the edge must wake the reader");
+        let _ = poller.poll_blocking(None, 20_000_000, None);
+    }
+    assert!(
+        !dropped.0.load(Ordering::SeqCst),
+        "a dropped read must not stay registered"
+    );
+    assert!(matches!(read.as_mut().poll(&mut cx), Poll::Ready(Ok(0x42))));
+
+    handle.close();
+    assert_eq!(
+        match pin!(read_byte()).poll(&mut cx) {
+            Poll::Ready(Err(e)) => e.kind(),
+            other => panic!("{other:?}"),
+        },
+        io::ErrorKind::BrokenPipe
+    );
+    unsafe { libc::close(fds[1]) };
+}
+
 /// Each scheduler's shutdown must wake its own worker, even while other schedulers in the
 /// same process have workers parked in the shared `BexNetPoller::global()`.
 ///

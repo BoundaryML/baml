@@ -33,10 +33,13 @@ pub(crate) mod sync_primitives;
 mod sys;
 
 use std::ffi::c_void;
+#[cfg(all(unix, not(baml_loom)))]
+use std::os::fd::RawFd;
 #[cfg(not(baml_loom))]
 use std::{
+    future::poll_fn,
     io,
-    task::{Context, Poll},
+    task::{Context, Poll, ready},
 };
 
 pub use poll_desc::{
@@ -55,6 +58,9 @@ use crate::{
     sync_primitives::{AtomicUsize, Ordering},
     sys::{ProcRegOutcome, SysEvent, SysPoller, SysWaker},
 };
+
+#[cfg(all(windows, not(baml_loom)))]
+pub type RawFd = i64;
 
 /// Callback invoked by [`IoPollerOps::poll_nonblocking`] / [`IoPollerOps::poll_blocking`]
 /// to wake each ready `RunItem` (`BexTask`) on its owning `BexScheduler` (routing cross-scheduler
@@ -292,34 +298,6 @@ impl OwnedPollHandle {
         )
     }
 
-    #[inline]
-    pub fn poll_ready(
-        &self,
-        mode: PollMode,
-        prev_waiter_id: u64,
-        cx: &mut Context<'_>,
-    ) -> (Poll<io::Result<()>>, u64) {
-        if self.desc.is_null() {
-            return (
-                Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "descriptor is closed",
-                ))),
-                0,
-            );
-        }
-        // SAFETY: Non-moving slab pointer.
-        unsafe { &*self.desc }.poll_waker_ready_with_dedup(
-            mode,
-            Some(self.fd_generation),
-            None,
-            prev_waiter_id,
-            false,
-            cx.waker(),
-            &self.poller.active_waiters,
-        )
-    }
-
     /// Untracked generation-checked edge readiness poll deduplicating identical wakers
     /// (for callers like `ProcExitHandle::poll_exit` that do not store a `waiter_id`).
     #[inline]
@@ -342,6 +320,83 @@ impl OwnedPollHandle {
                 &self.poller.active_waiters,
             )
             .0
+    }
+
+    /// Runs a non-blocking `syscall` on the descriptor, again whenever a signal
+    /// interrupts it. The descriptor cannot be closed or recycled meanwhile.
+    ///
+    /// An error comes with the `readiness_gen` read before the syscall, for
+    /// [`Self::poll_ready_since`]. `WouldBlock` clears that generation's readiness.
+    pub fn try_io<T>(
+        &self,
+        mode: PollMode,
+        mut syscall: impl FnMut(RawFd) -> io::Result<T>,
+    ) -> Result<T, (io::Error, u64)> {
+        let guard = self.try_acquire().map_err(|e| (e, 0))?;
+        let observed_gen = guard.readiness_gen(mode);
+        #[allow(clippy::unnecessary_cast)]
+        let fd = guard.raw_fd() as RawFd;
+        loop {
+            match syscall(fd) {
+                Ok(value) => return Ok(value),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    if e.kind() == io::ErrorKind::WouldBlock {
+                        guard.clear_ready_if_gen(mode, observed_gen);
+                    }
+                    return Err((e, observed_gen));
+                }
+            }
+        }
+    }
+
+    /// Repeats [`Self::try_io`] until it returns something else than `WouldBlock`,
+    /// waiting for the next readiness edge in between.
+    ///
+    /// `waiter_id` starts at 0 and says which waiter is registered. A caller that
+    /// gives up while it is not 0 passes it to [`Self::clear_waker`].
+    pub fn poll_io<T>(
+        &self,
+        mode: PollMode,
+        waiter_id: &mut u64,
+        cx: &mut Context<'_>,
+        mut syscall: impl FnMut(RawFd) -> io::Result<T>,
+    ) -> Poll<io::Result<T>> {
+        loop {
+            match self.try_io(mode, &mut syscall) {
+                Err((e, observed_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let (ready, id) = self.poll_ready_since(mode, observed_gen, *waiter_id, cx);
+                    *waiter_id = id;
+                    ready!(ready)?;
+                }
+                result => {
+                    *waiter_id = 0;
+                    return Poll::Ready(result.map_err(|(e, _)| e));
+                }
+            }
+        }
+    }
+
+    /// [`Self::poll_io`] as a future. Dropping it removes its waiter.
+    pub async fn io<T>(
+        &self,
+        mode: PollMode,
+        mut syscall: impl FnMut(RawFd) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut waiter = Waiter::new(self, mode);
+        poll_fn(|cx| self.poll_io(mode, &mut waiter.id, cx, &mut syscall)).await
+    }
+
+    /// Waits for a readiness edge after `observed_gen`, which was read with
+    /// [`Self::readiness_gen`] before the syscall that returned `WouldBlock`.
+    pub async fn ready_since(&self, mode: PollMode, observed_gen: u64) -> io::Result<()> {
+        let mut waiter = Waiter::new(self, mode);
+        poll_fn(|cx| {
+            let (ready, id) = self.poll_ready_since(mode, observed_gen, waiter.id, cx);
+            waiter.id = id;
+            ready
+        })
+        .await
     }
 
     #[inline]
@@ -373,6 +428,32 @@ impl OwnedPollHandle {
 impl Drop for OwnedPollHandle {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// The waiter a future has registered, if `id` is not 0.
+#[cfg(not(baml_loom))]
+struct Waiter<'a> {
+    handle: &'a OwnedPollHandle,
+    mode: PollMode,
+    id: u64,
+}
+
+#[cfg(not(baml_loom))]
+impl<'a> Waiter<'a> {
+    const fn new(handle: &'a OwnedPollHandle, mode: PollMode) -> Self {
+        Self {
+            handle,
+            mode,
+            id: 0,
+        }
+    }
+}
+
+#[cfg(not(baml_loom))]
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        self.handle.clear_waker(self.mode, self.id);
     }
 }
 
