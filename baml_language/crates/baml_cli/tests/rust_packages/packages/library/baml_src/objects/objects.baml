@@ -269,7 +269,7 @@ testset "panics" {
             let p: baml.panics.UserPanic => p.message,
             _ => "another error",
         };
-        assert.is_true(message.includes("as a key of a BAML map"));
+        assert.is_true(message.includes(".Key` as a key of a BAML map yet"));
         assert.equal(counts.length(), 1)
     }
     test "for a map key that Rust cannot hash" {
@@ -282,7 +282,7 @@ testset "panics" {
             let p: baml.panics.UserPanic => p.message,
             _ => "another error",
         };
-        assert.is_true(message.includes("as a key of a BAML map"));
+        assert.is_true(message.includes(".Mode` as a key of a BAML map yet"));
         assert.equal(counts.length(), 0)
     }
     test "for a value of another type" {

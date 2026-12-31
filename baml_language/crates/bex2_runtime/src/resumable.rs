@@ -1683,11 +1683,20 @@ struct MapOpDriver {
     kind: MapOpKind,
     r_map: usize,
     r_key: usize,
+    /// What to write, or what `Remove` gives for a missing key.
     r_val: usize,
     phase: MapOpPhase,
 }
 
 impl MapOpDriver {
+    /// What the operation gives when the map does not have the key.
+    fn missing(&self, w: &OSWorker, pool: &RootPool) -> Value {
+        match self.kind {
+            MapOpKind::Remove => pool.get(w, self.r_val),
+            kind => kind.absent(),
+        }
+    }
+
     fn new(kind: MapOpKind, r_map: usize, r_key: usize, r_val: usize) -> Self {
         Self {
             kind,
@@ -1773,7 +1782,7 @@ impl MapOpDriver {
                                 if self.kind.removes() {
                                     unsafe { unlock_container(obj) };
                                     w.pop_roots_to(tmark);
-                                    return DriverStep::Done(self.kind.absent());
+                                    return DriverStep::Done(self.missing(w, pool));
                                 }
                                 unsafe { map_init_empty_locked(w, tr_map, obj) };
                                 w.pop_roots_to(tmark);
@@ -1782,7 +1791,7 @@ impl MapOpDriver {
                             if self.kind.removes() && unsafe { (*obj).len } == 0 {
                                 unsafe { unlock_container(obj) };
                                 w.pop_roots_to(tmark);
-                                return DriverStep::Done(self.kind.absent());
+                                return DriverStep::Done(self.missing(w, pool));
                             }
                             let cur_key = pool.get(w, self.r_key);
                             if let Ok(probe_res) =
@@ -2054,7 +2063,13 @@ impl MapOpDriver {
                 unsafe { map_finish_set_locked(w, obj, cur_key, cur_val, hash, probe_res) }
             }
             MapOpKind::Remove => {
-                return Some(unsafe { map_finish_remove_locked(w, obj, probe_res) });
+                let missing = probe_res.is_err();
+                let removed = unsafe { map_finish_remove_locked(w, obj, probe_res) };
+                return Some(if missing {
+                    self.missing(w, pool)
+                } else {
+                    removed
+                });
             }
             MapOpKind::RemoveMember => {
                 let existed = probe_res.is_ok();

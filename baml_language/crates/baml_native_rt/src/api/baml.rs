@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     __glue::{self, RawVal},
-    BamlCtx, ffi,
+    ffi,
 };
 
 /// Access to BAML's objects. Objects can be created and changed, and the
@@ -222,16 +222,6 @@ impl<'s, T> RefMut<'_, 's, T> {
     }
 }
 
-/// Panics if the runtime refused the key it was just given. Otherwise the
-/// error would stay behind and show up in other BAML code.
-pub(super) unsafe fn check_key(ctx: *mut BamlCtx) {
-    let refused = unsafe { ffi::baml_native_rt_drop_exception(ctx) } != 0;
-    assert!(
-        !refused,
-        "Rust cannot use this value as a key of a BAML map"
-    );
-}
-
 unsafe fn inside<T: BamlType>(roots: Roots, slot: usize, part: Part) -> Expected {
     if T::EXACT {
         return Expected::UNKNOWN;
@@ -304,7 +294,7 @@ impl<'s, K: BamlType, V: BamlType> RefMut<'_, 's, Map<K, V>> {
             let value = value.encode(roots, inside::<V>(roots, map, Part::Value));
             let key = __glue::get_root_raw(roots.ctx, key);
             ffi::baml_native_rt_map_set(roots.ctx, map, &raw const key, &raw const value);
-            check_key(roots.ctx);
+            __glue::check_key(roots.ctx);
         });
     }
 
@@ -315,7 +305,7 @@ impl<'s, K: BamlType, V: BamlType> RefMut<'_, 's, Map<K, V>> {
             self.take::<V>(|roots, map, out| {
                 let key = key.encode(roots, Expected::UNKNOWN);
                 let found = ffi::baml_native_rt_map_remove(roots.ctx, map, &raw const key, out);
-                check_key(roots.ctx);
+                __glue::check_key(roots.ctx);
                 found
             })
         }
@@ -498,7 +488,7 @@ mod tests {
 
     fn with_baml(test: impl FnOnce(&mut Baml<'_>)) {
         let mut worker = OSWorker::new_standalone(0, StackMaps::empty(), ptr::null());
-        let ctx = ptr::from_mut(&mut *worker).cast::<BamlCtx>();
+        let ctx = ptr::from_mut(&mut *worker).cast::<crate::BamlCtx>();
         let _guard = unsafe { __glue::RootMarkGuard::enter(ctx) };
         // SAFETY: `worker` outlives the call, and its roots are released after it.
         test(&mut unsafe {

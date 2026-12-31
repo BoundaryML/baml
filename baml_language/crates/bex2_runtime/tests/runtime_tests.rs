@@ -43,9 +43,9 @@ use bex2_runtime::{
         baml_native_rt_array_push, baml_native_rt_async_drop, baml_native_rt_async_poll,
         baml_native_rt_async_root_get, baml_native_rt_async_root_push, baml_native_rt_async_start,
         baml_native_rt_enter_native, baml_native_rt_exit_native, baml_native_rt_get_root,
-        baml_native_rt_map_new_typed, baml_native_rt_map_set, baml_native_rt_pop_roots_to,
-        baml_native_rt_push_root, baml_native_rt_root_mark, baml_native_rt_throw_panic,
-        baml_rt_init_static_metadata,
+        baml_native_rt_map_new_typed, baml_native_rt_map_remove, baml_native_rt_map_set,
+        baml_native_rt_pop_roots_to, baml_native_rt_push_root, baml_native_rt_root_mark,
+        baml_native_rt_throw_panic, baml_rt_init_static_metadata,
     },
     ops::{
         MAX_RECURSION_DEPTH, alloc_num_bigint, array_concat, array_filled, array_get, array_join,
@@ -4469,6 +4469,18 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
     assert!(unsafe { map_get(&mut w, m, k) }.is_null() && w.take_exception().is_some());
     let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
     assert!(unsafe { map_remove(&mut w, m, k) }.is_null() && w.take_exception().is_some());
+
+    // Rust's `Map::remove` says that it cannot compare the key, not that it is missing.
+    let k = w.get_root(r_k1);
+    let mut out = Value::NULL;
+    let found = unsafe { baml_native_rt_map_remove(w.as_mut(), r_map, &raw const k, &raw mut out) };
+    assert_eq!(found, 0);
+    let (exc, _) = w.take_exception().expect("baml_native_rt_map_remove panic");
+    let message = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
+    assert!(
+        message.contains("Rust code cannot use a value of type `"),
+        "got: {message:?}"
+    );
     let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
     assert!(
         unsafe { bex2_runtime::ops::map_get_or_insert(&mut w, m, k, Value::int(1)) }.is_null()
@@ -6465,4 +6477,51 @@ fn resolve_virtual_field_slot_enforces_generic_param_bounds() {
     let cur_bad = w.get_root(r_bad_box);
     let slot1 = unsafe { (*instance_slots_ptr(value_as_raw_ptr(cur_bad)).add(1)).get_relaxed() };
     assert_eq!(unsafe { read_str(slot1) }, Some("secret"));
+}
+
+/// Rust removes keys by the same equality that stored them, also
+/// where comparing them takes the resumable driver: a map inside the key, or
+/// more nested containers than one comparison step visits.
+#[test]
+fn rust_map_remove_finds_keys_that_need_the_resumable_driver() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 1 << 20);
+    let unk = w.sentinels().unknown_type;
+    let map_key = |w: &mut OSWorker| {
+        let key = w.alloc_map_val(0, unk, unk);
+        let r_key = w.push_root(key);
+        unsafe { map_set(w, key, Value::int(1), Value::int(10)) };
+        r_key
+    };
+    let wide_key = |w: &mut OSWorker| {
+        let key = w.alloc_array_val(0, unk);
+        let r_key = w.push_root(key);
+        for _ in 0..5000 {
+            let item = w.alloc_array_val(0, unk);
+            unsafe { array_push(w, w.get_root(r_key), item) };
+        }
+        r_key
+    };
+    let make: [&dyn Fn(&mut OSWorker) -> usize; 2] = [&map_key, &wide_key];
+    for make in make {
+        // A key whose value is null is there too.
+        for value in [Value::int(77), Value::NULL] {
+            let mark = w.root_mark();
+            let map = w.alloc_map_val(0, unk, unk);
+            let r_map = w.push_root(map);
+            let (r_stored, r_equal) = (make(&mut w), make(&mut w));
+            let mut out = Value::int(0);
+            let key = w.get_root(r_stored);
+            unsafe { baml_native_rt_map_set(&raw mut *w, r_map, &raw const key, &raw const value) };
+            for present in [1, 0] {
+                let key = w.get_root(r_equal);
+                let found = unsafe {
+                    baml_native_rt_map_remove(&raw mut *w, r_map, &raw const key, &raw mut out)
+                };
+                assert_eq!((found, w.has_exception()), (present, false));
+            }
+            assert_eq!(out.as_int(), value.as_int());
+            assert_eq!(unsafe { map_len(w.get_root(r_map)) }, 0);
+            w.pop_roots_to(mark);
+        }
+    }
 }

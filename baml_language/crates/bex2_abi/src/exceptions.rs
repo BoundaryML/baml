@@ -671,8 +671,13 @@ impl RtTrap {
     }
 }
 
+/// Reads field slot `field_idx` of a `ClassObject` instance if it is an `InstanceObject`
+/// with at least `field_idx + 1` fields.
+///
+/// # Safety
+/// `val` must be a live value.
 #[inline]
-unsafe fn read_instance_field(val: Value, field_idx: usize) -> Option<Value> {
+pub unsafe fn read_instance_field(val: Value, field_idx: usize) -> Option<Value> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::Instance) {
         return None;
     }

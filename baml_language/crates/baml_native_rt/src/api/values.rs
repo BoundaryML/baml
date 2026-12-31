@@ -445,7 +445,7 @@ where
                 |_, key| key.encode(roots, key_expected),
                 |_, value| value.encode(roots, value_expected),
             );
-            super::baml::check_key(ctx);
+            __glue::check_key(ctx);
             map
         }
     }

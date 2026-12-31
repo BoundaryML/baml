@@ -2266,7 +2266,11 @@ mod ffi {
         );
         pub(crate) fn baml_native_rt_async_scope_begin(op_ptr: *mut c_void) -> u32;
         pub(crate) fn baml_native_rt_async_scope_end(op_ptr: *mut c_void, outer: u32);
-        pub(crate) fn baml_native_rt_drop_exception(ctx: *mut BamlCtx) -> u8;
+        pub(crate) fn baml_native_rt_take_panic(
+            ctx: *mut BamlCtx,
+            user_data: *mut c_void,
+            write_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+        ) -> u8;
         pub(crate) fn baml_native_rt_async_root_free(op_ptr: *mut c_void, slot: u32);
         pub(crate) fn baml_native_rt_async_id(op_ptr: *mut c_void) -> u64;
         pub(crate) fn baml_native_rt_waker_clone(data: *const c_void) -> *const c_void;
@@ -2445,14 +2449,25 @@ pub mod __glue {
         unsafe { type_compound(ctx, 3, elem_tys) }
     }
 
-    pub unsafe fn type_display(ctx: *mut BamlCtx, slot: usize) -> String {
-        unsafe extern "C" fn write_str(out: *mut c_void, ptr: *const u8, len: usize) {
-            let s = unsafe { &mut *out.cast::<String>() };
-            if !ptr.is_null() && len > 0 {
-                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-                s.push_str(&String::from_utf8_lossy(bytes));
-            }
+    /// Adds text from the runtime to the `String` at `out`.
+    unsafe extern "C" fn write_str(out: *mut c_void, ptr: *const u8, len: usize) {
+        let s = unsafe { &mut *out.cast::<String>() };
+        if !ptr.is_null() && len > 0 {
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+            s.push_str(&String::from_utf8_lossy(bytes));
         }
+    }
+
+    /// Panics if the runtime refused the map key it was just given. Otherwise
+    /// the error would stay behind and show up in other BAML code.
+    pub(crate) unsafe fn check_key(ctx: *mut BamlCtx) {
+        let mut message = String::new();
+        let out = (&raw mut message).cast::<c_void>();
+        let refused = unsafe { ffi::baml_native_rt_take_panic(ctx, out, write_str) } != 0;
+        assert!(!refused, "{message}");
+    }
+
+    pub unsafe fn type_display(ctx: *mut BamlCtx, slot: usize) -> String {
         let mut out = String::new();
         unsafe {
             ffi::baml_native_rt_type_display(ctx, slot, (&raw mut out).cast::<c_void>(), write_str);

@@ -2588,6 +2588,23 @@ pub(crate) unsafe fn map_has_fast(
     found.map(|opt| opt.is_some())
 }
 
+/// `map_remove` for a key that the fast path cannot compare: `None` if `map`
+/// does not have it. Panics in BAML for a key with its own `Hash` or `Equals`.
+#[cold]
+pub(crate) fn map_remove_if_present(w: &mut OSWorker, map: Value, key: Value) -> Option<Value> {
+    let kind = crate::resumable::MapOpKind::Remove;
+    let mark = w.root_mark();
+    let (r_map, r_key) = (w.push_root(map), w.push_root(key));
+    // No map has a new object as a value, so it tells a missing key from null.
+    let missing = w.alloc_array_val(0, w.sentinels().unknown_type);
+    let r_missing = w.push_root(missing);
+    let (map, key) = (w.get_root(r_map), w.get_root(r_key));
+    let removed = run_sync_map_op(w, kind, map, key, missing, |_, _, _, _| Err(NeedsResumable));
+    let is_missing = removed.to_words() == w.get_root(r_missing).to_words();
+    w.pop_roots_to(mark);
+    (!is_missing && !w.has_exception()).then_some(removed)
+}
+
 /// Executes a synchronous map operation: runs `fast`, falling back to `MapOpDriver`
 /// for hook-free deep/DAG/nested-map keys, or raising a BAML panic on an actual hook
 /// (while preserving any already-pending exception on `w`).
@@ -2629,9 +2646,14 @@ fn run_sync_map_op(
             Err(hook_kind) => {
                 if !w.has_exception() {
                     let msg = match hook_kind {
-                        SyncMapHookKind::HashOrEq => format!(
-                            "map key requires custom Hash/Equals hook, which is unsupported in synchronous {op}"
-                        ),
+                        SyncMapHookKind::HashOrEq => {
+                            let ty = crate::reflect::value_concrete_ty(w, w.get_root(r_key))
+                                .unwrap_or(RealizedTy::Unknown);
+                            format!(
+                                "Rust code cannot use a value of type `{ty}` as a key of a BAML map yet, \
+                                 because the type, or one inside it, implements `baml.ops.Equals`"
+                            )
+                        }
                         SyncMapHookKind::ToString => format!(
                             "missing map key requires custom ToString hook, which is unsupported in synchronous {op}"
                         ),

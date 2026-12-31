@@ -775,39 +775,33 @@ pub unsafe extern "C" fn baml_native_rt_map_remove(
     };
     let mark = w.root_mark();
     let r_key = w.push_root(k);
-    let hash = match unsafe { crate::ops::hash_value(w, w.get_root(r_key)) } {
-        Ok(hash) => hash,
-        Err(message) => {
+    let hash = match unsafe { crate::ops::hash_value_fast(w, w.get_root(r_key)) } {
+        Ok(hash) => Some(hash),
+        Err(crate::ops::FastHashErr::NeedsResumable) => None,
+        Err(crate::ops::FastHashErr::Unhashable(message)) => {
             w.pop_roots_to(mark);
             crate::reflect::throw_user_panic(w, &message);
             return 0;
         }
     };
-    let obj = unsafe { crate::ops::lock_container_rooted::<MapObject>(w, map_slot) };
-    if unsafe { (*obj).len } == 0 {
-        unsafe { crate::ops::unlock_container(obj) };
-        w.pop_roots_to(mark);
-        return 0;
-    }
-    let Ok(probe_res) = (unsafe { crate::ops::map_probe_locked(w, obj, w.get_root(r_key), hash) })
-    else {
-        unsafe { crate::ops::unlock_container(obj) };
-        w.pop_roots_to(mark);
-        crate::reflect::throw_user_panic(
-            w,
-            "this map key has its own `equals`, which Rust cannot call",
-        );
-        return 0;
-    };
-    let was_present = probe_res.is_ok();
-    let removed = unsafe { crate::ops::map_finish_remove_locked(w, obj, probe_res) };
+    let removed = hash.and_then(|hash| unsafe {
+        let obj = crate::ops::lock_container_rooted::<MapObject>(w, map_slot);
+        let Ok(probe) = crate::ops::map_probe_locked(w, obj, w.get_root(r_key), hash) else {
+            crate::ops::unlock_container(obj);
+            return None;
+        };
+        let was_present = probe.is_ok();
+        let removed = crate::ops::map_finish_remove_locked(w, obj, probe);
+        Some(was_present.then_some(removed))
+    });
+    let removed = removed.unwrap_or_else(|| {
+        let (map, key) = (w.get_root(map_slot), w.get_root(r_key));
+        crate::ops::map_remove_if_present(w, map, key)
+    });
     w.pop_roots_to(mark);
-    if was_present {
-        unsafe { write_out(out, removed) };
-        1
-    } else {
-        0
-    }
+    let Some(removed) = removed else { return 0 };
+    unsafe { write_out(out, removed) };
+    1
 }
 
 #[unsafe(no_mangle)]
@@ -1601,9 +1595,23 @@ pub unsafe extern "C" fn baml_native_rt_take_deferred_panic(
     1
 }
 
+/// Drops the panic that the last runtime call raised, and gives its message to
+/// `write_fn`. Returns 0 if there is none.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_drop_exception(worker: *mut OSWorker) -> u8 {
-    u8::from(unsafe { (*worker).take_exception() }.is_some())
+pub unsafe extern "C" fn baml_native_rt_take_panic(
+    worker: *mut OSWorker,
+    user_data: *mut c_void,
+    write_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+) -> u8 {
+    let Some((panic, _)) = (unsafe { (*worker).take_exception() }) else {
+        return 0;
+    };
+    // The message is the first field of every panic that has one.
+    let message = unsafe { bex2_abi::read_instance_field(panic, 0) };
+    let message = message.and_then(|message| unsafe { crate::ops::read_str(message) });
+    let message = message.unwrap_or("the runtime refused the value");
+    unsafe { write_fn(user_data, message.as_ptr(), message.len()) };
+    1
 }
 
 #[unsafe(no_mangle)]
