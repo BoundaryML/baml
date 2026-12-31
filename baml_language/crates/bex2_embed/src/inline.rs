@@ -85,13 +85,16 @@ impl Guest {
             let mut result: Option<R> = None;
             let worker_ptr: *mut OSWorker = &raw mut *self.worker;
 
-            let ok = bex2_scheduler::with_active_os_worker(&self.worker, || unsafe {
-                run_on_stack(stack_top, &mut || {
-                    let func = f_opt.take().expect("run_on_stack invokes once");
-                    let mut w = Worker::new(&mut *worker_ptr);
-                    result = Some(func(&mut w));
+            // SAFETY: `self.worker` outlives the call, and is bound to this thread.
+            let ok = unsafe {
+                bex2_scheduler::with_active_os_worker(worker_ptr, || {
+                    run_on_stack(stack_top, &mut || {
+                        let func = f_opt.take().expect("run_on_stack invokes once");
+                        let mut w = Worker::new(&mut *worker_ptr);
+                        result = Some(func(&mut w));
+                    })
                 })
-            });
+            };
 
             self.worker.set_task_stack_limit(ptr::null_mut());
             self.worker.enter_idle();

@@ -6,13 +6,14 @@ use std::{
 };
 
 use bex2_abi::{OSWorker, RtPanic, instance_slots_ptr, value_as_raw_ptr, value_layout};
-use bex2_heap_types::{FUTURE_CANCELLED, ObjectLayout, ThinPtr, Value};
+use bex2_heap_types::{FUTURE_CANCELLED, InstanceObject, ObjectLayout, ThinPtr, TypeObject, Value};
 
 use super::{BexScheduler, wait::StepNext};
 use crate::{
     future::value_as_future,
     handles::{extract_rust_handle_arc, extract_rust_handle_arcs, extract_type_ptr},
-    sync::{CancelNode, CancelTokenInner, Need},
+    os_thread::OsThreadHandle,
+    sync::{CancelNode, CancelTokenInner, Need, SemaphoreInner},
     task::{ActiveWait, BexTask, BexTaskRef, RootCall, RunItem},
 };
 
@@ -43,6 +44,19 @@ pub(super) fn capture_spawn_site(worker: &OSWorker) -> usize {
     } else {
         0
     }
+}
+
+/// What the `Plan` of a `spawn` can ask for. The default is a plain `spawn { ... }`.
+#[derive(Default)]
+pub(crate) struct SpawnOptions {
+    name: Option<Arc<str>>,
+    /// Not cancelled with the parent.
+    is_root: bool,
+    /// The task runs only there.
+    os_thread: Option<Arc<OsThreadHandle>>,
+    cancel_tokens: Vec<Arc<CancelTokenInner>>,
+    /// The task starts once it holds a permit of each.
+    semaphores: Vec<Arc<SemaphoreInner>>,
 }
 
 impl BexScheduler {
@@ -76,9 +90,14 @@ impl BexScheduler {
         let r_entry = worker.push_root(entry_val);
         // SAFETY: Forwarded from this function's contract.
         let future = unsafe {
-            self.spawn_child(worker, future_ty_val, |worker, child| {
-                child.entry = worker.get_root(r_entry);
-            })
+            self.spawn_child(
+                worker,
+                future_ty_val,
+                SpawnOptions::default(),
+                |worker, child| {
+                    child.entry = worker.get_root(r_entry);
+                },
+            )
         };
         worker.pop_roots_to(mark);
         future
@@ -129,13 +148,18 @@ impl BexScheduler {
         let (argc, ntypeargs) = (args.len(), type_args.len());
         // SAFETY: Forwarded from this function's contract.
         let future = unsafe {
-            self.spawn_child(worker, Value::NULL, |worker, child| {
-                child.boot_args = (0..argc).map(|i| worker.get_root(mark + i)).collect();
-                child.boot_type_args = (argc..argc + ntypeargs)
-                    .map(|i| worker.get_root(mark + i))
-                    .collect();
-                child.set_boot(entry as usize);
-            })
+            self.spawn_child(
+                worker,
+                Value::NULL,
+                SpawnOptions::default(),
+                |worker, child| {
+                    child.boot_args = (0..argc).map(|i| worker.get_root(mark + i)).collect();
+                    child.boot_type_args = (argc..argc + ntypeargs)
+                        .map(|i| worker.get_root(mark + i))
+                        .collect();
+                    child.set_boot(entry as usize);
+                },
+            )
         };
         worker.pop_roots_to(mark);
         future
@@ -144,160 +168,50 @@ impl BexScheduler {
     /// Allocates a child of the running task and its `FutureObject`, lets
     /// `install` set what it runs, and enqueues it.
     ///
+    /// `ty_source` gives the type of the future: see [`future_ty`].
+    ///
     /// `install` runs after the last allocation, so it must read heap values
     /// from roots and must not allocate.
     pub(crate) unsafe fn spawn_child(
         &self,
         worker: &mut OSWorker,
-        future_ty_val: Value,
+        ty_source: Value,
+        options: SpawnOptions,
         install: impl FnOnce(&OSWorker, &mut BexTask),
     ) -> Value {
+        let SpawnOptions {
+            name,
+            is_root,
+            os_thread,
+            cancel_tokens,
+            semaphores,
+        } = options;
         let slot = self.current_worker_slot();
         let parent = worker.ext.current_task.cast::<BexTask>();
-        let spawn_pc = capture_spawn_site(worker);
-
-        if !parent.is_null() && unsafe { (*parent).shielded_depth == 0 && (*parent).is_cancelled() }
-        {
-            let ty_opt = extract_type_ptr(future_ty_val);
-            let future_val = worker.alloc_future_val_typed(0, ty_opt);
-            return self.finish_pre_cancelled_future(future_val);
-        }
-
-        self.ensure_workers_started();
-
-        let mark = worker.root_mark();
-        let r_ty = worker.push_root(future_ty_val);
-
-        let Some(child) = self.try_allocate_task_fast(slot) else {
-            worker.pop_roots_to(mark);
-            worker.throw_panic(RtPanic::AllocFailure("spawn failed: BexTaskSlab exhausted"));
-            return Value::NULL;
-        };
-        // SAFETY: `child` was exclusively allocated above.
-        let child_handle = unsafe { (*child).handle() };
-
-        // Wire inline/sharded `CancelNode` parent -> child (zero heap alloc!).
-        // `NB-29`: Tasks spawned inside a `defer` (`shielded_depth > 0`) are detached
-        // from the parent's cancellation tree so cleanup work is not pre-cancelled.
-        let mut cancel_wakes = Vec::new();
-        if !parent.is_null() && unsafe { (*parent).shielded_depth == 0 } {
-            // SAFETY: `parent` is running this call, and slab tasks never move.
-            unsafe {
-                CancelNode::link_child(
-                    &raw mut (*parent).cancel,
-                    &raw mut (*child).cancel,
-                    (*child).slab_index as usize,
-                    &mut cancel_wakes,
-                );
-            }
-        }
-        self.wake_tasks(cancel_wakes);
-
-        let ty_opt = extract_type_ptr(worker.get_root(r_ty));
-        let future_val = worker.alloc_future_val_typed(child_handle, ty_opt);
-        worker.pop_roots_to(mark);
-
-        // SAFETY: `child` is not yet enqueued, exclusive access.
-        unsafe {
-            (*child).future = future_val;
-            (*child).spawn_name = None;
-            (*child).spawn_pc = spawn_pc;
-            (*child).inherit_embedder_data(parent);
-            install(worker, &mut *child);
-            if !parent.is_null() && (*parent).in_finalizer_scope {
-                (*child).in_finalizer_scope = true;
-            }
-        }
-
-        if self.has_telemetry_hooks.load(Ordering::Acquire) {
-            let hook = self.telemetry_hooks.lock().unwrap().on_task_spawn;
-            if let Some(f) = hook {
-                f(parent, child);
-            }
-        }
-
-        if unsafe { (*child).is_cancelled() } {
-            let r_fut = worker.push_root(future_val);
-            self.cancel_unstarted_task(slot, worker, child);
-            let live_fut = worker.get_root(r_fut);
-            worker.pop_roots_to(mark);
-            return live_fut;
-        }
-
-        self.wake_run_item(RunItem::from_bex_task(child));
-        future_val
-    }
-
-    /// Direct C-ABI `Plan`-bearing `spawn` executed on the caller's `BexTaskStack`
-    /// (zero `SwitchFrame` context switch!).
-    ///
-    /// # Safety
-    /// Must be invoked from an anchored compiled BAML call site on `worker`.
-    pub unsafe fn spawn_plan_direct(
-        &self,
-        worker: &mut OSWorker,
-        plan_val: Value,
-        packed_slots: u64,
-    ) -> Value {
-        self.ensure_workers_started();
-        let slot = self.current_worker_slot();
-        let parent = worker.ext.current_task.cast::<BexTask>();
-
-        if unsafe { value_layout(plan_val) } != Some(ObjectLayout::Instance) {
-            worker.throw_panic(RtPanic::UserPanic("spawn: invalid Plan object"));
-            return Value::NULL;
-        }
-
-        // Six 10-bit slot indices packed into 60 bits of `u64`:
-        // [body, semaphores, cancel_tokens, root, os_thread, name].
-        let body_slot = (packed_slots & 0x3FF) as usize;
-        let sem_slot = ((packed_slots >> 10) & 0x3FF) as usize;
-        let tok_slot = ((packed_slots >> 20) & 0x3FF) as usize;
-        let root_slot = ((packed_slots >> 30) & 0x3FF) as usize;
-        let os_thread_slot = ((packed_slots >> 40) & 0x3FF) as usize;
-        let name_slot = ((packed_slots >> 50) & 0x3FF) as usize;
-
-        // SAFETY: Verified `ObjectLayout::Instance` above.
-        let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(plan_val)) };
-        let sems_val = unsafe { (*slots.add(sem_slot)).get_relaxed() };
-        let toks_val = unsafe { (*slots.add(tok_slot)).get_relaxed() };
-        let root_val = unsafe { (*slots.add(root_slot)).get_relaxed() };
-        let os_thread_val = unsafe { (*slots.add(os_thread_slot)).get_relaxed() };
-        let name_val = unsafe { (*slots.add(name_slot)).get_relaxed() };
-        let is_root_spawn = root_val.as_boolean().unwrap_or(false);
-        let spawn_name: Option<Arc<str>> = if name_val.is_null() {
-            None
-        } else {
-            // SAFETY: `name_val` is read before any GC allocation in this call.
-            unsafe { bex2_heap::read_string_str(name_val) }.map(Arc::from)
-        };
-        let spawn_pc = if spawn_name.is_none() {
+        let spawn_pc = if name.is_none() {
             capture_spawn_site(worker)
         } else {
             0
         };
-
-        let semaphores = extract_rust_handle_arcs(sems_val);
-        let cancel_tokens: Vec<Arc<CancelTokenInner>> = extract_rust_handle_arcs(toks_val);
-        let os_thread = if os_thread_val.is_null() {
-            None
-        } else {
-            extract_rust_handle_arc::<crate::os_thread::OsThreadHandle>(os_thread_val)
-        };
+        // `NB-29`: a task spawned inside a `defer` is not cancelled with its parent, so
+        // that cleanup work is not cancelled before it starts.
+        // SAFETY: `parent` is running this call, and slab tasks never move.
+        let cancels_with_parent =
+            !is_root && !parent.is_null() && unsafe { (*parent).shielded_depth == 0 };
 
         let mark = worker.root_mark();
-        let r_plan = worker.push_root(plan_val);
+        let r_ty = worker.push_root(ty_source);
 
-        let parent_already_cancelled = !is_root_spawn
-            && !parent.is_null()
-            && unsafe { (*parent).shielded_depth == 0 && (*parent).is_cancelled() };
-        let token_already_cancelled = cancel_tokens.iter().any(|tok| tok.is_cancelled());
-        if parent_already_cancelled || token_already_cancelled {
-            let fut_ty = synthesize_future_ty_from_plan(worker, worker.get_root(r_plan));
+        if (cancels_with_parent && unsafe { (*parent).is_cancelled() })
+            || cancel_tokens.iter().any(|token| token.is_cancelled())
+        {
+            let ty = future_ty(worker, worker.get_root(r_ty));
             worker.pop_roots_to(mark);
-            let future_val = worker.alloc_future_val_typed(0, fut_ty);
+            let future_val = worker.alloc_future_val_typed(0, ty);
             return self.finish_pre_cancelled_future(future_val);
         }
+
+        self.ensure_workers_started();
 
         let Some(child) = self.try_allocate_task_fast(slot) else {
             worker.pop_roots_to(mark);
@@ -309,10 +223,10 @@ impl BexScheduler {
             unsafe { ((*child).generation(Ordering::Acquire), (*child).handle()) };
 
         let mut cancel_wakes = Vec::new();
-        let child_node = unsafe { &raw mut (*child).cancel };
-        if !is_root_spawn && !parent.is_null() && unsafe { (*parent).shielded_depth == 0 } {
-            // SAFETY: `parent` is running this call, and slab tasks never move.
-            unsafe {
+        // SAFETY: both tasks are live, and slab tasks never move.
+        unsafe {
+            let child_node = &raw mut (*child).cancel;
+            if cancels_with_parent {
                 CancelNode::link_child(
                     &raw mut (*parent).cancel,
                     child_node,
@@ -320,30 +234,24 @@ impl BexScheduler {
                     &mut cancel_wakes,
                 );
             }
-        }
-        for tok in &cancel_tokens {
-            // SAFETY: `child_node` is valid.
-            unsafe { CancelNode::attach_ext_token(child_node, child_gen, tok, &mut cancel_wakes) };
+            for token in &cancel_tokens {
+                CancelNode::attach_ext_token(child_node, child_gen, token, &mut cancel_wakes);
+            }
         }
         self.wake_tasks(cancel_wakes);
 
-        let fut_ty = synthesize_future_ty_from_plan(worker, worker.get_root(r_plan));
-        let future_val = worker.alloc_future_val_typed(child_handle, fut_ty);
-        let live_plan = worker.get_root(r_plan);
+        let ty = future_ty(worker, worker.get_root(r_ty));
+        let future_val = worker.alloc_future_val_typed(child_handle, ty);
         worker.pop_roots_to(mark);
-
-        // SAFETY: `live_plan` is a GC-forwarded `InstanceObject`.
-        let live_slots = unsafe { instance_slots_ptr(value_as_raw_ptr(live_plan)) };
-        let body_val = unsafe { (*live_slots.add(body_slot)).get_relaxed() };
 
         // SAFETY: `child` is not yet enqueued, exclusive access.
         let child_ref = unsafe { &mut *child };
         child_ref.future = future_val;
-        child_ref.entry = body_val;
-        child_ref.os_thread = os_thread;
-        child_ref.spawn_name = spawn_name;
+        child_ref.spawn_name = name;
         child_ref.spawn_pc = spawn_pc;
+        child_ref.os_thread = os_thread;
         unsafe { child_ref.inherit_embedder_data(parent) };
+        install(worker, child_ref);
         if !parent.is_null() && unsafe { (*parent).in_finalizer_scope } {
             child_ref.in_finalizer_scope = true;
         }
@@ -377,22 +285,61 @@ impl BexScheduler {
         self.wake_run_item(RunItem::from_bex_task(child));
         future_val
     }
+
+    /// Direct C-ABI `Plan`-bearing `spawn` executed on the caller's `BexTaskStack`
+    /// (zero `SwitchFrame` context switch!).
+    ///
+    /// # Safety
+    /// Must be invoked from an anchored compiled BAML call site on `worker`.
+    pub unsafe fn spawn_plan_direct(
+        &self,
+        worker: &mut OSWorker,
+        plan_val: Value,
+        packed_slots: u64,
+    ) -> Value {
+        if unsafe { value_layout(plan_val) } != Some(ObjectLayout::Instance) {
+            worker.throw_panic(RtPanic::UserPanic("spawn: invalid Plan object"));
+            return Value::NULL;
+        }
+
+        // Six 10-bit slot indices packed into 60 bits of `u64`:
+        // [body, semaphores, cancel_tokens, root, os_thread, name].
+        // SAFETY: `plan` is an instance, and the compiler packed indices of its slots.
+        let field = |plan: Value, index: u32| unsafe {
+            let slot = (packed_slots >> (10 * index)) & 0x3FF;
+            (*instance_slots_ptr(value_as_raw_ptr(plan)).add(slot as usize)).get_relaxed()
+        };
+        // Nothing allocates on the heap before these are read.
+        let options = SpawnOptions {
+            semaphores: extract_rust_handle_arcs(field(plan_val, 1)),
+            cancel_tokens: extract_rust_handle_arcs(field(plan_val, 2)),
+            is_root: field(plan_val, 3).as_boolean().unwrap_or(false),
+            os_thread: extract_rust_handle_arc(field(plan_val, 4)),
+            // SAFETY: as above.
+            name: unsafe { bex2_heap::read_string_str(field(plan_val, 5)) }.map(Arc::from),
+        };
+
+        let mark = worker.root_mark();
+        let r_plan = worker.push_root(plan_val);
+        // SAFETY: Forwarded from this function's contract.
+        let future = unsafe {
+            self.spawn_child(worker, plan_val, options, |worker, child| {
+                child.entry = field(worker.get_root(r_plan), 0);
+            })
+        };
+        worker.pop_roots_to(mark);
+        future
+    }
 }
 
-/// Extracts `Plan<T, E>`'s leading two type-argument slots and allocates a
-/// `TypeObject(RealizedTy::Future(T, E))` (safe across GC; `plan_val` must be
-/// rooted by the caller before invoking this helper).
-pub(super) fn synthesize_future_ty_from_plan(
-    worker: &mut OSWorker,
-    plan_val: Value,
-) -> Option<ThinPtr<bex2_heap_types::TypeObject>> {
-    if unsafe { value_layout(plan_val) } != Some(ObjectLayout::Instance) {
-        return None;
+/// The type of the future of a spawned task: `source` itself, or for a `Plan<T, E>`,
+/// `Future<T, E>`, which this allocates.
+fn future_ty(worker: &mut OSWorker, source: Value) -> Option<ThinPtr<TypeObject>> {
+    if unsafe { value_layout(source) } != Some(ObjectLayout::Instance) {
+        return extract_type_ptr(source);
     }
-    let raw = value_as_raw_ptr(plan_val);
-    let inst = unsafe {
-        ThinPtr::<bex2_heap_types::InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-    };
+    let raw = value_as_raw_ptr(source);
+    let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
     if usize::from(unsafe { *inst.as_ref().type_args() }) < 2 {
         return None;
     }

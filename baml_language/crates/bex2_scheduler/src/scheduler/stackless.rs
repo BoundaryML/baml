@@ -42,15 +42,15 @@ use bex2_heap_types::Value;
 use super::{
     BexScheduler,
     hooks::{EXTERNAL_PUMPS, PollDispatchCtx, io_poller_wake_callback},
-    worker::{ActiveOsWorkerGuard, WorkerSlot, WorkerSlotGuard},
+    worker::{CurrentWorkerGuard, WorkerSlot},
 };
 pub(super) use crate::task_stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
 };
 use crate::{
     stackless::{
-        ActiveWorkerGuard, ENGINE_STACK_BUDGET, call_resume_thunk, fuel_refill, max_tick_polls,
-        max_turn_polls, safepoint_or_overflow, time_slice_ns,
+        ENGINE_STACK_BUDGET, call_resume_thunk, fuel_refill, max_tick_polls, max_turn_polls,
+        safepoint_or_overflow, time_slice_ns,
     },
     sync_primitives::{Mutex, MutexGuard},
     task::{
@@ -237,7 +237,7 @@ struct Tick<'a> {
     budget_ns: Option<u64>,
     start_ns: u64,
     items_run: u32,
-    _guards: (ActiveWorkerGuard, ActiveOsWorkerGuard, WorkerSlotGuard),
+    _current: CurrentWorkerGuard,
 }
 
 impl<'a> Tick<'a> {
@@ -261,11 +261,7 @@ impl<'a> Tick<'a> {
                 0
             },
             items_run: 0,
-            _guards: (
-                ActiveWorkerGuard::enter(ptr::from_mut(worker)),
-                ActiveOsWorkerGuard::enter(ptr::from_ref(worker)),
-                WorkerSlotGuard::enter(ptr::from_ref(&**sched), 0),
-            ),
+            _current: CurrentWorkerGuard::enter(Arc::as_ptr(sched), Some(0), ptr::from_mut(worker)),
         }
     }
 
@@ -597,7 +593,7 @@ impl BexScheduler {
     pub(super) unsafe fn execute_task_frames(&self, worker: &mut OSWorker, task: *mut BexTask) {
         let wp: *mut OSWorker = ptr::from_mut(worker);
         let _ = wp.expose_provenance();
-        let _active = ActiveWorkerGuard::enter(wp);
+        let _current = CurrentWorkerGuard::enter(ptr::from_ref(self), Some(0), wp);
         let worker_ptr = wp.cast::<c_void>();
         // SAFETY (all raw accesses below): the caller owns the running task;
         // slab tasks never move, and the worker outlives the turn. Fuel is

@@ -3,7 +3,6 @@
 use std::{
     collections::HashMap,
     ffi::c_void,
-    ptr,
     sync::{Arc, Mutex, RwLock, Weak, atomic::Ordering},
 };
 
@@ -11,9 +10,8 @@ use bex2_abi::Runtime;
 
 use super::BexScheduler;
 use crate::{
-    c_api::{CAbiNativeFuture, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn},
     park::TimerHandle,
-    task::{BexTask, NativeFutureTask, RunItem, catch_unwind_swallow},
+    task::{BexTask, NativeFutureTask, RunItem},
 };
 
 pub(super) struct LiveNativeFutures {
@@ -80,28 +78,21 @@ impl SchedulerWakeGate {
         tasks.values().filter_map(Weak::upgrade).collect()
     }
 
+    /// Runs `f` on the scheduler, which cannot go away meanwhile. Returns `None` if it
+    /// is already gone.
+    pub fn with_scheduler<R>(&self, f: impl FnOnce(&BexScheduler) -> R) -> Option<R> {
+        let scheduler = self.scheduler.read().unwrap();
+        // SAFETY: `close` waits for this read lock before the scheduler is dropped.
+        scheduler.map(|scheduler| f(unsafe { &*scheduler }))
+    }
+
     pub unsafe fn wake_task(&self, task: *mut BexTask, expected_gen: u32) {
-        if task.is_null() {
-            return;
-        }
-        let guard = self.scheduler.read().unwrap();
-        if let Some(sched_ptr) = *guard {
-            // SAFETY: `sched_ptr` stays valid while we hold `self.scheduler.read()`.
-            let sched = unsafe { &*sched_ptr };
-            sched.wake_task(task, expected_gen);
-        }
+        self.with_scheduler(|scheduler| scheduler.wake_task(task, expected_gen));
     }
 
     pub unsafe fn wake_run_item(&self, item: RunItem) -> bool {
-        let guard = self.scheduler.read().unwrap();
-        if let Some(sched_ptr) = *guard {
-            // SAFETY: `sched_ptr` stays valid while we hold `self.scheduler.read()`.
-            let sched = unsafe { &*sched_ptr };
-            sched.wake_run_item(item);
-            true
-        } else {
-            false
-        }
+        self.with_scheduler(|scheduler| scheduler.wake_run_item(item))
+            .is_some()
     }
 
     /// Marks `task.io_notified = true` (if generation still matches) and wakes
@@ -110,19 +101,16 @@ impl SchedulerWakeGate {
         if task.is_null() {
             return;
         }
-        let guard = self.scheduler.read().unwrap();
-        if let Some(sched_ptr) = *guard {
-            // SAFETY: `sched_ptr` stays valid while we hold `self.scheduler.read()`.
-            let sched = unsafe { &*sched_ptr };
-            // SAFETY: `task` is a non-moving slab pointer alive while `sched` is alive.
+        self.with_scheduler(|scheduler| {
+            // SAFETY: slab tasks live and stay in place as long as their scheduler.
             unsafe {
                 if (*task).generation(Ordering::Acquire) != expected_gen {
                     return;
                 }
                 (*task).io_notified.set();
             }
-            sched.wake_task(task, expected_gen);
-        }
+            scheduler.wake_task(task, expected_gen);
+        });
     }
 
     /// Arms a cancellable native callback timer on the owning [`BexScheduler`].
@@ -133,52 +121,17 @@ impl SchedulerWakeGate {
         cb: unsafe extern "C" fn(*mut c_void),
         ctx: *mut c_void,
     ) -> TimerHandle {
-        let guard = self.scheduler.read().unwrap();
-        if let Some(sched_ptr) = *guard {
-            // SAFETY: `sched_ptr` stays valid while we hold `self.scheduler.read()`.
-            let sched = unsafe { &*sched_ptr };
-            sched.arm_native_timer_cancellable(deadline_ns, cb, ctx)
-        } else {
-            TimerHandle::NONE
-        }
+        self.with_scheduler(|scheduler| {
+            scheduler.arm_native_timer_cancellable(deadline_ns, cb, ctx)
+        })
+        .unwrap_or(TimerHandle::NONE)
     }
 
     /// Cancels a previously armed timer handle on the owning [`BexScheduler`].
     /// Returns `true` iff the timer was removed BEFORE firing.
     pub fn cancel_timer(&self, handle: TimerHandle) -> bool {
-        let guard = self.scheduler.read().unwrap();
-        if let Some(sched_ptr) = *guard {
-            // SAFETY: `sched_ptr` stays valid while we hold `self.scheduler.read()`.
-            let sched = unsafe { &*sched_ptr };
-            sched.cancel_timer(handle)
-        } else {
-            false
-        }
-    }
-
-    pub unsafe fn spawn_native_future_cabi(
-        &self,
-        data: *mut c_void,
-        poll_fn: CAbiNativeFuturePollFn,
-        drop_fn: CAbiNativeFutureDropFn,
-    ) -> *mut c_void {
-        let guard = self.scheduler.read().unwrap();
-        if let Some(sched_ptr) = *guard {
-            // SAFETY: `sched_ptr` stays valid while we hold `self.scheduler.read()`.
-            let sched = unsafe { &*sched_ptr };
-            let handle = sched.spawn_native_future(CAbiNativeFuture {
-                data,
-                poll_fn,
-                drop_fn,
-            });
-            handle.into_raw()
-        } else {
-            // SAFETY: Scheduler dropped; free unscheduled payload safely without unwinding.
-            let _ = catch_unwind_swallow(|| unsafe {
-                drop_fn(data);
-            });
-            ptr::null_mut()
-        }
+        self.with_scheduler(|scheduler| scheduler.cancel_timer(handle))
+            .unwrap_or(false)
     }
 }
 

@@ -278,11 +278,12 @@ impl Engine {
         bex2_scheduler::with_worker_in_native_if_running(&self.runtime.safepoint, || {
             let mut os_worker = OSWorker::new(Arc::clone(&self.runtime));
             let worker_ptr: *mut OSWorker = &raw mut *os_worker;
-            bex2_scheduler::with_active_os_worker(&os_worker, || {
-                // SAFETY: Exclusive access to `os_worker` for the duration of `f`.
-                let mut w = Worker::new(unsafe { &mut *worker_ptr });
-                f(&mut w)
-            })
+            // SAFETY: `os_worker` outlives the call, and only `f` uses it meanwhile.
+            unsafe {
+                bex2_scheduler::with_active_os_worker(worker_ptr, || {
+                    f(&mut Worker::new(&mut *worker_ptr))
+                })
+            }
         })
     }
 }

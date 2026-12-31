@@ -14,15 +14,13 @@ use bex2_abi::{
     FUTURE_PENDING, OSWorker, RtError, RtPanic, array_storage_data_ptr, enum_variant_to_value,
     value_as_raw_ptr, value_from_parts, value_layout, write_out,
 };
-use bex2_heap_types::{
-    ArrayObject, ClassObject, EnumObject, ObjectLayout, ThinPtr, TypeObject, Value,
-};
+use bex2_heap_types::{ArrayObject, ClassObject, EnumObject, ObjectLayout, ThinPtr, Value};
 
 use crate::{
     future::{future_identity_id, future_status, value_as_future},
     handles::{
         extract_delay_nanos, extract_permit_ticket, extract_rust_handle_arc,
-        extract_rust_handle_arcs, extract_rust_handle_ref,
+        extract_rust_handle_arcs, extract_rust_handle_ref, extract_type_ptr,
     },
     park::TimerHandle,
     scheduler::{
@@ -469,15 +467,6 @@ pub unsafe extern "C" fn baml_rt_sync_exit(worker: *mut OSWorker, key_hdr: u64, 
 }
 
 #[inline]
-fn extract_type_object_ptr(val: Value) -> Option<ThinPtr<TypeObject>> {
-    if unsafe { value_layout(val) } != Some(ObjectLayout::Type) {
-        return None;
-    }
-    let raw = value_as_raw_ptr(val);
-    NonNull::new(raw.cast()).map(|nn| unsafe { ThinPtr::from_addr(nn) })
-}
-
-#[inline]
 unsafe fn borrow_channel<'a>(ch_hdr: u64, ch_pay: u64) -> Option<&'a ChannelInner> {
     unsafe {
         extract_rust_handle_ref::<ChannelInner>(
@@ -507,8 +496,9 @@ pub unsafe extern "C" fn baml_rt_channel_new(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let type_args = [extract_type_object_ptr(value_from_parts(ty_hdr, ty_pay))
-        .unwrap_or(w.sentinels().unknown_type)];
+    let type_args = [
+        extract_type_ptr(value_from_parts(ty_hdr, ty_pay)).unwrap_or(w.sentinels().unknown_type)
+    ];
     let ch = ChannelInner::new(u64::try_from(capacity).ok());
     let inst = w.alloc_rust_arc_traced(raw_class_ptr(channel_cls), ch, &type_args);
     unsafe { write_out(out, inst) };
@@ -928,10 +918,10 @@ pub unsafe extern "C" fn baml_rt_nf_waker_drop(data: *const c_void) {
     }
 }
 
-pub(crate) struct CAbiNativeFuture {
-    pub(crate) data: *mut c_void,
-    pub(crate) poll_fn: CAbiNativeFuturePollFn,
-    pub(crate) drop_fn: CAbiNativeFutureDropFn,
+struct CAbiNativeFuture {
+    data: *mut c_void,
+    poll_fn: CAbiNativeFuturePollFn,
+    drop_fn: CAbiNativeFutureDropFn,
 }
 
 // SAFETY: Caller of `baml_rt_spawn_native_future` guarantees `data` is `Send`.
@@ -969,44 +959,28 @@ impl Drop for CAbiNativeFuture {
     }
 }
 
-/// Spawns a type-erased C-ABI [`NativeFutureTask`] on `worker`'s [`BexScheduler`],
-/// returning an opaque [`NativeFutureHandle`] pointer (free with
-/// [`baml_rt_drop_native_future_handle`]).
+/// Runs `f` on the scheduler of `gate`, or if `gate` is null, on that of the current
+/// thread. Returns `None` if there is none or it is gone.
 ///
 /// # Safety
-/// `worker` must be a valid `*mut OSWorker` attached to a live [`BexScheduler`]
-/// (or null when invoked from an active `OSWorker` thread), and `data` must be
-/// `Send` and valid for `poll_fn` / `drop_fn`.
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_spawn_native_future(
-    worker: *mut OSWorker,
-    data: *mut c_void,
-    poll_fn: CAbiNativeFuturePollFn,
-    drop_fn: CAbiNativeFutureDropFn,
-) -> *mut c_void {
-    let sched_opt = if !worker.is_null() {
-        // SAFETY: Caller guarantees `worker` is valid.
-        BexScheduler::from_worker(unsafe { &*worker })
-    } else {
-        // SAFETY: `CURRENT_WORKER_SLOT` guarantees the scheduler pointer is live on this thread.
-        current_scheduler().map(|p| unsafe { &*p })
-    };
-    let Some(sched) = sched_opt else {
-        // SAFETY: Drop unscheduled payload safely without unwinding across C ABI.
-        let _ = catch_unwind_swallow(|| unsafe {
-            drop_fn(data);
-        });
-        return ptr::null_mut();
-    };
-    let handle = sched.spawn_native_future(CAbiNativeFuture {
-        data,
-        poll_fn,
-        drop_fn,
-    });
-    handle.into_raw()
+/// `gate` must be null or point to a live [`SchedulerWakeGate`].
+unsafe fn on_gate<R>(gate: *const c_void, f: impl FnOnce(&BexScheduler) -> R) -> Option<R> {
+    // SAFETY: Forwarded from the caller.
+    if let Some(gate) = unsafe { gate.cast::<SchedulerWakeGate>().as_ref() } {
+        return gate.with_scheduler(f);
+    }
+    // SAFETY: the scheduler of the current thread is live while it runs this.
+    current_scheduler().map(|scheduler| f(unsafe { &*scheduler }))
 }
 
-/// Spawns on `gate`'s scheduler. Only a null `gate` means the current `OSWorker`'s.
+/// Spawns a type-erased [`NativeFutureTask`] on the scheduler of `gate`, or if that is
+/// null, of the current thread. Returns an opaque [`NativeFutureHandle`] (free it with
+/// [`baml_rt_drop_native_future_handle`]), or null if there is no such scheduler, and
+/// then `data` has been dropped.
+///
+/// # Safety
+/// `gate` must be null or a live gate, and `data` must be `Send` and valid for
+/// `poll_fn` and `drop_fn`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_spawn_native_future_on_gate(
     gate: *const c_void,
@@ -1014,36 +988,21 @@ pub unsafe extern "C" fn baml_rt_spawn_native_future_on_gate(
     poll_fn: CAbiNativeFuturePollFn,
     drop_fn: CAbiNativeFutureDropFn,
 ) -> *mut c_void {
-    if !gate.is_null() {
-        // SAFETY: Caller passes a valid `Arc<SchedulerWakeGate>` raw pointer.
-        let wake_gate = unsafe { &*gate.cast::<SchedulerWakeGate>() };
-        return unsafe { wake_gate.spawn_native_future_cabi(data, poll_fn, drop_fn) };
-    }
-    if let Some(sched_ptr) = current_scheduler() {
-        // SAFETY: `CURRENT_WORKER_SLOT` guarantees `sched_ptr` is live on this thread.
-        let sched = unsafe { &*sched_ptr };
-        let handle = sched.spawn_native_future(CAbiNativeFuture {
-            data,
-            poll_fn,
-            drop_fn,
-        });
-        return handle.into_raw();
-    }
-    // SAFETY: Drop unscheduled payload safely without unwinding across C ABI.
-    let _ = catch_unwind_swallow(|| unsafe {
-        drop_fn(data);
-    });
-    ptr::null_mut()
+    let future = CAbiNativeFuture {
+        data,
+        poll_fn,
+        drop_fn,
+    };
+    // SAFETY: Forwarded from the caller.
+    unsafe { on_gate(gate, |sched| sched.spawn_native_future(future).into_raw()) }
+        .unwrap_or(ptr::null_mut())
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_current_wake_gate() -> *const c_void {
-    let Some(sched_ptr) = current_scheduler() else {
-        return ptr::null();
-    };
-    // SAFETY: `CURRENT_WORKER_SLOT` guarantees `sched_ptr` is live on this thread.
-    let sched = unsafe { &*sched_ptr };
-    Arc::into_raw(sched.wake_gate()).cast::<c_void>()
+    // SAFETY: null is allowed.
+    unsafe { on_gate(ptr::null(), BexScheduler::wake_gate) }
+        .map_or(ptr::null(), |gate| Arc::into_raw(gate).cast())
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
@@ -1065,62 +1024,39 @@ pub unsafe extern "C" fn baml_rt_drop_wake_gate(gate: *const c_void) {
     }
 }
 
-/// Arms the timer on `wake_gate`'s scheduler. Only with a null gate, on `worker`'s, or
-/// else the current `OSWorker`'s.
+/// Arms a timer on the scheduler of `gate`, or if that is null, of the current thread.
+/// Returns 0 if there is no such scheduler, and then `cb` never runs.
+///
+/// # Safety
+/// `gate` must be null or a live gate, and `cb` callable with `ctx` on any thread.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_arm_native_timer_cancellable(
-    worker: *mut OSWorker,
-    wake_gate: *const c_void,
+    gate: *const c_void,
     deadline_ns: u64,
     cb: unsafe extern "C" fn(*mut c_void),
     ctx: *mut c_void,
 ) -> u64 {
-    if !wake_gate.is_null() {
-        // SAFETY: Caller passes a valid `Arc<SchedulerWakeGate>` raw pointer.
-        let gate = unsafe { &*wake_gate.cast::<SchedulerWakeGate>() };
-        return unsafe { gate.arm_native_timer_cancellable(deadline_ns, cb, ctx) }.0;
+    // SAFETY: Forwarded from the caller.
+    unsafe {
+        on_gate(gate, |sched| {
+            sched.arm_native_timer_cancellable(deadline_ns, cb, ctx).0
+        })
     }
-    if !worker.is_null()
-        && let Some(sched) = BexScheduler::from_worker(unsafe { &*worker })
-    {
-        return sched.arm_native_timer_cancellable(deadline_ns, cb, ctx).0;
-    }
-    if let Some(sched_ptr) = current_scheduler() {
-        // SAFETY: `CURRENT_WORKER_SLOT` guarantees `sched_ptr` is live on this thread.
-        let sched = unsafe { &*sched_ptr };
-        return sched.arm_native_timer_cancellable(deadline_ns, cb, ctx).0;
-    }
-    0
+    .unwrap_or(0)
 }
 
-/// Cancels a timer armed by [`baml_rt_arm_native_timer_cancellable`], on the scheduler
-/// that it picks for the same arguments.
+/// Cancels a timer that [`baml_rt_arm_native_timer_cancellable`] armed for the same
+/// `gate`. Returns 1 if its callback will never run.
+///
+/// # Safety
+/// `gate` must be null or a live gate.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_cancel_native_timer(
-    worker: *mut OSWorker,
-    wake_gate: *const c_void,
-    handle: u64,
-) -> u8 {
-    let h = TimerHandle(handle);
-    if !h.is_valid() {
-        return 0;
-    }
-    if !wake_gate.is_null() {
-        // SAFETY: Caller passes a valid `Arc<SchedulerWakeGate>` raw pointer.
-        let gate = unsafe { &*wake_gate.cast::<SchedulerWakeGate>() };
-        return u8::from(gate.cancel_timer(h));
-    }
-    if !worker.is_null()
-        && let Some(sched) = BexScheduler::from_worker(unsafe { &*worker })
-    {
-        return u8::from(sched.cancel_timer(h));
-    }
-    if let Some(sched_ptr) = current_scheduler() {
-        // SAFETY: `CURRENT_WORKER_SLOT` guarantees `sched_ptr` is live on this thread.
-        let sched = unsafe { &*sched_ptr };
-        return u8::from(sched.cancel_timer(h));
-    }
-    0
+pub unsafe extern "C" fn baml_rt_cancel_native_timer(gate: *const c_void, handle: u64) -> u8 {
+    let handle = TimerHandle(handle);
+    // SAFETY: Forwarded from the caller.
+    let cancelled = handle.is_valid()
+        && unsafe { on_gate(gate, |sched| sched.cancel_timer(handle)) }.unwrap_or(false);
+    u8::from(cancelled)
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]

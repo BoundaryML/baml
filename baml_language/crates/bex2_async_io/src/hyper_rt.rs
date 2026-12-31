@@ -16,13 +16,6 @@ use std::{
 };
 
 unsafe extern "C" {
-    fn baml_rt_spawn_native_future(
-        worker: *mut c_void,
-        data: *mut c_void,
-        poll_fn: unsafe extern "C" fn(*mut c_void, *const c_void) -> u8,
-        drop_fn: unsafe extern "C" fn(*mut c_void),
-    ) -> *mut c_void;
-    #[cfg(feature = "hyper")]
     fn baml_rt_spawn_native_future_on_gate(
         gate: *const c_void,
         data: *mut c_void,
@@ -39,17 +32,12 @@ unsafe extern "C" {
     fn baml_rt_clone_wake_gate(gate: *const c_void) -> *const c_void;
     fn baml_rt_drop_wake_gate(gate: *const c_void);
     fn baml_rt_arm_native_timer_cancellable(
-        worker: *mut c_void,
-        wake_gate: *const c_void,
+        gate: *const c_void,
         deadline_ns: u64,
         cb: unsafe extern "C" fn(*mut c_void),
         ctx: *mut c_void,
     ) -> u64;
-    fn baml_rt_cancel_native_timer(
-        worker: *mut c_void,
-        wake_gate: *const c_void,
-        handle: u64,
-    ) -> u8;
+    fn baml_rt_cancel_native_timer(gate: *const c_void, handle: u64) -> u8;
     fn baml_rt_monotonic_now_ns() -> u64;
 }
 
@@ -117,7 +105,7 @@ unsafe impl Sync for NativeTaskHandle {}
 impl NativeTaskHandle {
     pub fn cancel(&self) {
         if !self.raw.is_null() {
-            // SAFETY: Valid opaque `NativeFutureHandle` returned by `baml_rt_spawn_native_future`.
+            // SAFETY: Valid opaque `NativeFutureHandle` returned by `baml_rt_spawn_native_future_on_gate`.
             unsafe { baml_rt_cancel_native_future(self.raw) };
         }
     }
@@ -203,26 +191,10 @@ pub fn spawn_native<F>(fut: F) -> NativeTaskHandle
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let state = Box::new(BoxedNativeFuture { fut: Box::pin(fut) });
-    let data = Box::into_raw(state).cast::<c_void>();
-    // Passing null `worker` resolves the current `OSWorker`'s `BexScheduler` via TLS.
-    // SAFETY: `data` is `Send + 'static` and `poll`/`drop` match `BoxedNativeFuture<F>`.
-    let raw = unsafe {
-        baml_rt_spawn_native_future(
-            ptr::null_mut(),
-            data,
-            poll_boxed_native_future::<F>,
-            drop_boxed_native_future::<F>,
-        )
-    };
-    assert!(
-        !raw.is_null(),
-        "bex2_async_io::spawn_native requires an active BexScheduler on the calling thread"
-    );
-    NativeTaskHandle { raw }
+    spawn_native_on_gate(None, fut)
 }
 
-#[cfg(feature = "hyper")]
+/// Spawns on the scheduler of `gate`, or without one, of the current thread.
 fn spawn_native_on_gate<F>(gate: Option<&OpaqueWakeGate>, fut: F) -> NativeTaskHandle
 where
     F: Future<Output = ()> + Send + 'static,
@@ -230,7 +202,7 @@ where
     let state = Box::new(BoxedNativeFuture { fut: Box::pin(fut) });
     let data = Box::into_raw(state).cast::<c_void>();
     let gate_ptr = gate.map_or(ptr::null(), OpaqueWakeGate::as_ptr);
-    // SAFETY: `gate_ptr` is null or a live gate, and `data` matches `poll`/`drop`.
+    // SAFETY: `data` is `Send + 'static` and `poll`/`drop` match `BoxedNativeFuture<F>`.
     let raw = unsafe {
         baml_rt_spawn_native_future_on_gate(
             gate_ptr,
@@ -241,7 +213,7 @@ where
     };
     assert!(
         !raw.is_null(),
-        "BexHyperExecutor::execute requires an active BexScheduler or live SchedulerWakeGate"
+        "spawning a native future requires an active BexScheduler or live SchedulerWakeGate"
     );
     NativeTaskHandle { raw }
 }
@@ -425,10 +397,9 @@ impl BexSleep {
             .gate
             .as_ref()
             .map_or(ptr::null(), OpaqueWakeGate::as_ptr);
-        // SAFETY: Arms on current `OSWorker` heap if on-worker, else `gate_ptr`'s `external_timers`.
+        // SAFETY: the callback owns `raw`, and the gate is null or live.
         let handle = unsafe {
             baml_rt_arm_native_timer_cancellable(
-                ptr::null_mut(),
                 gate_ptr,
                 self.state.deadline_ns,
                 sleep_timer_callback,
@@ -495,7 +466,7 @@ impl Drop for BexSleep {
                 .as_ref()
                 .map_or(ptr::null(), OpaqueWakeGate::as_ptr);
             // SAFETY: Cancels timer in $O(\log_4 N)$; returns `1` iff removed BEFORE firing.
-            if unsafe { baml_rt_cancel_native_timer(ptr::null_mut(), gate_ptr, handle) } != 0 {
+            if unsafe { baml_rt_cancel_native_timer(gate_ptr, handle) } != 0 {
                 // Reclaim the strong `Arc<SleepState>` reference transferred into `TimerTarget::ctx`.
                 // SAFETY: Matches the exact `Arc::into_raw` performed in `ensure_armed`, and
                 // `self.state` still holds our own reference until the end of `Drop`.

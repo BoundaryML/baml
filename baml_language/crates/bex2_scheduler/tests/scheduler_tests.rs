@@ -3718,7 +3718,6 @@ fn a_gate_decides_the_scheduler_of_timers_and_futures() {
     unsafe fn arm(gate: &AtomicUsize) -> u64 {
         unsafe {
             baml_rt_arm_native_timer_cancellable(
-                ptr::null_mut(),
                 gate.load(Ordering::SeqCst) as *const c_void,
                 monotonic_now_ns() + 60_000_000_000,
                 no_callback,
@@ -3744,9 +3743,8 @@ fn a_gate_decides_the_scheduler_of_timers_and_futures() {
     ) -> *mut OSWorker {
         TIMER_B.store(unsafe { arm(&GATE_B) }, Ordering::SeqCst);
         let gate_a = GATE_A.load(Ordering::SeqCst) as *const c_void;
-        let cancelled = unsafe {
-            baml_rt_cancel_native_timer(ptr::null_mut(), gate_a, TIMER_A.load(Ordering::SeqCst))
-        };
+        let cancelled =
+            unsafe { baml_rt_cancel_native_timer(gate_a, TIMER_A.load(Ordering::SeqCst)) };
         let future = unsafe {
             baml_rt_spawn_native_future_on_gate(
                 gate_a,

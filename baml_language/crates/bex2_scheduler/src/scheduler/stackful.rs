@@ -3,7 +3,7 @@ use std::{
     ffi::c_void,
     ptr,
     sync::{
-        Arc, Condvar, Mutex, OnceLock, Weak,
+        Arc, Condvar, Mutex, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
@@ -17,7 +17,7 @@ use super::{
     BexScheduler,
     finalizers::force_major_gc,
     hooks::{IoPollerOps, PollDispatchCtx, io_poller_wake_callback},
-    worker::{ActiveOsWorkerGuard, WorkerSlot, WorkerSlotGuard},
+    worker::{CurrentWorkerGuard, WorkerSlot},
 };
 pub(super) use crate::stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
@@ -748,24 +748,14 @@ impl BexScheduler {
     }
 
     pub fn serve(self: &Arc<Self>, worker: &mut OSWorker) {
-        if self.serve_shutdown.load(Ordering::Acquire) {
-            self.shutdown_background_workers(worker);
-            return;
-        }
         self.backend.root_done.store(false, Ordering::SeqCst);
+        // An earlier `run_root` for static init left it set.
         self.shutdown.store(false, Ordering::SeqCst);
-        // Re-check after clearing `shutdown` (Dekker pair with `request_shutdown`)
-        // so an early or concurrent shutdown signal is never lost, while still
-        // allowing `serve()` to run after `run_root` static init tore down its
-        // init-phase workers.
-        if self.serve_shutdown.load(Ordering::SeqCst) {
-            self.shutdown.store(true, Ordering::SeqCst);
-            self.shutdown_background_workers(worker);
-            return;
+        // Read after that store, so that no earlier or concurrent request is lost.
+        if !self.serve_shutdown.load(Ordering::SeqCst) {
+            self.ensure_workers_started();
+            self.worker_loop(0, worker, false);
         }
-        self.backend.root_done.store(false, Ordering::SeqCst);
-        self.ensure_workers_started();
-        self.worker_loop(0, worker, false);
         self.shutdown_background_workers(worker);
     }
 
@@ -820,7 +810,7 @@ impl BexScheduler {
             .backend
             .pinned_stack_limits
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         for &addr in limits.iter() {
             // SAFETY: Each address stays valid until its `PinnedStackLimitGuard` drops
             // and removes it while holding `pinned_stack_limits`.
@@ -833,39 +823,26 @@ impl BexScheduler {
     ///
     /// Transitions `worker` (if provided) to `SAFEPOINT_IDLE` while waiting so an in-flight
     /// pinned task can still complete a STW GC cycle before exiting.
-    pub(super) fn wait_for_active_pinned_steps(&self, worker: Option<&mut OSWorker>) {
-        if self.backend.active_pinned_steps.load(Ordering::SeqCst) == 0 {
+    pub(super) fn wait_for_active_pinned_steps(&self, mut worker: Option<&mut OSWorker>) {
+        let steps = &self.backend.active_pinned_steps;
+        if steps.load(Ordering::SeqCst) == 0 {
             return;
         }
-        if let Some(w) = worker {
-            w.enter_idle();
-            let mut guard = self
-                .backend
-                .pinned_step_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while self.backend.active_pinned_steps.load(Ordering::SeqCst) != 0 {
-                guard = self
-                    .backend
-                    .pinned_step_cv
-                    .wait(guard)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            drop(guard);
-            w.exit_idle();
-        } else {
-            let mut guard = self
-                .backend
-                .pinned_step_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while self.backend.active_pinned_steps.load(Ordering::SeqCst) != 0 {
-                guard = self
-                    .backend
-                    .pinned_step_cv
-                    .wait(guard)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
+        if let Some(worker) = &mut worker {
+            worker.enter_idle();
+        }
+        let guard = self
+            .backend
+            .pinned_step_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(
+            self.backend
+                .pinned_step_cv
+                .wait_while(guard, |()| steps.load(Ordering::SeqCst) != 0),
+        );
+        if let Some(worker) = &mut worker {
+            worker.exit_idle();
         }
     }
 
@@ -925,8 +902,8 @@ impl BexScheduler {
     }
 
     fn worker_loop(self: &Arc<Self>, slot: usize, worker: &mut OSWorker, is_main: bool) {
-        let _slot_guard = WorkerSlotGuard::enter(ptr::from_ref(self), slot);
-        let _active_os_worker = ActiveOsWorkerGuard::enter(ptr::from_ref(worker));
+        let _current =
+            CurrentWorkerGuard::enter(Arc::as_ptr(self), Some(slot), ptr::from_mut(worker));
 
         let ws = &self.workers[slot];
         ws.extra.preempt_stack_limit_ptr.store(
