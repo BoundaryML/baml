@@ -15,10 +15,13 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
 
 #[path = "support/finish.rs"]
 mod finish;
+#[path = "support/mocks.rs"]
+mod mocks;
 #[path = "support/prepare_requests.rs"]
 mod prepare_requests;
 mod support;
 use finish::finish;
+use mocks::{held_stores, plans, stores};
 use prepare_requests::prepare_requests;
 
 fn capture(publisher: &mut CloudPublisher, pool: &SnapshotPool, value: i64) {
@@ -59,17 +62,8 @@ async fn setup(
     config: CloudPublisherConfig,
 ) -> (MockServer, BcsDelivery, CloudPublisher, SnapshotPool) {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |request: &Request| {
-            ResponseTemplate::new(200).set_body_json(support::response(request, &base, &[0, 1, 2]))
-        })
-        .mount(&server)
-        .await;
-    Mock::given(method("PUT"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
+    plans(&server, &[0, 1, 2]).mount(&server).await;
+    stores().mount(&server).await;
     let delivery = BcsDelivery::new(
         DeliveryConfig {
             ..DeliveryConfig::new(server.uri().parse().unwrap())
@@ -210,13 +204,7 @@ async fn delivery_failure_clears_the_open_window_and_returns_pool_owners() {
 #[tokio::test]
 async fn lost_recording_replays_metadata_and_reoffers_cas_without_replaying_events() {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |request: &Request| {
-            ResponseTemplate::new(200).set_body_json(support::response(request, &base, &[]))
-        })
-        .mount(&server)
-        .await;
+    plans(&server, &[]).mount(&server).await;
     Mock::given(method("PUT"))
         .respond_with(|request: &Request| {
             ResponseTemplate::new(if request.url.path() == "/put/1-0" {
@@ -463,17 +451,8 @@ async fn a_capture_spanning_plans_delivers_every_blob_once_and_ends_last() {
 #[tokio::test]
 async fn blobs_a_sealed_file_left_queued_are_delivered_without_another_record() {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |request: &Request| {
-            ResponseTemplate::new(200).set_body_json(support::response(request, &base, &[]))
-        })
-        .mount(&server)
-        .await;
-    Mock::given(method("PUT"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
+    plans(&server, &[]).mount(&server).await;
+    stores().mount(&server).await;
     let config = DeliveryConfig {
         ..DeliveryConfig::new(server.uri().parse().unwrap())
     };
@@ -566,17 +545,8 @@ fn two_strings(pool: &SnapshotPool, seed: usize, length: usize) -> Snapshot {
 #[tokio::test]
 async fn captures_over_every_byte_budget_are_sent_whole_and_none_is_dropped() {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |request: &Request| {
-            ResponseTemplate::new(200).set_body_json(support::response(request, &base, &[]))
-        })
-        .mount(&server)
-        .await;
-    Mock::given(method("PUT"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
+    plans(&server, &[]).mount(&server).await;
+    stores().mount(&server).await;
     let delivery = BcsDelivery::new(
         DeliveryConfig {
             cas_reserved_bytes: 16 * 1024,
@@ -664,35 +634,13 @@ async fn captures_over_every_byte_budget_are_sent_whole_and_none_is_dropped() {
 
 #[tokio::test]
 async fn strings_sent_with_one_plan_are_let_go_while_their_capture_waits_for_the_next() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::{Arc, atomic::Ordering};
 
     let server = MockServer::start().await;
-    let base = server.uri();
     let skips: Vec<u32> = (0..16).collect();
-    Mock::given(method("POST"))
-        .respond_with(move |request: &Request| {
-            ResponseTemplate::new(200).set_body_json(support::response(request, &base, &skips))
-        })
-        .mount(&server)
-        .await;
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let observed = entered.clone();
-    let release = Arc::new(AtomicBool::new(false));
-    let released = release.clone();
-    Mock::given(method("PUT"))
-        .respond_with(move |_: &Request| {
-            observed.notify_one();
-            ResponseTemplate::new(if released.load(Ordering::Acquire) {
-                200
-            } else {
-                503
-            })
-        })
-        .mount(&server)
-        .await;
+    plans(&server, &skips).mount(&server).await;
+    let (puts, entered, release) = held_stores(|_| true);
+    puts.mount(&server).await;
     let delivery = BcsDelivery::new(
         DeliveryConfig {
             max_attempts: 1000,

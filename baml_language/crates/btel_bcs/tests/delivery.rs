@@ -8,7 +8,8 @@ use std::{
 
 use btel_bcs::delivery::{BcsDelivery, DeliveryConfig, DeliveryError, InitialAuthorization};
 use btel_core::upload::{
-    Disposition, PrepareUploadsRequest, ProposedUploadTarget, UploadKind, envelope::UploadEnvelope,
+    Disposition, PrepareUploadsRequest, PrepareUploadsResponse, ProposedUploadTarget, UploadKind,
+    envelope::UploadEnvelope,
 };
 use btel_processor::{AggregateDelta, Publisher};
 use btel_recorder::{RecordingConfig, RecordingId, RecordingPublisher, SealedFile};
@@ -22,10 +23,13 @@ use wiremock::{
 
 #[path = "support/finish.rs"]
 mod finish;
+#[path = "support/mocks.rs"]
+mod mocks;
 #[path = "support/prepare_requests.rs"]
 mod prepare_requests;
 mod support;
 use finish::finish;
+use mocks::{held_stores, plans, stores};
 use prepare_requests::prepare_requests;
 use support::response;
 
@@ -41,6 +45,18 @@ fn config(server: &MockServer) -> DeliveryConfig {
         max_attempts: 2,
         ..DeliveryConfig::new(server.uri().parse().unwrap())
     }
+}
+
+fn plans_with(
+    server: &MockServer,
+    change: impl Fn(&mut PrepareUploadsResponse) + Send + Sync + 'static,
+) -> Mock {
+    let base = server.uri();
+    Mock::given(method("POST")).respond_with(move |request: &Request| {
+        let mut plan = response(request, &base, &[]);
+        change(&mut plan);
+        ResponseTemplate::new(200).set_body_json(plan)
+    })
 }
 
 fn files(count: usize) -> Vec<SealedFile> {
@@ -211,13 +227,7 @@ async fn failed_payload_releases_capacity_and_later_payload_uploads() {
 async fn failed_physical_target_does_not_cancel_either_lane() {
     for failed_target in [0, 1] {
         let server = MockServer::start().await;
-        let base = server.uri();
-        Mock::given(method("POST"))
-            .respond_with(move |r: &Request| {
-                ResponseTemplate::new(200).set_body_json(response(r, &base, &[]))
-            })
-            .mount(&server)
-            .await;
+        plans(&server, &[]).mount(&server).await;
         Mock::given(method("PUT"))
             .respond_with(move |r: &Request| {
                 if r.url.path() == format!("/put/1-{failed_target}") {
@@ -259,23 +269,15 @@ async fn failed_physical_target_does_not_cancel_either_lane() {
 async fn expired_target_drops_only_itself_and_later_work_is_accepted() {
     for expired_target in [0, 1] {
         let server = MockServer::start().await;
-        let base = server.uri();
-        Mock::given(method("POST"))
-            .respond_with(move |request: &Request| {
-                let mut plan = response(request, &base, &[]);
-                if plan.plan_id == "plan-1" {
-                    plan.uploads[expired_target].expires_at_unix_ms = 1;
-                }
-                ResponseTemplate::new(200).set_body_json(plan)
-            })
-            .expect(2)
-            .mount(&server)
-            .await;
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(3)
-            .mount(&server)
-            .await;
+        plans_with(&server, move |plan| {
+            if plan.plan_id == "plan-1" {
+                plan.uploads[expired_target].expires_at_unix_ms = 1;
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+        stores().expect(3).mount(&server).await;
         let delivery = Arc::new(BcsDelivery::new(config(&server), |_| {}).unwrap());
         let handle = delivery.handle();
         let pool = SnapshotPool::unbounded(Limits::default());
@@ -479,19 +481,8 @@ async fn serialized_snapshots_release_admission_slots_before_put_completion() {
 #[tokio::test]
 async fn mixed_plan_prunes_without_serializing_and_uploads_canonical_envelopes() {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |r: &Request| {
-            ResponseTemplate::new(200).set_body_json(response(r, &base, &[2, 4]))
-        })
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("PUT"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(3)
-        .mount(&server)
-        .await;
+    plans(&server, &[2, 4]).expect(1).mount(&server).await;
+    stores().expect(3).mount(&server).await;
     let pool = SnapshotPool::unbounded(Limits::default());
     let snapshots = vec![
         scalar(&pool, 10),
@@ -653,55 +644,44 @@ async fn prepare_retries_preserve_identity_and_put_retries_preserve_exact_bytes(
 async fn rejects_malformed_plans_before_any_put_and_releases_every_owner() {
     for mutation in 0..17 {
         let server = MockServer::start().await;
-        let base = server.uri();
-        Mock::given(method("POST"))
-            .respond_with(move |r: &Request| {
-                let mut plan = response(r, &base, &[]);
-                match mutation {
-                    0 => plan.cas.clear(),
-                    1 => plan.cas.push(plan.cas[0].clone()),
-                    2 => plan.cas[0].candidate_index = 99,
-                    3 => plan.uploads[0].candidate_indices.reverse(),
-                    4 => plan.uploads[0].client_target_id = 99,
-                    5 => plan.uploads[0].kind = UploadKind::CasBatch,
-                    6 => {
-                        plan.uploads[0]
-                            .required_headers
-                            .insert("Authorization".into(), "secret".into());
-                    }
-                    7 => plan.expires_at_unix_ms = 1,
-                    8 => plan.uploads[0].expires_at_unix_ms = 1,
-                    9 => {
-                        plan.uploads[0].presigned_put_url =
-                            "https://user:secret@example.com/".into();
-                    }
-                    10 => plan.uploads.clear(),
-                    11 => plan.uploads.push(plan.uploads[0].clone()),
-                    12 => plan.uploads[0].candidate_indices = vec![0, 0],
-                    13 => plan.uploads[0].candidate_indices = vec![0, 99],
-                    14 => plan.cas[0].disposition = Disposition::AlreadyAvailable {},
-                    15 => {
-                        plan.cas[0].disposition = Disposition::InlineWithRecording {
-                            upload_id: "unknown".into(),
-                        }
-                    }
-                    16 => {
-                        plan.uploads[0]
-                            .required_headers
-                            .insert("content-length".into(), "1".into());
-                    }
-                    _ => unreachable!(),
+        plans_with(&server, move |plan| match mutation {
+            0 => plan.cas.clear(),
+            1 => plan.cas.push(plan.cas[0].clone()),
+            2 => plan.cas[0].candidate_index = 99,
+            3 => plan.uploads[0].candidate_indices.reverse(),
+            4 => plan.uploads[0].client_target_id = 99,
+            5 => plan.uploads[0].kind = UploadKind::CasBatch,
+            6 => {
+                plan.uploads[0]
+                    .required_headers
+                    .insert("Authorization".into(), "secret".into());
+            }
+            7 => plan.expires_at_unix_ms = 1,
+            8 => plan.uploads[0].expires_at_unix_ms = 1,
+            9 => {
+                plan.uploads[0].presigned_put_url = "https://user:secret@example.com/".into();
+            }
+            10 => plan.uploads.clear(),
+            11 => plan.uploads.push(plan.uploads[0].clone()),
+            12 => plan.uploads[0].candidate_indices = vec![0, 0],
+            13 => plan.uploads[0].candidate_indices = vec![0, 99],
+            14 => plan.cas[0].disposition = Disposition::AlreadyAvailable {},
+            15 => {
+                plan.cas[0].disposition = Disposition::InlineWithRecording {
+                    upload_id: "unknown".into(),
                 }
-                ResponseTemplate::new(200).set_body_json(plan)
-            })
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
-            .mount(&server)
-            .await;
+            }
+            16 => {
+                plan.uploads[0]
+                    .required_headers
+                    .insert("content-length".into(), "1".into());
+            }
+            _ => unreachable!(),
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+        stores().expect(0).mount(&server).await;
         let failures = Arc::new(AtomicUsize::new(0));
         let callback = failures.clone();
         let delivery = Arc::new(
@@ -811,28 +791,9 @@ async fn timeout_retries_are_bounded_and_never_fit_work_is_rejected() {
 async fn saturated_admission_waits_and_resumes_or_wakes_on_terminal_state() {
     for mode in 0..4 {
         let server = MockServer::start().await;
-        let base = server.uri();
-        Mock::given(method("POST"))
-            .respond_with(move |r: &Request| {
-                ResponseTemplate::new(200).set_body_json(response(r, &base, &[]))
-            })
-            .mount(&server)
-            .await;
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let observed = entered.clone();
-        let release = Arc::new(AtomicBool::new(false));
-        let released = release.clone();
-        Mock::given(method("PUT"))
-            .respond_with(move |_: &Request| {
-                observed.notify_one();
-                ResponseTemplate::new(if released.load(Ordering::Acquire) {
-                    200
-                } else {
-                    503
-                })
-            })
-            .mount(&server)
-            .await;
+        plans(&server, &[]).mount(&server).await;
+        let (puts, entered, release) = held_stores(|_| true);
+        puts.mount(&server).await;
         let mut settings = config(&server);
         settings.max_attempts = 100;
         settings.retry_delay = Duration::from_millis(10);
@@ -923,11 +884,7 @@ async fn snapshot_owner_saturation_waits_until_planning_releases_owners() {
         .expect(2..)
         .mount(&server)
         .await;
-    Mock::given(method("PUT"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(2)
-        .mount(&server)
-        .await;
+    stores().expect(2).mount(&server).await;
     let mut settings = config(&server);
     settings.max_pending_snapshots = 1;
     settings.max_candidates = 1;
@@ -979,15 +936,8 @@ async fn snapshot_owner_saturation_waits_until_planning_releases_owners() {
 #[tokio::test]
 async fn drain_finishes_multiple_plans_without_cas_blocking_the_recording_lane() {
     let server = MockServer::start().await;
-    let base = server.uri();
     let second_recording = Arc::new(AtomicBool::new(false));
-    Mock::given(method("POST"))
-        .respond_with(move |r: &Request| {
-            ResponseTemplate::new(200).set_body_json(response(r, &base, &[]))
-        })
-        .expect(2)
-        .mount(&server)
-        .await;
+    plans(&server, &[]).expect(2).mount(&server).await;
     let observed = second_recording.clone();
     Mock::given(method("PUT"))
         .and(path("/put/1-1"))
@@ -1064,11 +1014,7 @@ async fn response_and_recording_body_byte_limits_drop_only_affected_work() {
             .expect(1)
             .mount(&server)
             .await;
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
-            .mount(&server)
-            .await;
+        stores().expect(0).mount(&server).await;
         let delivery = Arc::new(BcsDelivery::new(config(&server), |_| {}).unwrap());
         let pool = SnapshotPool::unbounded(Limits::default());
         delivery
@@ -1101,19 +1047,8 @@ async fn uploaded_blobs(server: &MockServer) -> Vec<(String, Vec<u8>)> {
 #[tokio::test]
 async fn a_blob_larger_than_every_byte_limit_uploads_whole() {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |r: &Request| {
-            ResponseTemplate::new(200).set_body_json(response(r, &base, &[]))
-        })
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("PUT"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(2)
-        .mount(&server)
-        .await;
+    plans(&server, &[]).expect(1).mount(&server).await;
+    stores().expect(2).mount(&server).await;
     let mut settings = config(&server);
     settings.cas_reserved_bytes = 4096;
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
@@ -1148,27 +1083,9 @@ async fn holding(
     held: &'static [&'static str],
 ) -> (MockServer, Arc<tokio::sync::Notify>, Arc<AtomicBool>) {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |r: &Request| {
-            ResponseTemplate::new(200).set_body_json(response(r, &base, &[]))
-        })
-        .mount(&server)
-        .await;
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let observed = entered.clone();
-    let release = Arc::new(AtomicBool::new(false));
-    let released = release.clone();
-    Mock::given(method("PUT"))
-        .respond_with(move |request: &Request| {
-            if !held.contains(&request.url.path()) || released.load(Ordering::Acquire) {
-                return ResponseTemplate::new(200);
-            }
-            observed.notify_one();
-            ResponseTemplate::new(503)
-        })
-        .mount(&server)
-        .await;
+    plans(&server, &[]).mount(&server).await;
+    let (puts, entered, release) = held_stores(|path| held.contains(&path));
+    puts.mount(&server).await;
     (server, entered, release)
 }
 
@@ -1352,13 +1269,7 @@ async fn cas_bodies_upload_side_by_side_up_to_the_slot_count() {
 #[tokio::test]
 async fn permanent_put_failure_is_not_retried_and_draining_releases_queued_owners() {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |r: &Request| {
-            ResponseTemplate::new(200).set_body_json(response(r, &base, &[]))
-        })
-        .mount(&server)
-        .await;
+    plans(&server, &[]).mount(&server).await;
     Mock::given(method("PUT"))
         .respond_with(ResponseTemplate::new(403))
         .mount(&server)
@@ -1516,39 +1427,31 @@ async fn the_shutdown_timeout_bounds_waiting_admission_and_drops_what_is_left() 
 #[tokio::test]
 async fn required_content_type_is_sent_once_and_short_recording_url_uses_actual_lane_work() {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |request: &Request| {
-            let mut plan = response(request, &base, &[]);
-            let expiry = u64::try_from(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis(),
-            )
-            .unwrap()
-                + 300_000;
-            plan.expires_at_unix_ms = expiry;
-            for target in &mut plan.uploads {
-                target.expires_at_unix_ms = expiry;
-                target.required_headers.insert(
-                    "Content-Type".into(),
-                    "application/vnd.btel.protobuf".into(),
-                );
-                target
-                    .required_headers
-                    .insert("x-amz-content-sha256".into(), "UNSIGNED-PAYLOAD".into());
-            }
-            ResponseTemplate::new(200).set_body_json(plan)
-        })
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("PUT"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(1)
-        .mount(&server)
-        .await;
+    plans_with(&server, move |plan| {
+        let expiry = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+            + 300_000;
+        plan.expires_at_unix_ms = expiry;
+        for target in &mut plan.uploads {
+            target.expires_at_unix_ms = expiry;
+            target.required_headers.insert(
+                "Content-Type".into(),
+                "application/vnd.btel.protobuf".into(),
+            );
+            target
+                .required_headers
+                .insert("x-amz-content-sha256".into(), "UNSIGNED-PAYLOAD".into());
+        }
+    })
+    .expect(1)
+    .mount(&server)
+    .await;
+    stores().expect(1).mount(&server).await;
     let settings = DeliveryConfig {
         ..DeliveryConfig::new(server.uri().parse().unwrap())
     };
@@ -1583,21 +1486,17 @@ async fn large_upload(
     min_upload_bytes_per_second: usize,
 ) -> (Result<(), DeliveryError>, Vec<String>) {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |request: &Request| {
-            let mut plan = response(request, &base, &[]);
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-            let expiry = u64::try_from((now + lifetime).as_millis()).unwrap();
-            for target in &mut plan.uploads {
-                if target.kind == UploadKind::CasObject {
-                    target.expires_at_unix_ms = expiry;
-                }
+    plans_with(&server, move |plan| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let expiry = u64::try_from((now + lifetime).as_millis()).unwrap();
+        for target in &mut plan.uploads {
+            if target.kind == UploadKind::CasObject {
+                target.expires_at_unix_ms = expiry;
             }
-            ResponseTemplate::new(200).set_body_json(plan)
-        })
-        .mount(&server)
-        .await;
+        }
+    })
+    .mount(&server)
+    .await;
     Mock::given(method("PUT"))
         .and(path("/put/1-0"))
         .respond_with(ResponseTemplate::new(200))
@@ -1668,28 +1567,9 @@ async fn an_upload_url_must_outlive_the_window_of_its_body() {
 #[tokio::test]
 async fn a_long_string_is_held_until_its_upload_ends_and_the_capture_only_until_assembly() {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |r: &Request| {
-            ResponseTemplate::new(200).set_body_json(response(r, &base, &[0]))
-        })
-        .mount(&server)
-        .await;
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let observed = entered.clone();
-    let release = Arc::new(AtomicBool::new(false));
-    let released = release.clone();
-    Mock::given(method("PUT"))
-        .respond_with(move |_: &Request| {
-            observed.notify_one();
-            ResponseTemplate::new(if released.load(Ordering::Acquire) {
-                200
-            } else {
-                503
-            })
-        })
-        .mount(&server)
-        .await;
+    plans(&server, &[0]).mount(&server).await;
+    let (puts, entered, release) = held_stores(|_| true);
+    puts.mount(&server).await;
     let mut settings = config(&server);
     settings.max_attempts = 1000;
     settings.retry_delay = Duration::from_millis(10);
@@ -1828,14 +1708,7 @@ async fn prepares_run_together_and_recordings_upload_together() {
 #[tokio::test]
 async fn a_stored_file_is_acknowledged_while_an_earlier_one_is_still_uploading() {
     let server = MockServer::start().await;
-    let base = server.uri();
-    Mock::given(method("POST"))
-        .respond_with(move |request: &Request| {
-            ResponseTemplate::new(200).set_body_json(response(request, &base, &[]))
-        })
-        .expect(3)
-        .mount(&server)
-        .await;
+    plans(&server, &[]).expect(3).mount(&server).await;
     Mock::given(method("PUT"))
         .respond_with(move |request: &Request| {
             let first = request.url.path().ends_with("/1-0");
