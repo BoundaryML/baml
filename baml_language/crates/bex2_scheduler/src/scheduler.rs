@@ -750,6 +750,7 @@ impl TaskPermit {
 
     /// Whether `task` can run now. If not, it waits here until [`Self::pass_on`]
     /// returns it.
+    #[inline(never)]
     fn take(&self, task: RunItem) -> bool {
         let mut turns = self.turns();
         let can_run = turns.current == Turn::Free || turns.current == Turn::Next(task);
@@ -780,6 +781,7 @@ impl TaskPermit {
 struct TaskTurnGuard<'a>(&'a BexScheduler, &'a TaskPermit);
 
 impl Drop for TaskTurnGuard<'_> {
+    #[inline(never)]
     fn drop(&mut self) {
         if let Some(next) = self.1.pass_on() {
             self.0.wake_run_item(next);
