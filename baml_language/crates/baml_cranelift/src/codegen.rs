@@ -21,16 +21,25 @@ use baml_native_plan::{
 use bex2_abi::{STACK_MAP_VALUE, Scion, StackMapSite};
 use cranelift_codegen::{
     CompiledCode, Context,
+    binemit::Reloc,
     control::ControlPlane,
     ir::{self, types},
     isa::{self, OwnedTargetIsa, TargetIsa},
     settings::{self, Configurable},
 };
 use cranelift_frontend::FunctionBuilderContext;
-use cranelift_module::{FuncId as CraneliftFuncId, Module, ModuleReloc, default_libcall_names};
-use cranelift_object::{ObjectBuilder, ObjectModule};
+use cranelift_module::{
+    DataId, FuncId as CraneliftFuncId, Module, ModuleReloc, ModuleRelocTarget,
+    default_libcall_names,
+};
+use cranelift_object::{
+    ObjectBuilder, ObjectModule, ObjectProduct,
+    object::{RelocationFlags, pe, write::Relocation},
+};
 use rayon::prelude::*;
-use target_lexicon::{Architecture, Endianness, OperatingSystem, PointerWidth, Triple};
+use target_lexicon::{
+    Architecture, BinaryFormat, Endianness, OperatingSystem, PointerWidth, Triple,
+};
 
 use crate::{
     CompileError, CompileOptions, CompileRoots, NativeObject, PackMode, TargetTriple,
@@ -144,6 +153,68 @@ pub(crate) fn emit_rodata_blob_object(
         .map_err(|e| CompileError::Object(e.to_string()))
 }
 
+/// COFF has no GOT, and Cranelift reaches every symbol through one in
+/// position-independent arm64 code. Such objects are compiled without `is_pic`
+/// and with every symbol colocated: a PE image is at most 2 GiB, so `adrp`
+/// reaches all of it, and the linker adds thunks for calls out of range.
+pub(crate) fn is_arm64_coff(triple: &Triple) -> bool {
+    matches!(triple.architecture, Architecture::Aarch64(_))
+        && triple.binary_format == BinaryFormat::Coff
+}
+
+/// The COFF type of an arm64 page relocation. `cranelift-object` writes these
+/// for ELF and Mach-O only, and panics on COFF.
+fn arm64_coff_page_reloc(kind: Reloc) -> Option<pe::RelocationType> {
+    match kind {
+        Reloc::Aarch64AdrPrelPgHi21 => Some(pe::IMAGE_REL_ARM64_PAGEBASE_REL21),
+        Reloc::Aarch64AddAbsLo12Nc => Some(pe::IMAGE_REL_ARM64_PAGEOFFSET_12A),
+        _ => None,
+    }
+}
+
+fn add_arm64_coff_page_relocs(
+    product: &mut ObjectProduct,
+    relocs: &[(CraneliftFuncId, ModuleReloc)],
+) -> Result<(), CompileError> {
+    for (func_id, reloc) in relocs {
+        let typ = arm64_coff_page_reloc(reloc.kind).expect("only page relocations are deferred");
+        // COFF keeps addends in the instruction, which Cranelift leaves zero.
+        if reloc.addend != 0 {
+            return Err(CompileError::Object(format!(
+                "arm64 COFF relocation {:?} has addend {}",
+                reloc.kind, reloc.addend
+            )));
+        }
+        let ModuleRelocTarget::User { namespace, index } = reloc.name else {
+            return Err(CompileError::Object(format!(
+                "arm64 COFF relocation {:?} against {:?}",
+                reloc.kind, reloc.name
+            )));
+        };
+        let symbol = if namespace == 0 {
+            product.function_symbol(CraneliftFuncId::from_u32(index))
+        } else {
+            product.data_symbol(DataId::from_u32(index))
+        };
+        let function = product.object.symbol(product.function_symbol(*func_id));
+        let section = function.section.id().expect("function is defined");
+        let offset = function.value + u64::from(reloc.offset);
+        product
+            .object
+            .add_relocation(
+                section,
+                Relocation {
+                    offset,
+                    symbol,
+                    addend: 0,
+                    flags: RelocationFlags::Coff { typ },
+                },
+            )
+            .map_err(|e| CompileError::Object(e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn build_isa(
     target: &TargetTriple,
     options: CompileOptions,
@@ -164,6 +235,7 @@ fn build_isa(
         });
     }
 
+    let is_pic = is_pic && !is_arm64_coff(&triple);
     let opt_str = match options.opt_level {
         OptLevel::Zero => "none",
         OptLevel::One | OptLevel::Two => "speed",
@@ -628,8 +700,17 @@ pub(crate) fn compile_program_with_isa_overrides(
     let mut fn_debug_maps = rustc_hash::FxHashMap::default();
     let mut clif_buf = options.emit_clif.then(String::new);
     let mut disasm_buf = options.emit_disassembly.then(String::new);
+    let arm64_coff = is_arm64_coff(isa.triple());
+    let mut page_relocs = Vec::new();
 
-    for unit in compiled_units {
+    for mut unit in compiled_units {
+        if arm64_coff {
+            page_relocs.extend(
+                unit.relocs
+                    .extract_if(.., |r| arm64_coff_page_reloc(r.kind).is_some())
+                    .map(|r| (unit.cl_func_id, r)),
+            );
+        }
         fn_code_sizes.insert(
             unit.cl_func_id,
             u32::try_from(unit.bytes.len()).unwrap_or(u32::MAX),
@@ -677,7 +758,8 @@ pub(crate) fn compile_program_with_isa_overrides(
         &fn_debug_maps,
     )?;
 
-    let product = module.finish();
+    let mut product = module.finish();
+    add_arm64_coff_page_relocs(&mut product, &page_relocs)?;
     let object = product
         .emit()
         .map_err(|e| CompileError::Object(e.to_string()))?;
