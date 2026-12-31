@@ -4,6 +4,7 @@
 mod common;
 
 #[path = "common/json_args_cases.rs"]
+#[cfg_attr(windows, allow(dead_code))]
 mod json_args_cases;
 #[path = "common/native.rs"]
 mod native;
@@ -126,7 +127,10 @@ fn pack_native_json_args_cases() {
     });
 }
 
-/// The same table as `pack_wasm_e2e::json_args_hooks_match_native`.
+/// The same table as `pack_wasm_e2e::json_args_hooks_match_native`. The hooks
+/// print, which waits, and nothing can wait on x64 Windows yet
+/// (`bex2_scheduler::switch`).
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn pack_native_json_args_hooks() {
     let tmp = tempfile::tempdir().unwrap();
