@@ -978,7 +978,6 @@ pub(crate) mod support {
         let index = baml_compiler2_hir::file_semantic_index(db, file);
 
         let pkg_info = baml_compiler2_hir::file_package::file_package(db, file);
-        let pkg_id = pkg_info.root;
 
         let module = std::iter::once(vp.display_label(pkg_info.root).to_string())
             .chain(pkg_info.namespace_path.iter().map(ToString::to_string))

@@ -2836,7 +2836,7 @@ function apply(f: () -> int) -> int { f() }
     };
     let t_var = baml_type::Ty::TypeVar(ParamTy::new(0, Name::new("T")));
 
-    assert_eq!(Vec::from_iter(facts("fail")), [t_var.clone()]);
+    assert_eq!(Vec::from_iter(facts("fail")), std::slice::from_ref(&t_var));
 
     let union_facts = facts("fail_or_int");
     assert!(union_facts.contains(&baml_type::Ty::Int) && union_facts.contains(&t_var));
