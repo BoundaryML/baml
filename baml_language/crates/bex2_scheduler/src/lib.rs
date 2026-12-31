@@ -39,11 +39,9 @@ use bex2_heap_types::{
 #[cfg(not(stackless))]
 pub use deque::{ChaseLevDeque, DEQUE_CAPACITY};
 pub use future::{
-    AwaitAnyGroup, FutureCallbackFn, LOCAL_WAITER_CACHE_BATCH, LOCAL_WAITER_CACHE_CAP,
-    WAITER_KIND_AWAIT_ANY, WAITER_KIND_CALLBACK, WAITER_KIND_SINGLE, WaiterNode, WaiterPool,
-    future_identity_id, future_mark_observed, future_read_settled, future_register_callback,
-    future_settle, future_settle_with_release, future_status, future_try_push_waiter,
-    value_as_future,
+    FutureCallbackFn, StateWord, WaiterNode, WaiterTarget, future_identity_id, future_link_waiter,
+    future_mark_observed, future_read_settled, future_register_callback, future_settle,
+    future_status, future_unlink_waiter, value_as_future,
 };
 #[cfg(not(stackless))]
 pub use park::{
@@ -106,6 +104,8 @@ pub use sync::{
 };
 #[cfg(baml_loom)]
 pub use sync_primitives::WakeFlag;
+#[cfg(baml_loom)]
+pub use task::NativeFutureState;
 pub use task::{
     ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK,
     CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_BATCH, LOCAL_TASK_CACHE_CAP, MAX_TASK_SLAB_CHUNKS,

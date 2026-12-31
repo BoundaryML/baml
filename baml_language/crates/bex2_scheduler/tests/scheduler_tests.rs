@@ -1,18 +1,18 @@
 #![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+use std::time::Instant;
 use std::{
     alloc::{Layout, alloc_zeroed, dealloc},
     ptr::{self, NonNull},
     sync::{
         Arc, Barrier,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
 };
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-use std::{sync::atomic::AtomicI64, time::Instant};
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
@@ -24,14 +24,14 @@ use bex2_heap_types::{
     write_header,
 };
 use bex2_scheduler::{
-    AwaitAnyGroup, BexStackArenaPool, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner,
-    ChaseLevDeque, DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, OSWorkerParker, PushIdleOutcome,
-    RUNTIME_STACK_RESERVE, Scheduler, SchedulerParkState, TRIM_BATCH, TaskIdInner,
-    WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, atomic_key_id,
-    baml_rt_channel_deadline_ns, baml_rt_channel_new, baml_rt_channel_try_recv_fast,
-    baml_rt_channel_try_send_fast, baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq,
-    extract_atomic_key_ids, extract_delay_nanos, extract_rust_handle_arc, future_read_settled,
-    future_settle, future_status, future_try_push_waiter,
+    BexStackArenaPool, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
+    DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, OSWorkerParker, PushIdleOutcome,
+    RUNTIME_STACK_RESERVE, Scheduler, SchedulerParkState, TRIM_BATCH, TaskIdInner, WaiterNode,
+    WaiterTarget, atomic_key_id, baml_rt_channel_deadline_ns, baml_rt_channel_new,
+    baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast, baml_rt_future_id,
+    baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids, extract_delay_nanos,
+    extract_rust_handle_arc, future_link_waiter, future_read_settled, future_settle, future_status,
+    future_unlink_waiter,
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler::{
@@ -376,10 +376,9 @@ fn chase_lev_deque_multithreaded_steal_conservation() {
 }
 
 #[test]
-fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
+fn await_any_waiters_leave_the_losing_future_when_the_wait_ends() {
     let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
     let mut worker = OSWorker::new(Arc::clone(&rt));
-    let pool = WaiterPool::new();
 
     let f1_val = worker.alloc_future_val(101);
     let r_f1 = worker.push_root(f1_val);
@@ -388,16 +387,21 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     let f1 = value_as_raw_ptr(worker.get_root(r_f1)).cast::<FutureObject>();
     let f2 = value_as_raw_ptr(worker.get_root(r_f2)).cast::<FutureObject>();
 
+    // Wait for the first of both futures.
     let fake_task = 0x1000usize as *mut BexTask;
-    let group = AwaitAnyGroup::allocate(fake_task, 7);
-    unsafe { (*group).add_ref() };
-    let n1 = pool.acquire(WAITER_KIND_AWAIT_ANY, group as usize, 0);
-    unsafe { (*group).add_ref() };
-    let n2 = pool.acquire(WAITER_KIND_AWAIT_ANY, group as usize, 1);
-
+    let winner = AtomicI64::new(-1);
+    let node = |index| {
+        let target = WaiterTarget::Task {
+            task: fake_task,
+            generation: 7,
+            first_of: Some((&raw const winner, index)),
+        };
+        Box::into_raw(Box::new(WaiterNode::new(Value::NULL, target)))
+    };
+    let (n1, n2) = (node(0), node(1));
     unsafe {
-        assert!(future_try_push_waiter(f1, n1).is_ok());
-        assert!(future_try_push_waiter(f2, n2).is_ok());
+        assert!(future_link_waiter(f1, n1));
+        assert!(future_link_waiter(f2, n2));
     }
 
     let mut woken = Vec::new();
@@ -408,7 +412,6 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
             FUTURE_READY,
             Value::int(999),
             Value::NULL,
-            &pool,
             |t, g| {
                 woken.push((t, g));
             },
@@ -416,14 +419,19 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     };
     assert!(settled);
     assert_eq!(woken, vec![(fake_task, 7)]);
-    assert_eq!(unsafe { (*group).winner() }, Some(1));
+    assert_eq!(winner.load(Ordering::SeqCst), 1);
 
+    // The waiting task wakes and ends both waits BEFORE f1 settles, so it can free
+    // the nodes, and f1 keeps nothing of the wait.
     unsafe {
-        pool.release(n1);
-        pool.release(n2);
-        AwaitAnyGroup::release(group);
+        assert!(!future_unlink_waiter(f2, n2), "f2 has settled");
+        assert!(future_unlink_waiter(f1, n1), "f1 is still pending");
+        drop(Box::from_raw(n1));
+        drop(Box::from_raw(n2));
+        assert_eq!((*f1).state.load(Ordering::SeqCst), FUTURE_PENDING);
     }
 
+    // Later, loser f1 settles: it must not touch the freed node or wake the task again.
     woken.clear();
     let settled_f1 = unsafe {
         future_settle(
@@ -432,7 +440,6 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
             FUTURE_CANCELLED,
             Value::NULL,
             Value::NULL,
-            &pool,
             |t, g| {
                 woken.push((t, g));
             },
@@ -447,11 +454,13 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     assert_eq!(st, FUTURE_READY);
     assert_eq!(v.as_int(), Some(999));
 
-    let late_node = pool.acquire(WAITER_KIND_SINGLE, fake_task as usize, 1);
-    assert!(unsafe { future_try_push_waiter(f2, late_node) }.is_err());
+    assert_eq!(winner.load(Ordering::SeqCst), 1);
+
+    // Linking to an already-settled future is refused.
+    let late_node = node(0);
     unsafe {
-        pool.release(late_node);
-        pool.release(late_node);
+        assert!(!future_link_waiter(f2, late_node));
+        drop(Box::from_raw(late_node));
     }
     assert_eq!(unsafe { future_status(f2) }, FUTURE_READY);
     assert_ne!(unsafe { future_status(f2) }, FUTURE_PENDING);
@@ -693,7 +702,6 @@ fn cancel_token_link_child_cascades_when_parent_already_cancelled() {
 fn future_id_is_invariant_across_settlement_and_gc_relocation() {
     let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
     let mut worker = OSWorker::new(Arc::clone(&rt));
-    let pool = WaiterPool::new();
 
     let f1 = worker.alloc_future_val(0x1_0000_0001);
     let r1 = worker.push_root(f1);
@@ -728,7 +736,6 @@ fn future_id_is_invariant_across_settlement_and_gc_relocation() {
             FUTURE_READY,
             Value::int(123),
             Value::NULL,
-            &pool,
             |_, _| {},
         )
     });
@@ -3652,6 +3659,70 @@ mod semaphores_release_before_the_future_settles {
         SEM.set(SemaphoreInner::new(1)).ok().unwrap();
         assert_eq!(run_int_root(2, 1, root), 0);
     }
+}
+
+/// Awaits that end early, here by cancellation as a timeout does, must leave
+/// nothing behind on a long-running future. A collection moves that future while
+/// it is awaited, so the wait has to follow it.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn cancelled_awaits_leave_no_waiter_on_the_future() {
+    static AWAITING: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn long_running(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        unsafe { task_sleep_ns(w, 600_000_000_000, false) }
+    }
+    unsafe extern "C" fn awaiter(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        AWAITING.fetch_add(1, Ordering::SeqCst);
+        unsafe { helper_await_global(w, 0) }.0
+    }
+    unsafe extern "C" fn root(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let waiters = |w: *mut OSWorker| {
+            let fut = value_as_raw_ptr(unsafe { (&*w).get_global(0) }).cast::<FutureObject>();
+            unsafe { (*fut).state.load(Ordering::SeqCst) }
+        };
+        w = unsafe { helper_spawn_global(w, long_running, 0) };
+        let mut parked = 0;
+        for round in 1..=10_000 {
+            w = unsafe { helper_spawn_global(w, awaiter, 1) };
+            while AWAITING.load(Ordering::SeqCst) < round {
+                w = unsafe { task_yield(w) };
+            }
+            parked += i64::from(waiters(w) != FUTURE_PENDING);
+            if round % 1_000 == 0 {
+                unsafe { (&mut *w).collect(0) };
+            }
+            let (hdr, pay) = value_to_parts(unsafe { (&*w).get_global(1) });
+            unsafe { baml_rt_future_cancel(w, hdr, pay) };
+            (w, _) = unsafe { helper_await_global(w, 1) };
+            unsafe { (*w).clear_exception() };
+            assert_eq!(waiters(w), FUTURE_PENDING, "round {round} left a waiter");
+        }
+        let (hdr, pay) = value_to_parts(unsafe { (&*w).get_global(0) });
+        unsafe { baml_rt_future_cancel(w, hdr, pay) };
+        (w, _) = unsafe { helper_await_global(w, 0) };
+        unsafe { (*w).clear_exception() };
+        unsafe { *out = Value::int(parked) };
+        w
+    }
+
+    // With one worker, every awaiter has parked by the time the root runs again.
+    assert_eq!(run_int_root(1, 2, root), 10_000);
 }
 
 /// `any` of an `any` still fires after the program drops the token between them.

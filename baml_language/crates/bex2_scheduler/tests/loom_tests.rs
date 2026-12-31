@@ -1,16 +1,20 @@
 #![cfg(baml_loom)]
 #![allow(unsafe_code)]
 
-use std::ptr;
+use std::{cell::UnsafeCell as StdCell, ptr, sync::atomic::AtomicI64 as StdAtomicI64};
 
+use bex2_heap_types::Value;
 use bex2_scheduler::{
     BexTask, CANCEL_INLINE_MAX, CancelNode, CancelTokenInner, ChaseLevDeque, IDLE_EMPTY,
-    OSWorkerParker, PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome, WakeFlag,
+    NativeFutureState, OSWorkerParker, PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome,
+    StateWord, WaiterNode, WaiterTarget, WakeFlag,
+    future::{link_waiter, settle_waiters, unlink_waiter},
 };
 use loom::{
+    cell::UnsafeCell,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering, fence},
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence},
     },
     thread,
 };
@@ -524,4 +528,308 @@ fn loom_wake_flag_poller_sees_the_data_of_every_waker() {
             "the poll saw {seen:?} and no wakeup is left"
         );
     });
+}
+
+/// The state word as the scheduler uses it. Its lock bit is a spin loop, which
+/// loom can follow with two threads but not with three.
+struct SpinWord(AtomicU64);
+
+impl StateWord for SpinWord {
+    fn get(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+    fn replace(&self, old: u64, new: u64) -> bool {
+        self.0
+            .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+    fn set(&self, state: u64) {
+        self.0.store(state, Ordering::SeqCst);
+    }
+    fn wait(&self, _spins: u32) {
+        thread::yield_now();
+    }
+}
+
+/// The same word behind a loom mutex, which is held as long as the lock bit is,
+/// so that nobody ever spins on the bit.
+struct GatedWord {
+    word: SpinWord,
+    gate: Mutex<()>,
+    held: StdCell<Option<MutexGuard<'static, ()>>>,
+}
+
+// SAFETY: `held` is accessed only by the thread that holds `gate`.
+unsafe impl Send for GatedWord {}
+// SAFETY: As above.
+unsafe impl Sync for GatedWord {}
+
+impl StateWord for GatedWord {
+    fn get(&self) -> u64 {
+        // The first step of `lock`: take the gate before looking at the word, and
+        // keep it only if the word can be locked.
+        let gate = self.gate.lock().unwrap();
+        let state = self.word.get();
+        if state & 3 == 0 {
+            // SAFETY: This thread holds `gate`. `set` drops the guard before the
+            // word can be dropped.
+            unsafe {
+                *self.held.get() = Some(std::mem::transmute::<
+                    MutexGuard<'_, ()>,
+                    MutexGuard<'static, ()>,
+                >(gate));
+            }
+        }
+        state
+    }
+    fn replace(&self, old: u64, new: u64) -> bool {
+        self.word.replace(old, new)
+    }
+    fn set(&self, state: u64) {
+        self.word.set(state);
+        // SAFETY: This thread holds `gate`, since it locked the word.
+        drop(unsafe { (*self.held.get()).take() });
+    }
+    fn wait(&self, _spins: u32) {
+        unreachable!("the gate keeps others away from a locked word");
+    }
+}
+
+struct ModelFuture<W> {
+    state: W,
+    value: UnsafeCell<u64>,
+}
+
+// SAFETY: `value` is what the models check: loom reports a racing access.
+unsafe impl<W: Send> Send for ModelFuture<W> {}
+// SAFETY: As above.
+unsafe impl<W: Sync> Sync for ModelFuture<W> {}
+
+fn spin_future() -> Arc<ModelFuture<SpinWord>> {
+    Arc::new(ModelFuture {
+        state: SpinWord(AtomicU64::new(0)),
+        value: UnsafeCell::new(0),
+    })
+}
+
+fn gated_future() -> Arc<ModelFuture<GatedWord>> {
+    Arc::new(ModelFuture {
+        state: GatedWord {
+            word: SpinWord(AtomicU64::new(0)),
+            gate: Mutex::new(()),
+            held: StdCell::new(None),
+        },
+        value: UnsafeCell::new(0),
+    })
+}
+
+/// Settles `future` and returns how many tasks that woke.
+fn settle(future: &ModelFuture<impl StateWord>) -> usize {
+    let mut woken = 0;
+    let publish = || future.value.with_mut(|value| unsafe { *value = 42 });
+    assert!(unsafe { settle_waiters(&future.state, 1, publish, |_, _| woken += 1) });
+    woken
+}
+
+fn waiter(first_of: Option<(*const StdAtomicI64, i64)>) -> *mut WaiterNode {
+    let target = WaiterTarget::Task {
+        task: ptr::null_mut(),
+        generation: 1,
+        first_of,
+    };
+    Box::into_raw(Box::new(WaiterNode::new(Value::NULL, target)))
+}
+
+/// Ends the wait of `node` and frees it at once, as a task may.
+unsafe fn end_wait(future: &ModelFuture<impl StateWord>, node: *mut WaiterNode) -> bool {
+    unsafe {
+        let pending = unlink_waiter(&future.state, node);
+        (*node).race.with_mut(|_| ());
+        drop(Box::from_raw(node));
+        pending
+    }
+}
+
+#[test]
+fn loom_future_wait_ends_while_the_future_settles() {
+    loom::model(|| {
+        let future = spin_future();
+        let node = waiter(None);
+        assert!(unsafe { link_waiter(&future.state, node) });
+        let settler = {
+            let future = Arc::clone(&future);
+            thread::spawn(move || settle(&future))
+        };
+        let pending = unsafe { end_wait(&future, node) };
+        if !pending {
+            future.value.with(|value| assert_eq!(unsafe { *value }, 42));
+        }
+        let woken = settler.join().unwrap();
+        assert_eq!(woken, usize::from(!pending));
+    });
+}
+
+#[test]
+fn loom_future_wait_starts_while_the_future_settles() {
+    loom::model(|| {
+        let future = spin_future();
+        let settler = {
+            let future = Arc::clone(&future);
+            thread::spawn(move || settle(&future))
+        };
+        let node = waiter(None);
+        let linked = unsafe { link_waiter(&future.state, node) };
+        assert_eq!(settler.join().unwrap(), usize::from(linked));
+        assert!(!unsafe { end_wait(&future, node) });
+    });
+}
+
+#[test]
+fn loom_future_callback_runs_once() {
+    unsafe extern "C" fn count(ctx: *mut std::ffi::c_void) {
+        unsafe { &*ctx.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+    loom::model(|| {
+        let future = spin_future();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let settler = {
+            let future = Arc::clone(&future);
+            thread::spawn(move || settle(&future))
+        };
+        let target = WaiterTarget::Callback {
+            run: count,
+            ctx: Arc::as_ptr(&calls).cast_mut().cast(),
+        };
+        let node = Box::into_raw(Box::new(WaiterNode::new(Value::NULL, target)));
+        let linked = unsafe { link_waiter(&future.state, node) };
+        if !linked {
+            drop(unsafe { Box::from_raw(node) });
+        }
+        assert_eq!(settler.join().unwrap(), 0, "a callback is no task");
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(linked));
+    });
+}
+
+#[test]
+fn loom_two_future_waits_end_while_the_future_settles() {
+    loom::model(|| {
+        let future = gated_future();
+        let nodes = [waiter(None), waiter(None)];
+        for node in nodes {
+            assert!(unsafe { link_waiter(&future.state, node) });
+        }
+        let [first, second] = nodes.map(|node| node as usize);
+        let other = {
+            let future = Arc::clone(&future);
+            thread::spawn(move || unsafe { end_wait(&future, first as *mut WaiterNode) })
+        };
+        let settler = {
+            let future = Arc::clone(&future);
+            thread::spawn(move || settle(&future))
+        };
+        let pending = [
+            unsafe { end_wait(&future, second as *mut WaiterNode) },
+            other.join().unwrap(),
+        ];
+        let settled_first = pending.into_iter().filter(|pending| !pending).count();
+        assert_eq!(settler.join().unwrap(), settled_first);
+    });
+}
+
+/// The wait ends at any point of two settlements. Neither may touch the winner after
+/// that, since the task may already be waiting for something else.
+#[test]
+fn loom_wait_for_the_first_of_two_futures_has_one_winner() {
+    loom::model(|| {
+        let futures = [gated_future(), gated_future()];
+        let winner = Box::new(StdAtomicI64::new(-1));
+        let nodes = [0, 1].map(|i| waiter(Some((&raw const *winner, i))));
+        for (future, node) in futures.iter().zip(nodes) {
+            assert!(unsafe { link_waiter(&future.state, node) });
+        }
+        let settlers = futures.clone().map(|f| thread::spawn(move || settle(&f)));
+        for (future, node) in futures.iter().zip(nodes) {
+            unsafe { end_wait(future, node) };
+        }
+        let seen = winner.load(Ordering::SeqCst);
+        let woken: usize = settlers.into_iter().map(|s| s.join().unwrap()).sum();
+        assert_eq!(winner.load(Ordering::SeqCst), seen);
+        assert_eq!(woken, usize::from(seen >= 0));
+    });
+}
+
+struct ModelNativeFuture {
+    state: NativeFutureState,
+    queued: AtomicUsize,
+    /// What the future waits for: relaxed, so only a wakeup makes them visible.
+    ready: [AtomicBool; 2],
+    polling: AtomicBool,
+}
+
+impl ModelNativeFuture {
+    fn wake(&self, cancel: bool) {
+        if self.state.wake(cancel) {
+            self.queued.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Runs the task as a worker that took it from a queue.
+    fn run(&self) {
+        while let Some(cancelled) = self.state.start() {
+            assert!(!self.polling.swap(true, Ordering::Relaxed), "two pollers");
+            let ready = self.ready.iter().all(|r| r.load(Ordering::Relaxed));
+            self.polling.store(false, Ordering::Relaxed);
+            if cancelled || ready {
+                self.state.finish();
+                return;
+            }
+            if !self.state.pause() {
+                return;
+            }
+        }
+    }
+}
+
+fn check_native_future(cancel: bool) {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(3);
+    builder.check(move || {
+        let task = Arc::new(ModelNativeFuture {
+            state: NativeFutureState::scheduled(),
+            queued: AtomicUsize::new(0),
+            ready: [AtomicBool::new(false), AtomicBool::new(false)],
+            polling: AtomicBool::new(false),
+        });
+        let worker = {
+            let task = Arc::clone(&task);
+            thread::spawn(move || task.run())
+        };
+        let waker = {
+            let task = Arc::clone(&task);
+            thread::spawn(move || {
+                task.ready[0].store(true, Ordering::Relaxed);
+                task.wake(false);
+            })
+        };
+        if !cancel {
+            task.ready[1].store(true, Ordering::Relaxed);
+        }
+        task.wake(cancel);
+        worker.join().unwrap();
+        waker.join().unwrap();
+        for _ in 0..task.queued.load(Ordering::Acquire) {
+            task.run();
+        }
+        assert!(task.state.is_done(), "a wakeup was lost");
+    });
+}
+
+#[test]
+fn loom_native_future_wakeup_is_never_lost() {
+    check_native_future(false);
+}
+
+#[test]
+fn loom_native_future_cancellation_is_never_lost() {
+    check_native_future(true);
 }
