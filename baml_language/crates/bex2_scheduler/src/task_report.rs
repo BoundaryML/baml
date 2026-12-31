@@ -536,7 +536,6 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
     }
     match &task.active_wait {
         ActiveWait::None => RawWait::Running,
-        ActiveWait::SpawnSemaphores { .. } => RawWait::Starting,
         ActiveWait::SingleFuture { .. } => {
             let target_handle = value_as_future(task.park_val0)
                 .map_or(0, |f| unsafe { (*f).task.load(Ordering::Acquire) });
@@ -554,14 +553,18 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
             }
             RawWait::AwaitAny(handles)
         }
-        ActiveWait::AtomicLock { .. } => RawWait::AtomicLock,
-        ActiveWait::SemaphorePermit { .. } => RawWait::SemaphorePermit,
+        ActiveWait::Admission { ticket, .. } if ticket.is_for_keys() => RawWait::AtomicLock,
+        ActiveWait::Admission { .. } => RawWait::SemaphorePermit,
         ActiveWait::Sleep { .. } => RawWait::SysOp("baml.sys._sleep"),
-        ActiveWait::ChannelWait { is_send, .. } => RawWait::SysOp(if *is_send {
-            "baml.sync.Channel.send"
-        } else {
-            "baml.sync.Channel.recv"
-        }),
+        ActiveWait::Channel { .. } => {
+            // SAFETY: the task is parked, and the world is stopped.
+            let request = unsafe { task.channel_waiter.request() };
+            RawWait::SysOp(if request.is_some_and(|request| request.is_send) {
+                "baml.sync.Channel.send"
+            } else {
+                "baml.sync.Channel.recv"
+            })
+        }
         ActiveWait::AsyncOp { .. } => RawWait::SysOp("baml.io"),
         ActiveWait::FinalizerEpoch { .. } => RawWait::SysOp("baml.sys.collect_garbage"),
         ActiveWait::FinalizerQueue => RawWait::SysOp("baml.sys.finalizer"),
@@ -583,10 +586,8 @@ unsafe fn waits_for_tasks_only(task: &BexTask, live: &HashSet<u64>) -> bool {
         ActiveWait::AwaitAny {
             awaited_handles, ..
         } => awaited_handles.iter().all(|handle| live.contains(handle)),
-        ActiveWait::AtomicLock { .. }
-        | ActiveWait::SemaphorePermit { .. }
-        | ActiveWait::SpawnSemaphores { .. } => true,
-        ActiveWait::ChannelWait { deadline_ns, .. } => matches!(*deadline_ns, 0 | u64::MAX),
+        ActiveWait::Admission { .. } => true,
+        ActiveWait::Channel { timer } => timer.is_none(),
         // The finalizer task, with nothing to clean up, and a task that waits for it.
         ActiveWait::FinalizerQueue | ActiveWait::FinalizerEpoch { .. } => true,
         ActiveWait::None | ActiveWait::Sleep { .. } | ActiveWait::AsyncOp { .. } => false,
@@ -683,7 +684,7 @@ impl BexScheduler {
                 });
             });
         }
-        let blocked_by = self.atomic_locks.blocked_by();
+        let blocked_by = self.admissions.blocked_by();
         RawSnapshot { tasks, blocked_by }
     }
 

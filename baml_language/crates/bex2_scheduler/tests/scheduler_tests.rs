@@ -28,11 +28,11 @@ use bex2_scheduler::{
     AwaitAnyGroup, BexStackArenaPool, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner,
     ChaseLevDeque, DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, OSWorkerParker, PushIdleOutcome,
     RUNTIME_STACK_RESERVE, Scheduler, SchedulerParkState, TRIM_BATCH, TaskIdInner,
-    WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, baml_rt_channel_deadline_ns,
-    baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
-    baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids,
-    extract_delay_nanos, extract_rust_handle_arc, future_read_settled, future_settle,
-    future_status, future_try_push_waiter, instance_identity_id,
+    WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, atomic_key_id,
+    baml_rt_channel_deadline_ns, baml_rt_channel_new, baml_rt_channel_try_recv_fast,
+    baml_rt_channel_try_send_fast, baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq,
+    extract_atomic_key_ids, extract_delay_nanos, extract_rust_handle_arc, future_read_settled,
+    future_settle, future_status, future_try_push_waiter,
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler::{
@@ -496,23 +496,14 @@ fn atomic_lock_identity_survives_moving_cheney_gc() {
     let inst_a = worker.get_root(r_a);
     let inst_b = worker.get_root(r_b);
 
-    let id_a_before = unsafe {
-        instance_identity_id(
-            inst_a.as_object().cast::<InstanceObject>(),
-            &rt.heap,
-            sched.atomic_locks.identity_counter(),
-        )
-    };
-    let id_b_before = unsafe {
-        instance_identity_id(
-            inst_b.as_object().cast::<InstanceObject>(),
-            &rt.heap,
-            sched.atomic_locks.identity_counter(),
-        )
-    };
+    let id_a_before =
+        unsafe { atomic_key_id(inst_a.as_object().cast::<InstanceObject>(), &rt.heap) };
+    let id_b_before =
+        unsafe { atomic_key_id(inst_b.as_object().cast::<InstanceObject>(), &rt.heap) };
     assert_ne!(id_a_before, 0);
     assert_ne!(id_b_before, 0);
     assert_ne!(id_a_before, id_b_before);
+    assert_eq!((id_a_before % 2, id_b_before % 2), (1, 1));
 
     let addr_a_before = value_as_raw_ptr(worker.get_root(r_a));
     worker.collect(0);
@@ -528,16 +519,8 @@ fn atomic_lock_identity_survives_moving_cheney_gc() {
     let inst_a_after = worker.get_root(r_a);
     let inst_b_after = worker.get_root(r_b);
 
-    let ids_a = extract_atomic_key_ids(
-        inst_a_after,
-        &rt.heap,
-        sched.atomic_locks.identity_counter(),
-    );
-    let ids_b = extract_atomic_key_ids(
-        inst_b_after,
-        &rt.heap,
-        sched.atomic_locks.identity_counter(),
-    );
+    let ids_a = extract_atomic_key_ids(inst_a_after, &rt.heap);
+    let ids_b = extract_atomic_key_ids(inst_b_after, &rt.heap);
     assert_eq!(ids_a, vec![id_a_before]);
     assert_eq!(ids_b, vec![id_b_before]);
 
@@ -784,14 +767,13 @@ fn atomic_lock_table_release_all_cleans_queued_tickets_and_static_instance_does_
     }
     let static_inst = unsafe { ThinPtr::<InstanceObject>::from_addr(inst_mem.cast()) };
 
-    let id1 = unsafe {
-        instance_identity_id(static_inst, &rt.heap, sched.atomic_locks.identity_counter())
-    };
-    let id2 = unsafe {
-        instance_identity_id(static_inst, &rt.heap, sched.atomic_locks.identity_counter())
-    };
+    let id1 = unsafe { atomic_key_id(static_inst, &rt.heap) };
+    let id2 = unsafe { atomic_key_id(static_inst, &rt.heap) };
     assert_ne!(id1, 0);
     assert_eq!(id1, id2);
+    // Even, as every address is. Ids of heap objects are odd, so the two never meet.
+    assert_eq!(id1, inst_mem.as_ptr() as u64);
+    assert_eq!(id1 % 2, 0);
     assert_eq!(
         unsafe { static_inst.as_ref().identity_id().load(Ordering::Acquire) },
         0,
@@ -803,22 +785,23 @@ fn atomic_lock_table_release_all_cleans_queued_tickets_and_static_instance_does_
     let task_b = 0x3100usize as *mut BexTask;
     let task_c = 0x3200usize as *mut BexTask;
 
-    assert!(sched.atomic_locks.enter(task_a, 1, &[id1]).is_none());
+    assert!(sched.admissions.enter(task_a, 1, vec![id1]).is_none());
     let ticket_b = sched
-        .atomic_locks
-        .enter(task_b, 2, &[id1])
+        .admissions
+        .enter(task_b, 2, vec![id1])
         .expect("task_b must wait");
     let ticket_c = sched
-        .atomic_locks
-        .enter(task_c, 3, &[id1])
+        .admissions
+        .enter(task_c, 3, vec![id1])
         .expect("task_c must wait");
 
-    let _ = sched.atomic_locks.release_all_for_task(task_b, 2);
-    assert!(ticket_b.cancelled.load(Ordering::Acquire));
+    let _ = sched.admissions.release_keys_of(task_b, 2);
+    assert_eq!(sched.admissions.blocked_by().len(), 1);
 
-    let wakes = sched.atomic_locks.exit(task_a, 1, &[id1]);
-    assert_eq!(wakes, vec![(task_c, 3)]);
-    assert!(sched.atomic_locks.is_granted(&ticket_c));
+    let wakes = sched.admissions.exit(task_a, 1, &[id1]);
+    assert_eq!(Vec::from_iter(wakes), vec![(task_c, 3)]);
+    assert!(ticket_c.is_granted());
+    assert!(!ticket_b.is_granted());
 
     sched.detach();
 }
@@ -1088,43 +1071,64 @@ fn async_await_dekker_stress_never_loses_wakeup() {
     sched.detach();
 }
 
+/// `NB-48`: Verifies multi-key `AdmissionTable` waiters never block unrelated free keys.
 #[test]
 fn nb48_atomic_lock_multi_key_nonblocking_and_canonical_nested_order() {
-    let table = bex2_scheduler::AtomicLockTable::new();
+    let table = bex2_scheduler::AdmissionTable::default();
     let task_a = 0x4000usize as *mut BexTask;
     let task_b = 0x4100usize as *mut BexTask;
     let task_c = 0x4200usize as *mut BexTask;
 
-    assert!(table.enter(task_a, 1, &[1]).is_none());
+    assert!(table.enter(task_a, 1, vec![1]).is_none());
 
     let ticket_b = table
-        .enter(task_b, 2, &[1, 2])
+        .enter(task_b, 2, vec![1, 2])
         .expect("task_b must wait on [1, 2]");
 
     assert!(
-        table.enter(task_c, 3, &[2]).is_none(),
+        table.enter(task_c, 3, vec![2]).is_none(),
         "free key 2 must not be blocked by multi-key waiter B"
     );
     let wakes_c = table.exit(task_c, 3, &[2]);
-    assert!(wakes_c.is_empty());
+    assert_eq!(wakes_c.into_iter().count(), 0);
 
     assert!(
-        table.enter(task_a, 1, &[2]).is_none(),
+        table.enter(task_a, 1, vec![2]).is_none(),
         "canonical nested lock 1 -> 2 must not deadlock behind waiter B on [1, 2]"
     );
 
-    assert!(table.exit(task_a, 1, &[2]).is_empty());
+    assert_eq!(table.exit(task_a, 1, &[2]).into_iter().count(), 0);
     let wakes_a = table.exit(task_a, 1, &[1]);
-    assert_eq!(wakes_a, vec![(task_b, 2)]);
-    assert!(table.is_granted(&ticket_b));
+    assert_eq!(Vec::from_iter(wakes_a), vec![(task_b, 2)]);
+    assert!(ticket_b.is_granted());
 
-    assert!(table.exit(task_b, 999, &[1, 2]).is_empty());
+    assert_eq!(table.exit(task_b, 999, &[1, 2]).into_iter().count(), 0);
     let ticket_c2 = table
-        .enter(task_c, 4, &[1])
+        .enter(task_c, 4, vec![1])
         .expect("key 1 still held by task_b");
     let wakes_b = table.exit(task_b, 2, &[1, 2]);
-    assert_eq!(wakes_b, vec![(task_c, 4)]);
-    assert!(table.is_granted(&ticket_c2));
+    assert_eq!(Vec::from_iter(wakes_b), vec![(task_c, 4)]);
+    assert!(ticket_c2.is_granted());
+}
+
+/// A waiter for several keys holds none of them, so later arrivals can take
+/// those that are free. `baml.sync.atomic` documents this.
+#[test]
+fn later_arrivals_can_overtake_a_waiter_for_several_keys() {
+    let table = bex2_scheduler::AdmissionTable::default();
+    let task = |i: usize| std::ptr::without_provenance_mut::<BexTask>(i * 256);
+    assert!(table.enter(task(1), 1, vec![1]).is_none());
+    let both = table.enter(task(2), 1, vec![1, 2]).expect("key 1 is held");
+    for i in 3..1003 {
+        let (free, held) = if i % 2 == 1 { (2, 1) } else { (1, 2) };
+        assert!(table.enter(task(i), 1, vec![free]).is_none());
+        let holder = if i == 3 { task(1) } else { task(i - 1) };
+        assert_eq!(table.exit(holder, 1, &[held]).into_iter().count(), 0);
+        assert!(!both.is_granted());
+    }
+    let wakes = table.exit(task(1002), 1, &[1]);
+    assert_eq!(Vec::from_iter(wakes), vec![(task(2), 1)]);
+    assert!(both.is_granted());
 }
 
 #[test]
@@ -2705,7 +2709,7 @@ fn channel_deadlines_at_commit_closed_finality_and_middle_waiter_fifo() {
         }
         let ch_arc = extract_rust_handle_arc::<ChannelInner>(unsafe { (&*worker).get_global(0) })
             .expect("ChannelInner");
-        assert_eq!(ch_arc.send_waiter_count(), 2);
+        assert_eq!(ch_arc.parked_waiter_count(true), 2);
 
         let mut got = Vec::new();
         for _ in 0..3 {
@@ -3551,7 +3555,7 @@ fn a_gate_decides_the_scheduler_of_timers_and_futures() {
 mod semaphores_release_before_the_future_settles {
     use std::{ffi::c_void, sync::OnceLock};
 
-    use bex2_scheduler::SemaphoreInner;
+    use bex2_scheduler::{Need, SemaphoreInner};
 
     use super::*;
 
@@ -3561,10 +3565,15 @@ mod semaphores_release_before_the_future_settles {
 
     /// Takes the semaphore as a `Plan.semaphores` spawn does.
     unsafe fn hold_semaphore(w: *mut OSWorker) {
-        let sem = SEM.get().unwrap();
-        sem.active.fetch_add(1, Ordering::SeqCst);
-        let task = unsafe { (&*w).ext.current_task.cast::<BexTask>() };
-        unsafe { (*task).held_semaphores = vec![(Arc::clone(sem), 1)] };
+        let sched = Scheduler::from_worker(unsafe { &*w }).unwrap();
+        let need = Need::Slot(Arc::clone(SEM.get().unwrap()));
+        unsafe {
+            let task = (&*w).ext.current_task.cast::<BexTask>();
+            let task_gen = (*task).generation(Ordering::Acquire);
+            let ticket = sched.admissions.request(vec![need], task, task_gen);
+            assert!(ticket.is_granted());
+            (*task).admission = Some(ticket);
+        }
     }
 
     /// Runs inside settlement, between the future's final state and the
@@ -3604,7 +3613,7 @@ mod semaphores_release_before_the_future_settles {
             unsafe { *out = Value::int(0) };
             w
         }
-        SEM.set(SemaphoreInner::new(1, 1)).ok().unwrap();
+        SEM.set(SemaphoreInner::new(1)).ok().unwrap();
         run_int_root(2, 1, root);
         assert_eq!(HELD_AT_SETTLE.load(Ordering::SeqCst), 0);
     }
@@ -3641,7 +3650,7 @@ mod semaphores_release_before_the_future_settles {
             unsafe { *out = Value::int(early) };
             w
         }
-        SEM.set(SemaphoreInner::new(1, 1)).ok().unwrap();
+        SEM.set(SemaphoreInner::new(1)).ok().unwrap();
         assert_eq!(run_int_root(2, 1, root), 0);
     }
 }
@@ -3691,20 +3700,12 @@ fn a_token_is_held_once_along_a_spawn_chain() {
     for i in 2..50 {
         let next = node(i);
         // The steps of a spawn with a token, then of the parent finishing.
-        let outcome = unsafe {
-            CancelNode::link_child(current, 1, next, 1, 0, &mut wakes);
+        unsafe {
+            CancelNode::link_child(current, next, 0, &mut wakes);
             CancelNode::attach_ext_token(next, 1, &token, &mut wakes);
-            CancelNode::finish_node(current, || {})
-        };
-        assert_eq!(outcome.ext_tokens.len(), 1);
-        for held in &outcome.ext_tokens {
-            held.unregister_task(unsafe { (*current).owner_task() }, 1);
+            CancelNode::finish(current, &mut wakes);
         }
-        for (child, child_gen) in outcome.escaped_children {
-            for held in &outcome.ext_tokens {
-                unsafe { CancelNode::attach_ext_token(child, child_gen, held, &mut wakes) };
-            }
-        }
+        assert_eq!(Arc::strong_count(&token), 2, "held here and by one task");
         drop(unsafe { Box::from_raw(current) });
         current = next;
     }
@@ -3713,6 +3714,29 @@ fn a_token_is_held_once_along_a_spawn_chain() {
     assert!(token.fire(&mut wakes));
     assert_eq!(wakes, vec![(unsafe { (*current).owner_task() }, 1)]);
     drop(unsafe { Box::from_raw(current) });
+}
+
+/// Cancelling a finished task must not reach the children it still adopts from
+/// tasks that finish at the same time.
+#[test]
+fn cancelling_a_finished_node_spares_its_children() {
+    use bex2_scheduler::CancelNode;
+
+    let [parent, child] = [1, 2].map(|i| {
+        let node = CancelNode::new(ptr::without_provenance_mut::<BexTask>(i * 16));
+        node.activate(1);
+        Box::into_raw(Box::new(node))
+    });
+    let mut wakes = Vec::new();
+    unsafe {
+        CancelNode::link_child(parent, child, 0, &mut wakes);
+        CancelNode::finish(parent, &mut wakes);
+        assert!(!CancelNode::cancel_subtree(parent, 1, &mut wakes));
+        assert!(!(*parent).is_cancelled());
+        assert!(!(*child).is_cancelled());
+        drop((Box::from_raw(parent), Box::from_raw(child)));
+    }
+    assert!(wakes.is_empty());
 }
 
 /// Huge pages would back each lightly used stack with 2 MiB of memory.
