@@ -155,7 +155,13 @@ fn enabled_config(home: &Path) -> Option<Config> {
 /// `None` if there is a file that cannot be read: it may hold an opt-out, so it
 /// is left alone.
 fn load_config(home: &Path) -> Option<Config> {
-    match read_config(&config_path_in(home)).ok()? {
+    let saved = {
+        // Windows refuses to open a file that is being replaced.
+        let lock = open_lock(home).ok()?;
+        lock.lock_shared().ok()?;
+        read_config(&config_path_in(home)).ok()?
+    };
+    match saved {
         Some(config)
             if !config.enabled || !(config.anonymous_id.is_empty() || config.salt.is_empty()) =>
         {
@@ -163,6 +169,13 @@ fn load_config(home: &Path) -> Option<Config> {
         }
         _ => update_config(home, |current| current).ok(),
     }
+}
+
+/// The file whose lock guards the config: shared to read it, exclusive to
+/// replace it.
+fn open_lock(home: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(home)?;
+    fs::File::create(home.join("telemetry.lock"))
 }
 
 /// `None` when there is no file. An empty file is an error: older CLIs truncate
@@ -188,11 +201,10 @@ fn update_config(
     home: &Path,
     change: impl FnOnce(io::Result<Config>) -> io::Result<Config>,
 ) -> io::Result<Config> {
-    fs::create_dir_all(home)?;
-    let path = config_path_in(home);
-    let lock = fs::File::create(path.with_extension("lock"))?;
+    let lock = open_lock(home)?;
     lock.lock()?;
 
+    let path = config_path_in(home);
     let mut config = change(read_config(&path).map(Option::unwrap_or_default))?;
     // Where CLIs kept the ID before `telemetry.toml`.
     let legacy_path = home.join("telemetry_id");
