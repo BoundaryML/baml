@@ -1591,7 +1591,7 @@ fn write_float(out: &mut String, f: f64) {
     }
 }
 
-/// Formats an `f64` like [`write_float`].
+/// Formats an `f64` like `write_float`.
 pub fn format_float(f: f64) -> String {
     let mut out = String::new();
     write_float(&mut out, f);
