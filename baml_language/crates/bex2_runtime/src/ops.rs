@@ -30,7 +30,7 @@ use bex2_heap_types::{
     BytesObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
     FutureObject, HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject,
     MapEntriesObject, MapEntry, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
-    RealizedFunctionObject, Ref, RustInstanceObject, SmallStringObject, StringObject,
+    RealizedFunctionObject, Ref, RustInstanceObject, SharedStr, SmallStringObject, StringObject,
     StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead, TypeObject, Value,
     atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
 };
@@ -990,8 +990,6 @@ pub(crate) const fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Concatenates two BAML strings into a newly allocated `SmallStringObject` (<= 29B)
-/// or `StringObject` (> 29B).
 fn check_wasm_string_budget(total: usize) {
     #[cfg(target_family = "wasm")]
     {
@@ -1008,35 +1006,38 @@ fn check_wasm_string_budget(total: usize) {
     let _ = total;
 }
 
-fn try_alloc_string_buf(total: usize) -> String {
+/// Concatenates BAML strings into a newly allocated `SmallStringObject` (<= 29B)
+/// or `StringObject` (> 29B).
+unsafe fn concat_strings(w: &mut OSWorker, parts: &[Value]) -> Value {
+    // Every part is read before the allocation, which can move or free it.
+    let strs = || parts.iter().map(|&v| unsafe { read_str(v) }.unwrap_or(""));
+    let total = strs()
+        .try_fold(0usize, |total, s| total.checked_add(s.len()))
+        .unwrap_or_else(|| {
+            bex2_heap::va_arena::heap_exhausted("heap", format_args!("string length overflow"))
+        });
+    if total <= SmallStringObject::MAX_LEN {
+        let mut buf = [0u8; SmallStringObject::MAX_LEN];
+        let mut at = 0;
+        for s in strs() {
+            buf[at..at + s.len()].copy_from_slice(s.as_bytes());
+            at += s.len();
+        }
+        return w.alloc_string_val(std::str::from_utf8(&buf[..total]).unwrap_or(""));
+    }
     check_wasm_string_budget(total);
-    let mut s = String::new();
-    if s.try_reserve_exact(total).is_err() {
+    let Some(text) = SharedStr::try_concat(total, strs()) else {
         bex2_heap::va_arena::heap_exhausted(
             "heap",
             format_args!("string allocation of {total} bytes failed"),
-        );
-    }
-    s
+        )
+    };
+    w.alloc_string_shared_val(text)
 }
 
+/// Concatenates two BAML strings.
 pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
-    let sa = unsafe { read_str(a).unwrap_or("") };
-    let sb = unsafe { read_str(b).unwrap_or("") };
-    let total = sa.len().checked_add(sb.len()).unwrap_or_else(|| {
-        bex2_heap::va_arena::heap_exhausted("heap", format_args!("string length overflow"))
-    });
-    if total <= SmallStringObject::MAX_LEN {
-        let mut buf = [0u8; SmallStringObject::MAX_LEN];
-        buf[..sa.len()].copy_from_slice(sa.as_bytes());
-        buf[sa.len()..total].copy_from_slice(sb.as_bytes());
-        let combined = std::str::from_utf8(&buf[..total]).unwrap_or("");
-        return w.alloc_string_val(combined);
-    }
-    let mut combined = try_alloc_string_buf(total);
-    combined.push_str(sa);
-    combined.push_str(sb);
-    w.alloc_string_val(&combined)
+    unsafe { concat_strings(w, &[a, b]) }
 }
 
 /// Reads a `SMOL_STRING`, `STRING`, or `STRING_SLICE` value as `(&str, char_count)`,
@@ -6228,30 +6229,7 @@ pub unsafe extern "C" fn baml_rt_string_concat_many(
     } else {
         unsafe { std::slice::from_raw_parts(parts, count) }
     };
-    let mut total: usize = 0;
-    for &v in slice {
-        let s = unsafe { read_str(v).unwrap_or("") };
-        total = total.checked_add(s.len()).unwrap_or_else(|| {
-            bex2_heap::va_arena::heap_exhausted("heap", format_args!("string length overflow"))
-        });
-    }
-    let val = if total <= SmallStringObject::MAX_LEN {
-        let mut buf = [0u8; SmallStringObject::MAX_LEN];
-        let mut pos = 0;
-        for &v in slice {
-            let s = unsafe { read_str(v).unwrap_or("") };
-            buf[pos..pos + s.len()].copy_from_slice(s.as_bytes());
-            pos += s.len();
-        }
-        let combined = std::str::from_utf8(&buf[..total]).unwrap_or("");
-        w.alloc_string_val(combined)
-    } else {
-        let mut combined = try_alloc_string_buf(total);
-        for &v in slice {
-            combined.push_str(unsafe { read_str(v).unwrap_or("") });
-        }
-        w.alloc_string_val(&combined)
-    };
+    let val = unsafe { concat_strings(w, slice) };
     unsafe { write_out(out, val) };
 }
 
@@ -6896,7 +6874,9 @@ pub(crate) unsafe fn eval_bigint_op(
         _ => {}
     }
 
-    if let (Some(a), Some(b)) = (unsafe { bigint_as_i128(lhs) }, unsafe { bigint_as_i128(rhs) }) {
+    if let (Some(a), Some(b)) = (unsafe { bigint_as_i128(lhs) }, unsafe {
+        bigint_as_i128(rhs)
+    }) {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let res = match op {
             BigintOp::Add => a.checked_add(b),
@@ -6960,7 +6940,11 @@ pub(crate) unsafe fn bigint_cmp(a: Value, b: Value) -> std::cmp::Ordering {
     // The signed limb count orders values of unlike sign or length.
     let signed_len = |limbs: &[u64]| {
         let len = limbs.len().cast_signed();
-        if limbs[limbs.len() - 1] >> 63 != 0 { -len } else { len }
+        if limbs[limbs.len() - 1] >> 63 != 0 {
+            -len
+        } else {
+            len
+        }
     };
     signed_len(a)
         .cmp(&signed_len(b))

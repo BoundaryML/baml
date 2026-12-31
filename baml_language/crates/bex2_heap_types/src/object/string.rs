@@ -152,31 +152,57 @@ impl Deref for SharedStr {
     }
 }
 
-impl From<&str> for SharedStr {
+impl SharedStr {
+    /// The text of `parts`, one after the other. `None` if there is not enough
+    /// memory.
+    ///
+    /// # Panics
+    ///
+    /// If `byte_len` is not how many bytes `parts` have together.
     #[expect(unsafe_code)]
-    fn from(text: &str) -> Self {
-        let char_len = text.chars().count() as u64;
+    pub fn try_concat<'a>(
+        byte_len: usize,
+        parts: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Self> {
         // What `repr(C)` gives a `SharedStrInner`: the count of characters,
         // the text after it, then padding up to the alignment of the count.
         let (layout, _) = Layout::new::<u64>()
-            .extend(Layout::for_value(text))
-            .expect("an allocation is at most `isize::MAX` bytes");
-        // SAFETY: the layout is that of a `SharedStrInner` whose text is as
-        // long as `text`, and both of its fields are written.
-        Self(unsafe {
-            ThinArc::new_with(
-                text.len(),
+            .extend(Layout::array::<u8>(byte_len).ok()?)
+            .ok()?;
+        // SAFETY: the layout is that of a `SharedStrInner` whose text is
+        // `byte_len` long, and both of its fields are written: the assertions
+        // check that the parts fill the text exactly. Text made of whole
+        // `str`s is valid UTF-8.
+        unsafe {
+            ThinArc::try_new_with(
+                byte_len,
                 layout.pad_to_align(),
                 |uninit: *mut SharedStrInner| {
-                    (&raw mut (*uninit).char_len).write(char_len);
-                    ptr::copy_nonoverlapping(
-                        text.as_ptr(),
-                        (&raw mut (*uninit).text).cast::<u8>(),
-                        text.len(),
-                    );
+                    let text = (&raw mut (*uninit).text).cast::<u8>();
+                    let mut at = 0;
+                    for part in parts {
+                        assert!(
+                            part.len() <= byte_len - at,
+                            "the parts are longer than stated"
+                        );
+                        ptr::copy_nonoverlapping(part.as_ptr(), text.add(at), part.len());
+                        at += part.len();
+                    }
+                    assert_eq!(at, byte_len, "the parts are shorter than stated");
+                    let text = std::str::from_utf8_unchecked(std::slice::from_raw_parts(text, at));
+                    (&raw mut (*uninit).char_len).write(text.chars().count() as u64);
                 },
             )
-        })
+        }
+        .ok()
+        .map(Self)
+    }
+}
+
+impl From<&str> for SharedStr {
+    fn from(text: &str) -> Self {
+        Self::try_concat(text.len(), [text])
+            .unwrap_or_else(|| std::alloc::handle_alloc_error(Layout::for_value(text)))
     }
 }
 

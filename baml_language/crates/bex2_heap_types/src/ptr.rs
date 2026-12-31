@@ -338,7 +338,7 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
     ///
     /// As for [`new_with`](Self::new_with).
     #[expect(unsafe_code)]
-    unsafe fn try_new_with(
+    pub(crate) unsafe fn try_new_with(
         metadata: T::Metadata,
         layout: Layout,
         init: impl FnOnce(*mut T),

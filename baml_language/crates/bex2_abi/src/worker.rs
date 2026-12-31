@@ -1131,6 +1131,13 @@ impl OSWorker {
         unsafe { Value::object(TAG_OBJ_STRING, obj) }
     }
 
+    /// Allocates a `StringObject` that owns `text` as a [`Value`].
+    #[inline]
+    pub fn alloc_string_shared_val(&mut self, text: SharedStr) -> Value {
+        let obj = self.alloc_string_from_shared(text);
+        unsafe { Value::object(TAG_OBJ_STRING, obj.cast::<Object>()) }
+    }
+
     /// Allocates a `StringSliceObject` referencing `[offset .. offset + byte_len]` as a [`Value`].
     #[inline]
     pub fn alloc_string_slice_val(
