@@ -5316,3 +5316,23 @@ test "wf3_bare_generic_interface_reflection_is_arity_error" {
         "type `Box` expects 1 type argument(s), got 0",
     )
 }
+
+test "interface_argument_is_rejected_while_its_bound_has_an_uninferred_argument" {
+    AssertHasDiagnostic(
+        {
+            "interface_argument_is_rejected_while_its_bound_has_an_uninferred_argument.baml": `
+                interface Conv<U> {
+                    function conv(self) -> U
+                }
+                function f<U, T extends Conv<U>>(t: T) -> string {
+                    return "x"
+                }
+                function g(x: Conv<int>) -> string {
+                    return f(x)
+                }
+            `,
+        },
+        "",
+        ["is not concrete", "requires a concrete type that implements it"],
+    )
+}

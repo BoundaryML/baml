@@ -40,49 +40,8 @@ pub(crate) struct ItemEntry<'db> {
 pub(crate) enum ItemSource {
     /// An index into [`FileAst::items`](crate::FileAst::items).
     Item(usize),
-    /// A method with a body: the item it is declared in, and its index there.
+    /// A method: the item it is declared in, and its index there.
     Method(usize, usize),
-    /// A required interface method. The AST holds it as a bare signature; here
-    /// it is a function like any other, whose `body` is `None`.
-    Required(Box<ast::FunctionDef>),
-}
-
-/// The function item a required interface method stands for.
-pub(crate) fn required_method(sig: &ast::MethodSigDef) -> ast::FunctionDef {
-    // A default written on a signature is reported at lowering, not kept.
-    let params = sig.params.iter().cloned();
-    ast::FunctionDef {
-        name: sig.name.clone(),
-        generic_params: sig.generic_params.clone(),
-        params: params
-            .map(|param| ast::Param {
-                default: None,
-                ..param
-            })
-            .collect(),
-        defaults: ast::FunctionDefaults::empty(),
-        return_type: sig.return_type.clone(),
-        throws: sig.throws.clone(),
-        body: None,
-        attributes: Vec::new(),
-        tag_exprs: ast::TagExprs::empty(),
-        metadata: ast::FunctionMetadata {
-            origin: ast::FunctionOrigin::UserDefined,
-            is_language_internal: false,
-            trace_passthrough: false,
-            explicit_trace_passthrough: false,
-        },
-        docstring: sig.docstring.clone(),
-        is_inline: sig.is_inline,
-        is_tagged_template_tag: false,
-        trust_me_bro: None,
-        directives: ast::RustDirectives::NONE,
-        rust_crate: None,
-        rust_crate_span: None,
-        trace_hook: None,
-        span: sig.span,
-        name_span: sig.name_span,
-    }
 }
 
 impl<'db> ScopeOwner<'db> {
@@ -92,28 +51,23 @@ impl<'db> ScopeOwner<'db> {
 
     /// The top-level AST item this one is, or is a method of.
     fn ast_item(self, db: &'db dyn Db) -> &'db Item {
-        match self.entry(db).source {
-            ItemSource::Item(item) | ItemSource::Method(item, _) => {
-                &crate::file_ast(db, self.file(db)).items[item]
-            }
-            ItemSource::Required(_) => unreachable!("a required method is its own definition"),
-        }
+        let (ItemSource::Item(item) | ItemSource::Method(item, _)) = self.entry(db).source;
+        &crate::file_ast(db, self.file(db)).items[item]
     }
 }
 
 impl<'db> FunctionLoc<'db> {
     pub(crate) fn def(self, db: &'db dyn Db) -> &'db ast::FunctionDef {
         let loc = ScopeOwner::Function(self);
-        match &loc.entry(db).source {
-            ItemSource::Required(def) => def,
+        match loc.entry(db).source {
             ItemSource::Item(_) => match loc.ast_item(db) {
                 Item::Function(def) => def,
                 _ => unreachable!(),
             },
             ItemSource::Method(_, method) => match loc.ast_item(db) {
-                Item::Class(class) => &class.methods[*method],
-                Item::Interface(interface) => &interface.default_methods[*method],
-                Item::ImplementsFor(block) => &block.methods[*method],
+                Item::Class(class) => &class.methods[method],
+                Item::Interface(interface) => &interface.methods[method],
+                Item::ImplementsFor(block) => &block.methods[method],
                 _ => unreachable!(),
             },
         }

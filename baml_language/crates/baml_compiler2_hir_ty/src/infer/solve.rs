@@ -455,9 +455,7 @@ impl InferenceContext<'_> {
             // `list<int> | list<int>` must collapse before a projection
             // over it can reduce (B-1576).
             let canonical = self.canonicalize_unions(&closed);
-            resolved = self
-                .reduce_projections(&canonical, PROJECTION_FINALIZE_FUEL)
-                .into_ty();
+            resolved = self.reduce_projections(&canonical).into_ty();
         }
         // Normalize the whole union/alias, not just an alias head: a member
         // can itself name a nullable union. The shared algebra expands
@@ -572,27 +570,9 @@ impl InferenceContext<'_> {
         for ancestor in self.index.ancestor_scopes(scope) {
             let bindings = &self.index.scope_bindings[ancestor.index() as usize];
             names.extend(bindings.bindings.iter().map(|b| b.name.clone()));
-            names.extend(
-                bindings
-                    .params
-                    .iter()
-                    .map(|(name, _)| baml_type::Name::new(name.as_str())),
-            );
+            names.extend(bindings.params.iter().cloned());
         }
         names
-    }
-
-    /// The failing bound of an ALMOST-matching blanket impl for an
-    /// interface expectation - `None` when no impl's implementor shape
-    /// matches the value, or every matching impl's bounds hold (the
-    /// mismatch then has some other cause). Diagnostic refinement only;
-    /// never consulted on a passing check.
-    pub(super) fn first_failing_blanket_bound(
-        &self,
-        actual: &Ty,
-        expected: &Ty,
-    ) -> Option<baml_type::Ty> {
-        crate::impls::first_failing_bound(&self.facts, actual, &InferInterface::of_ty(expected)?)
     }
 
     /// The pattern-reachability oracle over this scope: can `pat` and

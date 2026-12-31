@@ -18,7 +18,7 @@ function user.generic_apply_value_rejects_wrong_arg() -> int throws never {
     let f = identity<...> : (x: int) -> int throws never
     f("string") : int
   }
-  !! 305..313: type mismatch: expected int, got "string"
+  !! 305..313: expected `int`, found `"string"`
 }
 function user.generic_apply_value_accepts_right_arg() -> int throws never {
   { : int

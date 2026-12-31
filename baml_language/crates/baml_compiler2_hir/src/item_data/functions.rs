@@ -6,10 +6,10 @@ use text_size::TextRange;
 use crate::{
     item_data::{
         ScopeOwner,
-        common::{FunctionParamData, GenericParamData, lower_generic_params, lower_params},
+        common::{GenericParamData, lower_generic_params},
     },
     loc::{ClassLoc, FunctionLoc, ImplLoc, InterfaceLoc},
-    type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
+    type_ref::{TypeRef, TypeRefBuilder, TypeRefId, TypeRefKind, TypeRefSourceMap, TypeRefStore},
 };
 
 /// Raw `@` tags written on a function, plus their lowered argument
@@ -48,11 +48,21 @@ pub fn file_tagged_functions(db: &dyn crate::Db, file: SourceFile) -> Vec<Functi
 /// The body is deliberately absent: it has its own query (`body::function_body`)
 /// so that editing a body cannot invalidate anything that only depends on the
 /// signature.
+///
+/// An omitted `throws` stays omitted: it is inferred from the body
+/// (`TYPE_SYSTEM.md` rule 3). A callback parameter that omits its own is opened
+/// to a synthetic effect parameter (rule 4,
+/// [`FunctionParamData::opened_type_ref`]). Every other function type must
+/// declare its `throws` (rule 5): type lowering rejects one that does not
+/// (`FunctionTypeMissingThrows`, E0151).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionData {
     pub name: Name,
     /// Generic type parameters, each with its conjunction of bounds.
     pub generic_params: Vec<GenericParamData>,
+    /// Fresh `__effect_param_N` names minted for callback params with omitted
+    /// throws, in parameter order.
+    pub synthetic_effect_params: Vec<Name>,
     /// Every type reference in this function's signature — bounds, parameter
     /// types, return type, throws. Scoped to the item, so edits to sibling items
     /// cannot renumber these ids.
@@ -80,6 +90,26 @@ pub struct FunctionData {
     pub trace_hook: Option<Vec<Name>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionParamData {
+    pub name: Name,
+    /// The annotation as written; `None` when there is none.
+    pub type_ref: Option<TypeRefId>,
+    /// For a callback parameter that omits its `throws`, the annotation with
+    /// the omitted effect filled in. `None` for every other parameter.
+    pub opened_type_ref: Option<TypeRefId>,
+    /// Whether a default expression was supplied. The expression itself lives in
+    /// `signature::function_parameter_defaults`.
+    pub has_default: bool,
+}
+
+impl FunctionParamData {
+    /// The type calls are checked against; `None` without an annotation.
+    pub fn callable_type_ref(&self) -> Option<TypeRefId> {
+        self.opened_type_ref.or(self.type_ref)
+    }
+}
+
 /// Spans for a `Function`, parallel to [`FunctionData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSourceMap {
@@ -87,7 +117,8 @@ pub struct FunctionSourceMap {
     pub span: TextRange,
     /// Span of just the function's name.
     pub name_span: TextRange,
-    /// Spans for every node in [`FunctionData::type_refs`].
+    /// Spans for every node in [`FunctionData::type_refs`]. A filled-in effect
+    /// has an empty one.
     pub type_refs: TypeRefSourceMap,
     /// One span per parameter, parallel to [`FunctionData::params`]: the whole
     /// `name: Type`, which is what a diagnostic underlines.
@@ -140,7 +171,44 @@ fn lower<'db>(
 
     let mut type_refs = TypeRefBuilder::new();
     let generic_params = lower_generic_params(&data.generic_params, &mut type_refs);
-    let params = lower_params(&data.params, &mut type_refs);
+
+    let mut used_names: FxHashSet<Name> = data
+        .generic_params
+        .iter()
+        .chain(enclosing_type_generic_params(db, function))
+        .map(|param| param.name.clone())
+        .collect();
+    let mut synthetic_effect_params = Vec::new();
+    // The compiler cannot see whether Rust code calls the callback and what it
+    // does with an error, so there it stands for `throws never`.
+    let is_native = matches!(data.body, Some(ast::FunctionBodyDef::Builtin(_)));
+    let mut omitted_throws = || {
+        if is_native {
+            return TypeRefKind::Never;
+        }
+        let effect_param = fresh_effect_param_name(&mut used_names);
+        synthetic_effect_params.push(effect_param.clone());
+        TypeRefKind::Path {
+            path: baml_base::Path::bare(effect_param),
+            generic_args: Box::default(),
+            associated_type_bindings: Box::default(),
+        }
+    };
+    let params = data
+        .params
+        .iter()
+        .map(|param| {
+            let type_ref = param.type_expr.as_ref().map(|te| type_refs.lower(te));
+            FunctionParamData {
+                name: param.name.clone(),
+                type_ref,
+                opened_type_ref: type_ref
+                    .and_then(|root| open_callback_root(&mut type_refs, root, &mut omitted_throws)),
+                has_default: param.default.is_some(),
+            }
+        })
+        .collect();
+
     let return_type = data.return_type.as_ref().map(|te| type_refs.lower(te));
     let throws = data.throws.as_ref().map(|te| type_refs.lower(te));
     let (store, spans) = type_refs.finish();
@@ -167,6 +235,7 @@ fn lower<'db>(
         FunctionData {
             name: data.name.clone(),
             generic_params,
+            synthetic_effect_params,
             type_refs: store,
             params,
             return_type,
@@ -191,125 +260,6 @@ fn lower<'db>(
     )
 }
 
-/// Span-free semantic data for a function's *elaborated* signature: the
-/// canonical callable view type checking consumes.
-///
-/// It keeps the user-written throws contract optional: an omitted one is
-/// inferred from the body (`TYPE_SYSTEM.md` rule 3). A callback parameter root
-/// — the parameter type itself, or the function type reached through
-/// optionality (`T?` / `T | null`) — with omitted throws is opened to a fresh
-/// synthetic effect parameter (rule 4). Every other function type must declare
-/// its `throws` (rule 5): an omitted clause is left as written here, and type
-/// lowering rejects it (`FunctionTypeMissingThrows`, E0151).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ElaboratedFunctionData {
-    pub name: Name,
-    pub user_generic_params: Vec<Name>,
-    /// Fresh `__effect_param_N` names minted for callback params with omitted
-    /// throws, in parameter order.
-    pub synthetic_effect_params: Vec<Name>,
-    /// The arena for the *elaborated* types below — distinct from
-    /// [`FunctionData::type_refs`], which holds the raw signature.
-    pub type_refs: TypeRefStore,
-    pub params: Vec<ElaboratedParamData>,
-    pub return_type: Option<TypeRefId>,
-    pub throws: Option<TypeRefId>,
-}
-
-/// A parameter of an *elaborated* signature. Its `type_ref` is total:
-/// elaboration writes `Missing` for an omitted annotation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ElaboratedParamData {
-    pub name: Name,
-    pub type_ref: TypeRefId,
-    pub has_default: bool,
-}
-
-/// Spans for an [`ElaboratedFunctionData`]. Synthetic nodes (effect params,
-/// filled `never`s) carry empty ranges — anchor to the owning item instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ElaboratedFunctionSourceMap {
-    pub type_refs: TypeRefSourceMap,
-}
-
-/// Elaborated signature for one function. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn elaborated_function_data<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> ElaboratedFunctionData {
-    lower_elaborated(db, function).0
-}
-
-/// Spans for one elaborated signature. Kept separate from
-/// [`elaborated_function_data`] so that a whitespace-only edit invalidates this
-/// but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn elaborated_function_source_map<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> ElaboratedFunctionSourceMap {
-    lower_elaborated(db, function).1
-}
-
-fn lower_elaborated<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> (ElaboratedFunctionData, ElaboratedFunctionSourceMap) {
-    let data = function.def(db);
-    let names =
-        |params: &[ast::GenericParam]| params.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
-    let user_generic_params = names(&data.generic_params);
-    let mut used_names: FxHashSet<Name> = user_generic_params.iter().cloned().collect();
-    used_names.extend(names(enclosing_type_generic_params(db, function)));
-
-    let mut synthetic_effect_params = Vec::new();
-    // The compiler cannot see whether Rust code calls the callback and what it
-    // does with an error, so there it stands for `throws never`.
-    let is_native = matches!(data.body, Some(ast::FunctionBodyDef::Builtin(_)));
-    let mut omitted_throws = || {
-        if is_native {
-            return ast::TypeExprKind::Never;
-        }
-        let effect_param = fresh_effect_param_name(&mut used_names);
-        synthetic_effect_params.push(effect_param.clone());
-        ast::TypeExprKind::named(baml_base::Path::bare(effect_param))
-    };
-
-    let mut type_refs = TypeRefBuilder::new();
-    let params = data
-        .params
-        .iter()
-        .map(|param| {
-            let ty = param
-                .type_expr
-                .clone()
-                .unwrap_or_else(|| ast::TypeExprKind::Missing.at(TextRange::default()));
-            ElaboratedParamData {
-                name: param.name.clone(),
-                type_ref: type_refs.lower(&elaborate_callback_param_root(ty, &mut omitted_throws)),
-                has_default: param.default.is_some(),
-            }
-        })
-        .collect();
-    let return_type = data.return_type.as_ref().map(|te| type_refs.lower(te));
-    let throws = data.throws.as_ref().map(|te| type_refs.lower(te));
-    let (store, spans) = type_refs.finish();
-
-    (
-        ElaboratedFunctionData {
-            name: data.name.clone(),
-            user_generic_params,
-            synthetic_effect_params,
-            type_refs: store,
-            params,
-            return_type,
-            throws,
-        },
-        ElaboratedFunctionSourceMap { type_refs: spans },
-    )
-}
-
 fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
     let mut index = 0;
     loop {
@@ -321,9 +271,9 @@ fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
     }
 }
 
-/// Give one parameter's callback root the error type that `omitted_throws`
-/// makes, if it has no `throws`. In a BAML function that is a synthetic effect
-/// param.
+/// The parameter type `root` with the error type that `omitted_throws` makes
+/// given to its callback root; `None` if it has no callback root or that has a
+/// `throws`. In a BAML function the error type is a synthetic effect param.
 ///
 /// The callback root is the parameter type itself, or the function type
 /// reached from it through optionality only — `((v: int) -> int)?`, and the
@@ -338,49 +288,41 @@ fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
 /// non-null arm) is deliberately NOT opened — those are stored/structural
 /// positions with no single call site to instantiate against, and an omitted
 /// `throws` there stays an E0151.
-fn elaborate_callback_param_root(
-    ty: ast::TypeExpr,
-    omitted_throws: &mut dyn FnMut() -> ast::TypeExprKind,
-) -> ast::TypeExpr {
-    match ty.kind {
-        ast::TypeExprKind::Function {
-            params,
-            ret,
-            throws: None,
-        } => ast::TypeExprKind::Function {
-            params,
-            ret,
-            throws: Some(Box::new(omitted_throws().at(TextRange::default()))),
+fn open_callback_root(
+    type_refs: &mut TypeRefBuilder,
+    root: TypeRefId,
+    omitted_throws: &mut dyn FnMut() -> TypeRefKind,
+) -> Option<TypeRefId> {
+    let mut kind = type_refs.store[root].kind.clone();
+    match &mut kind {
+        TypeRefKind::Function {
+            throws: throws @ None,
+            ..
+        } => {
+            let effect = TypeRef {
+                kind: omitted_throws(),
+            };
+            *throws = Some(type_refs.alloc(effect, TextRange::default()));
         }
-        .at(ty.span),
-        ast::TypeExprKind::Optional { inner } => {
-            let inner = elaborate_callback_param_root(*inner, omitted_throws);
-            ast::TypeExprKind::Optional {
-                inner: Box::new(inner),
-            }
-            .at(ty.span)
+        TypeRefKind::Optional { inner } => {
+            *inner = open_callback_root(type_refs, *inner, omitted_throws)?;
         }
         // `T | null` is the same type as `T?`, so it opens the same way. A
         // union carrying any other arm is not an optional callback and is
         // left alone.
-        ast::TypeExprKind::Union { variants }
-            if variants
-                .iter()
-                .filter(|variant| !matches!(variant.kind, ast::TypeExprKind::Null))
-                .count()
-                == 1 =>
-        {
-            let variants = variants
-                .into_iter()
-                .map(|variant| match variant.kind {
-                    ast::TypeExprKind::Null => variant,
-                    _ => elaborate_callback_param_root(variant, omitted_throws),
-                })
-                .collect();
-            ast::TypeExprKind::Union { variants }.at(ty.span)
+        TypeRefKind::Union { variants } => {
+            let mut non_null = variants
+                .iter_mut()
+                .filter(|variant| !matches!(type_refs.store[**variant].kind, TypeRefKind::Null));
+            let (Some(callback), None) = (non_null.next(), non_null.next()) else {
+                return None;
+            };
+            *callback = open_callback_root(type_refs, *callback, omitted_throws)?;
         }
-        other => other.at(ty.span),
+        _ => return None,
     }
+    let span = type_refs.source_map.span(root);
+    Some(type_refs.alloc(TypeRef { kind }, span))
 }
 
 /// The item a method belongs to. An in-body `implements I { … }` method is

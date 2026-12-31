@@ -12,8 +12,8 @@ function user.instantiation_value_call_keeps_ambient_typevar_rigid<T>(y: T) -> i
     let f = identity<...> : (x: T) -> T throws never
     f<T>(1) : T
   }
-  !! 174..210: type mismatch: expected int, got T
-  !! 206..207: type mismatch: expected T, got 1
+  !! 174..210: expected `int`, found `T`
+  !! 206..207: expected `T`, found `1`
 }
 function user.instantiation_value_call_preserves_valid_inference<T>(y: T) -> T throws never {
   { : T

@@ -214,9 +214,8 @@ fn owner_type_refs<'db>(
     owner: BodyOwnerId<'db>,
     _unit: (),
 ) -> Arc<BodyTypeRefs> {
-    let body = body(db, owner);
     Arc::new(
-        body.expr_body()
+        body(db, owner)
             .map(|body| collect_body_type_refs(body).0)
             .unwrap_or_default(),
     )
@@ -230,8 +229,7 @@ pub fn body_type_ref_spans(
     db: &dyn crate::Db,
     owner: BodyOwnerId<'_>,
 ) -> Option<BodyTypeRefSourceMap> {
-    let body = body(db, owner);
-    body.expr_body().map(|body| collect_body_type_refs(body).1)
+    body(db, owner).map(|body| collect_body_type_refs(body).1)
 }
 
 #[cfg(test)]

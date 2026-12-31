@@ -931,12 +931,11 @@ function free_standing(x: int) -> int throws never {
     assert!(cases.3 >= 1, "expected a top-level function");
 }
 
-/// The elaborated signature is the canonical callable view TIR consumes; its
-/// tracked, span-free form must survive whitespace *and* body edits untouched,
-/// and must still perform the elaboration (callback params with omitted throws
-/// get synthetic effect parameters).
+/// A signature's tracked, span-free form must survive whitespace *and* body
+/// edits untouched, the synthetic effect parameters of callback params with
+/// omitted throws included.
 #[test]
-fn elaborated_function_data_cuts_off_and_still_elaborates() {
+fn function_data_cuts_off_and_opens_callbacks() {
     let mut test_db = IncrementalTestDb::new();
 
     let file = test_db.db_mut().file(
@@ -947,11 +946,11 @@ fn elaborated_function_data_cuts_off_and_still_elaborates() {
     let before = {
         let db = test_db.db();
         let loc = function_loc(db, file, "Apply");
-        baml_compiler2_hir::item_data::elaborated_function_data(db, loc).clone()
+        baml_compiler2_hir::item_data::function_data(db, loc).clone()
     };
 
-    // The callback param `f` omits its throws — elaboration must have opened a
-    // synthetic effect parameter for it.
+    // The callback param `f` omits its throws: it opens to a synthetic effect
+    // parameter.
     assert_eq!(
         before.synthetic_effect_params.len(),
         1,
@@ -968,12 +967,12 @@ fn elaborated_function_data_cuts_off_and_still_elaborates() {
     let after = {
         let db = test_db.db();
         let loc = function_loc(db, file, "Apply");
-        baml_compiler2_hir::item_data::elaborated_function_data(db, loc).clone()
+        baml_compiler2_hir::item_data::function_data(db, loc).clone()
     };
 
     assert_eq!(
         before, after,
-        "whitespace/body edits must not change the elaborated signature"
+        "whitespace/body edits must not change the signature"
     );
 }
 

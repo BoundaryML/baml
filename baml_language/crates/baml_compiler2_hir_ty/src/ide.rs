@@ -15,14 +15,14 @@ use crate::infer::InferenceResult;
 
 /// The body + source map of the scope that owns a scope's expressions, with
 /// the scope-local root: a lambda's body expression, or the whole body's root
-/// for a function / `let`. Walking `expr_body` flatly instead would visit the
+/// for a function / `let`. Walking `body` flatly instead would visit the
 /// entire enclosing function.
 pub struct ScopeBody<'db> {
     /// The OWNER whose inference tables cover this scope.
     pub owner: BodyOwnerId<'db>,
     /// The expression this scope is rooted at.
     pub root: Option<ExprId>,
-    pub expr_body: ExprBody,
+    pub body: &'db ExprBody,
     pub source_map: &'db AstSourceMap,
 }
 
@@ -65,9 +65,7 @@ pub fn scope_body<'db>(
     scope_id: ScopeId<'db>,
 ) -> Option<ScopeBody<'db>> {
     let owner = owner_for_scope(db, scope_id)?;
-    let expr_body = baml_compiler2_hir::body::body(db, owner)
-        .expr_body()?
-        .clone();
+    let body = baml_compiler2_hir::body::body(db, owner)?;
     let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
     let index = baml_compiler2_hir::file_semantic_index(db, scope_id.file(db));
     let scope = &index.scopes[scope_id.file_scope_id(db).index() as usize];
@@ -75,8 +73,7 @@ pub fn scope_body<'db>(
         // Found by span, not by the index's recorded expression id: a lambda
         // in a parameter default lives in the defaults arena, where that id
         // would name an unrelated expression of this one.
-        expr_body
-            .exprs
+        body.exprs
             .iter()
             .find_map(|(expr_id, expr)| match expr {
                 Expr::Lambda(lambda) if source_map.expr_span(expr_id) == scope.range => {
@@ -86,12 +83,12 @@ pub fn scope_body<'db>(
             })
             .flatten()
     } else {
-        expr_body.root_expr
+        body.root_expr
     };
     Some(ScopeBody {
         owner,
         root,
-        expr_body,
+        body,
         source_map,
     })
 }
