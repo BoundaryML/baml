@@ -1546,6 +1546,12 @@ fn json_fields_sharing_a_key_decode_alike_with_and_without_from_json_hook() {
                 "{decoder} decode of {json} (aliased = {aliased}) should succeed"
             );
             let r_val = w.push_root(val);
+            let written = unsafe { stringify_json_value(w.as_mut(), val, ptr::null()) };
+            let message = written.expect_err("two fields cannot both be written as `id`");
+            assert!(
+                message.contains("duplicate JSON object key `id`"),
+                "{message}"
+            );
             let decoded: Vec<String> = (0..expected.len())
                 .map(|i| unsafe {
                     let inst = value_as_raw_ptr(w.get_root(r_val));

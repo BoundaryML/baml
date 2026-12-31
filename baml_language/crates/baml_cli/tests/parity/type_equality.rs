@@ -1,8 +1,8 @@
-//! Equality of values that carry their type arguments. `is` checks and
-//! `baml.reflect` make wasm link the canonical type comparison, so this program
-//! must not use them.
+//! Equality of values that carry their type arguments, however each type was
+//! spelled. `is` checks and `baml.reflect` compare types too, so this program must
+//! not use them: a wasm build has to link the comparison for equality alone.
 
-use crate::{Program, WASM_SMALL, json, prints};
+use crate::{Program, argv, json, prints};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -35,67 +35,50 @@ function key_count(n: int) -> int {
 function optional(n: int) -> bool { tag<int?>(n) == tag<null | int>(1) }
 function grouped(n: int) -> bool { tag<int | (string | bool)>(n) == tag<(int | string) | bool>(1) }
 function mixed_numbers(n: int) -> bool { let a: unknown = n; let b: unknown = 1.0; a == b }
+
+interface Shape { function area(self) -> int throws never; }
+class Sq {
+    s: int,
+    implements Shape { function area(self) -> int throws never { self.s } }
+}
+function check(a: unknown, b: unknown) -> string {
+    let m: map<unknown, int> = {};
+    m[a] = 1;
+    m[b] = 2;
+    `${a == b} ${m.length()}`
+}
+function nested_union_order() -> string { check(tag<(int | string)[]>(1), tag<(string | int)[]>(1)) }
+function class_in_its_interface() -> string { check(tag<Sq | Shape>(1), tag<Shape>(1)) }
+function alias_and_body() -> string { check(tag<Rec>(1), tag<int | Rec[]>(1)) }
+function alias_and_alias() -> string { check(tag<Rec>(1), tag<Rec2>(1)) }
+function different() -> string { check(tag<int>(1), tag<string>(1)) }
+function different_unions() -> string { check(tag<int | string>(1), tag<int | bool>(1)) }
+function different_functions() -> string { check(tag<int | string>, tag<int | bool>) }
 "#,
     rows: &[
-        json!("union_order", r#"{"a":1,"b":1}"#, prints("true")).known(
-            WASM_SMALL,
-            prints("false"),
-            "compares type arguments member by member",
-        ),
+        json!("union_order", r#"{"a":1,"b":1}"#, prints("true")),
         json!("union_order", r#"{"a":1,"b":2}"#, prints("false")),
         json!("same_type", r#"{"a":1,"b":1}"#, prints("true")),
-        json!("with_literal", r#"{"n":1}"#, prints("true")).known(
-            WASM_SMALL,
-            prints("false"),
-            "compares type arguments member by member",
-        ),
-        json!("all_variants", r#"{"n":1}"#, prints("true")).known(
-            WASM_SMALL,
-            prints("false"),
-            "compares type arguments member by member",
-        ),
-        json!("both_bools", r#"{"n":1}"#, prints("true")).known(
-            WASM_SMALL,
-            prints("false"),
-            "compares type arguments member by member",
-        ),
-        json!("with_unknown", r#"{"n":1}"#, prints("true")).known(
-            WASM_SMALL,
-            prints("false"),
-            "compares type arguments member by member",
-        ),
-        json!("with_never", r#"{"n":1}"#, prints("true")).known(
-            WASM_SMALL,
-            prints("false"),
-            "compares type arguments member by member",
-        ),
-        json!("parameter_name", r#"{"n":1}"#, prints("true")).known(
-            WASM_SMALL,
-            prints("false"),
-            "compares type arguments member by member",
-        ),
-        json!("recursive", r#"{"n":1}"#, prints("true")).known(
-            WASM_SMALL,
-            prints("false"),
-            "compares type arguments member by member",
-        ),
-        json!("in_list", r#"{"n":1}"#, prints("true")).known(
-            WASM_SMALL,
-            prints("false"),
-            "compares type arguments member by member",
-        ),
-        json!("function_values", r#"{"n":1}"#, prints("true")).known(
-            WASM_SMALL,
-            prints("false"),
-            "compares type arguments member by member",
-        ),
-        json!("key_count", r#"{"n":1}"#, prints("1")).known(
-            WASM_SMALL,
-            prints("2"),
-            "compares type arguments member by member",
-        ),
+        json!("with_literal", r#"{"n":1}"#, prints("true")),
+        json!("all_variants", r#"{"n":1}"#, prints("true")),
+        json!("both_bools", r#"{"n":1}"#, prints("true")),
+        json!("with_unknown", r#"{"n":1}"#, prints("true")),
+        json!("with_never", r#"{"n":1}"#, prints("true")),
+        json!("parameter_name", r#"{"n":1}"#, prints("true")),
+        json!("recursive", r#"{"n":1}"#, prints("true")),
+        json!("in_list", r#"{"n":1}"#, prints("true")),
+        json!("function_values", r#"{"n":1}"#, prints("true")),
+        json!("key_count", r#"{"n":1}"#, prints("1")),
         json!("optional", r#"{"n":1}"#, prints("true")),
         json!("grouped", r#"{"n":1}"#, prints("true")),
         json!("mixed_numbers", r#"{"n":1}"#, prints("false")),
+        // Whether two values are equal, and how many map entries they make.
+        argv("nested_union_order", &[], prints("true 1")),
+        argv("class_in_its_interface", &[], prints("true 1")),
+        argv("alias_and_body", &[], prints("true 1")),
+        argv("alias_and_alias", &[], prints("true 1")),
+        argv("different", &[], prints("false 2")),
+        argv("different_unions", &[], prints("false 2")),
+        argv("different_functions", &[], prints("false 2")),
     ],
 };

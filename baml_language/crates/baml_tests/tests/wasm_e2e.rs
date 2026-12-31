@@ -35,6 +35,8 @@ use baml_tests::engine::TestDbExt;
 mod corpus_suites;
 #[path = "common/e2e.rs"]
 mod e2e;
+#[path = "common/net_peer.rs"]
+mod net_peer;
 use e2e::{corpus_suite, decode_and_link, find_root_func, serialize_world_and_drop_db};
 
 const LOADER_MJS: &str = include_str!("../../bex2_wasm/js/loader.mjs");
@@ -571,6 +573,56 @@ function main_test() -> string {
         "unexpected Response.new_streaming error: {}",
         parts[2]
     );
+}
+
+/// A peer that sends more than the heap holds is an error to catch, not the
+/// end of the program.
+#[test]
+fn e2e_wasm_oversized_payloads_are_catchable() {
+    if !wasm_e2e_ready("oversized_payloads") {
+        return;
+    }
+    let src = r#"
+function http_body(addr: string) -> string {
+    let resp = baml.http.fetch(`http://${addr}/big/70000000`);
+    let size = resp.bytes().length();
+    `read ${size}`
+}
+
+function ws_message(addr: string) -> string {
+    let socket = baml.ws.connect(`ws://${addr}/ws/big/70000000`, { });
+    match (socket.next()) {
+        let text: string => `read ${text.length()}`,
+        _ => "not text",
+    }
+}
+
+function main_test() -> string {
+    let addr = baml.env.get("PEER_ADDR") ?? "";
+    let body = http_body(addr) catch (e) { let io: baml.errors.Io => io.message, _ => "other" };
+    let message = ws_message(addr) catch (e) { let io: baml.errors.Io => io.message, _ => "other" };
+    `${body}|${message}|still running`
+}
+"#;
+    let serialized = {
+        let mut db = ProjectDatabase::new();
+        let app = db.workspace(Path::new("/wasm-oversized-payloads"));
+        db.file("main.baml", src);
+        serialize_world_and_drop_db(db, app)
+    };
+    let program = decode_and_link(&serialized, OptLevel::Two);
+    let addr = net_peer::NetPeer::start().addr.to_string();
+    let out = compile_link_and_run_wasm(
+        "oversized_payloads",
+        &program,
+        "main_test",
+        &[("PEER_ADDR", &addr)],
+    );
+    let parts: Vec<&str> = out.split('|').collect();
+    assert_eq!(parts.len(), 3, "unexpected output: {out}");
+    assert!(parts[0].contains("fit in the heap"), "{out}");
+    assert!(parts[1].contains("Message too long"), "{out}");
+    assert_eq!(parts[2], "still running");
 }
 
 #[test]

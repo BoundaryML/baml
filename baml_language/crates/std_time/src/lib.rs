@@ -106,87 +106,96 @@ fn parse_zoned_datetime_parts(full: &str) -> Result<(i128, Option<i64>, Option<S
     Ok((datetime.unix_timestamp_nanos(), offset_opt, iana_opt))
 }
 
-trait TimePlatform {
-    fn system_timezone_name()
-    -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>;
-
-    fn wall_clock_nanos() -> NumBigInt;
+/// Follows links from an absolute path that does not itself name a zone, such as
+/// `/etc/localtime`. The wasm target cannot, so there such a path is an error.
+fn linked_zone_path(setting: &str) -> Option<String> {
+    if cfg!(target_family = "wasm") || !setting.starts_with('/') || setting.contains("zoneinfo/") {
+        return None;
+    }
+    let target = std::fs::canonicalize(setting).ok()?;
+    target.into_os_string().into_string().ok()
 }
 
+/// The rules of the timezone called `name`. They come from the data compiled
+/// into this crate and never from the system, so that a program gives the same
+/// answer on every machine and target.
+fn zone_rules(name: &str) -> Result<jiff::tz::TimeZone, jiff::Error> {
+    static BUNDLED: std::sync::LazyLock<jiff::tz::TimeZoneDatabase> =
+        std::sync::LazyLock::new(jiff::tz::TimeZoneDatabase::bundled);
+    BUNDLED.get(name)
+}
+
+/// Resolves a timezone setting to its IANA name, or `None` if it does not name a
+/// known zone. A setting is a name or a path containing `zoneinfo/<name>`.
+fn zone_name(setting: &str) -> Option<String> {
+    let link = linked_zone_path(setting);
+    let setting = link.as_deref().unwrap_or(setting);
+    let name = setting
+        .rfind("zoneinfo/")
+        .map_or(setting, |at| &setting[at + "zoneinfo/".len()..]);
+    let tz = zone_rules(name).ok()?;
+    if tz.is_unknown() {
+        return None;
+    }
+    tz.iana_name().map(str::to_owned)
+}
+
+/// Resolves the value of the `TZ` variable: empty means UTC, a leading `:` is
+/// ignored, and `/etc/localtime` means the system's own setting. A value without
+/// an IANA name, such as the POSIX rule `EST5EDT,M3.2.0,M11.1.0`, is an error.
+fn zone_from_tz_variable(
+    value: Vec<u8>,
+    system: impl FnOnce() -> Option<String>,
+) -> Result<String, String> {
+    let value =
+        String::from_utf8(value).map_err(|_| "the TZ variable is not valid UTF-8".to_owned())?;
+    match value.strip_prefix(':').unwrap_or(&value) {
+        _ if value.is_empty() => Some("UTC".to_owned()),
+        "/etc/localtime" => system(),
+        setting => zone_name(setting),
+    }
+    .ok_or_else(|| format!("TZ={value:?} does not name an IANA timezone"))
+}
+
+/// The IANA name of the timezone the system is configured for, ignoring `TZ`.
 #[cfg(not(target_family = "wasm"))]
-type Platform = os::Os;
+fn configured_zone() -> Option<String> {
+    let tz = jiff::tz::TimeZone::try_system().ok()?;
+    zone_name(tz.iana_name()?)
+}
+
 #[cfg(target_family = "wasm")]
-type Platform = web::Web;
+fn configured_zone() -> Option<String> {
+    use baml_native_rt::host::{HostFact, host_fact};
+    zone_name(&host_fact(HostFact::Timezone)?)
+}
 
 #[cfg(not(target_family = "wasm"))]
-mod os {
+fn wall_clock_nanos() -> NumBigInt {
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    use num_bigint::BigInt as NumBigInt;
-
-    use super::{TimePlatform, io_err};
-
-    pub(crate) struct Os;
-
-    impl TimePlatform for Os {
-        fn system_timezone_name()
-        -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-            jiff::tz::TimeZone::system()
-                .iana_name()
-                .map(str::to_owned)
-                .ok_or_else(|| io_err("could not determine the system's IANA timezone"))
-        }
-
-        fn wall_clock_nanos() -> NumBigInt {
-            match SystemTime::now().duration_since(UNIX_EPOCH) {
-                Ok(duration) => NumBigInt::from(duration.as_nanos()),
-                Err(err) => -NumBigInt::from(err.duration().as_nanos()),
-            }
-        }
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => NumBigInt::from(duration.as_nanos()),
+        Err(err) => -NumBigInt::from(err.duration().as_nanos()),
     }
 }
 
-/// On wasm, the wall clock comes from `Date.now()` (`wall_time_ns`) and the
-/// system timezone comes from the host's `TZ` variable (set by the loader from
-/// `Intl.DateTimeFormat().resolvedOptions().timeZone`), validated against
-/// `jiff`'s IANA database with a `"UTC"` fallback when unset or unrecognized.
-#[cfg(any(target_family = "wasm", test))]
-#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-mod web {
-    use num_bigint::BigInt as NumBigInt;
-
-    use super::{TimePlatform, io_err};
-
-    pub(crate) struct Web;
-
-    impl TimePlatform for Web {
-        fn system_timezone_name()
-        -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-            let value = baml_native_rt::host::env_get("TZ").map_err(|e| io_err(e.to_string()))?;
-            Ok(timezone_from_host_value(value))
-        }
-
-        fn wall_clock_nanos() -> NumBigInt {
-            NumBigInt::from(baml_native_rt::host::wall_time_ns())
-        }
-    }
-
-    pub(crate) fn timezone_from_host_value(value: Option<Vec<u8>>) -> String {
-        value
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .filter(|name| !name.is_empty() && jiff::tz::TimeZone::get(name).is_ok())
-            .unwrap_or_else(|| "UTC".to_owned())
-    }
+#[cfg(target_family = "wasm")]
+fn wall_clock_nanos() -> NumBigInt {
+    NumBigInt::from(baml_native_rt::host::wall_time_ns())
 }
 
 impl crate::bindings::time::Rust for Natives {
     async fn system_timezone()
     -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        Platform::system_timezone_name()
+        match baml_native_rt::host::process_env("TZ").map_err(|e| io_err(e.to_string()))? {
+            Some(value) => zone_from_tz_variable(value, configured_zone).map_err(io_err),
+            None => configured_zone()
+                .ok_or_else(|| io_err("could not determine the system's IANA timezone")),
+        }
     }
 
     async fn _tz_offset_at(timezone: String, at_ns: crate::bindings::__rt::BigInt) -> Option<i64> {
-        let tz = jiff::tz::TimeZone::get(&timezone).ok()?;
+        let tz = zone_rules(&timezone).ok()?;
         let at_ns = from_rt_bigint(&at_ns);
         let offset = tz.to_offset(saturating_timestamp(&at_ns));
         Some(i64::from(offset.seconds()) * NANOS_PER_SECOND)
@@ -200,7 +209,7 @@ impl crate::bindings::time::Rust for Natives {
         Option<crate::bindings::__rt::BigInt>,
         crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
     > {
-        let Ok(tz) = jiff::tz::TimeZone::get(&timezone) else {
+        let Ok(tz) = zone_rules(&timezone) else {
             return Ok(None);
         };
         let civil_ns = from_rt_bigint(&civil_ns);
@@ -228,7 +237,7 @@ impl crate::bindings::time::Rust for Natives {
 
 impl crate::bindings::time::Instant::Rust for Natives {
     async fn now() -> crate::bindings::time::Instant::Owned {
-        let nanos = Platform::wall_clock_nanos();
+        let nanos = wall_clock_nanos();
         crate::bindings::time::Instant::Owned {
             _nanoseconds: to_rt_bigint(&nanos),
         }
@@ -333,5 +342,81 @@ mod tests {
             to_rt_bigint(&NumBigInt::ZERO),
         ));
         assert_eq!(utc_off, Some(0));
+    }
+
+    #[test]
+    fn tz_variable_names_a_zone_or_fails() {
+        let zone = |value: &[u8]| {
+            crate::zone_from_tz_variable(value.to_vec(), || Some("Asia/Tokyo".to_owned())).ok()
+        };
+        let new_york = Some("America/New_York".to_owned());
+        assert_eq!(zone(b"America/New_York"), new_york);
+        assert_eq!(zone(b":America/New_York"), new_york);
+        assert_eq!(zone(b"america/new_york"), new_york);
+        assert_eq!(zone(b"/usr/share/zoneinfo/America/New_York"), new_york);
+        assert_eq!(zone(b":/etc/localtime").as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(zone(b"").as_deref(), Some("UTC"));
+        for bad in [
+            &b"Not/AZone"[..],
+            b":",
+            b"EST5EDT,M3.2.0,M11.1.0",
+            b"Etc/Unknown",
+            b"\xff",
+        ] {
+            assert_eq!(zone(bad), None, "{}", String::from_utf8_lossy(bad));
+        }
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir().join(format!("baml-tz-{}", std::process::id()));
+            let link = dir.join("link");
+            std::fs::create_dir_all(dir.join("zoneinfo/Asia/Tokyo")).unwrap();
+            std::os::unix::fs::symlink(dir.join("zoneinfo/Asia/Tokyo"), &link).unwrap();
+            let found = zone(link.to_str().unwrap().as_bytes());
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(found.as_deref(), Some("Asia/Tokyo"));
+        }
+    }
+
+    /// Runs itself again with a system database that claims Vancouver is on UTC.
+    #[cfg(unix)]
+    #[test]
+    fn zone_rules_ignore_the_system_database() {
+        const CHILD: &str = "BAML_TEST_ZONE_RULES_CHILD";
+        let offset_hours = |name: &str| {
+            let at: jiff::Timestamp = "2026-12-15T12:00:00Z".parse().unwrap();
+            crate::zone_rules(name).unwrap().to_offset(at).seconds() / 3600
+        };
+        // Both zones changed their rules in 2026.
+        assert_eq!(offset_hours("America/Vancouver"), -7);
+        assert_eq!(offset_hours("Africa/Casablanca"), 0);
+        if std::env::var_os(CHILD).is_some() {
+            // The substitute is really in use.
+            let system = jiff::tz::TimeZone::get("America/Vancouver").unwrap();
+            assert_eq!(system.to_offset(jiff::Timestamp::UNIX_EPOCH).seconds(), 0);
+            return;
+        }
+
+        let mut block = b"TZif2".to_vec();
+        block.extend([0; 15]);
+        for count in [0_u32, 0, 0, 0, 1, 4] {
+            block.extend(count.to_be_bytes());
+        }
+        block.extend(b"\0\0\0\0\0\0UTC\0");
+        let dir = std::env::temp_dir().join(format!("baml-tzdir-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("America")).unwrap();
+        let file = [&block[..], &block[..], b"\nUTC0\n"].concat();
+        std::fs::write(dir.join("America/Vancouver"), file).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::zone_rules_ignore_the_system_database"])
+            .env(CHILD, "1")
+            .env("TZDIR", &dir)
+            .output();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let out = out.unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
     }
 }

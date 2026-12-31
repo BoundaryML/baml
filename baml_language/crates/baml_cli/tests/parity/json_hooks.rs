@@ -1,10 +1,15 @@
-//! Results whose classes write their own JSON. A program like this always gets
-//! the full codec, so both wasm builds run the same code.
+//! Results whose classes write their own JSON or flatten a map into it. A
+//! program like this always gets the full codec, so both wasm builds run the same code.
 
 use crate::{Program, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
+@baml.json.OmitNulls
+class FlatOmit { k: int?, @baml.json.Flatten rest: map<string, baml.json.json> }
+function flat_omit() -> FlatOmit { FlatOmit { k: null, rest: { "k": 2 } } }
+class Flat { id: int, @baml.json.Flatten rest: map<string, baml.json.json>, other: int? }
+function flat(key: string) -> Flat { let rest: map<string, baml.json.json> = {}; rest[key] = 2; Flat { id: 1, rest: rest, other: null } }
 class Id {
     v: int
     implements baml.ToJson {
@@ -55,6 +60,12 @@ function throw_one() -> int { throw [Shown { v: 1 }] }
 function throw_two() -> int { throw [Shown { v: 1 }, Shown { v: 2 }] }
 "#,
     rows: &[
+        json!("flat", r#"{"key":"x"}"#, prints(r#"{"id":1,"x":2,"other":null}"#)),
+        // A declared field wins over a flattened map, on either side of it.
+        json!("flat", r#"{"key":"id"}"#, prints(r#"{"id":1,"other":null}"#)),
+        json!("flat", r#"{"key":"other"}"#, prints(r#"{"id":1,"other":null}"#)),
+        // Unless the field is left out.
+        json!("flat_omit", r#"{}"#, prints(r#"{"k":2}"#)),
         json!("one", "{}", prints(r#""id-1""#)),
         json!("two", "{}", prints(r#"["id-1","id-2"]"#)),
         json!("nested", "{}", prints(r#"{"id":"id-3","n":4}"#)),

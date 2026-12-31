@@ -15,10 +15,9 @@ pub struct Natives;
 type IoResult<T> = Result<T, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>;
 
 trait SysPlatform {
-    fn pid() -> i64;
-    async fn current_dir() -> IoResult<String>;
+    /// The process id, or `None` where there is no process.
+    fn pid() -> Option<i64>;
     fn current_exe() -> IoResult<String>;
-    fn home_dir() -> IoResult<Option<String>>;
     fn platform() -> String;
     fn host_info() -> crate::bindings::sys::HostInfo::Owned;
 }
@@ -37,6 +36,29 @@ fn io_err(
     .into()
 }
 
+#[cfg(not(test))]
+fn host_unavailable<'s>(
+    gc: &mut crate::bindings::__rt::Gc<'s>,
+    resource: &str,
+    message: &str,
+) -> crate::bindings::Panic<'s> {
+    let resource = gc.alloc_str(resource);
+    let message = gc.alloc_str(message);
+    crate::bindings::Panic::HostUnavailable(crate::bindings::panics::HostUnavailable::alloc(
+        gc, resource, message,
+    ))
+}
+
+/// Unit tests have no program, so there is no BAML class to allocate.
+#[cfg(test)]
+fn host_unavailable<'s>(
+    _gc: &mut crate::bindings::__rt::Gc<'s>,
+    resource: &str,
+    message: &str,
+) -> crate::bindings::Panic<'s> {
+    panic!("{resource}: {message}")
+}
+
 impl crate::bindings::sys::Rust for Natives {
     fn argv<'s>(
         gc: &mut crate::bindings::__rt::Gc<'s>,
@@ -45,17 +67,7 @@ impl crate::bindings::sys::Rust for Natives {
         crate::bindings::Panic<'s>,
     > {
         if let Err(message) = baml_native_rt::sysop::require(baml_native_rt::sysop::ARGS, "args") {
-            #[cfg(not(test))]
-            {
-                let resource = gc.alloc_str("args");
-                let msg = gc.alloc_str(&message);
-                let err = crate::bindings::panics::HostUnavailable::alloc(gc, resource, msg);
-                return Err(crate::bindings::Panic::HostUnavailable(err));
-            }
-            #[cfg(test)]
-            {
-                panic!("{message}");
-            }
+            return Err(host_unavailable(gc, "args", &message));
         }
         let args = gc.argv();
         let mut builder = gc.array_builder(args.len());
@@ -69,13 +81,26 @@ impl crate::bindings::sys::Rust for Natives {
         Ok(builder.finish())
     }
 
-    async fn pid() -> i64 {
-        Platform::pid()
+    fn pid<'s>(gc: &mut crate::bindings::__rt::Gc<'s>) -> Result<i64, crate::bindings::Panic<'s>> {
+        Platform::pid().ok_or_else(|| {
+            host_unavailable(gc, "process", "baml.sys.pid: this host has no process id")
+        })
     }
 
     async fn current_dir()
     -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        Platform::current_dir().await
+        baml_native_rt::host::current_dir().await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::Unsupported {
+                crate::bindings::OwnedThrow::Panic(crate::bindings::OwnedPanic::HostUnavailable(
+                    crate::bindings::panics::HostUnavailable::Owned {
+                        resource: "filesystem".to_string(),
+                        message: format!("baml.sys.current_dir: {e}"),
+                    },
+                ))
+            } else {
+                io_err(format!("Failed to get current_dir: {e}"))
+            }
+        })
     }
 
     async fn current_exe()
@@ -85,7 +110,7 @@ impl crate::bindings::sys::Rust for Natives {
 
     async fn home_dir()
     -> Result<Option<String>, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        Platform::home_dir()
+        baml_native_rt::host::home_dir().map_err(|e| io_err(e.to_string()))
     }
 
     async fn platform() -> String {
@@ -108,45 +133,23 @@ impl crate::bindings::sys::Rust for Natives {
 /// Host queries answered by the operating system.
 #[cfg(not(target_family = "wasm"))]
 mod os {
-    use std::{
-        io::IsTerminal as _,
-        path::{Path, PathBuf},
-    };
+    use std::io::IsTerminal as _;
 
     use super::{IoResult, SysPlatform, io_err};
 
     pub(crate) struct Os;
 
-    fn path_to_string(path: impl AsRef<Path>) -> IoResult<String> {
-        path.as_ref()
-            .to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| io_err("Path is not valid UTF-8"))
-    }
-
     impl SysPlatform for Os {
-        fn pid() -> i64 {
-            i64::from(std::process::id())
-        }
-
-        #[allow(clippy::unused_async)]
-        async fn current_dir() -> IoResult<String> {
-            let dir = std::env::current_dir()
-                .map_err(|e| io_err(format!("Failed to get current_dir: {e}")))?;
-            path_to_string(dir)
+        fn pid() -> Option<i64> {
+            Some(i64::from(std::process::id()))
         }
 
         fn current_exe() -> IoResult<String> {
             let exe = std::env::current_exe()
                 .map_err(|e| io_err(format!("Failed to get current_exe: {e}")))?;
-            path_to_string(exe)
-        }
-
-        fn home_dir() -> IoResult<Option<String>> {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(|p| path_to_string(PathBuf::from(p)))
-                .transpose()
+            exe.into_os_string()
+                .into_string()
+                .map_err(|_| io_err("Path is not valid UTF-8"))
         }
 
         fn platform() -> String {
@@ -167,12 +170,11 @@ mod os {
     }
 }
 
-/// Host queries on wasm. There is no process: `pid` is 0, `current_dir` asks
-/// the host filesystem provider (`fs_proto::CWD`), `home_dir` reads `HOME` /
-/// `USERPROFILE` through `env_get`, and `current_exe` fails.
-#[cfg(any(target_family = "wasm", test))]
+/// Host queries on wasm. The embedder supplies the process id and whether
+/// standard error is a terminal; there is no executable of the program's own.
+#[cfg(target_family = "wasm")]
 mod web {
-    use baml_native_rt::host::{self, Status, fs_proto};
+    use baml_native_rt::host::{HostFact, host_fact};
 
     use super::{IoResult, SysPlatform, io_err};
 
@@ -182,50 +184,14 @@ mod web {
     pub(crate) struct Web;
 
     impl SysPlatform for Web {
-        fn pid() -> i64 {
-            0
-        }
-
-        async fn current_dir() -> IoResult<String> {
-            let Some(mut op) = host::fs_op(fs_proto::CWD, &[]) else {
-                return Err(crate::bindings::OwnedThrow::Panic(
-                    crate::bindings::OwnedPanic::HostUnavailable(
-                        crate::bindings::panics::HostUnavailable::Owned {
-                            resource: "filesystem".to_string(),
-                            message:
-                                "baml.sys.current_dir is not available without a host filesystem provider"
-                                    .to_string(),
-                        },
-                    ),
-                ));
-            };
-            let Some(msg) = op.next_message().await else {
-                return Err(io_err("Failed to get current_dir: host closed operation"));
-            };
-            match msg.status {
-                Status::End => {
-                    String::from_utf8(msg.data).map_err(|_| io_err("Path is not valid UTF-8"))
-                }
-                Status::Error | Status::Timeout | Status::Data => {
-                    let (_, detail) = fs_proto::decode_error(&msg.data);
-                    Err(io_err(format!("Failed to get current_dir: {detail}")))
-                }
-            }
+        fn pid() -> Option<i64> {
+            host_fact(HostFact::Pid)?.parse().ok()
         }
 
         fn current_exe() -> IoResult<String> {
             Err(io_err(
                 "Failed to get current_exe: not available in the WebAssembly runtime",
             ))
-        }
-
-        fn home_dir() -> IoResult<Option<String>> {
-            let raw = match host::env_get("HOME").map_err(|e| io_err(e.to_string()))? {
-                Some(bytes) => Some(bytes),
-                None => host::env_get("USERPROFILE").map_err(|e| io_err(e.to_string()))?,
-            };
-            raw.map(|bytes| String::from_utf8(bytes).map_err(|_| io_err("Path is not valid UTF-8")))
-                .transpose()
         }
 
         fn platform() -> String {
@@ -237,7 +203,7 @@ mod web {
                 platform: PLATFORM.to_string(),
                 architecture: "wasm32".to_string(),
                 cpu_count: 1,
-                stderr_is_terminal: false,
+                stderr_is_terminal: host_fact(HostFact::StderrIsTerminal).as_deref() == Some("1"),
             }
         }
     }
@@ -277,9 +243,22 @@ mod tests {
         gc.to_owned::<Vec<String>>(&arr)
     }
 
+    fn call_sys_pid(worker: &mut OSWorker) -> i64 {
+        let ctx = ptr::from_mut(worker).cast::<BamlCtx>();
+        let mut gc = unsafe { __glue::enter_gc(ctx) };
+        Natives::pid(&mut gc).expect("a native process has an id")
+    }
+
     #[test]
     fn sys_host_queries_succeed() {
-        assert!(block_on_ready(Natives::pid()) > 0);
+        let mut worker = OSWorker::new(Runtime::new(0, StackMaps::empty(), ptr::null()));
+        assert_eq!(call_sys_pid(&mut worker), i64::from(std::process::id()));
+        assert_eq!(
+            block_on_ready(Natives::home_dir()).unwrap(),
+            std::env::var("HOME")
+                .ok()
+                .or_else(|| std::env::var("USERPROFILE").ok()),
+        );
         assert_eq!(block_on_ready(Natives::platform()), std::env::consts::OS);
         assert!(!block_on_ready(Natives::current_dir()).unwrap().is_empty());
         assert!(!block_on_ready(Natives::current_exe()).unwrap().is_empty());
@@ -288,34 +267,6 @@ mod tests {
         assert_eq!(info.platform, std::env::consts::OS);
         assert_eq!(info.architecture, std::env::consts::ARCH);
         assert!(info.cpu_count >= 1);
-    }
-
-    #[test]
-    fn web_host_queries() {
-        use crate::{SysPlatform as _, web::Web};
-
-        assert_eq!(Web::pid(), 0);
-        // Without a filesystem provider installed, `Web::current_dir` returns HostUnavailable.
-        assert!(matches!(
-            block_on_ready(Web::current_dir()),
-            Err(crate::bindings::OwnedThrow::Panic(
-                crate::bindings::OwnedPanic::HostUnavailable(_)
-            ))
-        ));
-        assert!(Web::current_exe().is_err());
-        assert_eq!(
-            Web::home_dir().unwrap(),
-            std::env::var("HOME")
-                .ok()
-                .or_else(|| std::env::var("USERPROFILE").ok()),
-            "home_dir reads HOME/USERPROFILE through the host"
-        );
-        assert_eq!(Web::platform(), "wasm");
-        let info = Web::host_info();
-        assert_eq!(info.platform, "wasm");
-        assert_eq!(info.architecture, "wasm32");
-        assert_eq!(info.cpu_count, 1);
-        assert!(!info.stderr_is_terminal);
     }
 
     #[test]

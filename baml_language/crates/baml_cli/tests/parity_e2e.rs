@@ -4,7 +4,7 @@
 //! | build        | command             | JSON codec at the program's boundary   |
 //! |--------------|---------------------|----------------------------------------|
 //! | `Native`     | `baml build`        | the full one                           |
-//! | `WasmSmall`  | `baml build --wasm` | the small one (`embed_json.rs`)        |
+//! | `WasmSmall`  | `baml build --wasm` | the small one                          |
 //! | `WasmFull`   | `baml build --wasm` | the full one, forced by a custom hook  |
 //!
 //! A wasm program links the full codec as soon as anything in it has a custom
@@ -58,6 +58,9 @@ mod common;
 #[path = "common/native.rs"]
 mod native;
 
+#[path = "../../baml_tests/tests/common/net_peer.rs"]
+mod net_peer;
+
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -99,13 +102,15 @@ batches! {
     /// How uncaught values are shown, one of them a type.
     display: WASM { display }
 
-    /// Alone, because `is` checks and `baml.reflect` anywhere in the build make
-    /// wasm link the canonical type comparison, which hides bugs.
+    /// Alone, so that wasm has to link the type comparison for equality, not for
+    /// `is` checks or `baml.reflect` elsewhere in the build.
     types: WASM { type_equality }
 
     /// Programs that link the full codec by themselves: they have custom JSON
     /// hooks, or use library types that do, such as those of `baml.fs`.
-    host: WASM_FULL { archives, deadlocks, files, json_hooks, process_io }
+    host: WASM_FULL {
+        archives, deadlocks, files, json_hooks, network, process_io, type_values, unix_paths, zones_and_clocks,
+    }
 }
 
 /// Batches of the programs in `tests/parity/saved_output/`. Each has one
@@ -481,6 +486,7 @@ fn run(program: &[PathBuf], row: &Row) -> Ran {
         .args(row.args)
         .env_remove("TZ")
         .envs(row.env.iter().copied())
+        .envs(parity::network::servers())
         .env("BAML_TELEMETRY", "off")
         .current_dir(cwd.path())
         .stdin(Stdio::piped())
@@ -549,6 +555,15 @@ fn problem(row: &Row, build: Build, ran: &Ran) -> Option<String> {
     ))
 }
 
+/// Whether a native program stopped at a part of the scheduler that is a stub on
+/// this target: on Windows, nothing can wait yet (`bex2_scheduler::switch`), so
+/// calls that read files or the environment cannot run there.
+fn unsupported(build: Build, ran: &Ran) -> bool {
+    cfg!(windows)
+        && build == Build::Native
+        && ran.stderr.contains("not yet implemented on this target")
+}
+
 fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
     if !wasm_ready(name) {
         return;
@@ -602,6 +617,13 @@ fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
                     let ran = run(command, row);
                     if print {
                         eprintln!("{} {:?} on {build:?}: {ran}", row.function, row.args);
+                    }
+                    if unsupported(*build, &ran) {
+                        eprintln!(
+                            "not checked: {} {:?} on {build:?} needs what this target lacks",
+                            row.function, row.args
+                        );
+                        continue;
                     }
                     if let Some(problem) = problem(row, *build, &ran) {
                         problems.lock().unwrap().push((index, problem));

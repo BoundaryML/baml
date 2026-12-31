@@ -30,7 +30,7 @@ use crate::{
     },
     json_encode::write_twos_comp_decimal,
     json_text::{Num, Scanner, decimal_limbs},
-    ops::{MAX_RECURSION_DEPTH, array_push, map_set_decoded, substitute_template_ty},
+    ops::{MAX_RECURSION_DEPTH, array_push, map_set_decoded, substitute_field_ty},
 };
 
 pub(crate) type Ty = RealizedTy<TypeHead>;
@@ -287,7 +287,7 @@ pub(crate) fn field_type<'a>(
     }
     match <&Ty>::try_from(template) {
         Ok(closed) => Cow::Borrowed(closed),
-        Err(_) => Cow::Owned(substitute_template_ty(w, template, type_args)),
+        Err(_) => Cow::Owned(substitute_field_ty(w, template, type_args)),
     }
 }
 
