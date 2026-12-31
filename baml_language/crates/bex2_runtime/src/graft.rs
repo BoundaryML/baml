@@ -22,7 +22,7 @@ use baml_type::{Name, RealizedTy, TyTemplate, TyTemplateInterface};
 use bex2_abi::ScionArch;
 use bex2_abi::{
     DependencyItemKind, HostSymbol, ImageAddress, ImageDependency, ImageTarget, OSWorker, Runtime,
-    RuntimeAbi, Scion, ScionCode,
+    RuntimeAbi, Scion, ScionCode, UnitDiagnostic,
 };
 use bex2_heap::{ArenaCapacity, PackageArenaBuilder, StackMaps};
 use bex2_heap_types::{
@@ -33,7 +33,6 @@ use bex2_heap_types::{
 
 use crate::{
     dynamic::{ScionEntry, ScionIds},
-    runtime_compile::CompileDiagnostic,
     runtime_symbols::runtime_symbol_address,
     static_materialize::MaterializedProgram,
     type_build::build_ty_template,
@@ -122,7 +121,7 @@ pub struct PreparedScion {
     templates: Box<[Option<TyTemplate<TypeHead>>]>,
     interface_assoc_names: HashMap<usize, Box<[Name]>>,
     interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>>,
-    diagnostics: Box<[CompileDiagnostic]>,
+    diagnostics: Box<[UnitDiagnostic]>,
     pub ro_base: u64,
     pub data_base: u64,
     pub wasm_table_base: u32,
@@ -544,13 +543,7 @@ pub unsafe fn prepare_scion(
         .map(Some)
         .collect::<Vec<_>>()
         .into_boxed_slice();
-    let diagnostics: Box<[CompileDiagnostic]> = scion
-        .diagnostics
-        .iter()
-        .cloned()
-        .map(CompileDiagnostic::from)
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
+    let diagnostics = scion.diagnostics.clone().into_boxed_slice();
     Ok(PreparedScion {
         package_id,
         arena: Some(arena),

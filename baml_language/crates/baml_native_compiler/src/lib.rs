@@ -75,7 +75,7 @@ mod c_abi {
         out_len: *mut usize,
     ) -> i32 {
         if req_ptr.is_null() || out_ptr.is_null() || out_len.is_null() {
-            return -1;
+            return -2;
         }
         // SAFETY: caller guarantees `req_ptr` is readable for `req_len` bytes.
         let slice = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
@@ -100,18 +100,18 @@ mod c_abi {
                 }
             };
         let Ok(bytes) = borsh::to_vec(&resp) else {
-            return -1;
+            return -2;
         };
         if bytes.is_empty() {
-            return -1;
+            return -2;
         }
         let Ok(layout) = Layout::from_size_align(bytes.len(), 1) else {
-            return -1;
+            return -2;
         };
         // SAFETY: `bytes.len() > 0` and alignment is 1.
         let dst = unsafe { alloc(layout) };
         if dst.is_null() {
-            return -1;
+            return -2;
         }
         // SAFETY: `dst` is freshly allocated with size `bytes.len()`, and `out_ptr`/`out_len`
         // are valid writable pointers checked non-null above.

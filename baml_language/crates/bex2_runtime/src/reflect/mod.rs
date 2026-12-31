@@ -156,27 +156,24 @@ fn reflect_class_ty(w: &mut OSWorker, name: &str) -> ThinPtr<TypeObject> {
     }
 }
 
-fn alloc_span_val(w: &mut OSWorker, sp: &crate::runtime_compile::CompileSpan) -> Value {
+fn alloc_span_val(w: &mut OSWorker, file: Option<&str>, start: u32, end: u32) -> Value {
     let Some(span_cls) = program_of(w).and_then(|p| p.find_reflect_class("", "Span")) else {
         return Value::NULL;
     };
     let mark = w.root_mark();
-    let file_v = match sp.file.as_deref() {
+    let file_v = match file {
         Some(f) => w.alloc_string_val(f),
         None => Value::NULL,
     };
     let r_file = w.push_root(file_v);
-    let start_v = Value::int(i64::try_from(sp.start).unwrap_or(i64::MAX));
-    let end_v = Value::int(i64::try_from(sp.end).unwrap_or(i64::MAX));
+    let start_v = Value::int(i64::from(start));
+    let end_v = Value::int(i64::from(end));
     let inst = alloc_instance_with_fields(w, span_cls, &[], &[w.get_root(r_file), start_v, end_v]);
     w.pop_roots_to(mark);
     inst
 }
 
-fn alloc_highlights_array(
-    w: &mut OSWorker,
-    highlights: &[crate::runtime_compile::CompileDiagnosticHighlight],
-) -> Value {
+fn alloc_highlights_array(w: &mut OSWorker, highlights: &[bex2_abi::DiagnosticHighlight]) -> Value {
     let mark = w.root_mark();
     let hl_ty = reflect_class_ty(w, "DiagnosticHighlight");
     let arr = w.alloc_array_val(highlights.len(), hl_ty);
@@ -204,7 +201,7 @@ fn alloc_highlights_array(
 
 fn alloc_annotations_array(
     w: &mut OSWorker,
-    annotations: &[crate::runtime_compile::CompileDiagnosticAnnotation],
+    annotations: &[bex2_abi::DiagnosticAnnotation],
 ) -> Value {
     let mark = w.root_mark();
     let ann_ty = reflect_class_ty(w, "DiagnosticAnnotation");
@@ -215,7 +212,7 @@ fn alloc_annotations_array(
     {
         for a in annotations {
             let inner = w.root_mark();
-            let span_v = alloc_span_val(w, &a.span);
+            let span_v = alloc_span_val(w, a.file.as_deref(), a.start, a.end);
             let r_span = w.push_root(span_v);
             let msg_v = match a.message.as_deref() {
                 Some(m) => w.alloc_string_val(m),
@@ -248,7 +245,7 @@ fn alloc_annotations_array(
 
 fn alloc_related_info_array(
     w: &mut OSWorker,
-    related: &[crate::runtime_compile::CompileDiagnosticRelatedInfo],
+    related: &[bex2_abi::DiagnosticRelatedInfo],
 ) -> Value {
     let mark = w.root_mark();
     let rel_ty = reflect_class_ty(w, "DiagnosticRelatedInfo");
@@ -259,7 +256,7 @@ fn alloc_related_info_array(
     {
         for r in related {
             let inner = w.root_mark();
-            let span_v = alloc_span_val(w, &r.span);
+            let span_v = alloc_span_val(w, r.file.as_deref(), r.start, r.end);
             let r_span = w.push_root(span_v);
             let msg_v = w.alloc_string_val(&r.message);
             let r_msg = w.push_root(msg_v);
@@ -293,7 +290,7 @@ fn alloc_related_info_array(
 
 pub(crate) fn alloc_diagnostics_array(
     w: &mut OSWorker,
-    diags: &[crate::runtime_compile::CompileDiagnostic],
+    diags: &[bex2_abi::UnitDiagnostic],
 ) -> Value {
     let mark = w.root_mark();
     let diag_ty = reflect_class_ty(w, "Diagnostic");
@@ -306,7 +303,7 @@ pub(crate) fn alloc_diagnostics_array(
             let r_code = w.push_root(code_v);
             let msg_v = w.alloc_string_val(&d.message);
             let r_dmsg = w.push_root(msg_v);
-            let sev_v = w.alloc_string_val(d.severity.as_deref().unwrap_or("error"));
+            let sev_v = w.alloc_string_val(&d.severity.to_string());
             let r_sev = w.push_root(sev_v);
             let headline_v = w.alloc_string_val(d.title.as_deref().unwrap_or(&d.message));
             let r_head = w.push_root(headline_v);
@@ -320,9 +317,9 @@ pub(crate) fn alloc_diagnostics_array(
                 None => Value::NULL,
             };
             let r_primary = w.push_root(primary_v);
-            let span_v = match &d.span {
-                Some(sp) => alloc_span_val(w, sp),
-                None => Value::NULL,
+            let span_v = match (d.start, d.end) {
+                (Some(start), Some(end)) => alloc_span_val(w, d.file.as_deref(), start, end),
+                _ => Value::NULL,
             };
             let r_span = w.push_root(span_v);
             let hl_v = alloc_highlights_array(w, &d.message_highlights);
@@ -354,10 +351,7 @@ pub(crate) fn alloc_diagnostics_array(
     res
 }
 
-pub(crate) fn throw_compilation_errors(
-    w: &mut OSWorker,
-    diags: &[crate::runtime_compile::CompileDiagnostic],
-) {
+pub(crate) fn throw_compilation_errors(w: &mut OSWorker, diags: &[bex2_abi::UnitDiagnostic]) {
     let Some(first) = diags.first() else {
         throw_compilation_error(w, "E_RUNTIME_INTERNAL", "compilation failed");
         return;
@@ -374,13 +368,10 @@ pub(crate) fn throw_compilation_errors(
     let mark = w.root_mark();
     let msg_val = w.alloc_string_val(&message);
     let r_msg = w.push_root(msg_val);
-    let program = program_of(w);
-    let (Some(err_cls), Some(_diag_cls)) = (
-        program.and_then(|p| p.find_reflect_class("errors", "CompilationError")),
-        program.and_then(|p| p.find_reflect_class("", "Diagnostic")),
-    ) else {
+    let err_cls = program_of(w).and_then(|p| p.find_reflect_class("errors", "CompilationError"));
+    let Some(err_cls) = err_cls else {
         w.pop_roots_to(mark);
-        throw_compilation_error(w, &first.code, &message);
+        w.throw_panic(bex2_abi::RtPanic::UserPanic(&message));
         return;
     };
     let arr = alloc_diagnostics_array(w, diags);
@@ -391,74 +382,7 @@ pub(crate) fn throw_compilation_errors(
 }
 
 pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &str) {
-    let mark = w.root_mark();
-    let msg_val = w.alloc_string_val(message);
-    let r_msg = w.push_root(msg_val);
-
-    let err_cls = program_of(w).and_then(|p| p.find_reflect_class("errors", "CompilationError"));
-    let Some(err_cls) = err_cls else {
-        w.pop_roots_to(mark);
-        w.throw_panic(bex2_abi::RtPanic::UserPanic(message));
-        return;
-    };
-
-    let diag_cls = program_of(w).and_then(|p| p.find_reflect_class("", "Diagnostic"));
-    let diags_arr = if let Some(diag_cls) = diag_cls {
-        let diag_ty = {
-            let cls_ref = unsafe { diag_cls.as_ref() };
-            let head = unsafe { TypeHead::new(*cls_ref.type_tag(), diag_cls.cast::<Object>()) };
-            w.alloc_type(None, RealizedTy::Class(head, Box::new([])))
-        };
-        let arr = w.alloc_array_val(1, diag_ty);
-        let r_arr = w.push_root(arr);
-
-        let code_v = w.alloc_string_val(code);
-        let r_code = w.push_root(code_v);
-        let sev_v = w.alloc_string_val("error");
-        let r_sev = w.push_root(sev_v);
-        let reflect_cls_ty = |w: &mut OSWorker, name: &str| {
-            if let Some(cls) = program_of(w).and_then(|p| p.find_reflect_class("", name)) {
-                let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
-                w.alloc_type(None, RealizedTy::Class(head, Box::new([])))
-            } else {
-                w.sentinels().unknown_type
-            }
-        };
-        let hl_ty = reflect_cls_ty(w, "DiagnosticHighlight");
-        let hl_arr = w.alloc_array_val(0, hl_ty);
-        let r_hl = w.push_root(hl_arr);
-        let ann_ty = reflect_cls_ty(w, "DiagnosticAnnotation");
-        let ann_arr = w.alloc_array_val(0, ann_ty);
-        let r_ann = w.push_root(ann_arr);
-        let rel_ty = reflect_cls_ty(w, "DiagnosticRelatedInfo");
-        let rel_arr = w.alloc_array_val(0, rel_ty);
-        let r_rel = w.push_root(rel_arr);
-
-        let diag_fields = [
-            w.get_root(r_code),
-            Value::NULL,
-            w.get_root(r_msg),
-            w.get_root(r_sev),
-            Value::NULL,
-            w.get_root(r_msg),
-            Value::NULL,
-            w.get_root(r_hl),
-            w.get_root(r_ann),
-            w.get_root(r_rel),
-        ];
-        let diag = alloc_instance_with_fields(w, diag_cls, &[], &diag_fields);
-        let r_diag = w.push_root(diag);
-        unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_diag)) };
-        w.get_root(r_arr)
-    } else {
-        let unknown_ty = w.sentinels().unknown_type;
-        w.alloc_array_val(0, unknown_ty)
-    };
-    let r_diags = w.push_root(diags_arr);
-    let err =
-        alloc_instance_with_fields(w, err_cls, &[], &[w.get_root(r_msg), w.get_root(r_diags)]);
-    w.pop_roots_to(mark);
-    w.raise_exception(err);
+    throw_compilation_errors(w, &[bex2_abi::UnitDiagnostic::error(code, message)]);
 }
 
 /// Enforces the private `_ty` kind invariant on a reflection kind view, throwing

@@ -15,6 +15,8 @@ pub mod dynamic;
 #[cfg(stackless)]
 pub mod embed;
 pub mod graft;
+#[cfg(any(target_family = "wasm", test))]
+mod id_space;
 pub mod json;
 pub(crate) mod json_decode;
 pub(crate) mod json_decode_extras;

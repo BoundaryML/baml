@@ -39,7 +39,7 @@ pub(crate) struct ScionEntry {
     pub type_base: u32,
     pub type_end: u32,
     pub type_templates: Box<[Option<TyTemplate<TypeHead>>]>,
-    pub diagnostics: Box<[crate::runtime_compile::CompileDiagnostic]>,
+    pub diagnostics: Box<[bex2_abi::UnitDiagnostic]>,
     /// Keeps the package's code loaded.
     pub resources: Option<Box<dyn Any + Send + Sync>>,
 }
@@ -314,7 +314,7 @@ impl Registry {
     pub(crate) fn package_diagnostics(
         &self,
         pkg: ThinPtr<PackageObject>,
-    ) -> Vec<crate::runtime_compile::CompileDiagnostic> {
+    ) -> Vec<bex2_abi::UnitDiagnostic> {
         self.read()
             .and_then(|inner| {
                 let entry = inner.scions.iter().find(|s| s.package == pkg)?;
