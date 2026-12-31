@@ -1568,6 +1568,32 @@ fn truncated_bodies_keep_the_declaration_under_long_docs() {
     );
 }
 
+/// A body that is over the limit but printed whole needs no higher limit.
+#[test]
+fn no_hint_when_a_body_over_the_limit_is_printed_whole() {
+    let db = make_db(&[(
+        "a.baml",
+        "function f() -> int {\n    let a = 1;\n    //# important\n    let b = 2;\n    a + b\n}\n\n\
+         class Size {\n    w: int,\n    h: int,\n    d: int,\n}\n",
+    )]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    let options = DescribeOptions {
+        include_refs: false,
+        ..DescribeOptions::default()
+    };
+    for (name, budget, color, last) in [
+        ("f", 6, true, "    a + b"),
+        ("Size", 4, false, "    d: int,"),
+    ] {
+        let desc = sole(baml_ide::describe(&db, package(&db), &files, name));
+        let painter = crate::paint::Painter::new(color, false);
+        let output = capture_with(&painter, &db, &desc, budget, options);
+        let output = console::strip_ansi_codes(&output);
+        assert!(output.contains(last), "{output}");
+        assert!(!output.contains("[INFO]"), "{output}");
+    }
+}
+
 #[test]
 fn render_describe_no_hint_when_full() {
     let db = simple_project();

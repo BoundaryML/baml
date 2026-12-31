@@ -1272,10 +1272,7 @@ pub fn write_description_with_options(
                 let shown = write_interface_body(w, painter, parts, available, outranking)?;
                 (shown, shown < body_line_count)
             }
-            None => {
-                let shown = write_body(w, painter, desc, &body_lines, available)?;
-                (shown, available < body_line_count)
-            }
+            None => write_body(w, painter, desc, &body_lines, available)?,
         };
         remaining = remaining.saturating_sub(shown);
         if cut {
@@ -1472,15 +1469,16 @@ fn write_interface_body(
 }
 
 /// Print the body, or as much of it as `available` lines hold: a window on it,
-/// or below five lines only its shape. Returns the number of lines printed.
+/// or below five lines only its shape. Returns the number of lines printed, and
+/// whether that leaves anything out: the shape of a class can be all of it.
 fn write_body(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
     desc: &SymbolDescription,
     lines: &[&str],
     available: usize,
-) -> std::io::Result<usize> {
-    let shown = if lines.len() <= available {
+) -> std::io::Result<(usize, bool)> {
+    let shown: Vec<String> = if lines.len() <= available {
         lines.iter().map(ToString::to_string).collect()
     } else if available >= 5 {
         truncate_body(lines, available)
@@ -1491,7 +1489,7 @@ fn write_body(
     for line in &shown {
         writeln!(w, "{line}")?;
     }
-    Ok(shown.len())
+    Ok((shown.len(), shown != lines))
 }
 
 fn trim_blank_edge_lines(text: &str) -> Vec<&str> {
@@ -1668,26 +1666,34 @@ pub(crate) fn truncate_body(lines: &[&str], available: usize) -> Vec<String> {
         !line.is_empty() && !line.starts_with("//") && !line.starts_with("#[")
     });
     keep[declaration.unwrap_or(0)] = true;
-    let cost = |keep: &[bool]| -> usize {
-        let runs = keep.chunk_by(|a, b| a == b);
-        runs.map(|run| if run[0] { run.len() } else { 1 }).sum()
+    // A marker takes the room of a line, so a line that is all of a gap is free.
+    let is_whole_gap = |keep: &[bool], i: usize| {
+        (i == 0 || keep[i - 1]) && keep.get(i + 1).is_none_or(|kept| *kept)
     };
+    let runs = keep.chunk_by(|a, b| a == b);
+    let mut cost: usize = runs.map(|run| if run[0] { run.len() } else { 1 }).sum();
+    let (mut front, mut back) = (0, keep.len());
     for from_end in [true, false].into_iter().cycle() {
         let next = if from_end {
-            keep.iter().rposition(|kept| !kept)
+            keep[..back].iter().rposition(|kept| !kept)
         } else {
-            keep.iter().position(|kept| !kept)
+            let next = keep[front..].iter().position(|kept| !kept);
+            next.map(|i| front + i)
         };
         let Some(next) = next else { break };
-        keep[next] = true;
-        if cost(&keep) > available {
-            keep[next] = false;
+        cost += usize::from(!is_whole_gap(&keep, next));
+        if cost > available {
             break;
         }
+        keep[next] = true;
+        if from_end {
+            back = next;
+        } else {
+            front = next + 1;
+        }
     }
-    // A marker takes the room of the one line that it would stand for.
     for i in 0..keep.len() {
-        if (i == 0 || keep[i - 1]) && keep.get(i + 1).copied().unwrap_or(true) {
+        if is_whole_gap(&keep, i) {
             keep[i] = true;
         }
     }
