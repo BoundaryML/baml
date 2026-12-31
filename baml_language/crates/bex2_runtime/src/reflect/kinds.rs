@@ -1639,7 +1639,11 @@ pub unsafe extern "C" fn reflect_union_new(
         return;
     };
     if elems.is_empty() {
-        throw_compilation_error(w, "E0001", "union type must have at least one member");
+        throw_compilation_error(
+            w,
+            "E0160",
+            "a runtime union must contain at least one member",
+        );
         return;
     }
     let members = elems
