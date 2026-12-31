@@ -20,7 +20,6 @@ export function MDXMedia({
     src.toLowerCase().endsWith('.mp4') || src.toLowerCase().endsWith('.webm');
 
   useEffect(() => {
-    // Skip visibility check for videos
     if (isVideo) return;
 
     const checkVisibility = () => {
@@ -29,11 +28,9 @@ export function MDXMedia({
       const rect = imageRef.current.getBoundingClientRect();
       const windowHeight = window.innerHeight;
 
-      // Check if the element is fully within the viewport
       const isElementFullyVisible =
         rect.top >= 0 && rect.bottom <= windowHeight;
 
-      // Check if element is completely out of view
       const isElementCompletelyHidden =
         rect.bottom < 0 || rect.top > windowHeight;
 
@@ -44,7 +41,6 @@ export function MDXMedia({
       }
     };
 
-    // Check visibility on mount and scroll
     checkVisibility();
     window.addEventListener('scroll', checkVisibility, { passive: true });
     window.addEventListener('resize', checkVisibility, { passive: true });
@@ -73,7 +69,6 @@ export function MDXMedia({
     heightFromSrc = Number.parseInt(heightParam, 10);
   }
 
-  // Default dimensions for full-width display
   const defaultWidth = 2400;
   const defaultHeight = 1600;
 

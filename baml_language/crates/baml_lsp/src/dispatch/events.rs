@@ -1,6 +1,3 @@
-//! Owner reactions to [`OwnerEvent`]s: request completions, diagnostics
-//! tails, discovery and reload results.
-
 use std::{
     collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
@@ -21,8 +18,6 @@ use crate::{
 };
 
 impl GlobalState {
-    /// React to one event from [`GlobalState::events`]. Exhaustive over
-    /// [`OwnerEvent`].
     pub fn handle_event(&mut self, event: OwnerEvent) {
         match event {
             OwnerEvent::RequestDone {
@@ -63,7 +58,6 @@ impl GlobalState {
     /// a session-free snapshot: encodings only matter at publication.
     fn on_diagnostics_due(&mut self, root: SourceRoot) {
         let Some(root_state) = self.root_state_mut(root) else {
-            // Removed since the tail was armed.
             return;
         };
         if root_state.diagnostics_in_flight {
@@ -219,7 +213,6 @@ impl GlobalState {
             } = root;
             for path in unread {
                 if self.open_document(&path).is_some() {
-                    // The overlay is merged by `UpsertRoot` itself.
                     continue;
                 }
                 match self.file_text(&path) {

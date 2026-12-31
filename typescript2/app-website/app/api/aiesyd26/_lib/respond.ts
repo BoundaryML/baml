@@ -6,7 +6,6 @@ export function error(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
 }
 
-/** The deployment's Redis, or a 503 response when it isn't configured. */
 export function redisOr503(): Redis | NextResponse {
   return getRedis() ?? error('The question board is not set up.', 503);
 }

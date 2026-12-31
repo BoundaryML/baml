@@ -1,7 +1,3 @@
-//! `baml codequality`: code complexity metrics, broad to narrow. The default
-//! view summarizes the project; `--files` gives one row per file and
-//! `--functions` one row per function, worst first.
-
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -27,7 +23,6 @@ use crate::{
     reporter::Reporter,
 };
 
-/// Rows a list view shows without `--all`.
 const TOP: usize = 10;
 
 /// Print code quality metrics.
@@ -119,7 +114,6 @@ impl Metric {
             .unwrap_or_default()
     }
 
-    /// The name as a heading reads it: `test lines`, not `test-lines`.
     fn label(self) -> String {
         self.name().replace('-', " ")
     }
@@ -130,8 +124,6 @@ impl Metric {
         !matches!(self, Self::Nesting | Self::Npath)
     }
 
-    /// Whether this metric belongs to files rather than functions. `lines`
-    /// is both; at file level it is the file's own count.
     fn file_only(self) -> bool {
         matches!(self, Self::Tests | Self::TestLines)
     }
@@ -176,7 +168,6 @@ const FILE_DEFAULT: [Metric; 8] = [
     Metric::TestLines,
 ];
 
-/// Which text view to render. JSON always holds everything.
 #[derive(Debug, Clone, Copy)]
 enum Show {
     Summary,
@@ -184,7 +175,6 @@ enum Show {
     Functions,
 }
 
-/// The measured project plus the text view the caller asked for.
 pub(crate) struct CodeQualityReport {
     view: View,
     show: Show,
@@ -271,8 +261,6 @@ impl CodeQualityArgs {
     }
 }
 
-/// The requested paths, spelled as the project keeps its files, so a symlink or
-/// `..` in one still matches.
 fn requested(db: &ProjectDatabase, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     paths
         .iter()
@@ -298,7 +286,6 @@ fn without_parents(path: &Path) -> std::io::Result<PathBuf> {
     Ok(resolved.join(parts[last + 1..].iter().collect::<PathBuf>()))
 }
 
-/// The measured project, narrowed to the requested paths.
 pub(crate) struct View {
     session: ProjectSession,
     measured: Measured,
@@ -368,8 +355,6 @@ impl View {
         Self { session, measured }
     }
 
-    /// `path:line` of a function's first line, a hyperlink where the
-    /// terminal supports one.
     fn location(&self, painter: &Painter, f: &FunctionRow) -> String {
         painter.location(
             self.session.db.file_location(f.source),
@@ -477,8 +462,6 @@ impl View {
             (Reverse(worst), &file.file)
         });
 
-        // Numbers first and the path last, so a long path cannot push the
-        // columns out of line.
         let mut columns = vec![Column::number("functions")];
         columns.extend(metrics.iter().map(|m| Column::new(m.label(), Align::Right)));
         columns.push(Column::text("file"));
@@ -525,7 +508,6 @@ impl View {
         let first = metrics[0];
         rows.sort_by_cached_key(|f| (Reverse(first.of_function(f)), &f.file, f.start_line));
 
-        // Numbers first, as in the files view.
         let mut columns: Vec<Column> = metrics
             .iter()
             .map(|m| Column::new(m.label(), Align::Right))
@@ -563,10 +545,8 @@ pub(crate) struct Measured {
 struct FunctionRow {
     #[serde(skip)]
     source: SourceFile,
-    /// `Owner.method` for methods.
     name: String,
     file: String,
-    /// One-based and inclusive.
     start_line: u32,
     end_line: u32,
     lines: u32,
@@ -601,7 +581,6 @@ struct FileRow {
     test_lines: u32,
 }
 
-/// How many rows a list view cut, if any.
 fn cut(
     w: &mut dyn Write,
     painter: &Painter,
@@ -656,9 +635,6 @@ fn maximum<F: std::borrow::Borrow<FunctionRow>>(functions: &[F], metric: Metric)
         .map_or_else(|| "-".to_owned(), |n| count(&n))
 }
 
-/// `n` for a reader: digits grouped by thousands up to a million, then one
-/// decimal and a suffix (`2.7M`, `273.0B`), then scientific notation past a
-/// thousand trillion, where `npath` ends up.
 fn count(n: &BigUint) -> String {
     let digits = n.to_string();
     let (exponent, suffix) = match digits.len() {
@@ -690,7 +666,6 @@ fn count(n: &BigUint) -> String {
     format!("{}.{}{suffix}", &tenths / 10u32, tenths % 10u32)
 }
 
-/// `n / 10^exponent` in tenths, rounded half up.
 fn tenths_of(n: &BigUint, exponent: usize) -> BigUint {
     let unit = (1..exponent).fold(BigUint::from(1u32), |p, _| p * 10u32);
     (n + &unit / 2u32) / unit
@@ -720,13 +695,11 @@ mod tests {
         let view = View::new(session, &only);
         let mut out = Vec::new();
         show(&view, &mut out, &Painter::new(false, false)).unwrap();
-        // Paths print with the native separator; the snapshots use `/`.
         String::from_utf8(out)
             .unwrap()
             .replace(std::path::MAIN_SEPARATOR, "/")
     }
 
-    /// A link in the package is a file of it, and is asked for as one.
     #[cfg(unix)]
     #[test]
     fn a_link_is_measured_when_it_is_asked_for() {
@@ -749,8 +722,6 @@ mod tests {
         assert_eq!(files, ["baml_src/linked.baml"]);
     }
 
-    /// `link/../main.baml` is beside the link's target, and not the project's
-    /// own file of that name.
     #[cfg(unix)]
     #[test]
     fn the_parent_of_a_link_is_that_of_its_target() {
@@ -848,7 +819,6 @@ test \"pick\" {
         ");
     }
 
-    /// 65 sequential `if`s give 2^65 paths, past `u64::MAX`.
     #[test]
     fn npath_past_u64_stays_exact() {
         let branches = "    if (a) { x = 1; }\n".repeat(65);
@@ -975,7 +945,6 @@ test \"pick\" {
         let out = render(dir.path(), &["baml_src/main.baml"], |view, w, painter| {
             view.write_functions(w, painter, &metrics, false)
         });
-        // `twice` is filtered out but still counts as a caller of `pick`.
         insta::assert_snapshot!(out, @"
         Functions, worst fan in first
           fan in  fan out  lines  function      location

@@ -53,14 +53,10 @@ pub struct Facts<'db> {
 }
 
 impl<'db> Facts<'db> {
-    /// The facts as `owner`'s compilation sees them, outside any generic
-    /// scope.
     pub fn new(db: &'db dyn baml_compiler2_hir::Db, owner: SourceRoot) -> Facts<'db> {
         Facts::with_bounds(db, owner, rustc_hash::FxHashMap::default())
     }
 
-    /// The facts as `owner`'s compilation sees them, in a scope with
-    /// `bounds`.
     pub fn with_bounds(
         db: &'db dyn baml_compiler2_hir::Db,
         owner: SourceRoot,
@@ -103,25 +99,18 @@ impl<'db> Facts<'db> {
         unfold_alias_with(ty, |name| self.alias_def(name))
     }
 
-    /// Bound one more rigid parameter: a body's `let type T extends I = …`
-    /// binding, which enters the env where its statement runs.
     pub fn add_bounds(&mut self, param: ParamTy, bounds: Vec<Interface>) {
         self.bounds.insert(param, bounds);
     }
 
-    /// The scope's param env verbatim - the overlap oracle's `bounds` input
-    /// shares this shape (`TypeVarBoundsMap`).
     pub fn bounds(&self) -> &rustc_hash::FxHashMap<ParamTy, Vec<Interface>> {
         &self.bounds
     }
 
-    /// Where the language packages are installed.
     pub fn lang(&self) -> baml_base::LangRoots {
         lang_roots(self.db)
     }
 
-    /// Resolves a qualified name back to its definition through the owning
-    /// package's canonical HIR items.
     pub fn definition_of(&self, name: &DeclName) -> Option<Definition<'db>> {
         definition_of(self.db, name)
     }
@@ -167,8 +156,6 @@ pub(crate) fn uncached_alias_def(db: &dyn baml_compiler2_hir::Db, name: &DeclNam
     Some(layout::alias_value(db, layout::alias_ref_of(db, name)?))
 }
 
-/// Resolves enum variants without retaining the result in a memo. One-shot
-/// fact-poor contexts use this directly; repeated scans use a cached context.
 pub(crate) fn uncached_enum_variants(
     db: &dyn baml_compiler2_hir::Db,
     name: &DeclName,

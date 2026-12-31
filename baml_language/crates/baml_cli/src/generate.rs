@@ -185,18 +185,12 @@ pub struct AddBridgeArgs {
     pub client_mode: Option<ClientMode>,
 }
 
-/// A validated language SDK bridge resolved from `[bridge.<name>]` or CLI flags.
 struct LanguageBridgeDef {
     name: String,
     output_type: OutputType,
-    /// Resolved `destination` root (absolute): the directory the SDK is placed under.
     output_root: PathBuf,
-    /// Resolved SDK directory (absolute): `output_root` joined with the
-    /// directory `package_name` selects.
     output_dir: PathBuf,
-    /// `package_name` when the bridge section sets it.
     package_name: Option<String>,
-    /// Required `naming_convention` from the bridge section.
     naming_convention: NamingConvention,
     /// Required `client_mode` from the bridge section, when applicable to the
     /// target language (`None` for Go).
@@ -293,7 +287,6 @@ fn validate_bridge_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Short and canonical names accepted by `--language` and `[bridge.<name>].language`.
 const LANGUAGE_ALIASES: &[(&str, OutputType)] = &[
     ("python", OutputType::PythonPydantic),
     ("typescript", OutputType::TypescriptNode),
@@ -526,8 +519,6 @@ impl BridgeBuildArgs {
         Ok(())
     }
 
-    /// Build the bridges of one package. `in_use` are the folders that
-    /// packages write bridges to.
     fn build_package(
         &self,
         selected: &Selected,
@@ -899,8 +890,6 @@ fn sanitize_lib_stem(raw: &str) -> String {
         .collect()
 }
 
-/// Compiles the native shared library once for `target_triple` and installs it
-/// into each native bridge output path in `targets`.
 fn build_and_install_native_shared_libraries(
     db: &baml_db::ProjectDatabase,
     package: baml_db::SourceRoot,
@@ -972,13 +961,9 @@ fn build_and_install_native_shared_libraries(
     Ok(())
 }
 
-/// A folder that a bridge of a package writes to.
 struct Output {
-    /// The package's folder.
     package: PathBuf,
-    /// The name of the bridge.
     bridge: String,
-    /// `[bridge.<name>]` of the package called so, for messages.
     label: String,
     dir: PathBuf,
 }
@@ -1024,10 +1009,6 @@ fn absolute_destination(requested: &Path) -> Result<PathBuf> {
         .join(requested))
 }
 
-/// A bridge left these symbols out of its SDK; say so instead of letting
-/// them disappear. Each skip in the project's own package gets its own line.
-/// Dependency skips, in practice hundreds from the standard library, collapse
-/// into one line unless `show_all` asks for the list.
 fn report_skipped(reporter: &Reporter, sdk: &str, warnings: &[SkipWarning], show_all: bool) {
     let mut dependency_skips = 0;
     for warning in warnings {

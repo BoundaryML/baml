@@ -1,36 +1,3 @@
-//! cargo-stow: Workspace linting and structure validation for Rust monorepos.
-//!
-//! A cargo subcommand that validates workspace structure, enforces naming conventions,
-//! and keeps dependencies organized.
-//!
-//! ## Features
-//! - **Dependency sorting**: Keep deps organized (internal first, then external)
-//! - **Structure validation**: Enforce flat crate layout, naming conventions
-//! - **Dependency rules**: Control who can depend on what
-//! - **Auto-fix**: Automatically fix sortable issues
-//!
-//! ## Rules
-//! 1. No nested crates (flat structure only)
-//! 2. Crate names must match folder names
-//! 3. Crate names must be `<namespace>_<word>` or `<namespace>_<approved_prefix>_<word>`
-//!    - Auto-allowed suffixes: `_types`, `_test`, `_tests` (no prefix needed)
-//! 4. Crates ending in `_test` or `_tests` must have a corresponding prefix crate
-//! 5. All dependencies must use `{ workspace = true }` format
-//! 6. Dependency restrictions (configurable whitelist/blacklist per dependency)
-//!    - Global rules apply to all namespaces
-//!    - Per-namespace rules apply only to crates in that namespace
-//!    - `_types` dependencies are auto-allowed (can be depended on by any crate)
-//! 7. Dependencies must be sorted: internal deps first (sorted), then external deps (sorted)
-//! 8. Internal deps must be grouped together (not interleaved with external deps)
-//!
-//! ## Usage
-//! ```bash
-//! cargo stow              # Validate (default)
-//! cargo stow --fix        # Auto-fix sortable issues
-//! cargo stow init         # Generate config file
-//! ```
-
-// CLI tool - print statements and exit are expected
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -48,48 +15,28 @@ use clap::Parser;
 use serde::Deserialize;
 use toml_edit::{DocumentMut, Formatted, InlineTable, Item, Table, Value};
 
-// =============================================================================
-// CONFIGURATION
-// =============================================================================
-
-/// A namespace defines a crate prefix (e.g., "baml" or "bex") and its rules
 #[derive(Debug, Clone, Deserialize)]
 pub struct Namespace {
-    /// The namespace name (e.g., "baml" for baml_* crates)
     pub name: String,
-    /// Approved multi-word prefixes (e.g., "compiler" for `baml_compiler`_*)
     #[serde(default)]
     pub approved_prefixes: Vec<String>,
-    /// Approved full suffixes accepted verbatim (everything after the namespace
-    /// prefix), e.g. "`python_pydantic2`" for `sdkgen_python_pydantic2`. Use this
-    /// when the whole multi-word tail is meaningful and shouldn't be validated
-    /// part-by-part via `approved_prefixes`.
     #[serde(default)]
     pub approved_suffixes: Vec<String>,
-    /// Test crates exempt from "must have prefix crate" rule
     #[serde(default)]
     pub test_crate_exceptions: Vec<String>,
-    /// Dependency rules that only apply to crates in this namespace
     #[serde(default)]
     pub dependency_rules: Vec<DependencyRule>,
-    /// Name exceptions: allows a crate folder to have a different package name
-    /// Key is folder name, value is allowed package name
-    /// Example: { "`tools_stow`" = "cargo-stow" }
     #[serde(default)]
     pub name_exceptions: HashMap<String, String>,
 }
 
-/// Stow configuration - can be loaded from stow.toml or [workspace.metadata.stow]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 #[derive(Default)]
 pub struct Config {
-    /// Crate namespaces (e.g., baml, bex)
     pub namespaces: Vec<Namespace>,
-    /// Global dependency rules that apply to all namespaces
     #[serde(default)]
     pub dependency_rules: Vec<DependencyRule>,
-    /// Crate name patterns to ignore entirely (e.g., `sdk_test_*`)
     #[serde(default)]
     pub ignore_crates: Vec<String>,
 
@@ -100,21 +47,14 @@ pub struct Config {
     test_crate_exceptions: Vec<String>,
 }
 
-/// Error type for configuration loading
 #[derive(Debug)]
 pub enum ConfigError {
-    /// No configuration file found
     NotFound,
-    /// Configuration file exists but failed to parse
     ParseError(String),
 }
 
 impl Config {
-    /// Load config from stow.toml or [workspace.metadata.stow] in Cargo.toml
-    /// Priority: stow.toml > Cargo.toml metadata
-    /// Returns an error if no configuration is found.
     pub fn load(workspace_root: &Path) -> Result<Self, ConfigError> {
-        // Try stow.toml first
         let stow_toml = workspace_root.join("stow.toml");
         if stow_toml.exists() {
             let content = std::fs::read_to_string(&stow_toml)
@@ -126,7 +66,6 @@ impl Config {
             return Ok(config.normalize());
         }
 
-        // Try [workspace.metadata.stow] in Cargo.toml
         let cargo_toml = workspace_root.join("Cargo.toml");
         if cargo_toml.exists() {
             if let Ok(content) = std::fs::read_to_string(&cargo_toml) {
@@ -152,13 +91,10 @@ impl Config {
             }
         }
 
-        // No configuration found
         Err(ConfigError::NotFound)
     }
 
-    /// Normalize config by converting legacy flat format to namespace format
     fn normalize(mut self) -> Self {
-        // If legacy fields are set and namespaces is empty, convert to namespace format
         if self.namespaces.is_empty() && !self.approved_prefixes.is_empty() {
             self.namespaces = vec![Namespace {
                 name: "baml".into(),
@@ -176,33 +112,25 @@ impl Config {
         self
     }
 
-    /// Get the namespace for a given crate name (by prefix match)
     pub fn get_namespace(&self, crate_name: &str) -> Option<&Namespace> {
         self.namespaces
             .iter()
             .find(|ns| crate_name.starts_with(&format!("{}_", ns.name)))
     }
 
-    /// Get the namespace for a crate, considering `name_exceptions`
-    /// This checks both the standard prefix match AND if the crate name
-    /// is listed as an exception in any namespace
     pub fn get_namespace_for_crate(&self, crate_name: &str) -> Option<&Namespace> {
-        // First try standard prefix match
         if let Some(ns) = self.get_namespace(crate_name) {
             return Some(ns);
         }
-        // Then check if it's a name exception in any namespace
         self.namespaces
             .iter()
             .find(|ns| ns.name_exceptions.values().any(|v| v == crate_name))
     }
 
-    /// Check if a crate name belongs to any known namespace
     pub fn is_internal_crate(&self, crate_name: &str) -> bool {
         self.get_namespace_for_crate(crate_name).is_some()
     }
 
-    /// Check if a crate should be ignored based on config patterns
     pub fn is_ignored_crate(&self, crate_name: &str) -> bool {
         self.ignore_crates
             .iter()
@@ -210,13 +138,10 @@ impl Config {
     }
 }
 
-/// Pattern for matching dependencies - can be a simple string or select/exclude
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum Pattern {
-    /// Simple glob pattern (e.g., "bex_*")
     Simple(String),
-    /// Pattern with exclusions
     WithExclusions {
         select: String,
         #[serde(default)]
@@ -229,11 +154,9 @@ impl Pattern {
         match self {
             Pattern::Simple(pattern) => glob_match(pattern, dep_name),
             Pattern::WithExclusions { select, exclude } => {
-                // First check if it matches the select pattern
                 if !glob_match(select, dep_name) {
                     return false;
                 }
-                // Then check if it's excluded
                 for excl in exclude {
                     if glob_match(excl, dep_name) {
                         return false;
@@ -245,21 +168,15 @@ impl Pattern {
     }
 }
 
-/// Dependency rules configuration
 #[derive(Debug, Clone, Deserialize)]
 pub struct DependencyRule {
-    /// Dependency name pattern (supports glob-style wildcards)
     pub pattern: Pattern,
-    /// Allowed crate prefixes (e.g., "compiler" allows `baml_compiler`_*)
     #[serde(default)]
     pub allowed_prefixes: Vec<String>,
-    /// Allowed crate names or patterns
     #[serde(default)]
     pub allowed_crates: Vec<String>,
-    /// If true, rule only applies to regular dependencies (not dev/build)
     #[serde(default)]
     pub regular_deps_only: bool,
-    /// Reason for the restriction
     #[serde(default)]
     pub reason: String,
 }
@@ -270,12 +187,10 @@ impl DependencyRule {
     }
 
     fn is_allowed(&self, crate_name: &str, config: &Config) -> bool {
-        // _test and _tests crates are allowed to depend on anything
         if crate_name.ends_with("_test") || crate_name.ends_with("_tests") {
             return true;
         }
 
-        // Check allowed prefixes (relative to any namespace)
         for prefix in &self.allowed_prefixes {
             for ns in &config.namespaces {
                 let prefix_pattern = format!("{}_{prefix}_", ns.name);
@@ -286,21 +201,15 @@ impl DependencyRule {
             }
         }
 
-        // Check allowed crates patterns
         for pattern in &self.allowed_crates {
             if glob_match(pattern, crate_name) {
                 return true;
             }
         }
 
-        // If no allowed patterns matched, deny by default
         false
     }
 }
-
-// =============================================================================
-// CLI
-// =============================================================================
 
 #[derive(Parser)]
 #[command(name = "cargo")]
@@ -345,10 +254,6 @@ enum Command {
     },
 }
 
-// =============================================================================
-// VALIDATION ERROR
-// =============================================================================
-
 #[derive(Debug)]
 struct ValidationError {
     crate_name: String,
@@ -363,19 +268,7 @@ impl std::fmt::Display for ValidationError {
     }
 }
 
-// =============================================================================
-// HELPER FUNCTIONS
-// =============================================================================
-
-/// Glob matching with support for wildcards at any position.
-/// Supports:
-/// - `*` matches everything
-/// - `prefix*` matches strings starting with prefix
-/// - `*suffix` matches strings ending with suffix
-/// - `*middle*` matches strings containing middle
-/// - `pre*suf` matches strings starting with pre and ending with suf
 fn glob_match(pattern: &str, text: &str) -> bool {
-    // Fast path: exact match or match-all
     if pattern == "*" {
         return true;
     }
@@ -383,11 +276,9 @@ fn glob_match(pattern: &str, text: &str) -> bool {
         return pattern == text;
     }
 
-    // Split on wildcards and match segments
     let parts: Vec<&str> = pattern.split('*').collect();
 
     match parts.as_slice() {
-        // Single wildcard cases (most common)
         [prefix, ""] => text.starts_with(prefix),
         ["", suffix] => text.ends_with(suffix),
         ["", middle, ""] => text.contains(middle),
@@ -396,12 +287,10 @@ fn glob_match(pattern: &str, text: &str) -> bool {
                 && text.ends_with(suffix)
                 && text.len() >= prefix.len() + suffix.len()
         }
-        // Multiple wildcards - use recursive matching
         _ => glob_match_recursive(text, &parts, 0),
     }
 }
 
-/// Recursive glob matching for complex patterns with multiple wildcards.
 fn glob_match_recursive(text: &str, parts: &[&str], part_idx: usize) -> bool {
     if part_idx >= parts.len() {
         return text.is_empty();
@@ -412,16 +301,13 @@ fn glob_match_recursive(text: &str, parts: &[&str], part_idx: usize) -> bool {
     let is_first = part_idx == 0;
 
     if part.is_empty() {
-        // Empty part means wildcard - skip to next part
         if is_last {
-            return true; // Trailing wildcard matches everything
+            return true;
         }
-        // Find next part anywhere in remaining text
         let next_part = parts[part_idx + 1];
         if next_part.is_empty() {
             return glob_match_recursive(text, parts, part_idx + 1);
         }
-        // Try matching next_part at every position
         for i in 0..=text.len().saturating_sub(next_part.len()) {
             if text[i..].starts_with(next_part)
                 && glob_match_recursive(&text[i + next_part.len()..], parts, part_idx + 2)
@@ -431,13 +317,10 @@ fn glob_match_recursive(text: &str, parts: &[&str], part_idx: usize) -> bool {
         }
         false
     } else if is_first {
-        // First part must match at start
         text.starts_with(part) && glob_match_recursive(&text[part.len()..], parts, part_idx + 1)
     } else if is_last {
-        // Last part must match at end
         text.ends_with(part)
     } else {
-        // Middle part - find it and continue
         if let Some(pos) = text.find(part) {
             glob_match_recursive(&text[pos + part.len()..], parts, part_idx + 1)
         } else {
@@ -450,8 +333,6 @@ fn is_internal_dep(name: &str, config: &Config) -> bool {
     config.is_internal_crate(name)
 }
 
-/// Extract crate name from a parsed Cargo.toml document.
-/// Falls back to `folder_name` if `[package.name]` is not found.
 #[inline]
 fn extract_crate_name<'a>(doc: &'a DocumentMut, folder_name: &'a str) -> &'a str {
     doc.get("package")
@@ -461,7 +342,6 @@ fn extract_crate_name<'a>(doc: &'a DocumentMut, folder_name: &'a str) -> &'a str
         .unwrap_or(folder_name)
 }
 
-/// Parsed crate data for validation.
 struct CrateInfo {
     cargo_path: PathBuf,
     folder_name: String,
@@ -470,7 +350,6 @@ struct CrateInfo {
 }
 
 impl CrateInfo {
-    /// Load crate info from a directory containing Cargo.toml.
     fn load(crate_dir: &Path) -> Option<Self> {
         let cargo_path = crate_dir.join("Cargo.toml");
         let folder_name = crate_dir.file_name()?.to_string_lossy().into_owned();
@@ -487,7 +366,6 @@ impl CrateInfo {
         })
     }
 
-    /// Reload the document from disk (after fixes).
     fn reload(&mut self) -> std::io::Result<()> {
         let content = std::fs::read_to_string(&self.cargo_path)?;
         self.doc = content.parse().map_err(|e| {
@@ -692,10 +570,6 @@ fn collect_dep_names(doc: &DocumentMut) -> HashSet<String> {
     deps
 }
 
-// =============================================================================
-// VALIDATION RULES
-// =============================================================================
-
 fn check_no_nested_crates(
     crate_dir: &Path,
     workspace_root: &Path,
@@ -739,7 +613,6 @@ fn check_crate_name_matches_folder(
     if let Some(package) = doc.get("package").and_then(|p| p.as_table()) {
         if let Some(name) = package.get("name").and_then(|n| n.as_str()) {
             if name != folder_name {
-                // Check if there's a name exception for this folder
                 let has_exception = config.namespaces.iter().any(|ns| {
                     ns.name_exceptions
                         .get(folder_name)
@@ -761,7 +634,6 @@ fn check_crate_name_matches_folder(
     errors
 }
 
-/// Auto-allowed suffixes for crate naming (no prefix needed)
 const AUTO_ALLOWED_SUFFIXES: &[&str] = &["types", "test", "tests"];
 
 fn check_crate_naming_convention(
@@ -778,8 +650,6 @@ fn check_crate_naming_convention(
         .and_then(|n| n.as_str())
         .unwrap_or(folder_name);
 
-    // Check if this folder has a name exception - if so, skip naming convention check
-    // (the folder name determines the namespace, not the crate name)
     let has_name_exception = config.namespaces.iter().any(|ns| {
         ns.name_exceptions
             .get(folder_name)
@@ -789,7 +659,6 @@ fn check_crate_naming_convention(
         return errors;
     }
 
-    // Find which namespace this crate belongs to
     let Some(namespace) = config.get_namespace(crate_name) else {
         let ns_names: Vec<_> = config.namespaces.iter().map(|ns| &ns.name).collect();
         errors.push(ValidationError {
@@ -802,11 +671,8 @@ fn check_crate_naming_convention(
         return errors;
     };
 
-    // Remove the namespace prefix (e.g., "baml_" or "bex_")
     let suffix = &crate_name[namespace.name.len() + 1..];
 
-    // Accept the whole tail verbatim if it's an approved suffix
-    // (e.g. sdkgen_python_pydantic2 -> "python_pydantic2").
     if namespace.approved_suffixes.iter().any(|s| s == suffix) {
         return errors;
     }
@@ -815,7 +681,6 @@ fn check_crate_naming_convention(
 
     match parts.len() {
         1 => {
-            // namespace_word (e.g., baml_cli, baml_builtins2)
             let word = parts[0];
             let simple_lowercase = word.chars().all(|c| c.is_ascii_lowercase());
             let approved_prefix = namespace.approved_prefixes.iter().any(|p| *p == word);
@@ -830,15 +695,10 @@ fn check_crate_naming_convention(
             }
         }
         2 => {
-            // namespace_prefix_word (e.g., baml_compiler_emit)
-            // OR namespace_word_suffix (e.g., bex_vm_types - auto-allowed)
             let (first, second) = (parts[0], parts[1]);
 
-            // Check if it's an auto-allowed suffix pattern (e.g., bex_vm_types)
             if AUTO_ALLOWED_SUFFIXES.contains(&second) {
-                // Auto-allowed - no prefix validation needed
             } else {
-                // Check if first part is an approved prefix
                 let prefix_approved = namespace.approved_prefixes.iter().any(|p| p == first);
                 if !prefix_approved {
                     errors.push(ValidationError {
@@ -853,10 +713,8 @@ fn check_crate_naming_convention(
             }
         }
         3 => {
-            // namespace_prefix_word_suffix (e.g., lsp_actions_foo_tests)
             let (prefix, _, last) = (parts[0], parts[1], parts[2]);
 
-            // Must have an approved prefix AND end with auto-allowed suffix
             let prefix_approved = namespace.approved_prefixes.iter().any(|p| p == prefix);
             let suffix_allowed = AUTO_ALLOWED_SUFFIXES.contains(&last);
 
@@ -893,7 +751,6 @@ fn check_test_crate_has_prefix(
 ) -> Vec<ValidationError> {
     let mut errors = Vec::new();
 
-    // Check namespace-specific exceptions first
     if let Some(namespace) = config.get_namespace(crate_name) {
         if namespace
             .test_crate_exceptions
@@ -956,7 +813,6 @@ fn check_workspace_dependencies(
         }
     }
 
-    // Check target-specific dependencies
     if let Some(target) = doc.get("target").and_then(|t| t.as_table_like()) {
         for (target_name, target_data) in target.iter() {
             if let Some(target_table) = target_data.as_table_like() {
@@ -1001,17 +857,14 @@ fn check_dependency_restrictions(
         }
     }
 
-    // Collect all applicable rules: global rules + namespace-specific rules
     let mut applicable_rules: Vec<&DependencyRule> = config.dependency_rules.iter().collect();
 
-    // Add namespace-specific rules if crate belongs to a namespace
     if let Some(namespace) = config.get_namespace(crate_name) {
         applicable_rules.extend(namespace.dependency_rules.iter());
     }
 
     for (dep_name, section) in all_deps {
         for rule in &applicable_rules {
-            // Skip if rule only applies to regular deps and this is dev/build deps
             if rule.regular_deps_only && section != "dependencies" {
                 continue;
             }
@@ -1048,7 +901,6 @@ fn check_dependencies_sorted(
                 continue;
             }
 
-            // Separate internal and external deps
             let mut internal: Vec<&str> = dep_names
                 .iter()
                 .copied()
@@ -1060,13 +912,11 @@ fn check_dependencies_sorted(
                 .filter(|n| !is_internal_dep(n, config))
                 .collect();
 
-            // Get expected order: internal first (sorted), then external (sorted)
             internal.sort_by_key(|s| s.to_lowercase());
             external.sort_by_key(|s| s.to_lowercase());
             let expected: Vec<&str> = internal.into_iter().chain(external).collect();
 
             if dep_names != expected {
-                // Check for grouping issue
                 let mut seen_external = false;
                 let mut has_grouping_issue = false;
                 for name in &dep_names {
@@ -1104,17 +954,11 @@ fn check_dependencies_sorted(
     errors
 }
 
-// =============================================================================
-// FIX FUNCTIONS
-// =============================================================================
-
 fn sort_dependencies_table(table: &mut Table, config: &Config) {
-    // Collect all entries with normalized values
     let entries: Vec<(String, Item)> = table
         .iter()
         .map(|(k, v)| {
             let mut item = v.clone();
-            // Normalize: ensure inline table format
             if let Some(inline) = item.as_inline_table_mut() {
                 inline.decor_mut().clear();
                 inline.set_dotted(false);
@@ -1123,7 +967,6 @@ fn sort_dependencies_table(table: &mut Table, config: &Config) {
         })
         .collect();
 
-    // Separate internal and external
     let mut internal: Vec<(String, Item)> = entries
         .iter()
         .filter(|(k, _)| is_internal_dep(k, config))
@@ -1135,17 +978,14 @@ fn sort_dependencies_table(table: &mut Table, config: &Config) {
         .cloned()
         .collect();
 
-    // Sort each group
     internal.sort_by_key(|a| a.0.to_lowercase());
     external.sort_by_key(|a| a.0.to_lowercase());
 
     let has_internal = !internal.is_empty();
     let has_external = !external.is_empty();
 
-    // Clear table
     table.clear();
 
-    // Re-add in sorted order (let taplo handle comments and formatting)
     for (key, value) in internal {
         table.insert(&key, value);
     }
@@ -1154,15 +994,13 @@ fn sort_dependencies_table(table: &mut Table, config: &Config) {
         table.insert(&key, value);
     }
 
-    // Mark the table as sorted (taplo will add proper formatting)
-    let _ = (has_internal, has_external); // suppress unused warnings
+    let _ = (has_internal, has_external);
 }
 
 fn convert_to_workspace_dep(item: &Item) -> Item {
     let mut new_table = InlineTable::new();
     new_table.insert("workspace", Value::Boolean(Formatted::new(true)));
 
-    // Preserve features if present
     if let Some(table) = item.as_inline_table() {
         if let Some(features) = table.get("features") {
             new_table.insert("features", features.clone());
@@ -1197,7 +1035,6 @@ fn fix_cargo_toml(
                 continue;
             }
 
-            // Convert non-workspace deps
             let keys: Vec<String> = deps.iter().map(|(k, _)| k.to_string()).collect();
             for key in keys {
                 if let Some(item) = deps.get(&key) {
@@ -1208,14 +1045,12 @@ fn fix_cargo_toml(
                 }
             }
 
-            // Sort dependencies - always mark as modified since we may reorder
             sort_dependencies_table(deps, config);
             modified = true;
         }
     }
 
     if modified {
-        // Write and sync to ensure data is flushed to disk before re-reading
         use std::io::Write;
         let file = std::fs::File::create(cargo_path)?;
         let mut writer = std::io::BufWriter::new(file);
@@ -1248,7 +1083,7 @@ fn format_toml_file(path: &Path) -> std::io::Result<bool> {
             indent_entries: false,
             indent_string: "  ".to_string(),
             trailing_newline: true,
-            reorder_keys: false, // We handle ordering ourselves
+            reorder_keys: false,
             reorder_arrays: false,
             allowed_blank_lines: 1,
             crlf: false,
@@ -1256,7 +1091,6 @@ fn format_toml_file(path: &Path) -> std::io::Result<bool> {
     );
 
     if formatted != content {
-        // Write and sync to ensure data is flushed to disk
         use std::io::Write;
         let file = std::fs::File::create(path)?;
         let mut writer = std::io::BufWriter::new(file);
@@ -1291,11 +1125,6 @@ fn format_all_cargo_tomls(
     Ok(count)
 }
 
-// =============================================================================
-// MAIN
-// =============================================================================
-
-/// Load all crate info from the provided crate directories.
 fn load_crates(crate_dirs: &[PathBuf], config: &Config) -> Vec<CrateInfo> {
     crate_dirs
         .iter()
@@ -1309,10 +1138,8 @@ fn load_crates(crate_dirs: &[PathBuf], config: &Config) -> Vec<CrateInfo> {
         .collect()
 }
 
-/// Embedded template for stow.toml
 const STOW_TEMPLATE: &str = include_str!("stow_template.toml");
 
-/// Embedded minimal template for stow.toml
 const STOW_TEMPLATE_MINIMAL: &str = r#"# cargo-stow configuration
 # See https://github.com/boundaryml/baml/tree/main/baml_language/crates/tools_stow for documentation
 
@@ -1362,13 +1189,11 @@ fn main() {
     let metadata = load_metadata(&workspace_cargo);
     let workspace_root = PathBuf::from(metadata.workspace_root.as_str());
 
-    // Handle init subcommand first (doesn't require config to exist)
     if let Some(Command::Init { minimal }) = args.command {
         run_init(&workspace_root, minimal);
         return;
     }
 
-    // Load configuration (required for all other operations)
     let config = match Config::load(&workspace_root) {
         Ok(config) => config,
         Err(ConfigError::NotFound) => {
@@ -1411,17 +1236,14 @@ fn main() {
         vec![workspace_root.clone()]
     };
 
-    // Load all crate data
     let mut crates = load_crates(&discovered_crate_dirs, &config);
     let crate_dirs: Vec<PathBuf> = crates
         .iter()
         .filter_map(|info| info.cargo_path.parent().map(PathBuf::from))
         .collect();
 
-    // Collect all crate names for cross-crate validation
     let all_crate_names: HashSet<String> = crates.iter().map(|c| c.crate_name.clone()).collect();
 
-    // Run fix mode first if requested
     if args.fix {
         println!("🔧 Fixing crates...\n");
         let mut total_fixed = 0;
@@ -1442,7 +1264,6 @@ fn main() {
         if total_fixed > 0 {
             println!("\n✅ Fixed {total_fixed} file(s)");
 
-            // Format all TOML files
             println!("\nFormatting TOML files...");
             match format_all_cargo_tomls(&crate_dirs, &workspace_cargo) {
                 Ok(formatted) => {
@@ -1457,7 +1278,6 @@ fn main() {
 
             println!("\nRe-running validation...\n");
 
-            // Reload crate data after fixes
             for crate_info in &mut crates {
                 if let Err(e) = crate_info.reload() {
                     eprintln!("Warning: Failed to reload {}: {e}", crate_info.crate_name);
@@ -1468,10 +1288,8 @@ fn main() {
         }
     }
 
-    // Run validation
     let mut all_errors: Vec<ValidationError> = Vec::new();
 
-    // Check for nested crates
     for crate_dir in &crate_dirs {
         all_errors.extend(check_no_nested_crates(
             crate_dir,
@@ -1480,7 +1298,6 @@ fn main() {
         ));
     }
 
-    // Per-crate validation
     for crate_info in &crates {
         if args.verbose {
             println!("Checking crate: {}", crate_info.crate_name);
@@ -1523,7 +1340,6 @@ fn main() {
         ));
     }
 
-    // Check for unused workspace dependencies (not referenced by any crate)
     let mut used_workspace_deps: HashSet<String> = HashSet::new();
     for crate_info in &crates {
         used_workspace_deps.extend(collect_dep_names(&crate_info.doc));
@@ -1548,7 +1364,6 @@ fn main() {
 
     println!("❌ Found {} validation error(s):\n", all_errors.len());
 
-    // Group errors by crate
     let mut errors_by_crate: BTreeMap<String, Vec<&ValidationError>> = BTreeMap::new();
     for error in &all_errors {
         errors_by_crate

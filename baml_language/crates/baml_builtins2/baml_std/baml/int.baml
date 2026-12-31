@@ -29,8 +29,6 @@
 ///   negative.
 
 class Int {
-    // ─── Magnitude ────────────────────────────────────────────────────────────
-
     /// Returns the absolute value of `self`.
     ///
     /// The absolute value of `int.min_value()`, `2^63`, is one past
@@ -51,19 +49,6 @@ class Int {
             self
         }
     }
-
-    // `min` / `max` / `clamp` are NOT declared here. They come from
-    // `baml.ops.Compare`, which `int` implements — one definition of "smaller"
-    // per type, so `(3).max(x)` cannot mean something different from the `max` a
-    // `T extends baml.ops.Compare` bound reaches.
-    //
-    // ```
-    // (3).min(5)          // 3
-    // (-2).max(0)         // 0
-    // (15).clamp(0, 10)   // 10
-    // ```
-
-    // ─── Math ─────────────────────────────────────────────────────────────────
 
     /// Returns the largest `r` such that `r * r <= self`: the integer square
     /// root of `self`.
@@ -202,12 +187,6 @@ class Int {
         count
     }
 
-    // ─── Bit operations ───────────────────────────────────────────────────────
-    //
-    // All bit operations interpret `int` as a 64-bit two's-complement value
-    // (e.g. `count_zeros` of a small positive value counts the high sign bits
-    // too).
-
     /// Returns the number of leading zero bits.
     ///
     /// # Examples
@@ -303,8 +282,6 @@ class Int {
         `
     }
 
-    // ─── Parsing ──────────────────────────────────────────────────────────────
-
     /// Parses `text` as a base ten signed integer.
     ///
     /// Accepts an optional leading `+` or `-` followed by one or more ASCII
@@ -382,8 +359,6 @@ class Int {
             }
         }
     }
-
-    // ─── Constants (as zero-arg static methods) ───────────────────────────────
 
     /// Returns the largest representable `int`, `2^63 - 1`
     /// (`9_223_372_036_854_775_807`).

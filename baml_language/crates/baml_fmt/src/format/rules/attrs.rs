@@ -1,7 +1,3 @@
-//! Attributes: `@name(args)` on a line of its own before a declaration, the
-//! arguments all on one line, within the width rustfmt gives an
-//! attribute's, or one per line with a trailing comma.
-
 use baml_syntax::{
     nodes::{ArgList, Attribute, DottedName, MacroAttribute},
     tree::{AnyNodeId, Id},
@@ -12,8 +8,6 @@ use crate::{
     ir::Doc,
 };
 
-/// Format an attribute's `(args)` list using the attribute-width heuristic and
-/// normal call-argument (`Arg`) formatting.
 fn format_attr_args<'a>(f: &Formatter<'a>, id: Id<ArgList>) -> Doc<'a> {
     let node = f.tree.get(id);
     let doc = f.delimited(
@@ -27,7 +21,6 @@ fn format_attr_args<'a>(f: &Formatter<'a>, id: Id<ArgList>) -> Doc<'a> {
     f.with_comments(id, doc)
 }
 
-/// `@name(args)`
 impl FormatNode for Attribute {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);

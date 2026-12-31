@@ -39,14 +39,10 @@ pub struct CompiledDynamicPackage {
     pub linked: LinkedDynamicProgram,
     /// The encoded `BcuMeta` of the new package, to bake into `PackageObject::surface`.
     pub surface_bytes: Vec<u8>,
-    /// Exact dependency origin for every mounted `PackageIdx` (`0..root_package`).
     pub origins: Vec<DynamicPackageOrigin>,
-    /// Non-error diagnostics (warnings) collected during compilation.
     pub warnings: Vec<UnitDiagnostic>,
 }
 
-/// The language's packages as the nodes of a request, made from its sources
-/// and numbered from `first_id`.
 #[must_use]
 pub fn language_nodes(first_id: u64) -> Vec<MountedPackageNode> {
     crate::unit::language_interfaces()
@@ -170,7 +166,6 @@ pub struct DynamicPackage {
 
 impl DynamicPackage {
     pub fn load(input: &DynamicCompileRequest) -> Result<Self, Vec<UnitDiagnostic>> {
-        // A running program compiles with the switches it was started with.
         let process = crate::db::process_compiler_flags();
         let input = unit_input(input, process)?;
         let unit = LoadedUnit::new(&input, process.hot_swap)?;
@@ -232,8 +227,6 @@ pub fn link_dynamic_package(
         .as_deref()
         .map_err(|err| fail(format!("MIR lowering failed: {err}")))?;
 
-    // The link's packages: the language's in the order its manifests give,
-    // then the mounted ones in the input's order.
     let index = |at: usize| PackageIdx::new(u32::try_from(at).expect("pkg count fits u32"));
     let layout = crate::db::stdlib_layout();
     let mut index_of_language: HashMap<LangPackage, PackageIdx> = HashMap::new();
@@ -262,8 +255,6 @@ pub fn link_dynamic_package(
         });
         origins.push(DynamicPackageOrigin::Language(lang));
     }
-    // Then the packages the compile could read, in the order of its graph:
-    // the link sees the packages and the edges the compile saw.
     let graph = input.graph();
     let first = mounted.len();
     let link_edges = |slot: DepSlot| -> Vec<PackageEdge> {
@@ -442,7 +433,6 @@ mod tests {
             .and_then(|package| package.compile(OptLevel::One))
             .expect("consumer compiles");
 
-        // Verify `consumer`'s root package has ONLY its own functions (zero stdlib/dep MIR bodies!).
         let root_pkg = consumer
             .linked
             .program

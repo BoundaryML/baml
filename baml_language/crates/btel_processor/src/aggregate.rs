@@ -1,4 +1,3 @@
-//! Fixed-size combining only; complete aggregate state belongs downstream.
 use btel_types::{AwaitDuration, CallPathNodeId, ClockDuration};
 
 /// Raw sums retain the call path's immutable clock context. Never add these
@@ -14,7 +13,6 @@ pub struct AggregateDelta {
     pub node: CallPathNodeId,
     pub count: u64,
     pub total_duration: ClockDuration,
-    /// Time the nodes' own frames spent awaiting.
     pub total_self_await: AwaitDuration,
     pub errored: u64,
     pub cancelled: u64,
@@ -35,7 +33,6 @@ impl AggregateDelta {
         }
     }
 
-    /// A failed addition leaves both operands intact for separate publication.
     pub(crate) fn checked_merge(self, other: Self) -> Option<Self> {
         debug_assert_eq!(self.node, other.node);
         Some(Self {

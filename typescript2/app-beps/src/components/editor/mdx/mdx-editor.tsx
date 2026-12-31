@@ -4,7 +4,6 @@ import dynamic from "next/dynamic";
 import { forwardRef, useCallback, useImperativeHandle, useRef } from "react";
 import { type MDXEditorMethods, type MDXEditorProps } from "@mdxeditor/editor";
 
-// Dynamic import with SSR disabled - required for MDXEditor in Next.js
 const Editor = dynamic(() => import("./initialized-mdx-editor"), {
   ssr: false,
   loading: () => (
@@ -46,12 +45,10 @@ export const MDXEditorComponent = forwardRef<MDXEditorHandle, MDXEditorComponent
     const editorRef = useRef<MDXEditorMethods>(null);
     const containerRef = useRef<HTMLDivElement>(null);
 
-    // Expose methods via ref
     useImperativeHandle(ref, () => ({
       getMarkdown: () => editorRef.current?.getMarkdown() ?? "",
       setMarkdown: (markdown: string) => editorRef.current?.setMarkdown(markdown),
       getRootElement: () => {
-        // Find the contentEditable element inside the editor
         return containerRef.current?.querySelector('[contenteditable="true"]') as HTMLElement | null;
       },
     }));
@@ -79,6 +76,5 @@ export const MDXEditorComponent = forwardRef<MDXEditorHandle, MDXEditorComponent
   }
 );
 
-// Re-export for convenience
 export type { MDXEditorMethods, MDXEditorProps };
 

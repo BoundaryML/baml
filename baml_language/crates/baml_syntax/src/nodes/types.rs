@@ -1,6 +1,3 @@
-//! Type expressions. Modifiers and unions are nodes, not token soup: `int[]?`
-//! is `Optional(Array(Path(int)))`.
-
 use super::{BacktickString, Name, PathSegment, ThrowsClause, TypeArgs};
 use crate::{
     AnyNode, Node, Walk,
@@ -22,7 +19,6 @@ pub enum AnyType {
     Bogus(Id<Bogus>),
 }
 
-/// `int`, `map<K, V>`, `baml.Image`, `Self.Item`, `Future<T, E>`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PathType {
     pub head: Id<Name>,
@@ -30,7 +26,6 @@ pub struct PathType {
     pub args: Option<Id<TypeArgs>>,
 }
 
-/// `"a"`, `-1`, `10n`, or a backtick string literal type.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LiteralType {
     pub minus: Option<Token!["-"]>,
@@ -44,8 +39,6 @@ pub enum AnyLiteralTypeValue {
     Bogus(Id<Bogus>),
 }
 
-/// `(A | B)` — grouping only; a parenthesised list with an arrow is a
-/// [`FunctionType`].
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParenType {
     pub l: Token!["("],
@@ -53,7 +46,6 @@ pub struct ParenType {
     pub r: Result<Token![")"], Missing>,
 }
 
-/// `(a: A, B) -> R throws E`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionType {
     pub l: Token!["("],
@@ -64,7 +56,6 @@ pub struct FunctionType {
     pub throws: Option<Id<ThrowsClause>>,
 }
 
-/// `T`, or `name: T` / `name?: T` for a named (optionally omittable) parameter.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionTypeParam {
     pub name: Option<FunctionTypeParamName>,
@@ -78,14 +69,12 @@ pub struct FunctionTypeParamName {
     pub colon: Token![":"],
 }
 
-/// `T?`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OptionalType {
     pub inner: AnyType,
     pub q: Token!["?"],
 }
 
-/// `T[]`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ArrayType {
     pub inner: AnyType,
@@ -93,11 +82,9 @@ pub struct ArrayType {
     pub r: Result<Token!["]"], Missing>,
 }
 
-/// `A | B | C` — members are never unions themselves.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UnionType {
     pub first: AnyType,
-    /// `| T` at least once; a trailing `|` is an arm whose type is missing.
     pub arms: List1<UnionArm>,
 }
 
@@ -107,9 +94,6 @@ pub struct UnionArm {
     pub ty: Result<AnyType, Missing>,
 }
 
-/// `(Base as Interface).item` — the same spelling names an associated type in
-/// type position and an associated item in expression position, so one node
-/// serves both.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QualifiedPath {
     pub l: Token!["("],

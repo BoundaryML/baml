@@ -36,10 +36,7 @@ use crate::{
 pub(crate) struct SemanticIndexBuilder<'db> {
     db: &'db dyn crate::Db,
     file: SourceFile,
-    /// The namespace the file's items belong to, whose own items claim a
-    /// written path's first segment before any package does.
     namespace_path: Vec<Name>,
-    /// Stack of currently-open scope IDs.
     scope_stack: Vec<FileScopeId>,
     /// The class most recently lowered: the owner of the in-body
     /// `implements` blocks that follow it in the item list.
@@ -86,8 +83,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.index
     }
 
-    // ── Scope management ────────────────────────────────────────────────────
-
     fn push_scope(&mut self, kind: ScopeKind, name: Option<Name>, range: TextRange) {
         #[allow(clippy::cast_possible_truncation)]
         let id = FileScopeId::new(self.index.scopes.len() as u32);
@@ -98,7 +93,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             name,
             owner: None,
             range,
-            descendants: id.next()..id.next(), // empty initially; filled on pop
+            descendants: id.next()..id.next(),
             is_template_body: false,
         });
         self.index.scope_bindings.push(ScopeBindings::default());
@@ -163,11 +158,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             });
     }
 
-    /// Emit a `DuplicateDefinition` diagnostic for any parameter name that
-    /// appears more than once in a function or lambda signature. Applies
-    /// uniformly to positional and defaulted parameters — both share the
-    /// same `params` vector, and any name collision among them would make
-    /// later references to the name ambiguous within the body.
     fn emit_duplicate_param_diagnostics(&mut self, params: &[ast::Param]) {
         self.emit_duplicate_diagnostics(
             params
@@ -176,10 +166,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         );
     }
 
-    /// `root` is the path to the package itself
-    /// ([`crate::package::ROOT_SEGMENT`]) and names nothing else: not a
-    /// binding, an item, or a type parameter — so `root.X` always means this
-    /// package's `X`.
     fn reject_root_name(&mut self, name: &Name, span: TextRange) {
         if name.as_str() == crate::package::ROOT_SEGMENT {
             self.report(
@@ -192,15 +178,12 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// [`Self::reject_root_name`] over an item's type parameters.
     fn reject_root_generics(&mut self, generics: &[ast::GenericParam]) {
         for generic in generics {
             self.reject_root_name(&generic.name, generic.name_span);
         }
     }
 
-    /// Emit `DuplicateDefinition` diagnostics for any name declared at more
-    /// than one of `sites` (name, name span, kind), the first one first.
     fn emit_duplicate_diagnostics<'a>(
         &mut self,
         sites: impl IntoIterator<Item = (&'a Name, TextRange, DefinitionKind)>,
@@ -219,8 +202,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 });
         }
     }
-
-    // ── Item lowering ────────────────────────────────────────────────────────
 
     /// Record an item under the `Loc` that `new` makes of its id.
     fn alloc<L: Copy + Into<ScopeOwner<'db>>>(
@@ -367,9 +348,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.pop_scope();
     }
 
-    /// Lower an `implements` block, in either spelling: the AST has already
-    /// given an in-body block the class's generics and the class as its
-    /// for-target, so one path serves both.
     fn lower_implements_for(&mut self, imp: &ast::ImplementsForDef, index: usize) {
         self.reject_root_generics(&imp.generic_params);
         let owner = match imp.origin {
@@ -398,8 +376,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.push_item_scope(loc, ScopeKind::Class, Some(i.name.clone()), i.span);
         self.lower_methods(loc, index, &i.methods);
 
-        // An interface is a contract, not a data type: neither it nor its
-        // fields take attributes.
         self.reject_tags(&i.attributes, AttributePosition::Interface);
         for field in &i.fields {
             self.reject_tags(&field.attributes, AttributePosition::InterfaceField);

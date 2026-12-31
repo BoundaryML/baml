@@ -34,11 +34,9 @@ rust "std_core" class DefaultHasher {
     //rust:allow_object_writes
     rust function new() -> DefaultHasher throws never
 
-    /// (internal) The Rust implementation of `write`.
     //rust:allow_object_writes
     rust function _write(self, bytes: uint8array) -> void throws never
 
-    /// (internal) The Rust implementation of `finish`.
     //rust:allow_object_writes
     rust function _finish(self) -> int throws never
 

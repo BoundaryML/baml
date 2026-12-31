@@ -24,7 +24,6 @@ use crate::{
     render::{Spell, Viewpoint},
 };
 
-/// Checked invocation plan shared by diagnostics and executable lowering.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraceHookPlan<'db> {
     pub function: FunctionRef<'db>,
@@ -33,14 +32,10 @@ pub struct TraceHookPlan<'db> {
     pub return_ty: baml_type::Ty,
 }
 
-/// Parameter slots in the ordinary checked hook call, in declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookArgument {
-    /// Resolved target parameter slot, including a method's receiver.
     Target(usize),
-    /// Detached call-local tracing settings.
     Settings,
-    /// An omitted optional slot; its default executes in the hook's frame.
     Default,
 }
 
@@ -223,8 +218,6 @@ fn checked_declaration<'db>(
         return Err(vec![diagnostic]);
     }
 
-    // Like tagged-template parameters, these are typed compiler inputs without
-    // source bindings. Their names cannot collide with any authored identifier.
     let mut inputs = FxHashMap::default();
     let mut args = Vec::new();
     // The ordinary call checker below handles omitted defaults, so a hook

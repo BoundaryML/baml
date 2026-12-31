@@ -18,16 +18,12 @@ use crate::infer::InferenceResult;
 /// for a function / `let`. Walking `body` flatly instead would visit the
 /// entire enclosing function.
 pub struct ScopeBody<'db> {
-    /// The OWNER whose inference tables cover this scope.
     pub owner: BodyOwnerId<'db>,
-    /// The expression this scope is rooted at.
     pub root: Option<ExprId>,
     pub body: &'db ExprBody,
     pub source_map: &'db AstSourceMap,
 }
 
-/// The body owner whose inference covers `scope_id`'s expressions: the
-/// nearest enclosing Function/Let scope's recorded item owner.
 pub fn owner_for_scope<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     scope_id: ScopeId<'db>,
@@ -49,7 +45,6 @@ pub fn owner_for_scope<'db>(
     }
 }
 
-/// The inference covering `scope_id`, keyed off its owner.
 pub fn infer_for_scope<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     scope_id: ScopeId<'db>,
@@ -57,9 +52,6 @@ pub fn infer_for_scope<'db>(
     owner_for_scope(db, scope_id).map(|owner| crate::infer::infer_body(db, owner))
 }
 
-/// Resolve `scope_id` to its owning body, with the scope-local root (a
-/// lambda scope roots at that lambda's body expression). `None` for
-/// non-body scopes and bodiless owners.
 pub fn scope_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     scope_id: ScopeId<'db>,
@@ -113,8 +105,6 @@ pub fn members_for_receiver<'db>(
         owner.file(db).source_root(db),
         crate::infer::owner_declared_bounds(db, owner),
     );
-    // Total: a plain receiver has no inference variables to begin with, so
-    // the proof is constructed, never checked.
     let receiver = baml_type::interned::ClosedTy::from_plain(receiver);
     let viewer = baml_compiler2_hir::file_package::file_package(db, owner.file(db)).root;
     crate::method_resolution::member_candidates(db, viewer, &facts, &receiver)

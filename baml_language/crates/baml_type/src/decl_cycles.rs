@@ -97,7 +97,6 @@ pub fn cycles<N: Clone + Eq + Hash + Ord>(graph: &HashMap<N, HashSet<N>>) -> Vec
         components: Vec::new(),
     };
 
-    // Sort nodes for deterministic traversal order.
     let mut nodes: Vec<_> = graph.keys().cloned().collect();
     nodes.sort();
 
@@ -107,7 +106,6 @@ pub fn cycles<N: Clone + Eq + Hash + Ord>(graph: &HashMap<N, HashSet<N>>) -> Vec
         }
     }
 
-    // Sort components by first element for deterministic output.
     tarjan.components.sort_by(|a, b| a[0].cmp(&b[0]));
 
     tarjan.components
@@ -120,7 +118,6 @@ pub fn cycles<N: Clone + Eq + Hash + Ord>(graph: &HashMap<N, HashSet<N>>) -> Vec
 
 const UNVISITED: usize = usize::MAX;
 
-/// State of each node for Tarjan's algorithm.
 #[derive(Clone, Copy)]
 struct NodeState {
     index: usize,
@@ -128,10 +125,6 @@ struct NodeState {
     on_stack: bool,
 }
 
-/// Tarjan's strongly connected components algorithm.
-///
-/// Only returns real cycles (multi-node SCCs or single nodes with self-loops).
-/// Components are sorted deterministically.
 struct Tarjan<'g, N> {
     graph: &'g HashMap<N, HashSet<N>>,
     index: usize,
@@ -151,7 +144,6 @@ impl<N: Clone + Eq + Hash + Ord> Tarjan<'_, N> {
         self.state.insert(node_id.clone(), node);
         self.stack.push(node_id.clone());
 
-        // Sort successors for deterministic DFS order.
         let mut successors: Vec<_> = self.graph[node_id].iter().collect();
         successors.sort();
 
@@ -181,16 +173,12 @@ impl<N: Clone + Eq + Hash + Ord> Tarjan<'_, N> {
                 }
             }
 
-            // Reverse: stack pop order → DFS visitation order
             component.reverse();
 
-            // Only keep real cycles: multi-node or single node with self-loop.
             let is_cycle = component.len() > 1
                 || (component.len() == 1 && self.graph[node_id].contains(node_id));
 
             if is_cycle {
-                // Rotate to start at the lexicographically smallest element
-                // for deterministic cycle paths.
                 if let Some(min_idx) = component
                     .iter()
                     .enumerate()
@@ -221,7 +209,6 @@ mod tests {
 
     #[test]
     fn direct_self_reference_is_recursive() {
-        // `type List = null | List`
         let mut aliases = HashMap::new();
         aliases.insert(
             qn("List"),
@@ -237,7 +224,6 @@ mod tests {
 
     #[test]
     fn non_recursive_alias_is_not_marked() {
-        // `type MyInt = int`
         let mut aliases = HashMap::new();
         aliases.insert(qn("MyInt"), Ty::Int);
 
@@ -250,9 +236,6 @@ mod tests {
 
     #[test]
     fn recursion_through_class_type_arg_is_detected() {
-        // `type A = Box<A>` — recursion goes through a class generic argument.
-        // Cycle detection must descend into class type_args or it would miss this
-        // and expansion would recurse forever.
         let mut aliases = HashMap::new();
         aliases.insert(qn("A"), Ty::Class(qn("Box"), Box::new([type_alias("A")])));
 
@@ -266,8 +249,6 @@ mod tests {
 
     #[test]
     fn recursion_through_interface_type_arg_is_detected() {
-        // `type A = BoxLike<A>` — recursion through an interface generic argument,
-        // detected just like class generic arguments.
         let mut aliases = HashMap::new();
         aliases.insert(
             qn("A"),

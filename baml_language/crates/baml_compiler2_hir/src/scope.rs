@@ -41,39 +41,27 @@ pub struct ScopeId<'db> {
     pub file_scope_id: FileScopeId,
 }
 
-/// What kind of scope this is in the hierarchy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ScopeKind {
     /// A .baml file: the root scope.
     File,
-    /// Class body (fields + methods).
     Class,
-    /// Enum body (variants).
     Enum,
-    /// Function body.
     Function,
-    /// Type alias RHS.
     TypeAlias,
-    /// Block expression with let bindings.
     Block,
     /// Lambda expression body.
     Lambda,
-    /// Match arm body — holds pattern bindings visible to the arm body and guard.
     MatchArm,
-    /// Catch clause — wraps all arms of a catch clause, holds the clause-level binding.
     CatchClause,
-    /// Catch arm body — holds arm-level pattern bindings.
     CatchArm,
-    /// Top-level let binding — owns an initializer expression.
     Let,
 }
 
-/// A single scope node in the per-file scope tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope<'db> {
     /// Parent scope. `None` only for the root scope.
     pub parent: Option<FileScopeId>,
-    /// What kind of scope this is.
     pub kind: ScopeKind,
     /// Optional name (items have names; the file and blocks don't).
     pub name: Option<Name>,

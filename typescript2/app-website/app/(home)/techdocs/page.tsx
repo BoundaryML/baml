@@ -2,9 +2,6 @@ import { createMetadata } from '@/app/_lib/metadata';
 import { section } from '@/components/home/analytics';
 import { PAGE_WRAP, PageShell } from '@/components/home/page-shell';
 
-// Landing spot for every "Read more" link on the homepage until the real
-// deep-dive articles ship. One page, one promise: the writing is human.
-
 export const metadata = createMetadata({
   description:
     'BAML deep-dive articles are coming, written by humans, strictly no AI.',
@@ -13,7 +10,6 @@ export const metadata = createMetadata({
   title: 'Tech docs',
 });
 
-/** The tech docs placeholder: a heading and a note that the articles are coming. */
 export default function TechDocsPage() {
   return (
     <PageShell>

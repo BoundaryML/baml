@@ -1,5 +1,3 @@
-//! Native BEP-092 implementation for `baml.json`.
-
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 // Links the definitions of the `baml_native_rt_*` hooks into the test binary.
@@ -38,7 +36,6 @@ enum NumberParseError {
     AllocFailure(String),
 }
 
-/// Validates RFC 8259 JSON number grammar (`-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`).
 fn is_valid_rfc8259_number(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     let mut i = 0;
@@ -84,8 +81,6 @@ fn is_valid_rfc8259_number(raw: &str) -> bool {
     i == bytes.len()
 }
 
-/// Scans valid JSON text for the first floating-point number token whose value
-/// overflows `f64` and formats its 1-based `(line, column)` matching `bex_vm`.
 struct OverflowCursor {
     locations: Vec<(usize, usize)>,
     next: usize,
@@ -236,7 +231,6 @@ impl<'de> Visitor<'de> for KeyClassSeed {
     }
 }
 
-/// Zero-copy string seed for JSON object keys.
 struct BorrowedStrSeed;
 
 impl<'de> DeserializeSeed<'de> for BorrowedStrSeed {
@@ -371,8 +365,6 @@ impl<'de, 's> Visitor<'de> for NumberTokenOrBamlSeed<'_, 's> {
     }
 }
 
-/// Streams a `serde_json::Deserializer` directly into BAML GC objects without
-/// allocating an intermediate `serde_json::Value` or `IndexMap`.
 struct BamlJsonSeed<'a, 's> {
     gc: &'a mut Gc<'s>,
     side_err: &'a mut Option<NumberParseError>,

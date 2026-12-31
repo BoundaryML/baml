@@ -103,7 +103,6 @@ export function DeploymentStatus({
     },
   ];
 
-  // Clear any existing timeout
   const clearCurrentTimeout = () => {
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
@@ -111,7 +110,6 @@ export function DeploymentStatus({
     }
   };
 
-  // Calculate total duration for progress tracking
   const totalSteps = cloudProviders.length * deploymentSteps.length;
 
   useEffect(() => {
@@ -133,31 +131,24 @@ export function DeploymentStatus({
         const currentStep = deploymentSteps[currentStepRef.current];
         const currentProvider = cloudProviders[currentProviderRef.current];
 
-        // Update state to reflect current progress
         setCurrentProviderIndex(currentProviderRef.current);
         setCurrentStepIndex(currentStepRef.current);
 
-        // Update progress
         const completedSteps =
           currentProviderRef.current * deploymentSteps.length +
           currentStepRef.current;
         const progress = (completedSteps / totalSteps) * 100;
         setOverallProgress(progress);
 
-        // Set timeout for current step
         timeoutRef.current = setTimeout(() => {
-          // Check if we should move to next step or next provider
           if (currentStepRef.current < deploymentSteps.length - 1) {
-            // Move to next step within same provider
             currentStepRef.current += 1;
             processStep();
           } else if (currentProviderRef.current < cloudProviders.length - 1) {
-            // Move to next provider, reset step
             currentProviderRef.current += 1;
             currentStepRef.current = 0;
             processStep();
           } else {
-            // All providers and steps completed
             setIsRunning(false);
             setIsComplete(true);
             setOverallProgress(100);
@@ -165,11 +156,9 @@ export function DeploymentStatus({
         }, currentStep.duration);
       };
 
-      // Start the deployment sequence
       processStep();
     };
 
-    // Initial delay before starting
     timeoutRef.current = setTimeout(startDeployment, 800);
 
     return () => {
@@ -222,7 +211,6 @@ export function DeploymentStatus({
 
   return (
     <div className={cn('w-full max-w-2xl', className)}>
-      {/* Overall Progress Bar */}
       {showProgress && (
         <motion.div
           animate={{ opacity: 1, y: 0 }}
@@ -249,7 +237,6 @@ export function DeploymentStatus({
         </motion.div>
       )}
 
-      {/* Cloud Providers Grid */}
       <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mb-6">
         {cloudProviders.map((provider, index) => {
           const status = getProviderStatus(index);
@@ -278,7 +265,6 @@ export function DeploymentStatus({
               }}
               whileHover={{ scale: 1.02 }}
             >
-              {/* Background gradient for active provider */}
               {isActive && (
                 <motion.div
                   animate={{ opacity: [0.1, 0.2, 0.1] }}
@@ -353,7 +339,7 @@ export function DeploymentStatus({
                     initial={{ width: 0 }}
                     transition={{
                       delay: 0.2,
-                      duration: 4.7, // Total duration for all steps
+                      duration: 4.7,
                       ease: 'easeInOut',
                     }}
                   >
@@ -378,7 +364,6 @@ export function DeploymentStatus({
         })}
       </div>
 
-      {/* Current Step Info */}
       {isRunning && getCurrentProvider() && getCurrentStep() && (
         <motion.div
           animate={{ opacity: 1, y: 0 }}
@@ -405,7 +390,6 @@ export function DeploymentStatus({
         </motion.div>
       )}
 
-      {/* Success Message */}
       {isComplete && (
         <motion.div
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -442,7 +426,6 @@ export function DeploymentStatus({
   );
 }
 
-// Compact version for smaller spaces
 export function CompactDeploymentStatus({ className }: { className?: string }) {
   const [isDeployed, setIsDeployed] = useState(false);
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);

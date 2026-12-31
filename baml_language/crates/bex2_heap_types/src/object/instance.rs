@@ -92,9 +92,7 @@ pub const TRACE_PAYLOAD_OLD_GEN_BIT: u8 = 0x80;
 /// Mask for the remaining Minor-GC scan countdown in [`TraceRustPayload::gc_nursery_dirty`].
 pub const TRACE_PAYLOAD_DIRTY_MASK: u8 = 0x7f;
 
-/// Stop-The-World GC hooks for a [`TraceRustPayload`] owned by a [`RustInstanceObject`].
 pub struct TracedPayloadOps {
-    /// Visits every GC-managed [`crate::Value`] slot owned by the payload during STW GC.
     pub visit_roots: unsafe fn(*mut c_void, &mut dyn RootVisitor),
     /// Marks the payload as having an Old-Gen wrapper. If `register_cycles > 0`,
     /// sets the Minor-GC countdown to `register_cycles` and returns a `Weak` to
@@ -103,12 +101,6 @@ pub struct TracedPayloadOps {
         unsafe fn(*mut c_void, register_cycles: u8) -> Option<Weak<dyn TraceRustPayload>>,
 }
 
-/// Static vtable describing the Rust payload owned by a [`RustInstanceObject`].
-///
-/// Carries runtime type identity (`type_id`), post-STW drop glue (`drop_fn`),
-/// optional value-forking glue (`clone_fn`) for `baml.deep_copy`, and optional
-/// Stop-The-World GC hooks (`traced`) for payloads that hold GC-managed
-/// [`crate::Value`]s (e.g., `baml.sync.Channel<T>`).
 #[repr(C)]
 pub struct RustPayloadVTable {
     pub type_id: fn() -> TypeId,
@@ -130,9 +122,6 @@ pub struct RustPayloadVTable {
     pub drops_user_code: bool,
 }
 
-/// Type-erased, vtable-typed payload stored inline in [`RustInstanceObject`].
-///
-/// Exact 16-byte layout (`data` + `Option<&'static RustPayloadVTable>`).
 #[repr(C)]
 pub struct RustInstanceData {
     data: AbiMutPtr<c_void>,
@@ -381,24 +370,17 @@ pub const fn arc_payload_vtable<T: Send + Sync + 'static>() -> &'static RustPayl
     &ArcPayloadVTableStorage::<T>::VTABLE
 }
 
-/// [`arc_payload_vtable`] for the struct of a user's `rust class`.
 #[inline]
 pub const fn user_payload_vtable<T: Send + Sync + 'static>() -> &'static RustPayloadVTable {
     &UserPayloadVTableStorage::<T>::VTABLE
 }
 
-/// Returns a `'static` [`RustPayloadVTable`] for a `Clone` payload stored as
-/// `Arc::into_raw(arc).cast_mut().cast::<c_void>()`, supporting `baml.deep_copy`
-/// by cloning the inner `T` into a fresh `Arc<T>`.
 #[inline]
 pub const fn arc_payload_vtable_cloneable<T: Clone + Send + Sync + 'static>()
 -> &'static RustPayloadVTable {
     &ArcPayloadCloneableVTableStorage::<T>::VTABLE
 }
 
-/// Returns a `'static` [`RustPayloadVTable`] for an immutable `PartialEq + Hash`
-/// payload stored as `Arc::into_raw(arc).cast_mut().cast::<c_void>()`, supporting
-/// value equality under `==` and consistent payload hashing.
 #[inline]
 pub const fn arc_payload_vtable_eq<T: PartialEq + core::hash::Hash + Send + Sync + 'static>()
 -> &'static RustPayloadVTable {
@@ -434,7 +416,6 @@ impl Drop for RustInstanceData {
 
 const _: () = assert!(::core::mem::needs_drop::<RustInstanceObject>());
 
-// Rust tests: where a slot is in memory cannot be observed from BAML.
 #[cfg(test)]
 mod tests {
     use std::{
@@ -519,14 +500,12 @@ mod tests {
         // SAFETY: `raw` was produced by `Arc::<Tracked>::into_raw`, matching `vt`.
         let orig = unsafe { RustInstanceData::new(raw, Some(vt)) };
 
-        // Type-id matches `Tracked`, rejects `u64` / `String`.
         let got_vt = orig.vtable().unwrap();
         assert_eq!((got_vt.type_id)(), TypeId::of::<Tracked>());
         assert!(!ptr::eq(got_vt, arc_payload_vtable::<u64>()));
         assert_ne!((got_vt.type_id)(), TypeId::of::<u64>());
         assert_ne!((got_vt.type_id)(), TypeId::of::<String>());
 
-        // `clone_fn` forks an independent `Arc<Tracked>` with identical value.
         let clone_fn = got_vt.clone_fn.expect("cloneable vtable must set clone_fn");
         // SAFETY: `orig.data()` points to a live `Tracked` produced by `Arc::into_raw`.
         let cloned_raw = unsafe { clone_fn(orig.data().cast_const()) };

@@ -39,7 +39,6 @@ def _scaled(stats, f):
 
 
 def _value(metric, cell, build, row):
-    """One bar: a measured value, a note saying why there is none, or None (row-level reason)."""
     if metric == "binary_kib":
         if not row.is_compiled:
             return NO_BINARY
@@ -131,7 +130,6 @@ def build(data, workloads, row_list):
 
 
 def cmd_report(args):
-    """Re-render a saved run's report from its meta.json, with the current kpis.toml and template."""
     from speedtest.loader import load_workloads
     from speedtest.rows import BY_KEY
     from speedtest.storage import resolve_ref, results_dir

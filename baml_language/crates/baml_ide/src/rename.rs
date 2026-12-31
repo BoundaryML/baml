@@ -77,35 +77,30 @@ use crate::{
     usages::usages_of,
 };
 
-/// Why a rename cannot proceed.
-///
-/// Every variant reaches the reader as an editor message, so each one says
-/// what is wrong rather than that something is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenameError {
-    /// The cursor is not on a name this server can resolve.
     NotASymbol,
-    /// The declaration lives outside the workspace. Stdlib and dependency
-    /// roots are read-only context, so their names cannot be rewritten.
-    NotInWorkspace { name: String },
-    /// [`crate::usages_at`] cannot yet find every reference to a symbol of
-    /// this kind, so a rename would leave the program broken. The string
-    /// names the kind, for a message the reader can act on.
-    IncompleteReferences { kind: &'static str },
+    NotInWorkspace {
+        name: String,
+    },
+    IncompleteReferences {
+        kind: &'static str,
+    },
     /// A class field and an interface field are coupled by SPELLING alone —
     /// the class satisfies the interface with no `field as class_field`
     /// link. Keeping them in step would mean writing that link, which is an
     /// insertion, not a replacement of an existing name.
     ImplicitInterfaceField {
-        /// The interface whose field is satisfied by spelling.
         interface: String,
-        /// The name both declarations share.
         field: String,
     },
-    /// The replacement is not one complete BAML identifier.
-    InvalidName { name: String },
+    InvalidName {
+        name: String,
+    },
     /// The language gives the new name a meaning that wins over an item's.
-    Reserved { name: String },
+    Reserved {
+        name: String,
+    },
     /// The program does not compile with the edit applied, and it did before.
     WouldNotCompile {
         /// The first new error.
@@ -123,9 +118,6 @@ pub enum RenameError {
         /// The first affected use, as `file:line`.
         at: String,
     },
-    /// A span the search returned does not spell the name being replaced.
-    /// Refusing is the only safe answer: the alternative is an edit that
-    /// corrupts unrelated source.
     SpanMismatch,
 }
 
@@ -190,9 +182,6 @@ pub fn prepare_rename(
     renameable(db, file, offset).map(|target| target.cursor)
 }
 
-/// Every span to replace with `new_name`.
-///
-/// Regular function (not cached); the searches underneath are Salsa-cached.
 pub fn rename(
     db: &ProjectDatabase,
     file: SourceFile,
@@ -220,8 +209,6 @@ pub fn rename(
         }
     }
 
-    // Fail closed: an edit is only safe if every span it rewrites is
-    // currently the name being replaced.
     if !spans
         .iter()
         .all(|span| span_text(db, span) == Some(target.name.as_str()))
@@ -605,16 +592,10 @@ fn file_and_line(db: &dyn baml_compiler2_hir::Db, file: SourceFile, offset: Text
     format!("{}:{line}", file.path(db).file_name())
 }
 
-/// What a renameable position resolved to.
 struct Renameable<'db> {
-    /// The token under the cursor: what the editor highlights.
     cursor: Location,
-    /// The name every edited span must currently spell.
     name: String,
-    /// Every declaration the edit rewrites, deduplicated and all confirmed
-    /// to live in the workspace.
     declarations: Vec<Location>,
-    /// The group members whose references join the edit.
     symbols: Vec<SymbolTarget<'db>>,
 }
 
@@ -627,8 +608,6 @@ fn renameable(
 ) -> Result<Renameable<'_>, RenameError> {
     let target = symbol_at(db, file, offset).ok_or(RenameError::NotASymbol)?;
 
-    // The cursor must sit on the name itself — a rename replaces an
-    // identifier, and nothing else is one.
     let token = find_token_at_offset(db, file, offset).ok_or(RenameError::NotASymbol)?;
     if !token.is_ident() {
         return Err(RenameError::NotASymbol);
@@ -712,8 +691,6 @@ fn is_in_quote(tree: &FileTree, name: &str) -> bool {
         })
 }
 
-// ── the rename group ─────────────────────────────────────────────────────────
-
 /// Everything one rename must edit, before references are searched.
 ///
 /// Most of it is symbols — things with a declaration of their own AND
@@ -726,7 +703,6 @@ struct RenameGroup<'db> {
 }
 
 impl<'db> RenameGroup<'db> {
-    /// A symbol that answers for itself.
     fn solo(target: SymbolTarget<'db>) -> Self {
         RenameGroup {
             symbols: vec![target],
@@ -786,9 +762,6 @@ fn rename_group<'db>(
                 Ok(interface_method_group(db, anchor, iface, name))
             }
             Some(MethodOwner::Impl(block)) => {
-                // Normalize to the slot the impl is filling. A block whose
-                // header does not resolve names no interface, so there is
-                // nothing to keep in step with and nothing to search from.
                 let iface =
                     block_interface(db, block).ok_or(RenameError::IncompleteReferences {
                         kind: "a method of an `implements` block whose interface does not resolve",
@@ -805,8 +778,6 @@ fn rename_group<'db>(
             iface: DeclRef::Source(iface),
             field_index,
         } => interface_field_group(db, anchor, iface, field_index),
-        // A served package's rows are dependency declarations: read-only
-        // context with no source to rewrite.
         SymbolTarget::Method {
             func: DeclRef::External(func),
         } => Err(RenameError::NotInWorkspace {
@@ -836,8 +807,6 @@ fn rename_group<'db>(
     }
 }
 
-/// One interface method slot: the interface's own declaration plus every
-/// `implements` block's override of it.
 fn interface_method_group<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     anchor: SourceFile,
@@ -910,10 +879,6 @@ fn interface_field_group<'db>(
         if linked {
             continue;
         }
-        // No link, so the obligation is being met by a class field of the
-        // same name — unless the class has none, in which case the program
-        // already fails `MissingInterfaceField` and nothing is coupled to
-        // this spelling.
         let satisfied_by_spelling =
             item_data::impl_enclosing_class(db, block).is_some_and(|class| {
                 item_data::class_data(db, class)
@@ -975,10 +940,6 @@ fn class_field_group<'db>(
         if linked {
             continue;
         }
-        // No link names this field — but the interface may still be leaning
-        // on it, because a class field satisfies an interface field of the
-        // same name with nothing written down (`MissingInterfaceField`
-        // fires the moment the spellings diverge).
         let Some(iface) = block_interface(db, block) else {
             continue;
         };
@@ -999,8 +960,6 @@ fn class_field_group<'db>(
     })
 }
 
-/// The `implements` blocks belonging to `class` — in-body, and the
-/// out-of-body ones the lowering attaches to it.
 fn class_impls<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
@@ -1058,8 +1017,6 @@ fn impls_of<'db>(
     blocks
 }
 
-/// The source text a span covers, or `None` when the span is not inside its
-/// file (which a correct search never produces).
 fn span_text<'db>(db: &'db dyn baml_compiler2_hir::Db, span: &Location) -> Option<&'db str> {
     span.file
         .text(db)
@@ -1076,8 +1033,6 @@ mod tests {
     use super::{RenameError, on_copy, prepare_rename, rename};
     use crate::test_support::{CursorTest, TestDbExt};
 
-    /// Every kind of symbol, spelled every way the grammar allows, so the
-    /// rename set can be compared against the source rather than assumed.
     const FIXTURE: &str = r#"enum Status {
     Active
     Done
@@ -1111,7 +1066,6 @@ function use_it(b: Box<int>, s: Status) -> string throws never {
 }
 "#;
 
-    /// A fixture cursor placed on the first `name` at or after `marker`.
     fn at(marker: &str, name: &str) -> CursorTest {
         let start = FIXTURE
             .find(marker)
@@ -1136,10 +1090,6 @@ function use_it(b: Box<int>, s: Status) -> string throws never {
         })
     }
 
-    /// The invariant the whole feature rests on: an edit only ever replaces
-    /// text that currently spells the old name. A span covering a whole
-    /// declaration rather than its name token would corrupt the file, so it
-    /// is checked for every renameable kind rather than spot-checked.
     #[test]
     fn every_edited_span_spells_the_name_being_replaced() {
         for (marker, name) in [
@@ -1171,8 +1121,6 @@ function use_it(b: Box<int>, s: Status) -> string throws never {
     fn an_item_rename_covers_its_declaration_and_every_use() {
         let test = at("enum Status", "Status");
         let edits = spans(&test, "State").expect("an enum is renameable");
-        // Declaration, the field's type, both parameter types, and the
-        // qualifier of `Status.Active`.
         assert_eq!(
             edits,
             vec![
@@ -1188,8 +1136,6 @@ function use_it(b: Box<int>, s: Status) -> string throws never {
 
     #[test]
     fn a_member_rename_adds_the_declaration_the_search_leaves_out() {
-        // `usages_at` returns a member's uses but not its declaration, so
-        // the union is what makes this complete.
         let test = at("\n    item: T", "item");
         let edits = spans(&test, "value").expect("a class field is renameable");
         assert!(
@@ -1210,8 +1156,6 @@ function use_it(b: Box<int>, s: Status) -> string throws never {
         assert_eq!(edits.len(), 4, "declaration plus three uses: {edits:?}");
     }
 
-    /// The refusals. Each is a measured gap in the reference search, so a
-    /// rename that silently half-applied is what these prevent.
     #[test]
     fn kinds_whose_references_are_incomplete_are_refused() {
         let test = at("\n    Active", "Active");
@@ -1221,12 +1165,8 @@ function use_it(b: Box<int>, s: Status) -> string throws never {
                 kind: "an enum variant"
             })
         );
-        // `prepareRename` refuses too, so the editor greys F2 out rather
-        // than failing after the reader has typed a new name.
         assert!(prepare_rename(&test.db, test.cursor.file, test.cursor.offset).is_err());
 
-        // An associated type's DECLARATIONS are all reachable, but its
-        // references live in type positions that record no resolution.
         let assoc = CursorTest::new(
             r#"interface Holds {
     type <[CURSOR]Item
@@ -1256,12 +1196,6 @@ macro function a(f: ast.Function) -> ast.Item[] {
         assert!(prepare_rename(&test.db, test.cursor.file, test.cursor.offset).is_err());
     }
 
-    /// An interface method and every `implements` block's override of it are
-    /// one name as far as the compiler is concerned: omit the override and
-    /// the impl fails `MissingInterfaceMethod`, rename only the override and
-    /// it fails `UnknownInterfaceMember`. So all three entry points — the
-    /// interface's declaration, an impl's, and a call — produce the SAME
-    /// edit, and it covers both implementations.
     #[test]
     fn an_interface_method_renames_with_every_implementation() {
         const SRC: &str = r#"interface Shows {
@@ -1299,8 +1233,6 @@ function call(b: B, s: Shows) -> string throws never { b.show() + s.show() }
         assert_eq!(
             from_interface,
             vec![
-                // Sorted as text: impl C's override, both calls, the
-                // interface's declaration, impl B's override.
                 "test.baml:14:14",
                 "test.baml:17:58",
                 "test.baml:17:69",
@@ -1320,11 +1252,6 @@ function call(b: B, s: Shows) -> string throws never { b.show() + s.show() }
         assert_eq!(from_call, from_interface, "a call names the same slot");
     }
 
-    /// A class field that an `implements` block links to an interface field
-    /// carries a second declaration — the class-field side of
-    /// `iface_field as class_field`. Missing it left the link naming a field
-    /// that no longer existed (`UnknownClassFieldInInterfaceLink`), which is
-    /// exactly the half-applied rename this module exists to prevent.
     #[test]
     fn a_class_field_rename_covers_the_interface_link_that_names_it() {
         let test = CursorTest::new(
@@ -1350,18 +1277,11 @@ function read(p: P) -> string throws never { p.label }
         edits.sort();
         assert_eq!(
             edits,
-            vec![
-                // The declaration, the `as` side of the link, and the read.
-                "test.baml:11:48",
-                "test.baml:4:5",
-                "test.baml:7:17",
-            ],
+            vec!["test.baml:11:48", "test.baml:4:5", "test.baml:7:17",],
             "got {edits:?}"
         );
     }
 
-    /// The interface side of the same link moves with the interface's own
-    /// field declaration, and with every read through the interface.
     #[test]
     fn an_interface_field_rename_covers_its_links_and_reads() {
         let test = CursorTest::new(
@@ -1391,8 +1311,6 @@ function read(n: Named) -> string throws never { n.name }
         assert_eq!(
             edits,
             vec![
-                // The declaration, `self.name`, the link's interface side,
-                // and `n.name`.
                 "test.baml:10:9",
                 "test.baml:14:52",
                 "test.baml:2:5",
@@ -1402,10 +1320,6 @@ function read(n: Named) -> string throws never { n.name }
         );
     }
 
-    /// A class field with no link satisfies a same-named interface field by
-    /// SPELLING — nothing is written down, so there is no token to carry the
-    /// new name and no correct edit to make. Both ends refuse, and the
-    /// message says what to write first.
     #[test]
     fn a_field_coupled_by_spelling_alone_is_refused() {
         const SRC: &str = r#"interface Named {
@@ -1419,12 +1333,10 @@ class P {
 }
 "#;
         for marked in [
-            // The class's field...
             SRC.replace(
                 "\n    name: string\n\n    implements",
                 "\n    <[CURSOR]name: string\n\n    implements",
             ),
-            // ...and the interface's.
             SRC.replacen("    name: string", "    <[CURSOR]name: string", 1),
         ] {
             let test = CursorTest::new(&marked);
@@ -1444,11 +1356,6 @@ class P {
         }
     }
 
-    /// The property the whole feature claims, checked by EXECUTION rather
-    /// than by trusting a span set: apply the edits and the program still
-    /// compiles. Every position in this fixture that F2 accepts is renamed
-    /// and re-checked, so a group that misses a coupled declaration fails
-    /// here with the compiler's own diagnostic.
     #[test]
     fn applying_a_rename_leaves_the_program_compiling() {
         const SRC: &str = r#"interface Named {
@@ -1482,9 +1389,6 @@ function read(p: P, n: Named, s: Shows) -> string throws never {
     p.label + n.name + s.show() + p.greet()
 }
 "#;
-        // Each is a distinct member of a rename group: an interface field,
-        // the class field its link names, an interface method with two
-        // implementations, and one of those implementations.
         for (marker, old) in [
             ("    name: string", "name"),
             ("    label: string", "label"),
@@ -1504,7 +1408,6 @@ function read(p: P, n: Named, s: Shows) -> string throws never {
             let new_name = format!("{old}_renamed");
             let mut edits = rename(&test.db, test.cursor.file, test.cursor.offset, &new_name)
                 .unwrap_or_else(|error| unreachable!("`{old}` at {marker:?} renames: {error}"));
-            // Apply back to front so earlier offsets stay valid.
             edits.sort_by_key(|span| std::cmp::Reverse(span.range.start()));
             let mut edited = SRC.to_string();
             for span in &edits {
@@ -1738,12 +1641,6 @@ function <[CURSOR]f() -> int { "no" }"#,
         );
     }
 
-    /// A workspace `implements` block can fill a STDLIB interface's slot,
-    /// and the slot's declaration is then read-only source. Refusing the
-    /// whole edit is the only answer: rewriting the override alone leaves
-    /// `UnknownInterfaceMember`, and rewriting the interface is not ours to
-    /// do. Checking only the cursor's own declaration would have missed
-    /// this, because the override under the cursor IS in the workspace.
     #[test]
     fn a_group_reaching_read_only_source_is_refused() {
         let test = CursorTest::new(
@@ -1768,7 +1665,6 @@ function <[CURSOR]f() -> int { "no" }"#,
     #[test]
     fn the_standard_library_is_read_only() {
         let test = at("let a = Status.Active", "Status");
-        // A workspace symbol is fine; a stdlib one is not.
         assert!(rename(&test.db, test.cursor.file, test.cursor.offset, "State").is_ok());
 
         let stdlib = CursorTest::new(
@@ -1785,7 +1681,6 @@ function <[CURSOR]f() -> int { "no" }"#,
     #[test]
     fn the_replacement_must_be_one_identifier() {
         let test = at("enum Status", "Status");
-        // `type` is a contextual keyword, a name a declaration may have.
         for bad in ["", "2legit", "has space", "with.dot", "with-dash", "class"] {
             let error = rename(&test.db, test.cursor.file, test.cursor.offset, bad)
                 .expect_err("`{bad}` is not an identifier");

@@ -59,12 +59,10 @@ class VertexClient {
     // to connect. Browser/Wasm does not enforce the transport limits.
     timeout: baml.time.Duration | ai.LlmTimeoutOptions | null,
 
-    // ── passthrough (PLAN P0.3) ──────────────────────────────────────────
     request_body: baml.json.json?,
     headers: map<string, string>?,
     query_params: map<string, string>?,
 
-    // ── typed generationConfig ───────────────────────────────────────────
     temperature: float?,
     max_output_tokens: int?,
     top_p: float?,

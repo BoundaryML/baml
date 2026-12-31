@@ -71,7 +71,6 @@ pub struct FormatArgs {
     pub check: bool,
 }
 
-/// What `baml fmt` did to each file.
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct FormatReport {
     pub files: Vec<FormattedFile>,
@@ -83,7 +82,6 @@ pub(crate) struct FormatReport {
 pub(crate) struct FormattedFile {
     pub path: PathBuf,
     pub status: FileStatus,
-    /// The formatted source, for `--dry-run`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formatted: Option<String>,
 }
@@ -91,13 +89,9 @@ pub(crate) struct FormattedFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FileStatus {
-    /// Already formatted.
     Unchanged,
-    /// Rewritten on disk.
     Formatted,
-    /// Formatting would change it (`--check`, `--dry-run`).
     Unformatted,
-    /// Could not be read, parsed or written.
     Failed,
 }
 
@@ -110,7 +104,6 @@ enum Mode {
 }
 
 impl Report for FormatReport {
-    /// Writing files in place has no result beyond the files.
     fn is_silent(&self) -> bool {
         self.mode == Mode::Write
     }
@@ -196,7 +189,6 @@ impl Command for FormatArgs {
         }
 
         let reporter = Reporter::new();
-        // BAML files can be formatted without Rust being installed.
         let rustfmt = paths
             .iter()
             .any(|path| is_rust_file(path))
@@ -318,8 +310,6 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     expanded
 }
 
-/// Whether a file is in the source folder of a BAML package. Other Rust code
-/// in the repository isn't ours to format.
 fn is_in_package_source(file: &Path) -> bool {
     let Ok(file) = std::path::absolute(file) else {
         return false;
@@ -503,7 +493,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(files, vec![outer.clone()]);
-        // A path on the command line means everything below it.
         assert_eq!(
             expand_explicit_paths(&[root.join("baml_src")]),
             vec![inner, outer]

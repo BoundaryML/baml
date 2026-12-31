@@ -25,7 +25,6 @@ pub(super) fn parse<'s>(
         }
     };
 
-    // Find all balanced JSON objects but w/o any fixes.
     let mut stack: Vec<Frame> = Vec::new();
     let mut json_str_start = None;
     let mut json_objects = Vec::new();
@@ -177,9 +176,7 @@ pub(super) fn parse<'s>(
                         Err(JsonishError::DepthLimitReached) => {
                             return Err(JsonishError::DepthLimitReached);
                         }
-                        Err(_e) => {
-                            // Ignore errors
-                        }
+                        Err(_e) => {}
                     }
                 }
             }
@@ -222,7 +219,6 @@ pub(super) fn parse<'s>(
     }
 
     if !stack.is_empty() {
-        // We reached the end but the stack is not empty
         if let Some(start) = json_str_start {
             let json_str = &str[start..];
             match entry::parse_func(
@@ -237,9 +233,7 @@ pub(super) fn parse<'s>(
                 Err(JsonishError::DepthLimitReached) => {
                     return Err(JsonishError::DepthLimitReached);
                 }
-                Err(_e) => {
-                    // Ignore errors
-                }
+                Err(_e) => {}
             }
         }
     }

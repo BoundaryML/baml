@@ -57,8 +57,6 @@ pub(crate) fn go_view(pool: &SymbolPool) -> SymbolPool {
     view
 }
 
-/// `interface` with the projections of its tables that Go does not type
-/// made `unknown`.
 fn sanitized(interface: &Interface) -> Interface {
     let own = |ty: &Ty| keep_self_projections(ty, interface);
     let function = |function: &Function, keep: &dyn Fn(&Ty) -> Ty| Function {
@@ -113,8 +111,6 @@ fn sanitized(interface: &Interface) -> Interface {
     }
 }
 
-/// `ty` with `Self.X` of `interface` kept and every other projection
-/// `unknown`.
 fn keep_self_projections(ty: &Ty, interface: &Interface) -> Ty {
     match ty {
         Ty::AssociatedTypeProjection {
@@ -133,7 +129,6 @@ fn keep_self_projections(ty: &Ty, interface: &Interface) -> Ty {
     }
 }
 
-/// The interface tables of Go's view of the pool.
 pub(crate) fn interfaces(pool: &SymbolPool) -> BTreeMap<&Name, &Interface> {
     pool.iter()
         .filter_map(|(name, symbol)| match symbol {
@@ -143,8 +138,6 @@ pub(crate) fn interfaces(pool: &SymbolPool) -> BTreeMap<&Name, &Interface> {
         .collect()
 }
 
-/// `function` with the projections Go types kept, every other one
-/// `unknown`; the interfaces it keeps are added to `used`.
 fn typed_function(
     function: &Function,
     package: &BaseName,
@@ -204,9 +197,6 @@ fn keep_typed(
     }
 }
 
-/// Whether the Go type parameters `function` needs for its projections
-/// (every associated type of each bound) are distinct from each other and
-/// from its own type parameters.
 fn names_are_distinct(function: &Function, pool: &SymbolPool) -> bool {
     let mut seen: HashSet<&str> = function
         .generic_params
@@ -228,9 +218,6 @@ fn names_are_distinct(function: &Function, pool: &SymbolPool) -> bool {
     true
 }
 
-/// The interfaces each type parameter of `function` must implement, for the
-/// projections over it, in the order the signature names them: `T` →
-/// `[Source]`.
 pub(crate) fn bounds(function: &Function) -> Vec<(BaseName, Vec<Name>)> {
     let mut out: Vec<(BaseName, Vec<Name>)> = Vec::new();
     let mut walk = |ty: &Ty| {
@@ -260,8 +247,6 @@ pub(crate) fn bounds(function: &Function) -> Vec<(BaseName, Vec<Name>)> {
     out
 }
 
-/// The Go type parameters `function`'s projections add, in order: each
-/// bound interface's associated types, in declaration order.
 pub(crate) fn projection_params(function: &Function, pool: &SymbolPool) -> Vec<BaseName> {
     let mut out = Vec::new();
     for (_, interfaces) in bounds(function) {
@@ -279,8 +264,6 @@ pub(crate) fn projection_params(function: &Function, pool: &SymbolPool) -> Vec<B
     out
 }
 
-/// The `As` method an implementor of `interface` has when it implements it
-/// once: `AsSource`.
 pub(crate) fn as_method(interface: &Name) -> String {
     let mut out = String::from("As");
     for word in interface
@@ -298,10 +281,6 @@ pub(crate) fn as_method(interface: &Name) -> String {
     out
 }
 
-/// The constraint of `function`'s type parameter `param` in Go: `any`, or
-/// for each interface a projection over it names, its `As` method
-/// returning the interface's view with the associated types as type
-/// arguments: `interface{ AsSource() SourceView[Item] }`.
 pub(crate) fn constraint(
     function: &Function,
     pool: &SymbolPool,
@@ -338,9 +317,6 @@ pub(crate) fn constraint(
     }
 }
 
-/// One implementation of an interface on a class of the pool: the class
-/// gets an `As` method returning the interface's view, and the plain
-/// methods the shared model gives it.
 pub(crate) struct ClassImplementation<'a> {
     pub interface_name: &'a Name,
     pub interface: &'a Interface,
@@ -352,8 +328,6 @@ pub(crate) struct ClassImplementation<'a> {
     pub as_member: BaseName,
 }
 
-/// Every implementation of an interface on a class of `pool`, in interface
-/// order, then implementation order.
 pub(crate) fn class_implementations(pool: &SymbolPool) -> Vec<ClassImplementation<'_>> {
     let namer = baml_sdkgen_types::UnionNamer::new(pool);
     let mut interfaces = interfaces(pool).into_iter().collect::<Vec<_>>();
@@ -392,8 +366,6 @@ pub(crate) fn class_implementations(pool: &SymbolPool) -> Vec<ClassImplementatio
     out
 }
 
-/// The type parameters of an interface's view, in order: the interface's
-/// own, then its associated types.
 pub(crate) fn view_params(interface: &Interface) -> Vec<BaseName> {
     interface
         .generic_params

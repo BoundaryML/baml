@@ -1,12 +1,3 @@
-//! Cargo-style status reporter.
-//!
-//! Provides a [`Reporter`] that emits cargo-shaped status lines
-//! (`   Compiling 552 files`). `console::style` auto-strips ANSI when
-//! stderr is not a TTY, so piped output stays plain.
-//!
-//! Verb formatting matches cargo: 12-char right-aligned, bold green for
-//! normal phases.
-
 // Status reporting is intrinsically `print*!` to stderr — that's the
 // whole job of this module. The workspace clippy ban exists to flag
 // stray dev-prints elsewhere, not the deliberate non-TTY fallbacks
@@ -25,7 +16,6 @@ use std::{
 use console::{Color, Style};
 use indicatif::HumanDuration;
 
-/// BAML purple for bold status verbs and section headers.
 const VERB_COLOR: Color = Color::TrueColor(0xA8, 0x55, 0xF7);
 
 static QUIET: AtomicBool = AtomicBool::new(false);
@@ -38,7 +28,6 @@ pub(crate) fn quiet() -> bool {
     QUIET.load(Ordering::Relaxed)
 }
 
-/// Print a plain status line on stderr, unless `-q` was given.
 #[allow(clippy::print_stderr)]
 pub(crate) fn print_note(message: impl std::fmt::Display) {
     if !quiet() {
@@ -46,8 +35,6 @@ pub(crate) fn print_note(message: impl std::fmt::Display) {
     }
 }
 
-/// [`print_warning`], unless the same warning was printed before. For what is
-/// found again each time a package is loaded.
 pub(crate) fn print_warning_once(message: impl std::fmt::Display) {
     static PRINTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let message = message.to_string();
@@ -68,7 +55,6 @@ pub(crate) fn secondary_style() -> Style {
     Style::new().dim()
 }
 
-/// Brand-purple clap help-text styling for `baml-cli`.
 pub const CLAP_STYLING: clap::builder::styling::Styles = {
     use clap::builder::styling::{AnsiColor, Color, Effects, RgbColor, Style, Styles};
     const ACCENT: Color = Color::Rgb(RgbColor(0xA8, 0x55, 0xF7));
@@ -95,14 +81,12 @@ pub const CLAP_STYLING: clap::builder::styling::Styles = {
         )
 };
 
-/// Cargo-style status reporter.
 pub struct Reporter {
     started: Instant,
     quiet: bool,
 }
 
 impl Reporter {
-    /// Construct a reporter.
     pub fn new() -> Self {
         Self {
             started: Instant::now(),
@@ -110,7 +94,6 @@ impl Reporter {
         }
     }
 
-    /// Construct a silent reporter that suppresses all status and finish lines.
     pub fn quiet() -> Self {
         Self {
             started: Instant::now(),
@@ -118,8 +101,6 @@ impl Reporter {
         }
     }
 
-    /// Print a one-shot status line that stays in the scrollback —
-    /// cargo's `   Compiling foo v0.1.0` shape.
     pub fn status(&self, verb: &str, msg: impl AsRef<str>) {
         if self.quiet || QUIET.load(Ordering::Relaxed) {
             return;
@@ -128,7 +109,6 @@ impl Reporter {
         eprintln!("{line}");
     }
 
-    /// Mark a new phase with a persistent cargo-style line.
     pub fn spin(&self, verb: &str, msg: impl AsRef<str>) {
         if self.quiet || QUIET.load(Ordering::Relaxed) || !crate::output::progress() {
             return;
@@ -136,15 +116,10 @@ impl Reporter {
         eprintln!("{}", format_status(verb, msg.as_ref()));
     }
 
-    /// Print a final cargo-style "Finished" line with elapsed wall-clock time.
     pub fn finish(&self, verb: &str, msg: impl AsRef<str>) {
         if self.quiet || QUIET.load(Ordering::Relaxed) {
             return;
         }
-        // `{:#}` is `HumanDuration`'s alternate form — the compact
-        // `5s` / `2m` / `1h` shape, matching cargo's `Finished` line.
-        // The default `{}` form spells out `5 seconds`, which is too
-        // wordy for a one-line status.
         let elapsed = HumanDuration(self.started.elapsed());
         let line = format!("{} in {elapsed:#}", format_status(verb, msg.as_ref()));
         eprintln!("{line}");
@@ -157,38 +132,28 @@ impl Default for Reporter {
     }
 }
 
-/// Format a single status line as cargo does it: 12-char right-aligned
-/// bold BAML-purple verb, then a space, then the
-/// payload. Padding is computed on the *unstyled* verb so ANSI escape
-/// bytes don't blow up column counts. `console::Style` strips the escape
-/// when stderr isn't a TTY, so piped output stays plain.
 fn format_status(verb: &str, msg: &str) -> String {
     let padded = format!("{verb:>12}");
     let styled = accent_style().apply_to(padded);
     format!("{styled} {msg}")
 }
 
-/// Bold-red `error` keyword, matching diagnostic headers.
 fn error_prefix() -> impl std::fmt::Display {
     Style::new().red().bold().apply_to("error")
 }
 
-/// Bold-yellow `warning` keyword, matching diagnostic headers.
 fn warning_prefix() -> impl std::fmt::Display {
     Style::new().yellow().bold().apply_to("warning")
 }
 
-/// Print a single-line error with a bold-red `error:` header to stderr.
 pub fn print_error(msg: impl std::fmt::Display) {
     eprintln!("{}: {msg}", error_prefix());
 }
 
-/// Print a one-line warning with a bold-yellow `warning:` header to stderr.
 pub fn print_warning(msg: impl std::fmt::Display) {
     eprintln!("{}: {msg}", warning_prefix());
 }
 
-/// Print actionable Boundary diagnostics once, retaining their typed transport source.
 pub fn print_anyhow_error(error: &anyhow::Error) {
     if let Some(reported) = error.downcast_ref::<bcs_api::diagnostics::ReportedError>() {
         print_error(&reported.diagnostic);
@@ -206,7 +171,6 @@ pub fn print_anyhow_error(error: &anyhow::Error) {
 }
 
 impl Reporter {
-    /// Print a warning. Mirrors the formatting of [`print_warning`].
     pub fn warning(&self, msg: impl std::fmt::Display) {
         let line = format!(
             "{}: {msg}",
@@ -220,19 +184,14 @@ impl Reporter {
 mod tests {
     use super::*;
 
-    /// Status lines pad to cargo's 12-char column, putting the verb
-    /// flush against where cargo prints `Compiling`. Counting on unstyled
-    /// text keeps ANSI codes from breaking the alignment.
     #[test]
     fn format_status_pads_verb_to_column_12() {
         let line = format_status("Compiling", "foo");
-        // Strip ANSI to inspect the underlying spacing.
         let stripped = console::strip_ansi_codes(&line);
         assert!(
             stripped.starts_with("   Compiling foo"),
             "got: {stripped:?}"
         );
-        // Sanity: longer verb shifts the leading padding.
         let line = format_status("Loading", "bar");
         let stripped = console::strip_ansi_codes(&line);
         assert!(

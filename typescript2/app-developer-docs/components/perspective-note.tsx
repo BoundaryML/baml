@@ -33,7 +33,6 @@ function PerspectiveBadge({ kind }: { kind: keyof typeof treatments }) {
   );
 }
 
-/** Keep a section's classification beside its normal MDX heading. */
 export function PerspectiveSection({
   children,
   kind,
@@ -60,7 +59,6 @@ export function PerspectiveSection({
   );
 }
 
-/** A compact key for readers entering a language-specific perspective. */
 export function PerspectiveKey() {
   return (
     <aside
@@ -82,7 +80,6 @@ export function PerspectiveKey() {
   );
 }
 
-/** Familiar material stays available without competing with the differences. */
 export function PerspectiveNote({
   children,
   kind,

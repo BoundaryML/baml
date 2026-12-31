@@ -1,9 +1,5 @@
-// The BAML on /baml. Each sample is a self-contained program that compiles on its own.
-// After changing one, check and run it locally with `baml check`, `baml run main`, or `baml test`.
-
 export interface Sample {
   code: string;
-  /** The file name shown above the code block. */
   file: string;
 }
 

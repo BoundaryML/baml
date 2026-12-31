@@ -33,11 +33,7 @@ const SKILL_REL_PATH: &str = ".agents/skills/baml-core/SKILL.md";
 enum SkillStatus {
     Missing,
     Current,
-    /// `installed` is `None` when the skill's frontmatter has no readable
-    /// toolchain version.
-    Mismatched {
-        installed: Option<String>,
-    },
+    Mismatched { installed: Option<String> },
 }
 
 #[derive(Deserialize)]
@@ -59,9 +55,7 @@ struct CounterState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HitOutcome {
-    /// Command `attempt` of `WARN_LIMIT` (1..=3): warn and allow.
     Warn { attempt: usize },
-    /// Exceeded `WARN_LIMIT` within the 10-minute window: error and block.
     Error,
 }
 
@@ -123,7 +117,6 @@ pub(crate) fn check(project: Option<&Path>) -> anyhow::Result<()> {
     }
 }
 
-/// Remove any accumulated missing-skill warning count for `dir`.
 pub(crate) fn clear_counter_for_dir(dir: &Path) {
     clear_counter_in(&state_dir(), dir);
 }
@@ -255,7 +248,6 @@ fn counter_dir_for(project: Option<&Path>) -> Option<PathBuf> {
     Some(dunce::canonicalize(&raw).unwrap_or(raw))
 }
 
-/// The command that installs or replaces the skill in `project` (or cwd).
 fn skill_add_command(project: Option<&Path>) -> String {
     match project {
         Some(path) => {
@@ -346,7 +338,6 @@ fn version_mismatch(installed: Option<&str>) -> String {
     }
 }
 
-/// The status of the closest installed skill, and the folder it is in.
 fn project_skill_status(project: Option<&Path>) -> anyhow::Result<(SkillStatus, PathBuf)> {
     let mut dir = match project {
         Some(project) => crate::project_load::resolve_search_start(Some(project))?,
@@ -379,8 +370,6 @@ fn project_skill_status(project: Option<&Path>) -> anyhow::Result<(SkillStatus, 
 
 fn installed_skill_status(skills_dir: &Path) -> SkillStatus {
     let path = skills_dir.join(SKILL_NAME).join("SKILL.md");
-    // TODO: This opens SKILL.md on every checked CLI invocation. Add caching
-    // if it becomes measurable.
     match installed_toolchain_version(&path) {
         Ok(Some(version)) if version == baml_version::CANONICAL_VERSION => SkillStatus::Current,
         Ok(installed) => SkillStatus::Mismatched { installed },
@@ -514,17 +503,14 @@ mod tests {
             record_missing_hit_in(state.path(), dir.path(), 1_020),
             HitOutcome::Warn { attempt: 3 }
         );
-        // 4th command within 10 minutes errors.
         assert_eq!(
             record_missing_hit_in(state.path(), dir.path(), 1_030),
             HitOutcome::Error
         );
-        // Retrying inside the window stays blocked.
         assert_eq!(
             record_missing_hit_in(state.path(), dir.path(), 1_300),
             HitOutcome::Error
         );
-        // After 10 minutes of inactivity from the last attempt, the counter resets.
         assert_eq!(
             record_missing_hit_in(state.path(), dir.path(), 1_300 + WINDOW_SECS),
             HitOutcome::Warn { attempt: 1 }
@@ -550,13 +536,11 @@ mod tests {
             HitOutcome::Error
         );
 
-        // Separate directory starts at 1/3.
         assert_eq!(
             record_missing_hit_in(state.path(), dir_b.path(), 2_010),
             HitOutcome::Warn { attempt: 1 }
         );
 
-        // Clearing dir_a resets it back to 1/3.
         clear_counter_in(state.path(), dir_a.path());
         assert_eq!(
             record_missing_hit_in(state.path(), dir_a.path(), 2_015),
@@ -575,7 +559,6 @@ mod tests {
             record_missing_hit_in(state.path(), dir.path(), 5_000),
             HitOutcome::Warn { attempt: 1 }
         );
-        // Simulated backward clock jump: future timestamps are discarded cleanly.
         assert_eq!(
             record_missing_hit_in(state.path(), dir.path(), 4_000),
             HitOutcome::Warn { attempt: 1 }

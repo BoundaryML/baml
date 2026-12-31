@@ -1,6 +1,3 @@
-// WHATWG URL parsing, normalization, host classification, relative resolution,
-// origin comparison, query manipulation, and file-path conversion.
-
 /// Why a URL operation failed.
 enum ErrorKind {
     RelativeWithoutBase,

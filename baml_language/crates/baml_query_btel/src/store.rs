@@ -1,4 +1,3 @@
-//! The derived database file and its writer lock.
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
@@ -69,9 +68,7 @@ impl Drop for WriterLock {
 
 #[derive(Clone, Debug)]
 pub struct StoreOptions {
-    /// SQLite busy timeout for statements that meet another writer.
     pub busy_timeout: Duration,
-    /// Pages between automatic WAL checkpoints.
     pub wal_autocheckpoint: u32,
 }
 impl Default for StoreOptions {
@@ -123,7 +120,6 @@ pub fn open(
     Ok(conn)
 }
 
-/// Whether the database carries this binary's schema and normalization.
 pub fn versions_match(conn: &Connection) -> Result<bool, Error> {
     let user_version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if user_version != SCHEMA_VERSION {

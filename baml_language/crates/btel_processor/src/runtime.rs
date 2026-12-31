@@ -22,8 +22,6 @@ use crate::{NoSinkPublisher, Processor, Publisher};
 
 type Span = SpanRecord<Snapshot, Snapshot>;
 type Pool = ChunkPool<TimingRecord, Span>;
-/// Terminal worker failure. Delivery callbacks run on the processor thread;
-/// their panics are reported here as well as making the transport terminal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeError(pub String);
 impl std::fmt::Display for RuntimeError {
@@ -48,8 +46,6 @@ impl RuntimeStatus {
     }
 }
 
-/// Storage failure control shared with the dedicated sink writer. The first
-/// error survives shutdown; disabling never cancels application execution.
 #[derive(Clone)]
 pub struct RecordingControl {
     pool: Pool,
@@ -117,27 +113,19 @@ pub struct TelemetryRuntime {
     pool: Pool,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     result: Arc<RuntimeStatus>,
-    /// The publisher asked for exception-path evidence. Fixed at startup.
     error_evidence: bool,
-    /// Failed futures' escaping raises, shared by every VM of this engine.
-    /// Exception path only; see `FutureErrorLinks`.
     future_errors: Mutex<FutureErrorLinks>,
     /// Set when `finish` starts. A task that shutdown stopped waiting for can
     /// still run afterwards; it then sees recording as disabled.
     finished: AtomicBool,
     deferred_spans: super::DeferredSpans<Snapshot, Snapshot>,
     span_owners: Mutex<Vec<std::sync::Weak<dyn SpanOwner>>>,
-    /// Whether the first allocation beyond a budget or a lane has been
-    /// warned about.
     #[cfg(feature = "diagnostics")]
     overage_warned: AtomicBool,
-    /// Where that warning goes, when the host wants it somewhere `tracing`
-    /// does not reach.
     #[cfg(feature = "diagnostics")]
     overage_hook: Mutex<Option<OverageHook>>,
 }
 
-/// Where [`TelemetryRuntime::on_overage`] sends the warning.
 #[cfg(feature = "diagnostics")]
 type OverageHook = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -149,7 +137,6 @@ pub struct FutureErrorLinks {
     links: FxHashMap<u64, FutureErrorLink>,
     order: std::collections::VecDeque<u64>,
     capacity: usize,
-    /// Highest evicted future key; misses at or below it may be evictions.
     evicted_through: Option<u64>,
 }
 
@@ -207,8 +194,6 @@ impl TelemetryRuntime {
         Self::with_publisher(NoSinkPublisher::default())
     }
 
-    /// Select the worker's publisher once, without adding dispatch to VM writes
-    /// or record processing. The worker owns the publisher and delivery callback.
     pub fn with_publisher<P>(publisher: P) -> std::io::Result<Arc<Self>>
     where
         P: Publisher<Snapshot, Snapshot> + Send + 'static,
@@ -331,14 +316,11 @@ impl TelemetryRuntime {
         }))
     }
 
-    /// Whether producers should build exception-path evidence: the publisher
-    /// records it and recording has not been disabled.
     #[inline]
     pub fn wants_error_evidence(&self) -> bool {
         self.error_evidence && !self.is_disabled()
     }
 
-    /// Store a failed future's escaping raise. Exception path only.
     pub fn link_future_error(&self, future: u64, link: FutureErrorLink) {
         if !self.wants_error_evidence() {
             return;
@@ -349,7 +331,6 @@ impl TelemetryRuntime {
             .insert(future, link);
     }
 
-    /// The raise that failed `future`, for a failed await. Never removes it.
     pub fn future_error(&self, future: u64) -> FutureErrorLookup {
         self.future_errors
             .lock()
@@ -378,8 +359,6 @@ impl TelemetryRuntime {
                 binding.depth += 1;
                 return true;
             }
-            // Cold first attachment only. Dead engines leave no pool ownership;
-            // remove their tiny TLS entries before attaching another engine.
             bindings.retain(|binding| binding.owner.strong_count() != 0);
             let worker = match self.pool.reserve_worker() {
                 Ok(worker) => worker,
@@ -526,7 +505,6 @@ impl TelemetryRuntime {
             wait.pause();
         }
         if result.is_none() && !self.is_disabled() {
-            // The failure may have landed since the last probe.
             if self.pool.is_failed() {
                 std::panic::panic_any(TransportFailed);
             }
@@ -547,8 +525,6 @@ impl TelemetryRuntime {
         self.snapshot_wait_nanos.load(Ordering::Relaxed)
     }
 
-    /// Everything the `diagnostics` feature counts about this runtime's
-    /// producers and pools.
     #[cfg(feature = "diagnostics")]
     pub fn diagnostics(&self) -> Diagnostics {
         Diagnostics {
@@ -560,8 +536,6 @@ impl TelemetryRuntime {
         }
     }
 
-    /// Send the once-per-runtime overage warning to `hook` as well as to
-    /// `tracing`: a host without a subscriber would otherwise never see it.
     #[cfg(feature = "diagnostics")]
     pub fn on_overage(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
         *self
@@ -570,8 +544,6 @@ impl TelemetryRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
     }
 
-    /// Once per runtime: producers have begun taking more than their pools'
-    /// sizes, which is the processor falling behind.
     #[cfg(feature = "diagnostics")]
     fn warn_overage(&self, what: &str) {
         if !self.overage_warned.swap(true, Ordering::Relaxed) {
@@ -587,7 +559,6 @@ impl TelemetryRuntime {
         }
     }
 
-    /// Recording was abandoned, or `finish` has started and a task is late.
     pub fn is_disabled(&self) -> bool {
         self.pool.is_disabled() || self.finished.load(Ordering::Acquire)
     }
@@ -617,8 +588,6 @@ impl TelemetryRuntime {
         });
     }
 
-    /// [`Self::write_timing`] for each of `records` in order, all from
-    /// `thread`, with one binding lookup for the lot. Leaves `records` empty.
     pub fn write_timing_batch(&self, thread: TelemetryId, records: &mut Vec<TimingRecord>) {
         if records.is_empty() {
             return;
@@ -801,7 +770,6 @@ impl TelemetryRuntime {
         })
     }
 
-    /// None while running; failure is observable without waiting for shutdown.
     pub fn result(&self) -> Option<Result<(), RuntimeError>> {
         self.result.result()
     }
@@ -811,8 +779,6 @@ impl TelemetryRuntime {
     }
 }
 
-/// What the `diagnostics` feature counts about a runtime; see
-/// [`TelemetryRuntime::diagnostics`].
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, Debug)]
 pub struct Diagnostics {
@@ -823,7 +789,6 @@ pub struct Diagnostics {
     pub overage_warned: bool,
 }
 
-/// Synchronous ownership boundary; stores no references into a VM or its heap.
 pub struct ExecutionScope {
     active: bool,
     runtime: Arc<TelemetryRuntime>,
@@ -879,7 +844,6 @@ mod tests {
 
     use super::*;
 
-    /// The capture of a call with no arguments.
     fn no_arguments(mut builder: btel_snapshot::Builder) -> btel_snapshot::Snapshot {
         let root = builder.arguments(std::iter::empty(), |_, value| value);
         builder.finish(root, &mut btel_snapshot::Shaper::default())
@@ -896,7 +860,6 @@ mod tests {
         }
     }
 
-    // Keep the actual records for assertions; no production observer/sink hook.
     fn manual_runtime() -> (Arc<TelemetryRuntime>, Pool) {
         let pool = Pool::new(config()).unwrap();
         let runtime = Arc::new(TelemetryRuntime {
@@ -973,8 +936,6 @@ mod tests {
         assert_eq!(found, 1);
     }
 
-    /// More threads than the pool has slots for enter at once, every one
-    /// holding its scope while the others bind: none waits for a slot.
     #[test]
     fn more_threads_than_producer_slots_all_enter_without_waiting() {
         let (runtime, pool) = manual_runtime();
@@ -1051,8 +1012,6 @@ mod tests {
             let next = runtime
                 .acquire_snapshot()
                 .expect("recording is not disabled");
-            // Sealed by the slow path itself, before it probed: not by the
-            // scope ending below.
             assert_ne!(
                 pool.stats().sealed_records,
                 0,
@@ -1065,9 +1024,6 @@ mod tests {
             consumer.join().unwrap();
         });
         assert_eq!(runtime.snapshot_pool_stats().in_use, 0);
-        // Reused the storage the consumer gave back, or took one beyond the
-        // budget when the probes ran out first: either is right, and nothing
-        // else is allocated.
         assert!(matches!(
             runtime.snapshot_pool_stats().allocation_misses,
             1 | 2
@@ -1082,8 +1038,6 @@ mod tests {
         let held = no_arguments(runtime.acquire_snapshot().unwrap());
         assert!(runtime.snapshots.overage_bytes() > 0);
         let _scope = runtime.enter();
-        // Nothing consumes, so nothing will lift the charge: the capture is
-        // admitted anyway, once the probes are spent.
         let beyond = no_arguments(runtime.acquire_snapshot().expect("the backstop admits"));
         assert!(runtime.snapshot_wait_nanos() > 0);
         assert_eq!(runtime.snapshot_pool_stats().in_use, 2);
@@ -1114,7 +1068,6 @@ mod tests {
         assert!(after.captures.peak_held_bytes >= after.captures.held_bytes);
         assert!(after.snapshot_wait_nanos > 0);
         assert!(after.overage_warned);
-        // A second overage is counted, but the host is warned only once.
         let further = no_arguments(runtime.acquire_snapshot().unwrap());
         assert_eq!(runtime.diagnostics().captures.overage_acquisitions, 2);
         let warnings = warnings.lock().unwrap();
@@ -1149,7 +1102,6 @@ mod tests {
             result: Arc::clone(&runtime.result),
         }
         .disable(RuntimeError("disk full".into()));
-        // Neither the budget's probes nor its backstop apply once disabled.
         assert!(runtime.acquire_snapshot().is_none());
         drop(held);
         assert_eq!(runtime.snapshot_pool_stats().in_use, 0);
@@ -1165,7 +1117,6 @@ mod tests {
         let (runtime, pool) = manual_runtime();
         let id = allocate_telemetry_id();
         std::thread::scope(|scope| {
-            // A thread that bound before shutdown and one that never did.
             let (bound_tx, bound_rx) = std::sync::mpsc::channel();
             let (closed_tx, closed_rx) = std::sync::mpsc::channel::<()>();
             let runtime = &runtime;
@@ -1178,7 +1129,6 @@ mod tests {
                 runtime.write_span(id, SpanRecord::ThreadSelected { thread_id: id });
             });
             bound_rx.recv().unwrap();
-            // No worker here, so `finish` reports that; only admission matters.
             let _ = runtime.finish();
             closed_tx.send(()).unwrap();
             bound.join().unwrap();
@@ -1217,20 +1167,16 @@ mod tests {
         {
             let _poll = runtime.enter();
             runtime.write_timing(a, timing());
-            // A different invocation can run without producing any records.
-            // Binding/resuming alone must not alter either stream's context.
             {
                 let _silent_invocation = runtime.enter();
             }
             runtime.write_timing(a, timing());
             runtime.write_span(b, span(b));
-            runtime.write_timing(a, timing()); // Span B did not change Timing A.
+            runtime.write_timing(a, timing());
             runtime.write_timing(b, timing());
             runtime.write_timing(a, timing());
             runtime.write_span(b, span(b));
             runtime.write_span(a, span(a));
-            // Timing filled a chunk. A new chunk of the SAME producer keeps
-            // its stream context; it does not need a redundant selector.
             assert_eq!(pool.stats().sealed_chunks, 1);
             runtime.write_timing(a, timing());
         }
@@ -1285,7 +1231,6 @@ mod tests {
         let id = allocate_telemetry_id();
         let mut first = true;
         let execution = poll_fn(|_| {
-            // Independent VM operations within one poll reuse the same binding.
             for _ in 0..2 {
                 let _scope = runtime.enter();
                 runtime.write_timing(id, TimingRecord::ThreadSelected { thread_id: id });
@@ -1307,8 +1252,6 @@ mod tests {
         assert_eq!(pool.stats().active_producers, 0);
         assert_eq!(pool.stats().sealed_chunks, 1);
         assert_eq!(pool.stats().sealed_records, 3);
-        // Moving the pinned reference also proves the future remains Send:
-        // the !Send producer guard must not be stored across suspension.
         std::thread::scope(|threads| {
             threads
                 .spawn(|| {
@@ -1368,7 +1311,7 @@ mod tests {
         }));
         assert!(panic.is_err());
         assert_eq!(pool.stats().active_producers, 0);
-        assert_eq!(pool.stats().sealed_records, 3); // Same worker keeps its selector.
+        assert_eq!(pool.stats().sealed_records, 3);
         pool.close_admission();
         assert!(
             consumer
@@ -1488,12 +1431,9 @@ mod tests {
                 },
                 |_, _| unreachable!(),
             );
-            // Stable slot, no duplicate selector in poll two; TLS retirement
-            // releases it so subsequent OS workers reuse the bounded table.
             assert_eq!(chunks, [(0, 2), (0, 1)]);
             assert_eq!(Arc::strong_count(&runtime), 1);
         }
-        // An idle binding on a still-live OS thread is weak as well.
         drop(runtime.enter());
         let weak = Arc::downgrade(&runtime);
         drop(runtime);
@@ -1530,8 +1470,6 @@ mod tests {
         assert_eq!(second.stats().active_producers, 0);
         drop(first);
         drop(second);
-        // Runtime destruction joins the worker after all published records have
-        // been consumed, without an engine reference cycle or idle TLS lease.
         assert_eq!(first_pool.stats().sealed_records, 3);
         assert_eq!(second_pool.stats().sealed_records, 2);
         assert_eq!(first_pool.stats().ready_chunks, 0);
@@ -1575,7 +1513,6 @@ mod tests {
             .unwrap();
         assert!(panic.is::<TransportFailed>());
         assert_eq!(runtime.stats().active_producers, 0);
-        // Also joins the failed worker instead of waiting forever for progress.
         drop(runtime);
     }
 }

@@ -1,6 +1,5 @@
 #![allow(clippy::print_stderr)]
 
-//! Configurable process fixture; never linked into or distributed with the wrapper.
 use std::{
     env, fs,
     io::{self, Read, Write},

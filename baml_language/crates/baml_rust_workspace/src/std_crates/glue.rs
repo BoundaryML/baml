@@ -1,9 +1,3 @@
-//! `glue.rs` of a standard library crate: an `extern "C"` function for each of
-//! its `rust function`s, which compiled BAML calls.
-//!
-//! [`RustCallAbi`](baml_bcu::RustCallAbi) describes the parameters. `argv` has
-//! the arguments, and then the type arguments.
-
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 
@@ -138,7 +132,6 @@ fn bare_scalar_fn(function: &RustFn, callee: &TokenStream) -> TokenStream {
     }
 }
 
-/// The statements that read the arguments, and the arguments for the call.
 fn args(function: &RustFn, implementor: &TokenStream) -> (Vec<TokenStream>, Vec<TokenStream>) {
     let mode = function.mode;
     let mut read = Vec::new();
@@ -196,7 +189,6 @@ fn args(function: &RustFn, implementor: &TokenStream) -> (Vec<TokenStream>, Vec<
     (read, args)
 }
 
-/// Calls a function that returns a Rust value, and gives the value to BAML.
 fn call_owned(function: &RustFn, call: &TokenStream) -> TokenStream {
     let throws = !matches!(function.throws, Throws::Never);
     if function.mode == CallMode::OwnedSync && !is_written_out(&function.return_ty) {
@@ -240,7 +232,6 @@ fn call_owned(function: &RustFn, call: &TokenStream) -> TokenStream {
     }
 }
 
-/// An argument of a function that works with BAML objects.
 fn root(mode: CallMode, ty: &StdTy, raw: &TokenStream) -> TokenStream {
     let is_async = mode.is_async();
     let function = match ty {

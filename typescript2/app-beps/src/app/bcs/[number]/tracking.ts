@@ -1,5 +1,3 @@
-// What the decisions and issues pages share: loading a proposal's tracking, and the comment thread
-// a ?from= link names, to start a decision or issue from it.
 import { api } from "../../../../convex/_generated/api";
 import { bcsCall } from "@/lib/bcs-convex";
 
@@ -21,7 +19,6 @@ export async function loadTracking(number: number, from?: string) {
     source: source && {
       id: source.id,
       quote: source.deleted ? "a deleted comment" : source.body.slice(0, 300),
-      // A starting title: the comment's first line.
       title: (source.deleted ? "" : source.body.split("\n")[0]).slice(0, 120),
     },
     people: everyone.ok ? everyone.value.people : [],

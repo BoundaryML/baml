@@ -1,15 +1,11 @@
-//! Function policy configuration and immutable policy-table sizing.
 /// **Measure first for policy lookup.** Trades page allocation granularity against table
 /// shape; must divide the ID space. Policy-zero calls bypass this table.
 pub const PAGE_SIZE: usize = 256;
 /// **Representation limit.** Derived from the policy ID width; zero denotes no policy.
 pub const POLICY_SLOTS: usize = u16::MAX as usize + 1;
-/// **Derived.** Calculated from ID space and page size; never tune independently.
 pub const PAGE_COUNT: usize = POLICY_SLOTS / PAGE_SIZE;
 const _: () = assert!(PAGE_SIZE > 0 && POLICY_SLOTS.is_multiple_of(PAGE_SIZE));
 
-/// Threshold is resolved by the clock owner; settings have no dependency on
-/// clock implementation or VM types.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[allow(
     clippy::struct_excessive_bools,

@@ -122,7 +122,6 @@ function FailFast() -> TestSetRunner {
     return (children) -> TestSetReport { root._run_children_sequential(children, true) };
 }
 
-/// (internal)
 function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> TestSetReport {
     let named_results: _NamedChildReport[] = [];
     for (let child in children) {

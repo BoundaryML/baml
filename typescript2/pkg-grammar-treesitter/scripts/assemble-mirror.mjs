@@ -91,7 +91,6 @@ if (overlaps(realRepo, realOut) || overlaps(realOut, realRepo)) {
 rmSync(out, { force: true, recursive: true });
 mkdirSync(out, { recursive: true });
 
-// Grammar sources and the generated parser.
 cpSync(resolve(pkgRoot, 'grammar.js'), resolve(out, 'grammar.js'));
 cpSync(resolve(pkgRoot, 'tree-sitter.json'), resolve(out, 'tree-sitter.json'));
 cpSync(resolve(pkgRoot, 'queries'), resolve(out, 'queries'), {
@@ -100,8 +99,6 @@ cpSync(resolve(pkgRoot, 'queries'), resolve(out, 'queries'), {
 cpSync(resolve(pkgRoot, 'src'), resolve(out, 'src'), { recursive: true });
 cpSync(resolve(pkgRoot, 'test'), resolve(out, 'test'), { recursive: true });
 
-// Keep the generated parser from drowning out real changes in mirror diffs
-// and language stats.
 writeFileSync(
   resolve(out, '.gitattributes'),
   'src/** linguist-generated=true\n',

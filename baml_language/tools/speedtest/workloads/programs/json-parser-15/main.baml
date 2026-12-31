@@ -1,8 +1,3 @@
-// A hand-written recursive-descent JSON parser in the style of Are We Fast
-// Yet's Json benchmark (a port of minimal-json, MIT): character scanning,
-// string slicing and escape decoding, building a tree of union-typed values,
-// and errors thrown and caught for malformed input. Parses a ~25 KB document
-// 15 times plus six malformed inputs, then walks the trees.
 class JObject { names: string[], values: JValue[] }
 class JArray { values: JValue[] }
 class JString { value: string }
@@ -170,8 +165,6 @@ function walk(v: JValue) -> int {
     JLiteral => 17 + v.kind,
   }
 }
-// The input: 160 records exercising every JSON form, with escapes in strings
-// and numbers in every shape, built from a seeded LCG.
 function make_doc(n: int) -> string {
   let seed = 5;
   let records: string[] = [];

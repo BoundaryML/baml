@@ -23,8 +23,6 @@ export const metadata = createMetadata({
     '🦄 ai that works: Weekly AI Development Sessions | BAML Podcast',
 });
 
-/** The podcast index, in the homepage's BAML lane: the show and its numbers, the most-watched
- *  episodes, then every episode. The nav's Platform menu links it. */
 export default async function PodcastPage() {
   const fetched = await fetchPodcastEpisodes();
   const episodes = (fetched.length > 0 ? fetched : fallbackEpisodes).filter(

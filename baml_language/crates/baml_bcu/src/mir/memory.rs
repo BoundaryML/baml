@@ -27,16 +27,11 @@ use super::{
     PlaceUse, Rvalue, StatementKind, Terminator, TyTemplate,
 };
 
-/// A set of resources, read by an evaluation or written by an instruction.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resources {
-    /// Frame slots holding values (registers).
     pub locals: HashSet<Local>,
-    /// Cells, through a captured local or a capture slot.
     pub cells: HashSet<CellId>,
-    /// Heap fields by index, on any object.
     pub fields: HashSet<usize>,
-    /// Container elements and lengths, of any container.
     pub elements: bool,
     /// Every heap location at once: every field, element, and cell. Read by
     /// an access this module cannot name (an interface field resolved at run
@@ -49,7 +44,6 @@ pub struct Resources {
 }
 
 impl Resources {
-    /// Whether the set names nothing.
     pub fn is_empty(&self) -> bool {
         self.locals.is_empty()
             && self.cells.is_empty()
@@ -68,13 +62,10 @@ impl Resources {
         self.order |= other.order;
     }
 
-    /// Whether the set names any heap location.
     fn touches_heap(&self) -> bool {
         self.heap || self.elements || !self.fields.is_empty() || !self.cells.is_empty()
     }
 
-    /// Whether some resource is in both sets. Symmetric: `heap` on either side
-    /// meets any heap location on the other.
     pub fn intersects(&self, other: &Resources) -> bool {
         (self.heap && other.touches_heap())
             || (other.heap && self.touches_heap())
@@ -86,7 +77,6 @@ impl Resources {
     }
 }
 
-/// How writes to frame slots are judged.
 #[derive(Clone, Copy, Debug)]
 pub struct ClobberModel {
     /// Whether a register write is an observable event. A slot is invisible
@@ -94,23 +84,16 @@ pub struct ClobberModel {
     /// one slot's value after a trap elsewhere in the frame; a body with no
     /// handler has no observer of them.
     pub registers_observed: bool,
-    /// Which reads through an index projection an assignment's evaluation
-    /// can trap on.
     pub index_traps: IndexTraps,
 }
 
-/// Which reads through a [`Place::Index`] projection count as able to raise
-/// `IndexOutOfBounds`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexTraps {
-    /// Only the place a `Use`, `Narrow` or `Widen` reads ([`rvalue_can_trap`]).
     ValueOperand,
-    /// Every place any operand of the rvalue reads.
     AnyOperand,
 }
 
 impl ClobberModel {
-    /// The model of `body`, with [`IndexTraps::ValueOperand`].
     pub fn for_body(body: &MirFunctionBody) -> Self {
         Self {
             registers_observed: body.handlers().next().is_some(),
@@ -126,8 +109,6 @@ impl ClobberModel {
         }
     }
 
-    /// [`rvalue_can_trap`], counting the index reads [`Self::index_traps`]
-    /// names.
     pub fn rvalue_can_trap(self, rvalue: &Rvalue) -> bool {
         match self.index_traps {
             IndexTraps::ValueOperand => rvalue_can_trap(rvalue),
@@ -140,11 +121,6 @@ impl ClobberModel {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Traversal
-// ---------------------------------------------------------------------------
-
-/// Walk every place an operand names, calling `f` for each.
 pub fn walk_operand_places<'a>(operand: &'a Operand, f: &mut impl FnMut(&'a Place)) {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => f(place),
@@ -152,10 +128,6 @@ pub fn walk_operand_places<'a>(operand: &'a Operand, f: &mut impl FnMut(&'a Plac
     }
 }
 
-/// Walk every place an rvalue reads, calling `f` for each, in [`MirVisitor`]
-/// order. Places nested in a place (bases) are not reported separately. The
-/// one traversal every reader of an rvalue's operands goes through, so no two
-/// can disagree about which operands evaluating it touches.
 pub fn walk_rvalue_places<'a>(rvalue: &'a Rvalue, f: &mut impl FnMut(&'a Place)) {
     struct Places<F>(F);
 
@@ -169,7 +141,6 @@ pub fn walk_rvalue_places<'a>(rvalue: &'a Rvalue, f: &mut impl FnMut(&'a Place))
     let ControlFlow::Continue(()) = Places(f).visit_rvalue(rvalue);
 }
 
-/// Reports every outermost [`TyTemplate`] (not the templates nested in it).
 struct Templates<F>(F);
 
 impl<'m, F: FnMut(&'m TyTemplate)> MirVisitor<'m> for Templates<F> {
@@ -179,7 +150,6 @@ impl<'m, F: FnMut(&'m TyTemplate)> MirVisitor<'m> for Templates<F> {
     }
 }
 
-/// The mutable counterpart of [`Templates`].
 struct TemplatesMut<F>(F);
 
 impl<F: FnMut(&mut TyTemplate)> MirVisitorMut for TemplatesMut<F> {
@@ -188,17 +158,14 @@ impl<F: FnMut(&mut TyTemplate)> MirVisitorMut for TemplatesMut<F> {
     }
 }
 
-/// Every template a statement carries.
 pub fn for_each_statement_template(kind: &StatementKind, f: &mut impl FnMut(&TyTemplate)) {
     let ControlFlow::Continue(()) = Templates(f).visit_statement_kind(kind);
 }
 
-/// Every template a terminator carries.
 pub fn for_each_terminator_template(terminator: &Terminator, f: &mut impl FnMut(&TyTemplate)) {
     let ControlFlow::Continue(()) = Templates(f).visit_terminator(terminator);
 }
 
-/// Every template a statement carries, for rewriting in place.
 pub fn for_each_statement_template_mut(
     kind: &mut StatementKind,
     f: &mut impl FnMut(&mut TyTemplate),
@@ -206,7 +173,6 @@ pub fn for_each_statement_template_mut(
     TemplatesMut(f).visit_statement_kind(kind);
 }
 
-/// Every template a terminator carries, for rewriting in place.
 pub fn for_each_terminator_template_mut(
     terminator: &mut Terminator,
     f: &mut impl FnMut(&mut TyTemplate),
@@ -228,10 +194,6 @@ pub fn walk_terminator_type_slots(terminator: &Terminator, f: &mut impl FnMut(u3
         template.for_each_type_arg_ref(f);
     });
 }
-
-// ---------------------------------------------------------------------------
-// Reads
-// ---------------------------------------------------------------------------
 
 /// Record the resources reading a place touches.
 ///
@@ -261,11 +223,6 @@ pub fn place_reads(place: &Place, out: &mut Resources) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Writes
-// ---------------------------------------------------------------------------
-
-/// Record the resources a store to a place writes.
 fn place_writes(place: &Place, out: &mut Resources) {
     match place {
         Place::Local(local) => {
@@ -286,7 +243,6 @@ fn place_writes(place: &Place, out: &mut Resources) {
     }
 }
 
-/// The resources a statement writes.
 pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resources {
     let mut out = Resources::default();
     match kind {
@@ -295,7 +251,6 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
             if model.registers_observed && !out.locals.is_empty() {
                 out.order = true;
             }
-            // The evaluation may trap, and the trap is an event.
             if matches!(value, Rvalue::TraceHookSettings { .. })
                 || matches!(value, Rvalue::Heap { op, .. } if op.has_side_effects())
             {
@@ -305,7 +260,6 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
                 out.order = true;
             }
         }
-        // The slot now points at a different cell: both change.
         StatementKind::FreshCell { local, .. } => {
             out.locals.insert(*local);
             out.cells.insert(CellId::Local(*local));
@@ -319,12 +273,10 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
             // Rebinds a frame type-argument slot, which is no resource here.
             IntrinsicOp::BindType { .. } => {}
         },
-        // Some field of the receiver, resolved at run time — any field.
         StatementKind::VirtualFieldStore { .. } => {
             out.heap = true;
             out.order = true;
         }
-        // A global is state every reader shares.
         StatementKind::StoreGlobal { .. } => {
             out.heap = true;
             out.order = true;
@@ -334,11 +286,6 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
     out
 }
 
-/// The resources a terminator writes.
-///
-/// A call, await, or spawn runs code this frame cannot see (a closure
-/// holding one of its cells, another task, a host operation), so it writes
-/// every heap location; a throw is an event.
 pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator) -> Resources {
     let mut out = Resources::default();
     match terminator {
@@ -374,10 +321,6 @@ pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator) -> Reso
     out
 }
 
-// ---------------------------------------------------------------------------
-// Evaluation properties
-// ---------------------------------------------------------------------------
-
 /// Can evaluating this rvalue raise a catchable panic (`baml.panics.*`)?
 ///
 /// A trap is an observable event: moving an evaluation that can trap past a
@@ -399,7 +342,6 @@ pub fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
         // `-int::MIN` wraps to itself.
         Rvalue::UnaryOp { .. } => false,
         Rvalue::Convert { .. } => false,
-        // Reading through an index projection can raise `IndexOutOfBounds`.
         Rvalue::Use(Operand::Copy(place) | Operand::Move(place))
         | Rvalue::Narrow(Operand::Copy(place) | Operand::Move(place))
         | Rvalue::Widen(Operand::Copy(place) | Operand::Move(place)) => place_indexes(place),
@@ -437,7 +379,6 @@ pub fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
     }
 }
 
-/// Whether a place goes through an index projection anywhere in its chain.
 fn place_indexes(place: &Place) -> bool {
     match place {
         Place::Local(_) | Place::Capture(_) | Place::Deref(_) => false,

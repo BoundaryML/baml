@@ -2,9 +2,6 @@
 # /// script
 # dependencies = []
 # ///
-"""
-Validates that only README.md files or whitelisted .md files exist in baml_language/
-"""
 
 import subprocess
 import sys
@@ -12,7 +9,6 @@ from pathlib import Path
 
 
 def load_whitelist(whitelist_file: Path) -> list[str]:
-    """Load whitelist patterns from file, ignoring comments and empty lines."""
     patterns = []
     with open(whitelist_file) as f:
         for line in f:
@@ -23,7 +19,6 @@ def load_whitelist(whitelist_file: Path) -> list[str]:
 
 
 def matches_pattern(path: str, pattern: str) -> bool:
-    """Check if path matches a glob pattern."""
     from fnmatch import fnmatch
     return fnmatch(path, pattern)
 
@@ -34,7 +29,6 @@ def main() -> int:
     baml_language_dir = Path(__file__).parent.parent
     whitelist_file = baml_language_dir / ".markdown-whitelist"
 
-    # Find all .md files tracked by git (respects .gitignore, excludes deleted files)
     try:
         result = subprocess.run(
             ["git", "ls-files", "--exclude-standard", "--cached", "*.md", "**/*.md"],
@@ -45,7 +39,6 @@ def main() -> int:
         )
         all_files = [line for line in result.stdout.strip().split("\n") if line]
 
-        # Exclude files that are staged for deletion
         deleted_result = subprocess.run(
             ["git", "diff", "--name-only", "--diff-filter=D", "--cached"],
             cwd=baml_language_dir,
@@ -60,23 +53,18 @@ def main() -> int:
         print("ERROR: Failed to list git tracked files")
         return 1
 
-    # Load whitelist patterns
     whitelist_patterns = load_whitelist(whitelist_file)
 
-    # Check each .md file
     violations = []
     for md_file in md_files:
-        # Allow all README.md files
         if Path(md_file).name == "README.md":
             continue
 
-        # Check if matches any whitelist pattern
         if any(matches_pattern(md_file, pattern) for pattern in whitelist_patterns):
             continue
 
         violations.append(md_file)
 
-    # Report violations
     if violations:
         print("ERROR: Found markdown files that are not README.md and not in the whitelist:")
         print()

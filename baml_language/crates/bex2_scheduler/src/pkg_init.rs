@@ -38,16 +38,9 @@ use crate::{
     task::{BexTask, BexTaskRef, BexTaskSlab},
 };
 
-// ============================================================================
-// PackageInitState & Per-Runtime PackageInitTable
-// ============================================================================
-
-/// Lifecycle state of static program init.
 #[derive(Debug, Clone, Copy)]
 pub enum PackageInitState {
-    /// Not yet initialized.
     Uninit,
-    /// Currently initializing on `owner_task` (or `owner_thread` when outside a `BexTask`).
     Initializing {
         /// Owning [`BexTaskRef`] (`(task_ptr, generation)` — ABA-safe and migration-safe).
         /// [`BexTaskRef::NONE`] only when started on a raw OS thread outside any `BexTask`.
@@ -59,14 +52,11 @@ pub enum PackageInitState {
         /// (GC-rooted while `Initializing`).
         future: Value,
     },
-    /// Successfully initialized; zero heap references retained.
     Done,
     /// Initialization threw an exception; error and context stay GC-rooted for
     /// propagation to all subsequent callers.
     Failed {
-        /// Thrown error [`Value`] (GC-rooted).
         error: Value,
-        /// Thrown exception context [`Value`] (GC-rooted).
         context: Value,
     },
 }
@@ -92,7 +82,6 @@ unsafe impl Send for PackageInitTable {}
 unsafe impl Sync for PackageInitTable {}
 
 impl PackageInitTable {
-    /// Creates a [`PackageInitTable`] whose static init has not run.
     pub fn new() -> Self {
         Self {
             static_init_done: AtomicBool::new(false),
@@ -100,8 +89,6 @@ impl PackageInitTable {
         }
     }
 
-    /// Lock-free fast-path check: returns `true` iff static
-    /// `baml_program_init` has completed successfully on this [`bex2_abi::Runtime`].
     #[inline]
     pub fn is_static_init_done(&self) -> bool {
         self.static_init_done.load(Ordering::Acquire)
@@ -205,8 +192,6 @@ impl PackageInitTable {
         }
     }
 
-    /// Finalizes static initialization started via [`Self::claim_static_init_for_root`],
-    /// transitioning `Initializing -> Done | Failed` and settling the waiter future.
     pub(crate) unsafe fn complete_static_init_for_root(
         &self,
         scheduler: &Scheduler,

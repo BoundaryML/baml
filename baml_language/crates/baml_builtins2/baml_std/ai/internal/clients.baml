@@ -1,6 +1,3 @@
-// Internal helpers behind `ai.clients.resolve`: the runtime half of the
-// `"provider/model"` shorthand. Nothing here is part of the public ai surface.
-
 /// (internal) Construct the client a `"provider/model"` shorthand names.
 ///
 /// `providers` maps a prefix and model to the constructed client, or `null`
