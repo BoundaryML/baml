@@ -9150,68 +9150,29 @@ pub(crate) unsafe fn hash_structural_depth_fast(
 
             let mut entry_hashes: Vec<u64> = Vec::with_capacity(entry_roots.len());
             for (rk, rv_item) in entry_roots {
-                let entry_mark = w.root_mark();
-                let entry_hasher = unsafe { new_default_hasher_via_class(w) };
-                if w.has_exception() || entry_hasher.is_null() {
-                    w.pop_roots_to(entry_mark);
-                    return finish_scope(w, active, Ok(false));
-                }
-                let r_entry = w.push_root(entry_hasher);
                 let mut entry_buf = Vec::new();
-
-                let k_val = w.get_root(rk);
-                match unsafe {
-                    hash_structural_depth_fast(
-                        w,
-                        equals_iface,
-                        k_val,
-                        &mut entry_buf,
-                        active,
-                        true,
-                        depth + 1,
-                    )
-                } {
-                    Ok(true) => {}
-                    other => {
-                        w.pop_roots_to(entry_mark);
-                        return finish_scope(w, active, other);
+                for r in [rk, rv_item] {
+                    let item = w.get_root(r);
+                    match unsafe {
+                        hash_structural_depth_fast(
+                            w,
+                            equals_iface,
+                            item,
+                            &mut entry_buf,
+                            active,
+                            true,
+                            depth + 1,
+                        )
+                    } {
+                        Ok(true) => {}
+                        other => return finish_scope(w, active, other),
                     }
                 }
-                let v_val = w.get_root(rv_item);
-                match unsafe {
-                    hash_structural_depth_fast(
-                        w,
-                        equals_iface,
-                        v_val,
-                        &mut entry_buf,
-                        active,
-                        true,
-                        depth + 1,
-                    )
-                } {
-                    Ok(true) => {}
-                    other => {
-                        w.pop_roots_to(entry_mark);
-                        return finish_scope(w, active, other);
-                    }
-                }
-                if !entry_buf.is_empty() {
-                    let bytes_val = w.alloc_bytes_val(&entry_buf);
-                    let cur_entry = w.get_root(r_entry);
-                    unsafe { write_default_hasher_via_class(w, cur_entry, bytes_val) };
-                    if w.has_exception() {
-                        w.pop_roots_to(entry_mark);
-                        return finish_scope(w, active, Ok(false));
-                    }
-                }
-                let h_val = unsafe { finish_default_hasher_via_class(w, w.get_root(r_entry)) };
-                if w.has_exception() {
-                    w.pop_roots_to(entry_mark);
-                    return finish_scope(w, active, Ok(false));
-                }
-                let h = h_val.as_int().unwrap_or(0).cast_unsigned();
-                entry_hashes.push(h);
-                w.pop_roots_to(entry_mark);
+                // What `baml.hash.DefaultHasher` computes, which the resumable
+                // driver uses for the same entry.
+                let mut digest = std::collections::hash_map::DefaultHasher::new();
+                std::hash::Hasher::write(&mut digest, &entry_buf);
+                entry_hashes.push(std::hash::Hasher::finish(&digest));
             }
 
             entry_hashes.sort_unstable();
