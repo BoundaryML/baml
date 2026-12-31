@@ -256,11 +256,8 @@ impl BexScheduler {
             child_ref.in_finalizer_scope = true;
         }
 
-        if self.has_telemetry_hooks.load(Ordering::Acquire) {
-            let hook = self.telemetry_hooks.lock().unwrap().on_task_spawn;
-            if let Some(f) = hook {
-                f(parent, child);
-            }
+        if let Some(f) = self.telemetry().and_then(|hooks| hooks.on_task_spawn) {
+            f(parent, child);
         }
 
         if child_ref.is_cancelled() {
