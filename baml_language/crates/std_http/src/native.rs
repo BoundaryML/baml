@@ -787,7 +787,8 @@ mod tests {
     use bex2_async_io::{AsyncTcpListener, spawn_native};
     use bex2_heap::StackMaps;
     use bex2_heap_types::Value;
-    use bex2_scheduler::{BexScheduler, task_sleep_ns};
+    use bex2_scheduler::BexScheduler;
+    use bex2_scheduler_test_support::{RustRootTask, task_sleep_ns};
     use http_body_util::BodyExt as _;
 
     use super::*;

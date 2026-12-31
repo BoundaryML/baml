@@ -1058,21 +1058,6 @@ impl Drop for PermitDropGuard {
     }
 }
 
-pub enum PermitHandle {
-    Raw(Arc<PermitHold>),
-    Guarded(PermitDropGuard),
-}
-
-impl PermitHandle {
-    #[inline]
-    pub fn hold(&self) -> &Arc<PermitHold> {
-        match self {
-            Self::Raw(h) => h,
-            Self::Guarded(g) => &g.hold,
-        }
-    }
-}
-
 enum SemWaitEntry {
     Single(Arc<PermitHold>),
     MultiSpawn {

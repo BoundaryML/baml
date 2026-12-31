@@ -204,7 +204,7 @@ unsafe extern "C" fn yield_outside_task_trampoline(
     _type_args: *const Value,
     _type_arg_count: usize,
 ) {
-    let _ = unsafe { bex2_scheduler::task_yield(worker.cast::<OSWorker>()) };
+    let _ = unsafe { bex2_scheduler_test_support::task_yield(worker.cast::<OSWorker>()) };
     if !out.is_null() {
         unsafe { *out = Value::int(999) };
     }

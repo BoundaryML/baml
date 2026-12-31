@@ -599,7 +599,8 @@ mod tests {
     #[cfg(unix)]
     use bex2_heap_types::Value;
     #[cfg(unix)]
-    use bex2_scheduler::{BexScheduler, task_sleep_ns};
+    use bex2_scheduler::BexScheduler;
+    use bex2_scheduler_test_support::{RustRootTask, task_sleep_ns};
     #[cfg(unix)]
     use futures::channel::oneshot;
 

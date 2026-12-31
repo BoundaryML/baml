@@ -32,6 +32,7 @@ bex2_abi = { workspace = true }
 bex2_heap = { workspace = true }
 bex2_runtime = { workspace = true }
 bex2_scheduler = { workspace = true }
+bex2_scheduler_test_support = { workspace = true }
 tokio = { workspace = true, features = [ "time" ] }
 
 [lints]

@@ -19,6 +19,8 @@ mod stack_size;
 #[cfg(stackless)]
 pub mod stackless;
 #[cfg(not(stackless))]
+mod suspend;
+#[cfg(not(stackless))]
 pub mod switch;
 pub mod sync;
 pub(crate) mod sync_primitives;
@@ -27,15 +29,14 @@ pub mod task_report;
 #[cfg(stackless)]
 pub mod task_stack;
 
-use std::{ffi::c_void, ptr::NonNull, sync::Arc};
+use std::{ptr::NonNull, sync::Arc};
 
 use bex2_abi::{
     FUTURE_PENDING, OSWorker, RtError, RtPanic, array_storage_data_ptr, enum_variant_to_value,
     value_as_raw_ptr, value_from_parts, value_layout, write_out,
 };
 use bex2_heap_types::{
-    ArrayObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_ERROR, FUTURE_READY,
-    ObjectLayout, ThinPtr, TypeObject, Value,
+    ArrayObject, ClassObject, EnumObject, ObjectLayout, ThinPtr, TypeObject, Value,
 };
 #[cfg(not(stackless))]
 pub use deque::{ChaseLevDeque, DEQUE_CAPACITY};
@@ -56,29 +57,25 @@ pub use park::{TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTar
 pub use pkg_init::{
     ASYNC_START_PENDING, ASYNC_START_READY, ASYNC_START_THREW, RustAsyncStartFn,
     RustAsyncStartOutcome, alloc_rust_async_closure, alloc_rust_async_closure_with_params,
-    alloc_rust_task_closure, baml_rt_program_init_once, baml_rt_rust_async_closure_trampoline,
-    baml_rt_rust_closure_trampoline, call_program_init_in_task, task_await_future, task_io_wait,
-    task_program_init_once, task_sleep_ns, task_spawn_simple, task_yield,
+    baml_rt_rust_async_closure_trampoline,
 };
-pub use pkg_init::{PackageInitState, PackageInitTable, RustTaskTrampolineFn};
+pub use pkg_init::{PackageInitState, PackageInitTable};
 #[cfg(not(stackless))]
 pub use scheduler::StackfulInitOutcome;
 pub use scheduler::{
     BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, CallableFutureTyFn,
     DiagnosticWriterFn, ExternalPumpFn, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE,
-    NATIVE_ASYNC_THREW, NATIVE_ASYNC_WAIT, NativeAsyncOps, NetWaitOps, Scheduler,
-    SchedulerWakeGate, TaskFailedHook, TelemetryHooks, WakeGateDropFn, WakeGateWakeFn,
-    baml_rt_arm_native_timer_cancellable, baml_rt_cancel_native_future,
-    baml_rt_cancel_native_timer, baml_rt_clone_wake_gate, baml_rt_current_wake_gate,
-    baml_rt_drop_native_future_handle, baml_rt_drop_wake_gate, baml_rt_nf_waker_clone,
-    baml_rt_nf_waker_drop, baml_rt_nf_waker_wake, baml_rt_nf_waker_wake_by_ref,
-    baml_rt_register_external_pump, baml_rt_spawn_native_future,
+    NATIVE_ASYNC_THREW, NATIVE_ASYNC_WAIT, NativeAsyncOps, Scheduler, SchedulerWakeGate,
+    TaskFailedHook, TelemetryHooks, baml_rt_arm_native_timer_cancellable,
+    baml_rt_cancel_native_future, baml_rt_cancel_native_timer, baml_rt_clone_wake_gate,
+    baml_rt_current_wake_gate, baml_rt_drop_native_future_handle, baml_rt_drop_wake_gate,
+    baml_rt_nf_waker_clone, baml_rt_nf_waker_drop, baml_rt_nf_waker_wake,
+    baml_rt_nf_waker_wake_by_ref, baml_rt_register_external_pump, baml_rt_spawn_native_future,
     baml_rt_spawn_native_future_on_gate, current_scheduler, extract_delay_nanos,
     extract_permit_hold, extract_rust_handle_arc, extract_rust_handle_ref, get_or_init_io_poller,
     io_poller_state, monotonic_now_ns, register_callable_future_ty_fn, register_external_pump,
-    register_io_poller_raw, register_native_async_ops, register_net_wait_ops,
-    set_diagnostic_writer, wake_bex_task_global, wake_task_from_io, with_active_os_worker,
-    with_worker_in_native_if_running,
+    register_io_poller_raw, register_native_async_ops, set_diagnostic_writer, wake_task_from_io,
+    with_active_os_worker, with_worker_in_native_if_running,
 };
 #[cfg(stackless)]
 pub use scheduler::{DriverStatus, RootTaskId, RootTaskOutcome};
@@ -92,36 +89,35 @@ pub use stack_size::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE};
 #[cfg(stackless)]
 pub use stackless::{
     StacklessConfig, baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow,
-    baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_stack_suspend, baml_rt_sync_atomic_wait,
-    baml_rt_yield, call_on_thread_stack,
+    baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_semaphore_wait_permit, baml_rt_sleep,
+    baml_rt_stack_suspend, baml_rt_sync_atomic_wait, baml_rt_yield, call_on_thread_stack,
 };
+#[cfg(not(stackless))]
+pub use suspend::{bridge_suspend, task_await_future};
 #[cfg(not(stackless))]
 pub use switch::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
-    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_thread_stack, enter_task,
-    return_to_scheduler,
+    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_semaphore_wait_permit,
+    baml_rt_sleep, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline, baml_rt_yield,
+    call_on_thread_stack, enter_task, return_to_scheduler,
 };
 pub use sync::{
     AtomicLockTable, AtomicWaitTicket, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode,
     CancelTokenInner, ChannelInner, ChannelWaitStatus, ChannelWaiter, FinishCancelOutcome,
-    PaddedChildShard, PermitDropGuard, PermitHandle, PermitHold, SemaphoreCoordinator,
-    SemaphoreInner, TaskIdInner, TryRecvOutcome, TrySendOutcome, extract_atomic_key_ids,
-    instance_identity_id, snapshot_array_len_and_storage,
+    PaddedChildShard, PermitDropGuard, PermitHold, SemaphoreCoordinator, SemaphoreInner,
+    TaskIdInner, TryRecvOutcome, TrySendOutcome, extract_atomic_key_ids, instance_identity_id,
+    snapshot_array_len_and_storage,
 };
 pub use task::{
     ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK,
     CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_BATCH, LOCAL_TASK_CACHE_CAP, MAX_TASK_SLAB_CHUNKS,
-    NET_WAIT_CLOSED, NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask,
-    PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
-    PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-    PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
-    PARK_OP_SPAWN_PLAN, PARK_OP_YIELD, RUN_ITEM_TAG_NATIVE_FUTURE, RootCall, RootCallEnd, RunItem,
-    SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING,
-    TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB, pack_state_gen, pack_task_handle,
-    set_task_embedder_data, task_embedder_data, unpack_state_gen, unpack_task_handle,
+    NativeFutureHandle, NativeFutureTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT,
+    PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE,
+    PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
+    PARK_OP_YIELD, RUN_ITEM_TAG_NATIVE_FUTURE, RootCall, RootCallEnd, RunItem, SWITCH_FRAME_SIZE,
+    SwitchFrame, TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE,
+    TASK_RUNNING, TASKS_PER_SLAB, pack_state_gen, pack_task_handle, set_task_embedder_data,
+    task_embedder_data, unpack_state_gen, unpack_task_handle,
 };
 pub use task_report::{DEADLOCK_MESSAGE, StuckTask, TaskReport, Waiting, WaitsOn};
 #[cfg(stackless)]
@@ -174,28 +170,6 @@ unsafe fn spawn_with(
     unsafe { write_out(out, fut) };
 }
 
-/// Direct C-ABI `spawn { body }` (modifier-free: zero `SwitchFrame` stack switch,
-/// zero `baml.spawn.Plan` allocation, zero heap `CancelToken` allocation!).
-///
-/// Called through a Cranelift anchor stub so `alloc_future_val` is GC-safe on the
-/// caller's `BexTaskStack`.
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_spawn_closure(
-    worker: *mut OSWorker,
-    entry_hdr: u64,
-    entry_pay: u64,
-    out: *mut Value,
-) {
-    let entry_val = value_from_parts(entry_hdr, entry_pay);
-    // SAFETY: Caller guarantees `worker` is valid and anchored, and `out` is a
-    // valid slot or null.
-    unsafe {
-        spawn_with(worker, out, |sched, w| {
-            sched.spawn_closure_direct(w, entry_val, Value::NULL)
-        });
-    }
-}
-
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_spawn_closure_typed(
     worker: *mut OSWorker,
@@ -243,39 +217,6 @@ pub unsafe extern "C" fn baml_rt_monotonic_now_ns() -> u64 {
     monotonic_now_ns()
 }
 
-/// Arms a native timer callback (`cb(ctx)`) on `worker`'s [`BexScheduler`] (or the
-/// current `OSWorker`'s scheduler when `worker` is null) at monotonic `deadline_ns`
-/// (powers `BexHyperTimer` in Stage B).
-///
-/// Returns `1` if armed, `0` if no active [`BexScheduler`] is available.
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_arm_native_timer(
-    worker: *mut OSWorker,
-    deadline_ns: u64,
-    cb: unsafe extern "C" fn(*mut c_void),
-    ctx: *mut c_void,
-) -> u8 {
-    let sched_opt = if !worker.is_null() {
-        // SAFETY: Caller guarantees `worker` is valid.
-        BexScheduler::from_worker(unsafe { &*worker })
-    } else {
-        // SAFETY: `CURRENT_WORKER_SLOT` guarantees the scheduler pointer is live on this thread.
-        current_scheduler().map(|p| unsafe { &*p })
-    };
-    let Some(sched) = sched_opt else {
-        return 0;
-    };
-    sched.arm_native_timer(deadline_ns, cb, ctx);
-    1
-}
-
-/// Wakes a parked (or parking) [`BexTask`] from `bex2_netpoll` outside of
-/// `poll_blocking` / `poll_nonblocking` (for example, during concurrent socket `close()`).
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_wake_bex_task(task: *mut c_void, expected_gen: u32) {
-    // SAFETY: Caller guarantees `task` is a non-moving `BexTask` slab pointer.
-    unsafe { wake_bex_task_global(task.cast::<BexTask>(), expected_gen) };
-}
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_shield_enter(worker: *mut OSWorker) {
     if worker.is_null() {
@@ -317,42 +258,6 @@ pub unsafe extern "C" fn baml_rt_future_cancel(
         return 0;
     };
     u8::from(unsafe { sched.cancel_future(fut) })
-}
-
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_future_is_settled(fut_hdr: u64, fut_pay: u64) -> u8 {
-    let val = value_from_parts(fut_hdr, fut_pay);
-    let Some(fut) = value_as_future(val) else {
-        return 0;
-    };
-    u8::from(unsafe { future_status(fut) } != FUTURE_PENDING)
-}
-
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_future_is_cancelled(fut_hdr: u64, fut_pay: u64) -> u8 {
-    let val = value_from_parts(fut_hdr, fut_pay);
-    let Some(fut) = value_as_future(val) else {
-        return 0;
-    };
-    u8::from(unsafe { future_status(fut) } == FUTURE_CANCELLED)
-}
-
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_future_is_result(fut_hdr: u64, fut_pay: u64) -> u8 {
-    let val = value_from_parts(fut_hdr, fut_pay);
-    let Some(fut) = value_as_future(val) else {
-        return 0;
-    };
-    u8::from(unsafe { future_status(fut) } == FUTURE_READY)
-}
-
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_future_is_error(fut_hdr: u64, fut_pay: u64) -> u8 {
-    let val = value_from_parts(fut_hdr, fut_pay);
-    let Some(fut) = value_as_future(val) else {
-        return 0;
-    };
-    u8::from(unsafe { future_status(fut) } == FUTURE_ERROR)
 }
 
 /// `Future.state(self) -> baml.future.State`.
@@ -511,28 +416,6 @@ pub unsafe extern "C" fn baml_rt_semaphore_queued_count(sem_hdr: u64, sem_pay: u
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_semaphore_admit(
-    worker: *mut OSWorker,
-    sem_hdr: u64,
-    sem_pay: u64,
-    out: *mut Value,
-) {
-    let w = unsafe { &mut *worker };
-    let val = value_from_parts(sem_hdr, sem_pay);
-    let Some(sem) = extract_rust_handle_arc::<SemaphoreInner>(val) else {
-        unsafe { write_out(out, Value::NULL) };
-        return;
-    };
-    let Some(sched) = Scheduler::from_worker(w) else {
-        unsafe { write_out(out, Value::NULL) };
-        return;
-    };
-    let hold = sched.semaphores.admit_single(&sem);
-    let handle = w.alloc_rust_handle(None, PermitHandle::Raw(hold));
-    unsafe { write_out(out, handle) };
-}
-
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
     worker: *mut OSWorker,
     permit_cls: *const u8,
@@ -556,7 +439,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
         coordinator: Arc::clone(&sched.semaphores),
         wake_gate: sched.wake_gate(),
     };
-    let inst = w.alloc_rust_handle(raw_class_ptr(permit_cls), PermitHandle::Guarded(guard));
+    let inst = w.alloc_rust_handle(raw_class_ptr(permit_cls), guard);
     unsafe { write_out(out, inst) };
 }
 
@@ -564,39 +447,6 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
 pub unsafe extern "C" fn baml_rt_semaphore_admitted(held_hdr: u64, held_pay: u64) -> u8 {
     extract_permit_hold(value_from_parts(held_hdr, held_pay))
         .map_or(1, |h| u8::from(h.is_admitted()))
-}
-
-pub unsafe fn semaphore_permit(w: &mut OSWorker, permit_cls: *const u8, held: Value) -> Value {
-    let Some(hold) = extract_permit_hold(held) else {
-        return Value::NULL;
-    };
-    let Some(sched) = Scheduler::from_worker(w) else {
-        return Value::NULL;
-    };
-    let guard = PermitDropGuard {
-        hold,
-        coordinator: Arc::clone(&sched.semaphores),
-        wake_gate: sched.wake_gate(),
-    };
-    w.alloc_rust_handle(raw_class_ptr(permit_cls), PermitHandle::Guarded(guard))
-}
-
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_semaphore_release_permit(
-    worker: *mut OSWorker,
-    held_hdr: u64,
-    held_pay: u64,
-) {
-    let w = unsafe { &*worker };
-    let Some(hold) = extract_permit_hold(value_from_parts(held_hdr, held_pay)) else {
-        return;
-    };
-    if let Some(sched) = Scheduler::from_worker(w) {
-        let wakes = sched.semaphores.release_single(&hold);
-        for (task, task_gen) in wakes {
-            sched.wake_task(task, task_gen);
-        }
-    }
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]

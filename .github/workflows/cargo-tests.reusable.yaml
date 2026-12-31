@@ -110,6 +110,16 @@ jobs:
           --exclude "sdk_test_*"
         working-directory: baml_language
 
+      # The loom models compile only under this cfg, so the workspace run above
+      # does not include them.
+      - name: "Run loom concurrency models"
+        run: >-
+          RUSTFLAGS="--cfg baml_loom" cargo nextest run
+          -p bex2_scheduler
+          -p bex2_netpoll
+          --test loom_tests
+        working-directory: baml_language
+
       - name: "Upload test results on failure"
         if: failure()
         uses: actions/upload-artifact@v7
