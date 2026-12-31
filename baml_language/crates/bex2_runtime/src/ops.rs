@@ -1539,6 +1539,54 @@ pub unsafe fn array_push_local(w: &mut OSWorker, arr: Value, val: Value) -> i64 
     i64::try_from(cap + 1).unwrap_or(i64::MAX)
 }
 
+/// Moves the values rooted at `r_first..` to the end of the array rooted at
+/// `r_arr`, and pops their roots.
+///
+/// The bulk form of [`array_push_local`]: one capacity check and one length
+/// publication for all of them, and plain stores, because no other thread can
+/// see the slots.
+///
+/// # Safety
+/// As for [`array_push_local`].
+pub(crate) unsafe fn array_extend_local_from_roots(w: &mut OSWorker, r_arr: usize, r_first: usize) {
+    let count = w.root_mark() - r_first;
+    if count == 0 {
+        return;
+    }
+    let array = |w: &OSWorker| value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
+    #[allow(clippy::cast_possible_truncation)]
+    let (len, cap) = unsafe {
+        let obj = array(w);
+        (
+            (*obj).len as usize,
+            *(*obj).ptr.as_ref().capacity() as usize,
+        )
+    };
+    let grown = (len + count > cap).then(|| w.alloc_array_storage((len + count).max(cap * 2)));
+    // The allocation may collect, which moves the array and a nursery storage.
+    let obj = array(w);
+    unsafe {
+        let old = (*obj).ptr;
+        let storage = grown.unwrap_or(old);
+        let data = array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>());
+        if grown.is_some() {
+            let src = array_storage_data_ptr(old.addr().as_ptr().cast::<u8>());
+            ptr::copy_nonoverlapping(src, data, len);
+        }
+        for i in 0..count {
+            *(*data.add(len + i)).get_mut() = w.get_root(r_first + i);
+        }
+        let written = if grown.is_some() { 0 } else { len };
+        w.heap()
+            .dirty_slots(data.add(written), len + count - written);
+        publish_array_len_and_storage(w, obj, len + count, storage);
+        if grown.is_some() {
+            w.heap().free_large_object(old.addr().as_ptr() as usize);
+        }
+    }
+    w.pop_roots_to(r_first);
+}
+
 /// Empties `arr` and releases its large storage now instead of at the next
 /// major collection. Releasing an array twice does nothing the second time.
 ///

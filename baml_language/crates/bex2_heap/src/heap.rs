@@ -575,6 +575,13 @@ impl Heap {
         }
     }
 
+    /// The barrier for `len` slots from `first` that were written with plain stores.
+    #[inline]
+    pub fn dirty_slots(&self, first: *const SharedValue, len: usize) {
+        self.cards
+            .dirty_range(first as usize, len * std::mem::size_of::<SharedValue>());
+    }
+
     /// Proof-gated immediate write (`NULL`, `bool`, `int`, `float`): publishes
     /// `val` atomically with **zero** write barrier!
     #[inline]

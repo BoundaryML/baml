@@ -9,12 +9,12 @@
 use std::{borrow::Cow, collections::BinaryHeap, ptr};
 
 use bex2_abi::OSWorker;
-use bex2_heap_types::Value;
+use bex2_heap_types::{ThinPtr, TypeObject, Value};
 
 use crate::{
     json::{JsonNode, dynamic_json_elem_type},
     native_stack::{on_thread_stack, stack_is_low, with_json_parse_stack},
-    ops::{array_push, map_set_decoded},
+    ops::{array_extend_local_from_roots, map_set_decoded},
 };
 
 /// Arrays and objects may nest this deep, less one (as in `serde_json`).
@@ -426,18 +426,10 @@ impl<'t> Scanner<'t> {
             b'[' => {
                 self.open().ok()?;
                 let ty = dynamic_json_elem_type(w);
-                let array = w.alloc_array_val(0, ty);
-                let root = w.push_root(array);
-                let mut first = true;
-                while self.next_element(first).ok()? {
-                    first = false;
-                    let value = self.baml_json(w)?;
-                    // SAFETY: `root` holds the array.
-                    unsafe { array_push(w, w.get_root(root), value) };
-                }
-                let array = w.get_root(root);
-                w.pop_roots_to(root);
-                array
+                new_list(w, ty, |w, first| {
+                    let more = self.next_element(first).ok()?;
+                    Some(if more { Some(self.baml_json(w)?) } else { None })
+                })?
             }
             b'{' => {
                 self.open().ok()?;
@@ -469,6 +461,33 @@ impl<'t> Scanner<'t> {
         let mut bad = Vec::new();
         self.node(&mut bad).ok().filter(|_| bad.is_empty())
     }
+}
+
+/// How many elements of a list wait on the root stack to be appended together.
+const LIST_BATCH: usize = 64;
+
+/// A new list of what `next` returns until it returns `Some(None)`, or `None`
+/// if it does. `next` is told whether it is the first call.
+pub(crate) fn new_list(
+    w: &mut OSWorker,
+    ty: ThinPtr<TypeObject>,
+    mut next: impl FnMut(&mut OSWorker, bool) -> Option<Option<Value>>,
+) -> Option<Value> {
+    let list = w.alloc_array_val(0, ty);
+    let root = w.push_root(list);
+    let mut first = true;
+    while let Some(value) = next(w, first)? {
+        first = false;
+        if w.push_root(value) - root == LIST_BATCH {
+            // SAFETY: `root` holds a list that no other thread has seen.
+            unsafe { array_extend_local_from_roots(w, root, root + 1) };
+        }
+    }
+    // SAFETY: as above.
+    unsafe { array_extend_local_from_roots(w, root, root + 1) };
+    let list = w.get_root(root);
+    w.pop_roots_to(root);
+    Some(list)
 }
 
 /// How many bytes come before a quote, a backslash or a control byte.

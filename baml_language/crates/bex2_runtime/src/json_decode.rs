@@ -35,7 +35,7 @@ use crate::{
         json_alias_head, object_to_baml_json, realized_ty_to_type_ptr, write_json_key,
     },
     json_encode::write_twos_comp_decimal,
-    json_text::{Num, Scanner, decimal_limbs},
+    json_text::{Num, Scanner, decimal_limbs, new_list},
     native_stack::{on_thread_stack, stack_is_low, with_json_parse_stack},
     ops::{
         MAX_RECURSION_DEPTH, array_push, is_concrete_media_class, map_set_decoded,
@@ -1522,7 +1522,7 @@ pub(crate) fn decode_text(
         scan: Scanner::new(text),
         aliased: opts.aliased,
         extras,
-        distinct: Vec::new(),
+        plain: Vec::new(),
     };
     let value = (!opts.skip_top_custom_hook)
         .then(|| decoder.value(w, ty, 0))
@@ -1536,8 +1536,9 @@ struct TextDecoder<'t> {
     scan: Scanner<'t>,
     aliased: bool,
     extras: &'static DecodeExtras,
-    /// Classes met so far whose fields all read different keys.
-    distinct: Vec<NonNull<()>>,
+    /// Classes met so far, with their type arguments, that [`Self::class`] can
+    /// read. No BAML code runs in between that could change that.
+    plain: Vec<(NonNull<()>, Vec<Ty>)>,
 }
 
 impl TextDecoder<'_> {
@@ -1570,19 +1571,15 @@ impl TextDecoder<'_> {
             }
             Ty::List(element) if first == b'[' => {
                 let ty = realized_ty_to_type_ptr(w, element);
-                let array = w.alloc_array_val(0, ty);
-                let root = w.push_root(array);
                 self.scan.open().ok()?;
-                let mut first = true;
-                while self.scan.next_element(first).ok()? {
-                    first = false;
-                    let value = self.value(w, element, 0)?;
-                    // SAFETY: `root` holds the array.
-                    unsafe { array_push(w, w.get_root(root), value) };
-                }
-                let array = w.get_root(root);
-                w.pop_roots_to(root);
-                Some(array)
+                new_list(w, ty, |w, first| {
+                    let more = self.scan.next_element(first).ok()?;
+                    Some(if more {
+                        Some(self.value(w, element, 0)?)
+                    } else {
+                        None
+                    })
+                })
             }
             Ty::Map { key, value } if first == b'{' && is_key_type(w, key) => {
                 let map = new_map(w, 0, key, value);
@@ -1681,28 +1678,29 @@ impl TextDecoder<'_> {
     ) -> Option<Value> {
         let (class, cls) = class_of(head);
         let fields = cls.fields();
-        if (self.extras.class_override)(w, class, type_args).is_some()
-            || cls.kind().contains(ClassKind::RUST)
-        {
-            return None;
-        }
-        if fields.len() > 64
-            || fields
-                .iter()
-                .any(|f| f.attrs.json_fallback || !has_json_key(f, self.aliased))
-        {
-            return self.through_node(w, ty);
-        }
         let aliased = self.aliased;
         let reads = |i: usize, key: &str| field_json_key(&fields[i], aliased) == key;
-        if !self.distinct.contains(&class.addr()) {
+        let known = |(known, args): &(_, Vec<Ty>)| *known == class.addr() && args == type_args;
+        if !self.plain.iter().any(known) {
+            if (self.extras.class_override)(w, class, type_args).is_some()
+                || cls.kind().contains(ClassKind::RUST)
+            {
+                return None;
+            }
+            if fields.len() > 64
+                || fields
+                    .iter()
+                    .any(|f| f.attrs.json_fallback || !has_json_key(f, aliased))
+            {
+                return self.through_node(w, ty);
+            }
             // Only a tree can give one value to two fields.
             if (1..fields.len())
                 .any(|i| (0..i).any(|j| reads(j, field_json_key(&fields[i], aliased))))
             {
                 return self.through_node(w, ty);
             }
-            self.distinct.push(class.addr());
+            self.plain.push((class.addr(), type_args.to_vec()));
         }
         let first_slot = usize::from(*cls.type_args());
         let root = new_instance(w, class, type_args);
