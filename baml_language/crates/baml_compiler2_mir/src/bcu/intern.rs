@@ -1599,23 +1599,14 @@ impl<'db> ModuleInterner<'db> {
             })
             .collect();
 
-        let requires_ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, iface_loc.file(db))
-            .with_frame(baml_compiler2_hir_ty::lower::interface_frame(db, iface_loc))
-            .with_bounds(baml_compiler2_hir_ty::lower::interface_scope_bounds(
-                db, iface_loc,
-            ));
-        let requires_decl: Vec<baml_type::RuntimeInterface<DeclName>> = interface
-            .requires
-            .iter()
-            .filter_map(|&id| {
-                baml_compiler2_hir_ty::lower::reject_holes(&requires_ctx.lower_type_ref_at(
-                    &interface.type_refs,
-                    id,
-                    baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
-                ))
-                .as_interface()
-                .map(|constraint| to_runtime_interface(&constraint))
-            })
+        let requires_decl: Vec<baml_type::RuntimeInterface<DeclName>> =
+            baml_compiler2_hir_ty::layout::interface_required(
+                db,
+                DeclRef::Source(iface_loc),
+                &|_| true,
+            )
+            .into_iter()
+            .map(to_runtime_interface)
             .collect();
 
         let assoc_decl: Vec<(Name, Option<baml_type::RuntimeInterface<DeclName>>)> = interface

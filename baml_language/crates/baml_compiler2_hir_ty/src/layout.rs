@@ -914,7 +914,7 @@ fn source_required_settle<'db>(
 /// over the interface's own frame. The other targets are not lowered.
 ///
 /// An exported row lists its whole closure rather than its direct targets.
-pub(crate) fn interface_required<'db>(
+pub fn interface_required<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
     wanted: &dyn Fn(&DeclName) -> bool,
