@@ -4,6 +4,7 @@ expression: output
 ---
 class            baml.Bigint                      <builtin>/baml/bigint.baml:26
 class            baml.Bool                        <builtin>/baml/bool.baml:2
+interface        baml.Clone                       <builtin>/baml/clone.baml:30
 class            baml.Array                       <builtin>/baml/containers.baml:26
 class            baml.Map                         <builtin>/baml/containers.baml:897
 class            baml.Set                         <builtin>/baml/containers.baml:1169

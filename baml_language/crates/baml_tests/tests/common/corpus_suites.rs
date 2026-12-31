@@ -662,6 +662,7 @@ macro_rules! for_each_corpus_suite {
                     "classes/classes.baml",
                     "arrays/arrays.baml",
                     "maps/maps.baml",
+                    "clone/clone.baml",
                     "is_operator/is_operator.baml",
                     "closures/closures.baml",
                     "closures/cells.baml",
@@ -849,6 +850,7 @@ macro_rules! for_each_corpus_suite {
                 files = [
                     "compiler/assertions.baml",
                     "compiler/generics/alias_cycles.baml",
+                    "clone/compiler_checks.baml",
                     "compiler/match_reachability/match_reachability.baml",
                     "global_variables/syntax_calls/syntax_calls.baml",
                     "impl_matching/type_heads.baml",
