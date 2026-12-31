@@ -543,7 +543,6 @@ impl BridgeBuildArgs {
             return Ok(ExitCode::Failure);
         }
         session.prime();
-        let pkg_name = session.resolved.package.name.clone();
         let (mut db, package) = (session.db, session.package);
 
         let diagnostics = baml_db::collect_diagnostics(&db);
@@ -569,7 +568,8 @@ impl BridgeBuildArgs {
             let rendered = render::render_diagnostics(bridge_diags, &sources, &file_paths, &config);
             eprintln!("{rendered}");
             crate::reporter::print_error(format_args!(
-                "nothing was generated for `{pkg_name}`: fix the bridges in `{}`",
+                "nothing was generated for `{}`: fix the bridges in `{}`",
+                selected.name,
                 toml_path.display()
             ));
             return Ok(ExitCode::Failure);
@@ -590,16 +590,10 @@ impl BridgeBuildArgs {
             return Ok(ExitCode::Failure);
         }
 
-        let text = selected
-            .text
-            .as_deref()
-            .with_context(|| format!("failed to read {}", toml_path.display()))?;
-        let embedded_manifest = embedded_manifest(&toml_path, text, &self.telemetry)?;
         let total_files = self.build_sdks(
             &mut db,
             package,
-            &pkg_name,
-            &embedded_manifest,
+            selected,
             &language_bridges,
             in_use,
             reporter,
@@ -639,18 +633,24 @@ impl BridgeBuildArgs {
         })
     }
 
-    /// Writes the SDK of each bridge, and how many files that were.
-    #[allow(clippy::too_many_arguments)]
+    /// Writes the SDK of each bridge. Returns how many files it wrote.
     fn build_sdks(
         &self,
         db: &mut baml_db::ProjectDatabase,
         package: baml_db::SourceRoot,
-        pkg_name: &str,
-        embedded_manifest: &str,
+        selected: &Selected,
         bridges: &[LanguageBridgeDef],
         in_use: &[PathBuf],
         reporter: &Reporter,
     ) -> Result<usize> {
+        let toml_path = selected.root.join("baml.toml");
+        let text = selected
+            .text
+            .as_deref()
+            .with_context(|| format!("failed to read {}", toml_path.display()))?;
+        let embedded_manifest = embedded_manifest(&toml_path, text, &self.telemetry)?;
+        let pkg_name = &selected.name;
+
         db.exclude_tests(package);
         baml_db::prime_file_indexes_parallel(db);
         let pool = crate::sdk_pool::symbol_pool(db, package)?;
@@ -681,7 +681,7 @@ impl BridgeBuildArgs {
         for bridge in bridges {
             reporter.spin("Generating", &bridge.name);
             let output_dir = &bridge.output_dir;
-            let sdk = bridge.generate(&pool, pkg_name, &sources, embedded_manifest)?;
+            let sdk = bridge.generate(&pool, pkg_name, &sources, &embedded_manifest)?;
             report_skipped(reporter, sdk.title, &sdk.skipped, self.show_all_skips);
             let report = write_generated_output(output_dir, sdk.files).with_context(|| {
                 format!(
