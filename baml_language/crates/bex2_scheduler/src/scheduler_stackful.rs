@@ -1346,7 +1346,7 @@ impl BexScheduler {
         let Some(deque) = dst_deque.filter(|_| !self.migrate_stress) else {
             return queue.pop_one();
         };
-        let max_extra = (queue.len() / self.max_workers).min(16);
+        let max_extra = (queue.outlet_len() / self.max_workers).min(16);
         queue.pop_batch(max_extra, |item| deque.push_bottom(item.into_raw()).is_ok())
     }
 

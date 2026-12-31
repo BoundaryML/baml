@@ -3,12 +3,12 @@
 //!
 //! Uses `crate::sync_primitives`, so that the `loom` models run this exact code.
 
-use std::{collections::VecDeque, ffi::c_void, time::Duration};
+use std::{collections::VecDeque, ffi::c_void, ptr, time::Duration};
 
 use crate::{
     sync_primitives::{
-        AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Condvar, Mutex, Ordering,
-        StdMutex, fence,
+        AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Condvar, Mutex,
+        Ordering, StdMutex, fence,
     },
     task::{BexTask, RunItem},
 };
@@ -484,42 +484,70 @@ impl Watchdog {
     }
 }
 
+#[repr(align(128))]
+struct OwnCacheLine<T>(T);
+
 /// FIFO of tasks that any worker may run: those woken from other threads, those that
 /// yield, and what does not fit into a worker's own deque.
+///
+/// Adding a task never waits for a lock. It goes on top of a stack linked through the
+/// tasks, which a worker turns over into `outlet` once that is empty.
 pub struct GlobalQueue {
-    items: Mutex<VecDeque<RunItem>>,
-    len: AtomicUsize,
+    intake: OwnCacheLine<AtomicPtr<u8>>,
+    outlet: OwnCacheLine<Mutex<VecDeque<RunItem>>>,
+    /// The length of `outlet`, for checks without the lock. Already above zero when
+    /// `intake` is emptied into it, so that no item is ever out of sight.
+    outlet_len: OwnCacheLine<AtomicUsize>,
 }
 
 impl GlobalQueue {
     pub fn new() -> Self {
         Self {
-            items: Mutex::new(VecDeque::new()),
-            len: AtomicUsize::new(0),
+            intake: OwnCacheLine(AtomicPtr::new(ptr::null_mut())),
+            outlet: OwnCacheLine(Mutex::new(VecDeque::new())),
+            outlet_len: OwnCacheLine(AtomicUsize::new(0)),
         }
     }
 
-    /// The number of queued items, without taking the lock.
+    /// How many items a worker can take as a batch. Leaves out those added since the
+    /// stack was last turned over.
     #[inline]
-    pub fn len(&self) -> usize {
-        self.len.load(Ordering::Acquire)
+    pub fn outlet_len(&self) -> usize {
+        self.outlet_len.0.load(Ordering::Acquire)
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        // In this order, against the opposite one in `pop_batch`.
+        self.intake.0.load(Ordering::Acquire).is_null() && self.outlet_len() == 0
     }
 
+    /// `item` must be in no other queue.
     #[inline]
     pub fn push(&self, item: RunItem) {
-        self.push_batch([item]);
+        let raw = item.into_raw();
+        let mut head = self.intake.0.load(Ordering::Relaxed);
+        loop {
+            // SAFETY: the caller hands over `item`, and nobody else sees it yet.
+            unsafe { item.next_queued() }.store(head, Ordering::Relaxed);
+            // Release publishes the item. The swap in `pop_batch` acquires every push
+            // since the last swap, because they are all read-modify-writes.
+            match self.intake.0.compare_exchange_weak(
+                head,
+                raw,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(current) => head = current,
+            }
+        }
     }
 
-    #[inline]
     pub fn push_batch(&self, batch: impl IntoIterator<Item = RunItem>) {
-        let mut items = self.items.lock();
-        items.extend(batch);
-        self.len.store(items.len(), Ordering::Release);
+        for item in batch {
+            self.push(item);
+        }
     }
 
     #[inline]
@@ -537,16 +565,30 @@ impl GlobalQueue {
         if self.is_empty() {
             return None;
         }
-        let mut items = self.items.lock();
-        let first = items.pop_front()?;
+        let mut outlet = self.outlet.0.lock();
+        if outlet.is_empty() {
+            if self.intake.0.load(Ordering::Relaxed).is_null() {
+                return None;
+            }
+            self.outlet_len.0.store(1, Ordering::Relaxed);
+            // Newest first, so each one goes in front of those before it. Release shows
+            // the new `outlet_len` to whoever finds the stack empty.
+            let mut next = self.intake.0.swap(ptr::null_mut(), Ordering::AcqRel);
+            while let Some(item) = RunItem::from_raw(next) {
+                // SAFETY: the swap took over the whole list, and none of it runs yet.
+                next = unsafe { item.next_queued() }.load(Ordering::Relaxed);
+                outlet.push_front(item);
+            }
+        }
+        let first = outlet.pop_front();
         for _ in 0..max_extra {
-            if !items.front().is_some_and(|&item| take_extra(item)) {
+            if !outlet.front().is_some_and(|&item| take_extra(item)) {
                 break;
             }
-            items.pop_front();
+            outlet.pop_front();
         }
-        self.len.store(items.len(), Ordering::Release);
-        Some(first)
+        self.outlet_len.0.store(outlet.len(), Ordering::Release);
+        first
     }
 }
 

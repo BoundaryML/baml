@@ -22,11 +22,99 @@ use loom::{
     thread,
 };
 
+/// Tasks to queue. The queue links them, so they have to be real.
+struct ModelTasks(Vec<*mut BexTask>);
+
+// SAFETY: the models only queue the tasks, and never look into them.
+unsafe impl Send for ModelTasks {}
+// SAFETY: As above.
+unsafe impl Sync for ModelTasks {}
+
+impl ModelTasks {
+    fn new(count: usize) -> Self {
+        let task = |id| Box::into_raw(Box::new(BexTask::new_free(id)));
+        Self((0..u32::try_from(count).unwrap()).map(task).collect())
+    }
+
+    fn item(&self, id: usize) -> RunItem {
+        RunItem::from_bex_task(self.0[id])
+    }
+
+    fn id(&self, item: RunItem) -> usize {
+        let task = item.as_bex_task().unwrap();
+        self.0.iter().position(|&t| t == task).unwrap()
+    }
+}
+
+impl Drop for ModelTasks {
+    fn drop(&mut self) {
+        for &task in &self.0 {
+            // SAFETY: from `Box::into_raw` in `new`.
+            drop(unsafe { Box::from_raw(task) });
+        }
+    }
+}
+
+/// Two threads add items while two take them: every item comes out once, and those of
+/// one producer in the order in which it added them.
+#[test]
+fn loom_global_queue_keeps_every_item_and_the_order_of_each_producer() {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(3);
+    builder.check(|| {
+        let shared = Arc::new((GlobalQueue::new(), ModelTasks::new(4)));
+        let producer = {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || {
+                let (queue, tasks) = &*shared;
+                queue.push_batch([tasks.item(0), tasks.item(1)]);
+            })
+        };
+        let consumer = {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || {
+                let (queue, tasks) = &*shared;
+                Vec::from_iter(queue.pop_one().map(|item| tasks.id(item)))
+            })
+        };
+        let (queue, tasks) = &*shared;
+        queue.push(tasks.item(2));
+        queue.push(tasks.item(3));
+        let mut extra = Vec::new();
+        let first = queue.pop_batch(1, |item| {
+            extra.push(tasks.id(item));
+            true
+        });
+        let mut taken: Vec<_> = first.map(|item| tasks.id(item)).into_iter().collect();
+        taken.append(&mut extra);
+        producer.join().unwrap();
+        let other = consumer.join().unwrap();
+        let left: Vec<_> = std::iter::from_fn(|| queue.pop_one())
+            .map(|item| tasks.id(item))
+            .collect();
+        assert!(queue.is_empty());
+
+        let mut all = [&taken[..], &other, &left].concat();
+        all.sort_unstable();
+        assert_eq!(all, [0, 1, 2, 3]);
+        assert!(![&[1, 0][..], &[3, 2]].contains(&&taken[..]), "{taken:?}");
+        for [older, newer] in [[0, 1], [2, 3]] {
+            if let Some(at) = left.iter().position(|&id| id == older) {
+                assert!(
+                    left[at..].contains(&newer),
+                    "{newer} came out before {older}"
+                );
+            }
+        }
+    });
+}
+
 /// Workers that take items from the queue and park, on the scheduler's own code. loom
 /// reports a deadlock if every worker sleeps while an item is queued.
 struct WorkModel {
     park_state: SchedulerParkState,
     queue: GlobalQueue,
+    tasks: ModelTasks,
     has_io_poller: bool,
     /// Whether an item keeps its worker busy until every item has a worker.
     items_block: bool,
@@ -40,6 +128,7 @@ impl WorkModel {
         Arc::new(Self {
             park_state: SchedulerParkState::new(workers),
             queue: GlobalQueue::new(),
+            tasks: ModelTasks::new(items),
             has_io_poller,
             items_block,
             all_started: OSWorkerParker::new(),
@@ -49,8 +138,7 @@ impl WorkModel {
     }
 
     fn submit(&self, id: usize) {
-        self.queue
-            .push(RunItem::from_raw(ptr::without_provenance_mut(id * 16)).unwrap());
+        self.queue.push(self.tasks.item(id));
         self.park_state.maybe_wake_worker(self);
     }
 
@@ -90,7 +178,7 @@ impl WorkModel {
                 thread::spawn(move || m.worker(slot))
             })
             .collect();
-        for id in 1..=items {
+        for id in 0..items {
             m.submit(id);
         }
         for t in threads {
