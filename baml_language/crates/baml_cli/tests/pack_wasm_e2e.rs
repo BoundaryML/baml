@@ -1626,6 +1626,31 @@ function try_node_lock(path: string) -> string {
   return "acquired";
 }
 
+function files_in_new_folders() -> string {
+  baml.fs.write("/new/a/one.txt", "1");
+  baml.fs.write("here.txt", "0");
+  let f = baml.fs.open("/new/b/two.txt", "w");
+  f.write("2");
+  f.close();
+  baml.fs.remove_dir_all("/missing");
+  baml.fs.write_atomic("/new/c/three.txt", b"3");
+  let zip = baml.http.fetch("https://files.example.test/a.zip").bytes();
+  baml.archive.extract(zip, "zip", "/out");
+  let names = baml.glob.new("**/*.txt").scan("/");
+  return names.join(",") + "|" + baml.fs.read("/out/dir/x.txt");
+}
+
+function read_archived(data: string) -> string {
+    `${baml.archive.read_file(uint8array.from_base64(data), "tar.gz", "a").length()}`
+        catch (e) { baml.errors.Io => e.message }
+}
+
+function extract_only() -> string {
+  let zip = baml.http.fetch("https://files.example.test/a.zip").bytes();
+  baml.archive.extract(zip, "zip", "/out");
+  return "extracted";
+}
+
 function sleep_zero_loop(n: int) -> int {
   let i = 0;
   let z = baml.time.Duration.from_nanoseconds(0n);
@@ -1694,6 +1719,12 @@ function echo_val(v: int) -> int {
             "--function",
             "try_node_lock",
             "--function",
+            "files_in_new_folders",
+            "--function",
+            "extract_only",
+            "--function",
+            "read_archived",
+            "--function",
             "sleep_zero_loop",
             "--function",
             "throw_dag_explosion",
@@ -1761,6 +1792,7 @@ function echo_val(v: int) -> int {
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import {{ pathToFileURL }} from "node:url";
+import {{ gzipSync }} from "node:zlib";
 const mod = await import(pathToFileURL({mjs_json}).href);
 const {{ createNodeFs }} = await import(pathToFileURL({run_node_json}).href);
 
@@ -1875,6 +1907,70 @@ const {{ createNodeFs }} = await import(pathToFileURL({run_node_json}).href);
     );
   }} finally {{
     rt.close();
+  }}
+}}
+
+// An archived file that is too big for the heap throws, and the program goes on.
+{{
+  const tarOf = (size) => {{
+    const tar = Buffer.alloc(512 + size + 1024);
+    tar.write("a");
+    tar.write("0000644\0", 100);
+    tar.write(size.toString(8).padStart(11, "0"), 124);
+    tar.write("        0", 148);
+    tar.write("ustar\x0000", 257);
+    const sum = tar.subarray(0, 512).reduce((a, b) => a + b, 0);
+    tar.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+    return gzipSync(tar).toString("base64");
+  }};
+  const rt = await mod.instantiate({{ maxHeapBytes: 16 * 1024 * 1024 }});
+  try {{
+    assert.equal(
+      await rt.call("read_archived", {{ data: tarOf(64 * 1024 * 1024) }}),
+      "The archived file of 67108864 bytes does not fit in the heap; raise the `maxHeapBytes` option",
+    );
+    assert.equal(await rt.call("read_archived", {{ data: tarOf(1000) }}), "1000");
+  }} finally {{
+    rt.close();
+  }}
+}}
+
+// The rules for files are not the host's, so they hold on any filesystem. A host
+// that lacks a call that they need is reported, not worked around.
+{{
+  const zip = Buffer.from(
+    // One file, `dir/x.txt`, with mode 0644.
+    "UEsDBBQAAAAAAAAAIQCGphA2BQAAAAUAAAAJAAAAZGlyL3gudHh0aGVsbG9QSwECFAMUAAAAAAAAACEAhqYQNgUAAAAFAAAACQAAAAAAAAAAAAAApAEAAAAAZGlyL3gudHh0UEsFBgAAAAABAAEANwAAACwAAAAAAA==",
+    "base64",
+  );
+  const fetch = async () => new Response(zip, {{ status: 200 }});
+  const rt = await mod.instantiate({{
+    fs: mod.createMemoryFs({{}}, {{ cwd: "/work" }}),
+    fetch,
+  }});
+  try {{
+    assert.equal(
+      await rt.call("files_in_new_folders", {{}}),
+      "new/a/one.txt,new/b/two.txt,new/c/three.txt,out/dir/x.txt,work/here.txt|hello",
+    );
+  }} finally {{
+    rt.close();
+  }}
+
+  const memory = mod.createMemoryFs();
+  const older = {{
+    ...memory,
+    exec: (kind, ...rest) =>
+      memory.exec(kind === mod.FsOp.FILE_SET_ATTRIBUTES ? 99 : kind, ...rest),
+  }};
+  const rt2 = await mod.instantiate({{ fs: older, fetch }});
+  try {{
+    await assert.rejects(
+      () => rt2.call("extract_only", {{}}),
+      (e) => e instanceof mod.BamlError && /HostUnavailable.*does not support/s.test(e.message),
+    );
+  }} finally {{
+    rt2.close();
   }}
 }}
 

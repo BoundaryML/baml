@@ -1,6 +1,6 @@
-//! `baml.fs`. Every call runs in an empty directory of its own.
+//! `baml.fs` and `baml.glob`. Every call runs in an empty directory of its own.
 
-use crate::{NATIVE, Program, WASM, json, prints, throws};
+use crate::{Program, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -38,6 +38,12 @@ function append_seek() -> string {
     f.close();
     p.to_string() + baml.fs.read("f")
 }
+function scan(files: string[], pattern: string) -> string {
+    for (let file in files) {
+        baml.fs.write(file, "");
+    }
+    baml.glob.new(pattern).scan(".").join(" ")
+}
 function hole() -> int { let f = baml.fs.open("f", "w"); f.seek_from("start", 10); f.write("x"); f.close(); baml.fs.size("f") }
 "#,
     rows: &[
@@ -50,56 +56,31 @@ function hole() -> int { let f = baml.fs.open("f", "w"); f.seek_from("start", 10
             "write_read",
             r#"{"path":"no/such/a.txt","text":"hi"}"#,
             prints("hi")
-        )
-        .known(WASM, throws("ENOENT"), "does not create missing folders"),
+        ),
         json!("read", r#"{"path":"a.txt"}"#, throws("a.txt")),
         // Every function that creates a file creates its folders.
-        json!("open_parent", r#"{}"#, prints("ok")).known(
-            WASM,
-            throws("ENOENT"),
-            "does not create missing folders",
-        ),
-        json!("atomic_parent", r#"{}"#, prints("ok")).known(
-            WASM,
-            throws("ENOENT"),
-            "does not create missing folders",
-        ),
-        json!("csv_parent", r#"{}"#, prints("ok")).known(
-            WASM,
-            throws("ENOENT"),
-            "does not create missing folders",
-        ),
+        json!("open_parent", r#"{}"#, prints("ok")),
+        json!("atomic_parent", r#"{}"#, prints("ok")),
+        json!("csv_parent", r#"{}"#, prints("ok")),
         json!("atomic_keeps_mode", r#"{}"#, prints("true"))
-            .on_unix()
-            .known(
-                WASM,
-                prints("false"),
-                "replaces the file without its permissions",
-            ),
+            .on_unix(),
         json!(
             "remove",
             r#"{"path":"nope"}"#,
             throws("Failed to remove 'nope'")
-        )
-        .known(WASM, throws("ENOENT"), "passes on Node's error text"),
-        json!("remove_all", r#"{"path":"nope"}"#, prints("ok")).known(
-            WASM,
-            throws("ENOENT"),
-            "does not allow for a missing folder",
         ),
+        json!("remove_all", r#"{"path":"nope"}"#, prints("ok")),
         json!("remove_all_link", r#"{}"#, prints("false"))
-            .on_unix()
-            .known(
-                WASM,
-                throws("not a directory"),
-                "does not remove a link to a folder",
-            ),
+            .on_unix(),
         json!("exists_under_file", r#"{}"#, throws("Failed to check"))
-            .on_unix()
-            .known(WASM, prints("false"), "hides every error"),
+            .on_unix(),
         json!("glob_absolute", r#"{}"#, prints("1"))
-            .on_unix()
-            .known(NATIVE, prints("0"), "compares with paths that keep `./`"),
+            .on_unix(),
+        json!(
+            "scan",
+            r#"{"files":["b/2","a","b/1"],"pattern":"**"}"#,
+            prints("a b/1 b/2")
+        ),
         json!("append_seek", r#"{}"#, prints("6hello!")),
         json!("hole", r#"{}"#, prints("11")),
     ],

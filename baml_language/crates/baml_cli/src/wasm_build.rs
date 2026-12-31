@@ -1073,8 +1073,6 @@ export declare const FsOp: Readonly<{
   MKDIR: 5;
   REMOVE: 6;
   RENAME: 7;
-  COPY: 8;
-  EXISTS: 9;
   CANONICALIZE: 10;
   CWD: 11;
   MAKE_TEMP_DIR: 12;
@@ -1082,12 +1080,11 @@ export declare const FsOp: Readonly<{
   FILE_READ: 14;
   FILE_WRITE: 15;
   FILE_SEEK: 16;
-  FILE_FLUSH: 17;
   CHMOD: 18;
   SYMLINK: 19;
-  WRITE_ATOMIC: 20;
   LOCK: 21;
   FILE_CLOSE: 22;
+  FILE_SET_ATTRIBUTES: 23;
 }>;
 
 export declare const FsErr: Readonly<{
@@ -1113,7 +1110,7 @@ export declare function encodeFsError(code: number, message: unknown): Uint8Arra
 export declare const fsCodec: Readonly<{
   readStr(buf: Uint8Array, off: number): [string, number];
   readBytes(buf: Uint8Array, off: number): [Uint8Array, number];
-  encodeStat(kind: number, size: number | bigint, isExec: boolean, mtimeMs?: number | null): Uint8Array;
+  encodeStat(kind: number, size: number | bigint, isExec: boolean, mtimeMs?: number | null, mode?: number): Uint8Array;
   encodeReadDir(entries: ReadonlyArray<{ name: string; kind: number }>): Uint8Array;
   encodeU32(n: number): Uint8Array;
   encodeU64(n: number | bigint): Uint8Array;
