@@ -369,6 +369,16 @@ async fn stat(what: &str, path: String) -> std_rawfs::Result<std_rawfs::Stat> {
     .await
 }
 
+/// Removes the file if the write fails or is cancelled.
+struct Temporary<'a>(&'a Fs, Option<&'a Path>);
+impl Drop for Temporary<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.1 {
+            self.0.discard_file(path);
+        }
+    }
+}
+
 /// Writes a new file beside `path` and renames it over `path`, so that readers
 /// see the old content or the new. Keeps the permissions of the old file.
 async fn write_atomic(fs: &Fs, path: &str, content: &[u8]) -> std_rawfs::Result<()> {
@@ -391,15 +401,6 @@ async fn write_atomic(fs: &Fs, path: &str, content: &[u8]) -> std_rawfs::Result<
     baml_native_rt::host::random_fill(&mut random);
     let temporary =
         destination.with_file_name(format!(".baml_tmp_{:016x}", u64::from_ne_bytes(random)));
-    /// Removes the file if the write fails or is cancelled.
-    struct Temporary<'a>(&'a Fs, Option<&'a Path>);
-    impl Drop for Temporary<'_> {
-        fn drop(&mut self) {
-            if let Some(path) = self.1 {
-                self.0.discard_file(path);
-            }
-        }
-    }
     let mut unfinished = Temporary(fs, None);
     let file = fs
         .open(
