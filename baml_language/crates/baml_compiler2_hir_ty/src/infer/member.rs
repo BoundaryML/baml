@@ -534,15 +534,11 @@ impl<'db> InferenceContext<'db> {
         &self,
         iface: &baml_type::interned::InferInterface,
     ) -> String {
-        let qtn = &iface.name;
         let vp = self.viewpoint();
         // The hint is source the reader pastes, so the interface is spelled
         // as source in this file writes it; one the file cannot write (no
         // edge to its package) is shown as the viewpoint displays it.
-        let base = match vp.source_path(qtn) {
-            Ok(path) => path,
-            Err(_) => qtn.spell(&vp),
-        };
+        let base = vp.path(&iface.name);
         if iface.generics.is_empty() {
             base
         } else {

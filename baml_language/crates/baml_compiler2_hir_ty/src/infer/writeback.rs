@@ -1178,7 +1178,7 @@ impl<'db> InferenceContext<'db> {
                 // Insertable source: an example naming a package this
                 // package cannot spell is no example.
                 let annotation_example =
-                    annotation_ty.and_then(|ty| vp.source_text(&example_ty(&ty)).ok());
+                    annotation_ty.and_then(|ty| vp.source_text(&example_ty(&ty)));
                 TirDiagnostic::error(
                     expr,
                     TirTypeError::GenericFunctionValueNotSpecialized {

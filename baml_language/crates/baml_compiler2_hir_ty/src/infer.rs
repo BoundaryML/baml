@@ -1924,7 +1924,7 @@ fn generic_function_value_shape<'db>(
     receiver_is_bound: bool,
 ) -> Option<String> {
     let ty = generic_function_value_ty(db, callable, receiver_is_bound);
-    vp.source_text(&rendered_plain(&ty)).ok()
+    vp.source_text(&rendered_plain(&ty))
 }
 
 /// The expression that produces `expr`'s value: a block's final expression,

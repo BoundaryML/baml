@@ -2568,7 +2568,7 @@ fn view_world(reexports: &[(&str, ReExport<TypeName>)]) -> Result<ProjectDatabas
 /// and the declaration displays by its package's own name.
 #[test]
 fn a_re_export_through_a_shadowed_edge_is_not_a_source_spelling() {
-    use baml_compiler2_hir_ty::render::{Unspellable, Viewpoint};
+    use baml_compiler2_hir_ty::render::Viewpoint;
     let mut db = view_world(&[("Entry", ReExport::Type(wire_name("app", &[], "Entry")))])
         .expect("a faithful view mounts");
     db.file(
@@ -2581,10 +2581,7 @@ fn a_re_export_through_a_shadowed_edge_is_not_a_source_spelling() {
     let workspace = db.workspace_root().unwrap();
     let entry = DeclName::in_root(lib, Vec::new(), Name::new("Entry"));
     let viewpoint = Viewpoint::user_facing(&db, workspace);
-    assert_eq!(
-        viewpoint.source_path(&entry),
-        Err(Unspellable(entry.clone()))
-    );
+    assert_eq!(viewpoint.source_path(&entry), None);
     assert_eq!(viewpoint.path(&entry), "app.Entry");
 }
 
@@ -2624,7 +2621,7 @@ fn a_re_export_resolves_to_the_defining_declaration() {
     // re-export that reaches it.
     let viewpoint = Viewpoint::user_facing(&db, workspace);
     assert_eq!(viewpoint.path(&entry), "view.Entry");
-    assert_eq!(viewpoint.source_path(&entry).as_deref(), Ok("view.Entry"));
+    assert_eq!(viewpoint.source_path(&entry).as_deref(), Some("view.Entry"));
 
     // Source sees one type under both spellings.
     db.file(
