@@ -1574,17 +1574,6 @@ fn lower_interface_export<'db>(
     debug_assert_eq!(self_param, ParamTy::new(0, Name::new("Self")));
     let generic_params = crate::lower::interface_declared_params(db, interface_loc);
     let bounds = crate::lower::interface_scope_bounds(db, interface_loc);
-    let ctx = crate::lower::lower_ctx_for_file(db, interface_loc.file(db))
-        .with_frame(frame)
-        .with_bounds(bounds.clone());
-    let constraint = |id| {
-        crate::lower::reject_holes(&ctx.lower_type_ref_at(
-            &data.type_refs,
-            id,
-            crate::lower::TypePosition::ConstraintHead,
-        ))
-        .as_interface()
-    };
 
     let self_ty = Ty::TypeVar(self_param.clone());
     let mut requires: Vec<Interface> = Vec::new();
@@ -1606,7 +1595,9 @@ fn lower_interface_export<'db>(
         .iter()
         .map(|assoc| ExportedAssociatedType {
             name: assoc.name.clone(),
-            bound: assoc.bound.and_then(constraint),
+            bound: crate::lower::interface_assoc_bound(db, interface_loc, assoc.name.clone())
+                .as_ref()
+                .and_then(Ty::as_interface),
             default: crate::interfaces::interface_associated_type_default(
                 db,
                 interface_loc,
