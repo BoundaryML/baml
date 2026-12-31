@@ -254,7 +254,7 @@ impl AddBridgeArgs {
         }
 
         if generator.output_dir.is_none() {
-            let client = package_name::relative_directory(output_type, None);
+            let client = package_name::relative_directory(None);
             let is_taken = |dir: &Path| {
                 let dir = baml_db::canonicalize_lossy(dir);
                 taken.iter().any(|output| output.dir == dir)
@@ -437,7 +437,10 @@ impl BridgeBuildArgs {
             format!("failed to resolve project root {}", package.root.display())
         })?;
         let (bridges, diagnostics) = self.bridges(&package, &root)?;
-        self.refuse_shared_outputs(&package, &bridges, &outputs)?;
+        // With a mistake in a bridge nothing is built, and that is what to report.
+        if diagnostics.is_empty() {
+            self.refuse_shared_outputs(&package, &bridges, &outputs)?;
+        }
         let in_use: Vec<PathBuf> = outputs.into_iter().map(|output| output.dir).collect();
         reporter.status(
             "Building",
@@ -506,7 +509,7 @@ impl BridgeBuildArgs {
             };
             let label = match self.language {
                 Some(language) => format!("`--language {language}`"),
-                None => bridge_label(bridge, package),
+                None => bridge_label(&bridge.name, package),
             };
             let fix = if self.language.is_some() || self.destination.is_some() {
                 "Pass another `--destination`."
@@ -619,7 +622,7 @@ impl BridgeBuildArgs {
             Some(destination) => absolute_destination(destination)?,
             None => project_root.to_path_buf(),
         };
-        let output_dir = output_root.join(package_name::relative_directory(output_type, None));
+        let output_dir = output_root.join(package_name::relative_directory(None));
         Ok(LanguageBridgeDef {
             name: output_type.to_string(),
             output_type,
@@ -986,23 +989,38 @@ struct Output {
     dir: PathBuf,
 }
 
+/// The `destination` of a bridge of the package at `root`, and the folder in it
+/// that the SDK is in. It has these also when something else in its section is
+/// wrong, so the SDK that is already there is not replaced.
+fn output_folder(root: &Path, entry: &baml_db::manifest::BridgeManifest) -> (PathBuf, PathBuf) {
+    let destination = root.join(entry.destination.as_deref().unwrap_or("."));
+    let name = entry
+        .package_name
+        .as_ref()
+        .map(|name| name.get_ref().as_str());
+    let folder = destination.join(package_name::relative_directory(name));
+    (destination, folder)
+}
+
 fn outputs_of(packages: &[Selected]) -> Vec<Output> {
     packages
         .iter()
         .flat_map(|package| {
-            let (bridges, _) = configured_bridges(&package.root, &package.manifest);
-            bridges.into_iter().map(|generator| Output {
-                package: package.root.clone(),
-                label: bridge_label(&generator, package),
-                dir: baml_db::canonicalize_lossy(&generator.output_dir),
-                bridge: generator.name,
+            (package.manifest.bridge.iter()).map(|(name, entry)| {
+                let (_, dir) = output_folder(&package.root, entry.get_ref());
+                Output {
+                    package: package.root.clone(),
+                    label: bridge_label(name, package),
+                    dir: baml_db::canonicalize_lossy(&dir),
+                    bridge: name.clone(),
+                }
             })
         })
         .collect()
 }
 
-fn bridge_label(bridge: &LanguageBridgeDef, package: &Selected) -> String {
-    format!("`[bridge.{}]` of `{}`", bridge.name, package.name)
+fn bridge_label(bridge: &str, package: &Selected) -> String {
+    format!("`[bridge.{bridge}]` of `{}`", package.name)
 }
 
 /// `--destination`, which is relative to where the command runs.
@@ -1321,13 +1339,12 @@ fn configured_bridge(
         }
     }
 
-    let output_root = root.join(entry.destination.as_deref().unwrap_or("."));
-    let directory = package_name::relative_directory(output_type, package_name.as_deref());
+    let (output_root, output_dir) = output_folder(root, entry);
     Some(LanguageBridgeDef {
         name: name.to_string(),
         output_type,
-        output_dir: output_root.join(directory),
         output_root,
+        output_dir,
         package_name,
         naming_convention,
         client_mode,
@@ -1719,6 +1736,12 @@ mod tests {
         );
         let error = refused(project.path(), ad_hoc(Some(project.path().join("ts"))));
         assert!(error.contains("`[bridge.ts]` of `test_app`"), "{error}");
+
+        // Nor one that has a mistake by now.
+        let broken = TWO_BRIDGES.replacen("client_mode = \"async\"\n", "", 1);
+        fs::write(project.path().join("baml.toml"), broken).unwrap();
+        let error = refused(project.path(), ad_hoc(None));
+        assert!(error.contains("`[bridge.py]` of `test_app`"), "{error}");
 
         let elsewhere = project.path().join("elsewhere");
         ad_hoc(Some(elsewhere.clone()))

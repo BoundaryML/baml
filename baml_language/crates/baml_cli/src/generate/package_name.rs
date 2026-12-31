@@ -59,13 +59,11 @@ fn is_directory_name(name: &str) -> bool {
 }
 
 /// The SDK's directory relative to `destination`. A Python import path nests
-/// one directory per segment, so `destination` is the import root.
-pub(super) fn relative_directory(output_type: OutputType, package_name: Option<&str>) -> PathBuf {
+/// one directory per segment, so `destination` is the import root. No other
+/// language has a `.` in its names.
+pub(super) fn relative_directory(package_name: Option<&str>) -> PathBuf {
     let name = package_name.unwrap_or(DEFAULT_PACKAGE_NAME);
-    match output_type {
-        OutputType::PythonPydantic | OutputType::PythonPydanticV1 => name.split('.').collect(),
-        _ => PathBuf::from(name),
-    }
+    name.split('.').collect()
 }
 
 /// Entries that tools and operating systems leave behind; they hold no
@@ -341,26 +339,15 @@ mod tests {
 
     #[test]
     fn directories_default_to_baml_sdk_and_nest_python_import_paths() {
-        for &output_type in OutputType::all() {
-            assert_eq!(
-                relative_directory(output_type, None),
-                PathBuf::from("baml_sdk")
-            );
-        }
+        assert_eq!(relative_directory(None), PathBuf::from("baml_sdk"));
         assert_eq!(
-            relative_directory(OutputType::PythonPydantic, Some("alien_sdk._generated")),
+            relative_directory(Some("alien_sdk._generated")),
             PathBuf::from("alien_sdk").join("_generated")
         );
         assert_eq!(
-            relative_directory(OutputType::PythonPydanticV1, Some("pkg")),
-            PathBuf::from("pkg")
+            relative_directory(Some("alien_api")),
+            PathBuf::from("alien_api")
         );
-        for output_type in [OutputType::Go, OutputType::Rust, OutputType::TypescriptNode] {
-            assert_eq!(
-                relative_directory(output_type, Some("alien_api")),
-                PathBuf::from("alien_api")
-            );
-        }
     }
 
     #[test]
