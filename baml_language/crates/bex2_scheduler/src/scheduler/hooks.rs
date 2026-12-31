@@ -85,32 +85,21 @@ pub(super) static GLOBAL_IO_POLLER_INIT_LOCK: Mutex<()> = Mutex::new(());
 pub(super) static GLOBAL_NATIVE_ASYNC_OPS: AtomicPtr<NativeAsyncOps> =
     AtomicPtr::new(ptr::null_mut());
 
-/// Drops a pending `NativeAsyncOp` created by an inline-rejected async closure
-/// (`PARK_FLAG_INLINE_PARKED`) so its boxed `OpState` is not leaked.
-#[cfg(all(
-    not(stackless),
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))
-))]
-pub(crate) unsafe extern "C" fn cleanup_rejected_inline_async_op(
-    worker: *mut OSWorker,
-    op_ptr: *mut c_void,
-) -> *mut OSWorker {
-    if !worker.is_null() && !op_ptr.is_null() {
-        // SAFETY: `worker` is the running guest worker on this thread.
-        let w = unsafe { &mut *worker };
-        if (w.ext.park_flags & bex2_abi::PARK_FLAG_INLINE_PARKED) != 0 {
-            let ops = GLOBAL_NATIVE_ASYNC_OPS.load(Ordering::Acquire);
-            if !ops.is_null() {
-                // SAFETY: `ops` was registered by `bex2_runtime::native_abi`.
-                // `drop_op` (`baml_native_rt_async_drop_on_worker`) must start
-                // in `SAFEPOINT_RUNNING` while unlinking the worker-owned op
-                // chain and clearing its roots, and enters `IN_NATIVE` itself
-                // before destroying host state.
-                unsafe { ((*ops).drop_op)(worker, op_ptr) };
-            }
-        }
+/// Drops a pending `NativeAsyncOp` that no task will wait for.
+///
+/// # Safety
+/// `worker` must be the running worker of this thread, and `op_ptr` an operation that
+/// [`NativeAsyncOps`] made and nothing else uses.
+#[cfg(not(stackless))]
+pub(crate) unsafe fn drop_native_async_op(worker: *mut OSWorker, op_ptr: *mut c_void) {
+    let ops = GLOBAL_NATIVE_ASYNC_OPS.load(Ordering::Acquire);
+    if !ops.is_null() {
+        // SAFETY: `ops` was registered by `bex2_runtime::native_abi`.
+        // `drop_op` (`baml_native_rt_async_drop_on_worker`) must start in
+        // `SAFEPOINT_RUNNING` while unlinking the worker-owned op chain and clearing
+        // its roots, and enters `IN_NATIVE` itself before destroying host state.
+        unsafe { ((*ops).drop_op)(worker, op_ptr) };
     }
-    worker
 }
 
 /// Cooperative external runtime pump callback (e.g. `bex2_tokio_compat` on wasm32).

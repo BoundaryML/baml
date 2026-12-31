@@ -5,7 +5,7 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -21,7 +21,6 @@ use crate::{
     future::{
         FutureCallbackFn, future_register_callback, future_settle, future_status, value_as_future,
     },
-    park::{TimerHandle, TimerTarget, Timers},
     pkg_init::PackageInitTable,
     roots::HostTable,
     sync::{AdmissionTable, CancelNode, CancelTokenInner},
@@ -30,6 +29,7 @@ use crate::{
         NativeFutureTask, PARK_OP_COMPLETE, PARK_OP_NONE, RootCallEnd, RunItem, TASK_DEAD,
         TASK_RUNNABLE, TASK_RUNNING, unpack_task_handle,
     },
+    timers::{TimerHandle, TimerTarget, Timers},
 };
 
 mod finalizers;
@@ -161,7 +161,7 @@ pub struct BexScheduler {
     /// Monotonic timestamp (ns) of the most recent `poll_nonblocking` or `poll_blocking`
     /// call; used to prevent I/O poller starvation when all `OSWorker`s are 100% CPU-busy.
     #[cfg(not(stackless))]
-    last_netpoll_ns: AtomicU64,
+    last_netpoll_ns: std::sync::atomic::AtomicU64,
 
     shutdown: AtomicBool,
     /// Latched by [`Self::request_shutdown`] so an early shutdown signal is
@@ -271,7 +271,7 @@ impl BexScheduler {
             task_permit,
             timers: Timers::new(max_workers),
             #[cfg(not(stackless))]
-            last_netpoll_ns: AtomicU64::new(0),
+            last_netpoll_ns: std::sync::atomic::AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
             #[cfg(not(stackless))]
             serve_shutdown: AtomicBool::new(false),

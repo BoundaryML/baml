@@ -10,11 +10,13 @@ use bex2_abi::{
 use bex2_abi::{OSWorker, write_out};
 use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, Value};
 
-pub const ASYNC_START_READY: u64 = 0;
-pub const ASYNC_START_THREW: u64 = 1;
+use crate::scheduler::hooks::drop_native_async_op;
+
+pub(crate) const ASYNC_START_READY: u64 = 0;
+pub(crate) const ASYNC_START_THREW: u64 = 1;
 /// `RustAsyncStartFn` started a `NativeAsyncOp` (`op_ptr`) that the naked
 /// trampoline must await via `baml_rt_async_await(op_ptr, 0)` at `rust_depth == 0`.
-pub const ASYNC_START_PENDING: u64 = 2;
+pub(crate) const ASYNC_START_PENDING: u64 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -56,7 +58,7 @@ impl RustAsyncStartOutcome {
 /// [`ASYNC_START_PENDING`], the naked trampoline restores `rust_depth` to `0`
 /// and invokes `baml_rt_async_await(op_ptr, 0)` with zero Rust frames on the
 /// task stack.
-pub type RustAsyncStartFn = unsafe extern "C" fn(
+pub(crate) type RustAsyncStartFn = unsafe extern "C" fn(
     worker: *mut OSWorker,
     args: *const Value,
     arg_count: usize,
@@ -118,7 +120,7 @@ pub fn alloc_rust_async_closure_with_params(
 /// compiled caller frame cleanly.
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
-pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
+pub(crate) unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
     _worker: *mut c_void,
     _args: *const Value,
     _arg_count: usize,
@@ -215,13 +217,13 @@ pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
         PENDING_TAG = const ASYNC_START_PENDING,
         dispatch = sym dispatch_rust_async_closure_trampoline,
         async_await = sym crate::switch::baml_rt_async_await,
-        cleanup_inline_op = sym crate::scheduler::hooks::cleanup_rejected_inline_async_op,
+        cleanup_inline_op = sym cleanup_rejected_inline_async_op,
     );
 }
 
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 #[unsafe(naked)]
-pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
+pub(crate) unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
     _worker: *mut c_void,
     _args: *const Value,
     _arg_count: usize,
@@ -323,12 +325,12 @@ pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
         PENDING_TAG = const ASYNC_START_PENDING,
         dispatch = sym dispatch_rust_async_closure_trampoline,
         async_await = sym crate::switch::baml_rt_async_await,
-        cleanup_inline_op = sym crate::scheduler::hooks::cleanup_rejected_inline_async_op,
+        cleanup_inline_op = sym cleanup_rejected_inline_async_op,
     );
 }
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
+pub(crate) unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
     worker: *mut c_void,
     args: *const Value,
     arg_count: usize,
@@ -336,11 +338,52 @@ pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
     _type_args: *const Value,
     _type_arg_count: usize,
 ) {
-    let w = worker.cast::<OSWorker>();
+    // SAFETY: Forwarded from the caller.
+    unsafe { start_without_waiting(worker.cast(), args, arg_count, out) };
+}
+
+/// The trampoline for targets that cannot suspend the caller. A callback that is not
+/// done at once is dropped, and the call raises `HostUnavailable`.
+#[cfg(any(
+    test,
+    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))
+))]
+unsafe fn start_without_waiting(
+    worker: *mut OSWorker,
+    args: *const Value,
+    arg_count: usize,
+    out: *mut Value,
+) {
     let mut outcome = RustAsyncStartOutcome::ready();
-    let _ = unsafe {
-        dispatch_rust_async_closure_trampoline(w, args, arg_count, out, &raw mut outcome)
-    };
+    // SAFETY: Forwarded from the caller.
+    unsafe {
+        dispatch_rust_async_closure_trampoline(worker, args, arg_count, out, &raw mut outcome);
+        if outcome.tag == ASYNC_START_PENDING {
+            drop_native_async_op(worker, outcome.op_ptr as *mut c_void);
+            (*worker).throw_panic(bex2_abi::RtPanic::HostUnavailable {
+                resource: "asynchronous host callback",
+                message: "waiting for a host callback is not supported on Windows x86-64",
+            });
+        }
+    }
+}
+
+/// Drops the operation of a callback whose wait was refused, because its caller runs
+/// outside a task (`PARK_FLAG_INLINE_PARKED`).
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+unsafe extern "C" fn cleanup_rejected_inline_async_op(
+    worker: *mut OSWorker,
+    op_ptr: *mut c_void,
+) -> *mut OSWorker {
+    // SAFETY: the trampoline passes the running worker and the operation it started.
+    unsafe {
+        if !op_ptr.is_null()
+            && ((&(*worker)).ext.park_flags & bex2_abi::PARK_FLAG_INLINE_PARKED) != 0
+        {
+            drop_native_async_op(worker, op_ptr);
+        }
+    }
+    worker
 }
 
 unsafe extern "C" fn dispatch_rust_async_closure_trampoline(
@@ -362,4 +405,53 @@ unsafe extern "C" fn dispatch_rust_async_closure_trampoline(
     let outcome = unsafe { target(worker, args, arg_count, out) };
     unsafe { write_out(out_outcome, outcome) };
     worker
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        ptr,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use bex2_abi::Runtime;
+    use bex2_heap::StackMaps;
+
+    use super::*;
+    use crate::{NATIVE_ASYNC_DONE, NativeAsyncOps, register_native_async_ops};
+
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn start_pending(
+        _worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        _out: *mut Value,
+    ) -> RustAsyncStartOutcome {
+        RustAsyncStartOutcome {
+            tag: ASYNC_START_PENDING,
+            op_ptr: 0x40,
+        }
+    }
+
+    unsafe extern "C" fn poll(_: *mut OSWorker, _: *mut c_void, _: *mut Value) -> u64 {
+        NATIVE_ASYNC_DONE
+    }
+
+    unsafe extern "C" fn drop_op(_: *mut OSWorker, op_ptr: *mut c_void) {
+        DROPPED.fetch_add(op_ptr.addr(), Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_callback_that_cannot_wait_is_dropped_and_raises() {
+        static OPS: NativeAsyncOps = NativeAsyncOps { poll, drop_op };
+        unsafe { register_native_async_ops(&raw const OPS) };
+        let runtime = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(runtime);
+        let closure = alloc_rust_async_closure(&mut worker, start_pending, &[]);
+        let mut out = Value::NULL;
+        unsafe { start_without_waiting(&raw mut *worker, &raw const closure, 1, &raw mut out) };
+        assert!(worker.has_exception());
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 0x40);
+    }
 }

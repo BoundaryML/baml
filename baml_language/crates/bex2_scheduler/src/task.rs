@@ -2,7 +2,7 @@ use std::{
     cell::UnsafeCell,
     ffi::c_void,
     future::Future,
-    mem::{ManuallyDrop, align_of, offset_of, size_of, take},
+    mem::{ManuallyDrop, align_of, take},
     pin::Pin,
     ptr,
     sync::{
@@ -12,36 +12,36 @@ use std::{
     task::{Context, RawWaker, RawWakerVTable, Waker},
 };
 
+use bex2_abi::{AnchorSegment, OSWorker, TrampolineFn, VALUE_SIZE, WorkerRuntimeHeader};
 #[cfg(not(stackless))]
-use bex2_abi::STACK_MAP_VALUE;
-use bex2_abi::{
-    AnchorSegment, OSWorker, TrampolineFn, VALUE_SIZE, WORD_SIZE, WorkerRuntimeHeader,
-    value_from_parts, value_to_parts,
-};
+use bex2_abi::{STACK_MAP_VALUE, WORD_SIZE};
 use bex2_heap::{RootVisitor, StackMaps};
 use bex2_heap_types::Value;
 
-#[cfg(not(stackless))]
-use crate::stack::BexTaskStack;
 #[cfg(stackless)]
 use crate::task_stack::BexTaskStack;
 use crate::{
     future::WaiterNode,
-    park::TimerHandle,
     scheduler::SchedulerWakeGate,
     sync::{CancelNode, ChannelWaiter, Ticket},
     sync_primitives::{AtomicPtr as LinkPtr, AtomicU32, AtomicU64 as TaskState, WakeFlag},
+    timers::TimerHandle,
+};
+#[cfg(not(stackless))]
+use crate::{
+    stack::BexTaskStack,
+    switch::{SWITCH_FRAME_SIZE, SwitchFrame},
 };
 
-pub const TASK_FREE: u32 = 0;
+pub(crate) const TASK_FREE: u32 = 0;
 pub const TASK_RUNNABLE: u32 = 1;
-pub const TASK_RUNNING: u32 = 2;
+pub(crate) const TASK_RUNNING: u32 = 2;
 /// Task has returned to `worker.scheduler_sp` and is registering a waiter / timer / IO op.
-pub const TASK_PARKING: u32 = 3;
+pub(crate) const TASK_PARKING: u32 = 3;
 pub const TASK_PARKED: u32 = 4;
 /// A concurrent wakeup raced while the task was `TASK_PARKING`; it must self-resume.
-pub const TASK_NOTIFIED: u32 = 5;
-pub const TASK_DEAD: u32 = 6;
+pub(crate) const TASK_NOTIFIED: u32 = 5;
+pub(crate) const TASK_DEAD: u32 = 6;
 
 /// Packs `(state: u32, generation: u32)` into a single 64-bit word stored in
 /// [`BexTask::state_and_gen`] so `Scheduler::wake_task` atomically
@@ -52,7 +52,7 @@ pub const fn pack_state_gen(state: u32, generation: u32) -> u64 {
 }
 
 #[inline]
-pub const fn unpack_state_gen(packed: u64) -> (u32, u32) {
+pub(crate) const fn unpack_state_gen(packed: u64) -> (u32, u32) {
     #[allow(clippy::cast_possible_truncation)]
     let state = (packed & 0xFFFF_FFFF) as u32;
     #[allow(clippy::cast_possible_truncation)]
@@ -60,21 +60,22 @@ pub const fn unpack_state_gen(packed: u64) -> (u32, u32) {
     (state, generation)
 }
 
-pub const PARK_OP_NONE: u32 = 0;
-pub const PARK_OP_COMPLETE: u32 = 1;
-pub const PARK_OP_AWAIT_SLOW: u32 = 4;
-pub const PARK_OP_AWAIT_ANY: u32 = 5;
-pub const PARK_OP_SLEEP: u32 = 6;
-pub const PARK_OP_YIELD: u32 = 8;
-pub const PARK_OP_ATOMIC_WAIT: u32 = 9;
-pub const PARK_OP_SEMAPHORE_WAIT: u32 = 10;
-pub const PARK_OP_ASYNC_AWAIT: u32 = 11;
-pub const PARK_OP_FINALIZER_NEXT: u32 = 13;
-pub const PARK_OP_COLLECT_GARBAGE: u32 = 14;
-pub const PARK_OP_CHANNEL_WAIT: u32 = 15;
+pub(crate) const PARK_OP_NONE: u32 = 0;
+pub(crate) const PARK_OP_COMPLETE: u32 = 1;
+pub(crate) const PARK_OP_AWAIT_SLOW: u32 = 4;
+pub(crate) const PARK_OP_AWAIT_ANY: u32 = 5;
+pub(crate) const PARK_OP_SLEEP: u32 = 6;
+pub(crate) const PARK_OP_YIELD: u32 = 8;
+pub(crate) const PARK_OP_ATOMIC_WAIT: u32 = 9;
+pub(crate) const PARK_OP_SEMAPHORE_WAIT: u32 = 10;
+pub(crate) const PARK_OP_ASYNC_AWAIT: u32 = 11;
+pub(crate) const PARK_OP_FINALIZER_NEXT: u32 = 13;
+pub(crate) const PARK_OP_COLLECT_GARBAGE: u32 = 14;
+pub(crate) const PARK_OP_CHANNEL_WAIT: u32 = 15;
 /// Stackless model only: the task's frames used up the engine stack budget or
 /// the task's own stack. The driver resumes the task at once.
-pub const PARK_OP_STACK: u32 = 16;
+#[cfg(stackless)]
+pub(crate) const PARK_OP_STACK: u32 = 16;
 
 /// Return statuses written into `BexTask::park_arg` for recv waits (and returned
 /// directly as `Value::int(status)` for send waits).
@@ -124,16 +125,16 @@ impl BexTaskRef {
 }
 
 #[inline]
-pub const fn pack_task_handle(task_index: u32, generation: u32) -> u64 {
+pub(crate) const fn pack_task_handle(task_index: u32, generation: u32) -> u64 {
     pack_state_gen(task_index, generation)
 }
 
 #[inline]
-pub const fn unpack_task_handle(handle: u64) -> (u32, u32) {
+pub(crate) const fn unpack_task_handle(handle: u64) -> (u32, u32) {
     unpack_state_gen(handle)
 }
 
-pub const RUN_ITEM_TAG_NATIVE_FUTURE: usize = 1;
+pub(crate) const RUN_ITEM_TAG_NATIVE_FUTURE: usize = 1;
 
 /// Pointer-tagged runnable work item carried in every `OSWorker`'s `next_run_item`,
 /// 256-slot [`crate::ChaseLevDeque`], and the global queue.
@@ -203,10 +204,11 @@ impl RunItem {
         }
     }
 
-    /// The link to the item below this one in the intake of [`crate::GlobalQueue`].
+    /// The link to the item below this one in the intake of `GlobalQueue`.
     ///
     /// # Safety
     /// The caller must own the item, which keeps the task alive.
+    #[cfg(not(stackless))]
     #[inline]
     pub(crate) unsafe fn next_queued<'a>(self) -> &'a LinkPtr<u8> {
         // SAFETY: the item points to a live task of the kind that its tag says.
@@ -534,118 +536,6 @@ impl Drop for NativeFutureTask {
     }
 }
 
-/// Exact 176-byte `AArch64` `SwitchFrame` pushed at the top of a suspended
-/// `BexTaskStack`.
-///
-/// `x21` (pinned `*mut OSWorker`) is **NEVER** saved because a suspended
-/// `BexTask` may resume on any `OSWorker`.
-#[cfg(target_arch = "aarch64")]
-#[repr(C, align(16))]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SwitchFrame {
-    pub saved_fp: usize, // +0   x29
-    pub ret_pc: usize,   // +8   x30
-    pub x19: usize,      // +16
-    pub x20: usize,      // +24
-    pub x22: usize,      // +32
-    pub x23: usize,      // +40
-    pub x24: usize,      // +48
-    pub x25: usize,      // +56
-    pub x26: usize,      // +64
-    pub x27: usize,      // +72
-    pub x28: usize,      // +80
-    pub res_hdr: u64,    // +88  x0 on resume
-    pub res_pay: u64,    // +96  x1 on resume
-    pub pad: usize,      // +104 aligns d8..d15 to 16 bytes
-    pub d8: u64,         // +112
-    pub d9: u64,         // +120
-    pub d10: u64,        // +128
-    pub d11: u64,        // +136
-    pub d12: u64,        // +144
-    pub d13: u64,        // +152
-    pub d14: u64,        // +160
-    pub d15: u64,        // +168
-}
-
-#[cfg(target_arch = "aarch64")]
-pub const SWITCH_FRAME_SIZE: usize = 176;
-
-#[cfg(target_arch = "aarch64")]
-const _: () = {
-    assert!(size_of::<SwitchFrame>() == SWITCH_FRAME_SIZE);
-    assert!(align_of::<SwitchFrame>() == 16);
-    assert!(offset_of!(SwitchFrame, saved_fp) == 0);
-    assert!(offset_of!(SwitchFrame, ret_pc) == 8);
-    assert!(offset_of!(SwitchFrame, x19) == 16);
-    assert!(offset_of!(SwitchFrame, x22) == 32);
-    assert!(offset_of!(SwitchFrame, x28) == 80);
-    assert!(offset_of!(SwitchFrame, res_hdr) == 88);
-    assert!(offset_of!(SwitchFrame, res_pay) == 96);
-    assert!(offset_of!(SwitchFrame, d8) == 112);
-    assert!(offset_of!(SwitchFrame, d15) == 168);
-};
-
-/// Documented `x86_64` `SysV` `SwitchFrame` layout (80 bytes, `r15` NOT saved).
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-#[repr(C, align(16))]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SwitchFrame {
-    pub rbx: usize,      // +0
-    pub r12: usize,      // +8
-    pub r13: usize,      // +16
-    pub r14: usize,      // +24
-    pub res_hdr: u64,    // +32  rax on resume
-    pub res_pay: u64,    // +40  rdx on resume
-    pub fp_ctrl: u64,    // +48  mxcsr | x87_fcw
-    pub pad: usize,      // +56
-    pub saved_fp: usize, // +64  saved rbp
-    pub ret_pc: usize,   // +72  return address
-}
-
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-pub const SWITCH_FRAME_SIZE: usize = 80;
-
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-const _: () = {
-    assert!(size_of::<SwitchFrame>() == SWITCH_FRAME_SIZE);
-    assert!(align_of::<SwitchFrame>() == 16);
-    assert!(offset_of!(SwitchFrame, rbx) == 0);
-    assert!(offset_of!(SwitchFrame, r12) == 8);
-    assert!(offset_of!(SwitchFrame, res_hdr) == 32);
-    assert!(offset_of!(SwitchFrame, res_pay) == 40);
-    assert!(offset_of!(SwitchFrame, fp_ctrl) == 48);
-    assert!(offset_of!(SwitchFrame, saved_fp) == 64);
-    assert!(offset_of!(SwitchFrame, ret_pc) == 72);
-};
-
-/// Fallback `SwitchFrame` for targets without stack switching (compile-time stub).
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-#[repr(C, align(16))]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SwitchFrame {
-    pub saved_fp: usize,
-    pub ret_pc: usize,
-    pub res_hdr: u64,
-    pub res_pay: u64,
-}
-
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-pub const SWITCH_FRAME_SIZE: usize = size_of::<SwitchFrame>();
-
-impl SwitchFrame {
-    #[inline]
-    pub fn set_result(&mut self, val: Value) {
-        let (hdr, pay) = value_to_parts(val);
-        self.res_hdr = hdr;
-        self.res_pay = pay;
-    }
-
-    #[inline]
-    pub const fn result_value(&self) -> Value {
-        value_from_parts(self.res_hdr, self.res_pay)
-    }
-}
-
 /// Active wait registration owned by a parked [`BexTask`] so wakeup or
 /// cancellation cleanly ends its waits and releases its tickets.
 #[derive(Default)]
@@ -882,7 +772,7 @@ bex_task! {
     /// Caller return PC (native stackful) or global site ID (stackless) at the
     /// `spawn` site, resolved lazily to a function name when `spawn_name` is `None`.
     pub spawn_pc: usize,
-    /// The item below this one in the intake of [`crate::GlobalQueue`].
+    /// The item below this one in the intake of `GlobalQueue`.
     pub next_queued: LinkPtr<u8>,
 }
 
@@ -891,48 +781,6 @@ bex_task! {
 unsafe impl Send for BexTask {}
 // SAFETY: Concurrent external access touches only atomic fields (`state_and_gen`, `io_notified`, `cancel`).
 unsafe impl Sync for BexTask {}
-
-// Compile-time pinned byte offsets used by naked assembly in `switch.rs`.
-pub const BEX_TASK_SP_OFFSET: usize = offset_of!(BexTask, sp);
-pub const BEX_TASK_PARK_OP_OFFSET: usize = offset_of!(BexTask, park_op);
-pub const BEX_TASK_SHIELDED_DEPTH_OFFSET: usize = offset_of!(BexTask, shielded_depth);
-pub const BEX_TASK_PARK_VAL0_HDR_OFFSET: usize = offset_of!(BexTask, park_val0);
-pub const BEX_TASK_PARK_VAL0_PAY_OFFSET: usize = offset_of!(BexTask, park_val0) + WORD_SIZE;
-pub const BEX_TASK_PARK_ARG_OFFSET: usize = offset_of!(BexTask, park_arg);
-pub const BEX_TASK_PARK_EXTRA_OFFSET: usize = offset_of!(BexTask, park_extra);
-pub const BEX_TASK_BOOT_FN_OFFSET: usize = offset_of!(BexTask, boot_fn);
-pub const BEX_TASK_BOOT_ARGS_PTR_OFFSET: usize = offset_of!(BexTask, boot_args_ptr);
-pub const BEX_TASK_BOOT_ARG_COUNT_OFFSET: usize = offset_of!(BexTask, boot_arg_count);
-pub const BEX_TASK_BOOT_FP_OFFSET: usize = offset_of!(BexTask, boot_fp);
-pub const BEX_TASK_BOOT_OUT_OFFSET: usize = offset_of!(BexTask, boot_out);
-pub const BEX_TASK_BOOT_RECEIVER_PAY_OFFSET: usize = offset_of!(BexTask, boot_receiver) + WORD_SIZE;
-pub const BEX_TASK_PARK_DEADLINE_OFFSET: usize = offset_of!(BexTask, park_deadline_ns);
-pub const BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET: usize = offset_of!(BexTask, boot_type_args_ptr);
-pub const BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET: usize = offset_of!(BexTask, boot_type_arg_count);
-pub const BEX_TASK_CURRENT_WORKER_OFFSET: usize = offset_of!(BexTask, current_worker);
-
-// The naked stubs of the stackful model read these offsets; the stackless
-// model has no such stubs, and on wasm32 the `usize` fields are 4 bytes.
-#[cfg(not(stackless))]
-const _: () = {
-    assert!(align_of::<BexTask>() == 128);
-    assert!(BEX_TASK_SP_OFFSET == 0);
-    assert!(BEX_TASK_PARK_OP_OFFSET == 8);
-    assert!(BEX_TASK_SHIELDED_DEPTH_OFFSET == 12);
-    assert!(BEX_TASK_PARK_VAL0_HDR_OFFSET == 16);
-    assert!(BEX_TASK_PARK_VAL0_PAY_OFFSET == 24);
-    assert!(BEX_TASK_PARK_ARG_OFFSET == 32);
-    assert!(BEX_TASK_PARK_EXTRA_OFFSET == 40);
-    assert!(BEX_TASK_BOOT_FN_OFFSET == 48);
-    assert!(BEX_TASK_BOOT_ARGS_PTR_OFFSET == 56);
-    assert!(BEX_TASK_BOOT_ARG_COUNT_OFFSET == 64);
-    assert!(BEX_TASK_BOOT_FP_OFFSET == 72);
-    assert!(BEX_TASK_BOOT_OUT_OFFSET == 80);
-    assert!(BEX_TASK_BOOT_RECEIVER_PAY_OFFSET == 104);
-    assert!(BEX_TASK_PARK_DEADLINE_OFFSET == 112);
-    assert!(BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET == 120);
-    assert!(BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET == 128);
-};
 
 impl BexTask {
     fn next_generation(&self) -> u32 {
@@ -1151,13 +999,13 @@ impl BexTask {
     }
 }
 
-pub const TASKS_PER_SLAB: usize = 256;
+pub(crate) const TASKS_PER_SLAB: usize = 256;
 
-pub const MAX_TASK_SLAB_CHUNKS: usize = 4096;
+pub(crate) const MAX_TASK_SLAB_CHUNKS: usize = 4096;
 
-pub const LOCAL_TASK_CACHE_CAP: usize = 64;
+pub(crate) const LOCAL_TASK_CACHE_CAP: usize = 64;
 
-pub const LOCAL_TASK_CACHE_BATCH: usize = 32;
+pub(crate) const LOCAL_TASK_CACHE_BATCH: usize = 32;
 
 /// Chunk directory owning all [`BexTask`] allocations.
 ///

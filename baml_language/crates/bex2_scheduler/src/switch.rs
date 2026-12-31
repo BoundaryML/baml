@@ -3,26 +3,25 @@
 //! task.
 //!
 //! Supported on `aarch64` and on `x86_64` with the `SysV` ABI. The register that
-//! holds the worker (`x21` / `r15`) is never part of a [`crate::task::SwitchFrame`],
+//! holds the worker (`x21` / `r15`) is never part of a [`SwitchFrame`],
 //! because a task may resume on another worker.
 
-use core::ffi::c_void;
+use core::{
+    ffi::c_void,
+    mem::{offset_of, size_of},
+};
 
-use bex2_abi::OSWorker;
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::{
     OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_RUST_DEPTH_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET,
 };
+use bex2_abi::{OSWorker, WORD_SIZE, value_from_parts, value_to_parts};
+use bex2_heap_types::Value;
 pub use imp::*;
 
 use crate::task::BexTask;
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use crate::task::{
-    BEX_TASK_BOOT_ARG_COUNT_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
-    BEX_TASK_BOOT_OUT_OFFSET, BEX_TASK_BOOT_RECEIVER_PAY_OFFSET,
-    BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET, BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET,
-    BEX_TASK_CURRENT_WORKER_OFFSET, BEX_TASK_PARK_ARG_OFFSET, BEX_TASK_PARK_DEADLINE_OFFSET,
-    BEX_TASK_PARK_OP_OFFSET, BEX_TASK_PARK_VAL0_HDR_OFFSET, BEX_TASK_SP_OFFSET,
     PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
     PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
     PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
@@ -34,6 +33,121 @@ pub const SWITCHES_STACKS: bool = cfg!(any(
     target_arch = "aarch64",
     all(target_arch = "x86_64", not(windows))
 ));
+
+/// Exact 176-byte `AArch64` `SwitchFrame` pushed at the top of a suspended
+/// `BexTaskStack`.
+///
+/// `x21` (pinned `*mut OSWorker`) is **NEVER** saved because a suspended
+/// `BexTask` may resume on any `OSWorker`.
+#[cfg(target_arch = "aarch64")]
+#[repr(C, align(16))]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SwitchFrame {
+    pub(crate) saved_fp: usize, // +0   x29
+    pub(crate) ret_pc: usize,   // +8   x30
+    pub(crate) x19: usize,      // +16
+    pub(crate) x20: usize,      // +24
+    pub(crate) x22: usize,      // +32
+    pub(crate) x23: usize,      // +40
+    pub(crate) x24: usize,      // +48
+    pub(crate) x25: usize,      // +56
+    pub(crate) x26: usize,      // +64
+    pub(crate) x27: usize,      // +72
+    pub(crate) x28: usize,      // +80
+    pub(crate) res_hdr: u64,    // +88  x0 on resume
+    pub(crate) res_pay: u64,    // +96  x1 on resume
+    pub(crate) pad: usize,      // +104 aligns d8..d15 to 16 bytes
+    pub(crate) d8: u64,         // +112
+    pub(crate) d9: u64,         // +120
+    pub(crate) d10: u64,        // +128
+    pub(crate) d11: u64,        // +136
+    pub(crate) d12: u64,        // +144
+    pub(crate) d13: u64,        // +152
+    pub(crate) d14: u64,        // +160
+    pub(crate) d15: u64,        // +168
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) const SWITCH_FRAME_SIZE: usize = 176;
+
+#[cfg(target_arch = "aarch64")]
+const _: () = {
+    assert!(size_of::<SwitchFrame>() == SWITCH_FRAME_SIZE);
+    assert!(core::mem::align_of::<SwitchFrame>() == 16);
+    assert!(offset_of!(SwitchFrame, saved_fp) == 0);
+    assert!(offset_of!(SwitchFrame, ret_pc) == 8);
+    assert!(offset_of!(SwitchFrame, x19) == 16);
+    assert!(offset_of!(SwitchFrame, x22) == 32);
+    assert!(offset_of!(SwitchFrame, x28) == 80);
+    assert!(offset_of!(SwitchFrame, res_hdr) == 88);
+    assert!(offset_of!(SwitchFrame, res_pay) == 96);
+    assert!(offset_of!(SwitchFrame, d8) == 112);
+    assert!(offset_of!(SwitchFrame, d15) == 168);
+};
+
+/// Documented `x86_64` `SysV` `SwitchFrame` layout (80 bytes, `r15` NOT saved).
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[repr(C, align(16))]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SwitchFrame {
+    pub(crate) rbx: usize,      // +0
+    pub(crate) r12: usize,      // +8
+    pub(crate) r13: usize,      // +16
+    pub(crate) r14: usize,      // +24
+    pub(crate) res_hdr: u64,    // +32  rax on resume
+    pub(crate) res_pay: u64,    // +40  rdx on resume
+    pub(crate) fp_ctrl: u64,    // +48  mxcsr | x87_fcw
+    pub(crate) pad: usize,      // +56
+    pub(crate) saved_fp: usize, // +64  saved rbp
+    pub(crate) ret_pc: usize,   // +72  return address
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+pub(crate) const SWITCH_FRAME_SIZE: usize = 80;
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+const _: () = {
+    assert!(size_of::<SwitchFrame>() == SWITCH_FRAME_SIZE);
+    assert!(core::mem::align_of::<SwitchFrame>() == 16);
+    assert!(offset_of!(SwitchFrame, rbx) == 0);
+    assert!(offset_of!(SwitchFrame, r12) == 8);
+    assert!(offset_of!(SwitchFrame, res_hdr) == 32);
+    assert!(offset_of!(SwitchFrame, res_pay) == 40);
+    assert!(offset_of!(SwitchFrame, fp_ctrl) == 48);
+    assert!(offset_of!(SwitchFrame, saved_fp) == 64);
+    assert!(offset_of!(SwitchFrame, ret_pc) == 72);
+};
+
+/// Fallback `SwitchFrame` for targets without stack switching (compile-time stub).
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[repr(C, align(16))]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SwitchFrame {
+    pub(crate) saved_fp: usize,
+    pub(crate) ret_pc: usize,
+    pub(crate) res_hdr: u64,
+    pub(crate) res_pay: u64,
+}
+
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+pub(crate) const SWITCH_FRAME_SIZE: usize = size_of::<SwitchFrame>();
+
+impl SwitchFrame {
+    #[inline]
+    pub(crate) fn set_result(&mut self, val: Value) {
+        let (hdr, pay) = value_to_parts(val);
+        self.res_hdr = hdr;
+        self.res_pay = pay;
+    }
+
+    #[inline]
+    pub(crate) const fn result_value(&self) -> Value {
+        value_from_parts(self.res_hdr, self.res_pay)
+    }
+}
+
+// The aarch64 stubs store both with one instruction.
+const _: () = assert!(offset_of!(BexTask, park_extra) == offset_of!(BexTask, park_arg) + WORD_SIZE);
 
 /// Calls `run(data)` on the stack of the worker's thread, which is larger than
 /// that of a task and has a guard page. There `run` cannot call compiled code or
@@ -89,8 +203,8 @@ unsafe extern "C" fn baml_rt_park_invalid_state(
         if (w.ext.park_flags & bex2_abi::PARK_FLAG_INLINE_ERROR) != 0 {
             w.ext.park_flags |= bex2_abi::PARK_FLAG_INLINE_PARKED;
             w.ext.has_exception = 1;
-            w.ext.thrown_value = bex2_heap_types::Value::NULL;
-            w.ext.thrown_context = bex2_heap_types::Value::NULL;
+            w.ext.thrown_value = Value::NULL;
+            w.ext.thrown_context = Value::NULL;
             return;
         }
     }
@@ -207,7 +321,7 @@ mod imp {
     /// switches to `task.sp` and resumes the task. Returns when the task next
     /// parks or completes.
     #[unsafe(naked)]
-    pub unsafe extern "C" fn enter_task(worker: *mut OSWorker, task: *mut BexTask) {
+    pub(crate) unsafe extern "C" fn enter_task(worker: *mut OSWorker, task: *mut BexTask) {
         naked_asm!(
             "sub sp, sp, #160",
             "stp x29, x30, [sp, #0]",
@@ -227,7 +341,7 @@ mod imp {
             "mov sp, x9",
             resume_switch_frame!(),
             SCHED_SP_OFF = const OS_WORKER_SCHEDULER_SP_OFFSET,
-            TASK_SP_OFF = const BEX_TASK_SP_OFFSET,
+            TASK_SP_OFF = const offset_of!(BexTask, sp),
         );
     }
 
@@ -260,7 +374,7 @@ mod imp {
     /// Expects `w9 = PARK_OP_*`, `(x0, x1) = park_val0`, `x2 = park_arg`,
     /// `x3 = park_extra` and `x21 = worker`.
     #[unsafe(naked)]
-    pub unsafe extern "C" fn return_to_scheduler() {
+    pub(crate) unsafe extern "C" fn return_to_scheduler() {
         naked_asm!(
             "sub sp, sp, #176",
             "stp x29, x30, [sp, #0]",
@@ -300,10 +414,10 @@ mod imp {
             CUR_TASK_OFF = const OS_WORKER_CURRENT_TASK_OFFSET,
             RUST_DEPTH_OFF = const OS_WORKER_RUST_DEPTH_OFFSET,
             SCHED_SP_OFF = const OS_WORKER_SCHEDULER_SP_OFFSET,
-            TASK_SP_OFF = const BEX_TASK_SP_OFFSET,
-            PARK_OP_OFF = const BEX_TASK_PARK_OP_OFFSET,
-            PARK_VAL0_OFF = const BEX_TASK_PARK_VAL0_HDR_OFFSET,
-            PARK_ARG_OFF = const BEX_TASK_PARK_ARG_OFFSET,
+            TASK_SP_OFF = const offset_of!(BexTask, sp),
+            PARK_OP_OFF = const offset_of!(BexTask, park_op),
+            PARK_VAL0_OFF = const offset_of!(BexTask, park_val0),
+            PARK_ARG_OFF = const offset_of!(BexTask, park_arg),
             park_invalid = sym baml_rt_park_invalid_state,
         );
     }
@@ -311,7 +425,7 @@ mod imp {
     /// First code of every task (`x19 = task`): calls `boot_fn`, then reports
     /// `PARK_OP_COMPLETE`.
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_task_boot_trampoline() {
+    pub(crate) unsafe extern "C" fn baml_rt_task_boot_trampoline() {
         naked_asm!(
             // TrampolineFn(worker, args, arg_count, out, type_args, type_arg_count)
             "mov x0, x21",
@@ -329,14 +443,14 @@ mod imp {
             "str w9, [x19, #{PARK_OP_OFF}]",
             return_from_enter_task!(),
 
-            BOOT_ARGS_PTR_OFF = const BEX_TASK_BOOT_ARGS_PTR_OFFSET,
-            BOOT_ARG_COUNT_OFF = const BEX_TASK_BOOT_ARG_COUNT_OFFSET,
-            BOOT_OUT_OFF = const BEX_TASK_BOOT_OUT_OFFSET,
-            BOOT_TA_PTR_OFF = const BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET,
-            BOOT_NTA_OFF = const BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET,
-            BOOT_FN_OFF = const BEX_TASK_BOOT_FN_OFFSET,
-            CUR_WORKER_OFF = const BEX_TASK_CURRENT_WORKER_OFFSET,
-            PARK_OP_OFF = const BEX_TASK_PARK_OP_OFFSET,
+            BOOT_ARGS_PTR_OFF = const offset_of!(BexTask, boot_args_ptr),
+            BOOT_ARG_COUNT_OFF = const offset_of!(BexTask, boot_arg_count),
+            BOOT_OUT_OFF = const offset_of!(BexTask, boot_out),
+            BOOT_TA_PTR_OFF = const offset_of!(BexTask, boot_type_args_ptr),
+            BOOT_NTA_OFF = const offset_of!(BexTask, boot_type_arg_count),
+            BOOT_FN_OFF = const offset_of!(BexTask, boot_fn),
+            CUR_WORKER_OFF = const offset_of!(BexTask, current_worker),
+            PARK_OP_OFF = const offset_of!(BexTask, park_op),
             OP_COMPLETE = const PARK_OP_COMPLETE,
             SCHED_SP_OFF = const OS_WORKER_SCHEDULER_SP_OFFSET,
         );
@@ -345,7 +459,7 @@ mod imp {
     /// First code of the finalizer task (`x19 = task`): asks for the next
     /// `cleanup` function, calls it, and starts over.
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_finalizer_loop_trampoline() {
+    pub(crate) unsafe extern "C" fn baml_rt_finalizer_loop_trampoline() {
         naked_asm!(
             "1:",
             "mov x0, xzr",
@@ -365,8 +479,8 @@ mod imp {
 
             OP_FINALIZER_NEXT = const PARK_OP_FINALIZER_NEXT,
             ret_sched = sym return_to_scheduler,
-            BOOT_RECV_PAY_OFF = const BEX_TASK_BOOT_RECEIVER_PAY_OFFSET,
-            CUR_WORKER_OFF = const BEX_TASK_CURRENT_WORKER_OFFSET,
+            BOOT_RECV_PAY_OFF = const offset_of!(BexTask, boot_receiver) + WORD_SIZE,
+            CUR_WORKER_OFF = const offset_of!(BexTask, current_worker),
         );
     }
 
@@ -405,7 +519,7 @@ mod imp {
                 "mov w9, #{OP}",
                 "b {ret_sched}",
                 CUR_TASK_OFF = const OS_WORKER_CURRENT_TASK_OFFSET,
-                PARK_DEADLINE_OFF = const BEX_TASK_PARK_DEADLINE_OFFSET,
+                PARK_DEADLINE_OFF = const offset_of!(BexTask, park_deadline_ns),
                 OP = const $op,
                 ret_sched = sym return_to_scheduler,
             )
@@ -474,7 +588,7 @@ mod imp {
     /// switches to `task.sp` and resumes the task. Returns when the task next
     /// parks or completes.
     #[unsafe(naked)]
-    pub unsafe extern "C" fn enter_task(worker: *mut OSWorker, task: *mut BexTask) {
+    pub(crate) unsafe extern "C" fn enter_task(worker: *mut OSWorker, task: *mut BexTask) {
         naked_asm!(
             // With the return address this is 64 bytes, so `rsp` ends up aligned.
             "sub rsp, 56",
@@ -491,7 +605,7 @@ mod imp {
             "mov rsp, [rsi + {TASK_SP_OFF}]",
             resume_switch_frame!(),
             SCHED_SP_OFF = const OS_WORKER_SCHEDULER_SP_OFFSET,
-            TASK_SP_OFF = const BEX_TASK_SP_OFFSET,
+            TASK_SP_OFF = const offset_of!(BexTask, sp),
         );
     }
 
@@ -524,7 +638,7 @@ mod imp {
     /// Expects `r10d = PARK_OP_*`, `(rdi, rsi) = park_val0`, `rdx = park_arg`,
     /// `rcx = park_extra`, `r15 = worker` and the return address at `[rsp]`.
     #[unsafe(naked)]
-    pub unsafe extern "C" fn return_to_scheduler() {
+    pub(crate) unsafe extern "C" fn return_to_scheduler() {
         naked_asm!(
             // Without the return address `rsp` is aligned.
             "pop r11",
@@ -568,10 +682,10 @@ mod imp {
             CUR_TASK_OFF = const OS_WORKER_CURRENT_TASK_OFFSET,
             RUST_DEPTH_OFF = const OS_WORKER_RUST_DEPTH_OFFSET,
             SCHED_SP_OFF = const OS_WORKER_SCHEDULER_SP_OFFSET,
-            TASK_SP_OFF = const BEX_TASK_SP_OFFSET,
-            PARK_OP_OFF = const BEX_TASK_PARK_OP_OFFSET,
-            PARK_VAL0_OFF = const BEX_TASK_PARK_VAL0_HDR_OFFSET,
-            PARK_ARG_OFF = const BEX_TASK_PARK_ARG_OFFSET,
+            TASK_SP_OFF = const offset_of!(BexTask, sp),
+            PARK_OP_OFF = const offset_of!(BexTask, park_op),
+            PARK_VAL0_OFF = const offset_of!(BexTask, park_val0),
+            PARK_ARG_OFF = const offset_of!(BexTask, park_arg),
             park_invalid = sym baml_rt_park_invalid_state,
         );
     }
@@ -579,7 +693,7 @@ mod imp {
     /// First code of every task (`rbx = task`): calls `boot_fn`, then reports
     /// `PARK_OP_COMPLETE`.
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_task_boot_trampoline() {
+    pub(crate) unsafe extern "C" fn baml_rt_task_boot_trampoline() {
         naked_asm!(
             // TrampolineFn(worker, args, arg_count, out, type_args, type_arg_count)
             "mov rdi, r15",
@@ -596,14 +710,14 @@ mod imp {
             "mov dword ptr [rbx + {PARK_OP_OFF}], {OP_COMPLETE}",
             return_from_enter_task!(),
 
-            BOOT_ARGS_PTR_OFF = const BEX_TASK_BOOT_ARGS_PTR_OFFSET,
-            BOOT_ARG_COUNT_OFF = const BEX_TASK_BOOT_ARG_COUNT_OFFSET,
-            BOOT_OUT_OFF = const BEX_TASK_BOOT_OUT_OFFSET,
-            BOOT_TA_PTR_OFF = const BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET,
-            BOOT_NTA_OFF = const BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET,
-            BOOT_FN_OFF = const BEX_TASK_BOOT_FN_OFFSET,
-            CUR_WORKER_OFF = const BEX_TASK_CURRENT_WORKER_OFFSET,
-            PARK_OP_OFF = const BEX_TASK_PARK_OP_OFFSET,
+            BOOT_ARGS_PTR_OFF = const offset_of!(BexTask, boot_args_ptr),
+            BOOT_ARG_COUNT_OFF = const offset_of!(BexTask, boot_arg_count),
+            BOOT_OUT_OFF = const offset_of!(BexTask, boot_out),
+            BOOT_TA_PTR_OFF = const offset_of!(BexTask, boot_type_args_ptr),
+            BOOT_NTA_OFF = const offset_of!(BexTask, boot_type_arg_count),
+            BOOT_FN_OFF = const offset_of!(BexTask, boot_fn),
+            CUR_WORKER_OFF = const offset_of!(BexTask, current_worker),
+            PARK_OP_OFF = const offset_of!(BexTask, park_op),
             OP_COMPLETE = const PARK_OP_COMPLETE,
             SCHED_SP_OFF = const OS_WORKER_SCHEDULER_SP_OFFSET,
         );
@@ -612,7 +726,7 @@ mod imp {
     /// First code of the finalizer task (`rbx = task`): asks for the next
     /// `cleanup` function, calls it, and starts over.
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_finalizer_loop_trampoline() {
+    pub(crate) unsafe extern "C" fn baml_rt_finalizer_loop_trampoline() {
         naked_asm!(
             "2:",
             "xor edi, edi",
@@ -631,8 +745,8 @@ mod imp {
 
             OP_FINALIZER_NEXT = const PARK_OP_FINALIZER_NEXT,
             ret_sched = sym return_to_scheduler,
-            BOOT_RECV_PAY_OFF = const BEX_TASK_BOOT_RECEIVER_PAY_OFFSET,
-            CUR_WORKER_OFF = const BEX_TASK_CURRENT_WORKER_OFFSET,
+            BOOT_RECV_PAY_OFF = const offset_of!(BexTask, boot_receiver) + WORD_SIZE,
+            CUR_WORKER_OFF = const offset_of!(BexTask, current_worker),
         );
     }
 
@@ -670,7 +784,7 @@ mod imp {
                 "mov r10d, {OP}",
                 "jmp {ret_sched}",
                 CUR_TASK_OFF = const OS_WORKER_CURRENT_TASK_OFFSET,
-                PARK_DEADLINE_OFF = const BEX_TASK_PARK_DEADLINE_OFFSET,
+                PARK_DEADLINE_OFF = const offset_of!(BexTask, park_deadline_ns),
                 OP = const $op,
                 ret_sched = sym return_to_scheduler,
             )
@@ -701,7 +815,7 @@ mod imp {
         };
     }
 
-    pub unsafe extern "C" fn enter_task(_: *mut OSWorker, _: *mut BexTask) {
+    pub(crate) unsafe extern "C" fn enter_task(_: *mut OSWorker, _: *mut BexTask) {
         park!()
     }
 
@@ -717,15 +831,11 @@ mod imp {
         unsafe { run(data) };
     }
 
-    pub unsafe extern "C" fn return_to_scheduler() {
+    pub(crate) unsafe extern "C" fn baml_rt_task_boot_trampoline() {
         park!()
     }
 
-    pub unsafe extern "C" fn baml_rt_task_boot_trampoline() {
-        park!()
-    }
-
-    pub unsafe extern "C" fn baml_rt_finalizer_loop_trampoline() {
+    pub(crate) unsafe extern "C" fn baml_rt_finalizer_loop_trampoline() {
         park!()
     }
 

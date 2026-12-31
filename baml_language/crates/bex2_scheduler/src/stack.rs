@@ -42,10 +42,10 @@ pub const RUNTIME_STACK_RESERVE: usize = 32 * 1024;
 pub const STACKS_PER_ARENA: usize = 256;
 
 /// Number of free stacks a worker keeps for itself.
-pub const LOCAL_STACK_CACHE_CAP: usize = 32;
+pub(crate) const LOCAL_STACK_CACHE_CAP: usize = 32;
 
 /// Number of stacks moved at once between a worker and the pool.
-pub const LOCAL_STACK_CACHE_BATCH: usize = 16;
+pub(crate) const LOCAL_STACK_CACHE_BATCH: usize = 16;
 
 /// Number of warm stacks the pool always keeps, or 32 per worker if that is more.
 pub const MAX_POOLED_STACKS: usize = 256;
@@ -68,7 +68,7 @@ fn usable_stack_size(bytes: usize) -> usize {
 
 /// Size of the stacks of spawned tasks: `BAML_TASK_STACK_KB`, but at least 64 KiB.
 #[inline]
-pub fn task_stack_usable_bytes() -> usize {
+pub(crate) fn task_stack_usable_bytes() -> usize {
     static CONFIGURED: OnceLock<usize> = OnceLock::new();
     *CONFIGURED.get_or_init(|| {
         let bytes = std::env::var("BAML_TASK_STACK_KB")
@@ -82,7 +82,7 @@ pub fn task_stack_usable_bytes() -> usize {
 
 /// Whether `BAML_STACK_GUARD_PAGES` asks for a guard page below every stack.
 #[inline]
-pub fn stack_guard_pages_enabled() -> bool {
+pub(crate) fn stack_guard_pages_enabled() -> bool {
     static GUARD_PAGES: OnceLock<bool> = OnceLock::new();
     *GUARD_PAGES.get_or_init(|| {
         std::env::var("BAML_STACK_GUARD_PAGES")
@@ -233,13 +233,13 @@ impl BexTaskStack {
 }
 
 /// One mapping that holds [`STACKS_PER_ARENA`] stacks.
-pub struct BexStackArena {
+pub(crate) struct BexStackArena {
     mapping: Mapping,
     slot_size: usize,
 }
 
 impl BexStackArena {
-    pub fn new(slot_size: usize) -> io::Result<Self> {
+    pub(crate) fn new(slot_size: usize) -> io::Result<Self> {
         let slot_size = usable_stack_size(slot_size);
         let len = slot_size
             .checked_mul(STACKS_PER_ARENA)

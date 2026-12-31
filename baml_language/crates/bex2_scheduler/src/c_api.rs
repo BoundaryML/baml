@@ -22,7 +22,6 @@ use crate::{
         extract_delay_nanos, extract_permit_ticket, extract_rust_handle_arc,
         extract_rust_handle_arcs, extract_rust_handle_ref, extract_type_ptr,
     },
-    park::TimerHandle,
     scheduler::{
         BexScheduler, Scheduler,
         gate::SchedulerWakeGate,
@@ -38,6 +37,7 @@ use crate::{
         BexTask, BexTaskRef, CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK, NativeFutureHandle,
         NativeFutureTask, catch_unwind_swallow,
     },
+    timers::TimerHandle,
 };
 
 #[inline]

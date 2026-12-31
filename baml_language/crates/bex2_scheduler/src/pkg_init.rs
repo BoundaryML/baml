@@ -17,7 +17,7 @@ use bex2_heap_types::Value;
 use crate::{sync_primitives::Mutex, task::BexTask};
 
 #[derive(Debug, Clone, Copy)]
-pub enum PackageInitState {
+pub(crate) enum PackageInitState {
     Uninit,
     /// Running, on behalf of a caller on this thread.
     Initializing {
