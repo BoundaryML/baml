@@ -578,12 +578,6 @@ function lms_map_nested() -> bool {
     out.keys().collect() == ["x", "y"] && outer["inner"] == a && outer["copy"].length() == 2
 }
 
-function lms_map_with_keyword() -> bool {
-    let a = { "x": 1 };
-    let out = map { ...a, "y": 2 };
-    out.keys().collect() == ["x", "y"]
-}
-
 function lms_map_many_entries() -> bool {
     let big: map<string, int> = {};
     for (let i = 0; i < 50; i += 1) {
@@ -628,10 +622,6 @@ test "map_spread_after_spread_overrides_and_keeps_position" {
 
 test "map_spread_nested" {
     assert.is_true(lms_map_nested())
-}
-
-test "map_spread_in_keyword_map_literal" {
-    assert.is_true(lms_map_with_keyword())
 }
 
 test "map_spread_copies_every_entry" {

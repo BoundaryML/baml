@@ -65,7 +65,7 @@ SourceFile@343..9650
       ty: OptionalType@486..506
         inner: PathType@486..505
           head: Name@486..489
-            token: Map "map" @486..489
+            token: Word "map" @486..489
           args: TypeArgs@489..505
             l: Less "<" @489..490
             args: PathType@490..496
@@ -140,7 +140,7 @@ SourceFile@343..9650
       ty: OptionalType@638..656
         inner: PathType@638..655
           head: Name@638..641
-            token: Map "map" @638..641
+            token: Word "map" @638..641
           args: TypeArgs@641..655
             l: Less "<" @641..642
             args: PathType@642..648
@@ -553,7 +553,7 @@ SourceFile@343..9650
           ty: OptionalType@2915..2932
             inner: PathType@2915..2931
               head: Name@2915..2918
-                token: Map "map" @2915..2918
+                token: Word "map" @2915..2918
               args: TypeArgs@2918..2931
                 l: Less "<" @2918..2919
                 args: PathType@2919..2925

@@ -793,20 +793,11 @@ fn array_parts<'a>(f: &Formatter<'a>, id: Id<ArrayLiteral>) -> Doc<'a> {
     )
 }
 
-/// `{ k: v }` or `map { k: v }`, spaces inside the braces when flat.
+/// `{ k: v }`, spaces inside the braces when flat.
 impl FormatNode for MapLiteral {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        f.docs
-            .concat([map_keyword(f, id), f.docs.group(map_parts(f, id))])
+        f.docs.group(map_parts(f, id))
     }
-}
-
-/// `map ` when the literal was written with the keyword.
-fn map_keyword<'a>(f: &Formatter<'a>, id: Id<MapLiteral>) -> Doc<'a> {
-    f.tree
-        .get(id)
-        .map_kw
-        .map_or(Doc::NIL, |kw| f.docs.concat([f.token(kw), Doc::SPACE]))
 }
 
 fn map_parts<'a>(f: &Formatter<'a>, id: Id<MapLiteral>) -> Doc<'a> {
@@ -1014,11 +1005,10 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
             )
         }
         AnyExpr::Map(id) => {
-            let kw = map_keyword(f, id);
             let parts = map_parts(f, id);
             (
-                f.with_comments(id, d.concat([kw, d.group(parts)])),
-                Some(f.with_comments(id, d.concat([kw, d.expanded_group(parts)]))),
+                f.with_comments(id, d.group(parts)),
+                Some(f.with_comments(id, d.expanded_group(parts))),
             )
         }
         AnyExpr::Object(id) => {

@@ -391,9 +391,6 @@ describe('BAML TextMate grammar', () => {
         'meta.expression.braced.baml',
       );
     }
-    expect(openingScopes('map { key + 1: f() }')).toContain(
-      'meta.expression.map.baml',
-    );
   });
 
   it('reuses expression rules for multiline nested map keys and values', () => {

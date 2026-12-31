@@ -1378,9 +1378,6 @@
           "include": "#spawn-expression"
         },
         {
-          "include": "#map-expression"
-        },
-        {
           "include": "#braced-expression"
         },
         {
@@ -1824,9 +1821,6 @@
         },
         {
           "include": "#spawn-expression"
-        },
-        {
-          "include": "#map-expression"
         },
         {
           "include": "#constructor-expression"
@@ -2373,9 +2367,6 @@
         },
         {
           "include": "#spawn-expression"
-        },
-        {
-          "include": "#map-expression"
         },
         {
           "include": "#constructor-expression"
@@ -3100,24 +3091,6 @@
         },
         {
           "include": "#comma"
-        }
-      ]
-    },
-    "map-expression": {
-      "name": "meta.expression.map.baml",
-      "begin": "\\bmap\\b(?=\\s*\\{)",
-      "beginCaptures": {
-        "0": {
-          "name": "support.type.primitive.baml"
-        }
-      },
-      "end": "(?<=\\})",
-      "patterns": [
-        {
-          "include": "#comments"
-        },
-        {
-          "include": "#braced-expression"
         }
       ]
     },

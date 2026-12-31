@@ -264,27 +264,27 @@ function proc_env_run_default() -> string {
 }
 
 function proc_env_run_overridden() -> string {
-    "\n" + baml.sys.run("env", env = map { "BAML_PROCESS_TEST": "1" }, capture_output = true).stdout.to_string()
+    "\n" + baml.sys.run("env", env = { "BAML_PROCESS_TEST": "1" }, capture_output = true).stdout.to_string()
 }
 
 function proc_env_run_isolated() -> string {
-    baml.sys.run("env", inherit_env = false, env = map { "BAML_PROCESS_TEST": "1" }, capture_output = true).stdout.to_string()
+    baml.sys.run("env", inherit_env = false, env = { "BAML_PROCESS_TEST": "1" }, capture_output = true).stdout.to_string()
 }
 
 function proc_env_run_removed() -> string {
-    "\n" + baml.sys.run("env", env = map { "PATH": null }, capture_output = true).stdout.to_string()
+    "\n" + baml.sys.run("env", env = { "PATH": null }, capture_output = true).stdout.to_string()
 }
 
 function proc_env_shell_inherited() -> string {
-    "\n" + baml.sys.shell("env", inherit_env = true, env = map { "BAML_PROCESS_TEST": "2" }, capture_output = true).stdout.to_string()
+    "\n" + baml.sys.shell("env", inherit_env = true, env = { "BAML_PROCESS_TEST": "2" }, capture_output = true).stdout.to_string()
 }
 
 function proc_env_shell_isolated() -> string {
-    baml.sys.shell("printf '%s' $BAML_PROCESS_TEST", inherit_env = false, env = map { "BAML_PROCESS_TEST": "3" }, capture_output = true).stdout.to_string()
+    baml.sys.shell("printf '%s' $BAML_PROCESS_TEST", inherit_env = false, env = { "BAML_PROCESS_TEST": "3" }, capture_output = true).stdout.to_string()
 }
 
 function proc_env_subprocess_isolated() -> string {
-    let child = baml.sys.subprocess("env", inherit_env = false, env = map { "BAML_PROCESS_TEST": "4" }, stdout = "pipe");
+    let child = baml.sys.subprocess("env", inherit_env = false, env = { "BAML_PROCESS_TEST": "4" }, stdout = "pipe");
     defer { child.kill(); child.close(); }
     let child_env = "";
     for (let line in (child.stdout ?? baml.sys.panic("stdout was not piped")).lines()) {

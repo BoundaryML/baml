@@ -131,7 +131,7 @@ SourceFile@100..843
       colon: Colon ":" @338..339
       ty: PathType@340..348
         head: Name@340..343
-          token: Map "map" @340..343
+          token: Word "map" @340..343
         args: TypeArgs@343..348
           l: Less "<" @343..344
           args: PathType@344..348
@@ -156,7 +156,7 @@ SourceFile@100..843
       colon: Colon ":" @425..426
       ty: PathType@427..435
         head: Name@427..430
-          token: Map "map" @427..430
+          token: Word "map" @427..430
         args: TypeArgs@430..435
           l: Less "<" @430..431
           args: PathType@431..435
@@ -235,7 +235,7 @@ SourceFile@100..843
       colon: Colon ":" @797..798
       ty: PathType@799..819
         head: Name@799..802
-          token: Map "map" @799..802
+          token: Word "map" @799..802
         args: TypeArgs@802..819
           l: Less "<" @802..803
           args: PathType@803..809
@@ -244,7 +244,7 @@ SourceFile@100..843
           args: Comma "," @809..810
           args: PathType@811..819
             head: Name@811..814
-              token: Map "map" @811..814
+              token: Word "map" @811..814
             args: TypeArgs@814..819
               l: Less "<" @814..815
               args: PathType@815..819

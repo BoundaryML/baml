@@ -682,7 +682,6 @@ contexts:
     - include: if-expression
     - include: match-expression
     - include: spawn-expression
-    - include: map-expression
     - include: braced-expression
     - include: await-expression
     - include: throw-expression
@@ -889,7 +888,6 @@ contexts:
     - include: match-expression
     - include: quote-expression
     - include: spawn-expression
-    - include: map-expression
     - include: constructor-expression
     - include: braced-expression
     - include: await-expression
@@ -1151,7 +1149,6 @@ contexts:
     - include: match-expression
     - include: quote-expression
     - include: spawn-expression
-    - include: map-expression
     - include: constructor-expression
     - include: braced-expression
     - include: await-expression
@@ -1530,16 +1527,6 @@ contexts:
     - match: '\('
       scope: punctuation.definition.annotation-arguments.begin.bracket.round.baml
       push: macro-attribute-arguments--body
-  map-expression--body:
-    - meta_scope: meta.expression.map.baml
-    - match: '(?<=\})'
-      pop: true
-    - include: comments
-    - include: braced-expression
-  map-expression:
-    - match: '\bmap\b(?=\s*\{)'
-      scope: support.type.primitive.baml
-      push: map-expression--body
   match-arm--body:
     - meta_scope: meta.match.arm.baml
     - match: '(?=,|\r?\n|\})'

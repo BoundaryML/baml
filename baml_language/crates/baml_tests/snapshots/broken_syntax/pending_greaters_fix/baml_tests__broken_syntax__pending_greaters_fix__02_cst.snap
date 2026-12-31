@@ -14,7 +14,7 @@ SourceFile@203..918
       colon: Colon ":" @312..313
       ty: PathType@314..330
         head: Name@314..317
-          token: Map "map" @314..317
+          token: Word "map" @314..317
         args: TypeArgs@317..330
           l: Less "<" @317..318
           args: PathType@318..324
@@ -31,7 +31,7 @@ SourceFile@203..918
       colon: Colon ":" @411..412
       ty: PathType@413..429
         head: Name@413..416
-          token: Map "map" @413..416
+          token: Word "map" @413..416
         args: TypeArgs@416..429
           l: Less "<" @416..417
           args: PathType@417..423
@@ -61,7 +61,7 @@ SourceFile@203..918
       colon: Colon ":" @600..601
       ty: PathType@602..631
         head: Name@602..605
-          token: Map "map" @602..605
+          token: Word "map" @602..605
         args: TypeArgs@605..631
           l: Less "<" @605..606
           args: PathType@606..612
@@ -70,7 +70,7 @@ SourceFile@203..918
           args: Comma "," @612..613
           args: PathType@614..630
             head: Name@614..617
-              token: Map "map" @614..617
+              token: Word "map" @614..617
             args: TypeArgs@617..630
               l: Less "<" @617..618
               args: PathType@618..624
@@ -88,7 +88,7 @@ SourceFile@203..918
       colon: Colon ":" @640..641
       ty: PathType@642..658
         head: Name@642..645
-          token: Map "map" @642..645
+          token: Word "map" @642..645
         args: TypeArgs@645..658
           l: Less "<" @645..646
           args: PathType@646..652
@@ -113,7 +113,7 @@ SourceFile@203..918
           colon: Colon ":" @716..717
           ty: PathType@718..734
             head: Name@718..721
-              token: Map "map" @718..721
+              token: Word "map" @718..721
             args: TypeArgs@721..734
               l: Less "<" @721..722
               args: PathType@722..728
@@ -148,7 +148,7 @@ SourceFile@203..918
       arrow: Arrow "->" @823..825
       ty: PathType@826..842
         head: Name@826..829
-          token: Map "map" @826..829
+          token: Word "map" @826..829
         args: TypeArgs@829..842
           l: Less "<" @829..830
           args: PathType@830..836
@@ -173,7 +173,7 @@ SourceFile@203..918
     eq: Equals "=" @899..900
     ty: PathType@901..917
       head: Name@901..904
-        token: Map "map" @901..904
+        token: Word "map" @901..904
       args: TypeArgs@904..917
         l: Less "<" @904..905
         args: PathType@905..911

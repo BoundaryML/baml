@@ -619,7 +619,7 @@ SourceFile@242..2978
       colon: Colon ":" @2520..2521
       ty: PathType@2522..2538
         head: Name@2522..2525
-          token: Map "map" @2522..2525
+          token: Word "map" @2522..2525
         args: TypeArgs@2525..2538
           l: Less "<" @2525..2526
           args: PathType@2526..2532

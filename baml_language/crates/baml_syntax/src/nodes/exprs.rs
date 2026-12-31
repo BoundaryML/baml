@@ -461,10 +461,9 @@ pub enum AnyArrayElement {
     Bogus(Id<Bogus>),
 }
 
-/// `map { k: v }` or `{ "k": v, ...rest }`.
+/// `{ "k": v, ...rest }`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MapLiteral {
-    pub map_kw: Option<Token!["map"]>,
     pub l: Token!["{"],
     pub entries: List<AnyMapMember>,
     pub r: Result<Token!["}"], Missing>,

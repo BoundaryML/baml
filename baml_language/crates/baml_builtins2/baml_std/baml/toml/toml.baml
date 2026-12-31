@@ -41,7 +41,7 @@ class Table {
 
     /// Creates an empty table. Values can also be edited directly through `items`.
     function new() -> Table throws never {
-        Table { items: map {} }
+        Table { items: {} }
     }
 
     /// Returns a value, or null when the key is absent.
@@ -52,7 +52,7 @@ class Table {
     /// Sets any TOML value: scalars, datetimes, arrays, or nested tables.
     function set(self, key: string, value: Item) -> void throws never {
         if (!self.items.has(key)) {
-            let renamed: map<string, string?> = self._renamed ?? map {};
+            let renamed: map<string, string?> = self._renamed ?? {};
             renamed[key] = null;
             self._renamed = renamed;
         }
@@ -62,7 +62,7 @@ class Table {
     /// Removes and returns a value, or null when the key is absent.
     function remove(self, key: string) -> Item? throws never {
         let removed = self.items.delete(key);
-        let renamed: map<string, string?> = self._renamed ?? map {};
+        let renamed: map<string, string?> = self._renamed ?? {};
         renamed.delete(key);
         self._renamed = renamed;
         removed
@@ -101,7 +101,7 @@ class Table {
         }
         let value = self.items.delete(from) ?? root.sys.panic("TOML key disappeared during rename");
         self.items[to] = value;
-        let renamed: map<string, string?> = self._renamed ?? map {};
+        let renamed: map<string, string?> = self._renamed ?? {};
         let original = if (renamed.has(from)) {
             renamed.delete(from)
         } else {
@@ -189,7 +189,7 @@ class Table {
 function table_from_json(j: root.json.json) -> Table throws root.json.DecodeError {
     match (j) {
         map<string, root.json.json> => {
-            let items: map<string, Item> = map {};
+            let items: map<string, Item> = {};
             for (let (let key, let entry_value) in j.entries()) {
                 items[key] = match (entry_value) {
                     null => {

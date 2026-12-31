@@ -90,7 +90,24 @@ test "map shorthand is rejected while class field shorthand remains valid" {
         "shorthand.baml": `
             function bad() -> map<string, int> {
                 let key = 1;
-                map { key }
+                { key, "other": 2 }
+            }
+        `,
+    }, "E0010")
+}
+
+test "a map literal takes no `map` before its braces" {
+    root.compiler.AssertHasCode({
+        "empty.baml": `
+            function bad() -> map<string, int> {
+                map {}
+            }
+        `,
+    }, "E0002")
+    root.compiler.AssertHasCode({
+        "entries.baml": `
+            function bad() -> map<string, int> {
+                map { "key": 1 }
             }
         `,
     }, "E0010")

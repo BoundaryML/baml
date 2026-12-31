@@ -28,12 +28,3 @@ source: crates/baml_tests/src/generated_tests.rs
  21 │     let values = {};
     ·                  ──
     ╰────
-
-  [type] E0155
-
-  × type annotations needed
-  │ full type: `map<string, !error>`
-    ╭─[main.baml:26:18]
- 26 │     let values = map {  };
-    ·                  ────────
-    ╰────

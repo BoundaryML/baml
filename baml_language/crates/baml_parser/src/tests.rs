@@ -177,7 +177,7 @@ fn a_quoted_object_key_is_an_error_at_the_key() {
 #[test]
 fn zero_progress_shapes_terminate() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n  let m = map { < };\n  let o = Foo { catch_all_panics a: 1 };\n  x catch (e) { - => 1 }\n}\nclass A { x: int, implements I { @ } }\nimplements I for A { @ }\n"
+        "function f() -> int {\n  let m = { \"a\": 1, < };\n  let o = Foo { catch_all_panics a: 1 };\n  x catch (e) { - => 1 }\n}\nclass A { x: int, implements I { @ } }\nimplements I for A { @ }\n"
     ));
 }
 
@@ -199,12 +199,11 @@ fn list_spreads_are_elements_in_any_position() {
     insta::assert_snapshot!(tree(text));
 }
 
-/// A `...operand` is a member of a map literal in any position, with or
-/// without the `map` keyword. A `{` followed by `...` is a map, never a
+/// A `...operand` is a member of a map literal in any position. A `{` followed by `...` is a map, never a
 /// block: no statement begins with `...`.
 #[test]
 fn map_spreads_are_members_in_any_position() {
-    let text = "function f() -> map<string, int> {\n  let only = { ...a };\n  let kw = map { ...a, \"k\": 1 };\n  { ...a, \"k\": 1, ...b, \"j\": 2, ...c, }\n}\n";
+    let text = "function f() -> map<string, int> {\n  let only = { ...a };\n  { ...a, \"k\": 1, ...b, \"j\": 2, ...c, }\n}\n";
     assert_eq!(errors(text), "");
     insta::assert_snapshot!(tree(text));
 }
@@ -728,7 +727,7 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "function f(e: E) -> int { match (e) { E.upcast => 1, _ => 0 } }",
         // map keys and other literals
         "function f() -> map<string, int> { { upcast: 1 } }",
-        "function f() -> map<string, int> { map { upcast: 1, other: 2 } }",
+        "function f() -> map<string, int> { { upcast: 1, other: 2 } }",
         "function f(upcast: int) -> int[] { [upcast, upcast] }",
         "function f(upcast: string) -> string { `a ${upcast} b` }",
         // declarations with their own keywords

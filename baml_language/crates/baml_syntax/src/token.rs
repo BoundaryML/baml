@@ -214,9 +214,6 @@ pub enum TokenKind {
     #[token("endif")]
     Endif,
     #[group(contextual)]
-    #[token("map")]
-    Map,
-    #[group(contextual)]
     #[token("env")]
     Env,
     #[group(contextual)]

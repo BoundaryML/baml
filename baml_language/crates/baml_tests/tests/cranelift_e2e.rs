@@ -2267,7 +2267,7 @@ function test_csv() -> string throws never {
     let rdr = baml.csv.reader(csv_text) catch (_) {
         baml.csv.Error => baml.sys.panic("csv reader"),
     };
-    let empty_map: map<string, string> = map {};
+    let empty_map: map<string, string> = {};
     let first_map_name = match (rdr.next() catch (_) { _ => baml.iter.Done {} }) {
         let rec: baml.csv.Record => {
             let m: map<string, string> = rec.to_map() catch (_) { _ => empty_map };
@@ -2468,7 +2468,7 @@ function test_sys_and_csv_typed_containers() -> string throws never {
 
     let row_map_ok = match (reader.next() catch (_) { _ => baml.iter.Done {} }) {
         let rec: baml.csv.Record => {
-            let m_u: unknown = rec.to_map() catch (_) { baml.csv.Error => map {} };
+            let m_u: unknown = rec.to_map() catch (_) { baml.csv.Error => {} };
             (m_u is map<string, string>)
                 && (reflect.Type.of_value(m_u) == reflect.Type.of<map<string, string>>())
         },
@@ -2691,7 +2691,7 @@ fn e2e_stdlib_ws_echo_and_close() {
 
     let src = r#"
 function main_test(url: string) -> string throws never {
-    let ws = baml.ws.connect(url, map { "X-Test": "1" }) catch (_) {
+    let ws = baml.ws.connect(url, { "X-Test": "1" }) catch (_) {
         _ => baml.sys.panic("ws connect failed"),
     };
 

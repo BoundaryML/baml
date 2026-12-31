@@ -490,15 +490,6 @@ const bracedExpression: Rule = braceBlock(
   [blockContents, colonSeparator, comma],
 );
 
-const mapExpression: Rule = {
-  key: 'map-expression',
-  scope: 'meta.expression.map.baml',
-  begin: String.raw`\bmap\b(?=\s*\{)`,
-  beginCaptures: caps0('support.type.primitive.baml'),
-  end: String.raw`(?<=\})`,
-  patterns: [comments, bracedExpression],
-};
-
 function typeArgumentsRule(key: string, endLookahead: string): Rule {
   return {
     key,
@@ -1877,7 +1868,6 @@ expression.patterns = [
   matchExpression,
   quoteExpression,
   spawnExpression,
-  mapExpression,
   constructorExpression,
   bracedExpression,
   awaitExpression,

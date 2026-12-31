@@ -31,7 +31,7 @@ test "media compare by value" {
     // Text that is not base64 has no content to compare: it compares as text.
     assert.is_true(baml.media.Image.from_base64("!", null) != baml.media.Image.from_base64("?", null));
     assert.is_true(baml.media.Image.from_base64("!", null) == baml.media.Image.from_base64("!", null));
-    let seen: map<baml.media.Image, int> = map {};
+    let seen: map<baml.media.Image, int> = {};
     seen[baml.media.Image.from_base64("!", null)] = 1;
     assert.equal(seen[baml.media.Image.from_base64("!", null)], 1);
     assert.is_true(!seen.has(baml.media.Image.from_base64("?", null)));
