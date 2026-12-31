@@ -1,0 +1,553 @@
+#!/usr/bin/env python3
+"""Build `baml-lld`, the self-contained LLVM linker shipped with the toolchain.
+
+One executable links ELF, Mach-O, PE and WebAssembly (`-flavor gnu|darwin|link|wasm`)
+and depends on nothing but the operating system. It is built from the official
+LLVM source release pinned below, with only the backend wasm LTO needs: native
+BAML archives hold machine code, so ELF/Mach-O/PE links never run a backend.
+
+Subcommands:
+
+  name   --target T               print the build's name; hosts that share a binary share it
+  key    --target T               print a cache key covering every build input
+  build  --target T --out DIR     write DIR/bin/baml-lld[.exe] and DIR/licenses/baml-lld.txt
+  check  DIR --target T           verify a copy loads only operating system libraries
+  smoke  DIR --target T           link every format with it, on a host that can run it
+
+`--target` is the BAML host triple the linker will run on. Linux builds run in a
+pinned Alpine container and are fully static, so gnu and musl hosts of one
+architecture share a binary.
+"""
+
+import argparse
+import hashlib
+import os
+import platform
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+from typing import Dict, List
+
+ROOT = Path(__file__).resolve().parents[1]
+MUSL_LICENSE = ROOT / "release" / "musl-COPYRIGHT.txt"
+
+# Must be at least the LLVM version of the pinned rustc (`rustc -vV`): the
+# wasm32 runtime archives are LLVM bitcode, which older readers reject.
+LLVM_VERSION = "23.1.8"
+# Release tarballs and their SHA-256. rustup's rust-lld reads zlib and zstd
+# debug sections, so user C objects may carry them.
+SOURCES = {
+    "llvm": (
+        "https://github.com/llvm/llvm-project/releases/download/"
+        f"llvmorg-{LLVM_VERSION}/llvm-project-{LLVM_VERSION}.src.tar.xz",
+        "3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433",
+    ),
+    "zlib": (
+        "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+        "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+    ),
+    "zstd": (
+        "https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz",
+        "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8",
+    ),
+    # Linux only: LTO links take over twice as long with musl's allocator.
+    "mimalloc": (
+        "https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.3.tar.gz",
+        "c588f4c202a6e009258125f163b4964a435aa2c9abc0f158de2a7c8d2682e684",
+    ),
+}
+# lld and LLVMSupport include headers from `libunwind` and `libc`; neither is built.
+LLVM_DIRS = ("cmake", "libc", "libunwind", "lld", "llvm", "third-party")
+
+ALPINE_IMAGE = "alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2"
+ALPINE_PACKAGES = (
+    "clang",
+    "cmake",
+    "compiler-rt",
+    "libc++-dev",
+    "libc++-static",
+    "lld",
+    "llvm",
+    "llvm-libunwind-static",
+    "musl-dev",
+    "linux-headers",
+    "python3",
+    "samurai",
+)
+MACOS_DEPLOYMENT_TARGET = "11.0"
+
+CMAKE_OPTIONS = {
+    "CMAKE_BUILD_TYPE": "Release",
+    "LLVM_ENABLE_PROJECTS": "lld",
+    "LLVM_TARGETS_TO_BUILD": "WebAssembly",
+    "LLVM_APPEND_VC_REV": "OFF",
+    "LLVM_BUILD_TOOLS": "OFF",
+    "LLVM_ENABLE_ASSERTIONS": "OFF",
+    "LLVM_ENABLE_BACKTRACES": "OFF",
+    "LLVM_ENABLE_BINDINGS": "OFF",
+    "LLVM_ENABLE_LIBEDIT": "OFF",
+    "LLVM_ENABLE_LIBXML2": "OFF",
+    "LLVM_ENABLE_PLUGINS": "OFF",
+    "LLVM_ENABLE_ZLIB": "FORCE_ON",
+    "LLVM_ENABLE_ZSTD": "FORCE_ON",
+    "LLVM_USE_STATIC_ZSTD": "ON",
+    "LLVM_INCLUDE_BENCHMARKS": "OFF",
+    "LLVM_INCLUDE_DOCS": "OFF",
+    "LLVM_INCLUDE_EXAMPLES": "OFF",
+    "LLVM_INCLUDE_TESTS": "OFF",
+}
+
+TARGETS = (
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-pc-windows-msvc",
+    "x86_64-pc-windows-msvc",
+)
+
+
+def exe_name(target: str) -> str:
+    return "baml-lld.exe" if "windows" in target else "baml-lld"
+
+
+def build_name(target: str) -> str:
+    if "linux" in target:
+        return f"baml-lld-{target.split('-')[0]}-linux"
+    return f"baml-lld-{target}"
+
+
+def cache_key(target: str) -> str:
+    digest = hashlib.sha256()
+    for path in (Path(__file__), MUSL_LICENSE):
+        # Windows checkouts may rewrite line endings.
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
+    return f"{build_name(target)}-{LLVM_VERSION}-{digest.hexdigest()[:16]}"
+
+
+def run(command: List[str], **kwargs) -> None:
+    print("+", " ".join(command), flush=True)
+    subprocess.run(command, check=True, **kwargs)
+
+
+def fetch_source(name: str, work: Path) -> Path:
+    """Download, verify and unpack one of SOURCES into work/<name>."""
+    url, sha256 = SOURCES[name]
+    archive = work / url.rsplit("/", 1)[1]
+    if not archive.is_file():
+        print(f"downloading {url}", flush=True)
+        partial = archive.with_suffix(".part")
+        with urllib.request.urlopen(url) as response, partial.open("wb") as out:
+            shutil.copyfileobj(response, out)
+        partial.replace(archive)
+    digest = hashlib.sha256()
+    with archive.open("rb") as source:
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != sha256:
+        archive.unlink()
+        raise SystemExit(f"{archive.name}: sha256 is {digest.hexdigest()}, expected {sha256}")
+
+    src = work / name
+    if src.exists():
+        shutil.rmtree(src)
+    with tarfile.open(archive) as tar:
+        for member in tar:
+            _, _, rest = member.name.partition("/")
+            if not rest:
+                continue
+            if name == "llvm" and (
+                rest.split("/", 1)[0] not in LLVM_DIRS or "/test/" in rest or "/unittests/" in rest
+            ):
+                continue
+            # Windows cannot create links without extra rights, and no build input is one.
+            if member.issym() or member.islnk():
+                continue
+            member.name = rest
+            if sys.version_info >= (3, 12):
+                tar.extract(member, src, filter="data")
+            else:
+                tar.extract(member, src)
+    return src
+
+
+def platform_options(target: str, work: Path) -> dict:
+    arch = target.split("-")[0]
+    if "linux" in target:
+        prefix_map = f"-ffile-prefix-map={work}=."
+        return {
+            "CMAKE_C_COMPILER": "clang",
+            "CMAKE_CXX_COMPILER": "clang++",
+            "CMAKE_AR": "/usr/bin/llvm-ar",
+            "CMAKE_RANLIB": "/usr/bin/llvm-ranlib",
+            "CMAKE_C_FLAGS": prefix_map,
+            "CMAKE_CXX_FLAGS": f"-stdlib=libc++ {prefix_map}",
+            "CMAKE_EXE_LINKER_FLAGS": (
+                "-static -fuse-ld=lld -stdlib=libc++ --rtlib=compiler-rt --unwindlib=libunwind "
+                "-Wl,--icf=safe -Wl,-z,stack-size=8388608"
+            ),
+            "CMAKE_CXX_STANDARD_LIBRARIES": f"{work}/prefix/lib/libmimalloc.a -lc++abi",
+            "LLVM_ENABLE_PIC": "OFF",
+            "LLVM_DEFAULT_TARGET_TRIPLE": f"{arch}-unknown-linux-musl",
+        }
+    if "darwin" in target:
+        return {
+            "CMAKE_OSX_ARCHITECTURES": "arm64" if arch == "aarch64" else arch,
+            "CMAKE_OSX_DEPLOYMENT_TARGET": MACOS_DEPLOYMENT_TARGET,
+            "LLVM_DEFAULT_TARGET_TRIPLE": target,
+        }
+    return {
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
+        "CMAKE_POLICY_DEFAULT_CMP0091": "NEW",
+        "LLVM_ENABLE_RPMALLOC": "ON",
+        "LLVM_DEFAULT_TARGET_TRIPLE": target,
+    }
+
+
+def msvc_environment(target: str) -> Dict[str, str]:
+    """The environment `vcvarsall.bat` sets up for a native build of `target`."""
+    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    install = subprocess.run(
+        [str(vswhere), "-latest", "-products", "*", "-property", "installationPath"],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
+    vcvars = Path(install) / "VC" / "Auxiliary" / "Build" / "vcvarsall.bat"
+    arch = "arm64" if target.startswith("aarch64-") else "x64"
+    output = subprocess.run(
+        f'"{vcvars}" {arch} >nul && set', shell=True, check=True, stdout=subprocess.PIPE, text=True
+    ).stdout
+    return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+
+
+def build_here(target: str, work: Path, out: Path) -> None:
+    env = msvc_environment(target) if "windows" in target else None
+    platform_flags = platform_options(target, work)
+
+    def cmake(name: str, source: str, options: Dict[str, str], goal: str) -> Path:
+        tree = work / f"build-{name}"
+        if tree.exists():
+            shutil.rmtree(tree)
+        configure = ["cmake", "-G", "Ninja", "-S", str(work / name / source), "-B", str(tree)]
+        run([*configure, *(f"-D{k}={v}" for k, v in {**platform_flags, **options}.items())], env=env)
+        run(["cmake", "--build", str(tree), "--target", goal], env=env)
+        return tree
+
+    prefix = work / "prefix"
+    if prefix.exists():
+        shutil.rmtree(prefix)
+    library = {"CMAKE_BUILD_TYPE": "Release", "CMAKE_INSTALL_PREFIX": str(prefix), "CMAKE_INSTALL_LIBDIR": "lib"}
+    for name in SOURCES:
+        if name != "mimalloc" or "linux" in target:
+            fetch_source(name, work)
+    cmake("zlib", ".", {**library, "ZLIB_BUILD_SHARED": "OFF", "ZLIB_BUILD_TESTING": "OFF"}, "install")
+    cmake(
+        "zstd",
+        "build/cmake",
+        {**library, "ZSTD_BUILD_SHARED": "OFF", "ZSTD_BUILD_PROGRAMS": "OFF", "ZSTD_BUILD_TESTS": "OFF"},
+        "install",
+    )
+    # The static zlib is named differently on Windows.
+    (zlib,) = (p for p in (prefix / "lib").iterdir() if p.suffix in (".a", ".lib") and "zstd" not in p.name)
+    if "linux" in target:
+        cmake(
+            "mimalloc",
+            ".",
+            {
+                **library,
+                "MI_BUILD_OBJECT": "OFF",
+                "MI_BUILD_SHARED": "OFF",
+                "MI_BUILD_TESTS": "OFF",
+                "MI_INSTALL_TOPLEVEL": "ON",
+                "MI_LIBC_MUSL": "ON",
+            },
+            "install",
+        )
+    build = cmake(
+        "llvm",
+        "llvm",
+        {
+            **CMAKE_OPTIONS,
+            "CMAKE_PREFIX_PATH": str(prefix),
+            "ZLIB_INCLUDE_DIR": str(prefix / "include"),
+            "ZLIB_LIBRARY": str(zlib),
+        },
+        "lld",
+    )
+
+    exe = out / "bin" / exe_name(target)
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    built = build / "bin" / ("lld.exe" if "windows" in target else "lld")
+    shutil.copyfile(built.resolve(), exe)
+    exe.chmod(0o755)
+    if "linux" in target:
+        run(["llvm-strip", "--strip-all", str(exe)])
+    elif "darwin" in target:
+        run(["strip", "-x", str(exe)])
+        run(["codesign", "--force", "--sign", "-", str(exe)])
+
+
+def license_header(source: Path) -> str:
+    """The first block comment that carries a copyright line."""
+    for comment in re.findall(r"/\*.*?\*/", source.read_text(encoding="utf-8"), re.DOTALL):
+        if "Copyright" in comment:
+            return comment
+    raise SystemExit(f"{source} no longer starts with a copyright notice")
+
+
+def write_licenses(target: str, work: Path, out: Path) -> None:
+    src = work / "llvm"
+    support = src / "llvm" / "lib" / "Support"
+    llvm = "LLVM and lld"
+    if "linux" in target:
+        llvm = "LLVM, lld, libc++, libc++abi, libunwind and compiler-rt"
+    sections = [
+        (llvm, (src / "llvm" / "LICENSE.TXT").read_text(encoding="utf-8")),
+        ("Regular expressions (LLVMSupport)", (support / "COPYRIGHT.regex").read_text(encoding="utf-8")),
+        ("strlcpy (LLVMSupport)", license_header(support / "regstrlcpy.c")),
+        ("BLAKE3 (LLVMSupport)", (support / "BLAKE3" / "LICENSE").read_text(encoding="utf-8")),
+        ("xxHash (LLVMSupport)", license_header(support / "xxhash.cpp")),
+        ("Unicode conversions (LLVMSupport)", license_header(support / "ConvertUTF.cpp")),
+        ("zlib", (work / "zlib" / "LICENSE").read_text(encoding="utf-8")),
+        ("Zstandard", (work / "zstd" / "LICENSE").read_text(encoding="utf-8")),
+    ]
+    if "linux" in target:
+        sections.append(("mimalloc", (work / "mimalloc" / "LICENSE").read_text(encoding="utf-8")))
+        sections.append(("musl libc", MUSL_LICENSE.read_text(encoding="utf-8")))
+    if "windows" in target:
+        readme = (support / "rpmalloc" / "README.md").read_text(encoding="utf-8")
+        sections.append(("rpmalloc (LLVMSupport)", readme.split("\n# License\n")[1]))
+    text = f"baml-lld is LLVM's lld {LLVM_VERSION}, built from {SOURCES['llvm'][0]}\nwithout source changes. It contains:\n"
+    for title, body in sections:
+        text += f"\n{'=' * 78}\n{title}\n{'=' * 78}\n\n{body.strip()}\n"
+    path = out / "licenses" / "baml-lld.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def build(target: str, work: Path, out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    if "linux" in target and not os.environ.get("BAML_LLD_IN_CONTAINER"):
+        host = {"arm64": "aarch64", "AMD64": "x86_64"}.get(platform.machine(), platform.machine())
+        if host != target.split("-")[0]:
+            raise SystemExit(f"build {target} on a {target.split('-')[0]} machine, not {host}")
+        script = Path(__file__).resolve()
+        inner = (
+            f"apk add --no-cache {' '.join(ALPINE_PACKAGES)} && "
+            f"python3 /baml/scripts/baml-lld build --target {target} --work /work --out /out && "
+            f"chown -R {os.getuid()}:{os.getgid()} /out /work"
+        )
+        run(
+            ["docker", "run", "--rm", "-e", "BAML_LLD_IN_CONTAINER=1"]
+            + ["-v", f"{script}:/baml/scripts/baml-lld:ro"]
+            + ["-v", f"{work.resolve()}:/work", "-v", f"{out.resolve()}:/out"]
+            + [ALPINE_IMAGE, "sh", "-euc", inner]
+        )
+    else:
+        build_here(target, work.resolve(), out.resolve())
+    # The inner container run leaves this to the host, which has the checkout.
+    if not os.environ.get("BAML_LLD_IN_CONTAINER"):
+        write_licenses(target, work, out)
+        check(out, target)
+
+
+def elf_info(data: bytes) -> tuple:
+    machine = struct.unpack_from("<H", data, 18)[0]
+    phoff = struct.unpack_from("<Q", data, 32)[0]
+    phentsize, phnum = struct.unpack_from("<HH", data, 54)
+    kinds = {struct.unpack_from("<I", data, phoff + i * phentsize)[0] for i in range(phnum)}
+    # A static executable has neither PT_DYNAMIC (2) nor PT_INTERP (3).
+    return {0x3E: "x86_64", 0xB7: "aarch64"}.get(machine), ["a dynamic loader"] if kinds & {2, 3} else []
+
+
+def macho_info(data: bytes) -> tuple:
+    cpu, _, _, ncmds = struct.unpack_from("<4I", data, 4)
+    libraries = []
+    offset = 32
+    for _ in range(ncmds):
+        command, size = struct.unpack_from("<II", data, offset)
+        # LC_LOAD_DYLIB, and its weak, re-exported and upward variants.
+        if command in (0xC, 0x80000018, 0x8000001F, 0x80000023):
+            start = offset + struct.unpack_from("<I", data, offset + 8)[0]
+            libraries.append(data[start : offset + size].split(b"\0", 1)[0].decode())
+        offset += size
+    return {0x01000007: "x86_64", 0x0100000C: "aarch64"}.get(cpu), libraries
+
+
+def pe_info(data: bytes) -> tuple:
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    machine, section_count = struct.unpack_from("<HH", data, pe + 4)
+    optional = pe + 24
+    sections = optional + struct.unpack_from("<H", data, pe + 20)[0]
+
+    def file_offset(rva: int) -> int:
+        for i in range(section_count):
+            size, start, raw_size, raw = struct.unpack_from("<4I", data, sections + 40 * i + 8)
+            if start <= rva < start + max(size, raw_size):
+                return rva - start + raw
+        raise SystemExit(f"error: address {rva:#x} is outside every PE section")
+
+    libraries = []
+    # Data directories start at 112 in PE32+: 1 is imports, 13 is delay-loaded imports.
+    for directory, entry_size, name_field in ((1, 20, 12), (13, 32, 4)):
+        rva = struct.unpack_from("<I", data, optional + 112 + 8 * directory)[0]
+        entry = file_offset(rva) if rva else None
+        while entry is not None:
+            name = struct.unpack_from("<I", data, entry + name_field)[0]
+            if not name:
+                break
+            start = file_offset(name)
+            libraries.append(data[start : data.index(b"\0", start)].decode())
+            entry += entry_size
+    return {0x8664: "x86_64", 0xAA64: "aarch64"}.get(machine), libraries
+
+
+# DLLs present on every supported Windows. The Visual C++ runtime is not one.
+WINDOWS_SYSTEM_DLLS = {
+    "advapi32.dll",
+    "dbghelp.dll",
+    "kernel32.dll",
+    "ntdll.dll",
+    "ole32.dll",
+    "oleaut32.dll",
+    "psapi.dll",
+    "shell32.dll",
+    "user32.dll",
+    "version.dll",
+    "ws2_32.dll",
+}
+
+
+def problems(root: Path, target: str) -> List[str]:
+    exe = root / "bin" / exe_name(target)
+    found = []
+    if not (root / "licenses" / "baml-lld.txt").is_file():
+        found.append("missing licenses/baml-lld.txt")
+    if not exe.is_file():
+        return found + [f"missing bin/{exe.name}"]
+    data = exe.read_bytes()
+    if "linux" in target:
+        magic, info = b"\x7fELF\x02\x01", elf_info
+        allowed = lambda name: False
+    elif "darwin" in target:
+        magic, info = b"\xcf\xfa\xed\xfe", macho_info
+        allowed = lambda name: name.startswith(("/usr/lib/", "/System/Library/"))
+    else:
+        magic, info = b"MZ", pe_info
+        allowed = lambda name: name.lower() in WINDOWS_SYSTEM_DLLS
+    if not data.startswith(magic):
+        return found + [f"bin/{exe.name} is not an executable for {target}"]
+    arch, libraries = info(data)
+    if arch != target.split("-")[0]:
+        found.append(f"bin/{exe.name} is built for {arch}, not {target}")
+    found += [f"bin/{exe.name} needs {name}" for name in libraries if not allowed(name)]
+    if "windows" not in target and os.name != "nt" and not os.access(exe, os.X_OK):
+        found.append(f"bin/{exe.name} is not executable")
+    return found
+
+
+def check(root: Path, target: str) -> None:
+    found = problems(root, target)
+    for problem in found:
+        print(f"error: {problem}", file=sys.stderr)
+    if found:
+        raise SystemExit(1)
+    size = (root / "bin" / exe_name(target)).stat().st_size
+    print(f"bin/{exe_name(target)} for {target} is self-contained ({size / 1e6:.1f} MB)")
+
+
+SMOKE_SOURCE = """#![no_std]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+#[no_mangle]
+pub extern "C" fn baml_lld_smoke(a: i32) -> i32 { a ^ 0x2a }
+"""
+ELF = ["-flavor", "gnu", "-shared", "--gc-sections"]
+MACHO = ["-flavor", "darwin", "-dylib", "-platform_version", "macos", "11.0", "11.0", "-undefined", "dynamic_lookup"]
+PE = ["-flavor", "link", "/dll", "/noentry", "/export:baml_lld_smoke"]
+SMOKE_LINKS: Dict[str, List[str]] = {
+    "aarch64-unknown-linux-gnu": [*ELF, "-m", "aarch64linux"],
+    "x86_64-unknown-linux-gnu": [*ELF, "-m", "elf_x86_64"],
+    "aarch64-apple-darwin": [*MACHO, "-arch", "arm64"],
+    "x86_64-apple-darwin": [*MACHO, "-arch", "x86_64"],
+    "aarch64-pc-windows-msvc": [*PE, "/machine:arm64"],
+    "x86_64-pc-windows-msvc": [*PE, "/machine:x64"],
+    "wasm32-unknown-unknown": ["-flavor", "wasm", "--no-entry", "--export=baml_lld_smoke"],
+}
+
+
+def smoke(root: Path, target: str) -> None:
+    # Not every release container has the libffi that this needs, and only smoke uses it.
+    import ctypes
+
+    lld = str((root / "bin" / exe_name(target)).resolve())
+    with tempfile.TemporaryDirectory(prefix="baml-lld-smoke-", ignore_cleanup_errors=True) as tmp:
+        source = Path(tmp) / "smoke.rs"
+        source.write_text(SMOKE_SOURCE, encoding="utf-8")
+        for link_target, arguments in SMOKE_LINKS.items():
+            obj = Path(tmp) / f"{link_target}.o"
+            linked = Path(tmp) / f"{link_target}.out"
+            compile_command = ["rustc", "--crate-type=lib", "--emit=obj", "-Cpanic=abort", "-Copt-level=2"]
+            if link_target.startswith("wasm32"):
+                # The shipped wasm32 archives are bitcode, so this link must run LTO.
+                compile_command.append("-Clinker-plugin-lto")
+            if "linux" in link_target:
+                # C compilers may compress ELF debug sections; rustc can stand in for one.
+                compression = "zlib" if link_target.startswith("x86_64") else "zstd"
+                compile_command += ["-g", f"-Zdebuginfo-compression={compression}"]
+            run(
+                [*compile_command, "--target", link_target, "-o", str(obj), str(source)],
+                env={**os.environ, "RUSTC_BOOTSTRAP": "1"},
+            )
+            if link_target.startswith("wasm32") and obj.read_bytes()[:4] != b"BC\xc0\xde":
+                raise SystemExit("error: rustc did not emit bitcode for the wasm32 LTO link")
+            output = [f"/out:{linked}"] if "windows" in link_target else ["-o", str(linked)]
+            run([lld, *arguments, *output, str(obj)])
+            if link_target.split("-")[0] == target.split("-")[0] and link_target.split("-")[2] == target.split("-")[2]:
+                # This host can load what was just linked.
+                if ctypes.CDLL(str(linked)).baml_lld_smoke(0) != 42:
+                    raise SystemExit(f"error: {link_target} output loaded but returned the wrong value")
+            print(f"linked {link_target} ({linked.stat().st_size} bytes)")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("name", "key", "build", "check", "smoke"):
+        command = sub.add_parser(name)
+        command.add_argument("--target", required=True, choices=TARGETS)
+        if name == "build":
+            command.add_argument("--out", required=True, type=Path)
+            command.add_argument("--work", type=Path, help="keep the source and build tree here")
+        if name in ("check", "smoke"):
+            command.add_argument("root", type=Path)
+    args = parser.parse_args()
+    if args.command == "name":
+        print(build_name(args.target))
+    elif args.command == "key":
+        print(cache_key(args.target))
+    elif args.command == "check":
+        check(args.root, args.target)
+    elif args.command == "smoke":
+        smoke(args.root, args.target)
+    elif args.work:
+        build(args.target, args.work, args.out)
+    else:
+        with tempfile.TemporaryDirectory(prefix="baml-lld-") as work:
+            build(args.target, Path(work), args.out)
+
+
+if __name__ == "__main__":
+    main()

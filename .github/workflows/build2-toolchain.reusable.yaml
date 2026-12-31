@@ -53,6 +53,10 @@ jobs:
         with:
           name: baml-vscode-vsix
           path: vsix
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: baml-lld-*
+          path: baml-lld
       - name: Stamp version
         run: scripts/baml-language-version stamp --plan release-plan.json
       - name: Setup Rust
@@ -142,6 +146,9 @@ jobs:
             exit 1
           fi
           test -f staging/assets/baml-vscode.vsix
+          lld="$("$BAML_PY" scripts/baml-lld name --target "$TARGET" | tr -d '\r')"
+          tar -xzf "baml-lld/$lld/baml-lld.tar.gz" -C staging
+          "$BAML_PY" scripts/baml-lld check staging --target "$TARGET"
           cp LICENSE staging/LICENSE
           echo "$VERSION" > staging/VERSION
           if [[ "$TARGET" == *windows-msvc ]]; then
