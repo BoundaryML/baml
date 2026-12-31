@@ -5,6 +5,7 @@
    run.py knock [name ...]                each concurrency rule off, and each runtime duty broken
 Exploring one program stops at a fixed number of states. `explored in full` counts the programs that stayed below it both
 with and without a cancel, `not explored in full` the rest.
+Exits with an error if anything went wrong, if two ways of exploring disagree, or if a rule could not be shown necessary.
 Every line of output is JSON or a program; seeds make it repeatable (a time limit only decides where it stops)."""
 import json, random, sys, time
 from collections import Counter
@@ -24,6 +25,7 @@ def judge(src, C, full=False, fails=None, limit=4000, START=START):
         r = explore(p, VALS, kill=kill, full=full, soft=True, limit=limit)
         C['states'] += r.states; C['schedules'] += r.paths; C['stops'] += r.stops
         whole &= not (r.cut or r.stops)
+        if r.stops and r.why != 'fuel': fails.append(('stopped halfway', src, r.why))
         if r.cut: C['cut off with a cancel' if kill else 'cut off without a cancel'] += 1
         bad.update({k: v for k, v in r.bads.items()})
         if kill:
@@ -48,6 +50,7 @@ def report(C, fails, t0):
     for k, s, m in fails:
         if k not in best or len(s) < len(best[k][0]): best[k] = (s, m)
     for k, (s, m) in best.items(): print(f'--- {k}: {sum(f[0] == k for f in fails)}, smallest:\n{s}\n    => {m}')
+    return bool(fails)
 
 def small(K, part='0/1', which=''):
     AL = {'core': sm.CORE, 'await': sm.AWAIT, '': sm.ALPHA}[which]; i, n = map(int, part.split('/')); C, fails, t0 = Counter(), [], time.time()
@@ -66,7 +69,7 @@ def small(K, part='0/1', which=''):
             if errs(START + src): continue                       # a rejected prefix rejects everything after it
             judge(src, C, fails=fails)
             if grow and len(p) < top: st += [p + (x,) for x in range(len(AL))]
-    report(C, fails, t0)
+    return report(C, fails, t0)
 
 def rand(seed, secs, plain=False, focus=False):
     r, C, fails, t0 = random.Random(seed), Counter(), [], time.time()
@@ -79,7 +82,7 @@ def rand(seed, secs, plain=False, focus=False):
                 w, how, _ = random_run(prog(RSTART + src), VALS, r, kill=kill, full=True, soft=True); C['random schedules: ' + how] += 1
                 if w.bads and not b:
                     fx = errs(RSTART + src, ()); fails.append(('defer hole' if fx else 'UNEXPLAINED random', src, str(w.bads[0]) + ' | ' + '; '.join(explain(w.trace)))); C['random schedule bad' + ', UNEXPLAINED' * (not fx)] += 1; b = 1
-    report(C, fails, t0)
+    return report(C, fails, t0)
 
 def crosscheck(seed, secs):
     r, C, t0 = random.Random(seed), Counter(), time.time(); off = [x for x in RULES if x not in ('mark', 'defer-any-exit')]
@@ -105,6 +108,7 @@ def crosscheck(seed, secs):
                 C['also without caching'] += 1
                 if bool(c.bads) != bb or not bb and set(c.outcomes) != set(b.outcomes): C['DISAGREE caching'] += 1; print('CACHE', src)
     print(json.dumps(dict(C, secs=round(time.time() - t0)), indent=1))
+    return any(k.startswith('DISAGREE') for k in C)
 
 def workers(seed, secs):
     r, C, t0, ex = random.Random(seed), Counter(), time.time(), {}
@@ -131,11 +135,14 @@ def workers(seed, secs):
                 if d != bool(base.deadlocks): k = f'{pol}, {N}: deadlock differs'; C[k] += 1; ex[k] = min(ex.get(k, src), src, key=len)
     print(json.dumps(dict(sorted(C.items()), secs=round(time.time() - t0)), indent=1))
     for k, s in ex.items(): print(f'--- {k}:\n{s}')
+    return any(n for k, n in C.items() if k.endswith(('bad', 'LACKS', 'LOST AN OUTCOME')))
 
 if __name__ == '__main__':
     c, a = sys.argv[1], sys.argv[2:]
-    if c == 'small': small(int(a[0]), a[1] if len(a) > 1 else '0/1', a[2] if len(a) > 2 else '')
-    elif c == 'random': rand(int(a[0]), float(a[1]), 'plain' in a, 'await' in a)
-    elif c == 'crosscheck': crosscheck(int(a[0]), float(a[1]))
-    elif c == 'workers': workers(int(a[0]), float(a[1]))
-    elif c == 'knock': import knock; knock.main(a)
+    if c == 'small': wrong = small(int(a[0]), a[1] if len(a) > 1 else '0/1', a[2] if len(a) > 2 else '')
+    elif c == 'random': wrong = rand(int(a[0]), float(a[1]), 'plain' in a, 'await' in a)
+    elif c == 'crosscheck': wrong = crosscheck(int(a[0]), float(a[1]))
+    elif c == 'workers': wrong = workers(int(a[0]), float(a[1]))
+    elif c == 'knock': import knock; wrong = knock.main(a)
+    else: sys.exit(__doc__)
+    sys.exit(wrong)
