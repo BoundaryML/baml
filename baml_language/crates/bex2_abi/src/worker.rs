@@ -185,7 +185,6 @@ impl Default for WellKnownClasses {
 pub struct Runtime {
     pub heap: Arc<Heap>,
     pub safepoint: Arc<SafepointCoordinator>,
-    pub stack_maps: StackMaps,
     pub unwind_table: *const UnwindTable,
     pub scheduler: AtomicPtr<c_void>,
     static_program: AtomicPtr<c_void>,
@@ -267,13 +266,12 @@ impl Runtime {
         );
         let heap = Arc::new(Heap::with_initial_size(initial_heap_size));
         let anonymous_rust_class = alloc_anonymous_rust_class(&heap);
-        let safepoint = Arc::new(SafepointCoordinator::with_stack_maps(stack_maps.clone()));
+        let safepoint = Arc::new(SafepointCoordinator::with_stack_maps(stack_maps));
 
         let globals = vec![Value::NULL; global_count].into_boxed_slice();
         let rt = Arc::new(Self {
             heap,
             safepoint,
-            stack_maps,
             unwind_table,
             scheduler: AtomicPtr::new(ptr::null_mut()),
             static_program: AtomicPtr::new(ptr::null_mut()),
