@@ -8329,13 +8329,26 @@ fn primitive_val_as_f64(v: Value) -> f64 {
     }
 }
 
-#[derive(Clone, Copy)]
-enum PrimitiveSortDomain {
-    Int,
-    Float,
-    Bool,
-    String,
-    BigInt,
+/// Sorts values of one primitive kind in their natural order. `false`, with
+/// `elems` untouched, when they are not all of one such kind.
+fn sort_primitives(elems: &mut [Value]) -> bool {
+    let is_str = |v: &Value| unsafe { read_str(*v) }.is_some();
+    let is_big = |v: &Value| (unsafe { value_layout(*v) }) == Some(ObjectLayout::BigInt);
+    if elems.iter().all(|v| v.as_int().is_some()) {
+        elems.sort_by_key(|v| v.as_int());
+    } else if elems.iter().all(|v| v.as_float().is_some()) {
+        let key = |v: &Value| v.as_float().unwrap_or(0.0);
+        elems.sort_by(|a, b| cmp_float_total(key(a), key(b)));
+    } else if elems.iter().all(|v| v.as_boolean().is_some()) {
+        elems.sort_by_key(|v| v.as_boolean());
+    } else if elems.iter().all(is_str) {
+        elems.sort_by(|a, b| unsafe { read_str(*a).cmp(&read_str(*b)) });
+    } else if elems.iter().all(is_big) {
+        elems.sort_by(|a, b| unsafe { bigint_cmp(*a, *b) });
+    } else {
+        return false;
+    }
+    true
 }
 
 /// In-place stable natural-order sort for homogeneous primitive arrays
@@ -8377,119 +8390,21 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
 
     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
 
-    let mut elems: Vec<Value> = Vec::with_capacity(len);
-    let mut has_int = false;
-    let mut has_float = false;
-    let mut has_bool = false;
-    let mut has_bigint = false;
-    let mut has_string = false;
-    let mut err_msg: Option<&'static str> = None;
-
-    for i in 0..len {
-        let elem = unsafe { (*data.add(i)).get_relaxed() };
-        if elem.as_int().is_some() {
-            has_int = true;
-        } else if elem.as_float().is_some() {
-            has_float = true;
-        } else if elem.as_boolean().is_some() {
-            has_bool = true;
-        } else if elem.is_null() {
-            err_msg = Some("InvalidArgument: natural ordering does not support null");
-            break;
-        } else {
-            match unsafe { value_layout(elem) } {
-                Some(ObjectLayout::BigInt) => has_bigint = true,
-                Some(
-                    ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice,
-                ) => has_string = true,
-                _ => {
-                    err_msg = Some(
-                        "InvalidArgument: natural ordering does not support non-primitive values",
-                    );
-                    break;
-                }
-            }
-        }
-        elems.push(elem);
-    }
-
-    let domain = if err_msg.is_some() {
-        None
-    } else if has_bool && (has_int || has_float || has_bigint || has_string) {
-        err_msg = Some(
-            "InvalidArgument: natural ordering does not support mixing bool with other values",
-        );
-        None
-    } else if has_string && (has_int || has_float || has_bigint) {
-        err_msg = Some(
-            "InvalidArgument: natural ordering does not support mixing string with numeric values",
-        );
-        None
-    } else if has_float && has_bigint {
-        err_msg = Some(
-            "InvalidArgument: natural ordering does not support mixing float and bigint values",
-        );
-        None
-    } else if has_bool {
-        Some(PrimitiveSortDomain::Bool)
-    } else if has_string {
-        Some(PrimitiveSortDomain::String)
-    } else if has_float {
-        Some(PrimitiveSortDomain::Float)
-    } else if has_bigint {
-        Some(PrimitiveSortDomain::BigInt)
-    } else {
-        Some(PrimitiveSortDomain::Int)
-    };
-
-    let Some(domain) = domain else {
+    let mut elems: Vec<Value> = (0..len)
+        .map(|i| unsafe { (*data.add(i)).get_relaxed() })
+        .collect();
+    if !sort_primitives(&mut elems) {
         unsafe { unlock_container(obj) };
         w.pop_roots_to(mark);
         w.throw_error(RtError::InvalidArgument(
-            err_msg.unwrap_or("invalid array for primitive sort"),
+            "natural ordering needs values of one primitive type",
         ));
         unsafe { write_out(out, Value::NULL) };
         return;
-    };
-
+    }
     let no_gc = w.no_gc();
-    match domain {
-        PrimitiveSortDomain::Int => {
-            elems.sort_by_key(|a| a.as_int().unwrap_or(0));
-            for (i, v) in elems.into_iter().enumerate() {
-                w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
-            }
-        }
-        PrimitiveSortDomain::Float => {
-            elems.sort_by(|a, b| {
-                cmp_float_total(primitive_val_as_f64(*a), primitive_val_as_f64(*b))
-            });
-            for (i, v) in elems.into_iter().enumerate() {
-                w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
-            }
-        }
-        PrimitiveSortDomain::Bool => {
-            elems.sort_by_key(|a| a.as_boolean().unwrap_or(false));
-            for (i, v) in elems.into_iter().enumerate() {
-                w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
-            }
-        }
-        PrimitiveSortDomain::String => {
-            elems.sort_by(|a, b| {
-                let sa = unsafe { read_str(*a) }.unwrap_or("");
-                let sb = unsafe { read_str(*b) }.unwrap_or("");
-                sa.cmp(sb)
-            });
-            for (i, v) in elems.into_iter().enumerate() {
-                w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
-            }
-        }
-        PrimitiveSortDomain::BigInt => {
-            elems.sort_by(|a, b| unsafe { bigint_cmp(*a, *b) });
-            for (i, v) in elems.into_iter().enumerate() {
-                w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
-            }
-        }
+    for (i, v) in elems.into_iter().enumerate() {
+        w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
     }
 
     unsafe { unlock_container(obj) };
