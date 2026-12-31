@@ -77,7 +77,8 @@ def load_wrapper_targets(
         contract = json.loads(platforms.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         fail(f"failed to read platform contract {platforms}: {exc}")
-    if not isinstance(contract, dict) or contract.get("schema") != 1:
+    schema = contract.get("schema") if isinstance(contract, dict) else None
+    if not isinstance(contract, dict) or isinstance(schema, bool) or schema != 1:
         fail("platform contract must be a schema-1 JSON object")
     raw_targets = contract.get("targets")
     if not isinstance(raw_targets, list):
