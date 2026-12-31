@@ -105,9 +105,6 @@ pub struct BridgeBuildArgs {
     pub telemetry: crate::embed_telemetry::EmbedTelemetryArgs,
 
     #[command(flatten)]
-    pub compiler: crate::commands::CompilerArgs,
-
-    #[command(flatten)]
     pub package: PackageArg,
 
     /// Build a single ad-hoc language bridge without reading `[bridge.*]` from `baml.toml`.

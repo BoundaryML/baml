@@ -23,11 +23,6 @@ Examples:
   Run integration tests except slow tests:
     baml test -i "*::integration::*" -x "slow"
 
-Compiler options:
-  -F, --features <FEATURES>
-          Enable compiler features; repeatable or comma-separated [possible values: beta,
-          display_all_warnings]
-
 Package options:
   -p, --package <NAME>
           Act on this package of the workspace, by its `name`. Repeatable.
@@ -152,7 +147,7 @@ PROFILES:
   Profile includes establish the initial candidates; direct CLI includes narrow
   them. Excludes accumulate and always win. Direct scalar options override
   profile scalar options. Profile args cannot contain --profile, --no-profile,
-  --project-dir, --package, --workspace, --features, --output-format, or --help.
+  --project-dir, --package, --workspace, --output-format, or --help.
   With no default profile, all tests are selected.
 
 WORKSPACES:

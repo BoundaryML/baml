@@ -27,7 +27,6 @@ baml check
   --rust [default: false]
   --strict [default: false]
   --workspace [default: false]
-  -F, --features <FEATURES>
   -p, --package <NAME>
 baml fmt
   --check [default: false]
@@ -51,7 +50,6 @@ baml test
   --strict [default: false]
   --test-timeout <DURATION> [default: 5m]
   --workspace [default: false]
-  -F, --features <FEATURES>
   -i, --include <INCLUDE>
   -p, --package <NAME>
   -x, --exclude <EXCLUDE>
@@ -67,7 +65,6 @@ baml run
   --std-lib-dir <DIR> (hidden)
   --strict [default: false]
   --wasm [default: false]
-  -F, --features <FEATURES>
   -e, --expression <EXPRESSION>
   -f, --function <NAME>
   -p, --package <NAME>
@@ -89,7 +86,6 @@ baml build
   --wasm [default: false]
   --wasm-embed [default: false]
   --wasm-opt [default: false]
-  -F, --features <FEATURES>
   -e, --expression <EXPR> (hidden)
   -f, --function <NAME>
   -o, --output <OUTPUT>
@@ -104,7 +100,6 @@ baml bridge build
   --sdk-import-path <IMPORT_PATH>
   --sdk-only [default: false]
   --show-all-skips [default: false]
-  -F, --features <FEATURES>
   -p, --package <NAME>
 baml bridge add
   --client-mode <MODE>
@@ -119,7 +114,6 @@ baml describe
   --no-refs [default: false]
   --search [default: false]
   --workspace [default: false]
-  -F, --features <FEATURES>
   -p, --package <NAME>
   <name>
 baml codequality

@@ -101,20 +101,6 @@ pub(crate) struct GlobalArgs {
     pub quiet: bool,
 }
 
-#[derive(Args, Clone, Debug, Default)]
-pub(crate) struct CompilerArgs {
-    #[arg(
-        short = 'F',
-        long = "features",
-        value_name = "FEATURES",
-        value_delimiter = ',',
-        action = clap::ArgAction::Append,
-        help_heading = "Compiler options",
-        help = "Enable compiler features; repeatable or comma-separated [possible values: beta, display_all_warnings]"
-    )]
-    pub features: Vec<String>,
-}
-
 #[derive(Subcommand, Debug)]
 pub(crate) enum Commands {
     #[command(about = "Create a new BAML project directory")]
@@ -1044,21 +1030,12 @@ mod tests {
     }
 
     #[test]
-    fn compiler_features_are_scoped_and_cargo_shaped() {
-        let Commands::Check(args) =
-            parse(&["baml", "check", "-F", "beta,display_all_warnings"]).command
-        else {
-            panic!("expected check command");
-        };
-        assert_eq!(args.compiler.features, ["beta", "display_all_warnings"]);
-
-        let help = crate::help_command::render_for_test(&["check"]);
-        assert!(
-            help.contains("Enable compiler features; repeatable or comma-separated"),
-            "{help}"
-        );
-        assert!(help.contains("[possible values: beta,"), "{help}");
-        assert!(help.contains("display_all_warnings]"), "{help}");
-        assert!(!help.contains("Available features:"), "{help}");
+    fn there_are_no_compiler_features_to_enable() {
+        for command in ["check", "test", "run", "build", "describe"] {
+            let error = RuntimeCli::command()
+                .try_get_matches_from(["baml", command, "-F", "beta"])
+                .unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
     }
 }

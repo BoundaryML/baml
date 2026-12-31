@@ -2492,14 +2492,7 @@ function get_public_key() -> (AccountRecord as PublicIdentity).Key {
     let output = run_baml_cli(
         built,
         tmp.path(),
-        &[
-            "run",
-            "get_public_key",
-            "--project-dir",
-            ".",
-            "--features",
-            "beta",
-        ],
+        &["run", "get_public_key", "--project-dir", "."],
     );
 
     assert!(
@@ -2584,11 +2577,7 @@ function read_item<T extends BoxLike>(box: T) -> T.Item {
 "#,
     );
 
-    let output = run_baml_cli(
-        built,
-        tmp.path(),
-        &["run", "--list", "--project-dir", ".", "--features", "beta"],
-    );
+    let output = run_baml_cli(built, tmp.path(), &["run", "--list", "--project-dir", "."]);
 
     assert!(
         output.status.success(),
@@ -2639,8 +2628,6 @@ function read_item<T extends BoxLike>(box: T) -> T.Item {
             "json",
             "--project-dir",
             ".",
-            "--features",
-            "beta",
         ],
     );
     assert!(

@@ -37,9 +37,6 @@ Examples:
     baml check --project-dir ./my-project")]
 pub struct CheckArgs {
     #[command(flatten)]
-    pub compiler: crate::commands::CompilerArgs,
-
-    #[command(flatten)]
     pub packages: PackagesArgs,
 
     /// Also check that the BAML compiles to machine code. Does not run Cargo.

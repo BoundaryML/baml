@@ -226,9 +226,6 @@ pub struct PackArgs {
     #[command(flatten)]
     pub telemetry: crate::embed_telemetry::EmbedTelemetryArgs,
     #[command(flatten)]
-    pub compiler: crate::commands::CompilerArgs,
-
-    #[command(flatten)]
     pub package: crate::project_load::PackageArg,
 
     /// Function to package as the executable's only entry point.
@@ -1164,7 +1161,6 @@ mod tests {
     fn pack_args() -> PackArgs {
         PackArgs {
             telemetry: Default::default(),
-            compiler: crate::commands::CompilerArgs::default(),
             target: None,
             functions: Vec::new(),
             file: None,

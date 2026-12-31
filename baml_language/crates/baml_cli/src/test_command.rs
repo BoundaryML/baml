@@ -47,7 +47,7 @@ PROFILES:
   Profile includes establish the initial candidates; direct CLI includes narrow
   them. Excludes accumulate and always win. Direct scalar options override
   profile scalar options. Profile args cannot contain --profile, --no-profile,
-  --project-dir, --package, --workspace, --features, --output-format, or --help.
+  --project-dir, --package, --workspace, --output-format, or --help.
   With no default profile, all tests are selected.
 
 WORKSPACES:
@@ -68,9 +68,6 @@ Examples:
   Run integration tests except slow tests:
     baml test -i "*::integration::*" -x "slow""#)]
 pub struct TestArgs {
-    #[command(flatten)]
-    pub compiler: crate::commands::CompilerArgs,
-
     #[command(flatten)]
     packages: PackagesArgs,
 
@@ -832,7 +829,6 @@ impl TestArgs {
                     | "--project-dir"
                     | "--package"
                     | "--workspace"
-                    | "--features"
                     | "--output-format"
                     | "--help"
                     | "-h"
@@ -840,11 +836,10 @@ impl TestArgs {
                 || token.starts_with("--project-dir=")
                 || token.starts_with("--package=")
                 || (token.starts_with("-p") && !token.starts_with("--"))
-                || token.starts_with("--features=")
                 || token.starts_with("--output-format=");
             if bootstrap {
                 anyhow::bail!(
-                    "invalid argument `{token}` in test profile `{name}`: profile args cannot contain --profile, --no-profile, --project-dir, --package, --workspace, --features, --output-format, or --help"
+                    "invalid argument `{token}` in test profile `{name}`: profile args cannot contain --profile, --no-profile, --project-dir, --package, --workspace, --output-format, or --help"
                 );
             }
         }
@@ -2849,14 +2844,6 @@ mod tests {
         assert_eq!(
             globals.output.diagnostic_format,
             Some(crate::output::DiagnosticFormatChoice::Concise)
-        );
-
-        let error = TestArgs::parse_profile_args("bad_features", &["--features=beta".to_string()])
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("cannot contain") && error.contains("--features"),
-            "{error}"
         );
 
         let error = TestArgs::parse_profile_args(

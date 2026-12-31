@@ -53,9 +53,6 @@ Examples:
     baml describe --search 'read a file'")]
 pub struct DescribeArgs {
     #[command(flatten)]
-    pub compiler: crate::commands::CompilerArgs,
-
-    #[command(flatten)]
     pub package: crate::project_load::PackageArg,
 
     /// Search, list, or describe across every package of the workspace.
