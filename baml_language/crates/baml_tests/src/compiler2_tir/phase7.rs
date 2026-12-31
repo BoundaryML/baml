@@ -308,7 +308,8 @@ function f(x: int?) -> int {
     );
     let output = render_tir(&db, file);
     assert!(
-        output.contains("return x : int | null") && output.contains("expected int, got int | null"),
+        output.contains("return x : int | null")
+            && output.contains("expected `int`, found `int | null`"),
         "captured local must not narrow across a condition:\n{output}"
     );
 }

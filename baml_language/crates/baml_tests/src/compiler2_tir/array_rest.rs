@@ -117,7 +117,7 @@ function f<T>(xs: T[]) -> int {
 "#,
     );
     assert!(
-        output.contains("expected T[], got int[]"),
+        output.contains("expected `T[]`, found `int[]`"),
         "an ascription that only some `T[]` satisfy must be rejected, got:\n{output}"
     );
 }

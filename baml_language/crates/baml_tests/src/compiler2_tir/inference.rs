@@ -858,7 +858,7 @@ function wrong_type_argument() -> Left<int> {
     );
     assert!(!tir.contains("cannot infer type parameter `T`"), "{tir}");
     assert!(
-        !tir.contains("expected Wrapper<int, null>, got Wrapper<int, never>"),
+        !tir.contains("expected `Wrapper<int, null>`, found `Wrapper<int, never>`"),
         "{tir}"
     );
     assert!(

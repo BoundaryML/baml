@@ -609,7 +609,7 @@ class Money { cents: bigint }
 function pay(items: Money[] = [Money { cents: 1 }]) -> int { 0 }
 "#,
     );
-    let count = tir.matches("expected bigint, got 1").count();
+    let count = tir.matches("expected `bigint`, found `1`").count();
     assert_eq!(
         count, 1,
         "param-default element mismatch must be reported once; got {count}:\n{tir}"
