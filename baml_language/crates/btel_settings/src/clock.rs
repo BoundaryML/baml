@@ -1,4 +1,3 @@
-//! Cold-path calibration and validation tolerances. Reads stay raw.
 use std::time::Duration;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClockMode {
@@ -16,7 +15,7 @@ pub const VALIDATION_INTERVAL_DURATION: Duration = Duration::from_millis(100);
 /// **Contract.** Normal-operation duration accuracy target, not a guarantee across host
 /// migration, plus `MAX_DRIFT_PPB` of the epoch's length. Change only with an explicit
 /// contract decision.
-pub const ACCURACY_TARGET_NS: u64 = 1_000_000; // ns
+pub const ACCURACY_TARGET_NS: u64 = 1_000_000;
 /// **Contract.** How far a long epoch may drift from the OS monotonic clock beyond the
 /// accuracy target, as a share of its length. NTP slews that clock by a few ppm, so a rate
 /// fixed at calibration drifts from it; with a flat 1 ms, every duration of a run longer
@@ -25,10 +24,10 @@ pub const ACCURACY_TARGET_NS: u64 = 1_000_000; // ns
 pub const MAX_DRIFT_PPB: u64 = 100_000;
 /// **Sensitive tolerance.** Residual margin after accounting for sampling and rate
 /// uncertainty. Revalidate fault detection and fallback before changing.
-pub const DISCONTINUITY_MARGIN_NS: u64 = 250_000; // ns
+pub const DISCONTINUITY_MARGIN_NS: u64 = 250_000;
 /// **Sensitive tolerance.** Rejects noisy/descheduled samples. Raising it trades fewer
 /// rejected samples for weaker observations.
-pub const MAX_SAMPLE_UNCERTAINTY_NS: u64 = 50_000; // ns
+pub const MAX_SAMPLE_UNCERTAINTY_NS: u64 = 50_000;
 /// **Sensitive startup cost.** Independent holdout window for validating Quanta scale.
 /// Shortening it weakens rate estimation; it does not accelerate raw reads.
 pub const SCALE_CHECK_INTERVAL_DURATION: Duration = Duration::from_millis(50);

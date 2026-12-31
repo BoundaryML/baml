@@ -14,7 +14,6 @@
 
 use serde::Deserialize;
 
-/// The committed platform contract, embedded at build time.
 const PLATFORMS_JSON: &str = include_str!("../../../../release/platforms.json");
 
 #[derive(Debug, Clone, Deserialize)]
@@ -25,17 +24,11 @@ pub struct Platforms {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Platform {
-    /// Canonical Rust target triple.
     pub triple: String,
     pub os: String,
     pub arch: String,
-    /// C runtime where the platform has a choice (`gnu`/`musl`, `msvc`); `None`
-    /// for single-ABI platforms (Apple).
     pub libc: Option<String>,
-    /// Release-archive extension for the toolchain artifact (`.tar.gz`/`.zip`).
     pub archive_suffix: String,
-    /// Per-artifact build config; a `None` field means that artifact is not
-    /// built for this target.
     pub artifacts: Artifacts,
 }
 
@@ -45,25 +38,18 @@ pub struct Artifacts {
     pub toolchain: Option<ToolchainArtifact>,
 }
 
-/// The CLI toolchain artifact (baml-cli + pack host, archived per target).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolchainArtifact {
-    /// GitHub Actions runner label (distinct from the target's `os` family).
     pub runner: String,
-    /// Native job container used for the entire build.
     #[serde(default)]
     pub container: Option<String>,
-    /// Container image invoked by `cross` for a cross-compiled build.
     #[serde(default)]
     pub cross_image: Option<String>,
-    /// Built best-effort: a build failure must not block the release.
     #[serde(default)]
     pub experimental: bool,
 }
 
-/// Parse the embedded platform contract. Panics if the committed file is
-/// malformed — that is a build-blocking repository error the tests guard.
 pub fn platforms() -> Platforms {
     let platforms: Platforms =
         serde_json::from_str(PLATFORMS_JSON).expect("release/platforms.json is valid JSON");
@@ -136,9 +122,6 @@ mod tests {
         assert!(serde_json::from_str::<ToolchainArtifact>(json).is_err());
     }
 
-    /// The denormalized `os`/`arch`/`libc`/`archive_suffix` fields are
-    /// convenience documentation but derivable from the triple; keep them from
-    /// drifting out of sync with it.
     #[test]
     fn target_fields_are_consistent_with_the_triple() {
         for t in platforms().targets {
@@ -177,9 +160,6 @@ mod tests {
         }
     }
 
-    /// The linchpin of the schema: a missing artifact key deserializes to
-    /// `None`, i.e. "not built for this target" — the only way to express
-    /// unsupported, so it can never carry a contradictory build config.
     #[test]
     fn a_missing_artifact_key_means_unsupported() {
         let json = r#"{

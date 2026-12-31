@@ -1,5 +1,3 @@
-// Cold open follow-up: one slide defining what a harness is, before Act 1 starts.
-// (The "mix" and "your-own" slides moved to 07-lets-build-one.js, where "why own the loop?" lands.)
 (() => {
   const css = `
     <style>
@@ -16,7 +14,6 @@
   const model = (sub = "Claude, GPT, open models") =>
     `<div class="node m"><b>model</b><small>${sub}</small></div>`;
 
-  // the harness parts: [key, title, sub, left, top, edge from the model]
   const parts = [
     ["loop", "the loop", "ask → act → repeat", 770, 380, "M960 560 L960 500"],
     ["context", "context", "history, prompt", 260, 470, "M770 610 C 710 610 710 530 660 530"],

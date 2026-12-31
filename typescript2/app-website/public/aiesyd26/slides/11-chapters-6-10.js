@@ -1,11 +1,6 @@
-// Workshop chapters 6 to 10 (section "tools"). Each chapter follows the rhythm in
-// OUTLINE.md "Part B": title, problem, architecture before/after with a turn, one picture,
-// checkout + run, the prompt slide(s), checkpoint. Everything on screen comes from the guide
-// (page/workshop.src.html, #observe to #persist) and the step-6 to step-10 git tags.
 (() => {
   const g = (a) => `<a href="#${a}">#${a}</a>`;
 
-  // shared styles for this file's pictures; scoped by kind classes c2...
   const css = `<style>
     /* commands in the prompt bubble read better in mono */
     .slide[data-id="ch6-prompt"] .pp .bubble.user{font:400 34px/1.5 var(--mono);max-width:1560px}
@@ -94,7 +89,6 @@
     .c2def svg.edges path.err{stroke:var(--bad)}
   </style>`;
 
-  // ======================================================================== chapter 6
   Deck.chapter(6, [
     "Chapter 6. The agent now writes and runs code we never see. Before we give it more freedom, we make sure we can see what it did. Guide: " + g("observe") + ".",
   ]);
@@ -171,7 +165,6 @@
     "Spans keep their inputs and outputs, so a failing run can become a test. And the traces are ours: the model can't turn them off. Questions? Guide: " + g("query") + ".",
   ]);
 
-  // ======================================================================== chapter 7
   Deck.chapter(7, [
     "Chapter 7: the agent keeps the code it writes. This is rung 3 on the ladder. Guide: " + g("save-tools") + ".",
   ]);
@@ -254,7 +247,6 @@
     "Rung 3: the agent keeps and edits its own code. Reflection lists the tools and describes them to the model. The checks stay ours: a snake_case name, it compiles with every other tool, and it has a <code>///</code> doc comment. Questions? Guide: " + g("mail-api") + " (checkpoint for steps 6 and 7).",
   ]);
 
-  // ======================================================================== chapter 8
   const p8 = "send email to vbv@boundaryml.com that theres food in fridge.";
   Deck.chapter(8, [
     "Chapter 8. Remember the request from Act 1 that broke the static workflow? Email Bob today's top HN stories, skip crypto. There was no branch for it. This chapter is where the agent handles that kind of request: it finds the mail API itself. Guide: " + g("search") + ".",
@@ -330,7 +322,6 @@
     sub: `<div style="display:flex;align-items:center;gap:28px;margin-bottom:34px"><span class="lbl">Earlier</span><span class="bubble user">Email Bob today's top HN stories. Skip crypto.</span></div>Questions?`,
   });
 
-  // ======================================================================== chapter 9
   Deck.chapter(9, [
     "Chapter 9: our own view of the traces. Can be demo-only if we're short on time. Guide: " + g("dashboard") + ".",
   ]);
@@ -392,7 +383,6 @@
     "Filter by span name and type, and label rows in your own words. A Boundary dashboard is one HTML file with no network, hash routes, and every view your own. Questions? Guide: " + g("dashboard-preview") + ".",
   ]);
 
-  // ======================================================================== chapter 10
   const p10 = "What are the top 3 stories on Hacker News right now?";
   Deck.chapter(10, [
     "Chapter 10: chats that survive a restart. Guide: " + g("persist") + ".",
@@ -410,9 +400,8 @@
     html: `<div class="kicker">Chapter 10</div><h2>One JSON file per chat</h2>
       ${Deck.arch({ chapter: 10, build: 1, turn: { at: 2, path: "a turn: browser server loop chats+ | saved on every way out" } })}`,
   });
-  // the three ways out of a turn, each into the same defer
   const EX = [["reply", 0, ""], ["error", 78, "err"], ["panic", 156, "err"]];
-  const SV = 520, FI = 1060; // left of the save node and the file node
+  const SV = 520, FI = 1060;
   Deck.add({
     id: "ch10-defer", section: "tools", kind: "head c2def",
     notes: [

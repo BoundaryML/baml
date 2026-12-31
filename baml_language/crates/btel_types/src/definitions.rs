@@ -13,20 +13,14 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-/// A group of definitions encoded as one CAS blob: a declaration with every
-/// declaration it is mutually recursive with. Immutable once made.
 pub struct DefinitionBlob {
     id: [u8; 16],
-    /// The stream of captures that last carried it to its writers; zero for
-    /// none. A shortcut for that stream only: see [`Self::carried_by`].
     carried_by: AtomicU64,
     bytes: Box<[u8]>,
     children: Box<[Arc<DefinitionBlob>]>,
 }
 
 impl DefinitionBlob {
-    /// `bytes` is the whole blob, `id` its content identity, and `children`
-    /// the groups it names, in the order of its child table.
     pub fn new(id: [u8; 16], bytes: Box<[u8]>, children: Box<[Arc<DefinitionBlob>]>) -> Self {
         Self {
             id,
@@ -42,7 +36,6 @@ impl DefinitionBlob {
     pub fn carried_by(&self, stream: u64) -> bool {
         self.carried_by.load(Ordering::Relaxed) == stream
     }
-    /// `stream` has carried this group.
     pub fn mark_carried(&self, stream: u64) {
         self.carried_by.store(stream, Ordering::Relaxed);
     }
@@ -81,7 +74,6 @@ impl std::fmt::Debug for DefinitionBlob {
     }
 }
 
-/// One declaration's definition: its group and its position there.
 #[derive(Clone, Debug)]
 pub struct Definition {
     pub group: Arc<DefinitionBlob>,
@@ -101,8 +93,6 @@ impl DefinitionCell {
     pub fn get(&self) -> Option<&Definition> {
         self.0.get()
     }
-    /// Keep `definition` unless the cell holds one already, and return the
-    /// one it holds.
     pub fn set(&self, definition: Definition) -> &Definition {
         self.0.get_or_init(|| definition)
     }
@@ -131,8 +121,6 @@ impl std::fmt::Debug for DefinitionCell {
 mod tests {
     use super::*;
 
-    /// Dropping the head of a long chain of groups, each naming the one
-    /// before, frees the chain without recursing.
     #[test]
     fn a_long_chain_of_groups_drops_on_a_small_stack() {
         std::thread::Builder::new()

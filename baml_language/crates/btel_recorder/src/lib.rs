@@ -29,7 +29,6 @@ pub use recording::{
     RecordingPublisher, SealedFile,
 };
 
-/// Cold sections retained until sealing; spans are already encoded.
 #[derive(Default)]
 struct PendingMessages {
     definitions: proto::Definitions,
@@ -53,18 +52,13 @@ struct ConversionBuffer {
     // Referenced epochs not yet observed settled, released once final. Bounded
     // by live runs plus runs settled since the last sealed file.
     unsettled_clocks: BTreeMap<u64, Arc<btel_clock::ClockEpoch>>,
-    // Cached repeated-message bytes. Span bytes are already materialized.
     pending_encoded_bytes: usize,
-    // Unwinds in progress, at most one per telemetry thread. Empty unless an
-    // exception is being unwound, so ordinary completions pay one length check.
     unwinds: errors::ActiveUnwinds,
     // Model usage awaiting its node's completion, which the VM writes right
     // after it; kept across files like `unwinds`. Empty without model calls.
     usage: BTreeMap<u64, Vec<proto::ModelUsage>>,
-    /// The error each thread ended with, until the thread's completion, which carries it.
     thread_errors: BTreeMap<u64, proto::CasId>,
 }
-// Count each newly constructed metadata message once; never rescan the file.
 fn push_message<M: prost::Message>(output: &mut Vec<M>, bytes: &mut usize, tag: u32, value: M) {
     *bytes = bytes.saturating_add(prost::encoding::message::encoded_len(tag, &value));
     output.push(value);
@@ -174,8 +168,6 @@ impl ConversionBuffer {
     }
 
     fn aggregate(&mut self, delta: AggregateDelta) {
-        // One recording window before serialization and delivery to its sink.
-        // Span callbacks do not enter this map: the processor already counted them.
         self.pending_encoded_bytes = self
             .pending_encoded_bytes
             .saturating_add(self.aggregates.observe(delta, &mut self.pending.aggregates));
@@ -209,7 +201,6 @@ impl ConversionBuffer {
         if !self.unwinds.is_empty() {
             self.link_unwound(thread, record);
         }
-        // Outcome, reentry, requires announcement, late.
         macro_rules! completed {
             ($outcome:ident, $($form:literal),*) => {
                 self.function_completion(
@@ -350,7 +341,6 @@ impl ConversionBuffer {
                         error_cas_id: None,
                     }),
                 );
-                // A raise that never ended cannot claim anything after its thread.
                 self.unwinds.clear_thread(thread);
             }
             SpanRecord::ThreadSpanRunning { at } => self.event(
@@ -476,9 +466,6 @@ impl ConversionBuffer {
                         } as i32,
                     },
                 );
-                // No heap access here. Metadata comes from the owned table supplied
-                // at startup, once per recording; functions outside it (runtime
-                // definitions, GC-collected ones) keep the explicit placeholder.
                 for function in [Some(*callee), *visible_caller].into_iter().flatten() {
                     self.define_function(function);
                 }
@@ -500,7 +487,6 @@ impl ConversionBuffer {
             }
             SpanRecord::ManualSpanCompletion(done) => {
                 self.spans.require(btel_core::recording::minor::OWNED_SPAN);
-                // A span closed without an outcome is closed, not completed.
                 let completion_flags = match done.outcome {
                     Some(outcome) => {
                         flags::completed(flags::outcome(outcome), done.requires_announcement)
@@ -630,7 +616,6 @@ impl ConversionBuffer {
     fn take(&mut self) -> PendingMessages {
         self.aggregates.drain_into(&mut self.pending.aggregates);
         self.sysops.drain_into(&mut self.pending.aggregates);
-        // Reuse warm map capacity, trimming oversized allocations after bursts.
         self.aggregates.trim();
         self.pending_encoded_bytes = 0;
         std::mem::take(&mut self.pending)

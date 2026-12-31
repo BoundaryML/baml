@@ -84,7 +84,6 @@ if (overlaps(realRepo, realOut) || overlaps(realOut, realRepo)) {
 rmSync(out, { force: true, recursive: true });
 mkdirSync(resolve(out, '.github/workflows'), { recursive: true });
 
-// The language definition itself.
 cpSync(resolve(pkgRoot, 'src'), resolve(out, 'src'), { recursive: true });
 
 // Browser/CDN build: the ESM definition wrapped so a plain <script> tag
@@ -113,7 +112,6 @@ const iife = `// Generated from src/baml.js by assemble-mirror.mjs. Do not edit.
 mkdirSync(resolve(out, 'dist'), { recursive: true });
 writeFileSync(resolve(out, 'dist/baml.js'), iife);
 
-// Repo scaffolding.
 cpSync(resolve(repoRoot, 'LICENSE'), resolve(out, 'LICENSE'));
 cpSync(resolve(pkgRoot, 'mirror/README.md'), resolve(out, 'README.md'));
 cpSync(
@@ -121,7 +119,6 @@ cpSync(
   resolve(out, '.github/workflows/publish.yml'),
 );
 
-// package.json, with the version stamped in.
 const pkg = JSON.parse(
   readFileSync(resolve(pkgRoot, 'mirror/package.json'), 'utf8'),
 );

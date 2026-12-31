@@ -10,7 +10,6 @@ import (
 	"strings"
 )
 
-// Description is the JSON baml_lib_describe returns.
 type Description struct {
 	Format    int        `json:"format"`
 	Functions []FuncDesc `json:"functions"`
@@ -42,7 +41,6 @@ type FuncDesc struct {
 	// TypeParamNames name a generic function's type parameters, in order
 	// (a method of a generic class: the class's first).
 	TypeParamNames []string `json:"type_param_names"`
-	// InstanceOf is the generic function a derived function instantiates.
 	InstanceOf *uint32 `json:"instance_of"`
 	// A method of an `implements` block: its class (as method_of), its
 	// name, the interface with its arguments, and whether the body is the
@@ -77,7 +75,6 @@ type FieldDesc struct {
 	Type *TypeNode `json:"type"`
 }
 
-// TypeNode is one type of the description, as a tree.
 type TypeNode struct {
 	Kind    string          `json:"kind"`
 	Of      *TypeNode       `json:"of"`
@@ -89,29 +86,21 @@ type TypeNode struct {
 	Name    string          `json:"name"`
 	// Bigint marks a bigint literal (format 4): Value is its decimal text.
 	Bigint bool `json:"bigint"`
-	// A function type written in full (a whole parameter or result, format
-	// 4): its parameter types, result and throws.
 	Params  []*TypeNode `json:"params"`
 	Returns *TypeNode   `json:"returns"`
 	Throws  *TypeNode   `json:"throws"`
 	Exact   bool        `json:"exact"`
-	// Args are an instantiated generic class's type arguments.
 	Args []*TypeNode `json:"args"`
-	// TypeParam marks a type parameter (kind "erased") by its position.
 	TypeParam *int `json:"type_param"`
 	// QualifiedName names a class, enum or interface where a node carries
 	// it itself (the shared union order test cases); describe gives ID.
 	QualifiedName string `json:"qualified_name"`
-	// Variant is an enum variant's index (an enum type narrowed to it).
 	Variant *int `json:"variant"`
-	// Signature is a function type inside another type: its parameters,
-	// result and thrown type.
 	Signature *TypeNode `json:"signature"`
 
-	mapValue *TypeNode // parsed Value of a map
+	mapValue *TypeNode
 }
 
-// MapValue is the value type of a map node.
 func (n *TypeNode) MapValue() *TypeNode {
 	if n.mapValue == nil && n.Kind == "map" && len(n.Value) > 0 {
 		v := new(TypeNode)
@@ -154,8 +143,6 @@ func (n *TypeNode) key(p *Program) string {
 		}
 		return "tuple(" + strings.Join(parts, ",") + ")"
 	case "union":
-		// Sorted: the library orders the members of a union in an order of
-		// its own, also inside another type.
 		parts := make([]string, len(n.Members))
 		for i, m := range n.Members {
 			parts[i] = m.key(p)
@@ -163,8 +150,6 @@ func (n *TypeNode) key(p *Program) string {
 		sort.Strings(parts)
 		return "union(" + strings.Join(parts, ",") + ")"
 	case "function":
-		// A function type inside another type carries its parts under
-		// `signature`; a whole parameter or result, at the top.
 		sig := n.signature()
 		if sig.Returns == nil {
 			return "function"
@@ -260,8 +245,6 @@ func (n *TypeNode) canonicalKey(p *Program) string {
 		}
 		return "tuple(" + strings.Join(parts, ",") + ")"
 	case "union":
-		// Flat already (format 3): members are never unions, optionals or
-		// null. Sorted, because the library's order is its own.
 		keys := make([]string, len(n.Members))
 		for i, m := range n.Members {
 			keys[i] = m.canonicalKey(p)
@@ -269,7 +252,6 @@ func (n *TypeNode) canonicalKey(p *Program) string {
 		sort.Strings(keys)
 		keys = slices.Compact(keys)
 		if len(keys) == 1 {
-			// As the generator's type_key: one key left is that key.
 			return keys[0]
 		}
 		return "union(" + strings.Join(keys, ",") + ")"
@@ -368,9 +350,6 @@ func (n *TypeNode) prepare() {
 	}
 }
 
-// needsDynamicCodec reports whether a template TypeNode crosses through a
-// runtime codec (contains an erased type parameter or a generic class with
-// type arguments).
 func (n *TypeNode) needsDynamicCodec() bool {
 	if n == nil {
 		return false
@@ -592,9 +571,6 @@ func (d *Description) funcByName(name string) (*FuncDesc, bool) {
 	return nil, false
 }
 
-// implMethod finds method `method` of the `implements` block of the class
-// whose qualified name is owner for the interface whose key (implementsKey)
-// is iface.
 func (d *Description) implMethod(p *Program, owner, method, iface string) (*FuncDesc, bool) {
 	t, ok := d.typeByName(owner)
 	if !ok {
@@ -627,8 +603,6 @@ func (n *TypeNode) implementsKey(p *Program) string {
 	return name + "<" + strings.Join(args, ",") + ">"
 }
 
-// methodByName finds method `method` of the class whose qualified name is
-// owner.
 func (d *Description) methodByName(owner, method string) (*FuncDesc, bool) {
 	t, ok := d.typeByName(owner)
 	if !ok {

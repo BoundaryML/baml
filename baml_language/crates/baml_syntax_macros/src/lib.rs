@@ -52,7 +52,6 @@ pub fn define_tree(input: TokenStream) -> TokenStream {
     tree::emit(&input).into()
 }
 
-/// Mark an arena node and walk its fields in declaration order.
 #[proc_macro_derive(Node)]
 pub fn derive_node(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -61,7 +60,6 @@ pub fn derive_node(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Walk an inline struct's fields in declaration order.
 #[proc_macro_derive(Walk)]
 pub fn derive_walk(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -79,7 +77,6 @@ pub fn derive_any_node(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derive the token table from the token kind enum.
 #[proc_macro_derive(TokenTable, attributes(group, describe, spelling))]
 pub fn derive_token_table(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

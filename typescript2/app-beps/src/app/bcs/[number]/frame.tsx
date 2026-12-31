@@ -1,9 +1,5 @@
 "use client";
 
-// The sandboxed frame a proposal page renders in, and what the site and the page say to each other
-// (see BRIDGE_SCRIPT in src/lib/bcs-render.ts): the page asks to open another of the proposal's
-// pages, to comment on a block, or to show a block's threads; the site sends the page how many
-// open threads each block has, and asks it to scroll to a block or to the address's #fragment.
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from "react";
 import { useRouter } from "next/navigation";
 
@@ -15,7 +11,6 @@ const FRAME_SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox
 
 export type BcsFrameHandle = {
   focus: (block: string) => void;
-  /** Moves keyboard focus into the page to pick a block to comment on. */
   pick: () => void;
 };
 
@@ -23,7 +18,6 @@ type Props = {
   title: string;
   document: string;
   number: number;
-  /** Open threads per block, shown as badges in the page. */
   counts: Record<string, number>;
   onComment: (block: string, text: string) => void;
   onShowThread: (block: string) => void;
@@ -66,11 +60,9 @@ export const BcsFrame = forwardRef<BcsFrameHandle, Props>(function BcsFrame(
         post({ type: "bcs-marks", counts: latest.current.counts });
         latest.current.onReady();
       } else if (data.type === "bcs-active-heading") {
-        // For the table of contents, which lives outside this component.
         const id = typeof (data as { id?: unknown }).id === "string" ? (data as { id: string }).id : null;
         window.dispatchEvent(new CustomEvent("bcs-active-heading", { detail: id }));
       } else if (data.type === "bcs-open-page" && typeof data.href === "string") {
-        // Only this proposal's pages: anything else the page sends is ignored.
         const target = new URL(data.href, window.location.origin);
         if (target.origin !== window.location.origin || target.pathname !== `/bcs/${number}`) return;
         router.push(target.pathname + target.search + target.hash);
@@ -88,8 +80,6 @@ export const BcsFrame = forwardRef<BcsFrameHandle, Props>(function BcsFrame(
     return () => window.removeEventListener("message", onMessage);
   }, [number, post, router]);
 
-  // Every page, HTML ones included, scrolls to the address's #fragment once it loads, and again
-  // when it changes (the table of contents links to #fragments).
   const scrollToHash = useCallback(() => {
     const id = decodeURIComponent(window.location.hash.slice(1));
     if (id) post({ type: "bcs-scroll", id });

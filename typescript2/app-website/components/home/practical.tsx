@@ -2,14 +2,6 @@ import type { ReactNode } from 'react';
 import { section } from './analytics';
 import { Cheap } from './stack';
 
-// What recording everything costs, in one section. Cheap comes first and runs the full width: one
-// comparison with one slider, in ./stack.tsx beside the storage math it uses. Fast and Multimodal
-// sit under it as two cards, carrying the numbers of the larger speed chart and storage-engine
-// figure in ./stack.tsx, which the homepage no longer mounts. The speed numbers were measured on the
-// machine named under them.
-
-/** Overhead of observing one function, in nanoseconds. */
-// `times` is how many times slower than Boundary; Boundary's own row has none.
 const OVERHEAD: { lit?: boolean; name: string; ns: number; times?: string }[] =
   [
     { lit: true, name: 'Boundary', ns: 32 },
@@ -17,8 +9,6 @@ const OVERHEAD: { lit?: boolean; name: string; ns: number; times?: string }[] =
     { name: 'OTel + TypeScript', ns: 702, times: '22×' },
     { name: 'OTel + Python', ns: 9288, times: '290×' },
   ];
-// Bars are drawn to scale against the TypeScript row. Python is 13 times that, so its bar runs the
-// full width with a break in it instead.
 const SCALE = 702;
 
 const KINDS: { says: string; title: string }[] = [
@@ -40,7 +30,6 @@ const KINDS: { says: string; title: string }[] = [
   },
 ];
 
-/** One of the three cards: the claim as a word, its number, and the figure that backs it. */
 function Card({
   children,
   figure,
@@ -66,7 +55,6 @@ function Card({
   );
 }
 
-/** A horizontal bar on a faint track. `broken` draws a gap near the end, for a value off the scale. */
 function Bar({
   broken,
   lit,
@@ -89,7 +77,6 @@ function Bar({
   );
 }
 
-/** Is recording everything practical? Cheap as a box of its own, then Fast and Multimodal. */
 export default function Practical() {
   return (
     <section
@@ -120,8 +107,6 @@ export default function Practical() {
                     >
                       {r.name}
                     </span>
-                    {/* The narrowest phones drop the word "slower", so the name and its number
-                        stay on one line. */}
                     <span className="whitespace-nowrap font-mono text-[12px] text-muted">
                       {r.ns.toLocaleString('en-US')} ns ·{' '}
                       {r.times ? (

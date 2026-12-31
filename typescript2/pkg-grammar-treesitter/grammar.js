@@ -21,21 +21,21 @@
 
 const PREC = {
   ASSIGN: -1, // = += -= ... (right assoc; parser bp (2,1))
-  CATCH: 1, //   expr catch (e) { ... }  — binds looser than any operator
+  CATCH: 1,
   COALESCE: 2, // ?? (parser forbids mixing with ||; we just rank it low)
-  OR: 3, //      ||
-  AND: 4, //     &&
-  BIT_OR: 5, //  |
-  BIT_XOR: 6, // ^
-  BIT_AND: 7, // &
-  EQUALITY: 8, //  == !=
-  COMPARE: 9, //   < > <= >= is
-  SHIFT: 10, //    << >>
-  ADD: 11, //      + -
-  MUL: 12, //      * / %
-  UNARY: 13, //    ! - ~ await
-  CALL: 14, //     f(x)  x[i]
-  MEMBER: 15, //   a.b  a?.b  a.upcast<T>()
+  OR: 3,
+  AND: 4,
+  BIT_OR: 5,
+  BIT_XOR: 6,
+  BIT_AND: 7,
+  EQUALITY: 8,
+  COMPARE: 9,
+  SHIFT: 10,
+  ADD: 11,
+  MUL: 12,
+  UNARY: 13,
+  CALL: 14,
+  MEMBER: 15,
 };
 
 // Matches the lexer's Word token: hyphens allowed inside, `$`-joined segments,
@@ -47,7 +47,6 @@ function commaSep1(rule) {
   return seq(rule, repeat(seq(',', rule)), optional(','));
 }
 
-// `(a,)` `(a, b)` `(a, b,)`: a group with at least one comma.
 function tuple($, rule) {
   return seq('(', rule, ',', optional(commaSep1(rule)), ')');
 }
@@ -56,12 +55,10 @@ function commaSep(rule) {
   return optional(commaSep1(rule));
 }
 
-// Backtick string bodies: text up to a backtick, backslash, or dollar.
 const BACKTICK_CHUNK = token(prec(2, /[^`\\$]+/));
 
 function backtickString($, ticks, open = (tick) => tick) {
   const tick = '`'.repeat(ticks);
-  // Inside an N-tick string, runs of fewer than N backticks are content.
   const innerTicks = [];
   for (let i = 1; i < ticks; i++) innerTicks.push('`'.repeat(i));
   return seq(
@@ -158,10 +155,6 @@ module.exports = grammar({
   ],
 
   rules: {
-    // ==========================================================================
-    // Top level
-    // ==========================================================================
-
     source_file: ($) => repeat($._declaration),
 
     _declaration: ($) =>
@@ -179,10 +172,6 @@ module.exports = grammar({
         $.let_declaration,
         $.empty_statement,
       ),
-
-    // ==========================================================================
-    // Class
-    // ==========================================================================
 
     class_declaration: ($) =>
       seq(
@@ -204,7 +193,6 @@ module.exports = grammar({
         $.empty_statement,
       ),
 
-    // `name: string`, trailing `,`/`;`, attributes before it.
     field_declaration: ($) =>
       prec.right(
         seq(
@@ -222,10 +210,6 @@ module.exports = grammar({
           optional(choice(',', ';')),
         ),
       ),
-
-    // ==========================================================================
-    // Enum
-    // ==========================================================================
 
     enum_declaration: ($) =>
       seq(
@@ -246,10 +230,6 @@ module.exports = grammar({
           optional(choice(',', ';')),
         ),
       ),
-
-    // ==========================================================================
-    // Interface / implements
-    // ==========================================================================
 
     interface_declaration: ($) =>
       seq(
@@ -278,7 +258,6 @@ module.exports = grammar({
         '}',
       ),
 
-    // `type Item extends Bound = Default` in interfaces / implements blocks.
     associated_type_declaration: ($) =>
       prec.right(
         seq(
@@ -301,7 +280,6 @@ module.exports = grammar({
         field('body', $.implements_body),
       ),
 
-    // Top-level `implements<T> Iface<T> for Target<T> { ... }`.
     implements_for_declaration: ($) =>
       seq(
         choice('implements', 'implement'),
@@ -327,7 +305,6 @@ module.exports = grammar({
         '}',
       ),
 
-    // `interface_field as class_field`
     field_link: ($) =>
       prec.right(
         seq(
@@ -338,11 +315,6 @@ module.exports = grammar({
         ),
       ),
 
-    // ==========================================================================
-    // Function
-    // ==========================================================================
-
-    // Also used for interface method signatures (no body) and class methods.
     function_declaration: ($) =>
       prec.right(
         seq(
@@ -381,10 +353,6 @@ module.exports = grammar({
 
     function_body: ($) => seq('{', repeat($._statement), '}'),
 
-    // ==========================================================================
-    // test / testset
-    // ==========================================================================
-
     test_declaration: ($) =>
       seq(
         'test',
@@ -418,10 +386,6 @@ module.exports = grammar({
         field('body', $.test_body),
       ),
 
-    // ==========================================================================
-    // type alias
-    // ==========================================================================
-
     type_alias_declaration: ($) =>
       prec.right(
         seq(
@@ -433,10 +397,6 @@ module.exports = grammar({
           optional(';'),
         ),
       ),
-
-    // ==========================================================================
-    // Generic parameters (declaration site)
-    // ==========================================================================
 
     generic_parameters: ($) => seq('<', commaSep1($.generic_parameter), '>'),
 
@@ -451,10 +411,6 @@ module.exports = grammar({
         ),
       ),
 
-    // ==========================================================================
-    // Attributes
-    // ==========================================================================
-
     attribute: ($) =>
       seq(
         '@',
@@ -462,14 +418,9 @@ module.exports = grammar({
         optional(field('arguments', $.attribute_arguments)),
       ),
 
-    // `description`, `stream.done`
     attribute_name: ($) => seq($.identifier, repeat(seq('.', $.identifier))),
 
     attribute_arguments: ($) => seq('(', commaSep($._expression), ')'),
-
-    // ==========================================================================
-    // Types
-    // ==========================================================================
 
     _type: ($) =>
       choice(
@@ -492,8 +443,6 @@ module.exports = grammar({
 
     array_type: ($) => prec(3, seq(field('type', $._type), '[', ']')),
 
-    // `string`, `User`, `baml.iter.Iterator<Item = string, Error = never>`,
-    // `map<string, int>`, `U.CompareError`
     type_path: ($) =>
       prec.right(
         seq(
@@ -533,15 +482,9 @@ module.exports = grammar({
 
     parenthesized_type: ($) => seq('(', $._type, ')'),
 
-    // `(int,)` `(int, string)`; the comma is what makes it a tuple.
     tuple_type: ($) => tuple($, $._type),
 
-    // Literal types: `"user" | "assistant"`, `2 | 3`, `true | false`
     literal_type: ($) => choice($.string, $.number, $.boolean, $.null),
-
-    // ==========================================================================
-    // Statements
-    // ==========================================================================
 
     _statement: ($) =>
       choice(
@@ -561,8 +504,6 @@ module.exports = grammar({
 
     expression_statement: ($) => prec.right(seq($._expression, optional(';'))),
 
-    // `let x = v;` `const y: int = x;`
-    // `const User { name } = user;` `let v: int = value else { return 0; };`
     let_declaration: ($) =>
       prec.right(
         prec.dynamic(
@@ -577,8 +518,6 @@ module.exports = grammar({
         ),
       ),
 
-    // `let type T = t;` `let type U extends Named & Tagged = t else { return null };`
-    // binds a type parameter for the rest of the block.
     let_type_declaration: ($) =>
       prec.right(
         seq(
@@ -650,10 +589,6 @@ module.exports = grammar({
     defer_statement: ($) =>
       prec.right(seq('defer', field('body', $.block), optional(';'))),
 
-    // ==========================================================================
-    // Expressions
-    // ==========================================================================
-
     _expression: ($) =>
       choice(
         $.identifier,
@@ -724,7 +659,6 @@ module.exports = grammar({
     // only `.upcast<T>()` is an upcast.
     upcast_identifier: (_) => prec.dynamic(-1, prec(PREC.MEMBER, 'upcast')),
 
-    // `t.0`, `t?.1`; `t.0.1` nests, with each slot its own index token.
     tuple_field_expression: ($) =>
       prec(
         PREC.MEMBER,
@@ -790,7 +724,6 @@ module.exports = grammar({
         ),
       ),
 
-    // `callback?.(42)`
     optional_call_expression: ($) =>
       prec(
         PREC.CALL,
@@ -804,7 +737,6 @@ module.exports = grammar({
     arguments: ($) =>
       seq('(', commaSep(choice($._expression, $.named_argument)), ')'),
 
-    // `f(limit = 2)`
     named_argument: ($) =>
       seq(field('name', $.identifier), '=', field('value', $._expression)),
 
@@ -846,15 +778,12 @@ module.exports = grammar({
     array_expression: ($) =>
       seq('[', commaSep(choice($._expression, $.spread_element)), ']'),
 
-    // `{ "a": 1, "b": [2] }` — JSON-ish map literal (keys are strings). A
-    // `...m` member copies another map's entries in: `{ ...m, "a": 1 }`.
     map_expression: ($) =>
       seq('{', commaSep1(choice($.map_entry, $.spread_element)), '}'),
 
     map_entry: ($) =>
       seq(field('key', $.string), ':', field('value', $._expression)),
 
-    // `(x: int) -> int { x * 2 }` | `(x) -> { ... }` | `() -> int { x }`
     lambda_expression: ($) =>
       seq(
         field('parameters', $.lambda_parameters),
@@ -868,8 +797,6 @@ module.exports = grammar({
 
     block: ($) => seq('{', repeat($._statement), '}'),
 
-    // `if (cond) {..} else ..` | `if cond {..}` | `if let p = e {..}` |
-    // `if const p: T = e {..}`
     if_expression: ($) =>
       prec.right(
         seq(
@@ -897,7 +824,6 @@ module.exports = grammar({
         field('body', $.match_body),
       ),
 
-    // `match ((a, b): (int, string?)) { .. }` types the scrutinee.
     match_ascription: ($) =>
       seq('(', $._expression, ':', field('type', $._type), ')'),
 
@@ -916,7 +842,6 @@ module.exports = grammar({
 
     match_guard: ($) => seq('if', $._expression),
 
-    // `expr catch (e) { arms } catch_all (e2) { arms }` — postfix, chains left.
     catch_expression: ($) =>
       prec.left(PREC.CATCH, seq($._expression, $.catch_clause)),
 
@@ -1006,7 +931,6 @@ module.exports = grammar({
       );
     },
 
-    // `a ?? b` — distinct node (the parser assembles it from two `?` tokens).
     coalesce_expression: ($) =>
       prec.left(
         PREC.COALESCE,
@@ -1080,13 +1004,6 @@ module.exports = grammar({
 
     continue_expression: (_) => prec.right('continue'),
 
-    // ==========================================================================
-    // Patterns (let / match arms / catch arms / is)
-    //   PATTERN := UNION (':' UNION)*     (chain narrows)
-    //   UNION   := ATOM ('|' ATOM)*
-    //   ATOM    := ('let'|'const') name | '_' | destructure | array | '(' PATTERN ')' | type
-    // ==========================================================================
-
     _pattern: ($) => choice($.chain_pattern, $._pattern_union),
 
     chain_pattern: ($) =>
@@ -1114,14 +1031,11 @@ module.exports = grammar({
 
     const_type_path: ($) => alias($.const_identifier, $.identifier),
 
-    // `let x` (also the leading name of `let x: int = ...` via chain).
     binding_pattern: ($) =>
       seq(choice('let', 'const'), field('name', choice($.identifier, '_'))),
 
     wildcard_pattern: (_) => '_',
 
-    // `PatternRecord { id, label: let l }` | `let Envelope { record }` |
-    // `name.space.Type { field }`
     destructure_pattern: ($) =>
       seq(
         optional(choice('let', 'const')),
@@ -1137,7 +1051,6 @@ module.exports = grammar({
         optional(seq(':', field('pattern', $._pattern))),
       ),
 
-    // `[let first, string, ..let rest]` | `[..]` | `let [let head, ..let tail]`
     array_pattern: ($) =>
       seq(
         optional(choice('let', 'const')),
@@ -1150,26 +1063,19 @@ module.exports = grammar({
 
     paren_pattern: ($) => prec.dynamic(-1, seq('(', $._pattern, ')')),
 
-    // `(let a, let b)` `(0, _)` `(let only,)`
     tuple_pattern: ($) => tuple($, $._pattern),
 
-    // Bare type as a pattern: `int`, `Status.Active`, `map<string, T[]>`,
-    // `(int) -> int`, `"accept"`, `0`, `null`, `PatternRecord?`
     type_pattern: ($) => $._type,
-
-    // ==========================================================================
-    // Terminals
-    // ==========================================================================
 
     identifier: (_) => token(IDENT_REGEX),
 
     number: (_) =>
       token(
         choice(
-          /[0-9]+n/, //                       bigint
-          /[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?/, // float
-          /[0-9]+[eE][+-]?[0-9]+/, //          scientific
-          /[0-9]+/, //                         integer
+          /[0-9]+n/,
+          /[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?/,
+          /[0-9]+[eE][+-]?[0-9]+/,
+          /[0-9]+/,
         ),
       ),
 
@@ -1189,11 +1095,9 @@ module.exports = grammar({
     raw_quoted_string: (_) =>
       token(seq('r"', repeat(choice(/[^"\\]/, /\\./)), '"')),
 
-    // Backtick strings (BEP-049), 1–3 tick ladders with `${}` interpolation.
     backtick_string: ($) =>
       choice(backtickString($, 1), backtickString($, 2), backtickString($, 3)),
 
-    // `prompt\`...\``: the tag touches the opening backtick.
     tagged_template: ($) =>
       prec(
         PREC.CALL,
@@ -1212,8 +1116,6 @@ module.exports = grammar({
 
     escape_sequence: (_) => token(prec(2, /\\./)),
 
-    // BEP-049 §4: `${...}` holds a block expression — statements plus an
-    // optional trailing expression — or one of the §5 block-tag forms.
     interpolation: ($) =>
       seq(
         '${',

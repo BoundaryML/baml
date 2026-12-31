@@ -17,7 +17,6 @@ use crate::{
     resumable::*,
 };
 
-/// Resolves `symbol` to its live address in the running process.
 pub fn runtime_symbol_address(symbol: RuntimeSymbol) -> usize {
     match symbol {
         RuntimeSymbol::Function(function) => runtime_function_address(function),

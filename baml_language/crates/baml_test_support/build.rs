@@ -1,5 +1,3 @@
-//! Precompute the stdlib typed-interface artifact once for Rust tests.
-
 use std::{env, fs, path::PathBuf};
 
 #[path = "build_stdlib_prefix_config.rs"]

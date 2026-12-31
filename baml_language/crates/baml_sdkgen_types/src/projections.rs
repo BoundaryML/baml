@@ -1,33 +1,14 @@
-//! A function whose signature projects a type parameter (`T.Item` with
-//! `T extends Source`), written once per implementation of the interface.
-//!
-//! Generators that type `T.Item` statically read the pool before
-//! [`crate::without_projections`] erases it. A language with overloads
-//! (Python's `.pyi`) writes one overload per [`ProjectionInstance`]; a
-//! language with conditional types (TypeScript) reads the implementations
-//! through [`projected_interface`] instead.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Function, Implementation, Interface, Name, Symbol, SymbolPool, Ty};
 
-/// The function's signature with each projected type parameter replaced by
-/// one implementation's type, and each projection by that implementation's
-/// binding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionInstance {
     pub arg_tys: Vec<Ty>,
     pub return_ty: Ty,
-    /// The type parameters this signature still has: the function's own
-    /// that are not projected, then each chosen implementation's.
     pub generic_params: Vec<baml_base::Name>,
 }
 
-/// Each type parameter of `function` that a projection in its signature
-/// reads, with the interface and the member, when every projection of that
-/// parameter names one interface without generic arguments, and the pool
-/// has its table. `None` when the signature has no projection or one this
-/// module does not type (the generator keeps it `unknown`).
 pub fn projected_params<'p>(
     pool: &'p SymbolPool,
     function: &Function,
@@ -84,8 +65,6 @@ pub fn projected_params<'p>(
     Some(out)
 }
 
-/// What `member` is for `implementation`: its binding, else the interface's
-/// default.
 pub fn binding_of<'p>(
     interface: &'p Interface,
     implementation: &'p Implementation,
@@ -105,11 +84,6 @@ pub fn binding_of<'p>(
         })
 }
 
-/// `function`'s signature once per combination of implementations of its
-/// projected type parameters, in the pool's implementation order. `None`
-/// when [`projected_params`] is `None`, when a binding is missing, when an
-/// implementation's own type parameter shares a name with one still in
-/// the signature, or when there would be more than `limit` instances.
 pub fn projection_instances(
     pool: &SymbolPool,
     function: &Function,
@@ -122,7 +96,6 @@ pub fn projection_instances(
     if total > limit {
         return None;
     }
-    // Each combination: one implementation per projected parameter.
     let mut combos: Vec<Vec<(&baml_base::Name, &Interface, &Implementation)>> = vec![Vec::new()];
     for (param, (table, _)) in &params {
         combos = combos

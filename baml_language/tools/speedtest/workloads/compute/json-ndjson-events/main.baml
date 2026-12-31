@@ -1,8 +1,3 @@
-// Decode an NDJSON event log line by line into a typed class (B-1815): 2,000
-// lines of about 400 bytes, each with optional fields that are null or absent
-// and an `extra` object the class does not declare. The lines are built once
-// in setup(); a job decodes every line with `baml.json.decode<Event>` and folds
-// the fields into a checksum.
 class Event {
   id: string
   session_id: string

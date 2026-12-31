@@ -39,7 +39,6 @@ export function BepExportDialog({
   const [isOpen, setIsOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
-  // Fetch export data when dialog opens
   const exportData = useQuery(
     api.export.getFullBepForExport,
     isOpen ? { bepId } : "skip"
@@ -61,14 +60,11 @@ export function BepExportDialog({
         throw new Error("Failed to create ZIP folder");
       }
 
-      // Cast the export data to our expected type
       const data = exportData as unknown as ExportData;
 
-      // Generate all files with the new structure (comments embedded inline)
       const files = generateAllExportFiles(data);
 
       for (const file of files) {
-        // Handle nested paths by creating folders as needed
         const parts = file.path.split("/");
         if (parts.length > 1) {
           const folderPath = parts.slice(0, -1).join("/");
@@ -82,10 +78,8 @@ export function BepExportDialog({
         }
       }
 
-      // Generate the ZIP file
       const content = await zip.generateAsync({ type: "blob" });
 
-      // Download the file
       saveAs(content, `${folderName}.zip`);
 
       setIsOpen(false);
@@ -96,7 +90,6 @@ export function BepExportDialog({
     }
   }, [exportData, bepNumber]);
 
-  // Calculate stats from export data for display
   const stats = exportData
     ? (() => {
         const data = exportData as unknown as ExportData;
@@ -138,7 +131,6 @@ export function BepExportDialog({
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Stats summary */}
             {stats && (
               <div className="grid grid-cols-3 gap-2 text-sm">
                 <div className="rounded-md bg-muted p-2 text-center">
@@ -156,7 +148,6 @@ export function BepExportDialog({
               </div>
             )}
 
-            {/* Preview of structure */}
             <div className="rounded-md bg-muted p-3">
               <Label className="text-xs font-medium text-muted-foreground">
                 Archive structure:

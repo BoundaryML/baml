@@ -1,7 +1,3 @@
-// String interpolation of values whose class overrides `to_string`: the shape
-// of rendering log lines or prompt text from typed records. Every line
-// interpolates a `Money` (custom `to_string`) and a `Sku` (custom
-// `to_string`) beside plain strings and ints. 10,000 lines.
 class Money {
   cents: int
   implements baml.ToString {

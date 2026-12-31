@@ -1,5 +1,3 @@
-//! Profiler, span and process semantics on hand-built recording files,
-//! where every tick and count is known. One tick is one nanosecond.
 use std::path::{Path, PathBuf};
 
 use baml_query_btel::{Index, IndexOptions, QueryRequest, QueryResult};
@@ -12,13 +10,11 @@ const ROOT: u64 = 1;
 const CHILD: u64 = 2;
 const A: u64 = 10;
 const B: u64 = 11;
-/// `btel_core::recording::FORMAT_MAJOR`.
 const FORMAT_MAJOR: u32 = 2;
 
 struct Recording {
     dir: PathBuf,
     id: [u8; 16],
-    /// `None` writes a recording from before process identities.
     process: Option<[u8; 16]>,
 }
 
@@ -131,7 +127,6 @@ fn state(status: proto::TimingStatus) -> proto::ClockStateBatch {
     }
 }
 
-/// `(path, reentry, count, duration, errored, cancelled, panicked)`.
 fn delta(
     path: u32,
     reentry: bool,
@@ -194,9 +189,6 @@ fn process_end(status: proto::ProcessStatus) -> proto::RecordingEnd {
     }
 }
 
-/// A calls itself at one site, A at a second site, and B at two sites; A
-/// also spawns B on a child thread. Paths: 1 root→A, 2 A→A, 3 and 4 A→B,
-/// 5 A spawns B.
 fn tree(
     aggregates: Vec<proto::AggregateDelta>,
     sysops: Vec<proto::SysOpTime>,
@@ -353,7 +345,6 @@ fn context_evidence_is_section_local_and_announcement_wins_in_both_ingesters() {
     }
 }
 
-/// Each node by its path of function names and edges, for readable rows.
 const PROFILE: &str = "SELECT n.function_name, p.function_name, n.invocation_count,
     n.return_count, n.error_count, n.panic_error_count, n.nonpanic_error_count,
     n.future_cancel_count, n.missing_count, n.total_time, n.self_time, n.io_self_time,
@@ -370,7 +361,6 @@ fn the_profiler_merges_call_sites_and_counts_every_outcome() {
         tree(
             vec![
                 delta(1, false, 10, 100, (2, 1, Some(1))),
-                // Direct recursion: time is inside the outer invocation's.
                 delta(1, true, 5, 40, (1, 2, Some(0))),
                 delta(2, false, 3, 10, ok()),
                 delta(3, false, 1, 12, (1, 0, Some(1))),
@@ -415,12 +405,8 @@ fn the_profiler_merges_call_sites_and_counts_every_outcome() {
     assert_eq!(
         rows(&mut index, PROFILE),
         vec![
-            // 100 minus its synchronous callees (10 + 30); the spawned B's 50
-            // runs beside it.
-            // Its 3 cancelled invocations never finished: missing, not errors.
             a("user.A", Json::Null, 15, 9, 3, 1, 2, 3, 100, 60, 7, 12),
             a("user.B", json!("user.A"), 1, 1, 0, 0, 0, 0, 50, 50, 0, 0),
-            // Two call sites, one node.
             a("user.B", json!("user.A"), 3, 2, 1, 1, 0, 0, 30, 30, 5, 5),
             a("user.A", json!("user.A"), 3, 3, 0, 0, 0, 0, 10, 10, 0, 0),
         ]
@@ -453,7 +439,6 @@ fn processes_merge_engines_and_rebuild_on_new_evidence() {
         },
     );
     let mut index = Index::for_project(project.path(), IndexOptions::default()).unwrap();
-    // An engine ended without saying how the process did.
     assert_eq!(
         rows(&mut index, "SELECT status FROM processes"),
         vec![vec![json!("unknown")]]
@@ -467,7 +452,6 @@ fn processes_merge_engines_and_rebuild_on_new_evidence() {
             ..Default::default()
         },
     );
-    // Two engines, one process: the node sums both.
     let merged = "SELECT function_name, invocation_count, total_time FROM profiler
         WHERE function_name = 'user.A' AND parent_profiler_node_id IS NULL";
     assert_eq!(
@@ -478,8 +462,6 @@ fn processes_merge_engines_and_rebuild_on_new_evidence() {
         rows(&mut index, "SELECT COUNT(*), MAX(status) FROM processes"),
         vec![vec![json!(1), json!("panicked")]]
     );
-    // A recording without a process ID is its own process, and without a
-    // process end it has no profiler.
     let old = Recording::new(project.path(), 3, None);
     old.write(1, tree(vec![delta(1, false, 1, 10, (0, 0, None))], vec![]));
     assert_eq!(
@@ -502,7 +484,6 @@ fn sdk_completion_builds_the_profiler_with_an_unknown_exit_outcome() {
     recording.write(1, tree(vec![delta(1, false, 2, 20, ok())], vec![]));
     let mut index = Index::for_project(project.path(), IndexOptions::default()).unwrap();
     assert!(rows(&mut index, "SELECT * FROM profiler").is_empty());
-    // The SDK completion ends one second after the known outcome below.
     let mut completion = process_end(proto::ProcessStatus::Unknown);
     completion.process_end.as_mut().unwrap().at_unix_ns += 1_000_000_000;
     recording.write(
@@ -527,7 +508,6 @@ fn sdk_completion_builds_the_profiler_with_an_unknown_exit_outcome() {
         vec![vec![json!("unknown"), json!("unknown")]]
     );
 
-    // UNKNOWN's wire number is higher, but it must not outrank a known outcome.
     let known = Recording::new(project.path(), 2, Some([9; 16]));
     known.write(
         1,
@@ -536,7 +516,6 @@ fn sdk_completion_builds_the_profiler_with_an_unknown_exit_outcome() {
             ..Default::default()
         },
     );
-    // The status and its timestamp come from the same outcome.
     assert_eq!(
         rows(
             &mut index,
@@ -576,7 +555,6 @@ fn unknown_counts_and_times_are_null_never_guessed() {
              FROM profiler ORDER BY function_name"
         ),
         vec![
-            // Panics were not counted: the split is unknown, the errors are not.
             vec![
                 json!("user.A"),
                 json!(4),
@@ -586,7 +564,6 @@ fn unknown_counts_and_times_are_null_never_guessed() {
                 Json::Null,
                 Json::Null
             ],
-            // No outcomes at all: only the count is known.
             vec![
                 json!("user.B"),
                 json!(2),
@@ -605,7 +582,6 @@ fn unknown_counts_and_times_are_null_never_guessed() {
 fn nodes_wait_for_function_names_and_follow_late_metadata() {
     let project = tempfile::tempdir().unwrap();
     let recording = Recording::new(project.path(), 1, Some([9; 16]));
-    // B's name is unavailable at first; its node takes its ID.
     let mut file = tree(vec![delta(3, false, 1, 5, ok())], vec![]);
     let definitions = file.definitions.as_mut().unwrap();
     definitions.functions[1] = proto::FunctionDefinition {
@@ -614,7 +590,6 @@ fn nodes_wait_for_function_names_and_follow_late_metadata() {
             proto::MetadataUnavailable {},
         )),
     };
-    // A path whose callee is only referenced, never described: no node.
     definitions.call_paths.push(path(6, 1, 99, false));
     file.aggregates
         .as_mut()
@@ -634,7 +609,6 @@ fn nodes_wait_for_function_names_and_follow_late_metadata() {
         &mut index,
         "SELECT profiler_node_id FROM profiler ORDER BY 1",
     );
-    // Changed evidence rebuilds the recording: with B's name, a new node ID.
     std::fs::remove_file(recording.dir.join(format!("{:020}.btel", 1))).unwrap();
     let mut file = tree(vec![delta(3, false, 1, 5, ok())], vec![]);
     file.end = Some(process_end(proto::ProcessStatus::Success));
@@ -707,7 +681,6 @@ fn futures_are_spans_named_by_their_spawn() {
                 ROOT,
                 vec![
                     thread_done(100, proto::InvocationOutcome::Ok, false),
-                    // A second, different completion is a conflict: the first stays.
                     thread_done(120, proto::InvocationOutcome::Cancelled, false),
                 ],
             ),
@@ -752,7 +725,6 @@ fn futures_are_spans_named_by_their_spawn() {
             ],
         ]
     );
-    // Spawned futures share the spawn's node; the root call takes its entry's.
     assert_eq!(
         rows(
             &mut index,
@@ -787,8 +759,6 @@ fn usage_ingested_before_its_ancestors_reaches_them_when_they_arrive() {
     for incremental in [false, true] {
         let project = tempfile::tempdir().unwrap();
         let recording = Recording::new(project.path(), 1, Some([9; 16]));
-        // The invokes complete first: one under a call not yet ingested, one
-        // on a thread not yet defined.
         let mut first = tree(vec![], vec![]);
         first.spans = Some(proto::SpanBatch {
             sections: vec![
@@ -804,7 +774,6 @@ fn usage_ingested_before_its_ancestors_reaches_them_when_they_arrive() {
         if incremental {
             index.refresh().unwrap();
         }
-        // Then the outer call, and the thread's definition under it.
         recording.write(
             2,
             proto::RecordingFile {
@@ -825,7 +794,6 @@ fn usage_ingested_before_its_ancestors_reaches_them_when_they_arrive() {
                 "SELECT span_id, total_usage[0]['input_tokens'], total_usage[1] FROM spans
                  WHERE total_usage[0] IS NOT NULL ORDER BY span_id",
             ),
-            // The spawned invoke's usage passes up through its thread.
             vec![
                 vec![id(outer), json!(11), Json::Null],
                 vec![id(invoke), json!(1), Json::Null],
@@ -864,7 +832,6 @@ fn self_usage_is_an_invokes_own_and_total_usage_sums_the_tree() {
         })
     };
     let mut file = tree(vec![], vec![]);
-    // B is a model invoke; A is not.
     if let Some(definitions) = &mut file.definitions {
         definitions.functions[1] = {
             let mut b = function(B, "user.B");
@@ -880,7 +847,6 @@ fn self_usage_is_an_invokes_own_and_total_usage_sums_the_tree() {
         sections: vec![section(
             ROOT,
             vec![
-                // The invoke's own calls, one entry per model.
                 completion(
                     invoke,
                     3,
@@ -894,13 +860,11 @@ fn self_usage_is_an_invokes_own_and_total_usage_sums_the_tree() {
                         usage(Some("jev-1.13.0"), 1_000_000, None, None),
                     ],
                 ),
-                // A's span absorbed an invoke that was not a span.
                 completion(
                     absorbed,
                     2,
                     vec![usage(Some("jev-1.13.0"), 1_000_000, None, None)],
                 ),
-                // No span open: the thread pays.
                 Event::ThreadCompletion(proto::ThreadCompletion {
                     completed_at_ticks: 100,
                     outcome: proto::InvocationOutcome::Ok as i32,

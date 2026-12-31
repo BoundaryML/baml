@@ -4,18 +4,14 @@
 //! compiled runtime all take the range and the shift rules from here, so they
 //! cannot disagree.
 
-/// Number of bits in a BAML `int`, including its sign bit.
 pub const BITS: u32 = i64::BITS;
-/// Smallest BAML `int`.
 pub const MIN: i64 = i64::MIN;
-/// Largest BAML `int`.
 pub const MAX: i64 = i64::MAX;
 
 /// The only invalid shift count in BAML is a negative one. Non-negative counts
 /// at or above the int width have defined truncating or saturating behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntShiftError {
-    /// The shift count was negative.
     NegativeCount(i64),
 }
 

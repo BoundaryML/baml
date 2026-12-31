@@ -10,7 +10,6 @@ import { internal } from "./_generated/api";
 import { slackEvent } from "./bcs";
 import { agentName } from "./bcsAgents";
 
-/** Where proposal links point. */
 const SITE_URL = "https://beps.boundaryml.com";
 
 type Block = Record<string, unknown>;
@@ -39,7 +38,6 @@ function proposalUrl(number: number, version?: number): string {
   return `${SITE_URL}/bcs/${number}${version === undefined ? "" : `?v=${version}`}`;
 }
 
-/** Slack's mrkdwn treats &, < and > as markup. */
 function escape(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -69,7 +67,6 @@ export interface Overview {
   openIssues?: number;
 }
 
-/** A comment as its Slack reply shows it. */
 export interface SlackComment {
   id: string;
   threadId: string;
@@ -81,23 +78,19 @@ export interface SlackComment {
   threadAuthor: string;
   threadBody: string;
   type?: string;
-  /** The coding agent that wrote it on the member's behalf. */
   agent?: string;
 }
 
-/** A link to a thread; the site finds its page and version, even after a page was removed. */
 function commentUrl(number: number, comment: SlackComment): string {
   return `${SITE_URL}/bcs/${number}?comment=${comment.threadId}`;
 }
 
-/** How a new thread reads in Slack, by its kind. */
 const COMMENT_KINDS: Record<string, { emoji: string; verb: string }> = {
   discussion: { emoji: "💬", verb: "commented" },
   concern: { emoji: "⚠️", verb: "raised a concern" },
   question: { emoji: "❓", verb: "asked a question" },
 };
 
-/** A reply in the thread for a new comment or reply, quoting the block it is on. */
 export function commentBlocks(proposal: Overview, member: string, comment: SlackComment): Block[] {
   const who = comment.agent ? `${member}'s agent *${escape(agentName(comment.agent))}*` : member;
   const where = comment.page ? ` on *${escape(clip(comment.pageTitle, 100))}*` : "";
@@ -131,7 +124,6 @@ export function commentBlocks(proposal: Overview, member: string, comment: Slack
   return blocks;
 }
 
-/** The thread's first message, edited in place whenever the proposal changes. */
 export function overviewBlocks(proposal: Overview, isNew: boolean): Block[] {
   const url = proposalUrl(proposal.number);
   const emoji = STATUS_EMOJI[proposal.status] ?? "📄";
@@ -177,7 +169,6 @@ export function overviewBlocks(proposal: Overview, isNew: boolean): Block[] {
   ];
 }
 
-/** A reply in the thread for a new version, a status change, or both from one save. */
 export function savedBlocks(
   proposal: Overview,
   who: string,
@@ -198,7 +189,6 @@ export function savedBlocks(
         type: "mrkdwn",
         text:
           `📝 ${who} saved <${url}|*v${change.version}*> of ${bcsId(proposal.number)}` +
-          // Which pages changed, when the proposal has more than its main page.
           (change.changed && (change.changed.length > 1 || change.changed[0] !== proposal.title)
             ? `\n_Changed: ${escape(clip(change.changed.join(", "), 300))}_`
             : "") +
@@ -249,7 +239,6 @@ async function slack(method: string, body: Record<string, unknown>): Promise<Pos
   }
 }
 
-/** Posts or updates a proposal's thread after it was created or saved. */
 export const notify = internalAction({
   args: {
     docId: v.id("bcsDocs"),
@@ -283,7 +272,6 @@ export const notify = internalAction({
         text: label,
       });
     } else {
-      // The first message of the thread: on creation, or on the first save after the channel was set.
       const posted = await slack("chat.postMessage", {
         channel,
         blocks: overviewBlocks(proposal, created),
@@ -313,7 +301,6 @@ export const notify = internalAction({
       thread = kept;
     }
 
-    // The overview was brought up to date above; a refresh has nothing to say in the thread.
     if (args.event.kind === "refresh") return;
     if (args.event.kind === "comment" && proposal.comment) {
       await slack("chat.postMessage", {

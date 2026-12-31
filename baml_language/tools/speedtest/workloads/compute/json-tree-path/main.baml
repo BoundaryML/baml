@@ -1,7 +1,3 @@
-// Read typed values out of a large parsed document: a 1 MB JSON array of
-// 3,200 user records is parsed once in setup(); a job runs 400 rounds of
-// `baml.json.path<T>` reads into it (an int, a string, a nested list element,
-// an optional field) and decodes one whole record with `baml.json.to<User>`.
 class Address {
   street: string
   city: string

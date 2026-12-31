@@ -1,13 +1,3 @@
-//! Core runtime operations and cross-platform C-ABI helpers for Cranelift-compiled BAML code:
-//! - Strings (`SmallStringObject`, `StringObject`, `StringSliceObject`).
-//! - Wait-free `ArrayObject` reads + lock-serialized writes with optimistic pre-allocation.
-//! - Epoch seqlock `MapObject` reads (inline linear scan `<= 8`, open-addressed index `> 8`)
-//!   + lock-serialized writes with optimistic pre-allocation.
-//! - Non-moving `ThinArc<[u8]>` `BytesObject` (`uint8array`).
-//! - Arbitrary-precision two's-complement `BigIntObject`.
-//! - Structural equality, runtime type tests (`RealizedTy<TypeHead>`), open-world virtual
-//!   dispatch (`InterfaceObject` / `ImplRuleObject`), exceptions, and core I/O.
-
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
@@ -38,9 +28,6 @@ use num_bigint::{BigInt, Sign};
 
 pub(crate) use crate::static_materialize::HookKind;
 
-/// O(1) lookup of a compiled C-ABI class hook via [`crate::static_materialize::MaterializedProgram`],
-/// with an immediate empty-methods exit for plain DTO classes and dynamic `reflect.Class`es,
-/// and a fallback to `lookup_class_hook_ptr` when `static_program` is unset (unit tests).
 #[inline]
 pub(crate) fn lookup_class_hook(
     w: &OSWorker,
@@ -63,8 +50,6 @@ pub(crate) fn lookup_class_hook(
     unsafe { lookup_class_hook_ptr(cls, name) }
 }
 
-/// O(1) lookup of the well-known `baml` structural `(InterfaceObject, method_idx)`
-/// backing `kind` (`Eq`, `Hash`, `ToString`, `ToJson`, `FromJson`).
 #[inline]
 pub(crate) fn lookup_structural_iface(
     w: &OSWorker,
@@ -73,9 +58,6 @@ pub(crate) fn lookup_structural_iface(
     crate::reflect::program_of(w)?.structural_iface(kind)
 }
 
-/// `true` if `cls_ref` is one of the 4 concrete `baml.media` classes
-/// (`Image`, `Audio`, `Pdf`, `Video`), whose default `to_string` renders only
-/// the class name without exposing internal media fields.
 pub(crate) fn is_concrete_media_class(cls_ref: Ref<'_, ClassObject>) -> bool {
     cls_ref.package().is_some_and(|p| unsafe {
         p.as_ref().kind
@@ -84,12 +66,6 @@ pub(crate) fn is_concrete_media_class(cls_ref: Ref<'_, ClassObject>) -> bool {
         && matches!(&**cls_ref.name(), "Image" | "Audio" | "Pdf" | "Video")
 }
 
-/// True if `val` (an instance of `cls`) has either an unconditional `$hook.*`
-/// adapter on `cls` OR a matching specialized/conditional `impl_rule` for the
-/// corresponding `baml` structural interface.
-///
-/// Non-generic classes (`*cls.type_args() == 0`) never have specialized or
-/// conditional structural impls, so they pay zero runtime rule lookup cost.
 #[inline]
 pub(crate) unsafe fn has_custom_structural_hook(
     w: &OSWorker,
@@ -109,10 +85,6 @@ pub(crate) unsafe fn has_custom_structural_hook(
     unsafe { resolve_custom_interface_method(w, val, Some(iface), method_idx).is_some() }
 }
 
-/// Resolves a custom `baml.FromJson.from_json` hook for `(class, child_type_args)`:
-/// uses the unconditional `$hook.from_json` adapter for non-generic classes, and
-/// type-aware `impl_rule` matching (with a realized type-arg frame) for generic
-/// classes (`*cls.type_args() > 0`).
 pub(crate) unsafe fn resolve_custom_from_json_hook(
     w: &OSWorker,
     class: ThinPtr<ClassObject>,
@@ -154,8 +126,6 @@ pub(crate) unsafe fn resolve_custom_from_json_hook(
     Some((rule_fn.cast::<c_void>(), realized_frame))
 }
 
-/// Resolves a custom `baml.FromJson.from_json` hook for an enum declaration,
-/// returning `None` when the enum only inherits the structural default.
 pub(crate) unsafe fn resolve_custom_enum_from_json_hook(
     w: &OSWorker,
     en: ThinPtr<EnumObject>,
@@ -184,8 +154,6 @@ pub(crate) unsafe fn resolve_custom_enum_from_json_hook(
     Some(rule_fn.cast::<c_void>())
 }
 
-/// Returns the class descriptor for either a BAML `Instance` or a native
-/// `RustInstance`, or `None` for any other value layout.
 #[inline]
 pub(crate) unsafe fn instance_class_ref<'a>(val: Value) -> Option<Ref<'a, ClassObject>> {
     let raw = value_as_raw_ptr(val);
@@ -205,16 +173,12 @@ pub(crate) unsafe fn instance_class_ref<'a>(val: Value) -> Option<Ref<'a, ClassO
     }
 }
 
-/// Maximum structural recursion depth for equality, formatting, and hashing (cycle guard).
 pub const MAX_RECURSION_DEPTH: usize = 128;
 
-/// Maximum formatted container nodes per top-level `to_string` traversal (`NB-56` DAG cap).
 pub(crate) const FORMAT_MAX_NODES: usize = 256;
 
-/// Maximum formatted output bytes inside containers per top-level `to_string` traversal.
 pub(crate) const FORMAT_MAX_BYTES: usize = 64 * 1024;
 
-/// Independent container-node and output-byte budgets for `format_value_depth` / `FormatDriver`.
 #[derive(Clone, Copy)]
 pub(crate) struct FormatBudget {
     pub(crate) nodes: usize,
@@ -250,25 +214,19 @@ impl FormatBudget {
     }
 }
 
-/// Fast-path bailout sentinel signaling that a BAML hook or virtual method must
-/// execute via the zero-Rust-frame resumable driver loop in `resumable.rs`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NeedsResumable;
 
-/// Fast-path error returned by [`hash_value_fast`].
 #[derive(Debug)]
 pub(crate) enum FastHashErr {
     Unhashable(String),
     NeedsResumable,
 }
 
-/// Maximum entry capacity for small-map linear-scan mode (`index == None`).
 pub(crate) const SMALL_MAP_MAX_CAP: usize = 8;
 
-/// Empty slot sentinel in `MapIndexObject::slots`.
 pub(crate) const MAP_SLOT_EMPTY: u64 = 0;
 
-/// Tombstone slot sentinel in `MapIndexObject::slots`.
 pub(crate) const MAP_SLOT_TOMBSTONE: u64 = u64::MAX;
 
 #[inline]
@@ -284,10 +242,6 @@ pub(crate) const fn unpack_map_slot(slot: u64) -> (u32, usize) {
     let rec_idx = ((slot >> 32) as usize) - 1;
     (hash, rec_idx)
 }
-
-// ============================================================================
-// Safepoint-Aware Container Lock Helpers (ObjectHeaderFlags::LOCKED)
-// ============================================================================
 
 /// Called where a container lock or seqlock read found a writer in progress.
 /// The stackless scheduler runs one worker and never switches tasks while a
@@ -330,13 +284,11 @@ pub(crate) unsafe fn lock_container_rooted<T>(worker: &mut OSWorker, root_idx: u
     }
 }
 
-/// Releases `ObjectHeaderFlags::LOCKED` on `obj`.
 #[inline]
 pub(crate) unsafe fn unlock_container<T>(obj: *mut T) {
     unsafe { unlock_object(obj.cast::<u8>()) };
 }
 
-/// Increments `MapObject::epoch` (`Release`) and releases `ObjectHeaderFlags::LOCKED`.
 #[inline]
 pub(crate) unsafe fn unlock_map_bump_version(map: *mut MapObject) {
     unsafe {
@@ -345,8 +297,6 @@ pub(crate) unsafe fn unlock_map_bump_version(map: *mut MapObject) {
     }
 }
 
-/// Wait-free snapshot of `(len, storage)` from `ArrayObject` using ONE 128-bit
-/// relaxed load + Acquire fence (0 locks, 0 atomic writes).
 #[inline]
 pub(crate) unsafe fn snapshot_array_len_and_storage(
     arr: *const ArrayObject,
@@ -354,8 +304,6 @@ pub(crate) unsafe fn snapshot_array_len_and_storage(
     unsafe { bex2_scheduler::snapshot_array_len_and_storage(arr) }
 }
 
-/// Publishes `(len, storage)` to a locked `ArrayObject` in ONE 128-bit
-/// publication-safe store and dirties `arr`'s card for generational GC.
 #[inline]
 unsafe fn publish_array_len_and_storage(
     w: &OSWorker,
@@ -369,7 +317,6 @@ unsafe fn publish_array_len_and_storage(
     }
 }
 
-/// Atomically snapshots `(entries, index)` from `MapObject` in ONE 128-bit load + Acquire fence.
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) unsafe fn snapshot_map_backing(
@@ -384,8 +331,6 @@ pub(crate) unsafe fn snapshot_map_backing(
     (entries, index)
 }
 
-/// Atomically publishes `(entries, index)` to a locked `MapObject` in ONE 128-bit store
-/// and dirties `map`'s card for generational GC.
 #[inline]
 unsafe fn publish_map_backing(
     w: &OSWorker,
@@ -398,7 +343,6 @@ unsafe fn publish_map_backing(
     }
 }
 
-/// Lock-free view of a `BytesObject`'s backing byte slice as `&[AtomicU8]` (`&[]` when empty).
 #[inline]
 pub unsafe fn read_bytes_slice<'a>(val: Value) -> Option<&'a [AtomicU8]> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::Bytes) {
@@ -442,23 +386,16 @@ pub(crate) fn fnv1a_32_atomic(bytes: &[AtomicU8]) -> u32 {
     hash
 }
 
-// ============================================================================
-// String helpers (`SMOL_STRING`, `STRING`, `STRING_SLICE`)
-// ============================================================================
-
-/// Reads a `SMOL_STRING`, `STRING`, or `STRING_SLICE` value's UTF-8 byte slice.
 #[inline]
 pub unsafe fn read_string_bytes<'a>(val: Value) -> Option<&'a [u8]> {
     unsafe { bex2_heap::read_string_bytes(val) }
 }
 
-/// Reads a `SMOL_STRING`, `STRING`, or `STRING_SLICE` value as `&str`.
 #[inline]
 pub unsafe fn read_str<'a>(val: Value) -> Option<&'a str> {
     unsafe { bex2_heap::read_string_str(val) }
 }
 
-/// Helper to read a static `(ptr, len)` UTF-8 slice safely.
 #[inline]
 pub unsafe fn raw_str<'a>(ptr: *const u8, len: usize) -> &'a str {
     if len == 0 || ptr.is_null() {
@@ -551,8 +488,6 @@ mod type_algebra {
     static TYPE_ALGEBRA_HOOKS: std::sync::Mutex<Option<TypeAlgebraHooks>> =
         std::sync::Mutex::new(None);
 
-    /// Installs canonical `baml_type::normalize` hashing, equivalence, and
-    /// associated-type projection substitution hooks on wasm32.
     pub fn install_type_algebra_hooks() {
         fn hash(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
             let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
@@ -749,7 +684,6 @@ mod type_algebra {
 #[cfg(target_family = "wasm")]
 pub use type_algebra::install_type_algebra_hooks;
 
-/// Realizes a [`TyTemplate<TypeHead>`] by substituting `type_args`.
 pub(crate) fn substitute_template_ty(
     w: &OSWorker,
     tt: &TyTemplate<TypeHead>,
@@ -765,7 +699,6 @@ pub(crate) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 
     type_algebra::hash_canonical_ty(w, ty)
 }
 
-/// Canonical equivalence check for two [`RealizedTy<TypeHead>`] values.
 pub(crate) fn canonical_types_eq(
     w: &OSWorker,
     a: &RealizedTy<TypeHead>,
@@ -774,7 +707,6 @@ pub(crate) fn canonical_types_eq(
     type_algebra::canonical_types_eq(w, a, b)
 }
 
-/// Returns the method index of `"hash"` on `baml.ops.Equals`, if present.
 #[inline]
 pub(crate) fn find_equals_hash_method_idx(
     equals_iface: Option<ThinPtr<InterfaceObject>>,
@@ -824,7 +756,6 @@ pub(crate) unsafe fn hash_value_fast(w: &mut OSWorker, val: Value) -> Result<u32
     unsafe { hash_value_depth_fast(w, val, &mut active, 0) }
 }
 
-/// Computes a GC-stable non-zero 32-bit hash for a map key [`Value`] without hooks.
 pub unsafe fn hash_value(w: &mut OSWorker, val: Value) -> Result<u32, String> {
     match unsafe { hash_value_fast(w, val) } {
         Ok(h) => Ok(h),
@@ -1212,8 +1143,6 @@ pub(crate) const fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Concatenates two BAML strings into a newly allocated `SmallStringObject` (<= 29B)
-/// or `StringObject` (> 29B).
 fn check_wasm_string_budget(total: usize) {
     #[cfg(target_family = "wasm")]
     {
@@ -1261,8 +1190,6 @@ pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
     w.alloc_string_val(&combined)
 }
 
-/// Reads a `SMOL_STRING`, `STRING`, or `STRING_SLICE` value as `(&str, char_count)`,
-/// using the stored `char_len` for heap strings/slices and an ASCII fast path for `SmallString`.
 #[inline]
 unsafe fn read_str_and_char_len<'a>(val: Value) -> Option<(&'a str, usize)> {
     let layout = unsafe { value_layout(val) }?;
@@ -1292,7 +1219,6 @@ unsafe fn read_str_and_char_len<'a>(val: Value) -> Option<(&'a str, usize)> {
     }
 }
 
-/// Returns the UTF-8 character count of a BAML string.
 pub unsafe fn string_len(val: Value) -> i64 {
     let Some(layout) = (unsafe { value_layout(val) }) else {
         return 0;
@@ -1320,7 +1246,6 @@ pub unsafe fn string_len(val: Value) -> i64 {
     }
 }
 
-/// Returns the UTF-8 byte length of a BAML string.
 pub unsafe fn string_byte_len(val: Value) -> i64 {
     let Some(layout) = (unsafe { value_layout(val) }) else {
         return 0;
@@ -1367,7 +1292,6 @@ pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -
     let char_len = c_end - c_start;
 
     let (byte_start, byte_end) = if char_count == s.len() {
-        // Pure ASCII: 1 char == 1 byte, O(1) with zero UTF-8 scans.
         (c_start, c_end)
     } else if char_len == 0 {
         (0, 0)
@@ -1429,7 +1353,6 @@ pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -
     }
 }
 
-/// Splits a BAML string into an array of single-character `SmallStringObject`s in O(N).
 pub unsafe fn string_chars(w: &mut OSWorker, val: Value) -> Value {
     let str_ty = w.sentinels().string_type;
     let Some((_, char_count)) = (unsafe { read_str_and_char_len(val) }) else {
@@ -1488,7 +1411,6 @@ pub unsafe fn string_chars(w: &mut OSWorker, val: Value) -> Value {
     out
 }
 
-/// Compares two BAML strings for UTF-8 byte equality.
 pub unsafe fn string_eq(a: Value, b: Value) -> bool {
     match (unsafe { read_string_bytes(a) }, unsafe {
         read_string_bytes(b)
@@ -1523,7 +1445,6 @@ pub(crate) unsafe fn format_value_fast(
     }
 }
 
-/// Formats a non-hooked [`Value`] into a human-readable Rust `String`.
 pub unsafe fn format_value_to_string(worker: &mut OSWorker, val: Value) -> Option<String> {
     unsafe { format_value_fast(worker, val, false) }.ok()
 }
@@ -1545,8 +1466,6 @@ fn elide_format(depth: usize, budget: &mut FormatBudget) -> String {
     "<...>".to_string()
 }
 
-/// Qualified class display name for diagnostic error rendering (`pkg.ns.Name`,
-/// preserving `user.` and `baml.` prefixes identically to `bex_vm`).
 fn qualified_class_name(cls_ref: Ref<'_, ClassObject>) -> String {
     let pkg: Option<String> = cls_ref.package().and_then(|p| {
         let pkg_ref = unsafe { p.as_ref() };
@@ -2292,7 +2211,6 @@ pub(crate) unsafe fn format_value_depth(
             } else {
                 usize::MAX
             };
-            // Cap byte display independently of recursive container `budget.nodes`.
             let limit = bytes.len().min(FORMAT_MAX_NODES).min(byte_cap);
             let truncated = bytes.len() > limit;
             let mut rendered = String::with_capacity(limit * 4 + 2);
@@ -2328,7 +2246,6 @@ pub(crate) unsafe fn format_value_depth(
     }
 }
 
-/// Formats an `f64` matching `bex_vm_types::format_float` (preserves `.0` on integral values).
 #[inline]
 pub fn format_float(f: f64) -> String {
     if f.is_nan() {
@@ -2345,11 +2262,6 @@ pub fn format_float(f: f64) -> String {
     }
 }
 
-// ============================================================================
-// Array operations (Wait-Free Reads + Lock-Serialized Writes)
-// ============================================================================
-
-/// Wait-free lock-free `Acquire` load of an `ArrayObject` or `BytesObject`'s length.
 pub unsafe fn array_len(arr: Value) -> i64 {
     match unsafe { value_layout(arr) } {
         Some(ObjectLayout::Array) => {
@@ -2531,7 +2443,6 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
         #[allow(clippy::cast_possible_truncation)]
         let cap = unsafe { *st.as_ref().capacity() } as usize;
 
-        // Fast path: fits in existing storage.
         if len < cap {
             let v = w.get_root(r_val);
             let new_len = len + 1;
@@ -2553,7 +2464,6 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
         let r_new_storage =
             w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_storage.cast::<Object>()) });
 
-        // Re-acquire LOCKED on possibly GC-relocated ArrayObject.
         let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
         #[allow(clippy::cast_possible_truncation)]
         let cur_len = unsafe { (*obj).len as usize };
@@ -2562,7 +2472,6 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
         let cur_cap = unsafe { *cur_st.as_ref().capacity() } as usize;
 
         if cur_len < cur_cap {
-            // Another writer already grew the array; push into existing storage directly.
             let v = w.get_root(r_val);
             let new_len = cur_len + 1;
             let data = unsafe { array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>()) };
@@ -2576,7 +2485,6 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
         }
 
         if cur_len < desired_cap {
-            // Install our pre-allocated storage, copy elements, and publish atomically.
             let prealloc_raw = value_as_raw_ptr(w.get_root(r_new_storage));
             let prealloc = unsafe {
                 ThinPtr::<ArrayStorageObject>::from_addr(NonNull::new_unchecked(
@@ -2592,7 +2500,6 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
             return i64::try_from(cur_len + 1).unwrap_or(i64::MAX);
         }
 
-        // Another writer grew and filled beyond `desired_cap` while we allocated; retry.
         unsafe { unlock_container(obj) };
         w.pop_roots_to(r_new_storage);
     }
@@ -2703,7 +2610,6 @@ pub unsafe fn array_release_fields(w: &mut OSWorker, holder: Value) {
     }
 }
 
-/// Lock-serialized pop of the last element of `arr`, or `Value::NULL` if empty.
 pub unsafe fn array_pop(w: &mut OSWorker, arr: Value) -> Value {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         w.throw_panic(RtPanic::UserPanic("TypeError: expected array for pop"));
@@ -2756,7 +2662,6 @@ pub unsafe fn array_clear(w: &mut OSWorker, arr: Value) {
     w.pop_roots_to(mark);
 }
 
-/// Returns a new array containing elements `[start, end)` of `arr`.
 pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) -> Value {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         let unk_ty = w.sentinels().unknown_type;
@@ -2807,8 +2712,6 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
     out
 }
 
-/// Fast-path array join for elements without custom `ToString` hooks; bails with
-/// [`NeedsResumable`] on the first hooked element.
 pub(crate) unsafe fn array_join_fast(
     w: &mut OSWorker,
     arr: Value,
@@ -2849,12 +2752,10 @@ pub(crate) unsafe fn array_join_fast(
     Ok(w.alloc_string_val(&out))
 }
 
-/// Joins an array's elements into a string separated by `sep` (non-hooked fast path).
 pub unsafe fn array_join(w: &mut OSWorker, arr: Value, sep: Value) -> Value {
     unsafe { array_join_fast(w, arr, sep) }.unwrap_or(Value::NULL)
 }
 
-/// Returns a new array containing the elements of `arr` in reverse order.
 pub unsafe fn array_reverse(w: &mut OSWorker, arr: Value) -> Value {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         let unk_ty = w.sentinels().unknown_type;
@@ -2894,7 +2795,6 @@ pub unsafe fn array_reverse(w: &mut OSWorker, arr: Value) -> Value {
     out
 }
 
-/// Concatenates two arrays into a newly allocated `ArrayObject`.
 pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
     let mark = w.root_mark();
     let ra = w.push_root(a);
@@ -2960,10 +2860,6 @@ pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
     out
 }
 
-// ============================================================================
-// Map operations (Epoch Seqlock Reads + Lock-Serialized Writes)
-// ============================================================================
-
 /// Probes a **locked** `MapObject` for `key` with precomputed non-zero `hash`.
 ///
 /// - When `index` is `None` (small map `<= 8`), scans `hashes[0..used]` linearly and
@@ -2987,7 +2883,6 @@ pub(crate) unsafe fn map_probe_locked(
     let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
 
     let Some(index_ptr) = (unsafe { (*map).index }) else {
-        // Small map linear scan over `0..used`.
         let used = (unsafe { (*map).used } as usize).min(cap);
         for i in 0..used {
             let entry_hash =
@@ -3039,7 +2934,6 @@ pub(crate) unsafe fn map_probe_locked(
     }
 }
 
-/// Optimistic lock-free probe outcome inside a seqlock reader window.
 enum MapProbeOutcome {
     Found(Value),
     NotFound,
@@ -3060,7 +2954,6 @@ unsafe fn map_probe_seqlock_attempt(
     let len = unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) };
     let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
         as usize;
-    // Atomically snapshot `(entries, index)` together via 128-bit load + Acquire fence.
     let (entries_ptr, index_opt) = unsafe { snapshot_map_backing(map) };
 
     if len == 0 {
@@ -3082,7 +2975,6 @@ unsafe fn map_probe_seqlock_attempt(
     let records = unsafe { map_entries_records_ptr(entries_raw) };
     let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, entries_cap) };
 
-    // Small-map linear scan (`index == None`).
     let Some(index_ptr) = index_opt else {
         let limit = used.min(entries_cap);
         for i in 0..limit {
@@ -3101,7 +2993,6 @@ unsafe fn map_probe_seqlock_attempt(
         return MapProbeOutcome::NotFound;
     };
 
-    // Indexed open-addressed probing (`index == Some`).
     let index_raw = index_ptr.addr().as_ptr().cast::<u8>();
     #[allow(clippy::cast_possible_truncation)]
     let slot_count = unsafe {
@@ -3152,7 +3043,6 @@ unsafe fn map_probe_seqlock_attempt(
 /// Looks up a string key without the worker: no rooting, no allocation, and it
 /// never lets the collector run, not even while it waits for a writer.
 pub(crate) unsafe fn map_get_str(map: *mut MapObject, key: &str) -> Option<Value> {
-    // Enough for a writer that is already active to finish.
     const LOCK_FREE_TRIES: usize = 16;
 
     let hash = fnv1a_32(key.as_bytes());
@@ -3221,9 +3111,6 @@ pub(crate) unsafe fn map_entry_value_if_key_unchanged(
     }
 }
 
-/// Collects hash-matching `(entry_idx, bucket_opt, key_val)` candidates and the
-/// first available insert bucket while the caller holds `LOCKED` on `obj`.
-/// Returns `(candidates, first_insert_bucket, saved_epoch, saved_len, saved_used)`.
 #[allow(clippy::type_complexity)]
 pub(crate) unsafe fn map_collect_locked_candidates(
     obj: *mut MapObject,
@@ -3303,8 +3190,6 @@ pub(crate) unsafe fn map_collect_locked_candidates(
     )
 }
 
-/// Speculatively collects hash-matching `(entry_idx, entry_key, entry_val)` candidates inside a
-/// seqlock reader window for keys with custom `baml.ops.Equals` hooks.
 unsafe fn map_collect_seqlock_candidates(
     map: *const MapObject,
     hash: u32,
@@ -3385,8 +3270,6 @@ unsafe fn map_collect_seqlock_candidates(
     None
 }
 
-/// Consistent seqlock snapshot of all live `(key, value, hash)` entries in insertion order.
-/// Zero atomic writes on uncontended reads; safepoint-aware backoff on writer contention.
 pub(crate) unsafe fn snapshot_map_entries_rooted(
     w: &mut OSWorker,
     r_map: usize,
@@ -3409,8 +3292,6 @@ pub(crate) unsafe fn snapshot_map_entries_rooted(
     }
 }
 
-/// Collects a consistent seqlock snapshot of hash-matching `(entry_idx, key, val)` candidates
-/// for `r_map` without holding `LOCKED`, returning `(candidates, snapshot_epoch, len, used)`.
 #[allow(clippy::type_complexity)]
 pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
     worker: &mut OSWorker,
@@ -3508,7 +3389,6 @@ pub(crate) unsafe fn map_lookup_seqlock_fast(
     }
 }
 
-/// Returns the number of live entries in a `MapObject` (lock-free `Acquire` load).
 pub unsafe fn map_len(map: Value) -> i64 {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         return 0;
@@ -3518,7 +3398,6 @@ pub unsafe fn map_len(map: Value) -> i64 {
     i64::from(len)
 }
 
-/// Fast-path `map_has`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
 pub(crate) unsafe fn map_has_fast(
     w: &mut OSWorker,
     map: Value,
@@ -3603,7 +3482,6 @@ fn run_sync_map_op(
     res
 }
 
-/// Returns `true` if `map` contains `key` (non-hooked sync path).
 pub unsafe fn map_has(w: &mut OSWorker, map: Value, key: Value) -> bool {
     run_sync_map_op(
         w,
@@ -3617,7 +3495,6 @@ pub unsafe fn map_has(w: &mut OSWorker, map: Value, key: Value) -> bool {
     .unwrap_or(false)
 }
 
-/// Fast-path `map_get_or_null`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
 pub(crate) unsafe fn map_get_or_null_fast(
     w: &mut OSWorker,
     map: Value,
@@ -3648,7 +3525,6 @@ pub(crate) unsafe fn map_get_or_null_fast(
     res.map(|opt| opt.unwrap_or(Value::NULL))
 }
 
-/// Looks up `key` in `map`, returning `Value::NULL` if absent (non-hooked sync path).
 pub unsafe fn map_get_or_null(w: &mut OSWorker, map: Value, key: Value) -> Value {
     run_sync_map_op(
         w,
@@ -3660,8 +3536,6 @@ pub unsafe fn map_get_or_null(w: &mut OSWorker, map: Value, key: Value) -> Value
     )
 }
 
-/// Fast-path `map_get`; bails with [`NeedsResumable`] if hashing, equality, or missing-key
-/// formatting requires a custom BAML hook.
 pub(crate) unsafe fn map_get_fast(
     w: &mut OSWorker,
     map: Value,
@@ -3706,8 +3580,6 @@ pub(crate) unsafe fn map_get_fast(
     Ok(Value::NULL)
 }
 
-/// Looks up `key` in `map` via seqlock; throws an exception if absent, unhashable,
-/// or if `key` requires custom `Hash` / `Equals` / `ToString` hooks.
 pub unsafe fn map_get(w: &mut OSWorker, map: Value, key: Value) -> Value {
     run_sync_map_op(
         w,
@@ -3719,8 +3591,6 @@ pub unsafe fn map_get(w: &mut OSWorker, map: Value, key: Value) -> Value {
     )
 }
 
-/// Copies live entries from locked `map` into freshly pre-allocated `(new_entries, new_index)`
-/// and installs them on `map` atomically (while caller holds `LOCKED`).
 unsafe fn map_install_rehashed_locked(
     w: &OSWorker,
     map: *mut MapObject,
@@ -3779,7 +3649,6 @@ unsafe fn map_install_rehashed_locked(
             }
         }
 
-        // Publish `(new_entries, new_index)` atomically in ONE 128-bit publication-safe store.
         publish_map_backing(w, map, new_entries, new_index);
         #[allow(clippy::cast_possible_truncation)]
         let mask_u32 = mask_usize as u32;
@@ -3790,7 +3659,6 @@ unsafe fn map_install_rehashed_locked(
     }
 }
 
-/// Returns the backing entries capacity of a locked `MapObject`.
 #[inline]
 pub(crate) unsafe fn map_capacity_locked(obj: *const MapObject) -> usize {
     #[allow(clippy::cast_possible_truncation)]
@@ -3948,10 +3816,6 @@ pub(crate) unsafe fn map_insert_new_locked(
     Ok(())
 }
 
-/// Applies a `set` (`NB-34`: returning the previous `Value` or `Value::NULL`) on locked `obj`.
-/// Returns `Ok(prev)`, `Err(Some(next_cap))` when caller should call `map_rehash_locked` and
-/// retry, or `Err(None)` on panic. Always unlocks `obj` on `Ok` or `Err(None)` (caller passes
-/// `obj` directly to `map_rehash_locked` on `Err(Some(next_cap))`).
 #[cfg(stackless)]
 fn hash_lean_host_key(val: Value) -> u32 {
     if val.is_null() {
@@ -4138,7 +4002,6 @@ pub(crate) unsafe fn map_finish_set_locked(
     }
 }
 
-/// Applies a `remove` on locked `obj` and unlocks `obj`, returning removed `Value` or `Value::NULL`.
 pub(crate) unsafe fn map_finish_remove_locked(
     w: &OSWorker,
     obj: *mut MapObject,
@@ -4204,8 +4067,6 @@ pub(crate) unsafe fn map_finish_get_or_insert_locked(
     }
 }
 
-/// Inserts a known-unique `(key, val)` with precomputed non-zero `hash` into `r_map`
-/// without invoking any BAML hooks (used by `deep_copy` for `MapObject`).
 unsafe fn map_insert_unique_with_hash(
     w: &mut OSWorker,
     r_map: usize,
@@ -4246,8 +4107,6 @@ unsafe fn map_insert_unique_with_hash(
     }
 }
 
-/// Fast-path `map_set` returning the previous `Value` (or `Value::NULL`, `NB-34`).
-/// Bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
 pub(crate) unsafe fn map_set_fast(
     w: &mut OSWorker,
     map: Value,
@@ -4314,7 +4173,6 @@ pub(crate) unsafe fn map_set_fast(
     }
 }
 
-/// Inserts or updates `(key, val)` in `map` while preserving insertion order (non-hooked sync path).
 pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
     let _ = run_sync_map_op(
         w,
@@ -4326,7 +4184,6 @@ pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
     );
 }
 
-/// Fast-path `map_remove`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
 pub(crate) unsafe fn map_remove_fast(
     w: &mut OSWorker,
     map: Value,
@@ -4375,7 +4232,6 @@ pub(crate) unsafe fn map_remove_fast(
     Ok(removed)
 }
 
-/// Removes `key` from `map`, returning the removed value or `Value::NULL` if absent (non-hooked sync path).
 pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
     run_sync_map_op(
         w,
@@ -4387,11 +4243,6 @@ pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
     )
 }
 
-/// Returns an `ArrayObject` containing all live keys in insertion order.
-///
-/// Pre-allocates the output array outside the lock, then takes a consistent
-/// snapshot under a brief lock critical section (retrying if the map grew
-/// concurrently between pre-allocation and lock acquisition).
 pub unsafe fn map_keys(w: &mut OSWorker, map: Value) -> Value {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         let unk_ty = w.sentinels().unknown_type;
@@ -4456,11 +4307,6 @@ pub unsafe fn map_keys(w: &mut OSWorker, map: Value) -> Value {
     }
 }
 
-/// Returns an `ArrayObject` containing all live values in insertion order.
-///
-/// Pre-allocates the output array outside the lock, then takes a consistent
-/// snapshot under a brief lock critical section (retrying if the map grew
-/// concurrently between pre-allocation and lock acquisition).
 pub unsafe fn map_values(w: &mut OSWorker, map: Value) -> Value {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         let unk_ty = w.sentinels().unknown_type;
@@ -4525,11 +4371,6 @@ pub unsafe fn map_values(w: &mut OSWorker, map: Value) -> Value {
     }
 }
 
-// ============================================================================
-// Structural Equality & Runtime Type Tests
-// ============================================================================
-
-/// Mode controlling how [`value_eq_core`] handles `ObjectLayout::Map` and GC rooting.
 enum MapEqMode<'a> {
     /// Non-GC mode for `map_probe_locked` / `map_probe_seqlock_attempt`:
     /// bails with [`NeedsResumable`] on `Map`, custom `Equals` hooks, or deep recursion.
@@ -4537,8 +4378,6 @@ enum MapEqMode<'a> {
         w: &'a OSWorker,
         active: &'a mut Vec<(u64, u64)>,
     },
-    /// GC-safe mode for `value_eq_depth_fast` / `EqDriver`:
-    /// snapshots maps via [`snapshot_map_entries_rooted`] and tracks rooted `(rl, rr)` pairs.
     WithWorker {
         w: &'a mut OSWorker,
         active: &'a mut Vec<(usize, usize)>,
@@ -4565,7 +4404,6 @@ impl MapEqMode<'_> {
     }
 }
 
-/// Compares `0..type_args` `TypeObject` slots of two `InstanceObject`s of the same class.
 unsafe fn instance_type_args_eq(
     w: &OSWorker,
     la_raw: *mut u8,
@@ -4597,8 +4435,6 @@ unsafe fn instance_type_args_eq(
     true
 }
 
-/// Compares `ThinPtr<TypeObject>` type-arg slices (used by `RustInstanceObject`,
-/// `RealizedFunctionObject`, and `BoundMethodObject`).
 unsafe fn type_ptr_slice_eq(
     w: &OSWorker,
     sa: &[ThinPtr<TypeObject>],
@@ -4625,8 +4461,6 @@ unsafe fn type_ptr_slice_eq(
 /// finish in O(V + E) instead of O(2^N)).
 const FAST_EQ_MAX_STEPS: usize = 4096;
 
-/// Non-GC structural equality for map probes; bails with [`NeedsResumable`] on
-/// custom `Equals` hooks, nested `Map` keys, or recursion deeper than [`MAX_RECURSION_DEPTH`].
 #[inline]
 unsafe fn value_eq_no_gc(w: &OSWorker, lhs: Value, rhs: Value) -> Result<bool, NeedsResumable> {
     let mut active = Vec::new();
@@ -4638,8 +4472,6 @@ unsafe fn value_eq_no_gc(w: &OSWorker, lhs: Value, rhs: Value) -> Result<bool, N
     unsafe { value_eq_core(&mut mode, lhs, rhs, 0, &mut steps) }
 }
 
-/// Fast-path structural equality between two BAML [`Value`]s; bails with
-/// [`NeedsResumable`] on custom `Equals`/`Hash` hooks or recursion deeper than [`MAX_RECURSION_DEPTH`].
 pub(crate) unsafe fn value_eq_fast(
     w: &mut OSWorker,
     lhs: Value,
@@ -4649,11 +4481,6 @@ pub(crate) unsafe fn value_eq_fast(
     unsafe { value_eq_depth_fast(w, lhs, rhs, 0, &mut active) }
 }
 
-/// Structural equality between two BAML [`Value`]s (non-hooked sync path).
-///
-/// Falls back to `value_eq_sync_fallback` when the fast-path recursion or step
-/// budget is exhausted so hook-free deep/large/DAG values always return their
-/// exact structural equality.
 pub unsafe fn value_eq(w: &mut OSWorker, lhs: Value, rhs: Value) -> bool {
     let mark = w.root_mark();
     let r_l = w.push_root(lhs);
@@ -4755,7 +4582,6 @@ unsafe fn value_eq_core(
     if ll != rl {
         return Ok(false);
     }
-    // Pointer-identity short-circuit precedes custom `Equals` hooks (NB-26).
     let lp = value_raw_payload(lhs);
     let rp = value_raw_payload(rhs);
     if lp == rp {
@@ -5248,7 +5074,6 @@ unsafe fn value_eq_maps(
     res
 }
 
-/// Checks whether `val` satisfies `ty` at runtime (BAML `is` operator).
 pub unsafe fn is_type(w: &mut OSWorker, val: Value, ty: *const TypeObject) -> bool {
     if ty.is_null() {
         return false;
@@ -5325,14 +5150,6 @@ fn fast_type_ptr_matches_realized(
     None
 }
 
-/// Runtime `val is ty` membership test.
-///
-/// Mirrors `bex_vm::type_match::value_is_member`: zero-allocation fast paths for
-/// primitives, non-generic nominals, and sentinel-typed classes/lists/maps; EVERY
-/// remaining compound/generic/container/interface/union/literal/alias test delegates
-/// to the single canonical algebra (`baml_type::normalize::TypeContext::is_subtype`
-/// via `reflect::value_fits_ty`), ensuring invariant lists/maps/tuples/generics and
-/// exact union/alias absorption.
 pub(crate) unsafe fn is_type_realized(
     w: &mut OSWorker,
     val: Value,
@@ -5468,12 +5285,6 @@ pub(crate) unsafe fn is_type_realized(
     }
 }
 
-// ============================================================================
-// Open-World Virtual Dispatch
-// ============================================================================
-
-/// Finds the first [`ImplRuleObject`] in `iface` matching `val` (0 interface type args)
-/// through the single canonical `crate::reflect::type_context::RuntimeTypeContext`.
 pub unsafe fn resolve_interface_rule(
     w: &OSWorker,
     val: Value,
@@ -5492,9 +5303,6 @@ unsafe fn type_obj_val(ptr: ThinPtr<TypeObject>) -> Value {
     unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) }
 }
 
-/// Returns a permanently-live sentinel `TypeObject` value for primitive receivers
-/// (`null`, `bool`, `int`, `float`, `string`, `uint8array`, `bigint`, `type`) without
-/// cloning or heap allocation.
 #[inline]
 unsafe fn sentinel_type_val_for_value(
     sentinels: &bex2_heap::Sentinels,
@@ -5523,8 +5331,6 @@ unsafe fn sentinel_type_val_for_value(
     }
 }
 
-/// Returns a permanently-live sentinel `TypeObject` pointer for primitive or `Unknown`
-/// `RealizedTy`s so dynamic `alloc_type` is avoided even on compound fallback bindings.
 #[inline]
 pub(crate) fn sentinel_type_ptr_for_realized(
     sentinels: &bex2_heap::Sentinels,
@@ -5777,7 +5583,6 @@ unsafe fn fill_default_method_frame_args(
     if out_type_args.is_null() {
         return;
     }
-    // Fast path: primitive receiver or sentinel `RealizedTy` (zero allocs).
     let sentinel_val =
         unsafe { sentinel_type_val_for_value(w.sentinels(), receiver) }.or_else(|| {
             sentinel_type_ptr_for_realized(w.sentinels(), &self_ty)
@@ -5804,8 +5609,6 @@ unsafe fn fill_default_method_frame_args(
     unsafe { write_out(out_n_frame, n_frame) };
 }
 
-/// Attempts the zero-allocation direct `TypeObject` binding path for an impl
-/// method whose `m.frame` consists purely of `TyTemplate::TypeArgRef(slot)`.
 #[allow(clippy::too_many_arguments)]
 unsafe fn try_fill_direct_impl_frame_args(
     sentinels: &bex2_heap::Sentinels,
@@ -6152,10 +5955,7 @@ unsafe fn virtual_cache_key(
 /// Stands for an array receiver in a virtual-call cache key, where a class
 /// receiver has its class's address (never this small).
 const ARRAY_RECEIVER: usize = 1;
-/// Stands for a map receiver in a virtual-call cache key.
 const MAP_RECEIVER: usize = 2;
-/// Stands for a primitive receiver in a virtual-call cache key; the next word
-/// is its sentinel type object.
 const PRIMITIVE_RECEIVER: usize = 3;
 
 #[allow(clippy::too_many_arguments)]
@@ -6299,7 +6099,6 @@ unsafe fn resolve_virtual_uncached(
     ptr::null()
 }
 
-/// Reads an interface field from `receiver` via `iface`'s rule `field_links`.
 unsafe fn resolve_virtual_field_slot(
     w: &mut OSWorker,
     receiver: Value,
@@ -6390,7 +6189,6 @@ pub unsafe fn virtual_field_get(
     unsafe { (*instance_slots_ptr(raw).add(slot_idx)).get_relaxed() }
 }
 
-/// Writes an interface field on `receiver` via `iface`'s rule `field_links`.
 pub unsafe fn virtual_field_set(
     w: &mut OSWorker,
     receiver: Value,
@@ -6412,11 +6210,6 @@ pub unsafe fn virtual_field_set(
     );
 }
 
-// ============================================================================
-// Cross-Platform C-ABI Exports (scalar `(hdr, pay)` inputs + `out: *mut Value`)
-// ============================================================================
-
-/// Concatenates two BAML strings into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_concat(
     worker: *mut OSWorker,
@@ -6436,7 +6229,6 @@ pub unsafe extern "C" fn baml_rt_string_concat(
     unsafe { write_out(out, val) };
 }
 
-/// Concatenates `count` string `Value`s from `parts` in a single allocation, writing the result to `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_concat_many(
     worker: *mut OSWorker,
@@ -6477,19 +6269,16 @@ pub unsafe extern "C" fn baml_rt_string_concat_many(
     unsafe { write_out(out, val) };
 }
 
-/// Returns the UTF-8 character count of a BAML string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_len(val_hdr: u64, val_pay: u64) -> i64 {
     unsafe { string_len(value_from_parts(val_hdr, val_pay)) }
 }
 
-/// Returns the UTF-8 byte length of a BAML string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_byte_len(val_hdr: u64, val_pay: u64) -> i64 {
     unsafe { string_byte_len(value_from_parts(val_hdr, val_pay)) }
 }
 
-/// Slices a BAML string by UTF-8 character indices `[start, end)` into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_slice(
     worker: *mut OSWorker,
@@ -6503,7 +6292,6 @@ pub unsafe extern "C" fn baml_rt_string_slice(
     unsafe { write_out(out, val) };
 }
 
-/// Splits a BAML string into an array of single-character strings into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_chars(
     worker: *mut OSWorker,
@@ -6515,7 +6303,6 @@ pub unsafe extern "C" fn baml_rt_string_chars(
     unsafe { write_out(out, val) };
 }
 
-/// Compares two BAML strings for UTF-8 byte equality.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_eq(a_hdr: u64, a_pay: u64, b_hdr: u64, b_pay: u64) -> bool {
     unsafe {
@@ -6526,7 +6313,6 @@ pub unsafe extern "C" fn baml_rt_string_eq(a_hdr: u64, a_pay: u64, b_hdr: u64, b
     }
 }
 
-/// Lexicographically compares two BAML strings, returning `-1` (`a < b`), `0` (`==`), or `1` (`>`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_cmp(a_hdr: u64, a_pay: u64, b_hdr: u64, b_pay: u64) -> i64 {
     let sa = unsafe { read_str(value_from_parts(a_hdr, a_pay)) }.unwrap_or("");
@@ -6538,13 +6324,11 @@ pub unsafe extern "C" fn baml_rt_string_cmp(a_hdr: u64, a_pay: u64, b_hdr: u64, 
     }
 }
 
-/// Returns the length of an `ArrayObject`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_len(arr_hdr: u64, arr_pay: u64) -> i64 {
     unsafe { array_len(value_from_parts(arr_hdr, arr_pay)) }
 }
 
-/// Wait-free bounds-checked array read into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_get(
     worker: *mut OSWorker,
@@ -6557,7 +6341,6 @@ pub unsafe extern "C" fn baml_rt_array_get(
     unsafe { write_out(out, val) };
 }
 
-/// Bounds-checked array write.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_set(
     worker: *mut OSWorker,
@@ -6577,7 +6360,6 @@ pub unsafe extern "C" fn baml_rt_array_set(
     }
 }
 
-/// Appends a value to an array and returns the new length computed under `LOCKED`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_push(
     worker: *mut OSWorker,
@@ -6687,7 +6469,6 @@ pub unsafe extern "C" fn baml_rt_task_stack(
     unsafe { write_out(out, val) };
 }
 
-/// Pops the last element of an array into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_pop(
     worker: *mut OSWorker,
@@ -6699,7 +6480,6 @@ pub unsafe extern "C" fn baml_rt_array_pop(
     unsafe { write_out(out, val) };
 }
 
-/// Clears all elements from an array (`len = 0`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_clear(worker: *mut OSWorker, arr_hdr: u64, arr_pay: u64) {
     unsafe {
@@ -6707,7 +6487,6 @@ pub unsafe extern "C" fn baml_rt_array_clear(worker: *mut OSWorker, arr_hdr: u64
     }
 }
 
-/// Slices an array into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_slice(
     worker: *mut OSWorker,
@@ -6721,7 +6500,6 @@ pub unsafe extern "C" fn baml_rt_array_slice(
     unsafe { write_out(out, val) };
 }
 
-/// Reverses an array into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_reverse(
     worker: *mut OSWorker,
@@ -6733,7 +6511,6 @@ pub unsafe extern "C" fn baml_rt_array_reverse(
     unsafe { write_out(out, val) };
 }
 
-/// Concatenates two arrays into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_concat(
     worker: *mut OSWorker,
@@ -6753,11 +6530,6 @@ pub unsafe extern "C" fn baml_rt_array_concat(
     unsafe { write_out(out, val) };
 }
 
-/// Full BAML truthiness matching `bex_vm::BexVm::is_truthy`:
-/// - Falsy: `false`, `null`, `omitted`, `0`, `0n`, `±0.0`, empty string, empty array,
-///   empty map, empty `uint8array`.
-/// - Truthy: everything else (including `NaN`, instances, enum variants, tuples,
-///   closures, futures, and non-empty strings/collections).
 pub unsafe fn is_truthy(mut val: Value) -> bool {
     for _ in 0..MAX_RECURSION_DEPTH {
         if val.is_null() || val.is_omitted() {
@@ -6814,7 +6586,6 @@ pub unsafe extern "C" fn baml_rt_is_truthy(val_hdr: u64, val_pay: u64) -> u8 {
     u8::from(unsafe { is_truthy(value_from_parts(val_hdr, val_pay)) })
 }
 
-/// Runtime type test (`x is T`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_is_type(
     worker: *mut OSWorker,
@@ -6858,7 +6629,6 @@ pub unsafe extern "C" fn baml_rt_virtual_resolve(
     }
 }
 
-/// Reads an interface field from `receiver` into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_virtual_field_get(
     worker: *mut OSWorker,
@@ -6884,7 +6654,6 @@ pub unsafe extern "C" fn baml_rt_virtual_field_get(
     unsafe { write_out(out, val) };
 }
 
-/// Writes an interface field on `receiver`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_virtual_field_set(
     worker: *mut OSWorker,
@@ -6911,10 +6680,6 @@ pub unsafe extern "C" fn baml_rt_virtual_field_set(
     }
 }
 
-// ============================================================================
-// Exceptions, Traps & Error Context Formatting
-// ============================================================================
-
 /// Raises `val` as a new pending exception on `worker` with an eagerly allocated
 /// `baml.errors.Context` (retargeting any active `preserve_error_context` transfer
 /// or chaining onto `worker.ext.handling_ctx`).
@@ -6923,7 +6688,6 @@ pub unsafe extern "C" fn baml_rt_throw(worker: *mut OSWorker, val_hdr: u64, val_
     unsafe { (*worker).raise_exception(value_from_parts(val_hdr, val_pay)) };
 }
 
-/// Rethrows `val` with its existing `baml.errors.Context`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_rethrow(
     worker: *mut OSWorker,
@@ -6940,7 +6704,6 @@ pub unsafe extern "C" fn baml_rt_rethrow(
     }
 }
 
-/// Cold trap handler for Cranelift-compiled code.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_trap(worker: *mut OSWorker, trap_code: u8, arg0: i64, arg1: i64) {
     let w = unsafe { &mut *worker };
@@ -6966,7 +6729,6 @@ pub unsafe extern "C" fn baml_rt_trap(worker: *mut OSWorker, trap_code: u8, arg0
     }
 }
 
-/// Reads field slot `field_idx` of an `InstanceObject` if present.
 #[inline]
 pub(crate) unsafe fn read_inst_slot(val: Value, field_idx: usize) -> Option<Value> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::Instance) {
@@ -6982,7 +6744,6 @@ pub(crate) unsafe fn read_inst_slot(val: Value, field_idx: usize) -> Option<Valu
     Some(unsafe { (*instance_slots_ptr(raw).add(base + field_idx)).get_relaxed() })
 }
 
-/// Formats a `baml.errors.StackTrace` instance matching VM `format_traceback`.
 pub(crate) unsafe fn format_stack_trace_value(trace_val: Value) -> String {
     use std::fmt::Write as _;
     let Some(frames_val) = (unsafe { read_inst_slot(trace_val, 0) }) else {
@@ -7017,7 +6778,6 @@ pub(crate) unsafe fn format_stack_trace_value(trace_val: Value) -> String {
     out.trim_end().to_string()
 }
 
-/// `baml.errors.StackTrace._to_string_impl(self) -> string` (`FallibleHeapOp::StackTraceToString`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_stack_trace_to_string(
     worker: *mut OSWorker,
@@ -7031,17 +6791,11 @@ pub unsafe extern "C" fn baml_rt_stack_trace_to_string(
     unsafe { write_out(out, res) };
 }
 
-/// IEEE-754 floating-point remainder (`a % b`).
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_rt_fmod(a: f64, b: f64) -> f64 {
     a % b
 }
 
-// ============================================================================
-// BigInt Arithmetic & Conversion Natives (Two's-Complement `BigIntObject`)
-// ============================================================================
-
-/// Reads a `BIGINT` (or `INT`) [`Value`] into a `num_bigint::BigInt`.
 pub unsafe fn bigint_to_num(val: Value) -> BigInt {
     if let Some(i) = val.as_int() {
         return BigInt::from(i);
@@ -7062,8 +6816,6 @@ pub unsafe fn bigint_to_num(val: Value) -> BigInt {
     }
 }
 
-/// Reads the canonical signed two's-complement little-endian `u64` limbs of a `BigInt`
-/// (or `int`) [`Value`] without allocating.
 #[inline]
 unsafe fn bigint_canonical_limbs(val: Value, scratch: &mut [u64; 1]) -> &[u64] {
     if let Some(i) = val.as_int() {
@@ -7093,7 +6845,6 @@ unsafe fn bigint_canonical_limbs(val: Value, scratch: &mut [u64; 1]) -> &[u64] {
     &scratch[..]
 }
 
-/// Returns `Some(i64)` if `val` is an `int` or a 1-limb `BigIntObject`.
 #[inline]
 unsafe fn bigint_as_i64(val: Value) -> Option<i64> {
     let mut scratch = [0u64; 1];
@@ -7101,7 +6852,6 @@ unsafe fn bigint_as_i64(val: Value) -> Option<i64> {
     (limbs.len() == 1).then(|| limbs[0].cast_signed())
 }
 
-/// Allocates a canonical two's-complement [`BigIntObject`] from a `num_bigint::BigInt`.
 pub fn alloc_num_bigint(w: &mut OSWorker, v: &BigInt) -> Value {
     if let Ok(n) = i128::try_from(v) {
         return w.alloc_bigint_i128_val(n);
@@ -7134,8 +6884,6 @@ pub fn alloc_num_bigint(w: &mut OSWorker, v: &BigInt) -> Value {
     w.alloc_bigint_val(&limbs)
 }
 
-/// Evaluates a `BigInt` binary arithmetic/bitwise op with a zero-alloc 1-limb `i128` fast path.
-/// Shared by `baml_rt_bigint_binop` and `dispatch_binary_op_fast`.
 pub(crate) unsafe fn eval_bigint_op(
     w: &mut OSWorker,
     op: BigintOp,
@@ -7306,7 +7054,6 @@ pub(crate) unsafe fn eval_bigint_op(
     alloc_num_bigint(w, &res)
 }
 
-/// Compares two `BIGINT` values for exact equality.
 pub(crate) unsafe fn bigint_eq(a: Value, b: Value) -> bool {
     let pa = value_as_raw_ptr(a);
     let pb = value_as_raw_ptr(b);
@@ -7330,7 +7077,6 @@ pub(crate) unsafe fn bigint_eq(a: Value, b: Value) -> bool {
     unsafe { bigint_to_num(a) == bigint_to_num(b) }
 }
 
-/// Allocates a `BigIntObject` from a signed 64-bit integer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bigint_from_i64(worker: *mut OSWorker, n: i64, out: *mut Value) {
     let w = unsafe { &mut *worker };
@@ -7338,7 +7084,6 @@ pub unsafe extern "C" fn baml_rt_bigint_from_i64(worker: *mut OSWorker, n: i64, 
     unsafe { write_out(out, val) };
 }
 
-/// Allocates a `BigIntObject` from signed two's-complement little-endian bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bigint_from_le_bytes(
     worker: *mut OSWorker,
@@ -7356,7 +7101,6 @@ pub unsafe extern "C" fn baml_rt_bigint_from_le_bytes(
     unsafe { write_out(out, val) };
 }
 
-/// Evaluates a `BigInt` binary arithmetic/bitwise op via [`BigintOp`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bigint_binop(
     worker: *mut OSWorker,
@@ -7379,7 +7123,6 @@ pub unsafe extern "C" fn baml_rt_bigint_binop(
     unsafe { write_out(out, val) };
 }
 
-/// Compares two `BigInt` values without allocating, returning `-1` (`lhs < rhs`), `0` (`==`), or `1` (`>`).
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_rt_bigint_cmp(
     lhs_hdr: u64,
@@ -7410,7 +7153,6 @@ pub extern "C" fn baml_rt_bigint_cmp(
     0
 }
 
-/// Negates a `BigInt` value (`-x`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bigint_neg(
     worker: *mut OSWorker,
@@ -7429,11 +7171,6 @@ pub unsafe extern "C" fn baml_rt_bigint_neg(
     unsafe { write_out(out, res) };
 }
 
-// ============================================================================
-// Uint8Array (`BytesObject`) & UTF-8 String Conversion Helpers
-// ============================================================================
-
-/// Allocates a non-moving [`BytesObject`] copying `len` bytes from `ptr`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_from_raw(
     worker: *mut OSWorker,
@@ -7451,7 +7188,6 @@ pub unsafe extern "C" fn baml_rt_bytes_from_raw(
     unsafe { write_out(out, res) };
 }
 
-/// Allocates a zero-filled non-moving [`BytesObject`] of `size` bytes (`uint8array.zeroes`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_zeroes(worker: *mut OSWorker, size: i64, out: *mut Value) {
     let w = unsafe { &mut *worker };
@@ -7474,7 +7210,6 @@ pub unsafe extern "C" fn baml_rt_bytes_zeroes(worker: *mut OSWorker, size: i64, 
     unsafe { write_out(out, res) };
 }
 
-/// Concatenates two [`BytesObject`]s (`a.concat(b)`), returning a new non-moving [`BytesObject`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_concat(
     worker: *mut OSWorker,
@@ -7497,7 +7232,6 @@ pub unsafe extern "C" fn baml_rt_bytes_concat(
     unsafe { write_out(out, res) };
 }
 
-/// Clamps a signed slice index against `len` (Python/JS/BAML negative-index semantics).
 #[inline]
 fn clamp_slice_index(idx: i64, len: usize) -> usize {
     let len_i128 = len as i128;
@@ -7512,7 +7246,6 @@ fn clamp_slice_index(idx: i64, len: usize) -> usize {
     }
 }
 
-/// Returns a newly allocated [`BytesObject`] containing bytes `[start, end)` (`b.slice(start, end)`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_slice(
     worker: *mut OSWorker,
@@ -7537,7 +7270,6 @@ pub unsafe extern "C" fn baml_rt_bytes_slice(
     unsafe { write_out(out, res) };
 }
 
-/// Converts a BAML `string` (`SMOL_STRING | STRING | STRING_SLICE`) into a [`BytesObject`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_to_utf8(
     worker: *mut OSWorker,
@@ -7553,7 +7285,6 @@ pub unsafe extern "C" fn baml_rt_string_to_utf8(
     unsafe { write_out(out, res) };
 }
 
-/// Decodes a [`BytesObject`] into a BAML `string`, throwing if the bytes are not valid UTF-8.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_from_utf8(
     worker: *mut OSWorker,
@@ -7575,8 +7306,6 @@ pub unsafe extern "C" fn baml_rt_string_from_utf8(
     unsafe { write_out(out, res) };
 }
 
-/// Lossily decodes a [`BytesObject`] into a BAML `string` (`Uint8Array.to_string`),
-/// replacing each invalid UTF-8 sequence with U+FFFD (`\u{FFFD}`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_to_string_lossy(
     worker: *mut OSWorker,
@@ -7592,11 +7321,6 @@ pub unsafe extern "C" fn baml_rt_bytes_to_string_lossy(
     unsafe { write_out(out, res) };
 }
 
-// ============================================================================
-// Extended Container, Bytes & Deep-Copy HeapOp Helpers (Design B2)
-// ============================================================================
-
-/// Resolves an insertion index in the closed range `[-len, len]`.
 #[inline]
 fn resolve_insert_index(len: usize, index: i64) -> Option<usize> {
     if index >= 0 {
@@ -7610,8 +7334,6 @@ fn resolve_insert_index(len: usize, index: i64) -> Option<usize> {
     }
 }
 
-/// Allocates a new array of `len` elements, each holding `value`, with element type `elem_ty`.
-/// Zero or negative `len` returns an empty typed array (`NB-20`, `NB-41`).
 pub unsafe fn array_filled(
     w: &mut OSWorker,
     len: i64,
@@ -7640,13 +7362,10 @@ pub unsafe fn array_filled(
     arr_val
 }
 
-/// Lock-serialized removal of the element at `index` (negative counts from end),
-/// shifting later elements left by 1. Returns `Value::NULL` if out of bounds.
 pub unsafe fn array_remove_at(w: &mut OSWorker, arr: Value, index: i64) -> Value {
     unsafe { array_try_remove_at(w, arr, index) }.unwrap_or(Value::NULL)
 }
 
-/// [`array_remove_at`] that returns `None` if `index` is out of bounds.
 pub(crate) unsafe fn array_try_remove_at(
     w: &mut OSWorker,
     arr: Value,
@@ -7685,8 +7404,6 @@ pub(crate) unsafe fn array_try_remove_at(
     Some(removed)
 }
 
-/// Lock-serialized insertion of `item` at `index` in `[-len, len]`, returning
-/// the new length. Throws `baml.errors.InvalidArgument` if `index` is out of range.
 pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64) -> i64 {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         w.throw_error(RtError::InvalidArgument("Array.insert: expected array"));
@@ -7704,8 +7421,6 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
     }
 }
 
-/// [`array_insert`] for an `arr` that is known to be an array. Returns the new
-/// length, or the current one as an error if `index` is out of range.
 pub(crate) unsafe fn array_try_insert(
     w: &mut OSWorker,
     arr: Value,
@@ -7819,9 +7534,6 @@ pub(crate) unsafe fn array_try_insert(
     }
 }
 
-/// Lock-serialized splice replacing `[start, start + count)` in `arr` with the
-/// elements of `replace`. Throws `baml.errors.InvalidArgument` if `start` is
-/// outside `[-len, len]` or if `count < 0`.
 pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64, replace: Value) {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         w.throw_error(RtError::InvalidArgument("Array.splice: expected array"));
@@ -7987,7 +7699,6 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
     }
 }
 
-/// Lock-serialized clear of a `MapObject` (`len = 0, used = 0, entries = empty_map_entries, index = None`).
 pub unsafe fn map_clear(w: &mut OSWorker, map: Value) {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         return;
@@ -8007,9 +7718,6 @@ pub unsafe fn map_clear(w: &mut OSWorker, map: Value) {
     w.pop_roots_to(mark);
 }
 
-/// Returns `(K[], V[])`: every live key and every live value of `map` in
-/// insertion order, from one consistent snapshot, so the key at an index is
-/// the key of the value there.
 pub unsafe fn map_entries(w: &mut OSWorker, map: Value) -> Value {
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -8118,10 +7826,6 @@ unsafe fn map_entry_at_seqlock_attempt(map: *const MapObject, target: usize) -> 
     MapEntryAtOutcome::Retry
 }
 
-/// Returns the `index`-th live `(key, value)` pair as a typed 2-tuple (`(K, V)`),
-/// or `Value::NULL` if `index` is negative or past the end.
-///
-/// Lock-free seqlock with an O(1) direct-index fast path when `used == len` (`NB-126`, `NB-41`).
 pub unsafe fn map_entry_at(w: &mut OSWorker, map: Value, index: i64) -> Value {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) || index < 0 {
         return Value::NULL;
@@ -8175,7 +7879,6 @@ pub unsafe fn map_entry_at(w: &mut OSWorker, map: Value, index: i64) -> Value {
     res
 }
 
-/// Fast-path `map_get_or_insert`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
 pub(crate) unsafe fn map_get_or_insert_fast(
     w: &mut OSWorker,
     map: Value,
@@ -8246,7 +7949,6 @@ pub(crate) unsafe fn map_get_or_insert_fast(
     }
 }
 
-/// Returns the existing value for `key` if present, or inserts `(key, default)` (non-hooked sync path).
 pub unsafe fn map_get_or_insert(w: &mut OSWorker, map: Value, key: Value, default: Value) -> Value {
     run_sync_map_op(
         w,
@@ -8258,7 +7960,6 @@ pub unsafe fn map_get_or_insert(w: &mut OSWorker, map: Value, key: Value, defaul
     )
 }
 
-/// Lock-serialized ascending in-place sort of a [`BytesObject`] (`uint8array.sort()`).
 pub unsafe fn bytes_sort(w: &mut OSWorker, bytes_val: Value) {
     if unsafe { value_layout(bytes_val) } != Some(ObjectLayout::Bytes) {
         return;
@@ -8405,9 +8106,7 @@ struct DeepCopyState {
 /// every map of one [`deep_copy`] and rebuilt when a GC may have moved objects.
 #[derive(Default)]
 struct ClonedIdentityIndex {
-    /// Heap epoch the sets were built at; `None` before the first build.
     epoch: Option<u64>,
-    /// The cloned identity-hashed `RustInstance`s.
     cloned: std::collections::HashSet<u64>,
     /// Objects already known not to reach any of them.
     clean: std::collections::HashSet<u64>,
@@ -8459,9 +8158,6 @@ pub unsafe fn deep_copy(w: &mut OSWorker, val: Value) -> Value {
     res
 }
 
-/// Shallow-clones `val` (allocating an empty container shell and pushing a
-/// [`DeepCopyFrame`] onto `state.worklist` for its children) or returns an existing
-/// visited clone / shared leaf immediately.
 unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopyState) -> Value {
     let layout = unsafe { value_layout(val) };
     if matches!(
@@ -8659,13 +8355,10 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
             state.cloned_identity_roots.push(r_dst);
             w.get_root(r_dst)
         }
-        // Primitives, immutable strings/bigints/enums/types, futures, and
-        // non-cloneable native `rust class` handles are shared directly.
         _ => val,
     }
 }
 
-/// Drains `state.worklist` iteratively in LIFO DFS order using O(1) Rust stack space.
 unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
     while !state.worklist.is_empty() {
         let top_idx = state.worklist.len() - 1;
@@ -8765,8 +8458,6 @@ unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
                 let elem =
                     unsafe { (*tuple_data_ptr(value_as_raw_ptr(w.get_root(r_src))).add(i)).value };
                 let cloned_elem = unsafe { deep_copy_shallow(w, elem, state) };
-                // Reload `slot_ty` freshly from the rooted source tuple AFTER cloning the
-                // element (`NB-08`) and write through the barriered `store_tuple_slot` (`NB-07`).
                 let fresh_slot_ty =
                     unsafe { (*tuple_data_ptr(value_as_raw_ptr(w.get_root(r_src))).add(i)).ty };
                 let dst_slot =
@@ -9005,7 +8696,6 @@ unsafe fn deep_copy_rehash_map(
     true
 }
 
-/// Allocates an array of `len` copies of `val` with element type `elem_ty` into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_filled(
     worker: *mut OSWorker,
@@ -9022,7 +8712,6 @@ pub unsafe extern "C" fn baml_rt_array_filled(
     unsafe { write_out(out, res) };
 }
 
-/// Removes and returns the element at `index` (or `null` if OOB) into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_remove_at(
     worker: *mut OSWorker,
@@ -9035,8 +8724,6 @@ pub unsafe extern "C" fn baml_rt_array_remove_at(
     unsafe { write_out(out, res) };
 }
 
-/// Inserts `item` at `index` in `arr`, returning the new length (or throwing
-/// `baml.errors.InvalidArgument` if `index` is out of range).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_insert(
     worker: *mut OSWorker,
@@ -9056,8 +8743,6 @@ pub unsafe extern "C" fn baml_rt_array_insert(
     }
 }
 
-/// Replaces `[start, start + count)` in `arr` with `replace` (throwing
-/// `baml.errors.InvalidArgument` if `start` is out of range or `count < 0`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_splice(
     worker: *mut OSWorker,
@@ -9079,7 +8764,6 @@ pub unsafe extern "C" fn baml_rt_array_splice(
     }
 }
 
-/// Clears all entries from a `MapObject` (`len = 0`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_clear(worker: *mut OSWorker, map_hdr: u64, map_pay: u64) {
     unsafe { map_clear(&mut *worker, value_from_parts(map_hdr, map_pay)) };
@@ -9105,7 +8789,6 @@ fn hash_prim_key(val: Value) -> u32 {
     unsafe { string_hash_u32(val) }
 }
 
-/// Fast equality for hook-free primitive keys (`string`, `int`, `bool`, `null`).
 #[inline]
 fn eq_prim_key(a: Value, b: Value) -> bool {
     if a.to_words() == b.to_words() {
@@ -9344,7 +9027,6 @@ mod map_sync {
                 }
             }
         }
-        // Contended slow path: root across safepoint backoff.
         let mark = worker.root_mark();
         let r_map = worker.push_root(map);
         let r_key = worker.push_root(key);
@@ -9422,7 +9104,6 @@ mod map_sync {
     }
 }
 
-/// Single probe of `map_ptr` for a primitive key.
 #[inline]
 unsafe fn map_probe_prim_once(map_ptr: *mut MapObject, key: Value, hash: u32) -> PrimProbe {
     let (entries_ptr, index_opt, used, cap) = unsafe { map_sync::snapshot_header(map_ptr) };
@@ -9486,7 +9167,6 @@ enum PrimLookupOutcome {
     Missing(Value),
 }
 
-/// Lock-free lookup of a primitive key in `map` (zero root pushes on uncontended reads).
 #[inline]
 unsafe fn map_lookup_prim(
     worker: &mut OSWorker,
@@ -9497,7 +9177,6 @@ unsafe fn map_lookup_prim(
     unsafe { map_sync::lookup_prim(worker, map, key, hash) }
 }
 
-/// Fast non-resumable `Map.has` for statically-known primitive keys (`string`, `int`, `bool`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_has_prim(
     worker: *mut OSWorker,
@@ -9519,7 +9198,6 @@ pub unsafe extern "C" fn baml_rt_map_has_prim(
     ))
 }
 
-/// Fast non-resumable `map[key]` for statically-known primitive keys (`string`, `int`, `bool`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_get_prim(
     worker: *mut OSWorker,
@@ -9545,7 +9223,6 @@ pub unsafe extern "C" fn baml_rt_map_get_prim(
         }
         PrimLookupOutcome::Missing(relocated_key) => relocated_key,
     };
-    // Cold miss path: keep the post-GC key rooted through error formatting.
     let mark = w.root_mark();
     let r_key = w.push_root(missing_key);
     let k_str = unsafe { format_value_fast(w, w.get_root(r_key), false) }
@@ -9624,7 +9301,6 @@ unsafe fn map_set_prim_locked_no_alloc(
         None
     };
 
-    // Miss: insert in place if capacity & load factor allow (zero GC allocation).
     let live = unsafe { (*obj).len } as usize;
     #[allow(clippy::cast_possible_truncation)]
     let needs_rehash = match index_opt {
@@ -9658,7 +9334,6 @@ unsafe fn map_set_prim_locked_no_alloc(
     Some(Value::NULL)
 }
 
-/// Fast non-resumable `map[key] = val` for statically-known primitive keys (`string`, `int`, `bool`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_set_prim(
     worker: *mut OSWorker,
@@ -9681,7 +9356,6 @@ pub unsafe extern "C" fn baml_rt_map_set_prim(
     let val = value_from_parts(val_hdr, val_pay);
     let hash = hash_prim_key(key);
 
-    // Uncontended, allocation-free fast path (zero root pushes; guard unlocks on bail).
     if let Some(guard) = unsafe { map_sync::MapWriteGuard::try_lock(value_as_raw_ptr(map)) }
         && let Some(prev) = unsafe { map_set_prim_locked_no_alloc(w, guard, key, val, hash) }
     {
@@ -9689,12 +9363,10 @@ pub unsafe extern "C" fn baml_rt_map_set_prim(
         return;
     }
 
-    // Cold path: empty init, rehash, or lock contention (roots across GC).
     let prev = unsafe { map_set_fast(w, map, key, val) }.unwrap_or(Value::NULL);
     unsafe { write_out(out, prev) };
 }
 
-/// Writes a flat `[key0, val0, key1, val1, ...]` array snapshot of `map` to `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_entries(
     worker: *mut OSWorker,
@@ -9706,7 +9378,6 @@ pub unsafe extern "C" fn baml_rt_map_entries(
     unsafe { write_out(out, res) };
 }
 
-/// Writes the `index`-th `(key, value)` tuple (or `null` past the end) to `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_entry_at(
     worker: *mut OSWorker,
@@ -9719,13 +9390,11 @@ pub unsafe extern "C" fn baml_rt_map_entry_at(
     unsafe { write_out(out, res) };
 }
 
-/// Sorts a [`BytesObject`] (`uint8array`) in place, ascending.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_sort(worker: *mut OSWorker, bytes_hdr: u64, bytes_pay: u64) {
     unsafe { bytes_sort(&mut *worker, value_from_parts(bytes_hdr, bytes_pay)) };
 }
 
-/// Deep-copies `val` (preserving sharing and cycles) into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_deep_copy(
     worker: *mut OSWorker,
@@ -9737,9 +9406,6 @@ pub unsafe extern "C" fn baml_rt_deep_copy(
     unsafe { write_out(out, res) };
 }
 
-/// Atomically test-and-sets [`ObjectHeaderFlags::DROP_HOOK_STARTED`] on `obj` and
-/// returns `1` iff this call transitioned the flag from unset to set (BEP-042 /
-/// BEP-093 run-once `baml.Drop` finalizer guard).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_drop_begin(obj_hdr: u64, obj_pay: u64) -> u64 {
     let val = value_from_parts(obj_hdr, obj_pay);
@@ -9749,8 +9415,6 @@ pub unsafe extern "C" fn baml_rt_drop_begin(obj_hdr: u64, obj_pay: u64) -> u64 {
     u64::from(unsafe { obj.as_ref() }.header().begin_drop_hook())
 }
 
-/// Returns `1` iff `arr` is empty or its first element is a primitive sortable
-/// domain (`int`, `float`, `bool`, `bigint`, or `string`), `0` otherwise.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: u64, arr_pay: u64) -> u64 {
     let val = value_from_parts(arr_hdr, arr_pay);
@@ -9778,15 +9442,6 @@ pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: u64, arr_pay: u64) 
         );
     u64::from(is_prim)
 }
-
-// ============================================================================
-// Remaining Core HeapOps:
-//   - PreserveErrorContext (`baml.errors.UnknownError._preserve_context`)
-//   - ArrayPrimitiveSort (`baml._rust_sort`)
-//   - CompareStructuralDefault (`baml._compare_structural_default`)
-//   - HashStructuralDefault (`baml._hash_structural_default`)
-//   - DispatchBinaryOp (`baml.ops.__dispatch_binary`)
-// ============================================================================
 
 /// Preserves/transfers the active catch handler's `Context` (`stack_trace` and
 /// `cause`) from `src` to `dst` (`baml.errors.UnknownError._preserve_context`).
@@ -10007,7 +9662,6 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
     unsafe { write_out(out, res) };
 }
 
-/// Dereferences any `CellObject` indirections on `val` (up to `MAX_RECURSION_DEPTH`).
 pub(crate) fn unwrap_cells(mut v: Value) -> Option<Value> {
     let mut steps = 0usize;
     while unsafe { value_layout(v) } == Some(ObjectLayout::Cell) {
@@ -10021,9 +9675,6 @@ pub(crate) fn unwrap_cells(mut v: Value) -> Option<Value> {
     Some(v)
 }
 
-/// Resolves a **custom (non-default)** implementation of `iface` method `method_idx`
-/// for `val`, returning `None` if no rule matches or the matched rule only points to
-/// the interface's default / structural-default implementation.
 pub(crate) unsafe fn resolve_custom_interface_method(
     w: &OSWorker,
     val: Value,
@@ -10118,8 +9769,6 @@ pub(crate) unsafe fn value_kind_rank(val: Value) -> u8 {
     }
 }
 
-/// Fast-path structural comparison; bails with [`NeedsResumable`] on the first
-/// custom `baml.ops.Compare.cmp` override.
 pub(crate) unsafe fn compare_structural_fast(
     w: &mut OSWorker,
     compare_iface: Option<ThinPtr<InterfaceObject>>,
@@ -10367,7 +10016,6 @@ pub(crate) fn push_framed_hash_bytes(buf: &mut Vec<u8>, tag_byte: u8, bytes: &[u
     buf.extend_from_slice(bytes);
 }
 
-/// Returns `true` iff `val` is a `RustInstanceObject` of `baml.hash.DefaultHasher`.
 #[inline]
 pub(crate) unsafe fn is_default_hasher(w: &OSWorker, val: Value) -> bool {
     let Some(cls) = w.runtime().well_known_class(WellKnownClass::DefaultHasher) else {
@@ -10383,8 +10031,6 @@ pub(crate) unsafe fn is_default_hasher(w: &OSWorker, val: Value) -> bool {
     *inst.class() == cls
 }
 
-/// Looks up a raw 3-arg BEP-092 C-ABI handle on `DefaultHasher` (`$hasher.<name>`,
-/// falling back to `<name>` for synthetic runtime unit tests).
 #[inline]
 unsafe fn lookup_default_hasher_bep092_fn(
     w: &OSWorker,
@@ -10453,8 +10099,6 @@ pub(crate) unsafe fn finish_default_hasher_via_class(w: &mut OSWorker, hasher: V
     out
 }
 
-/// Fast-path structural hashing when `state` is `baml.hash.DefaultHasher` and no
-/// nested values override `baml.Hash.hash`; bails with [`NeedsResumable`] otherwise.
 pub(crate) unsafe fn hash_structural_fast(
     w: &mut OSWorker,
     equals_iface: Option<ThinPtr<InterfaceObject>>,
@@ -10554,7 +10198,6 @@ pub(crate) unsafe fn hash_structural_depth_fast(
         return finish_scope(w, active, res);
     }
 
-    // Honor custom `baml.ops.Equals.hash` overrides on nested nominal values.
     if allow_custom
         && matches!(
             layout,
@@ -10886,9 +10529,6 @@ pub(crate) unsafe fn hash_structural_depth_fast(
         }
     }
 }
-/// Resolves the first [`ImplRuleObject`] in `iface` whose `for_ty_pattern` matches
-/// `lhs` AND whose single `interface_args[0]` matches `rhs` through the single
-/// canonical [`crate::reflect::type_context::RuntimeTypeContext`].
 pub(crate) unsafe fn resolve_binary_op_rule(
     w: &mut OSWorker,
     lhs: Value,
@@ -10902,8 +10542,6 @@ pub(crate) unsafe fn resolve_binary_op_rule(
         .map(|(rule, _)| ptr::from_ref(rule))
 }
 
-/// Result of [`dispatch_binary_op_fast`]: either a completed primitive result (or thrown
-/// exception) or a single-step `HOOK_STEP_TAIL_CALL` target for interface double-dispatch.
 pub(crate) enum DispatchBinaryFast {
     Done(Value),
     TailCall {
@@ -10913,8 +10551,6 @@ pub(crate) enum DispatchBinaryFast {
     },
 }
 
-/// Open-world double-dispatch binary operator (`baml.ops.__dispatch_binary`),
-/// returning either a completed primitive value or a tail-call target.
 pub(crate) unsafe fn dispatch_binary_op_fast(
     w: &mut OSWorker,
     op_ifaces: *const Option<ThinPtr<InterfaceObject>>,
@@ -10925,7 +10561,6 @@ pub(crate) unsafe fn dispatch_binary_op_fast(
     let lhs = unwrap_cells(lhs).unwrap_or(lhs);
     let rhs = unwrap_cells(rhs).unwrap_or(rhs);
 
-    // Path 1: Built-in primitive pairs (`int`, `float`, `bigint`, `string`).
     if (0..=9).contains(&op_tag) {
         if let (Some(a), Some(b)) = (lhs.as_int(), rhs.as_int()) {
             let val = match op_tag {
@@ -11027,7 +10662,6 @@ pub(crate) unsafe fn dispatch_binary_op_fast(
         }
     }
 
-    // Path 2: Interface impl resolution for classes/enums/custom types -> single-step tail call.
     if (0..=9).contains(&op_tag) && !op_ifaces.is_null() {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let iface_opt = unsafe { *op_ifaces.add(op_tag as usize) };
@@ -11064,9 +10698,7 @@ pub(crate) unsafe fn dispatch_binary_op_fast(
     DispatchBinaryFast::Done(Value::NULL)
 }
 
-/// The most frame type arguments a [`baml_rt_eval_type_template`] result is cached for.
 const CACHED_TYPE_ARGS: usize = 8;
-/// The most results a worker caches; past it the cache starts over.
 const TYPE_TEMPLATE_CACHE_LIMIT: usize = 4096;
 
 /// Evaluates a compound parametric `TyTemplate<TypeHead>` (containing `TypeArgRef`

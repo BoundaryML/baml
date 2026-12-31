@@ -32,9 +32,6 @@ pub use optimize::{
 };
 pub use signature::function_layout;
 
-/// Database trait for compiler2 MIR queries.
-/// The switches of a compile that are not in its sources. A database holds
-/// them as an input, so the compiler reads none from its process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CompilerFlags {
     /// A running program may replace any user function with another body
@@ -45,7 +42,6 @@ pub struct CompilerFlags {
     pub unsafe_compilation: bool,
 }
 
-/// [`CompilerFlags`] as a database holds them.
 #[salsa::input]
 pub struct CompilerFlagsInput {
     pub flags: CompilerFlags,
@@ -53,8 +49,6 @@ pub struct CompilerFlagsInput {
 
 #[salsa::db]
 pub trait Db: baml_compiler2_hir::Db {
-    /// The switches this database compiles with. Every one is off unless the
-    /// database says otherwise.
     fn compiler_flags(&self) -> CompilerFlags {
         CompilerFlags::default()
     }

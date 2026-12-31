@@ -12,9 +12,6 @@ license = { workspace = true }
 description = "Chunk-backed telemetry processing and storage recycling"
 
 [features]
-# Producer-side diagnostics: pool-wide cold-path counts, capture-pool peaks,
-# and a warning the first time a producer takes storage beyond its budget.
-# Measurement only; nothing reads them in production.
 diagnostics = [ "bex_chunkedringbuffer/diagnostics", "btel_snapshot/stats", "dep:tracing" ]
 
 [lints]

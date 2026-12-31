@@ -8,11 +8,8 @@ import (
 	"runtime"
 )
 
-// CallPath names the implementation that calls C, for tests and benchmarks.
 const CallPath = "unsupported"
 
-// openAPI on a target the runtime does not support: the package builds, and
-// loading a library fails with a clear error.
 func openAPI(string) (capi, error) {
 	if cgoTagWithoutCgo {
 		return nil, errors.New("the bamllib_cgo build tag needs cgo (CGO_ENABLED=1 and a C compiler)")

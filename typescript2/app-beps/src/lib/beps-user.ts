@@ -32,7 +32,6 @@ function mac(payload: string, key: string): string {
   return createHmac("sha256", key).update(payload).digest("base64url");
 }
 
-/** The cookie's value for a GitHub account the callback just verified, or null when not configured. */
 export function signUser(user: BepsUser): string | null {
   const key = secret();
   if (!key) return null;
@@ -61,7 +60,6 @@ export function verifyUser(token: string | undefined): BepsUser | null {
   }
 }
 
-/** The GitHub account signed in on this request, from the callback's cookie. */
 export async function currentUser(): Promise<BepsUser | null> {
   const jar = await cookies();
   return verifyUser(jar.get(USER_COOKIE)?.value);
@@ -79,7 +77,6 @@ export function isTokenGuest(login: string): boolean {
   return guests.includes(login.toLowerCase());
 }
 
-/** The GitHub account on this request if it may write to BEPs: an org member, or a listed guest. */
 export async function currentCollaborator(): Promise<BepsUser | null> {
   const member = await currentViewer();
   if (member) return { githubId: member.githubId, login: member.login };

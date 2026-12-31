@@ -1,4 +1,3 @@
-//! `baml query` in fresh processes over recordings made by `baml run`.
 use std::{io::Write as _, path::Path, process::Command};
 
 use serde_json::Value;
@@ -33,8 +32,6 @@ fn cli(project: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Ou
         .expect("run CLI")
 }
 
-/// A JSON Lines row is keyed by column name, so two columns with one name
-/// cannot both be shown.
 #[test]
 fn jsonl_rejects_duplicate_column_names() {
     let project = tempfile::tempdir().unwrap();
@@ -63,7 +60,6 @@ fn jsonl_rejects_duplicate_column_names() {
         "{jsonl:?}"
     );
 
-    // The positional formats keep both values.
     let json = run("json");
     assert_eq!(json.status.code(), Some(0), "{json:?}");
     let report: Value = serde_json::from_slice(&json.stdout).unwrap();

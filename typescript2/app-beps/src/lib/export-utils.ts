@@ -1,12 +1,3 @@
-/**
- * BEP Export Utilities
- *
- * Generates well-structured markdown files from BEP data for local use with agents.
- * The export creates an organized folder structure with all proposal content,
- * versions, comments, issues, and decisions.
- */
-
-// Types for the export data
 export interface ExportBep {
   _id: string;
   number: number;
@@ -57,7 +48,7 @@ export interface ExportComment {
   parentId?: string;
   pageId?: string;
   versionId?: string;
-  versionNumber?: number; // The version number this comment belongs to
+  versionNumber?: number;
   resolved: boolean;
   resolvedByName?: string;
   resolvedAt?: number;
@@ -68,7 +59,6 @@ export interface ExportComment {
     heart?: string[];
     thinking?: string[];
   };
-  // Block comment anchor data (Tiptap node-based)
   anchor?: {
     nodeId: string;
     nodeType: string;
@@ -141,10 +131,6 @@ export interface ExportData {
   exportedAt: number;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Date formatting utilities
-// ─────────────────────────────────────────────────────────────────────────────
-
 function formatDate(timestamp: number): string {
   return new Date(timestamp).toISOString().split("T")[0];
 }
@@ -153,21 +139,10 @@ function formatDateTime(timestamp: number): string {
   return new Date(timestamp).toISOString().replace("T", " ").slice(0, 19);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// BEP number formatting
-// ─────────────────────────────────────────────────────────────────────────────
-
 function formatBepNumber(num: number): string {
   return `BEP-${String(num).padStart(3, "0")}`;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Frontmatter Generation
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Generate YAML frontmatter for a markdown file.
- */
 function generateFrontmatter(fields: Record<string, string | number | string[]>): string {
   const lines = ["---"];
   for (const [key, value] of Object.entries(fields)) {
@@ -186,13 +161,6 @@ function generateFrontmatter(fields: Record<string, string | number | string[]>)
   return lines.join("\n");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Block Comment Embedding Utilities
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Format a single block comment with minimal metadata.
- */
 function formatBlockComment(comment: ExportComment): string {
   const context = (comment.anchor?.nodeText ?? "").slice(0, 60);
   const contextLine = context ? ` | "${context}${context.length >= 60 ? "..." : ""}"` : "";
@@ -202,13 +170,9 @@ function formatBlockComment(comment: ExportComment): string {
 <!-- /@${comment.type} -->`;
 }
 
-/**
- * Format general (non-block) comments section for the bottom of a content file.
- */
 function formatGeneralCommentsSection(comments: ExportComment[]): string {
   if (comments.length === 0) return "";
 
-  // Build comment tree
   const rootComments = comments.filter((c) => !c.parentId);
   const repliesByParent = new Map<string, ExportComment[]>();
 
@@ -220,7 +184,6 @@ function formatGeneralCommentsSection(comments: ExportComment[]): string {
     }
   }
 
-  // Sort root comments by date
   rootComments.sort((a, b) => a.createdAt - b.createdAt);
 
   const lines: string[] = ["", "---", "", "<!-- comments -->", ""];
@@ -229,7 +192,6 @@ function formatGeneralCommentsSection(comments: ExportComment[]): string {
     lines.push(`<!-- @${comment.type} by ${comment.authorName} -->`);
     lines.push(`> ${comment.content.split("\n").join("\n> ")}`);
 
-    // Add replies inline
     const replies = repliesByParent.get(comment._id) || [];
     replies.sort((a, b) => a.createdAt - b.createdAt);
     for (const reply of replies) {
@@ -244,18 +206,6 @@ function formatGeneralCommentsSection(comments: ExportComment[]): string {
   return lines.join("\n");
 }
 
-/**
- * Embed comments into content markdown.
- * Block comments are listed in a section at the bottom with their context.
- * Returns the content with embedded comments.
- *
- * @param content - The markdown content to embed comments in
- * @param comments - All comments to consider
- * @param currentVersion - The current version number
- * @param pageId - Optional page ID to filter comments for a specific page
- * @param includeOutdated - If false (default), only include comments from the current version
- * @param targetVersion - If provided, only include comments from this specific version (for history)
- */
 export function embedCommentsInContent(
   content: string,
   comments: ExportComment[],
@@ -264,28 +214,23 @@ export function embedCommentsInContent(
   includeOutdated: boolean = false,
   targetVersion?: number
 ): string {
-  // Filter comments for this content (main or specific page)
   let relevantComments = comments.filter((c) => {
     if (pageId) {
       return c.pageId === pageId;
     }
-    return !c.pageId; // Main content has no pageId
+    return !c.pageId;
   });
 
-  // Filter by version if needed
   if (targetVersion !== undefined) {
-    // For history: only include comments from this specific version
     relevantComments = relevantComments.filter((c) => c.versionNumber === targetVersion);
   } else if (!includeOutdated) {
-    // For current content: only include comments from the current version
     relevantComments = relevantComments.filter(
       (c) => c.versionNumber === undefined || c.versionNumber === currentVersion
     );
   }
 
-  // Separate block and general comments (include replies for general comments)
   const blockComments = relevantComments.filter((c) => c.anchor && !c.parentId);
-  const generalComments = relevantComments.filter((c) => !c.anchor); // includes replies
+  const generalComments = relevantComments.filter((c) => !c.anchor);
   const rootGeneralComments = generalComments.filter((c) => !c.parentId);
 
   if (blockComments.length === 0 && rootGeneralComments.length === 0) {
@@ -294,7 +239,6 @@ export function embedCommentsInContent(
 
   const result: string[] = [content];
 
-  // Add block comments section at the bottom
   if (blockComments.length > 0) {
     blockComments.sort((a, b) => a.createdAt - b.createdAt);
 
@@ -308,7 +252,6 @@ export function embedCommentsInContent(
     result.push("<!-- /block-comments -->");
   }
 
-  // Add general comments section at the bottom (pass all including replies)
   if (rootGeneralComments.length > 0) {
     result.push(formatGeneralCommentsSection(generalComments));
   }
@@ -316,15 +259,10 @@ export function embedCommentsInContent(
   return result.join("\n");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Main README.md generation
-// ─────────────────────────────────────────────────────────────────────────────
-
 export function generateReadme(data: ExportData): string {
   const { bep, pages, comments, currentVersion } = data;
   const bepNum = formatBepNumber(bep.number);
 
-  // Generate frontmatter
   const frontmatter = generateFrontmatter({
     title: `${bepNum}: ${bep.title}`,
     status: bep.status,
@@ -337,26 +275,22 @@ export function generateReadme(data: ExportData): string {
   let md = frontmatter;
   md += `# ${bepNum}: ${bep.title}\n\n`;
 
-  // Main content with embedded comments
   if (bep.content) {
     const contentWithComments = embedCommentsInContent(
       bep.content,
       comments,
       currentVersion,
-      undefined // main content has no pageId
+      undefined
     );
     md += `${contentWithComments}\n\n`;
   }
 
-  // Additional pages (children listed under their parent, indented one step
-  // per ancestor)
   if (pages.length > 0) {
     md += `---\n\n## Additional Pages\n\n`;
     const bySlug = new Map(pages.map((p) => [p.slug, p]));
     const childrenByParent = new Map<string, ExportPage[]>();
     const roots: ExportPage[] = [];
     for (const page of pages) {
-      // Pages with a missing or self-referential parent list at top level
       if (
         page.parentSlug &&
         page.parentSlug !== page.slug &&
@@ -386,10 +320,6 @@ export function generateReadme(data: ExportData): string {
 
   return md.trim() + "\n";
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Issues markdown generation
-// ─────────────────────────────────────────────────────────────────────────────
 
 export function generateIssuesMd(data: ExportData): string {
   const { issues, bep } = data;
@@ -483,10 +413,6 @@ ${issue.resolution}
   return md;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Decisions markdown generation
-// ─────────────────────────────────────────────────────────────────────────────
-
 export function generateDecisionsMd(data: ExportData): string {
   const { decisions, bep } = data;
 
@@ -497,7 +423,6 @@ No decisions recorded yet.
 `;
   }
 
-  // Sort by decidedAt descending (most recent first)
   const sortedDecisions = [...decisions].sort(
     (a, b) => b.decidedAt - a.decidedAt
   );
@@ -542,13 +467,6 @@ ${decision.rationale}
   return md.trim() + "\n";
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Version history generation
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Generate a version index file listing all versions with metadata.
- */
 export function generateVersionIndex(data: ExportData): string {
   const { versions, bep, comments, currentVersion } = data;
 
@@ -570,7 +488,6 @@ Each version folder contains the content snapshot and comments from that version
 
 `;
 
-  // Versions are already sorted descending
   for (const version of versions) {
     const versionComments = comments.filter(
       (c) => c.versionNumber === version.version && !c.parentId
@@ -611,9 +528,6 @@ Each version folder contains the content snapshot and comments from that version
   return md.trim() + "\n";
 }
 
-/**
- * Generate content file for a specific version with its comments.
- */
 export function generateVersionContent(
   version: ExportVersion,
   comments: ExportComment[],
@@ -641,15 +555,14 @@ export function generateVersionContent(
 
 `;
 
-  // Embed comments from this specific version
   if (version.content) {
     const contentWithComments = embedCommentsInContent(
       version.content,
       comments,
       currentVersion,
-      undefined, // main content
-      false, // don't include outdated (we're filtering by targetVersion)
-      version.version // only comments from this version
+      undefined,
+      false,
+      version.version
     );
     md += `${contentWithComments}
 `;
@@ -677,9 +590,6 @@ ${page.content}
   return md.trim() + "\n";
 }
 
-/**
- * Generate all files for a specific version's history folder.
- */
 export function generateVersionFiles(
   version: ExportVersion,
   comments: ExportComment[],
@@ -689,13 +599,11 @@ export function generateVersionFiles(
   const files: ExportFile[] = [];
   const vPrefix = `v${version.version}`;
 
-  // Main content file for this version
   files.push({
     path: `history/${vPrefix}/${vPrefix}_readme.md`,
     content: generateVersionContent(version, comments, currentVersion, bep),
   });
 
-  // Page content files for this version
   if (version.pagesSnapshot && version.pagesSnapshot.length > 0) {
     for (const page of version.pagesSnapshot) {
       files.push({
@@ -707,10 +615,6 @@ export function generateVersionFiles(
 
   return files;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// AI Summaries markdown generation
-// ─────────────────────────────────────────────────────────────────────────────
 
 export function generateSummariesMd(data: ExportData): string {
   const { summaries, bep } = data;
@@ -788,19 +692,13 @@ ${summary.content}
   return md.trim() + "\n";
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Metadata JSON generation (for agent consumption)
-// ─────────────────────────────────────────────────────────────────────────────
-
 export function generateMetadataJson(data: ExportData): string {
   const { bep, pages, comments, decisions, issues, versions, summaries, currentVersion, exportedAt } = data;
 
-  // Count outdated comments
   const outdatedComments = comments.filter(
     (c) => c.versionNumber !== undefined && c.versionNumber < currentVersion && !c.parentId
   );
 
-  // Count comments by version for history
   const commentsByVersion: Record<number, number> = {};
   for (const version of versions) {
     const versionComments = comments.filter(
@@ -809,7 +707,6 @@ export function generateMetadataJson(data: ExportData): string {
     commentsByVersion[version.version] = versionComments.length;
   }
 
-  // Current version comments only (not outdated)
   const currentVersionComments = comments.filter(
     (c) => c.versionNumber === currentVersion && !c.parentId
   );
@@ -819,7 +716,7 @@ export function generateMetadataJson(data: ExportData): string {
   const metadata = {
     exportInfo: {
       exportedAt: new Date(exportedAt).toISOString(),
-      format: "bep-export-v4", // Updated format version for per-version history folders
+      format: "bep-export-v4",
     },
     bep: {
       id: bep._id,
@@ -843,12 +740,10 @@ export function generateMetadataJson(data: ExportData): string {
       summaryCount: summaries.length,
     },
     comments: {
-      // Current version comments (shown in README and pages)
       current: {
         inline: currentBlockComments.length,
         general: currentGeneralComments.length,
       },
-      // Comments per version (in history folders)
       byVersion: commentsByVersion,
     },
     files: [
@@ -876,17 +771,12 @@ export function generateMetadataJson(data: ExportData): string {
   return JSON.stringify(metadata, null, 2);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Agent context file generation
-// ─────────────────────────────────────────────────────────────────────────────
-
 export function generateAgentContext(data: ExportData): string {
   const { bep, pages, comments, decisions, issues, currentVersion, summaries, versions } = data;
   const bepNum = formatBepNumber(bep.number);
 
   const openIssues = issues.filter((i) => !i.resolved);
 
-  // Current version comments only (shown in main content)
   const currentVersionComments = comments.filter(
     (c) => c.versionNumber === currentVersion && !c.parentId
   );
@@ -896,12 +786,10 @@ export function generateAgentContext(data: ExportData): string {
     (c) => !c.resolved && c.type === "concern"
   );
 
-  // Outdated comments (in history folders)
   const outdatedComments = comments.filter(
     (c) => c.versionNumber !== undefined && c.versionNumber < currentVersion && !c.parentId
   );
 
-  // Extract first paragraph as summary if content exists
   const contentSummary = bep.content
     ? bep.content.split("\n\n")[0].slice(0, 500)
     : "No content available.";
@@ -1008,10 +896,6 @@ Comments use this minimal format:
   return md.trim() + "\n";
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Generate all files for ZIP export
-// ─────────────────────────────────────────────────────────────────────────────
-
 export interface ExportFile {
   path: string;
   content: string;
@@ -1021,27 +905,21 @@ export function generateAllExportFiles(data: ExportData): ExportFile[] {
   const { bep, comments, currentVersion, pages, versions } = data;
 
   const files: ExportFile[] = [
-    // Main content with inline comments embedded (current version comments only)
     { path: "README.md", content: generateReadme(data) },
-    // AI-friendly summary
     { path: "AGENT_CONTEXT.md", content: generateAgentContext(data) },
-    // Machine-readable metadata
     { path: "metadata.json", content: generateMetadataJson(data) },
-    // Discussion files (comments are now embedded, but issues/decisions remain separate)
     { path: "discussion/issues.md", content: generateIssuesMd(data) },
     { path: "discussion/decisions.md", content: generateDecisionsMd(data) },
-    // History - version index
     { path: "history/versions.md", content: generateVersionIndex(data) },
   ];
 
-  // Add page files with embedded comments (current version comments only)
   for (const page of pages) {
     const contentWithComments = embedCommentsInContent(
       page.content,
       comments,
       currentVersion,
       page._id,
-      false // don't include outdated comments
+      false
     );
     const pageFrontmatter = generateFrontmatter({
       title: page.title,
@@ -1055,13 +933,11 @@ export function generateAllExportFiles(data: ExportData): ExportFile[] {
     });
   }
 
-  // Add per-version history files with their respective comments
   for (const version of versions) {
     const versionFiles = generateVersionFiles(version, comments, currentVersion, bep);
     files.push(...versionFiles);
   }
 
-  // Only include summaries if there are any
   if (data.summaries.length > 0) {
     files.push({
       path: "history/summaries.md",

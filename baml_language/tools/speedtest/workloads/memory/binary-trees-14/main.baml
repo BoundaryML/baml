@@ -1,6 +1,3 @@
-// Benchmarks Game binary-trees: one long-lived tree of depth 14 stays live
-// while many short-lived trees of depths 4..14 are built and walked.
-// Allocation rate and reclamation of short-lived objects under a live heap.
 class TreeNode { left: TreeNode?, right: TreeNode? }
 function bottom_up(depth: int) -> TreeNode {
   if (depth <= 0) { return TreeNode { left: null, right: null }; }

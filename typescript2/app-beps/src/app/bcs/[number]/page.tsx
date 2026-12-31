@@ -44,7 +44,6 @@ export default async function BcsProposal({
   const asked = Number(query.v);
   const askedVersion = Number.isInteger(asked) && asked > 0 ? asked : undefined;
   if (!Number.isInteger(number)) notFound();
-  // A ?comment= link opens its thread's page, whatever page the link named (or none).
   const linked = query.comment
     ? await bcsCall((convex, secret) =>
         convex.query(api.bcsComments.locate, { secret, number, commentId: query.comment! })
@@ -64,8 +63,6 @@ export default async function BcsProposal({
   );
   if (!found.ok) return <BcsUnavailable message={found.failure.message} />;
   const proposal = found.value;
-  // A sub-page the chosen version does not have (added later, or removed since): a linked thread's
-  // own version has it; otherwise open the chosen version's main page.
   if (!proposal && query.page) {
     if (thread && thread.page === query.page && thread.version !== askedVersion) {
       redirect(bcsPagePath(number, thread.page, thread.version, thread.id));
@@ -74,14 +71,12 @@ export default async function BcsProposal({
   }
   if (!proposal) notFound();
   const old = proposal.version !== proposal.currentVersion;
-  // Links keep the version being read; the current one needs no ?v.
   const shownVersion = old ? proposal.version : undefined;
   const page = proposal.page;
   const outline = flattenOutline(proposal.outline);
   const comments = await bcsCall((convex, secret) =>
     convex.query(api.bcsComments.list, { secret, number, page: page.slug })
   );
-  // Without its comments the proposal still reads; the panel says why they are missing.
   const { threads, openByPage } = (comments.ok && comments.value) || { threads: [], openByPage: {} };
   const tracked = await bcsCall((convex, secret) => convex.query(api.bcsTracking.list, { secret, number }));
   const decisionCount = tracked.ok && tracked.value ? tracked.value.decisions.length : 0;
@@ -93,7 +88,6 @@ export default async function BcsProposal({
     stances: [],
     summary: { support: 0, neutral: 0, oppose: 0 },
   };
-  // GitHub logins seen across proposals, suggested when choosing shepherds.
   const everyone = await bcsCall((convex, secret) => convex.query(api.bcs.list, { secret }));
   const people = everyone.ok ? everyone.value.people : [];
   const rendered = await renderBcsPage({
@@ -290,7 +284,6 @@ export default async function BcsProposal({
           number={proposal.number}
           version={proposal.version}
           threads={threads}
-          // The thread a link to one of its replies points into.
           focusThread={thread?.id ?? query.comment}
           commentsError={comments.ok ? undefined : comments.failure.message}
           addComment={addComment.bind(null, proposal.number, page.slug, proposal.version)}

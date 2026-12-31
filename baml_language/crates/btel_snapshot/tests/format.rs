@@ -1,4 +1,3 @@
-//! Frozen v3 decoding compatibility and current writer round trips.
 use std::{fmt::Write as _, sync::Arc};
 
 use baml_type::{DeclarationName, RecordedTy, TypeName, typetag::TypeTag};
@@ -31,7 +30,6 @@ fn graph(pool: &SnapshotPool, arguments: bool) -> Snapshot {
     let instance = b.instance(declaration, [RecordedTy::Int], std::iter::once(()), field);
     let mut objects = vec![declaration];
     for object in [
-        // Five bytes that a limit kept out of the capture.
         O::Uint8ArrayTruncated { original_len: 5 },
         list,
         map,
@@ -92,14 +90,12 @@ fn graph(pool: &SnapshotPool, arguments: bool) -> Snapshot {
     let mut shaper = Shaper::default();
     if arguments {
         let mut root = b.arguments(values.into_iter(), |_, value| value);
-        // As a limit leaves the arguments of a call that had one more.
         let SnapshotRoot::FunctionArgs(slots) = &mut root else {
             panic!("expected arguments")
         };
         slots.parameter_count += 1;
         b.finish(root, &mut shaper)
     } else {
-        // The value root is a list of the same values.
         let everything = b.list(ty, values.into_iter(), |_, value| value);
         let everything = b.leaves().object(everything).unwrap();
         b.finish(V::Object(everything), &mut shaper)
@@ -141,9 +137,6 @@ fn print_current_encodings() {
     }
 }
 
-/// Arguments cut into blobs: a string and bytes stored alone, a map that
-/// names a stored string, and two lists that hold each other, named once at
-/// the root of their blob and once inside it.
 fn cut_graph(pool: &SnapshotPool) -> Snapshot {
     let mut b = pool.try_acquire().unwrap();
     let ty = b.leaves().ty(RecordedTy::Int);
@@ -186,7 +179,6 @@ fn cut_graph(pool: &SnapshotPool) -> Snapshot {
     b.finish(root, &mut shaper)
 }
 
-/// One line of hex per blob, children first.
 fn blob_lines(snapshot: &Snapshot) -> Vec<String> {
     let mut scratch = BlobScratch::default();
     snapshot
@@ -222,8 +214,6 @@ fn print_current_external_encodings() {
     }
 }
 
-/// Media of every kind and source, with and without a MIME type and loaded
-/// content, as a list root. The longest content is stored alone.
 fn media_graph(pool: &SnapshotPool) -> Snapshot {
     use baml_type::ConcreteMediaKind;
     use btel_snapshot::MediaSource;
@@ -353,8 +343,6 @@ fn frozen_v3_blobs_remain_readable_with_verified_content_ids() {
     }
 }
 
-/// Format 4 blobs, as canary wrote them before definitions were recorded:
-/// their declarations are identified by tag and name no definition.
 #[test]
 fn frozen_v4_blobs_remain_readable_with_verified_content_ids() {
     let mut declarations = 0;
@@ -388,17 +376,13 @@ fn frozen_v4_blobs_remain_readable_with_verified_content_ids() {
     );
 }
 
-/// Format 6 redacted values, hand-built since nothing writes format 6 yet,
-/// then sealed with the ID their content hashes to: a declared redaction, a
-/// pattern's, a reason this reader does not know, and an argument root with
-/// a redacted slot. A writer of format 6 must produce these bytes.
 fn redacted_v6_blobs() -> Vec<Vec<u8>> {
     let header = || {
         let mut bytes = btel_core::cas::MAGIC.to_vec();
         bytes.extend_from_slice(&6_u32.to_le_bytes());
         bytes.extend_from_slice(&[0; 16]);
-        bytes.extend_from_slice(&0_u32.to_le_bytes()); // no children
-        bytes.extend_from_slice(&0_u32.to_le_bytes()); // no objects
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
         bytes
     };
     let redacted = |body: &[u8]| {
@@ -415,8 +399,8 @@ fn redacted_v6_blobs() -> Vec<Vec<u8>> {
     };
     let mut arguments = header();
     arguments.push(1);
-    arguments.extend_from_slice(&2_u64.to_le_bytes()); // parameters
-    arguments.extend_from_slice(&2_u32.to_le_bytes()); // slots
+    arguments.extend_from_slice(&2_u64.to_le_bytes());
+    arguments.extend_from_slice(&2_u32.to_le_bytes());
     arguments.extend_from_slice(&redacted(b"\x01github-pat"));
     arguments.push(3);
     arguments.extend_from_slice(&7_i64.to_le_bytes());
@@ -487,9 +471,6 @@ fn frozen_v6_redactions_decode_with_verified_content_ids() {
     );
 }
 
-/// The writer's redacted value is the frozen one: a declared redaction as a
-/// value root writes the fixture's first blob byte for byte, ID included, and
-/// one among arguments decodes back as itself.
 #[test]
 fn the_writer_writes_redactions_as_frozen() {
     use btel_core::cas::{DecodedRoot, DecodedValue, Redaction};

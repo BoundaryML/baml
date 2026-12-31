@@ -1,14 +1,3 @@
-//! The addressing layer: *what symbol is at this position?*
-//!
-//! Every cursor feature (go-to-definition, find-references, hover) answers
-//! two separate questions — "what is the cursor on?" and "what do I do with
-//! it?". This module owns the first question, once: [`symbol_at`] turns a
-//! position into a [`SymbolTarget`], and [`target_definition`] maps a target
-//! to the location of its declaration's name token. The by-name entry
-//! (`baml describe <name>`) resolves into the same [`SymbolTarget`] space via
-//! the listing module, so extraction downstream never cares how a symbol was
-//! addressed.
-
 use baml_base::{Name, SourceFile};
 use baml_compiler2_ast::Expr;
 use baml_compiler2_hir::{
@@ -28,8 +17,6 @@ use text_size::{TextRange, TextSize};
 
 use crate::syntax;
 
-// ── Location ─────────────────────────────────────────────────────────────────
-
 /// A resolved source location: the target file and the byte range of the
 /// name token (not the full item body). The LSP layer converts `file` to a
 /// URI and `range` to an LSP `Range`.
@@ -39,8 +26,6 @@ pub struct Location {
     pub range: TextRange,
 }
 
-// ── SymbolTarget ─────────────────────────────────────────────────────────────
-
 /// The symbol a position resolves to, in a form every feature can share.
 ///
 /// Members are addressed positionally (`field_index`, `variant_index`, …)
@@ -48,28 +33,18 @@ pub struct Location {
 /// readers (`class_data`, source maps) without re-resolving names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SymbolTarget<'db> {
-    /// A top-level item (class, function, enum, type alias, …): a source
-    /// definition, user-defined or builtin, or a served package's row by the
-    /// identity of its defining declaration — which has no source and no
-    /// location in this database.
     Item(DefinitionRef<'db>),
-    /// A local binding (let, parameter, pattern, or catch binding).
     Local {
-        /// The body whose arena owns the binding: a function's, or a global
-        /// variable's initializer.
         owner: baml_compiler2_hir::body::BodyOwnerId<'db>,
         /// The owner's scope (reference searches start here; lambda scopes
         /// nest below it and share the body arena).
         owner_scope: FileScopeId,
         binding: BindingId,
     },
-    /// A class field, by position in the class's field list — a source
-    /// class's, or a served package's exported row's.
     Field {
         class: baml_compiler2_hir_ty::extern_loc::ClassRef<'db>,
         field_index: usize,
     },
-    /// An enum variant, by position in the enum's variant list.
     Variant {
         enum_loc: baml_compiler2_hir_ty::extern_loc::EnumRef<'db>,
         variant_index: usize,
@@ -83,7 +58,6 @@ pub enum SymbolTarget<'db> {
     Method {
         func: baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>,
     },
-    /// An interface field declaration, by position.
     InterfaceField {
         iface: baml_compiler2_hir_ty::extern_loc::InterfaceRef<'db>,
         field_index: usize,
@@ -96,8 +70,6 @@ pub enum SymbolTarget<'db> {
         assoc_index: usize,
     },
 }
-
-// ── symbol_at ────────────────────────────────────────────────────────────────
 
 /// Resolve the symbol at `offset` in `file`.
 ///
@@ -149,11 +121,6 @@ pub fn symbol_at(
         return member.target;
     }
 
-    // Declaration-position names the scope tree cannot see: a method's own
-    // name token (method names never enter a binding scope), an interface's
-    // associated-type declarations, and an impl block's associated-type
-    // bindings. (Interface fields and required-method names resolve through
-    // the same rung via their recorded source-map spans.)
     if let Some(target) = declaration_name_at(db, file, offset) {
         return Some(target);
     }
@@ -182,16 +149,11 @@ pub fn symbol_at(
 
     match resolve_name_at(db, file, offset, &name) {
         ResolvedName::Item(def) => Some(SymbolTarget::Item(DeclRef::Source(def))),
-        // A local that `local_at` did not find has no recoverable binding
-        // identity; member resolution cannot apply to a scope name either.
         ResolvedName::Local { .. } => None,
         ResolvedName::Unknown => member_at(db, file, offset, name_text),
     }
 }
 
-/// Resolve a dotted *name* around `token` (`baml.errors.Io` in a type
-/// annotation or pattern, where no expression claims the token): the CST
-/// dot-chain plus the compiler's qualified-path resolver.
 fn qualified_item_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -205,17 +167,10 @@ fn qualified_item_at<'db>(
     match baml_compiler2_hir::resolve::resolve_path_at(db, file, offset, &chain) {
         ResolvedName::Item(def) => Some(SymbolTarget::Item(DeclRef::Source(def))),
         ResolvedName::Local { .. } => None,
-        // A source package's items resolve above; a SERVED package's are rows.
         ResolvedName::Unknown => served_item_at(db, file, &chain),
     }
 }
 
-/// A dotted name whose first segment is a package `file`'s package reaches
-/// ([`baml_compiler2_hir::package::path_head`]), naming a declaration a
-/// SERVED package exports (`app.Widget`, `app.util.make`): the row's
-/// defining identity. `None` for anything the served lane does not export —
-/// a source package's items resolve through
-/// [`baml_compiler2_hir::resolve::resolve_path_at`].
 fn served_item_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -233,11 +188,7 @@ fn served_item_at<'db>(
     Some(SymbolTarget::Item(DeclRef::External(definition)))
 }
 
-/// The verdict for a token that occupies a recorded member span.
 struct MemberPosition<'db> {
-    /// The resolved target — `None` when inference has no record for the
-    /// member (mid-edit, unresolvable receiver), which still means "this is
-    /// a member, do not resolve it as a bare name".
     target: Option<SymbolTarget<'db>>,
 }
 
@@ -250,9 +201,6 @@ type Claim<'db> = (
     Option<usize>,
 );
 
-/// Whether `offset` sits in a member position of the enclosing function
-/// body — decided purely by the *recorded spans* of member accesses, dotted
-/// path segments, and constructor keys.
 fn member_position_at(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -301,10 +249,6 @@ fn member_position_at(
             };
         for (expr_id, expr) in expr_body.exprs.iter() {
             match expr {
-                // Every spelling that reads one member of one receiver. They
-                // differ in how the receiver is written — a value, a
-                // null-short-circuiting value, a `(T as I)` projection — and
-                // not at all in what the cursor is sitting on.
                 Expr::MemberAccess { member, .. }
                 | Expr::OptionalMemberAccess { member, .. }
                 | Expr::QualifiedPath { member, .. } => {
@@ -350,8 +294,6 @@ fn member_position_at(
         | Expr::OptionalMemberAccess { .. }
         | Expr::QualifiedPath { .. }
         | Expr::Path(_) => {
-            // A qualifier of a global — a segment before the one that names
-            // it — is a namespace.
             if let Some(idx) = segment_idx
                 && let Some(path) = inference.path_resolutions.get(&expr_id)
                 && let PathBase::Global { segments, .. } = path.base
@@ -391,7 +333,6 @@ fn member_position_at(
                 }
             }
         }
-        // Only the three claiming kinds reach here.
         _ => None,
     };
 
@@ -413,9 +354,6 @@ pub fn receiver_at_dot<'db>(
 ) -> Option<(baml_compiler2_hir::body::BodyOwnerId<'db>, baml_type::Ty)> {
     let index = baml_compiler2_hir::file_semantic_index(db, file);
     let text = file.text(db);
-    // A receiver "reaches" the dot when only trivia separates them, so a
-    // member access written across lines (`s\n    .len()`) addresses the
-    // same value a single-line one does.
     let reaches = |end: TextSize| {
         end <= dot
             && text
@@ -423,8 +361,6 @@ pub fn receiver_at_dot<'db>(
                 .is_some_and(|between| between.chars().all(|c| c.is_whitespace() || c == '?'))
     };
     let mut seen: Vec<baml_compiler2_hir::body::BodyOwnerId<'db>> = Vec::new();
-    // Innermost wins, the same contest `member_position_at` runs: a receiver
-    // nested in an argument list claims over the call that encloses it.
     let mut best: Option<(
         baml_compiler2_hir::body::BodyOwnerId<'db>,
         baml_type::Ty,
@@ -657,8 +593,6 @@ pub fn type_qualifier_at<'db>(
     file: SourceFile,
     segments: &[Name],
 ) -> Option<Definition<'db>> {
-    // A lowercase alias is the SOURCE spelling of a companion class; the
-    // language's own table says which (`PrimitiveType::builtin_class_path`).
     if let [only] = segments
         && let Some(
             builtin @ (baml_type::BuiltinTypeName::Primitive(_)
@@ -683,13 +617,8 @@ pub fn type_qualifier_at<'db>(
     .then_some(definition)
 }
 
-/// A call being written: the callee's function type and the argument labels
-/// already spelled.
 pub struct CallPosition {
-    /// The callee's type, which carries the parameter names and which of
-    /// them are optional (and therefore named-only).
     pub callee: baml_type::Ty,
-    /// Labels already written in this call — a name is offered once.
     pub written: Vec<Name>,
 }
 
@@ -727,8 +656,6 @@ pub fn call_at(
     None
 }
 
-/// An object literal being written: the class it constructs and the fields
-/// already spelled.
 pub struct ObjectLiteralPosition<'db> {
     pub class: baml_compiler2_hir::loc::ClassLoc<'db>,
     pub written: Vec<Name>,
@@ -770,7 +697,6 @@ pub fn object_literal_at<'db>(
             let Some(Definition::Class(class)) = facts.definition_of(qtn) else {
                 continue;
             };
-            // Innermost wins: `Outer { inner: Inner { … } }`.
             if best
                 .as_ref()
                 .is_none_or(|(_, previous)| span.len() < previous.len())
@@ -790,8 +716,6 @@ pub fn object_literal_at<'db>(
     best.map(|(position, _)| position)
 }
 
-/// The body a scope belongs to, with everything a position query reads from
-/// it. `seen` keeps a function from being walked twice.
 fn body_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     index: &'db FileSemanticIndex<'db>,
@@ -814,8 +738,6 @@ fn body_at<'db>(
     Some((body, source_map, inference))
 }
 
-/// The local binding at `offset`, if any: either the declaration's own name
-/// token (identified by its recorded name range) or a visible use site.
 fn local_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -831,15 +753,12 @@ fn local_at<'db>(
     None
 }
 
-/// [`local_at`] against one candidate scope.
 fn local_in_scope<'db>(
     index: &FileSemanticIndex<'db>,
     scope_id: FileScopeId,
     offset: TextSize,
     name: &Name,
 ) -> Option<SymbolTarget<'db>> {
-    // Declaration tokens are intentionally not visible until after their
-    // initializer/statement, so identify them by their recorded name range.
     let declaration = index
         .ancestor_scopes(scope_id)
         .into_iter()
@@ -943,8 +862,6 @@ pub(crate) fn scope_body_owner<'db>(
     }
 }
 
-/// The nearest enclosing `Function`-kind scope (inclusive walk from
-/// `scope_id`'s ancestors).
 pub(crate) fn enclosing_function_scope(
     index: &FileSemanticIndex<'_>,
     scope_id: FileScopeId,
@@ -959,8 +876,6 @@ pub(crate) fn enclosing_function_scope(
             )
         })
 }
-
-// ── member resolution ────────────────────────────────────────────────────────
 
 /// Fallback resolution for member positions where `resolve_name_at` returns
 /// `Unknown` — member accesses, constructor keys, methods.
@@ -983,17 +898,8 @@ fn member_at<'db>(
         .or_else(|| constructor_field_at(db, offset, expr_body, source_map, inference))
 }
 
-/// Where a cursor inside a backtick template's LITERAL TEXT points
-/// (BEP-049): the prose between `${…}` holes is not code, so it addresses
-/// the template machinery instead of same-spelled locals or items.
 pub(crate) enum TemplatePosition<'db> {
-    /// Tagged template (a `prompt`-tagged backtick): the tag driver — hover and
-    /// go-to-definition land on the function whose return shape the
-    /// template produces.
     Driver(FunctionLoc<'db>),
-    /// Untagged template text (plain string interpolation), or a tagged
-    /// template whose tag did not resolve: nothing to navigate to; hover
-    /// documents the template form.
     DefaultText,
 }
 
@@ -1007,7 +913,6 @@ pub(crate) fn template_position_at(
 ) -> Option<TemplatePosition<'_>> {
     use baml_compiler2_ast::{Expr, TemplateSegment, TemplateTag};
 
-    // Any CODE region of the template under the cursor → normal resolution.
     fn in_code(
         segments: &[TemplateSegment],
         source_map: &baml_compiler2_ast::AstSourceMap,
@@ -1054,8 +959,6 @@ pub(crate) fn template_position_at(
 
     let hit = |span: TextRange| span.contains(offset) || span.end() == offset;
 
-    // The innermost template across every function whose span holds the
-    // cursor.
     let mut innermost: Option<(
         baml_compiler2_hir::loc::FunctionLoc<'_>,
         baml_compiler2_ast::ExprId,
@@ -1135,7 +1038,6 @@ pub(crate) fn template_driver_at(
     use baml_compiler2_ast::{Expr, TemplateTag};
 
     let hit = |span: TextRange| span.contains(offset) || span.end() == offset;
-    // A tagged template expression: the recorded tag resolution.
     for func in item_data::file_functions(db, file) {
         if !hit(item_data::function_source_map(db, *func).span) {
             continue;
@@ -1172,9 +1074,6 @@ pub(crate) fn template_driver_at(
     None
 }
 
-/// The first token of the adjacency-joined operator `token` is part of
-/// (`>=`, `>>`, `>>=`), with its offset; `token` itself when it begins one
-/// or is none.
 fn operator_head(token: &syntax::TokenRef, offset: TextSize) -> (TextSize, TokenKind) {
     use baml_syntax::ops::{AnyOperator, OpTok};
     let tokens = token.tree().tokens();
@@ -1403,8 +1302,6 @@ fn declaration_name_at(
         }
     }
 
-    // `type Assoc = …` in an `implements` block addresses the interface's
-    // own declaration.
     for block in item_data::file_impls(db, file) {
         let source_map = item_data::impl_block_source_map(db, *block);
         if !hit(source_map.span) {
@@ -1435,8 +1332,6 @@ fn declaration_name_at(
     None
 }
 
-/// Cursor on a `MemberAccess` expression or a non-root segment of a
-/// multi-segment `Path` (`p.name`, `Status.Active`, `s.celebrate()`).
 fn member_access_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     offset: TextSize,
@@ -1447,9 +1342,6 @@ fn member_access_at<'db>(
 ) -> Option<SymbolTarget<'db>> {
     use baml_compiler2_ast::Expr;
 
-    // Best match = the innermost expression whose span contains the cursor
-    // and whose member name matches the token. For `Path`s, also record
-    // which segment the cursor is on.
     let mut best: Option<(baml_compiler2_ast::ExprId, TextRange, Option<usize>)> = None;
     for (expr_id, expr) in expr_body.exprs.iter() {
         match expr {
@@ -1466,8 +1358,6 @@ fn member_access_at<'db>(
                 }
             }
             Expr::Path(segments) if segments.len() >= 2 => {
-                // Only segments[1..] can be member accesses — segments[0] is
-                // the root name.
                 let segment_idx = segments[1..]
                     .iter()
                     .enumerate()
@@ -1493,8 +1383,6 @@ fn member_access_at<'db>(
 
     let (expr_id, _, path_seg_idx) = best?;
 
-    // Each segment of a multi-segment `Path` has its own resolution;
-    // `MemberAccess` uses the expression-level one.
     let recorded = match (path_seg_idx, &expr_body.exprs[expr_id]) {
         (Some(idx), Expr::Path(segments)) => {
             path_segment_target(db, inference, expr_id, idx, segments.len())
@@ -1507,13 +1395,8 @@ fn member_access_at<'db>(
     }
 }
 
-/// What the checker recorded for one segment of a path or one member access.
 pub(crate) enum SegmentTarget<'db> {
-    /// Nothing: the segment names a package, a namespace or a type, or did
-    /// not resolve.
     Unrecorded,
-    /// A resolution, with the symbol it names when that symbol can be
-    /// addressed.
     Recorded(Option<SymbolTarget<'db>>),
 }
 
@@ -1529,8 +1412,6 @@ impl<'db> SegmentTarget<'db> {
     }
 }
 
-/// What WRITTEN segment `idx` of the path `expr`, which has `len` segments,
-/// names, as the checker resolved it.
 pub(crate) fn path_segment_target<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     inference: &InferenceResult<'db>,
@@ -1539,8 +1420,6 @@ pub(crate) fn path_segment_target<'db>(
     len: usize,
 ) -> SegmentTarget<'db> {
     let Some(path) = inference.path_resolutions.get(&expr) else {
-        // A path that does not start with a value resolves as a whole, to
-        // what its last segment names.
         return if idx + 1 == len {
             SegmentTarget::of(db, inference.member_resolutions.get(&expr))
         } else {
@@ -1565,7 +1444,6 @@ pub(crate) fn path_segment_target<'db>(
     }
 }
 
-/// The variant `variant` of `enum_loc` as a [`SymbolTarget`].
 pub(crate) fn variant_target<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     enum_loc: baml_compiler2_hir_ty::extern_loc::EnumRef<'db>,
@@ -1589,10 +1467,6 @@ pub(crate) fn variant_target<'db>(
     })
 }
 
-/// Map an inference [`MemberResolution`] to a [`SymbolTarget`], whichever
-/// lane the declaration lives in: a served package's row is as addressable
-/// a target as a source item (hover, usages), it just has no span to
-/// navigate to.
 pub(crate) fn member_resolution_target<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     resolution: &baml_compiler2_hir_ty::infer::MemberResolution<'db>,
@@ -1626,7 +1500,6 @@ pub(crate) fn member_resolution_target<'db>(
         } => Some(SymbolTarget::Item(DeclRef::Source(Definition::Function(
             *func,
         )))),
-        // A served package's free function: the row's defining identity.
         MemberResolution::Free {
             func: DeclRef::External(func),
         } => Some(SymbolTarget::Item(DeclRef::External(
@@ -1673,7 +1546,6 @@ pub(crate) fn member_resolution_target<'db>(
     }
 }
 
-/// Cursor on a constructor-literal key (`data:` in `Success { data: … }`).
 fn constructor_field_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     offset: TextSize,
@@ -1724,9 +1596,6 @@ fn constructor_field_at<'db>(
     None
 }
 
-/// The class a constructor literal's type names, in whichever lane serves
-/// it: a served package's row — the one identity every member access's
-/// `Field { External }` shares — else the source class.
 pub(crate) fn constructed_class<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     qtn: &baml_type::DeclName,
@@ -1741,9 +1610,6 @@ pub(crate) fn constructed_class<'db>(
     }
 }
 
-// ── target_definition ────────────────────────────────────────────────────────
-
-/// The location of a target's declaration name token.
 pub fn target_definition<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     target: SymbolTarget<'db>,
@@ -1755,7 +1621,6 @@ pub fn target_definition<'db>(
             let (file, range) = syntax::definition_span(db, def)?;
             Some(Location { file, range })
         }
-        // A row has no `SourceFile` and no span in this database.
         SymbolTarget::Item(DeclRef::External(_)) => None,
         SymbolTarget::Local { owner, binding, .. } => {
             let file = owner.file(db);
@@ -1783,7 +1648,6 @@ pub fn target_definition<'db>(
                         let range = *spans.get(idx)?;
                         return Some(Location { file, range });
                     }
-                    // A global initializer declares no parameters of its own.
                     let (BodyOwnerId::Function(func) | BodyOwnerId::ParameterDefaults(func)) =
                         owner
                     else {
@@ -1847,8 +1711,6 @@ pub fn target_definition<'db>(
                 range,
             })
         }
-        // A served package's rows have no `SourceFile` and no span in this
-        // database by construction: nothing to navigate to.
         SymbolTarget::Field {
             class: DeclRef::External(_),
             ..

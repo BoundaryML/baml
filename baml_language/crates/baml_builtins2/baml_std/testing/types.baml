@@ -1,5 +1,3 @@
-// Report types for test execution results.
-
 /// The outcome of a test or test-set run: `"pass"`, `"fail"`, or `"error"`;
 /// `"skip"` for a test `--fail-fast` cut off before it started, which counts
 /// neither as a pass nor as a failure.
@@ -10,18 +8,12 @@ class RunReport {
     outcome: Outcome,
     duration_ms: int,
     message: string?,
-    // TODO: extras map<string, unknown>
-    // Commented out: Ty::Unknown is not handled by ty_to_field_type in
-    // value_encode.rs, so deep-copying a TestReport for FFI panics when it
-    // encounters the map's declared value type. Re-enable once the encoder
-    // supports unknown (or we replace it with a concrete type like string).
 }
 
 /// The aggregated result of all runs for a single `test` block.
 class TestReport {
     outcome: Outcome,
     runs: RunReport[],
-    // TODO: extras map<string, unknown> — see RunReport comment
 }
 
 /// The aggregated result of all tests in a `testset` block.
@@ -35,13 +27,11 @@ class TestSetReport {
     // Parallel to `results` when produced by built-in runners. Optional so
     // existing custom TestSetRunner implementations remain source-compatible.
     result_names: string[]?,
-    // TODO: extras map<string, unknown> — see RunReport comment
 }
 
 /// A report for a single child — either a `TestReport` or a `TestSetReport`.
 type ChildReport = TestReport | TestSetReport;
 
-/// (internal) A named child report used internally when aggregating testset children.
 type _NamedChildReport = (string, ChildReport);
 
 /// Runner type aliases — lambda transformers.
@@ -62,7 +52,6 @@ type TestRunner = (TestReportThunk) -> TestReportThunk throws never;
 class TestSetChild {
     name: string,
     run: ChildReportThunk,
-    // The run this child belongs to: its slots, deadline and schedule.
     test_run: _TestRun,
     // Whether `run` coordinates a nested testset (true) or executes one leaf
     // test body (false). The scheduler admits containers freely (they only
@@ -79,12 +68,6 @@ class TestSetChild {
 
 /// TestSetRunner receives lazy children and returns the aggregate report.
 type TestSetRunner = (TestSetChild[]) -> TestSetReport throws never;
-
-// --- Flat report type for the CLI test runner ---
-//
-// `TestRegistry.run_filtered` returns this already-aggregated, primitive-only
-// shape so the Rust driver prints it directly instead of walking the nested,
-// union-wrapped `TestReport | TestSetReport` tree across the FFI boundary.
 
 /// Aggregated, already-flattened report returned to the CLI driver.
 ///

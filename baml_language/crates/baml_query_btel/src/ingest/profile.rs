@@ -18,8 +18,6 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::{Error, functions};
 
-/// One aggregate row's counts as the index stores them: `None` when
-/// unknown or too large for i64.
 #[derive(Clone, Copy)]
 pub(super) struct Counts {
     pub(super) calls: Option<i64>,
@@ -29,26 +27,20 @@ pub(super) struct Counts {
     pub(super) duration_ticks: Option<i64>,
 }
 
-/// One call path's evidence for its node.
 pub(super) struct PathFacts {
-    /// Its thread's clock.
     pub(super) clock: Result<Clock, TimingState>,
     pub(super) normal: Option<Counts>,
     pub(super) reentry: Option<Counts>,
     pub(super) sysop: Option<Sysop>,
 }
 
-/// A path's sysop row.
 #[derive(Clone, Copy)]
 pub(super) struct Sysop {
-    /// Time in sysops; `None` once it overflowed.
     pub(super) ticks: Option<i64>,
 }
 
-/// One node's sums over the paths that share it.
 pub(super) struct Part {
     parent: Option<i64>,
-    /// Reached synchronously from its parent: its time is part of the parent's.
     synchronous: bool,
     name: Option<String>,
     total_ns: Option<i128>,
@@ -76,8 +68,6 @@ impl Part {
         }
     }
 
-    /// Add one path's aggregate rows and sysop time, in nanoseconds by its
-    /// thread's clock.
     pub(super) fn add_path(&mut self, path: &PathFacts) {
         if let Some(normal) = path.normal {
             add(&mut self.invocations, normal.calls);
@@ -104,7 +94,6 @@ impl Part {
         }
     }
 
-    /// Add another recording's part of the same node.
     fn merge(&mut self, other: &Self) {
         let sum = |a: Option<u128>, b: Option<u128>| a.zip(b).map(|(a, b)| a + b);
         let sum_ns = |a: Option<i128>, b: Option<i128>| a.zip(b).map(|(a, b)| a + b);
@@ -117,7 +106,6 @@ impl Part {
     }
 }
 
-/// `thread.outcome`, as the wire's `InvocationOutcome`.
 const ERRORED: i64 = 2;
 const CANCELLED: i64 = 3;
 
@@ -142,8 +130,6 @@ fn merge_into(nodes: &mut FxHashMap<i64, Part>, parts: FxHashMap<i64, Part>) {
     }
 }
 
-/// Store a recording's part. Sums that do not fit i64 are NULL, as the
-/// profiler reports them.
 pub(super) fn write_parts(
     tx: &Transaction<'_>,
     rec: i64,
@@ -236,9 +222,6 @@ pub(super) fn fold(tx: &Transaction<'_>, rec: i64) -> Result<(), Error> {
     Ok(())
 }
 
-/// Rebuild the profiler of each process in `profile_pending`: nothing until
-/// the process's end is indexed. Each process leaves the queue in the
-/// transaction that rebuilds it.
 pub(super) fn rebuild_pending(conn: &mut Connection) -> Result<(), Error> {
     let processes: Vec<Vec<u8>> = conn
         .prepare("SELECT process_id FROM profile_pending")?
@@ -282,7 +265,6 @@ fn build(tx: &Transaction<'_>, process: &[u8]) -> Result<(), Error> {
         merge_into(&mut nodes, parts);
     }
 
-    // Synchronous children, for self time and total I/O.
     let mut children: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
     for (id, node) in &nodes {
         if let Some(parent) = node.parent
@@ -327,7 +309,6 @@ fn build(tx: &Transaction<'_>, process: &[u8]) -> Result<(), Error> {
             .total_ns
             .zip(children_total)
             .map(|(total, kids)| (total - kids).max(0));
-        // Only a spawn edge leads to a future; every other node is a function.
         let future = !node.synchronous;
         let returned = node
             .invocations
@@ -385,11 +366,9 @@ fn part_of(tx: &Transaction<'_>, rec: i64) -> Result<FxHashMap<i64, Part>, Error
         clocks.insert(row.get(0)?, clock);
     }
     drop(rows);
-    // A thread without a defined epoch has no conversion.
     let unknown = functions::epoch_clock(None, None, None, 0);
 
     let mut parts: FxHashMap<i64, Part> = FxHashMap::default();
-    // One path of each node, to describe it.
     let mut samples: FxHashMap<i64, i64> = FxHashMap::default();
     let mut paths = tx.prepare_cached(
         "SELECT p.call_path_id, p.node_id, t.epoch_id,
@@ -412,7 +391,6 @@ fn part_of(tx: &Transaction<'_>, rec: i64) -> Result<FxHashMap<i64, Part>, Error
             _ => unknown,
         };
         let (normal, reentry, io): (bool, bool, bool) = (row.get(13)?, row.get(14)?, row.get(15)?);
-        // Only the normal node carries time: re-entries run inside it.
         let counts = |calls: usize,
                       errored: usize,
                       cancelled: usize,

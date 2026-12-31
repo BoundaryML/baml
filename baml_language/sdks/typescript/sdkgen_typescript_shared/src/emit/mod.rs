@@ -1,9 +1,3 @@
-//! Shared emitter-internal representation of TypeScript-side symbols.
-//!
-//! These types describe what the emitter will render to TypeScript, as
-//! opposed to `baml_sdkgen_types` which describes BAML-side input
-//! symbols. The fan-out logic (sync + async per callable) is a verbatim port of `sdkgen_python_pydantic2/src/emit/mod.rs`.
-
 pub(crate) mod class;
 pub(crate) mod enum_;
 pub(crate) mod function;
@@ -27,7 +21,6 @@ use crate::{
     routing::{LeafPath, route},
 };
 
-/// Emitter-internal representation of one rendered TypeScript symbol.
 pub(crate) enum EmittedSymbol {
     Class(TypeScriptClass),
     Enum(TypeScriptEnum),
@@ -35,8 +28,6 @@ pub(crate) enum EmittedSymbol {
     Function(TypeScriptFunction),
 }
 
-/// Build-time sort key. Tuple of `(source_file_path, span_start)`
-/// derived from a `Symbol`'s `Origin`.
 pub(crate) type SortKey = (String, u32);
 
 fn sync_async(client_mode: ClientMode) -> SyncAsync {
@@ -58,8 +49,6 @@ pub(crate) fn build_emitted(
     exported: &[baml_sdkgen_types::ExportedMethod],
     client_mode: ClientMode,
 ) -> Vec<(LeafPath, EmittedSymbol, SortKey)> {
-    // Determinism: SymbolPool is a HashMap, so iteration order is
-    // nondeterministic. Sort pool entries by Name before the walk.
     let mut entries: Vec<(&Name, &Symbol)> = pool.iter().collect();
     entries.sort_by_key(|e| e.0);
 
@@ -68,12 +57,9 @@ pub(crate) fn build_emitted(
 
     for (key, symbol) in entries {
         let leaf = route(key);
-        // spec2: preserve the BAML name verbatim.
         let bare = key.name().as_str().to_string();
 
         match symbol {
-            // A host's own value crosses as the runtime's handle type, so it
-            // has no definition of its own.
             Symbol::Class(c) if c.crossing == ClassCrossing::HostValue => {}
             Symbol::Class(c) => {
                 let sort_key = origin_key(&c.origin);
@@ -237,7 +223,6 @@ fn expand_function(
     );
 }
 
-/// Replace every whole-word occurrence of `word` in `text` with `with`.
 fn replace_all_words(text: &str, word: &str, with: &str) -> String {
     let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
     let mut out = String::with_capacity(text.len());
@@ -348,10 +333,6 @@ fn ts_projection(projected: &SymbolPool, pool: &SymbolPool, key: &Name) -> Optio
     })
 }
 
-/// Collect the unqualified leaf names of the thrown types in a `throws`
-/// `Ty`, in source order, de-duping exact-equal names. Class/Enum/
-/// `TypeAlias` contribute their unqualified leaf name; a union contributes
-/// each member's; an optional unwraps; anything else contributes nothing.
 fn collect_raises_names(throws: Option<&baml_sdkgen_types::Ty>) -> Vec<String> {
     use baml_sdkgen_types::Ty;
 
@@ -491,8 +472,6 @@ fn split_arguments(arguments: &[FunctionArgument]) -> (Vec<RequiredArg>, Vec<Opt
     )
 }
 
-/// Local bindings a generated leaf can declare besides its symbols: runtime
-/// imports and root wiring. A synthesized callable name must avoid them.
 const LEAF_HELPER_NAMES: &[&str] = &[
     "defineFunction",
     "defineInstanceFunction",
@@ -508,9 +487,6 @@ const LEAF_HELPER_NAMES: &[&str] = &[
     "setTypeMap",
 ];
 
-/// Allocate every free function's `(async name, blocking name)` per leaf
-/// module. The leaf's other exports (classes, enums, aliases) are reserved,
-/// so a generated name never shadows one.
 fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String, (String, String)> {
     let mut functions: HashMap<LeafPath, Vec<&Name>> = HashMap::new();
     let mut exports: HashMap<LeafPath, Vec<String>> = HashMap::new();
@@ -525,7 +501,6 @@ fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String,
                 .push(key.name().as_str().to_string());
         }
     }
-    // Child namespaces can be bound to a local `__ns_<kid>` alias.
     let mut kids: HashMap<Vec<String>, Vec<String>> = HashMap::new();
     for (key, _) in entries {
         let segments = route(key).segments;

@@ -23,8 +23,6 @@ use super::{
     Terminator,
 };
 
-/// Each block's deduplicated predecessors. A block's `unwind` handler is a
-/// successor of it.
 pub fn predecessors(body: &MirFunctionBody) -> Vec<Vec<BlockId>> {
     let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); body.blocks.len()];
     for block in &body.blocks {
@@ -42,7 +40,6 @@ pub fn predecessors(body: &MirFunctionBody) -> Vec<Vec<BlockId>> {
     preds
 }
 
-/// Whether `kind` writes `local` or a projection rooted in `local`.
 pub fn defines(kind: &StatementKind, local: Local) -> bool {
     match kind {
         StatementKind::Assign { destination, .. } => destination.base_local() == Some(local),
@@ -54,7 +51,6 @@ pub fn defines(kind: &StatementKind, local: Local) -> bool {
     }
 }
 
-/// The place a call-like terminator writes its result to (`Spawn`'s future).
 pub const fn call_destination(terminator: &Terminator) -> Option<&Place> {
     match terminator {
         Terminator::Call { destination, .. }
@@ -74,7 +70,6 @@ pub const fn call_destination(terminator: &Terminator) -> Option<&Place> {
     }
 }
 
-/// The local `terminator` writes, or whose projection it writes.
 pub fn terminator_defined_local(terminator: &Terminator) -> Option<Local> {
     match terminator {
         Terminator::NarrowBind { destination, .. } => Some(*destination),
@@ -82,14 +77,10 @@ pub fn terminator_defined_local(terminator: &Terminator) -> Option<Local> {
     }
 }
 
-/// Whether `terminator` writes `local` or a projection rooted in `local`.
 pub fn terminator_defines(terminator: &Terminator, local: Local) -> bool {
     terminator_defined_local(terminator) == Some(local)
 }
 
-/// Count definition sites for each local across all blocks: assignments
-/// (by `base_local`), `FreshCell`, terminator destinations (by `base_local`),
-/// and handler landing slots.
 pub fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
     let mut defs = vec![0usize; body.locals.len()];
     for (_, landing) in body.handlers() {
@@ -118,9 +109,6 @@ pub fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
     defs
 }
 
-/// Reports every local a statement or terminator reads: every [`LocalUse`]
-/// except a bare-local write, a `NarrowBind` binding, and handler landing
-/// slots (which [`count_local_uses`] counts separately).
 struct ReadLocals<F>(F);
 
 impl<F: FnMut(Local)> MirVisitor<'_> for ReadLocals<F> {
@@ -135,22 +123,18 @@ impl<F: FnMut(Local)> MirVisitor<'_> for ReadLocals<F> {
     }
 }
 
-/// Visit every read local in a single statement without allocating.
 pub fn for_each_read_local_in_statement(stmt: &Statement, f: &mut impl FnMut(Local)) {
     let ControlFlow::Continue(()) = ReadLocals(f).visit_statement_kind(&stmt.kind);
 }
 
-/// Visit every read local in a single terminator without allocating.
 pub fn for_each_read_local_in_terminator(term: &Terminator, f: &mut impl FnMut(Local)) {
     let ControlFlow::Continue(()) = ReadLocals(f).visit_terminator(term);
 }
 
-/// Count local read uses in a single statement.
 pub fn count_in_statement(stmt: &Statement, uses: &mut [usize]) {
     for_each_read_local_in_statement(stmt, &mut |local| uses[local.0] += 1);
 }
 
-/// Count local read uses in a single terminator.
 pub fn count_in_terminator(term: &Terminator, uses: &mut [usize]) {
     for_each_read_local_in_terminator(term, &mut |local| uses[local.0] += 1);
 }
@@ -263,7 +247,6 @@ pub fn apply_subst_to_terminator(term: &mut Terminator, subst: &FxHashMap<Local,
     visitor.changed
 }
 
-/// Reports every block a terminator can transfer to (successors and unwind).
 struct BlockRefs<F>(F);
 
 impl<F: FnMut(&mut BlockId)> MirVisitorMut for BlockRefs<F> {
@@ -272,7 +255,6 @@ impl<F: FnMut(&mut BlockId)> MirVisitorMut for BlockRefs<F> {
     }
 }
 
-/// Rewrite all [`BlockId`] references in `term` using a dense slice map.
 pub fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Option<BlockId>]) {
     BlockRefs(|id: &mut BlockId| {
         *id = map[id.0].expect("successor block must be mapped");
@@ -280,7 +262,6 @@ pub fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Option<Bloc
     .visit_terminator(term);
 }
 
-/// Rewrite [`BlockId`] references in `term` using a sparse redirect map.
 pub fn rewrite_block_ids_in_terminator_with_map(
     term: &mut Terminator,
     map: &FxHashMap<BlockId, BlockId>,
@@ -293,7 +274,6 @@ pub fn rewrite_block_ids_in_terminator_with_map(
     .visit_terminator(term);
 }
 
-/// Reports every whole place (not the places nested in it).
 struct Places<F>(F);
 
 impl<F: FnMut(&mut Place)> MirVisitorMut for Places<F> {
@@ -302,18 +282,14 @@ impl<F: FnMut(&mut Place)> MirVisitorMut for Places<F> {
     }
 }
 
-/// Visit every [`Place`] appearing in `stmt` mutably.
 pub fn for_each_place_in_statement(stmt: &mut Statement, f: &mut impl FnMut(&mut Place)) {
     Places(f).visit_statement_kind(&mut stmt.kind);
 }
 
-/// Visit every [`Place`] appearing in `term` mutably.
 pub fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl FnMut(&mut Place)) {
     Places(f).visit_terminator(term);
 }
 
-/// Renames locals through a dense `old -> Some(new)` map, which must hold
-/// every local it meets.
 struct RewriteLocals<'a>(&'a [Option<Local>]);
 
 impl MirVisitorMut for RewriteLocals<'_> {
@@ -322,12 +298,10 @@ impl MirVisitorMut for RewriteLocals<'_> {
     }
 }
 
-/// Rewrite all [`Local`] references in `stmt` using `map`.
 pub fn rewrite_locals_in_statement(stmt: &mut Statement, map: &[Option<Local>]) {
     RewriteLocals(map).visit_statement_kind(&mut stmt.kind);
 }
 
-/// Rewrite all [`Local`] references in `term` using `map`.
 pub fn rewrite_locals_in_terminator(term: &mut Terminator, map: &[Option<Local>]) {
     RewriteLocals(map).visit_terminator(term);
 }

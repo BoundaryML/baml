@@ -24,9 +24,9 @@ class Trial:
     error: str | None = None
     result: str | None = None
     jobs: int = 0
-    elapsed_ns: int | None = None      # in-process timed region, all jobs
-    process_ns: int | None = None      # spawn to exit, observed by the parent
-    cpu_ns: int | None = None          # user + system
+    elapsed_ns: int | None = None
+    process_ns: int | None = None
+    cpu_ns: int | None = None
     peak_rss_bytes: int | None = None
     extra: dict = field(default_factory=dict)
 
@@ -36,7 +36,6 @@ class Trial:
 
 
 def run(cmd, env=None, cpu=None, timeout=600.0):
-    """Run ``cmd`` once and return a Trial. Never raises for child failures."""
     def pin():
         if cpu is not None:
             os.sched_setaffinity(0, {cpu})

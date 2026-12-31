@@ -10,8 +10,6 @@ fn print(root: Doc<'_>, line_width: usize) -> String {
     })
 }
 
-/// `name(a, b, c)` as a group that breaks one argument per line, with a
-/// trailing comma only when broken — the canonical call layout.
 fn call<'a>(d: Docs<'a>, name: &str, args: &[&'a str]) -> Doc<'a> {
     let open = d.copy_text(&format!("{name}("));
     let mut items = Vec::new();
@@ -53,7 +51,6 @@ fn group_breaks_every_soft_line_when_it_does_not_fit() {
 
 #[test]
 fn nested_group_fits_flat_inside_a_broken_parent() {
-    // Wadler's classic: the outer call breaks, the inner one stays flat.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let inner = call(d, "g", &["b", "c"]);
@@ -144,9 +141,6 @@ fn a_trailing_line_suffix_is_printed_at_the_end() {
 
 #[test]
 fn a_trailing_line_follows_the_line_it_was_emitted_on_at_its_indent() {
-    // The comment is emitted while printing `b`, before the `,` and the
-    // closing `]`, yet it lands after the `,` on a line of its own, indented
-    // like `b`, with `]` after it.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let items = d.concat([
@@ -179,8 +173,6 @@ fn a_trailing_line_can_keep_a_blank_line_before_it_and_follows_the_tails() {
 
 #[test]
 fn a_trailing_line_keeps_the_indent_it_was_emitted_at() {
-    // After a multi-line text the line it ends on starts at column zero; the
-    // comment still sits at the indent of the item it trails.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let body = d.concat([
@@ -277,8 +269,6 @@ fn multi_line_text_keeps_its_own_columns_and_breaks_the_enclosing_group() {
 
 #[test]
 fn multi_line_text_inner_lines_keep_their_trailing_spaces() {
-    // Trailing spaces inside a multi-line string are content; only lines
-    // the printer ends itself are trimmed.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let root = d.concat([
@@ -292,7 +282,6 @@ fn multi_line_text_inner_lines_keep_their_trailing_spaces() {
     assert_eq!(print(root, 80), "x \"a  \n  b\"\ny");
 }
 
-/// `f(a, b, (x) => { body })`: flat → hug the last argument → one per line.
 fn hugging_call<'a>(d: Docs<'a>, args: &[&'a str], body_len: usize) -> Doc<'a> {
     let lambda = {
         let stmt = d.copy_text(&"y".repeat(body_len));
@@ -308,23 +297,18 @@ fn hugging_call<'a>(d: Docs<'a>, args: &[&'a str], body_len: usize) -> Doc<'a> {
         .map(|arg| d.concat([d.text(arg), d.text(","), Doc::SOFT_LINE_OR_SPACE]))
         .collect();
 
-    // flat: everything on one line. The lambda's hard lines make it a
-    // forced layout, which `best_fitting` leaves out: a block body never
-    // prints flat.
     let flat = d.concat([
         d.text("f("),
         d.concat(leading.iter().copied()),
         lambda,
         d.text(")"),
     ]);
-    // hug: leading args flat, lambda expanded against the paren.
     let hug = d.concat([
         d.text("f("),
         d.group(d.concat(leading.iter().copied())),
         lambda,
         d.text(")"),
     ]);
-    // expanded: one argument per line.
     let expanded = {
         let mut items = vec![Doc::HARD_LINE];
         for arg in args {
@@ -362,9 +346,6 @@ fn best_fitting_falls_back_to_the_most_expanded_variant() {
 
 #[test]
 fn best_fitting_measures_a_variant_to_its_first_line() {
-    // The hug's first line fits in 20 columns and the lambda body line does
-    // not; the hug is still chosen, as in Prettier and Biome: expanding the
-    // call would only put the body deeper.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let root = hugging_call(d, &["a"], 30);
@@ -374,9 +355,6 @@ fn best_fitting_measures_a_variant_to_its_first_line() {
     );
 }
 
-/// `let x = rhs;` with the right-hand side on the same line when it fits
-/// there flat, else on a line of its own when it fits there whole, else on
-/// the same line broken: rustfmt's `choose_rhs`.
 fn assignment<'a>(d: Docs<'a>, args: &[&'a str]) -> Doc<'a> {
     let rhs = call(d, "f", args);
     d.concat([
@@ -396,11 +374,7 @@ fn a_variant_measured_on_all_lines_is_chosen_when_every_line_fits() {
     let d = Docs::new(&bump);
     let root = assignment(d, &["aaaa", "bbbb"]);
     assert_eq!(print(root, 80), "let x = f(aaaa, bbbb);");
-    // Not on the `=` line; whole on the next one.
     assert_eq!(print(root, 20), "let x =\n    f(aaaa, bbbb);");
-    // Measured by its first line alone, the next-line variant would always
-    // be chosen: its first line is empty. Measured whole, it is not, and the
-    // right-hand side breaks on the `=` line instead.
     assert_eq!(print(root, 16), "let x = f(\n    aaaa,\n    bbbb,\n);");
 }
 
@@ -408,8 +382,6 @@ fn a_variant_measured_on_all_lines_is_chosen_when_every_line_fits() {
 fn a_variant_measured_on_all_lines_counts_what_follows_its_last_line() {
     let bump = Bump::new();
     let d = Docs::new(&bump);
-    // `f(aaaa, bbbb)` is 13 columns, at indent 4 that is 17, and the `;`
-    // after the variant makes 18: it fits in 18 and not in 17.
     let root = assignment(d, &["aaaa", "bbbb"]);
     assert_eq!(print(root, 18), "let x =\n    f(aaaa, bbbb);");
     assert_eq!(print(root, 17), "let x = f(\n    aaaa,\n    bbbb,\n);");
@@ -417,9 +389,6 @@ fn a_variant_measured_on_all_lines_counts_what_follows_its_last_line() {
 
 #[test]
 fn a_variant_measured_on_all_lines_prints_flat_with_its_own_breaks() {
-    // A member chain broken one call per line, chosen only when each line
-    // fits: the groups inside print flat without being measured again
-    // before the first break, and are measured again after it.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let first = call(d, ".first", &["a"]);
@@ -438,8 +407,6 @@ fn a_variant_measured_on_all_lines_prints_flat_with_its_own_breaks() {
     ]);
     assert_eq!(print(root, 80), "x.first(a).last(bbbb, cccc)");
     assert_eq!(print(root, 22), "x\n    .first(a)\n    .last(bbbb, cccc)");
-    // Neither line of the broken chain fits whole; the arguments break on
-    // the flat chain's line instead.
     assert_eq!(print(root, 18), "x.first(a).last(\n    bbbb,\n    cccc,\n)");
     let shape = d.best_fitting([
         d.text("a").into(),
@@ -470,9 +437,6 @@ fn a_space_at_the_start_of_a_line_prints_nothing() {
 fn an_if_break_forces_its_group_only_through_the_flat_arm() {
     let bump = Bump::new();
     let d = Docs::new(&bump);
-    // `{` on the same line, or on a line of its own once the signature broke:
-    // the hard line in the breaks arm does not force the signature's group,
-    // nor the enclosing one.
     let params = d.concat([
         d.text("f("),
         d.indent(d.concat([
@@ -504,8 +468,6 @@ fn a_forced_most_flat_variant_is_left_out_and_the_choice_breaks_its_parent() {
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let forced = d.concat([d.text("a"), Doc::HARD_LINE, d.text("b")]);
-    // The one variant left is the fallback: it prints broken wherever the
-    // choice sits, as a group it is forced to.
     let two = d.best_fitting([forced, d.text("z")]);
     assert_eq!(
         two.to_string(),
@@ -517,8 +479,6 @@ fn a_forced_most_flat_variant_is_left_out_and_the_choice_breaks_its_parent() {
         "(concat expand_parent (best_fitting \"y\" \"z\"))"
     );
     assert_eq!(print(three, 80), "y");
-    // The content is sure to break whichever layout is chosen, so a group
-    // around it breaks, as a group around a hard line does.
     let around = d.group(d.concat([
         d.text("["),
         Doc::SOFT_LINE,
@@ -540,16 +500,12 @@ fn consecutive_hard_lines_leave_no_blank_line() {
     assert_eq!(print(hard_hard, 80), "a\nb");
     let empty_hard = d.concat([a, Doc::EMPTY_LINE, Doc::HARD_LINE, b]);
     assert_eq!(print(empty_hard, 80), "a\n\nb");
-    // A hard line on a blank line still sets the next line's indent.
     let indented = d.concat([a, Doc::HARD_LINE, d.indent(d.concat([Doc::HARD_LINE, b]))]);
     assert_eq!(print(indented, 80), "a\n    b");
 }
 
 #[test]
 fn a_pending_suffix_ends_the_line_before_multi_line_text() {
-    // Flushed after the text's last line, the comment would follow content
-    // it was written before; flushed inside the text, it would be part of
-    // it. So the line ends first, and the text starts the next.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let root = d.concat([
@@ -559,7 +515,6 @@ fn a_pending_suffix_ends_the_line_before_multi_line_text() {
         d.text(";"),
     ]);
     assert_eq!(print(root, 80), "x = // c\n\"a\nb\";");
-    // A tail line pending ends it too.
     let tail_line = d.concat([
         d.text("x = "),
         d.trailing_line("// c", false),
@@ -582,9 +537,6 @@ fn multi_line_text_is_written_exactly_at_its_edges() {
 
 #[test]
 fn verbatim_lines_move_with_the_node() {
-    // Written at indent 2 with its inner line at 6; printed at indent 4 the
-    // inner line follows to 8 and the closing brace to 4. A blank line stays
-    // blank, and text with no newline is plain text.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let block = d.verbatim("{\n      x\n\n  }", 2);
@@ -597,10 +549,6 @@ fn verbatim_lines_move_with_the_node() {
 
 #[test]
 fn a_literal_is_an_atom_to_the_group_around_it() {
-    // The group stays flat — it is measured by the literal's first line —
-    // so the call hugs the template, whose lines then sit relative to the
-    // line it starts on, not to the call's argument indent, and whose
-    // closing line lands under that line.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let template = d.concat([d.text("`"), d.literal("\n      hello\n\n        there\n`")]);
@@ -639,7 +587,6 @@ fn a_space_before_a_suffix_is_trimmed_and_the_suffix_brings_its_own() {
 fn widths_count_an_emoji_sequence_once() {
     let bump = Bump::new();
     let d = Docs::new(&bump);
-    // A family emoji joined with ZWJ is one two-column glyph, not four.
     let root = call(d, "f", &["\u{1F468}\u{200D}\u{1F469}"]);
     assert_eq!(print(root, 5), "f(\u{1F468}\u{200D}\u{1F469})");
     assert_eq!(print(root, 4), "f(\n    \u{1F468}\u{200D}\u{1F469},\n)");
@@ -661,7 +608,6 @@ fn a_nested_best_fitting_takes_its_parent_mode() {
 fn widths_are_display_columns_not_bytes() {
     let bump = Bump::new();
     let d = Docs::new(&bump);
-    // "日本" is 6 bytes but 4 columns, so `=(日本)` is 7 columns, not 9.
     let root = call(d, "=", &["日本"]);
     assert_eq!(print(root, 7), "=(日本)");
     assert_eq!(print(root, 6), "=(\n    日本,\n)");
@@ -672,7 +618,6 @@ fn text_borrows_the_source_and_measures_in_columns() {
     let source = "let 日本 = f(a)";
     let bump = Bump::new();
     let d = Docs::new(&bump);
-    // `日本` is bytes 4..10 of the source: 6 bytes, 4 columns.
     let name = d.text(&source[4..10]);
     let root = d.concat([name, d.text(" = "), call(d, "f", &["a"])]);
     assert_eq!(print(root, 80), "日本 = f(a)");
@@ -707,8 +652,6 @@ fn display_numbers_only_the_groups_something_refers_to() {
 
 #[test]
 fn no_line_exceeds_the_width_unless_an_atom_does() {
-    // A property over nested calls at every width: each output line fits, or
-    // is a single unbreakable piece that could not.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let mut root = d.text("leaf");
@@ -730,7 +673,6 @@ fn no_line_exceeds_the_width_unless_an_atom_does() {
     for width in 8..60 {
         let out = print(root, width);
         for line in out.lines() {
-            // One unbreakable piece plus its punctuation may exceed the width.
             let atom = line.trim().trim_end_matches([',', '(', ')']);
             assert!(
                 line.chars().count() <= width || !atom.contains(' '),
@@ -747,8 +689,6 @@ fn no_line_exceeds_the_width_unless_an_atom_does() {
 
 #[test]
 fn a_line_suffix_reserving_its_width_can_break_the_line_before_it() {
-    // `f(aaa, bbb)` is 11 columns and fits in 20 alone; with the 11-column
-    // trailing comment counted, the group breaks.
     let build = |fit: SuffixWidth| {
         let bump = Bump::new();
         let d = Docs::new(&bump);
@@ -783,9 +723,6 @@ fn nil_prints_nothing_and_needs_no_arena() {
 
 #[test]
 fn a_group_after_a_hard_line_inside_flat_content_is_measured_again() {
-    // The hug variant fits by its first line and prints flat, but the long
-    // call inside the hugged body comes after a hard line: it is measured
-    // for itself and breaks, instead of inheriting the flat decision.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let inner_call = d.group(d.concat([
@@ -826,9 +763,6 @@ fn a_group_after_a_hard_line_inside_flat_content_is_measured_again() {
 
 #[test]
 fn a_layout_choice_after_a_hard_line_inside_flat_content_is_measured_again() {
-    // As for a group: the hug variant prints flat, but a `let`'s choice of
-    // layouts inside the hugged body comes after a hard line and is decided
-    // for itself — the initialiser moves to a line of its own.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let init = d.text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -871,9 +805,6 @@ fn a_layout_choice_after_a_hard_line_inside_flat_content_is_measured_again() {
 
 #[test]
 fn variants_but_the_last_are_measured_as_they_print_flat() {
-    // The content before a choice is measured with the choice after it. Its
-    // first variant would print flat, so it is measured flat: `(eeeeee` does
-    // not fit after `ab cd`, and the group before the choice breaks for it.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let before = d.group(d.concat([d.text("ab"), Doc::SOFT_LINE_OR_SPACE, d.text("cd")]));
@@ -889,8 +820,6 @@ fn variants_but_the_last_are_measured_as_they_print_flat() {
 
 #[test]
 fn measuring_all_lines_goes_on_past_a_text_with_lines_of_its_own() {
-    // The variant on a line of its own is chosen only when every line of it
-    // fits: what follows a multi-line string on its last line counts.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let init = d.concat([
@@ -911,10 +840,6 @@ fn measuring_all_lines_goes_on_past_a_text_with_lines_of_its_own() {
 
 #[test]
 fn reindented_lines_keep_their_own_whitespace() {
-    // A literal's lines move with the line it starts on by gaining the
-    // indent; what they had of their own — a tab, two spaces — stays, so the
-    // string's value is what it was. Source text with a source indent loses
-    // exactly that many columns of its leading whitespace, and no more.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let literal = d.literal("`\n  a\n\tb\n\n`");
@@ -927,9 +852,6 @@ fn reindented_lines_keep_their_own_whitespace() {
 
 #[test]
 fn nested_layout_choices_are_measured_in_polynomial_time() {
-    // A sole-argument hug nests a choice in a choice at every level; each is
-    // measured once per room, not once per variant of every choice around
-    // it. Deep nesting that used to take minutes prints at once.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let mut inner =
@@ -965,8 +887,6 @@ fn a_closing_suffix_ends_the_line_when_no_suffix_is_pending() {
 
 #[test]
 fn a_closing_suffix_takes_a_line_of_its_own_after_a_pending_suffix() {
-    // Two line comments on one line would read as one: the carried comment
-    // gives way to the one written at the end of the line.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let root = d.concat([
@@ -980,11 +900,6 @@ fn a_closing_suffix_takes_a_line_of_its_own_after_a_pending_suffix() {
 
 #[test]
 fn a_closing_line_takes_the_level_of_the_item_it_was_carried_out_of() {
-    // Emitted at the continuation indent of `-a`, the comment lands at the
-    // statement's level, where a comment between statements reads as one of
-    // theirs; the item's level holds past a dedent (the last item before
-    // `}`), and gives way to a deeper line break that follows (the body
-    // after a signature).
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let first = d.scope(d.concat([
@@ -1020,9 +935,6 @@ fn a_closing_line_takes_the_level_of_the_item_it_was_carried_out_of() {
 
 #[test]
 fn a_verbatim_text_is_measured_from_the_indent_of_its_line() {
-    // The literal's second line prints at the indent of the line the literal
-    // starts on, not at the indent of the document around it, and is
-    // measured the same way: `cd)` is three columns, not seven.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let whole = d.concat([d.text("("), d.literal("ab\ncd"), d.text(")")]);
@@ -1060,8 +972,6 @@ fn a_limit_breaks_a_group_wider_than_it_though_the_line_has_room() {
             d.text(")"),
         ]))
     };
-    // `aaa, bbb` is eight columns: within a limit of eight, past one of
-    // seven, whatever the line width.
     assert_eq!(print(call(8, &["aaa", "bbb"]), 80), "f(aaa, bbb)");
     assert_eq!(
         print(call(7, &["aaa", "bbb"]), 80),
@@ -1071,8 +981,6 @@ fn a_limit_breaks_a_group_wider_than_it_though_the_line_has_room() {
 
 #[test]
 fn a_limit_gives_its_columns_back_to_what_follows_its_content() {
-    // Twenty columns, three of them for `abc` under a limit of three: the
-    // seventeen withheld come back for ` tail`, which fits.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let root = d.group(d.concat([
@@ -1086,10 +994,6 @@ fn a_limit_gives_its_columns_back_to_what_follows_its_content() {
 
 #[test]
 fn a_limit_measures_only_the_first_line_of_its_content() {
-    // The variant's first line is `ab`, within a limit of two; the long
-    // line after the hard break is not the limit's business. (`layouts`,
-    // since `best_fitting` would drop a most flat variant that is sure to
-    // break.)
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let hugged = |max_width| {
@@ -1104,7 +1008,6 @@ fn a_limit_measures_only_the_first_line_of_its_content() {
 fn a_limit_is_transparent_in_a_broken_group_and_counts_a_space_inside_it() {
     let bump = Bump::new();
     let d = Docs::new(&bump);
-    // Broken anyway, the limit changes nothing about how the content prints.
     let broken = d.expanded_group(d.concat([
         d.text("("),
         d.indent(d.concat([Doc::SOFT_LINE, d.limited(d.text("aaaa"), 2)])),
@@ -1112,8 +1015,6 @@ fn a_limit_is_transparent_in_a_broken_group_and_counts_a_space_inside_it() {
         d.text(")"),
     ]));
     assert_eq!(print(broken, 80), "(\n    aaaa\n)");
-    // A space inside the limit counts against it like any column: `{ ab }`
-    // keeps its padding outside the limit, so `ab` is within two.
     let padded = |max_width| {
         d.group(d.concat([
             d.text("{"),
@@ -1146,22 +1047,16 @@ fn a_snuggle_joins_a_line_of_closing_brackets_when_its_content_fits() {
             d.indent(d.snuggle(d.concat([d.text("+ "), d.text(operand)]))),
         ]))
     };
-    // `)` ends at column one, within the four the newline would indent to,
-    // and `+ x` fits after it.
     assert_eq!(print(closing("x"), 80), "f(\n    a\n) + x");
-    // It would not fit: the newline it is.
     assert_eq!(print(closing("xxxxx"), 6), "f(\n    a\n)\n    + xxxxx");
-    // A line that reaches past the indent column keeps the newline.
     let long = d.expanded_group(d.concat([d.text("aaaaaa"), d.indent(d.snuggle(d.text("+ x")))]));
     assert_eq!(print(long, 80), "aaaaaa\n    + x");
-    // Flat, it is a space like any soft line.
     let flat = d.group(d.concat([d.text("a"), d.indent(d.snuggle(d.text("+ x")))]));
     assert_eq!(print(flat, 80), "a + x");
 }
 
 #[test]
 fn a_snuggle_keeps_the_newline_after_a_pending_suffix() {
-    // The `)` line ends with a comment: `+ x` cannot follow it there.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let root = d.expanded_group(d.concat([
@@ -1177,8 +1072,6 @@ fn a_snuggle_keeps_the_newline_after_a_pending_suffix() {
 
 #[test]
 fn a_snuggle_counts_the_space_it_would_print() {
-    // `) abc` is five columns: at a width of four the space does not fit,
-    // so the newline it is, though `abc` alone would have fit after `)`.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let root = d.expanded_group(d.concat([
@@ -1194,9 +1087,6 @@ fn a_snuggle_counts_the_space_it_would_print() {
 
 #[test]
 fn a_conditional_on_a_group_sure_to_break_is_measured_as_broken_before_the_group_prints() {
-    // The named group holds a hard line, so it prints broken wherever it
-    // is; a variant measured before it printed must count on that, or it
-    // would be chosen for a `NIL` arm that never prints.
     let bump = Bump::new();
     let d = Docs::new(&bump);
     let (group, id) = d.group_with_id(d.concat([d.text("a"), Doc::HARD_LINE, d.text("b")]));

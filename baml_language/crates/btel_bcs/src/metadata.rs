@@ -94,7 +94,6 @@ impl MetadataJournal {
                 .min(available);
             self.segments.reserve_exact(capacity - self.segments.len());
         }
-        // Charge actual queue capacity, not just live entries.
         if self.retained_bytes().saturating_add(fresh_len) > self.limit {
             self.segments.shrink_to_fit();
             return 1;

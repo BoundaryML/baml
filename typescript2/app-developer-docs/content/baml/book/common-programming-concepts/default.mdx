@@ -60,10 +60,10 @@ Changing an existing variable's value is called *reassignment*. BAML's `let` all
 
 ### Inspect a value
 
-The two `log.info` calls record `remaining` before and after the subtractions. Enable those logs when you run the function:
+The two `log.info` calls record `remaining` before and after the subtractions. Because `baml run` defaults to `--log info`, running `main` prints those log lines alongside the return value:
 
 ```sh
-baml run main --log info
+baml run main
 ```
 
 ```text
@@ -72,7 +72,7 @@ baml run main --log info
 4388
 ```
 
-The last line is the return value. Without `--log info`, this command prints only that value.
+The last line is the return value. Pass `--log off` to hide log lines and print only that value, or choose another level (`error`, `warn`, `info`, `debug`, `trace`) with `--log`.
 
 ### Keep the same type when reassigning
 
@@ -139,7 +139,7 @@ Comparisons such as `remaining > 0` and `remaining <= 8_000` produce a `bool`. U
 
 Use matching numeric types when comparing numbers. Mixed arithmetic works, but ordering an `int` against a `float`, such as `2 < 2.5`, doesn't compile. Equality doesn't convert them either: `2 == 2.0` is `false`.
 
-An `int` holds whole numbers from −2⁶² to 2⁶²−1. Arithmetic overflow and division by zero cause runtime panics. [Handle errors](/baml/book/errors) explains how panics differ from ordinary errors.
+An `int` is a signed 64-bit integer holding whole numbers from −2⁶³ to 2⁶³−1. Integer arithmetic wraps on overflow, while integer division or remainder by zero causes a runtime panic. [Handle errors](/baml/book/errors) explains how panics differ from ordinary errors.
 
 ## Strings
 

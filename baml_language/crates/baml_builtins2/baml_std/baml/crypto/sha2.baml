@@ -28,11 +28,9 @@ rust "std_crypto" class Sha256 {
     //rust:allow_object_writes
     rust function new() -> Sha256 throws never
 
-    /// (internal) The Rust implementation of `update`.
     //rust:allow_object_writes
     rust function _update(self, data: uint8array) -> void throws never
 
-    /// (internal) The Rust implementation of `finish`.
     //rust:allow_object_writes
     rust function _finish(self) -> uint8array throws never
 

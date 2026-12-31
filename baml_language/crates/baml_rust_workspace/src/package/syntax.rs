@@ -1,5 +1,3 @@
-//! Writes a [`RustTy`] as Rust code.
-
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -15,7 +13,6 @@ use super::{
 };
 use crate::ident::{rust_ident, to_pascal_case};
 
-/// Names that code for a package is likely to use for something else.
 const COMMON_NAMES: &[&str] = &[
     "Any",
     "AnyError",
@@ -76,7 +73,6 @@ const COMMON_NAMES: &[&str] = &[
     "impls",
 ];
 
-/// How a value of the type is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Form<'l> {
     /// The type that stands for the BAML type, such as `Array<User>`.
@@ -94,20 +90,14 @@ pub(super) enum Form<'l> {
     Owned,
 }
 
-/// Whether paths are complete or shortened by `use` lines.
 pub(super) enum Paths {
-    /// `crate::root::User`, so that no name of the package can get in the way.
-    /// Holds what stands for the generated crate.
     Full(TokenStream),
-    /// `User`, for code that people edit. Collects what the `use` lines need.
     Short(RefCell<BTreeSet<String>>),
 }
 
 pub(super) struct Syntax<'a> {
     pub(super) types: &'a Types<'a>,
     pub(super) paths: Paths,
-    /// What the starter code calls the struct of each Rust class. Empty for
-    /// complete paths.
     structs: BTreeMap<&'a ItemPath, Ident>,
 }
 
@@ -128,7 +118,6 @@ impl<'a> Syntax<'a> {
         }
     }
 
-    /// A name that `baml_native_rt` exports and the generated crate re-exports.
     pub(super) fn api(&self, name: &str) -> TokenStream {
         let ident = rust_ident(name);
         match &self.paths {
@@ -140,7 +129,6 @@ impl<'a> Syntax<'a> {
         }
     }
 
-    /// A name of Rust's standard library.
     pub(super) fn std(&self, module: &str, name: &str) -> TokenStream {
         let (module, name) = (rust_ident(module), rust_ident(name));
         match self.paths {
@@ -171,12 +159,10 @@ impl<'a> Syntax<'a> {
         }
     }
 
-    /// What the starter code calls the struct of a Rust class.
     pub(super) fn struct_name(&self, class: &ItemPath) -> Ident {
         self.structs[class].clone()
     }
 
-    /// Whether the last part of the path could also mean something else.
     fn is_ambiguous(&self, path: &ItemPath) -> bool {
         let mut items = self.types.items.keys();
         COMMON_NAMES.contains(&path.name.as_str())
@@ -203,8 +189,6 @@ impl<'a> Syntax<'a> {
                 Form::Name => self.api("Bytes"),
                 _ => self.api("BamlBytes"),
             },
-            // What returns the struct of the package's own class: `Arc<T>`
-            // becomes BAML through the package's marker.
             RustTy::RustClass { nameable: true, .. } if form == Form::Name => match &self.paths {
                 Paths::Full(krate) => {
                     let impls = rust_ident(TRAITS_MODULE);
@@ -286,7 +270,6 @@ impl<'a> Syntax<'a> {
         }
     }
 
-    /// The type of an error, inside `Throws` or `Func`.
     pub(super) fn error(&self, ty: &RustTy) -> TokenStream {
         if self.types.is_throwable(ty) {
             self.ty(ty, Form::Owned)
@@ -295,7 +278,6 @@ impl<'a> Syntax<'a> {
         }
     }
 
-    /// The type of an error for the runtime, where `!` is written out.
     pub(super) fn error_or_never(&self, ty: &RustTy) -> TokenStream {
         match ty {
             RustTy::Never => quote!(!),
@@ -303,7 +285,6 @@ impl<'a> Syntax<'a> {
         }
     }
 
-    /// `Throws<AuthError>`, or `Throws` for a function that only panics.
     pub(super) fn throws(&self, ty: &RustTy) -> TokenStream {
         let throws = self.api("Throws");
         match ty {
@@ -346,8 +327,6 @@ impl<'a> Syntax<'a> {
     }
 }
 
-/// The name of each Rust class, or a longer one if it could also mean something
-/// else.
 fn struct_names<'t>(types: &'t Types<'_>) -> BTreeMap<&'t ItemPath, Ident> {
     let paths = types.items.keys().chain(types.rust_classes());
     let mut used: BTreeSet<String> = paths.map(|path| path.name.clone()).collect();
