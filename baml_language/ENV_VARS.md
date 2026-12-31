@@ -39,7 +39,7 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 | `BAML_HOME` | Relocate all BAML state (CI workspace, container, read-only home). Default `~/.baml` (falling back to `.baml`). |
 | `BAML_TOOLCHAIN` | Which toolchain `baml` runs: a channel (`canary`, `nightly`), an exact release version, or a path to a local `baml-cli`. Default `canary`. |
 | `BAML_MANIFEST_BASE_URL` | Release manifest mirror used by the wrapper and `baml-cli`. Default `https://pkg.boundaryml.com/manifest/v1`. |
-| `BAML_LOG` | Level for `log.*` output: `off`, `error`, `warn`, `info`, `debug`, `trace`. Default `info`. For `baml run` and `baml test`, `--log` overrides it. Built native executables read `BAML_LOG` at runtime (writing to stderr unless `BAML_LOG_STREAM=stdout`). |
+| `BAML_LOG` | Level for `log.*` output: `off`, `error`, `warn`, `info`, `debug`, `trace`. Default `info`. For `baml run` and `baml test`, `--log` overrides it. Built native executables read `BAML_LOG` at runtime (writing to stderr unless `BAML_LOG_STREAM=stdout`); programs built with `--wasm` ignore it and use `info`. |
 | `BAML_TELEMETRY` | Runtime tracing level: `low`, `medium` (default), `high`. Publishers can rename it via `[telemetry.build.env_var_names]` (built programs) or `[telemetry.bridge.env_var_names]` (generated SDKs). |
 | `BOUNDARY_API_URL` | Boundary API gateway for login, cloud queries, and telemetry. Overrides `[boundary].api_url`; default `https://api.prod.bcs.boundaryml.com`. |
 | `BOUNDARY_CLOUD_SERVICES_URL` | Boundary control plane for `baml cloud` commands managing organizations, projects, environments, members, usage, and dashboards. Not settable in `baml.toml`. Defaults to `https://services.cloud.boundaryml.com` with the default API gateway; required with any other API gateway. |
@@ -61,7 +61,7 @@ Runtime scheduler and heap controls for native executables/libraries (`bex2_sche
 | `BAML_FINALIZER_SHUTDOWN_TIMEOUT_MS` | Timeout in milliseconds for draining `baml.Cleanup` finalizers on shutdown. Default `5000`. |
 | `BAML_WASM_MAX_HEAP` | Maximum WebAssembly linear-memory heap size in bytes (read by the `bex2_wasm` Node.js runner). |
 
-Manifest validation in `btel_settings` still reserves `BAML_GC_GROWTH` and `BAML_GC_MIN_GROWTH` under `[build.env_var_names]` (and rejects `[telemetry.bridge.gc]` or renaming `[telemetry.bridge.env_var_names]` to those names), though the current `bex2_heap` collector does not read `BAML_GC_GROWTH` or `BAML_GC_MIN_GROWTH` at runtime.
+Manifest validation in `btel_settings` still reserves `BAML_GC_GROWTH` and `BAML_GC_MIN_GROWTH` under `[build.env_var_names]` (and rejects `[telemetry.bridge.gc]` or renaming `[telemetry.bridge.env_var_names]` to those names), though the current `bex2_heap` collector does not read `BAML_GC_GROWTH` or `BAML_GC_MIN_GROWTH` at runtime. `[build.gc]` and `[build.env_var_names]` in `baml.toml` have no effect.
 
 ## Native and WebAssembly build overrides
 
