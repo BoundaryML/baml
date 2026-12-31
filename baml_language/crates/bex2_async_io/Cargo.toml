@@ -48,6 +48,8 @@ url = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[target.'cfg(any(unix, windows))'.dependencies]
 socket2 = { workspace = true, features = [ "all" ] }
 
 [dev-dependencies]
@@ -56,6 +58,7 @@ bex2_heap = { workspace = true }
 bex2_heap_types = { workspace = true }
 bex2_runtime = { workspace = true }
 bex2_scheduler = { workspace = true }
+bex2_scheduler_test_support = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }

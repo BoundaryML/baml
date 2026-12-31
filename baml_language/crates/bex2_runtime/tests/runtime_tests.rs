@@ -1188,7 +1188,7 @@ unsafe extern "C" fn test_instance_cleanup(worker_raw: *mut c_void, _obj: *mut u
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
     let m = meta();
     let before = CLEANUP_CALLS.load(Ordering::SeqCst);
@@ -3606,6 +3606,7 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
     static SAW_ACTIVE_PREV_ANCHOR: AtomicBool = AtomicBool::new(false);
     static ROOT_BOOT_RAN: AtomicBool = AtomicBool::new(false);
 
+    /// `rust_closure_trampoline` with `x21 == x0`, and writes back the
     #[unsafe(naked)]
     unsafe extern "C" fn fake_baml_caller(
         _worker: *mut OSWorker,
@@ -3643,7 +3644,7 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
             "add sp, sp, #48",
             "ldp x29, x30, [sp], #16",
             "ret",
-            tramp = sym bex2_scheduler::baml_rt_rust_closure_trampoline,
+            tramp = sym bex2_scheduler_test_support::rust_closure_trampoline,
         );
     }
 
@@ -3681,6 +3682,7 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         );
     }
 
+    /// Rust closure invoked via `rust_closure_trampoline` from `fake_baml_caller`:
     unsafe extern "C" fn gc_triggering_rust_closure(
         worker: *mut OSWorker,
         _args: *const Value,
@@ -3690,7 +3692,7 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         let w = unsafe { &mut *worker };
         assert_eq!(
             w.ext.rust_depth, 1,
-            "baml_rt_rust_closure_trampoline must increment rust_depth when called from compiled BAML"
+            "rust_closure_trampoline must increment rust_depth when called from compiled BAML"
         );
         let head = w.header.anchor_head.get();
         assert!(!head.is_null(), "sentinel AnchorSegment must be installed");
@@ -3710,7 +3712,7 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         assert_ne!(
             prev_ref.anchor_fp.get(),
             0,
-            "baml_rt_rust_closure_trampoline must record compiled caller anchor_fp in prev"
+            "rust_closure_trampoline must record compiled caller anchor_fp in prev"
         );
         assert_eq!(
             prev_ref.anchor_pc.get(),
@@ -3770,12 +3772,17 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
     let closure_val = {
         let mark = unsafe { baml_native_rt_root_mark(w.as_mut()) };
         unsafe { baml_native_rt_push_root(w.as_mut(), &raw const survivor) };
-        let clo = bex2_scheduler::alloc_rust_task_closure(&mut w, gc_triggering_rust_closure, &[]);
+        let clo = bex2_scheduler_test_support::alloc_rust_task_closure(
+            &mut w,
+            gc_triggering_rust_closure,
+            &[],
+        );
         unsafe { baml_native_rt_get_root(w.as_mut(), mark, &raw mut survivor) };
         unsafe { baml_native_rt_pop_roots_to(w.as_mut(), mark) };
         clo
     };
 
+    // 3. Call through `fake_entry_stub -> fake_baml_caller -> rust_closure_trampoline`.
     let mut restored_outer_anchor_fp = usize::MAX;
     unsafe {
         fake_entry_stub(
@@ -3810,10 +3817,11 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         "compiled caller's spilled nursery StringObject must remain intact after GC"
     );
 
-    let boot_clo = bex2_scheduler::alloc_rust_task_closure(&mut w, root_boot_rust_closure, &[]);
+    let boot_clo =
+        bex2_scheduler_test_support::alloc_rust_task_closure(&mut w, root_boot_rust_closure, &[]);
     let mut boot_out = Value::NULL;
     unsafe {
-        bex2_scheduler::baml_rt_rust_closure_trampoline(
+        bex2_scheduler_test_support::rust_closure_trampoline(
             ptr::from_mut(w.as_mut()).cast::<c_void>(),
             &raw const boot_clo,
             1,
@@ -4437,7 +4445,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
         String::from_utf8_lossy(&out_buf).trim(),
         "\"on-bex-task-ok\""
     );
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     assert!(SAW_CLEAN_TASK_IN_TO_JSON.load(Ordering::SeqCst));
 
     let exported_err = [ExportedFunc {
@@ -4482,7 +4490,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
         "stderr: {}",
         String::from_utf8_lossy(&err_buf2)
     );
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     assert!(SAW_CLEAN_TASK_IN_TO_STRING.load(Ordering::SeqCst));
 }
 
@@ -4831,12 +4839,12 @@ fn future_identity_id_unified_across_runtime_and_scheduler() {
     let v1 = w.get_root(r_f1);
     let _ = unsafe { hash_value(&mut w, v1) };
     let id1 = unsafe {
-        bex2_scheduler::future_identity_id(
+        bex2_scheduler::internals::future_identity_id(
             bex2_scheduler::value_as_future(w.get_root(r_f1)).unwrap(),
         )
     };
     let id2 = unsafe {
-        bex2_scheduler::future_identity_id(
+        bex2_scheduler::internals::future_identity_id(
             bex2_scheduler::value_as_future(w.get_root(r_f2)).unwrap(),
         )
     };

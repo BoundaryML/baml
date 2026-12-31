@@ -1,6 +1,6 @@
 #![cfg(all(unix, not(target_env = "musl")))]
 #![cfg_attr(
-    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
     allow(dead_code)
 )]
 #![allow(
@@ -1361,10 +1361,7 @@ fn shared_generic_classes_are_refused() {
     assert_eq!(h.type_def(u64::from(jp))["type_params"], 1);
     let src = r#"{"name": "Ada", "age": 36}"#;
     let r = h.sync("parser_name", &W::new().arg().str(src).bytes());
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         assert_eq!(h.returned("parser_name", r), json!("Ada"));
     }
     for src in ["5", "\"hello\"", "{}", "[1]"] {
@@ -1372,10 +1369,7 @@ fn shared_generic_classes_are_refused() {
             let args = W::new().arg().u8(10).u32(jp).str(src).bytes();
             let r = h.sync(f, &args);
             assert_eq!(r.0, REFUSED, "{f}({src}): {}", text(&r));
-            if cfg!(any(
-                target_arch = "aarch64",
-                all(target_arch = "x86_64", not(windows))
-            )) {
+            if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
                 assert!(text(&r).contains("generic class"), "{}", text(&r));
             }
         }
@@ -1414,10 +1408,7 @@ fn shared_erased_types_are_refused() {
         .i64(3)
         .bytes();
     let r = h.sync("tree_sum", &tree);
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         assert_eq!(h.returned("tree_sum", r), json!(6));
     }
     let r = h.sync("gfirst", &W::new().arg().u32(1).u8(2).i64(1).bytes());
@@ -1940,7 +1931,7 @@ fn shared_throw_panic_and_exit() {
     assert_eq!((r.0, r.1), (EXITED, 3i64.to_le_bytes().to_vec()));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_async_sleep_through_wake_fd() {
     let h = main_host();
@@ -1951,7 +1942,7 @@ fn shared_async_sleep_through_wake_fd() {
     assert!(t.elapsed() >= Duration::from_millis(50));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_cancel_sleeping_call() {
     let h = main_host();
@@ -1978,7 +1969,7 @@ fn shared_cancel_sleeping_call() {
     assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_thousand_calls_from_eight_threads() {
     let h = main_host();
@@ -2011,7 +2002,7 @@ fn shared_thousand_calls_from_eight_threads() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_call_that_spawns_and_awaits() {
     let h = main_host();
@@ -2055,7 +2046,7 @@ fn shared_call_sync_variants() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_call_sync_that_sleeps() {
     let h = main_host();
@@ -2096,9 +2087,9 @@ fn shared_two_libraries_in_one_process() {
     );
     assert_eq!(v, json!(14));
 
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     let (fname, arg, expect) = ("late", 20i64, "late 20");
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     let (fname, arg, expect) = ("triple", 20i64, "");
     let c = other.call(fname, &W::new().arg().i64(arg).bytes());
     // SAFETY: plain C call.
@@ -2198,7 +2189,7 @@ fn shared_shutdown_then_init_again() {
         host.sync("triple", &W::new().arg().i64(5).bytes()),
     );
     assert_eq!(v, json!(15));
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
         let v = host.sync("late", &W::new().arg().i64(5).bytes());
         assert_eq!(Rd::new(&v.1).str(), "late 5");
@@ -2240,7 +2231,7 @@ fn shared_calls_from_a_small_host_stack() {
         .expect("a call from a 64 KiB thread must not crash");
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_cancel_before_start_with_a_busy_worker() {
     let h = Host::load_with(&pack_shared("boundary_one_worker", MAIN_SRC), true, 1, 0);
@@ -2253,7 +2244,7 @@ fn shared_cancel_before_start_with_a_busy_worker() {
     assert!(t.elapsed() < Duration::from_secs(60));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_sync_calls_beyond_the_guest_pool() {
     let h = Host::load_with(&pack_shared("boundary_guests", MAIN_SRC), true, 4, 0);
@@ -2285,7 +2276,7 @@ fn shared_sync_calls_beyond_the_guest_pool() {
     assert_eq!(h.release(token), OK);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_calls_in_flight_cap() {
     let h = Host::load_with(&pack_shared("boundary_cap", MAIN_SRC), true, 2, 8);
@@ -2313,7 +2304,7 @@ fn shared_calls_in_flight_cap() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_shutdown_waits_for_sync_calls() {
     type ShutdownFn = unsafe extern "C" fn();
@@ -2408,10 +2399,7 @@ fn shared_stack_mapping_failures() {
     let path = pack_shared("boundary_maps", OTHER_SRC);
     let line = python_call_sync(&path, ("BAML_TEST_UNUSED", "1"), "triple", 2);
     assert!(line.starts_with("0 0 "), "{line}");
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         let line = python_call_sync(&path, ("BAML_TEST_UNUSED", "1"), "spawn_one", 2);
         assert!(line.starts_with("0 0 "), "{line}");
     }
@@ -2538,7 +2526,7 @@ fn shared_functions_that_wait_are_marked() {
     assert_eq!(h.func("fanout")["may_wait"], true);
     assert_eq!(h.func("echo_int")["may_wait"], false);
     assert_eq!(h.func("birthday")["may_wait"], false);
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {
         let r = h.sync("nap", &W::new().arg().i64(1).bytes());
         assert_eq!(r.0, REFUSED);
@@ -2578,10 +2566,7 @@ function plain(x: int) -> int throws never { x + 1 }
     assert_eq!(h.func("plain")["may_wait"], false);
     let expect_wait = |h: &Host, name: &str| {
         let r = h.sync(name, &W::new().arg().i64(1).bytes());
-        if cfg!(any(
-            target_arch = "aarch64",
-            all(target_arch = "x86_64", not(windows))
-        )) {
+        if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
             assert_eq!(h.returned(name, r), json!(1));
         } else {
             assert_eq!(r.0, REFUSED, "{name}: {}", text(&r));
@@ -2608,10 +2593,7 @@ function make(n: int) -> int throws never {
 "#;
     let h = Host::load(&pack_shared("boundary_wait_cleanup", src), false);
     assert_eq!(h.func("make")["may_wait"], true);
-    if !cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         let r = h.sync("make", &W::new().arg().i64(1).bytes());
         assert_eq!(r.0, REFUSED, "{}", text(&r));
     }
@@ -2717,7 +2699,7 @@ fn shared_opaque_objects_cross_as_handles() {
     assert_eq!(h.release(u64::MAX), 5);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_function_values_by_handle() {
     let h = main_host();
@@ -2731,10 +2713,7 @@ fn shared_function_values_by_handle() {
     let r = h.call_value_sync(add10, &W::new().u32(2).u8(2).i64(5).u8(2).i64(6).bytes());
     assert_eq!(r.0, REFUSED);
     assert!(text(&r).contains("takes 1 arguments"), "{}", text(&r));
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         let v = h.returned(
             "apply",
             h.sync(
@@ -2759,7 +2738,7 @@ fn shared_function_values_by_handle() {
     assert_eq!(r.0, REFUSED);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_handles_survive_collections() {
     let h = main_host();
@@ -2822,7 +2801,7 @@ fn shared_many_handles() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_file_and_future_handles() {
     let h = main_host();
@@ -2871,7 +2850,7 @@ fn shared_fast_call_with_a_deadline_returns() {
     assert_eq!(r.0, RETURNED);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_sleeping_call_times_out() {
     let h = main_host();
@@ -2889,7 +2868,7 @@ fn shared_sleeping_call_times_out() {
     assert_eq!(h.returned("nap_catch", r), json!("caught"));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_cancel_and_deadline_on_one_call() {
     let h = main_host();
@@ -3107,7 +3086,7 @@ fn host_fn_arg(w: W, id: u64) -> W {
     w.arg().u8(1).u64(id)
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_function_called_once_and_many_times() {
     let h = main_host();
@@ -3144,7 +3123,7 @@ fn shared_host_function_called_once_and_many_times() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_function_throws_into_baml() {
     let h = main_host();
@@ -3159,7 +3138,7 @@ fn shared_host_function_throws_into_baml() {
     assert_eq!(v, json!("caught"));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_sync_call_that_needs_a_host_call() {
     type ReplySyncFn =
@@ -3218,7 +3197,7 @@ fn shared_sync_call_that_needs_a_host_call() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_never_replies_and_the_call_is_cancelled() {
     let h = main_host();
@@ -3240,7 +3219,7 @@ fn shared_host_never_replies_and_the_call_is_cancelled() {
     assert_eq!(h.host_reply(reply, 0, &dyn_int(1)), 7);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_function_dropped_notice() {
     let h = main_host();
@@ -3268,11 +3247,7 @@ fn shared_function_values_are_checked_against_their_types() {
         let waits = text(&r).contains("cannot switch tasks");
         assert!(
             text(&r).contains(why)
-                || (waits
-                    && !cfg!(any(
-                        target_arch = "aarch64",
-                        all(target_arch = "x86_64", not(windows))
-                    ))),
+                || (waits && !cfg!(any(target_arch = "aarch64", target_arch = "x86_64"))),
             "{}",
             text(&r)
         );
@@ -3284,10 +3259,7 @@ fn shared_function_values_are_checked_against_their_types() {
         ),
         "not issued with the exact type declared here",
     );
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         let r = h.sync(
             "apply_first",
             &W::new().arg().u32(1).u8(0).u64(add10).arg().i64(1).bytes(),
@@ -3306,10 +3278,7 @@ fn shared_function_values_are_checked_against_their_types() {
         h.sync("make_adders", &W::new().arg().i64(1).bytes()),
     );
     let inner = handle_of(&v[0]);
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         let r = h.call_value_sync(inner, &W::new().u32(1).u8(2).i64(5).bytes());
         assert_eq!(r.0, RETURNED, "{}", text(&r));
     }
@@ -3318,10 +3287,7 @@ fn shared_function_values_are_checked_against_their_types() {
         "expected int",
     );
     assert_eq!(h.release(inner), OK);
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         let hh = Arc::clone(&h);
         h.add_host_fn(600, move |args| {
             assert_eq!((args[4], args[13]), (12, 0), "{args:?}");
@@ -3471,10 +3437,7 @@ fn shared_bigint_literal_types() {
     let mut mag = vec![255u8; 15];
     mag.push(127);
     assert_eq!(v, json!({ "neg": true, "mag": mag }), "{v}");
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         let v = h.returned("big_lit_text", h.sync("big_lit_text", &[]));
         assert_eq!(v, json!("9223372036854775808"), "{v}");
     }
@@ -3520,17 +3483,15 @@ fn shared_runtime_panics_are_classes() {
     }
     let v = panic_of("divide", W::new().arg().i64(1).arg().i64(0).bytes());
     assert!(class_is(&v, "DivisionByZero"), "{v}");
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) && !stack_overflow_crashes_the_runtime_here()
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64"))
+        && !stack_overflow_crashes_the_runtime_here()
     {
         let v = panic_of("recurse_forever", W::new().arg().i64(0).bytes());
         assert!(class_is(&v, "StackOverflow"), "{v}");
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[ignore = "runtime: UNHANDLED events need a task-failed hook the runtime does not offer (no library sends the event yet)"]
 fn shared_unhandled_failures() {
@@ -3810,20 +3771,13 @@ fn shared_throws_type_is_part_of_a_function_type() {
     let waits = text(&r).contains("cannot switch tasks");
     assert!(
         text(&r).contains("not issued with the exact type declared here")
-            || (waits
-                && !cfg!(any(
-                    target_arch = "aarch64",
-                    all(target_arch = "x86_64", not(windows))
-                ))),
+            || (waits && !cfg!(any(target_arch = "aarch64", target_arch = "x86_64"))),
         "{}",
         text(&r)
     );
     let boom = handle_of(&h.returned("make_thrower_boom", h.sync("make_thrower_boom", &[])));
     let r = h.sync("catch_code", &W::new().arg().u8(0).u64(boom).bytes());
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         assert_eq!(h.returned("catch_code", r), json!(1));
     } else {
         assert_eq!(r.0, REFUSED, "{}", text(&r));
@@ -3832,7 +3786,7 @@ fn shared_throws_type_is_part_of_a_function_type() {
     assert_eq!(h.release(boom), OK);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_replies_are_checked_against_the_function_type() {
     let h = main_host();
@@ -3887,7 +3841,7 @@ fn shared_host_replies_are_checked_against_the_function_type() {
     refused(r, 615, "thrown value");
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_calls_belong_to_the_running_call() {
     let h = main_host();
@@ -3938,7 +3892,7 @@ fn shared_host_calls_belong_to_the_running_call() {
     assert_eq!(h.release(holder), OK);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_reply_sync_from_another_thread() {
     let h = main_host();
@@ -3958,7 +3912,7 @@ fn shared_reply_sync_from_another_thread() {
     assert_eq!(out, 50i64.to_le_bytes());
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_reply_functions_and_sync_deadlines() {
     let h = main_host();
@@ -4090,10 +4044,7 @@ fn run_child_test(name: &str, env: &[(&str, &str)], timing: bool) {
     );
 }
 
-#[cfg(all(
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
-    debug_assertions
-))]
+#[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), debug_assertions))]
 #[test]
 fn shared_stray_wake_does_not_block_collections() {
     run_child_test(
@@ -4106,7 +4057,7 @@ fn shared_stray_wake_does_not_block_collections() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[ignore = "run by shared_stray_wake_does_not_block_collections"]
 fn child_stray_wake() {
@@ -4143,10 +4094,7 @@ fn child_stray_wake() {
     );
 }
 
-#[cfg(all(
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
-    debug_assertions
-))]
+#[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), debug_assertions))]
 #[test]
 fn shared_cancel_and_reply_race_shutdown() {
     run_child_test(
@@ -4156,7 +4104,7 @@ fn shared_cancel_and_reply_race_shutdown() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[ignore = "run by shared_cancel_and_reply_race_shutdown"]
 fn child_shutdown_races() {
@@ -4208,7 +4156,7 @@ fn child_shutdown_races() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_any_throws_type_where_none_is_declared() {
     let h = main_host();
@@ -4437,7 +4385,7 @@ fn shared_member_form_inside_a_union_member() {
     assert_eq!(h.sync("u_cm", &plain).1, r.1);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_refused_task_makes_no_more_host_calls() {
     let h = main_host();
@@ -4458,7 +4406,7 @@ fn shared_refused_task_makes_no_more_host_calls() {
     assert_eq!(n, 1, "host calls after the refusal");
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_bigint_literal_reply_names_the_literal() {
     let h = main_host();
@@ -4468,7 +4416,7 @@ fn shared_bigint_literal_reply_names_the_literal() {
     assert!(v["message"].as_str().unwrap().contains("literal 5n"), "{v}");
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_sync_deadline_drops_queued_host_calls() {
     let h = main_host();
@@ -5004,7 +4952,7 @@ fn shared_host_values_cross_in_every_position() {
     assert!(text(&r).contains("tag 17"), "{}", text(&r));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_values_are_dropped_once_per_send() {
     let h = hv_host();
@@ -5040,7 +4988,7 @@ fn shared_host_values_are_dropped_once_per_send() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_values_sent_twice_in_one_call_are_one_value() {
     let h = hv_host();
@@ -5110,7 +5058,7 @@ fn shared_host_values_sent_twice_in_one_call_are_one_value() {
     assert_eq!(h.stats()["call_host_values"], 0);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_values_across_calls_are_two_values_until_a_weak_table() {
     let h = hv_host();
@@ -5128,7 +5076,7 @@ fn shared_host_values_across_calls_are_two_values_until_a_weak_table() {
     assert_eq!(h.hv_drops(2201), 2);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_values_kept_across_collections() {
     let h = hv_host();
@@ -5176,7 +5124,7 @@ fn shared_host_values_in_refused_bytes() {
     assert_eq!(h.hv_drops(4002), 0);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_values_alive_at_shutdown() {
     type ShutdownFn = unsafe extern "C" fn();
@@ -5238,7 +5186,7 @@ fn shared_host_values_alive_at_shutdown() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_errors_are_caught_in_baml() {
     let h = hv_host();
@@ -5291,7 +5239,7 @@ fn shared_host_errors_are_caught_in_baml() {
     h.collect_until_dropped(&[(7001, 1), (7002, 1), (7003, 1), (7004, 1), (7005, 1)]);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_errors_come_back_out() {
     let h = hv_host();
@@ -5342,7 +5290,7 @@ fn shared_host_errors_come_back_out() {
     h.collect_until_dropped(&[(7010, 1), (7011, 1), (7012, 1)]);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_errors_through_reply_sync() {
     let h = hv_host();
@@ -5359,7 +5307,7 @@ fn shared_host_errors_through_reply_sync() {
     h.collect_until_dropped(&[(7020, 1)]);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_errors_refused_by_the_throws_type() {
     let h = hv_host();
@@ -5383,7 +5331,7 @@ fn shared_host_errors_refused_by_the_throws_type() {
     h.collect_until_dropped(&[(7030, 1), (7031, 1)]);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_error_payloads() {
     let h = hv_host();
@@ -5436,7 +5384,7 @@ fn shared_host_error_payloads() {
     h.collect_until_dropped(&[(7050, 1)]);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_error_after_cancel_or_deadline() {
     let h = hv_host();
@@ -5495,7 +5443,7 @@ fn carries_token(bytes: &[u8], token: u64) -> bool {
     bytes.windows(want.len()).any(|w| w == want.as_slice())
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[ignore = "runtime: UNHANDLED events need a task-failed hook the runtime does not offer (no library sends the event yet)"]
 fn shared_unhandled_comes_before_its_tokens_drop() {
@@ -5541,7 +5489,7 @@ fn shared_unhandled_comes_before_its_tokens_drop() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_replies_racing_a_cancel_report_their_tokens() {
     let h = hv_host();
@@ -5611,15 +5559,12 @@ fn shared_replies_racing_a_cancel_report_their_tokens() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_unread_arguments_report_their_tokens() {
     let h = hv_host();
     let mut sent = Vec::new();
-    if cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         for i in 0..80u64 {
             let token = 83_000 + i;
             let args = hv(W::new().arg(), token).arg().i64(30).bytes();
@@ -5664,7 +5609,7 @@ fn shared_unread_arguments_report_their_tokens() {
     assert_eq!(max.hv_drops(83_999), 0);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[allow(
     clippy::many_single_char_names,
@@ -5680,10 +5625,7 @@ fn shared_host_value_counting_soak() {
     let mut sent: Vec<u64> = Vec::new();
     let mut next_fn = 190_000u64;
     let mut fns_sent: Vec<u64> = Vec::new();
-    let waits = cfg!(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", not(windows))
-    ));
+    let waits = cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
     if waits {
         h.add_host_fn(900, |_| Some((2, he_bytes("c", "E", "python", None, 0))));
     }
@@ -5826,7 +5768,7 @@ fn member(member: u32, typed: W) -> Vec<u8> {
     w.bytes()
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_member_form_in_replies_and_function_value_arguments() {
     let h = hv_host();
@@ -5934,7 +5876,7 @@ fn shared_member_form_in_replies_and_function_value_arguments() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[allow(
     clippy::many_single_char_names,
@@ -6149,7 +6091,7 @@ fn member_arg(m: u32, typed: W) -> Vec<u8> {
     w.bytes()
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_host_function_ids_are_counted_like_tokens() {
     let h = hv_host();
@@ -6203,7 +6145,7 @@ fn shared_host_function_ids_are_counted_like_tokens() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_panic_replies_pass_on_what_the_library_reports() {
     let h = hv_host();
@@ -6295,7 +6237,7 @@ fn shared_panic_replies_pass_on_what_the_library_reports() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_member_form_from_the_library() {
     let h = hv_host();
@@ -6411,10 +6353,7 @@ fn uv_args(token: u64) -> Vec<u8> {
     hv(w, token).bytes()
 }
 
-#[cfg(all(
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
-    debug_assertions
-))]
+#[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), debug_assertions))]
 #[test]
 fn shared_released_function_value_arguments_are_counted() {
     run_child_test(
@@ -6424,7 +6363,7 @@ fn shared_released_function_value_arguments_are_counted() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[ignore = "run by shared_released_function_value_arguments_are_counted"]
 fn child_released_function_value_arguments() {
@@ -6454,10 +6393,7 @@ fn child_released_function_value_arguments() {
     h.collect_until_dropped(&sent.iter().map(|&t| (t, 1)).collect::<Vec<_>>());
 }
 
-#[cfg(all(
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
-    debug_assertions
-))]
+#[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), debug_assertions))]
 #[test]
 fn shared_function_value_released_while_decoding() {
     run_child_test(
@@ -6467,7 +6403,7 @@ fn shared_function_value_released_while_decoding() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[ignore = "run by shared_function_value_released_while_decoding"]
 fn child_released_while_decoding() {
@@ -6502,7 +6438,7 @@ fn child_released_while_decoding() {
     assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_panic_reply_exit_ends_the_call_exited() {
     let h = hv_host();
@@ -6541,7 +6477,7 @@ fn shared_unlisted_instance_fields_are_plain() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_classes_in_function_signatures_are_listed() {
     let h = hv_host();
@@ -6610,7 +6546,7 @@ impl Host {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_reply_handle_released_after_host_reply() {
     let (h, _one) = pins_host();
@@ -6639,7 +6575,7 @@ fn shared_reply_handle_released_after_host_reply() {
     assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_reply_handle_released_during_reply_sync() {
     let (h, _one) = pins_host();
@@ -6662,7 +6598,7 @@ fn shared_reply_handle_released_during_reply_sync() {
     assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_argument_handle_released_after_call() {
     let (h, _one) = pins_host();
@@ -6683,7 +6619,7 @@ fn shared_argument_handle_released_after_call() {
     assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[allow(
     clippy::many_single_char_names,
@@ -6733,7 +6669,7 @@ fn shared_many_reply_handles_released_at_once() {
     assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_function_value_target_released_after_call() {
     let (h, _one) = pins_host();
@@ -6803,10 +6739,7 @@ impl Host {
     }
 }
 
-#[cfg(all(
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
-    debug_assertions
-))]
+#[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), debug_assertions))]
 #[test]
 fn shared_released_handle_is_refused_when_named_again() {
     run_child_test(
@@ -6816,7 +6749,7 @@ fn shared_released_handle_is_refused_when_named_again() {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 #[ignore = "run by shared_released_handle_is_refused_when_named_again"]
 fn child_released_handle_is_refused_when_named_again() {
@@ -6906,7 +6839,7 @@ fn shared_one_handle_in_several_accepted_buffers() {
     assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_tag_12_handles_in_accepted_bytes_are_pinned() {
     let (h, _one) = pins_host();
@@ -6948,7 +6881,7 @@ fn shared_tag_12_handles_in_accepted_bytes_are_pinned() {
     assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shared_reply_abandoned_by_a_cancel_gives_its_pins_back() {
     let (h, _one) = pins_host();

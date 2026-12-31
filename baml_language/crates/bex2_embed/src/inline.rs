@@ -14,7 +14,9 @@ pub const DEFAULT_GUEST_STACK_BYTES: usize = 2 * 1024 * 1024;
 pub struct Guest {
     runtime: Arc<Runtime>,
     worker: Box<OSWorker>,
-    stack: BexTaskStack,
+    /// `None` on targets that cannot switch stacks, where calls run on the stack of
+    /// the host thread.
+    stack: Option<BexTaskStack>,
 }
 
 // SAFETY: A `Guest` is exclusively owned by whichever host thread checks it out
@@ -35,7 +37,7 @@ impl Engine {
     #[must_use]
     pub fn new_guest(&self, stack_bytes: usize) -> Guest {
         let usable = stack_bytes.max(64 * 1024);
-        let stack = BexTaskStack::allocate(usable);
+        let stack = bex2_scheduler::SWITCHES_STACKS.then(|| BexTaskStack::allocate(usable));
         let runtime = Arc::clone(self.runtime());
         let mut worker =
             bex2_scheduler::with_worker_in_native_if_running(&runtime.safepoint, || {
@@ -69,21 +71,28 @@ impl Guest {
             self.worker.bind_current_thread();
             self.worker.exit_idle();
 
-            let stack_top = self.stack.stack_hi();
-            let stack_limit = self.stack.stack_limit();
+            // Without a stack of its own the guest has no limit either: that of an
+            // unrelated address would refuse calls at random.
+            let (stack_lo, stack_top, stack_limit) = self.stack.as_ref().map_or(
+                (ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
+                |stack| (stack.stack_lo(), stack.stack_hi(), stack.stack_limit()),
+            );
             self.worker.set_task_stack_limit(stack_limit);
 
             let mut f_opt = Some(f);
             let mut result: Option<R> = None;
             let worker_ptr: *mut OSWorker = &raw mut *self.worker;
 
-            let ok = bex2_scheduler::with_active_os_worker(&self.worker, || unsafe {
-                run_on_stack(stack_top, &mut || {
-                    let func = f_opt.take().expect("run_on_stack invokes once");
-                    let mut w = Worker::new(&mut *worker_ptr);
-                    result = Some(func(&mut w));
+            // SAFETY: `self.worker` outlives the call, and is bound to this thread.
+            let ok = unsafe {
+                bex2_scheduler::with_active_os_worker(worker_ptr, || {
+                    run_on_stack(stack_lo, stack_top, &mut || {
+                        let func = f_opt.take().expect("run_on_stack invokes once");
+                        let mut w = Worker::new(&mut *worker_ptr);
+                        result = Some(func(&mut w));
+                    })
                 })
-            });
+            };
 
             self.worker.set_task_stack_limit(ptr::null_mut());
             self.worker.enter_idle();

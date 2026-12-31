@@ -8,7 +8,7 @@
 //!   heap-boxed connection state, implementing `hyper::rt::Read` + `hyper::rt::Write`).
 //! - Optional [`BexHyperExecutor`] and [`BexHyperTimer`] (`hyper` feature).
 //! - [`BexSleep`], [`sleep`], [`timeout`], and [`spawn_native`] backed
-//!   by `bex2_scheduler` (`baml_rt_arm_native_timer` + `NativeFutureTask`, zero Tokio).
+//!   by `bex2_scheduler` (`baml_rt_arm_native_timer_cancellable` + `NativeFutureTask`, zero Tokio).
 
 #![allow(
     unsafe_code,

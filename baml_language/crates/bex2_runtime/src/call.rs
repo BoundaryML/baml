@@ -429,12 +429,12 @@ impl Machine {
         };
         let (args_ptr, argc) = slots(&args);
         let (ta_ptr, ta_len) = slots(&type_args);
-        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         let value = unsafe {
             self.scheduler
                 .run_root_task_with_type_args(worker, trampoline, args_ptr, argc, ta_ptr, ta_len)
         };
-        #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         let value = {
             let prev_direct_tid = worker.replace_direct_task_id(0);
             let mut out = Value::NULL;

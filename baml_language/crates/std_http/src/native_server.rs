@@ -1085,7 +1085,7 @@ fn switching_protocols(key: &HeaderValue) -> HttpResponse<ServerBody> {
         .unwrap_or_else(|_| internal_error())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[allow(clippy::items_after_statements, unsafe_code)]
 mod tests {
     extern crate bex2_runtime;
@@ -1103,7 +1103,8 @@ mod tests {
     use bex2_abi::{OSWorker, Runtime};
     use bex2_heap::StackMaps;
     use bex2_heap_types::Value;
-    use bex2_scheduler::{BexScheduler, task_sleep_ns};
+    use bex2_scheduler::BexScheduler;
+    use bex2_scheduler_test_support::{RustRootTask, task_sleep_ns};
     use futures::task::{ArcWake, waker};
 
     use super::*;

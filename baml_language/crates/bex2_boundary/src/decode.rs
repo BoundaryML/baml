@@ -271,12 +271,13 @@ pub(crate) fn off_deep_stack() -> bool {
 /// Runs `f` on this thread's deep stack (allocated on first use). A panic in
 /// `f` panics again here, on the caller's stack.
 pub(crate) fn on_deep_stack<R>(f: impl FnOnce() -> R) -> R {
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
-        let top = DEEP.with(|d| {
-            d.borrow_mut()
-                .get_or_insert_with(|| bex2_scheduler::BexTaskStack::allocate(DEEP_STACK))
-                .stack_hi()
+        let (lo, top) = DEEP.with(|d| {
+            let mut stack = d.borrow_mut();
+            let stack =
+                stack.get_or_insert_with(|| bex2_scheduler::BexTaskStack::allocate(DEEP_STACK));
+            (stack.stack_lo(), stack.stack_hi())
         });
         let mut f = Some(f);
         let mut out = None;
@@ -288,14 +289,14 @@ pub(crate) fn on_deep_stack<R>(f: impl FnOnce() -> R) -> R {
         };
         // SAFETY: this thread's own stack, used by nothing else while `f`
         // runs (re-entry stays on it: `ON_DEEP`).
-        let ok = unsafe { bex2_embed::inline::run_on_stack(top, &mut run) };
+        let ok = unsafe { bex2_embed::inline::run_on_stack(lo, top, &mut run) };
         ON_DEEP.with(|o| o.set(false));
         match out {
             Some(r) if ok => r,
             _ => panic!("the library panicked on its deep stack"),
         }
     }
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     f()
 }
 

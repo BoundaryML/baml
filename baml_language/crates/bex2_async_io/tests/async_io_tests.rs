@@ -1,4 +1,3 @@
-#![cfg(unix)]
 #![allow(
     unsafe_code,
     clippy::cast_possible_truncation,
@@ -25,7 +24,8 @@ use bex2_async_io::{
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
-use bex2_scheduler::{BexScheduler, task_sleep_ns};
+use bex2_scheduler::BexScheduler;
+use bex2_scheduler_test_support::{RustRootTask, task_sleep_ns};
 use bytes::Bytes;
 use futures::channel::oneshot;
 use http::{Request, Response, StatusCode};
@@ -474,9 +474,11 @@ fn tls_stream_sans_io_handshake_transfer_and_https_h2() {
     });
 }
 
+/// `BexHyperTimer` (`baml_rt_arm_native_timer_cancellable`) on `BexScheduler`.
 #[test]
 fn udp_loopback_and_native_timer_sleep_timeout() {
     run_on_scheduler(2, async {
+        // 1. Zero-Tokio `sleep` backed by `baml_rt_arm_native_timer_cancellable`.
         let t0 = Instant::now();
         sleep(Duration::from_millis(20)).await;
         assert!(
@@ -682,6 +684,22 @@ fn an_address_that_never_answers_does_not_use_up_the_connect_limit() {
 
     let (port, _) = connect(&["127.0.0.1:1"], Duration::from_millis(100));
     assert_eq!(port, Err(std::io::ErrorKind::TimedOut));
+}
+
+/// On Windows this connect stays pending for a while before it is refused.
+#[test]
+fn a_pending_connect_is_not_reported_as_connected() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let result = run_on_scheduler(1, async move {
+        AsyncTcpStream::connect_addr(closed)
+            .await
+            .map(drop)
+            .map_err(|e| e.kind())
+    });
+    assert_eq!(result, Err(std::io::ErrorKind::ConnectionRefused));
 }
 
 #[test]

@@ -671,15 +671,10 @@ impl CompiledSymbols {
         can_compile: bool,
     ) -> EmitResult<Self> {
         let triple = module.isa().triple();
-        let supports_stack_switch =
-            matches!(
-                triple.architecture,
-                target_lexicon::Architecture::Aarch64(_)
-            ) || (matches!(triple.architecture, target_lexicon::Architecture::X86_64)
-                && !matches!(
-                    triple.operating_system,
-                    target_lexicon::OperatingSystem::Windows
-                ));
+        let supports_stack_switch = matches!(
+            triple.architecture,
+            target_lexicon::Architecture::Aarch64(_) | target_lexicon::Architecture::X86_64
+        );
         let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_native_async)?;
 
         let mut internal_funcs = Vec::with_capacity(reach.funcs.len());
@@ -966,15 +961,10 @@ impl CompiledSymbols {
     ) -> EmitResult<Self> {
         let program = plan.program;
         let triple = module.isa().triple();
-        let supports_stack_switch =
-            matches!(
-                triple.architecture,
-                target_lexicon::Architecture::Aarch64(_)
-            ) || (matches!(triple.architecture, target_lexicon::Architecture::X86_64)
-                && !matches!(
-                    triple.operating_system,
-                    target_lexicon::OperatingSystem::Windows
-                ));
+        let supports_stack_switch = matches!(
+            triple.architecture,
+            target_lexicon::Architecture::Aarch64(_) | target_lexicon::Architecture::X86_64
+        );
 
         module.set_dependencies(plan.dependencies.clone());
 

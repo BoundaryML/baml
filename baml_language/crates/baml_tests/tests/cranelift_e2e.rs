@@ -1209,7 +1209,7 @@ function main_test() -> string throws never {
 // 13. Concurrency: `baml.sync.atomic` mutual exclusion, reentrancy, and opposite-order locking
 // ============================================================================
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn e2e_concurrency_sync_atomic_mutex_and_reentrancy() {
     let src = r#"
@@ -1272,7 +1272,7 @@ function main_test() -> string throws never {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn e2e_concurrency_10k_spawn_await_gc_and_migrate_stress() {
     let src = r#"
@@ -1375,7 +1375,7 @@ function main_test(waves: int, per_wave: int) -> int throws never {
     assert_eq!(String::from_utf8_lossy(&out_gc.stdout).trim(), expected_gc);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn e2e_concurrency_single_worker_cooperative_preemption() {
     let src = r#"
@@ -1412,7 +1412,7 @@ function main_test() -> string throws never {
     assert_single_worker_yields("single_worker_preempt", src);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn e2e_concurrency_single_worker_preempts_a_loop_that_ends_in_a_call_or_an_await() {
     let src = r#"
@@ -1479,7 +1479,7 @@ function main_test() -> string throws never {
 
 /// Runs `main_test` of `src` on one worker, where a task that never yields stops
 /// all others.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn assert_single_worker_yields(name: &str, src: &str) {
     let program = link_single_package(src, OptLevel::default());
     let obj = compile_root(
@@ -1529,7 +1529,7 @@ fn assert_single_worker_yields(name: &str, src: &str) {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn e2e_async_io_gating_fs_and_shell() {
     let pure_src = r#"
@@ -1982,7 +1982,7 @@ function main_test() -> string throws never {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
     for &b in data {
@@ -1998,7 +1998,7 @@ fn crc32_ieee(data: &[u8]) -> u32 {
     !crc
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
@@ -2061,7 +2061,7 @@ fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn build_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut tar = Vec::new();
     for &(name, data) in files {
@@ -2108,7 +2108,7 @@ fn build_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
     gz
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn e2e_stdlib_toml_yaml_csv_glob_archive() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -2325,7 +2325,7 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn e2e_stdlib_toml_yaml_typed_containers() {
     let tmp = tempfile::tempdir().expect("tempdir");
 
@@ -2445,7 +2445,7 @@ function main_test() -> string throws never {
     assert_eq!(lines[2], "true|true|true|true|true");
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn sha1_digest(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [
         0x6745_2301,
@@ -2507,7 +2507,7 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     out
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -2540,7 +2540,7 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn spawn_local_ws_echo_server() -> (String, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ws test listener");
@@ -2619,7 +2619,7 @@ fn spawn_local_ws_echo_server() -> (String, std::thread::JoinHandle<()>) {
     (url, handle)
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn e2e_stdlib_ws_echo_and_close() {
     let (url, server) = spawn_local_ws_echo_server();
@@ -3315,7 +3315,7 @@ function main_test() -> string {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn e2e_design_gate_c_zero_rust_frame_hooks_nb02_nb34_nb52_nb56() {
     let src = r#"
 class Counter {

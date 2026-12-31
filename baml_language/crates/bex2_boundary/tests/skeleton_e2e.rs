@@ -16,7 +16,7 @@
 //! x86-64 System V) only the tests whose functions never wait run.
 #![cfg(all(unix, not(target_env = "musl")))]
 #![cfg_attr(
-    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
     allow(dead_code)
 )]
 #![allow(
@@ -187,7 +187,7 @@ fn throws_and_panics() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn a_function_that_waits() {
     let _g = serial();
     let s = Session::start();
@@ -222,7 +222,7 @@ fn a_function_that_waits() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn host_callback() {
     let _g = serial();
     let s = Session::start();

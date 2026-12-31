@@ -153,49 +153,7 @@ impl<T> ChaseLevDeque<T> {
         }
     }
 
-    #[inline]
-    pub fn steal_one(&self) -> Option<*mut T> {
-        let mut attempts = 0u32;
-        while attempts < 4 {
-            attempts += 1;
-            let head = self.head.load(Ordering::Acquire);
-            let (steal, real) = unpack_head(head);
-            if steal != real {
-                return None;
-            }
-            // Acquire pairs with owner's `tail.store(..., Release)` so `buffer[real]` is visible.
-            let tail = self.tail.load(Ordering::Acquire);
-            if tail == real {
-                return None;
-            }
-            let next_real = real.wrapping_add(1);
-            // Claim 1 slot exclusively: `steal` stays at `real` until copy finishes.
-            if self
-                .head
-                .compare_exchange_weak(
-                    head,
-                    pack_head(real, next_real),
-                    Ordering::AcqRel,
-                    Ordering::Relaxed,
-                )
-                .is_err()
-            {
-                continue;
-            }
-            let item = self.buffer[real as usize & DEQUE_MASK].load(Ordering::Relaxed);
-            self.release_steal(real);
-            return Some(item);
-        }
-        None
-    }
-
-    pub fn steal_half_into(
-        &self,
-        dst: &Self,
-        mut on_overflow: impl FnMut(*mut T),
-    ) -> Option<*mut T> {
-        let _ = &mut on_overflow;
-
+    pub fn steal_half_into(&self, dst: &Self) -> Option<*mut T> {
         let dst_tail = dst.tail.load(Ordering::Relaxed);
         // Acquire pairs with any thief of `dst` committing `dst.head.steal`.
         let (dst_steal, _) = unpack_head(dst.head.load(Ordering::Acquire));
@@ -283,14 +241,9 @@ impl<T> ChaseLevDeque<T> {
         }
     }
 
-    pub fn spill_half(&self, out: &mut Vec<*mut T>) {
-        let count = (self.len() / 2).clamp(1, DEQUE_CAPACITY / 2);
-        for _ in 0..count {
-            match self.pop_bottom() {
-                Some(item) => out.push(item),
-                None => break,
-            }
-        }
+    /// Pops the older half of the deque when `push_bottom` overflows (owner-only).
+    pub fn drain_half(&self) -> impl Iterator<Item = *mut T> {
+        (0..self.len().div_ceil(2)).map_while(|_| self.pop_bottom())
     }
 }
 

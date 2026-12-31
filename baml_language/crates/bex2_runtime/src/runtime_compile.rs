@@ -35,6 +35,7 @@ use bex2_heap_types::{
     Object, ObjectLayout, PackageKind, PackageObject, RustInstanceData, RustInstanceObject,
     RustPayloadVTable, ThinPtr, Value,
 };
+use bex2_scheduler::{BexScheduler, InitEntry, PackageInitId, PackageInitOutcome};
 
 use crate::{
     graft::{PreparedScion, commit_prepared_scion, prepare_scion},
@@ -1079,13 +1080,11 @@ pub unsafe extern "C" fn ast_reply(worker: *mut OSWorker, argv: *const Value) ->
     unsafe { baml_native_rt_set_async_fast_result(worker, &raw const value) }
 }
 
-use init_driver::{InitCleanup, InitId, spawn_init, take_init_outcome};
-
 enum Phase {
     Start,
     Instantiating,
     Settled,
-    Initializing(InitId),
+    Initializing(PackageInitId),
     Done,
 }
 
@@ -1099,22 +1098,36 @@ struct Shared {
     init_done: bool,
     cancelled: bool,
     waker: Option<usize>,
-    /// Cleanup metadata captured when `Phase::Initializing` starts so a dropped
-    /// `_finish` future cancels `$init` and rolls back the staged package.
-    cleanup_program: Option<usize>,
-    cleanup_pkg_id: u32,
-    init_cleanup: InitCleanup,
+    /// Set while `$init` runs, for a `_finish` future that is dropped.
+    init: Option<RunningInit>,
 }
 
+/// What it takes to cancel the `$init` of a staged package, and to roll the package back
+/// once it has ended.
+#[derive(Clone, Copy)]
+struct RunningInit {
+    scheduler: *const BexScheduler,
+    id: PackageInitId,
+    program: Option<*const crate::static_materialize::MaterializedProgram>,
+    package_id: u32,
+}
+
+// SAFETY: the scheduler and the program are `Sync` and live as long as the runtime.
+unsafe impl Send for RunningInit {}
+
 impl Shared {
-    fn run_cancel_cleanup(&mut self) {
-        self.init_cleanup.cancel();
-        if let Some(prog_addr) = self.cleanup_program.take() {
-            // SAFETY: `static_program` lives for the runtime's lifetime.
-            let prog =
-                unsafe { &*(prog_addr as *const crate::static_materialize::MaterializedProgram) };
-            prog.dynamic_packages()
-                .rollback_package(self.cleanup_pkg_id);
+    /// Rolls back the package of a cancelled load, whose `$init` has ended.
+    fn roll_back(&mut self) {
+        if let Some(init) = self.init.take() {
+            // SAFETY: both live as long as the runtime.
+            unsafe {
+                (*init.scheduler).forget_init(init.id);
+                if let Some(program) = init.program {
+                    (*program)
+                        .dynamic_packages()
+                        .rollback_package(init.package_id);
+                }
+            }
         }
     }
 
@@ -1213,11 +1226,7 @@ unsafe extern "C" fn finish_drop(fut: *mut c_void) {
                     s.pending_prepared = None;
                 }
             }
-            Phase::Initializing(_) => {
-                let mut s = lock(&op.shared);
-                s.cancelled = true;
-                s.run_cancel_cleanup();
-            }
+            Phase::Initializing(_) => abandon_init(&op.shared),
             Phase::Start | Phase::Settled | Phase::Done => {}
         }
         drop(op);
@@ -1244,7 +1253,7 @@ fn commit_and_start_init(
     committed_flag: Option<&Arc<AtomicBool>>,
 ) -> Result<(), u64> {
     let init = init_entry_to_fn(prepared.init_entry);
-    if init.is_some() && !init_driver::supports_init(w) {
+    if init.is_some() && BexScheduler::from_worker(w).is_none() {
         drop(prepared);
         throw_user_panic(
             w,
@@ -1275,53 +1284,20 @@ fn commit_and_start_init(
 
     match init {
         Some(init_fn) => {
-            {
-                let mut s = lock(&op.shared);
-                s.cleanup_program = program_of(w).map(|p| std::ptr::from_ref(p) as usize);
-                s.cleanup_pkg_id = grafted.package_id;
-            }
-            match unsafe { spawn_init(w, init_fn, &op.shared, waker) } {
-                SpawnInitResult::Spawned(id) => {
-                    op.phase = Phase::Initializing(id);
-                    Ok(())
-                }
-                SpawnInitResult::Unsupported => {
-                    {
-                        let mut s = lock(&op.shared);
-                        s.cleanup_program = None;
-                    }
-                    if let Some(program) = program_of(w) {
-                        program
-                            .dynamic_packages()
-                            .rollback_package(grafted.package_id);
-                        w.ext.virtual_cache.clear();
-                    }
+            // SAFETY: `init_fn` is the init function of the package just committed.
+            let id = unsafe { spawn_init(w, init_fn, &op.shared, op.package_id, waker) };
+            let Some(id) = id else {
+                roll_back_package(w, op.package_id);
+                if !w.has_exception() {
                     throw_user_panic(
                         w,
-                        "reflect.Package._finish: running package init needs an active scheduler",
+                        "reflect.Package._finish: failed to spawn package initializer",
                     );
-                    Err(NATIVE_ASYNC_THREW)
                 }
-                SpawnInitResult::ExceptionThrown => {
-                    {
-                        let mut s = lock(&op.shared);
-                        s.cleanup_program = None;
-                    }
-                    if let Some(program) = program_of(w) {
-                        program
-                            .dynamic_packages()
-                            .rollback_package(grafted.package_id);
-                        w.ext.virtual_cache.clear();
-                    }
-                    if !w.has_exception() {
-                        throw_user_panic(
-                            w,
-                            "reflect.Package._finish: failed to spawn package initializer",
-                        );
-                    }
-                    Err(NATIVE_ASYNC_THREW)
-                }
-            }
+                return Err(NATIVE_ASYNC_THREW);
+            };
+            op.phase = Phase::Initializing(id);
+            Ok(())
         }
         None => {
             op.phase = Phase::Done;
@@ -1478,53 +1454,32 @@ unsafe extern "C" fn finish_poll(
                         return NATIVE_ASYNC_WAIT;
                     }
                 }
-                match take_init_outcome(w, id) {
-                    InitOutcome::Pending => return NATIVE_ASYNC_WAIT,
-                    InitOutcome::Threw(value, context) => {
-                        if let Some(program) = program_of(w) {
-                            program.dynamic_packages().rollback_package(op.package_id);
-                            w.ext.virtual_cache.clear();
-                        }
-                        op.phase = Phase::Done;
-                        w.rethrow_exception(value, context);
-                        return NATIVE_ASYNC_THREW;
-                    }
-                    InitOutcome::Cancelled => {
-                        if let Some(program) = program_of(w) {
-                            program.dynamic_packages().rollback_package(op.package_id);
-                            w.ext.virtual_cache.clear();
-                        }
-                        op.phase = Phase::Done;
-                        let (exc, ctx) = w.build_panic_with_cause(
-                            bex2_abi::RtPanic::Cancelled("task cancelled"),
-                            Value::NULL,
-                        );
-                        w.rethrow_exception(exc, ctx);
-                        return NATIVE_ASYNC_THREW;
-                    }
-                    InitOutcome::Failed => {
-                        if let Some(program) = program_of(w) {
-                            program.dynamic_packages().rollback_package(op.package_id);
-                            w.ext.virtual_cache.clear();
-                        }
-                        op.phase = Phase::Done;
-                        if !w.has_exception() {
-                            throw_user_panic(
-                                w,
-                                "reflect.Package._finish: package initializer failed to start",
-                            );
-                        }
-                        return NATIVE_ASYNC_THREW;
-                    }
-                    InitOutcome::Ok => {
+                let outcome = BexScheduler::from_worker(w)
+                    // SAFETY: `w` is running, and nothing is allocated before the values
+                    // are rethrown.
+                    .and_then(|scheduler| unsafe { scheduler.take_init_outcome(id) });
+                let Some(outcome) = outcome else {
+                    return NATIVE_ASYNC_WAIT;
+                };
+                op.phase = Phase::Done;
+                let (value, context) = match outcome {
+                    PackageInitOutcome::Returned => {
                         if let (Some(program), Some(pkg)) = (program_of(w), op.package) {
                             program
                                 .dynamic_packages()
                                 .publish_package(op.package_id, pkg);
                         }
-                        op.phase = Phase::Done;
+                        continue;
                     }
-                }
+                    PackageInitOutcome::Threw { value, context } => (value, context),
+                    PackageInitOutcome::Cancelled => w.build_panic_with_cause(
+                        bex2_abi::RtPanic::Cancelled("task cancelled"),
+                        Value::NULL,
+                    ),
+                };
+                roll_back_package(w, op.package_id);
+                w.rethrow_exception(value, context);
+                return NATIVE_ASYNC_THREW;
             }
             Phase::Done => {
                 let pkg = op.package.expect("a finished load has a package");
@@ -1536,206 +1491,74 @@ unsafe extern "C" fn finish_poll(
     }
 }
 
-enum InitOutcome {
-    Pending,
-    Ok,
-    #[cfg_attr(stackless, allow(dead_code))]
-    Cancelled,
-    Threw(Value, Value),
-    #[cfg_attr(stackless, allow(dead_code))]
-    Failed,
+fn roll_back_package(w: &mut OSWorker, package_id: u32) {
+    if let Some(program) = program_of(w) {
+        program.dynamic_packages().rollback_package(package_id);
+        w.ext.virtual_cache.clear();
+    }
 }
 
-#[cfg_attr(stackless, allow(dead_code))]
-enum SpawnInitResult<Id> {
-    Spawned(Id),
-    Unsupported,
-    ExceptionThrown,
-}
-
-#[cfg(stackless)]
-mod init_driver {
-    use std::{
-        ffi::c_void,
-        sync::{Arc, Mutex},
-    };
-
-    use bex2_abi::{OSWorker, ProgramInitFn};
-    use bex2_scheduler::RootTaskOutcome;
-
-    use super::{InitOutcome, Shared, SpawnInitResult, lock};
-
-    pub(super) type InitId = bex2_scheduler::RootTaskId;
-
-    #[derive(Default)]
-    pub(super) struct InitCleanup {
-        init_id: Option<InitId>,
-        scheduler: Option<usize>,
-    }
-
-    impl InitCleanup {
-        pub(super) fn cancel(&mut self) {
-            if let (Some(sched_addr), Some(id)) = (self.scheduler.take(), self.init_id.take()) {
-                // SAFETY: scheduler lives for the runtime's lifetime.
-                let sched = unsafe { &*(sched_addr as *const bex2_scheduler::Scheduler) };
-                sched.cancel_root_task(id);
-            }
-        }
-    }
-
-    pub(super) fn supports_init(w: &OSWorker) -> bool {
-        bex2_scheduler::Scheduler::from_worker(w).is_some()
-    }
-
-    pub(super) unsafe fn spawn_init(
-        w: &mut OSWorker,
-        init: ProgramInitFn,
-        shared: &Arc<Mutex<Shared>>,
-        waker: *const c_void,
-    ) -> SpawnInitResult<InitId> {
-        let Some(scheduler) = bex2_scheduler::Scheduler::from_worker(w) else {
-            return SpawnInitResult::Unsupported;
-        };
-        {
-            let mut s = lock(shared);
-            s.set_waker(waker);
-            s.init_cleanup.scheduler = Some(std::ptr::from_ref(scheduler) as usize);
-        }
-        let shared_cb = Arc::clone(shared);
-        let on_done = Box::new(move || {
-            let mut s = lock(&shared_cb);
+/// Starts the `$init` of a staged package. `waker` is woken when it has ended. Returns
+/// `None` if it could not be started, which may have set an exception on `w`.
+///
+/// # Safety
+/// `init` must be the init function of that package, and `w` must be running a task.
+unsafe fn spawn_init(
+    w: &mut OSWorker,
+    init: ProgramInitFn,
+    shared: &Arc<Mutex<Shared>>,
+    package_id: u32,
+    waker: *const c_void,
+) -> Option<PackageInitId> {
+    let scheduler: *const BexScheduler = BexScheduler::from_worker(w)?;
+    let program = program_of(w).map(std::ptr::from_ref);
+    lock(shared).set_waker(waker);
+    let on_done = {
+        let shared = Arc::clone(shared);
+        Box::new(move || {
+            let mut s = lock(&shared);
             s.init_done = true;
             if s.cancelled {
-                s.run_cancel_cleanup();
+                s.roll_back();
             } else {
                 s.wake();
             }
-        });
-        #[cfg(target_family = "wasm")]
-        let id = unsafe {
-            scheduler.spawn_package_init_trampoline(
-                std::mem::transmute::<ProgramInitFn, bex2_abi::TrampolineFn>(init),
-                on_done,
-            )
-        };
-        #[cfg(not(target_family = "wasm"))]
-        let id = unsafe { scheduler.spawn_package_init(init, on_done) };
-        {
-            let mut s = lock(shared);
-            s.init_cleanup.init_id = Some(id);
-            if s.cancelled && s.init_done {
-                s.run_cancel_cleanup();
-            }
-        }
-        SpawnInitResult::Spawned(id)
-    }
-
-    pub(super) fn take_init_outcome(w: &OSWorker, id: InitId) -> InitOutcome {
-        let Some(scheduler) = bex2_scheduler::Scheduler::from_worker(w) else {
-            return InitOutcome::Pending;
-        };
-        match scheduler.take_root_outcome(id) {
-            None | Some(RootTaskOutcome::Pending) => InitOutcome::Pending,
-            Some(RootTaskOutcome::Returned(_)) => InitOutcome::Ok,
-            Some(RootTaskOutcome::Threw { value, context }) => InitOutcome::Threw(value, context),
-        }
-    }
+        })
+    };
+    // SAFETY: a wasm module exports its init function as a trampoline.
+    #[cfg(target_family = "wasm")]
+    let init = InitEntry::Trampoline(unsafe {
+        std::mem::transmute::<ProgramInitFn, bex2_abi::TrampolineFn>(init)
+    });
+    #[cfg(not(target_family = "wasm"))]
+    let init = InitEntry::Function(init);
+    // SAFETY: the scheduler outlives its workers. The rest is this function's contract.
+    let id = unsafe { (*scheduler).spawn_package_init(w, init, on_done)? };
+    // `cancelled` is not set yet: that takes dropping the future that is being polled.
+    lock(shared).init = Some(RunningInit {
+        scheduler,
+        id,
+        program,
+        package_id,
+    });
+    Some(id)
 }
 
-#[cfg(not(stackless))]
-mod init_driver {
-    use std::{
-        ffi::c_void,
-        sync::{Arc, Mutex},
+/// Cancels `$init`, which may still be running package code. The package is rolled back
+/// once it has ended.
+fn abandon_init(shared: &Mutex<Shared>) {
+    let init = {
+        let mut s = lock(shared);
+        s.cancelled = true;
+        if s.init_done {
+            s.roll_back();
+        }
+        s.init
     };
-
-    use bex2_abi::{OSWorker, ProgramInitFn};
-    use bex2_scheduler::{BexScheduler, StackfulInitOutcome};
-
-    use super::{InitOutcome, Shared, SpawnInitResult, lock};
-
-    pub(super) type InitId = u64;
-
-    #[derive(Default)]
-    pub(super) struct InitCleanup {
-        pin_id: Option<u64>,
-        task_handle: u64,
-        scheduler: Option<usize>,
-    }
-
-    impl InitCleanup {
-        pub(super) fn cancel(&mut self) {
-            if let (Some(sched_addr), Some(pin_id)) = (self.scheduler.take(), self.pin_id.take()) {
-                // SAFETY: scheduler lives for the runtime's lifetime.
-                let sched = unsafe { &*(sched_addr as *const BexScheduler) };
-                if self.task_handle != 0 {
-                    sched.cancel_task(self.task_handle);
-                }
-                sched.release_package_init_pin(pin_id);
-            }
-        }
-    }
-
-    pub(super) fn supports_init(w: &OSWorker) -> bool {
-        BexScheduler::from_worker(w).is_some()
-    }
-
-    pub(super) unsafe fn spawn_init(
-        w: &mut OSWorker,
-        init: ProgramInitFn,
-        shared: &Arc<Mutex<Shared>>,
-        waker: *const c_void,
-    ) -> SpawnInitResult<InitId> {
-        let Some(sched_ref) = BexScheduler::from_worker(w) else {
-            return SpawnInitResult::Unsupported;
-        };
-        let sched_ptr = std::ptr::from_ref(sched_ref);
-        {
-            let mut s = lock(shared);
-            s.set_waker(waker);
-            s.init_cleanup.scheduler = Some(sched_ptr as usize);
-        }
-        let shared_cb = Arc::clone(shared);
-        let on_done = Box::new(move || {
-            let mut s = lock(&shared_cb);
-            s.init_done = true;
-            if s.cancelled {
-                s.run_cancel_cleanup();
-            } else {
-                s.wake();
-            }
-        });
-        // SAFETY: `sched_ptr` points to the live `BexScheduler` owning `w`.
-        let Some((pin_id, task_handle)) =
-            (unsafe { (*sched_ptr).spawn_package_init_stackful(w, init, on_done) })
-        else {
-            let mut s = lock(shared);
-            s.init_cleanup.scheduler = None;
-            return SpawnInitResult::ExceptionThrown;
-        };
-        {
-            let mut s = lock(shared);
-            s.init_cleanup.pin_id = Some(pin_id);
-            s.init_cleanup.task_handle = task_handle;
-            if s.cancelled && s.init_done {
-                s.run_cancel_cleanup();
-            }
-        }
-        SpawnInitResult::Spawned(pin_id)
-    }
-
-    pub(super) fn take_init_outcome(w: &OSWorker, id: InitId) -> InitOutcome {
-        let Some(scheduler) = BexScheduler::from_worker(w) else {
-            return InitOutcome::Pending;
-        };
-        // SAFETY: `finish_poll` runs on live worker `w` in `SAFEPOINT_RUNNING`.
-        match unsafe { scheduler.take_package_init_outcome_stackful(w, id) } {
-            StackfulInitOutcome::Pending => InitOutcome::Pending,
-            StackfulInitOutcome::Ok => InitOutcome::Ok,
-            StackfulInitOutcome::Cancelled => InitOutcome::Cancelled,
-            StackfulInitOutcome::Threw { value, context } => InitOutcome::Threw(value, context),
-            StackfulInitOutcome::Failed => InitOutcome::Failed,
-        }
+    // Not while `shared` is locked: `on_done` locks it.
+    if let Some(init) = init {
+        // SAFETY: the scheduler lives as long as the runtime.
+        unsafe { (*init.scheduler).cancel_init(init.id) };
     }
 }
 
@@ -1862,5 +1685,82 @@ mod identity_reclaim_tests {
         assert_eq!(d, 13);
         space.release(a, 3);
         assert_eq!(space.alloc(3), Some(10));
+    }
+}
+
+#[cfg(all(
+    test,
+    not(stackless),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod init_cleanup_tests {
+    use std::{
+        sync::{OnceLock, atomic::AtomicUsize},
+        thread,
+        time::Duration,
+    };
+
+    use bex2_abi::Runtime;
+    use bex2_heap::StackMaps;
+    use bex2_scheduler_test_support::{RustRootTask, task_yield};
+
+    use super::*;
+
+    const RUNNING: usize = 1;
+    const ENDED: usize = 2;
+
+    static INIT: AtomicUsize = AtomicUsize::new(0);
+    static SHARED: OnceLock<Arc<Mutex<Shared>>> = OnceLock::new();
+
+    /// The cleanup takes this and rolls the package back in one step.
+    fn cleaned_up() -> bool {
+        lock(SHARED.get().unwrap()).init.is_none()
+    }
+
+    unsafe extern "C" fn slow_init(_: *mut OSWorker) {
+        INIT.store(RUNNING, Ordering::SeqCst);
+        while !lock(SHARED.get().unwrap()).cancelled {
+            thread::yield_now();
+        }
+        thread::sleep(Duration::from_millis(50));
+        INIT.store(ENDED, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn root(
+        mut worker: *mut OSWorker,
+        _: *const Value,
+        _: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let shared = SHARED.get_or_init(Arc::default);
+        let init = init_entry_to_fn(Some(slow_init as *const () as u64)).unwrap();
+        let spawned = unsafe { spawn_init(&mut *worker, init, shared, 0, ptr::null()) };
+        assert!(spawned.is_some());
+        while INIT.load(Ordering::SeqCst) != RUNNING {
+            thread::yield_now();
+        }
+
+        abandon_init(shared);
+        let cleaned_up_early = cleaned_up() && INIT.load(Ordering::SeqCst) == RUNNING;
+        while !cleaned_up() {
+            worker = unsafe { task_yield(worker) };
+        }
+        unsafe { *out = Value::int(i64::from(cleaned_up_early)) };
+        worker
+    }
+
+    #[test]
+    fn a_cancelled_load_is_rolled_back_only_after_its_init_has_ended() {
+        let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(Arc::clone(&rt));
+        let sched = BexScheduler::with_worker_count(rt, 2);
+        let early = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+        sched.detach();
+        assert_eq!(INIT.load(Ordering::SeqCst), ENDED);
+        assert_eq!(
+            early.as_int(),
+            Some(0),
+            "rolled back while `$init` still ran"
+        );
     }
 }

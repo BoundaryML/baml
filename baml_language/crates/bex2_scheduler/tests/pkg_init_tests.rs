@@ -1,3 +1,6 @@
+//! - Runs once per `Runtime`, zero-lock fast path, waiters on other OS threads,
+//!   failure propagation & STW Cheney GC rooting
+//! - Re-entry detection on targets that run static `$init` inline
 #![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
@@ -10,26 +13,33 @@ use std::{
     },
 };
 
-use bex2_abi::{OSWorker, Runtime, value_layout};
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+use bex2_abi::value_layout;
+use bex2_abi::{OSWorker, Runtime};
 use bex2_heap::{StackMaps, read_string_str};
-use bex2_heap_types::{ClosureObject, ObjectLayout, SharedStr, Value};
-use bex2_scheduler::{
-    Scheduler, alloc_rust_task_closure, task_await_future, task_program_init_once, task_sleep_ns,
-    task_spawn_simple, task_yield,
+use bex2_heap_types::Value;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+use bex2_heap_types::{ClosureObject, ObjectLayout, SharedStr};
+use bex2_scheduler::Scheduler;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+use bex2_scheduler_test_support::{
+    alloc_rust_task_closure, task_await_future, task_sleep_ns, task_spawn_simple, task_yield,
 };
 
 fn read_baml_string(val: Value) -> Option<String> {
     unsafe { read_string_str(val) }.map(str::to_owned)
 }
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn make_rust_task_closure(
     worker: &mut OSWorker,
-    target: bex2_scheduler::RustTaskTrampolineFn,
+    target: bex2_scheduler_test_support::RustTaskTrampolineFn,
     captures: &[Value],
 ) -> Value {
     alloc_rust_task_closure(worker, target, captures)
 }
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
     let clo_val = unsafe { *args };
     let clo = unsafe { clo_val.as_object().cast::<ClosureObject>().as_ref() };
@@ -37,6 +47,7 @@ unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
     unsafe { cell.as_ref() }.value.get_relaxed()
 }
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn alloc_flattenable_slice(worker: &mut OSWorker, prefix_len: usize, needle: &str) -> Value {
     let mut full = "X".repeat(prefix_len);
     let offset = full.len();
@@ -62,7 +73,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
         w.set_global(0, msg);
     }
 
-    unsafe extern "C" fn read_global_and_reinit(
+    unsafe extern "C" fn read_global(
         worker: *mut c_void,
         _args: *const Value,
         _arg_count: usize,
@@ -70,8 +81,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
         _type_args: *const Value,
         _type_arg_count: usize,
     ) {
-        let w_live = unsafe { task_program_init_once(worker.cast::<OSWorker>(), counting_init) };
-        let w = unsafe { &mut *w_live };
+        let w = unsafe { &mut *worker.cast::<OSWorker>() };
         let val = w.get_global(0);
         assert_eq!(read_baml_string(val).as_deref(), Some("static-ready"));
         unsafe { *out = Value::int(100) };
@@ -92,13 +102,14 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
     unsafe { scheduler_a.run_program_init_once(&mut worker_a, counting_init) };
     assert_eq!(INIT_CALLS.load(Ordering::SeqCst), 1);
 
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    // A root task with init MUST hit the zero-lock fast path and NOT re-run `counting_init`.
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
         let res = unsafe {
             scheduler_a.run_root_task_with_init(
                 &mut worker_a,
                 Some(counting_init),
-                read_global_and_reinit,
+                read_global,
                 ptr::null(),
                 0,
             )
@@ -107,9 +118,9 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
         assert_eq!(res.as_int(), Some(100));
         assert_eq!(INIT_CALLS.load(Ordering::SeqCst), 1);
     }
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {
-        let _ = read_global_and_reinit;
+        let _ = read_global;
     }
 
     let runtime_b = Runtime::new(1, StackMaps::empty(), ptr::null());
@@ -134,7 +145,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
     scheduler_b.detach();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
     static CHILD_RAN: AtomicUsize = AtomicUsize::new(0);
@@ -229,61 +240,72 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
     scheduler.detach();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+/// Runs static init on `threads` OS threads that all arrive while `STARTED`-signalling
+/// `init` is still running on `worker`, and passes each thread's worker to `check`.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn race_static_init(
+    scheduler: &Arc<Scheduler>,
+    worker: &mut OSWorker,
+    init: bex2_abi::ProgramInitFn,
+    started: &'static std::sync::atomic::AtomicBool,
+    threads: usize,
+    check: fn(&mut OSWorker),
+) {
+    started.store(false, Ordering::SeqCst);
+    let racers: Vec<_> = (0..threads)
+        .map(|_| {
+            let scheduler = Arc::clone(scheduler);
+            let runtime = Arc::clone(worker.runtime());
+            std::thread::spawn(move || {
+                while !started.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                let mut worker = OSWorker::new(runtime);
+                unsafe { scheduler.run_program_init_once(&mut worker, init) };
+                check(&mut worker);
+            })
+        })
+        .collect();
+    unsafe { scheduler.run_program_init_once(worker, init) };
+    check(worker);
+    // Racers may still need this worker to stop for a collection.
+    worker.in_native(|| {
+        for racer in racers {
+            racer.join().unwrap();
+        }
+    });
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     static SLOW_STATIC_CALLS: AtomicUsize = AtomicUsize::new(0);
     static FAIL_STATIC_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     unsafe extern "C" fn slow_static_init(worker_raw: *mut c_void) {
         SLOW_STATIC_CALLS.fetch_add(1, Ordering::SeqCst);
+        STARTED.store(true, Ordering::SeqCst);
         let mut worker = worker_raw.cast::<OSWorker>();
         worker = unsafe { task_sleep_ns(worker, 20_000_000, false) };
         let val = unsafe { (&mut *worker).alloc_string_val("shared-static-global") };
         unsafe { (&mut *worker).set_global(0, val) };
     }
 
-    unsafe extern "C" fn static_racer_task(
-        mut worker: *mut OSWorker,
-        _args: *const Value,
-        _arg_count: usize,
-        out: *mut Value,
-    ) -> *mut OSWorker {
-        worker = unsafe { task_program_init_once(worker, slow_static_init) };
-        assert!(!unsafe { (*worker).has_exception() });
-        let g = unsafe { (&*worker).get_global(0) };
-        assert_eq!(read_baml_string(g).as_deref(), Some("shared-static-global"));
-        unsafe { *out = Value::int(7) };
-        worker
-    }
-
-    unsafe extern "C" fn spawn_static_racers_root(
-        mut worker: *mut OSWorker,
-        _args: *const Value,
-        _arg_count: usize,
-        out: *mut Value,
-    ) -> *mut OSWorker {
-        for i in 0..4usize {
-            let clo = make_rust_task_closure(unsafe { &mut *worker }, static_racer_task, &[]);
-            let (w_next, future) = unsafe { task_spawn_simple(worker, clo) };
-            worker = w_next;
-            unsafe { (&mut *worker).set_global(1 + i, future) };
-        }
-        let mut sum = 0i64;
-        for i in 0..4usize {
-            let future = unsafe { (&*worker).get_global(1 + i) };
-            let (w_next, res) = unsafe { task_await_future(worker, future, false) };
-            worker = w_next;
-            assert!(!unsafe { (*worker).has_exception() });
-            sum += res.as_int().unwrap_or(0);
-        }
-        unsafe { *out = Value::int(sum) };
-        worker
+    fn check_initialized(worker: &mut OSWorker) {
+        assert!(!worker.has_exception());
+        assert_eq!(
+            read_baml_string(worker.get_global(0)).as_deref(),
+            Some("shared-static-global")
+        );
     }
 
     unsafe extern "C" fn failing_static_init(worker_raw: *mut c_void) {
         FAIL_STATIC_CALLS.fetch_add(1, Ordering::SeqCst);
+        STARTED.store(true, Ordering::SeqCst);
         let mut worker = worker_raw.cast::<OSWorker>();
+        // Sleep so the other callers start waiting, then collect mid-init: the waiters
+        // must reach safepoints for the collection to finish.
         worker = unsafe { task_sleep_ns(worker, 15_000_000, false) };
         unsafe { (&mut *worker).collect(0) };
         let w = unsafe { &mut *worker };
@@ -296,53 +318,10 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
         w.set_exception_with_context(cur_err, ctx_val);
     }
 
-    unsafe extern "C" fn failing_static_waiter(
-        mut worker: *mut OSWorker,
-        _args: *const Value,
-        _arg_count: usize,
-        out: *mut Value,
-    ) -> *mut OSWorker {
-        worker = unsafe { task_program_init_once(worker, failing_static_init) };
-        let exc = unsafe { (&mut *worker).take_exception() };
-        let (err_val, ctx_val) = exc.expect("waiter must observe static init failure");
-        assert_eq!(
-            read_baml_string(err_val).as_deref(),
-            Some("static-boom-slice")
-        );
-        assert_eq!(
-            read_baml_string(ctx_val).as_deref(),
-            Some("static-boom-ctx")
-        );
-        unsafe { *out = Value::int(1) };
-        worker
-    }
-
-    unsafe extern "C" fn test_static_failure_root(
-        mut worker: *mut OSWorker,
-        _args: *const Value,
-        _arg_count: usize,
-        out: *mut Value,
-    ) -> *mut OSWorker {
-        for i in 0..3usize {
-            let clo = make_rust_task_closure(unsafe { &mut *worker }, failing_static_waiter, &[]);
-            let (w_next, future) = unsafe { task_spawn_simple(worker, clo) };
-            worker = w_next;
-            unsafe { (&mut *worker).set_global(i, future) };
-        }
-        for i in 0..3usize {
-            let future = unsafe { (&*worker).get_global(i) };
-            let (w_next, res) = unsafe { task_await_future(worker, future, false) };
-            worker = w_next;
-            assert_eq!(res.as_int(), Some(1));
-        }
-
-        for _ in 0..4 {
-            unsafe { (&mut *worker).collect(0) };
-        }
-
-        worker = unsafe { task_program_init_once(worker, failing_static_init) };
-        let (err_val, ctx_val) = unsafe { (&mut *worker).take_exception() }
-            .expect("subsequent caller must observe cached static Failed state");
+    fn check_failed(worker: &mut OSWorker) {
+        let (err_val, ctx_val) = worker
+            .take_exception()
+            .expect("every caller must observe static init failure");
         assert_eq!(
             unsafe { value_layout(err_val) },
             Some(ObjectLayout::StringSlice),
@@ -356,20 +335,21 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
             read_baml_string(ctx_val).as_deref(),
             Some("static-boom-ctx")
         );
-        unsafe { *out = Value::int(99) };
-        worker
     }
 
     for num_workers in [1usize, 4usize] {
         SLOW_STATIC_CALLS.store(0, Ordering::SeqCst);
-        let runtime = Runtime::new(5, StackMaps::empty(), ptr::null());
+        let runtime = Runtime::new(1, StackMaps::empty(), ptr::null());
         let mut worker = OSWorker::new(Arc::clone(&runtime));
         let scheduler = Scheduler::with_worker_count(Arc::clone(&runtime), num_workers);
-        let res = unsafe {
-            scheduler.run_rust_root_task(&mut worker, spawn_static_racers_root, ptr::null(), 0)
-        };
-        assert!(!worker.has_exception());
-        assert_eq!(res.as_int(), Some(28));
+        race_static_init(
+            &scheduler,
+            &mut worker,
+            slow_static_init,
+            &STARTED,
+            4,
+            check_initialized,
+        );
         assert_eq!(
             SLOW_STATIC_CALLS.load(Ordering::SeqCst),
             1,
@@ -380,67 +360,63 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     }
 
     FAIL_STATIC_CALLS.store(0, Ordering::SeqCst);
-    let runtime2 = Runtime::new(4, StackMaps::empty(), ptr::null());
-    let mut worker2 = OSWorker::new(Arc::clone(&runtime2));
-    let scheduler2 = Scheduler::with_worker_count(Arc::clone(&runtime2), 4);
-    let res2 = unsafe {
-        scheduler2.run_rust_root_task(&mut worker2, test_static_failure_root, ptr::null(), 0)
-    };
-    assert!(!worker2.has_exception());
-    assert_eq!(res2.as_int(), Some(99));
+    let runtime = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&runtime));
+    let scheduler = Scheduler::with_worker_count(Arc::clone(&runtime), 4);
+    race_static_init(
+        &scheduler,
+        &mut worker,
+        failing_static_init,
+        &STARTED,
+        3,
+        check_failed,
+    );
+
+    // Force multiple Cheney GCs so `Failed { error, context }` MUST be GC-rooted and
+    // its `StringSliceObject` flattened, then observe it from a later call.
+    for _ in 0..4 {
+        worker.collect(0);
+    }
+    unsafe { scheduler.run_program_init_once(&mut worker, failing_static_init) };
+    check_failed(&mut worker);
     assert_eq!(FAIL_STATIC_CALLS.load(Ordering::SeqCst), 1);
     assert!(
-        !scheduler2.pkg_init.is_static_init_done(),
+        !scheduler.pkg_init.is_static_init_done(),
         "failed static init must NEVER set static_init_done"
     );
-    scheduler2.detach();
+    scheduler.detach();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+// 4. Re-entry While `$init` Runs Inline (Targets Without Stack Switching)
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[test]
-fn static_program_init_reentry_after_migration_is_a_cycle_error() {
-    static INIT_CALLS: AtomicUsize = AtomicUsize::new(0);
+fn static_program_init_reentry_is_a_cycle_error() {
+    use std::sync::OnceLock;
 
-    unsafe extern "C" fn busy_spinner(
-        mut worker: *mut OSWorker,
-        _args: *const Value,
-        _arg_count: usize,
-        out: *mut Value,
-    ) -> *mut OSWorker {
-        for _ in 0..8 {
-            worker = unsafe { task_yield(worker) };
-        }
-        unsafe { *out = Value::int(1) };
-        worker
-    }
+    static INIT_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static SCHEDULER: OnceLock<Arc<Scheduler>> = OnceLock::new();
 
     unsafe extern "C" fn reentrant_init(worker_raw: *mut c_void) {
         INIT_CALLS.fetch_add(1, Ordering::SeqCst);
-        let mut worker = worker_raw.cast::<OSWorker>();
-        let start_task = unsafe { (*worker).0.ext.current_task };
-
-        for i in 0..4usize {
-            let clo = make_rust_task_closure(unsafe { &mut *worker }, busy_spinner, &[]);
-            let (w_next, future) = unsafe { task_spawn_simple(worker, clo) };
-            worker = w_next;
-            unsafe { (&mut *worker).set_global(i, future) };
+        let worker = unsafe { &mut *worker_raw.cast::<OSWorker>() };
+        // The error is left on the worker, so init itself fails with it.
+        unsafe {
+            SCHEDULER
+                .get()
+                .unwrap()
+                .run_program_init_once(worker, reentrant_init);
         }
-        for _ in 0..16 {
-            worker = unsafe { task_sleep_ns(worker, 1_000_000, false) };
-            worker = unsafe { task_yield(worker) };
-        }
-        for i in 0..4usize {
-            let future = unsafe { (&*worker).get_global(i) };
-            let (w_next, _) = unsafe { task_await_future(worker, future, false) };
-            worker = w_next;
-        }
-        assert_eq!(unsafe { (*worker).0.ext.current_task }, start_task);
-
-        worker = unsafe { task_program_init_once(worker, reentrant_init) };
-        assert!(unsafe { (*worker).has_exception() });
+        assert!(worker.has_exception());
     }
 
-    fn assert_cycle_error(worker: &mut OSWorker) {
+    let runtime = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&runtime));
+    let scheduler = Scheduler::with_worker_count(Arc::clone(&runtime), 2);
+    assert!(SCHEDULER.set(Arc::clone(&scheduler)).is_ok());
+
+    // The second call observes the cached failure without re-running init.
+    for _ in 0..2 {
+        unsafe { scheduler.run_program_init_once(&mut worker, reentrant_init) };
         let (err_val, ctx) = worker
             .take_exception()
             .expect("cycle error must be stored on worker");
@@ -454,29 +430,55 @@ fn static_program_init_reentry_after_migration_is_a_cycle_error() {
             Some("cyclic static program initialization")
         );
     }
-
-    unsafe extern "C" fn cycle_root(
-        mut worker: *mut OSWorker,
-        _args: *const Value,
-        _arg_count: usize,
-        out: *mut Value,
-    ) -> *mut OSWorker {
-        for _ in 0..2 {
-            worker = unsafe { task_program_init_once(worker, reentrant_init) };
-            assert_cycle_error(unsafe { &mut *worker });
-        }
-        unsafe { *out = Value::int(55) };
-        worker
-    }
-
-    INIT_CALLS.store(0, Ordering::SeqCst);
-    let runtime = Runtime::new(4, StackMaps::empty(), ptr::null());
-    let mut worker = OSWorker::new(Arc::clone(&runtime));
-    let scheduler = Scheduler::with_worker_count(Arc::clone(&runtime), 4);
-    let res = unsafe { scheduler.run_rust_root_task(&mut worker, cycle_root, ptr::null(), 0) };
-    assert!(!worker.has_exception());
-    assert_eq!(res.as_int(), Some(55));
     assert_eq!(INIT_CALLS.load(Ordering::SeqCst), 1);
     assert!(!scheduler.pkg_init.is_static_init_done());
     scheduler.detach();
+}
+
+/// The thread that ran static init must have left the scheduler before one that waited for
+/// it may use it.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[test]
+fn a_thread_that_waited_for_static_init_can_run_a_call_at_once() {
+    use std::sync::atomic::AtomicBool;
+
+    static STARTED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn init(worker: *mut c_void) {
+        STARTED.store(true, Ordering::SeqCst);
+        unsafe { task_sleep_ns(worker.cast(), 200_000, false) };
+    }
+    unsafe extern "C" fn call(
+        _worker: *mut c_void,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+        _type_args: *const Value,
+        _type_arg_count: usize,
+    ) {
+        unsafe { *out = Value::int(7) };
+    }
+
+    for _ in 0..500 {
+        STARTED.store(false, Ordering::SeqCst);
+        let runtime = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(Arc::clone(&runtime));
+        let scheduler = Scheduler::with_worker_count(Arc::clone(&runtime), 4);
+        let waiter = {
+            let scheduler = Arc::clone(&scheduler);
+            std::thread::spawn(move || {
+                while !STARTED.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                let mut worker = OSWorker::new(runtime);
+                let result = unsafe {
+                    scheduler.run_root_task_with_init(&mut worker, Some(init), call, ptr::null(), 0)
+                };
+                result.as_int()
+            })
+        };
+        unsafe { scheduler.run_program_init_once(&mut worker, init) };
+        assert_eq!(worker.in_native(|| waiter.join()).unwrap(), Some(7));
+        scheduler.detach();
+    }
 }

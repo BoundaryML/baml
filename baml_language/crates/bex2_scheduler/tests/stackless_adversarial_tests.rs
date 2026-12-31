@@ -18,17 +18,24 @@ use std::{
     },
 };
 
-use bex2_abi::{OSWorker, RtPanic, TrampolineFn, value_to_parts};
+use bex2_abi::{CleanupFn, OSWorker, RtPanic, TrampolineFn, value_to_parts};
 use bex2_heap::{
-    FrameSlot, SiteDesc, SlotKind, StackMaps, encode_site_table, read_string_str,
-    register_module_sites, set_monotonic_clock,
+    ArenaAlloc, FrameSlot, PackageArenaBuilder, PackageArenaSizer, SiteDesc, SlotKind, StackMaps,
+    class_alloc_size, encode_site_table, read_string_str, register_module_sites,
+    set_monotonic_clock,
 };
-use bex2_heap_types::{CalleeLayout, EntryPoint, Value};
+use bex2_heap_types::{
+    ArenaList, ArenaMap, ArenaOption, CalleeLayout, ClassKind, ClassObject, EntryPoint,
+    FunctionIdentity, MapEntry, Object, ObjectLayout, PackageKind, PackageObject,
+    RawFunctionObject, RustPayloadKind, SharedStr, ThinPtr, TombstoneObject, TypeTag, Value,
+    write_header,
+};
 use bex2_scheduler::{
-    DEFAULT_TASK_STACK_USABLE, DriverStatus, MAIN_STACK_USABLE, RootTaskId, RootTaskOutcome,
-    Scheduler, StacklessConfig, baml_rt_await_slow, baml_rt_future_cancel, baml_rt_shield_enter,
-    baml_rt_shield_exit, baml_rt_sleep, baml_rt_spawn_closure_typed, baml_rt_stack_suspend,
-    baml_rt_yield,
+    DriverStatus, InitEntry, PackageInitId, PackageInitOutcome, RootTaskId, RootTaskOutcome,
+    Scheduler, StacklessConfig, baml_rt_async_await, baml_rt_await_slow, baml_rt_collect_garbage,
+    baml_rt_future_cancel, baml_rt_shield_enter, baml_rt_shield_exit, baml_rt_sleep,
+    baml_rt_spawn_closure_typed, baml_rt_stack_suspend, baml_rt_yield,
+    internals::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE},
     stackless::{active_worker, safepoint_or_overflow, safepoint_poll, set_resume_dispatch},
 };
 
@@ -87,7 +94,12 @@ enum Op {
     ShieldExit,
     Poll,
     LoopWhile(usize),
+    AsyncWait,
     Recurse(usize),
+    /// Starts script `n` as a package init, whose `on_done` logs `100 + n`.
+    StartInit(usize),
+    CancelInit,
+    CollectGarbage,
     Ret,
 }
 
@@ -273,7 +285,12 @@ unsafe fn f_script(fp: usize, script: usize) -> Value {
                 Op::Call(_) | Op::AwaitAux | Op::AwaitAuxShielded | Op::Recurse(_) => {
                     unsafe { *slot_val(my, ACC) = w().resume_value() };
                 }
-                Op::Yield | Op::Sleep(_) | Op::Poll | Op::CallKeep(_) => {}
+                Op::AsyncWait
+                | Op::Yield
+                | Op::Sleep(_)
+                | Op::Poll
+                | Op::CallKeep(_)
+                | Op::CollectGarbage => {}
                 other => panic!("resumed at a non-suspending op {other:?}"),
             },
         }
@@ -450,6 +467,32 @@ unsafe fn f_script(fp: usize, script: usize) -> Value {
                     next = target;
                 }
             },
+            Op::AsyncWait => {
+                unsafe { at_site(my) };
+                let _ = unsafe { baml_rt_async_await(1, 0) };
+                if suspending() {
+                    return Value::NULL;
+                }
+            }
+            Op::StartInit(n) => {
+                unsafe { at_site(my) };
+                let on_done = Box::new(move || LOG.lock().unwrap().push(100 + n as i64));
+                let init = InitEntry::Trampoline(child_boot(n));
+                let sched = Scheduler::from_worker(w()).unwrap();
+                let id = unsafe { sched.spawn_package_init(w(), init, on_done) };
+                *INIT.lock().unwrap() = id;
+            }
+            Op::CancelInit => {
+                let id = INIT.lock().unwrap().unwrap();
+                Scheduler::from_worker(w()).unwrap().cancel_init(id);
+            }
+            Op::CollectGarbage => {
+                unsafe { at_site(my) };
+                unsafe { baml_rt_collect_garbage(0) };
+                if suspending() {
+                    return Value::NULL;
+                }
+            }
             Op::Ret => return unsafe { *slot_val(my, ACC) },
         }
         unsafe { *slot_i64(my, PC) = next as i64 };
@@ -457,6 +500,8 @@ unsafe fn f_script(fp: usize, script: usize) -> Value {
 }
 
 static RECURSE_DEPTH: AtomicU64 = AtomicU64::new(u64::MAX);
+
+static INIT: Mutex<Option<PackageInitId>> = Mutex::new(None);
 
 unsafe fn t_script(fp1: usize) {
     let r = unsafe { f_script(fp1, 0) };
@@ -1061,13 +1106,32 @@ fn recurse(depth: u64, in_child: bool) -> Option<i64> {
 
 #[test]
 fn stacks_grow_to_the_same_sizes_as_native_ones() {
-    let _guard = test_guard();
     const ROOT_FRAMES: u64 = MAIN_STACK_USABLE as u64 / FRAME as u64;
     const CHILD_FRAMES: u64 = DEFAULT_TASK_STACK_USABLE as u64 / FRAME as u64;
+    let _guard = test_guard();
     assert_eq!(recurse(ROOT_FRAMES - 1, false), Some(ROOT_FRAMES as i64));
     assert_eq!(recurse(ROOT_FRAMES, false), None);
     assert_eq!(recurse(CHILD_FRAMES - 1, true), Some(CHILD_FRAMES as i64));
     assert_eq!(recurse(CHILD_FRAMES, true), None);
+}
+
+/// The initializer of a package gets the stack of a root task, although it is a child.
+#[test]
+fn package_init_can_recurse_as_deep_as_a_root_task() {
+    const ROOT_FRAMES: u64 = MAIN_STACK_USABLE as u64 / FRAME as u64;
+    let _guard = test_guard();
+    for (depth, fits) in [(ROOT_FRAMES - 1, true), (ROOT_FRAMES, false)] {
+        set_scripts(vec![
+            vec![StartInit(1), Yield, Ret],
+            vec![SetInt(i64::MIN), Recurse(1), Ret],
+        ]);
+        let mut e = env();
+        RECURSE_DEPTH.store(depth, Ordering::Relaxed);
+        e.root(0);
+        e.run();
+        let returned = matches!(init_outcome(&e), Some(PackageInitOutcome::Returned));
+        assert_eq!(returned, fits, "{depth} calls deep");
+    }
 }
 
 #[test]
@@ -1406,6 +1470,496 @@ fn resumed_value_cleared_when_re_suspending() {
         "worker.resume_value must be cleared when a resumed frame suspends again"
     );
     FAKE_NOW.store(200_000, Ordering::SeqCst);
+    assert_eq!(e.run(), idle());
+    assert_eq!(e.returned_int(id), 7);
+}
+
+unsafe extern "C" fn count_call(ctx: *mut c_void) {
+    unsafe { &*ctx.cast::<AtomicU64>() }.fetch_add(1, Ordering::SeqCst);
+}
+
+/// A timer armed outside the driver, for example from a host callback, fires on
+/// the first tick after its deadline.
+#[test]
+fn timer_armed_outside_the_driver_fires() {
+    static FIRED: AtomicU64 = AtomicU64::new(0);
+    let _guard = test_guard();
+    FAKE_NOW.store(1_000, Ordering::SeqCst);
+    set_monotonic_clock(fake_clock);
+    let mut e = env();
+    let counter = ptr::from_ref(&FIRED).cast_mut().cast();
+    e.sched
+        .arm_native_timer_cancellable(2_000, count_call, counter);
+    assert_eq!(
+        e.run(),
+        DriverStatus::Idle {
+            next_deadline_ns: Some(2_000)
+        }
+    );
+    assert_eq!(FIRED.load(Ordering::SeqCst), 0);
+    FAKE_NOW.store(5_000, Ordering::SeqCst);
+    assert_eq!(e.run(), idle());
+    assert_eq!(FIRED.load(Ordering::SeqCst), 1);
+}
+
+/// Runs a script that repeats `op` 300,000 times under a clock that never
+/// advances. A tick with a time budget must still return to the host.
+fn tick_ends_with_frozen_clock(op: Op) {
+    let _guard = test_guard();
+    FAKE_NOW.store(9_000_000, Ordering::SeqCst);
+    set_monotonic_clock(fake_clock);
+    StacklessConfig {
+        max_tick_polls: 3,
+        max_turn_polls: 2,
+        ..StacklessConfig::default()
+    }
+    .apply();
+    set_scripts(vec![vec![
+        SetInt(300_000),
+        op,
+        LoopWhile(1),
+        SetInt(77),
+        Ret,
+    ]]);
+    let mut e = env();
+    let id = e.root(0);
+    let mut ticks = 0;
+    while e.sched.run_until_idle(&mut e.worker, Some(1_000_000)) == DriverStatus::Yielded {
+        ticks += 1;
+    }
+    assert!(ticks > 1, "300,000 turns ran in {ticks} yielding ticks");
+    assert_eq!(e.returned_int(id), 77);
+}
+
+#[test]
+fn yield_loop_returns_to_the_host_with_a_frozen_clock() {
+    tick_ends_with_frozen_clock(Yield);
+}
+
+#[test]
+fn zero_sleep_loop_returns_to_the_host_with_a_frozen_clock() {
+    tick_ends_with_frozen_clock(Sleep(0));
+}
+
+/// An external runtime that always has more work must not keep the tick from
+/// returning.
+#[test]
+fn endless_pump_returns_to_the_host_with_a_frozen_clock() {
+    static PUMPS: AtomicU64 = AtomicU64::new(0);
+    unsafe extern "C" fn busy_pump() -> u8 {
+        // Gives up in the end, so that the test fails instead of hanging.
+        if PUMPS.fetch_add(1, Ordering::SeqCst) < 3_000_000 {
+            2
+        } else {
+            0
+        }
+    }
+    let _guard = test_guard();
+    FAKE_NOW.store(9_000_000, Ordering::SeqCst);
+    set_monotonic_clock(fake_clock);
+    let mut e = env();
+    unsafe { bex2_scheduler::register_external_pump(busy_pump) };
+    for budget in [0, 1_000_000] {
+        PUMPS.store(0, Ordering::SeqCst);
+        let status = e.sched.run_until_idle(&mut e.worker, Some(budget));
+        PUMPS.store(u64::MAX / 2, Ordering::SeqCst);
+        assert_eq!(status, DriverStatus::Yielded, "budget {budget}");
+    }
+}
+
+/// I/O completions run in the order the poller reports them.
+#[test]
+fn io_completions_run_in_the_order_reported() {
+    use bex2_scheduler::{
+        IoPollerOps, IoWakeCallbackFn, RunItem, baml_rt_nf_waker_clone,
+        internals::NativeFutureTask, register_io_poller_raw,
+    };
+
+    static READY: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn poll_nonblocking(
+        _state: *mut c_void,
+        cb: IoWakeCallbackFn,
+        ctx: *mut c_void,
+    ) -> usize {
+        let ready = std::mem::take(&mut *READY.lock().unwrap());
+        for &item in &ready {
+            unsafe { cb(ctx, item as *mut u8, 0, ptr::null()) };
+        }
+        ready.len()
+    }
+    unsafe extern "C" fn poll_blocking(
+        _state: *mut c_void,
+        _waker: *mut c_void,
+        _timeout_ns: u64,
+        _cb: IoWakeCallbackFn,
+        _ctx: *mut c_void,
+    ) -> usize {
+        0
+    }
+    unsafe extern "C" fn waker_new(_state: *mut c_void) -> *mut c_void {
+        ptr::null_mut()
+    }
+    unsafe extern "C" fn ignore_waker(_waker: *mut c_void) {}
+    unsafe extern "C" fn has_waiters(_state: *mut c_void) -> u8 {
+        u8::from(!READY.lock().unwrap().is_empty())
+    }
+    static POLLER: IoPollerOps = IoPollerOps {
+        poll_nonblocking,
+        poll_blocking,
+        waker_new,
+        waker_free: ignore_waker,
+        wake: ignore_waker,
+        has_waiters,
+    };
+
+    let _guard = test_guard();
+    let mut e = env();
+    // Futures that wait on their first poll and log on their second.
+    let items: Vec<usize> = (1..=3)
+        .map(|n| {
+            let mut polled = false;
+            let handle = e
+                .sched
+                .spawn_native_future(std::future::poll_fn(move |_cx| {
+                    if !std::mem::replace(&mut polled, true) {
+                        return std::task::Poll::Pending;
+                    }
+                    LOG.lock().unwrap().push(n);
+                    std::task::Poll::Ready(())
+                }));
+            // The run queue owns a reference to each item in it.
+            let task = unsafe { baml_rt_nf_waker_clone(handle.into_raw()) };
+            RunItem::from_native_future(task.cast_mut().cast::<NativeFutureTask>()).into_raw()
+                as usize
+        })
+        .collect();
+    assert_eq!(e.run(), idle());
+    assert!(log().is_empty());
+
+    *READY.lock().unwrap() = items;
+    assert!(unsafe { register_io_poller_raw(&raw const POLLER, ptr::null_mut()) });
+    assert_eq!(e.run(), idle());
+    assert_eq!(log(), vec![1, 2, 3]);
+}
+
+#[test]
+fn a_collection_in_a_resumed_async_poll_scans_the_polled_task() {
+    use bex2_scheduler::{
+        BexTask, NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, NativeAsyncOps, register_native_async_ops,
+    };
+
+    static WAITER: Mutex<Option<(usize, u32)>> = Mutex::new(None);
+
+    // Waits on the first poll and collects on the second.
+    unsafe extern "C" fn poll(worker: *mut OSWorker, _: *mut c_void, _: *mut Value) -> u64 {
+        let worker = unsafe { &mut *worker };
+        let task = worker.ext.current_task.get().cast::<BexTask>();
+        let mut waiter = WAITER.lock().unwrap();
+        if waiter.is_none() {
+            let generation = unsafe { (*task).generation(Ordering::SeqCst) };
+            *waiter = Some((task as usize, generation));
+            return NATIVE_ASYNC_WAIT;
+        }
+        let _ = worker.collect_minor(0);
+        NATIVE_ASYNC_DONE
+    }
+    unsafe extern "C" fn drop_op(_: *mut OSWorker, _: *mut c_void) {}
+    static OPS: NativeAsyncOps = NativeAsyncOps { poll, drop_op };
+
+    let _guard = test_guard();
+    unsafe { register_native_async_ops(&raw const OPS) };
+    set_scripts(vec![
+        vec![
+            Op::AllocStr("held over the poll"),
+            Op::AsyncWait,
+            Op::CheckStr("held over the poll"),
+            Op::Log(1),
+            Op::Ret,
+        ],
+        vec![Op::Call(2), Op::Ret],
+        vec![Op::Yield, Op::Ret],
+    ]);
+    let mut e = env();
+    // The tasks that run last have their stacks on both sides of the waiting task's.
+    e.root(1);
+    e.root(0);
+    e.root(1);
+    e.run();
+    assert!(log().is_empty());
+
+    let (task, generation) = WAITER.lock().unwrap().expect("the operation was polled");
+    unsafe {
+        e.sched
+            .wake_gate()
+            .wake_task_from_io(task as *mut BexTask, generation);
+    }
+    e.run();
+    assert_eq!(log(), vec![1]);
+}
+
+fn init_outcome(e: &Env) -> Option<PackageInitOutcome> {
+    let id = INIT.lock().unwrap().unwrap();
+    unsafe { e.sched.take_init_outcome(id) }
+}
+
+/// A `defer` block compiles to a shielded region that also runs when the task is
+/// cancelled. `on_done` comes after it, so that nobody takes the package away earlier.
+#[test]
+fn cancelled_package_init_runs_its_cleanup_before_on_done() {
+    let _guard = test_guard();
+    set_monotonic_clock(fake_clock);
+    set_scripts(vec![
+        vec![StartInit(1), Yield, CancelInit, Log(1), Ret],
+        vec![
+            Sleep(1_000),
+            Catch(-1),
+            ShieldEnter,
+            Log(2),
+            Sleep(10),
+            Log(3),
+            ShieldExit,
+            Throw,
+            Ret,
+        ],
+    ]);
+    let mut e = env();
+    e.root(0);
+    e.run();
+    assert_eq!(log(), vec![1, 2], "`on_done` ran while init was running");
+    assert!(init_outcome(&e).is_none());
+    FAKE_NOW.fetch_add(10, Ordering::SeqCst);
+    assert_eq!(e.run(), idle());
+    assert_eq!(log(), vec![1, 2, 3, 101]);
+    assert!(matches!(
+        init_outcome(&e),
+        Some(PackageInitOutcome::Threw { .. })
+    ));
+    assert!(init_outcome(&e).is_none(), "the outcome can be taken once");
+}
+
+/// `on_done` is called once however init ends.
+#[test]
+fn package_init_reports_its_end_once() {
+    let _guard = test_guard();
+    set_monotonic_clock(fake_clock);
+    set_scripts(vec![
+        vec![StartInit(1), Yield, Ret],
+        vec![Log(1), Ret],
+        vec![StartInit(3), Yield, Ret],
+        vec![Throw, Ret],
+        // Cancelled before it starts.
+        vec![StartInit(1), CancelInit, Yield, Ret],
+    ]);
+    let mut e = env();
+    e.root(0);
+    e.run();
+    assert!(matches!(
+        init_outcome(&e),
+        Some(PackageInitOutcome::Returned)
+    ));
+    e.root(2);
+    e.run();
+    let Some(PackageInitOutcome::Threw { value, .. }) = init_outcome(&e) else {
+        panic!("init threw");
+    };
+    assert!(value.is_panic());
+    e.root(4);
+    e.run();
+    assert!(matches!(
+        init_outcome(&e),
+        Some(PackageInitOutcome::Cancelled)
+    ));
+    assert_eq!(log(), vec![1, 101, 103, 101]);
+}
+
+/// After `close()`, an abandoned root runs nothing more, its package init cleans up,
+/// and tasks that are not cancelled stay queued in order.
+#[test]
+fn only_cancelled_tasks_run_during_close() {
+    let _guard = test_guard();
+    set_monotonic_clock(fake_clock);
+    set_scripts(vec![
+        vec![
+            StartInit(1),
+            ShieldEnter,
+            Sleep(1_000),
+            Log(-1),
+            ShieldExit,
+            Ret,
+        ],
+        vec![
+            Sleep(1_000),
+            Catch(-1),
+            ShieldEnter,
+            Log(1),
+            ShieldExit,
+            Ret,
+        ],
+        vec![Log(2), Ret],
+        vec![Log(3), Ret],
+    ]);
+    let mut e = env();
+    let abandoned = e.root(0);
+    e.run();
+    let others = [e.root(2), e.root(3)];
+    e.sched.cancel_root_task(abandoned);
+    let status = e.sched.run_cancelled_until_idle(&mut e.worker, Some(1_000));
+    assert!(matches!(status, DriverStatus::Idle { .. }));
+    assert_eq!(log(), vec![1, 101]);
+    for id in others {
+        assert!(matches!(e.outcome(id), RootTaskOutcome::Pending));
+    }
+    e.run();
+    assert_eq!(log(), vec![1, 101, 2, 3]);
+    assert!(e.sched.take_root_outcome(abandoned).is_none());
+}
+
+/// Makes the next task that starts fail to get a stack.
+fn exhaust_stack_memory() {
+    StacklessConfig {
+        task_stack_size: Some(1 << 60),
+        ..StacklessConfig::default()
+    }
+    .apply();
+}
+
+/// Allocates an unreachable instance of a class whose `cleanup()` hook is `cleanup`.
+fn alloc_garbage_with_cleanup(worker: &mut OSWorker, cleanup: CleanupFn) {
+    type Method = MapEntry<SharedStr, ThinPtr<RawFunctionObject>>;
+    let size = class_alloc_size(0);
+    let mut sizer = PackageArenaSizer::new();
+    sizer.alloc_value::<PackageObject>();
+    sizer.alloc_value::<RawFunctionObject>();
+    sizer.alloc_slice::<Method>(1);
+    sizer.alloc_unsized_object::<ClassObject>(size);
+    let mut builder = PackageArenaBuilder::new(sizer.capacity());
+    let package = builder.write_object(PackageObject::new(
+        PackageKind::Ordinary,
+        SharedStr::from("test"),
+        SharedStr::from("0.0.0"),
+        builder.arena_ptr(),
+        ArenaList::empty(),
+        ArenaMap::empty(),
+        ArenaMap::empty(),
+        ArenaMap::empty(),
+        ArenaMap::empty(),
+        ArenaMap::empty(),
+        ArenaMap::empty(),
+        ArenaMap::empty(),
+        ArenaMap::empty(),
+        ArenaOption::None,
+        ArenaOption::None,
+    ));
+    let entry = NonNull::new(cleanup as *mut u8).unwrap();
+    let hook = builder.write_object(RawFunctionObject::new(
+        CalleeLayout::EMPTY,
+        unsafe { EntryPoint::from_ptr(entry) },
+        FunctionIdentity::Init,
+        package,
+        None,
+        None,
+        ArenaList::empty(),
+        ArenaList::empty(),
+        None,
+        ArenaList::empty(),
+        0,
+        0,
+        false,
+    ));
+    let methods = builder.write_map([(SharedStr::from("cleanup"), hook)].into_iter());
+    let raw = builder.reserve_unsized_slot(size).as_ptr();
+    let class = ptr::slice_from_raw_parts_mut(raw.cast::<TombstoneObject>(), 0) as *mut ClassObject;
+    unsafe {
+        write_header(raw, ObjectLayout::Class);
+        (&raw mut (*class).field_count).write(0);
+        (&raw mut (*class).type_args).write(0);
+        (&raw mut (*class).kind).write(ClassKind::empty());
+        (&raw mut (*class).type_tag).write(TypeTag::from_raw(700));
+        (&raw mut (*class).name).write(SharedStr::from("Resource"));
+        (&raw mut (*class).package).write(None);
+        (&raw mut (*class).namespace_path).write(None);
+        (&raw mut (*class).docstring).write(None);
+        (&raw mut (*class).methods).write(methods);
+        (&raw mut (*class).cleanup).write(Some(0).into());
+        (&raw mut (*class).tags).write(ArenaList::empty());
+        (&raw mut (*class).rust_payload).write(RustPayloadKind::None);
+        let class = ThinPtr::<ClassObject>::from_addr(NonNull::new_unchecked(raw.cast()));
+        builder.register_object_drop(class.cast::<Object>());
+        worker
+            .runtime()
+            .heap
+            .register_owned_arena(builder.finish(), None);
+        worker.alloc_instance_val(class);
+    }
+}
+
+/// The caller of `baml.sys.collect_garbage()` waits for finalizers. If there is no
+/// memory for the stack they run on, they run later.
+#[test]
+fn finalizers_run_once_there_is_memory_for_their_stack() {
+    static CLEANED_UP: AtomicU64 = AtomicU64::new(0);
+    unsafe extern "C" fn clean_up(_worker: *mut c_void, _instance: *mut u8) {
+        CLEANED_UP.fetch_add(1, Ordering::SeqCst);
+    }
+    let _guard = test_guard();
+    FAKE_NOW.store(1_000, Ordering::SeqCst);
+    set_monotonic_clock(fake_clock);
+    set_scripts(vec![vec![Yield, CollectGarbage, Log(1), Ret]]);
+    let mut e = env();
+    alloc_garbage_with_cleanup(&mut e.worker, clean_up);
+    e.root(0);
+    // The root starts while there is memory, and collects when there is none.
+    e.run_one();
+    exhaust_stack_memory();
+    for _ in 0..3 {
+        let DriverStatus::Idle {
+            next_deadline_ns: Some(retry),
+        } = e.run()
+        else {
+            panic!("no retry is scheduled");
+        };
+        assert_eq!((CLEANED_UP.load(Ordering::SeqCst), log()), (0, vec![]));
+        FAKE_NOW.store(retry, Ordering::SeqCst);
+    }
+    StacklessConfig::default().apply();
+    assert_eq!(e.run(), idle());
+    assert_eq!((CLEANED_UP.load(Ordering::SeqCst), log()), (1, vec![1]));
+}
+
+/// Running out of stacks is an exception that programs can catch, a panic object
+/// with a context, whether the task is a root or was spawned.
+#[test]
+fn a_task_without_a_stack_ends_with_a_panic() {
+    let _guard = test_guard();
+    set_scripts(vec![
+        vec![Yield, Spawn(1), AwaitAux, Ret],
+        vec![Log(1), Ret],
+    ]);
+    let mut e = env();
+    let parent = e.root(0);
+    e.run_one();
+    let root = e.root(1);
+    exhaust_stack_memory();
+    assert_eq!(e.run(), idle());
+    for id in [parent, root] {
+        let RootTaskOutcome::Threw { value, context } = e.outcome(id) else {
+            panic!("{:?}", e.outcome(id));
+        };
+        assert!(value.is_panic());
+        assert!(!context.is_null());
+    }
+    assert!(log().is_empty());
+}
+
+/// Detaching must not turn the next call into a stack overflow error.
+#[test]
+fn a_detached_scheduler_still_runs_calls() {
+    let _guard = test_guard();
+    set_scripts(vec![vec![Call(1), Ret], vec![SetInt(7), Ret]]);
+    let mut e = env();
+    e.sched.detach();
+    let id = e.root(0);
     assert_eq!(e.run(), idle());
     assert_eq!(e.returned_int(id), 7);
 }

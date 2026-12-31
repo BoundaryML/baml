@@ -1,0 +1,1076 @@
+//! The C interface of compiled BAML code and of native packages.
+
+use std::{
+    ffi::c_void,
+    future::Future,
+    pin::Pin,
+    ptr,
+    ptr::NonNull,
+    sync::Arc,
+    task::{Context, Poll},
+};
+
+use bex2_abi::{
+    FUTURE_PENDING, OSWorker, RtError, RtPanic, array_storage_data_ptr, enum_variant_to_value,
+    value_as_raw_ptr, value_from_parts, value_layout, write_out,
+};
+use bex2_heap_types::{ArrayObject, ClassObject, EnumObject, ObjectLayout, ThinPtr, Value};
+
+use crate::{
+    future::{future_identity_id, future_status, value_as_future},
+    handles::{
+        extract_delay_nanos, extract_permit_ticket, extract_rust_handle_arc,
+        extract_rust_handle_arcs, extract_rust_handle_ref, extract_type_ptr,
+    },
+    scheduler::{
+        BexScheduler, Scheduler,
+        gate::SchedulerWakeGate,
+        hooks::{ExternalPumpFn, register_external_pump},
+        monotonic_now_ns,
+        worker::current_scheduler,
+    },
+    sync::{
+        CancelTokenInner, ChannelInner, Need, PermitDropGuard, SemaphoreInner, TaskIdInner,
+        WakeList, extract_atomic_key_ids, snapshot_array_len_and_storage,
+    },
+    task::{
+        BexTask, BexTaskRef, CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK, NativeFutureHandle,
+        NativeFutureTask, catch_unwind_swallow,
+    },
+    timers::TimerHandle,
+};
+
+#[inline]
+fn raw_class_ptr(cls: *const u8) -> Option<ThinPtr<ClassObject>> {
+    NonNull::new(cls.cast_mut().cast::<()>()).map(|nn| unsafe { ThinPtr::from_addr(nn) })
+}
+
+#[inline]
+fn raw_enum_ptr(en: *const u8) -> Option<ThinPtr<EnumObject>> {
+    NonNull::new(en.cast_mut().cast::<()>()).map(|nn| unsafe { ThinPtr::from_addr(nn) })
+}
+
+// ============================================================================
+// C-ABI Exports for Compiled BAML Concurrency Builtins
+// ============================================================================
+
+/// Shared body of the direct `spawn` exports: calls `spawn` with the worker's
+/// scheduler and stores the future it returns in `out`. Panics in BAML and stores
+/// `null` when the worker has no scheduler.
+///
+/// # Safety
+///
+/// `worker` must be valid and anchored, and `out` must be null or a valid slot.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+unsafe fn spawn_with(
+    worker: *mut OSWorker,
+    out: *mut Value,
+    spawn: impl FnOnce(&BexScheduler, &mut OSWorker) -> Value,
+) {
+    // SAFETY: Caller guarantees `worker` is valid and anchored.
+    let w = unsafe { &mut *worker };
+    let fut = if let Some(sched) = BexScheduler::from_worker(w) {
+        let sched_ptr = std::ptr::from_ref(sched);
+        // SAFETY: `sched` is alive while `worker` executes.
+        spawn(unsafe { &*sched_ptr }, w)
+    } else {
+        w.throw_panic(RtPanic::UserPanic(
+            "spawn called without an active BexScheduler",
+        ));
+        Value::NULL
+    };
+    // SAFETY: Caller passed a valid `out` slot or null.
+    unsafe { write_out(out, fut) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_spawn_closure_typed(
+    worker: *mut OSWorker,
+    entry_hdr: u64,
+    entry_pay: u64,
+    ty_hdr: u64,
+    ty_pay: u64,
+    out: *mut Value,
+) {
+    let entry_val = value_from_parts(entry_hdr, entry_pay);
+    let ty_val = value_from_parts(ty_hdr, ty_pay);
+    // SAFETY: Caller guarantees `worker` is valid and anchored, and `out` is a
+    // valid slot or null.
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_closure_direct(w, entry_val, ty_val)
+        });
+    }
+}
+
+/// Direct C-ABI `Plan`-bearing `spawn` (zero `SwitchFrame` stack switch!).
+///
+/// Called through a Cranelift anchor stub so `alloc_future_val` is GC-safe on the
+/// caller's `BexTaskStack`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_spawn_plan_direct(
+    worker: *mut OSWorker,
+    plan_hdr: u64,
+    plan_pay: u64,
+    packed_slots: u64,
+    out: *mut Value,
+) {
+    let plan_val = value_from_parts(plan_hdr, plan_pay);
+    // SAFETY: Caller guarantees `worker` is valid and anchored, and `out` is a
+    // valid slot or null.
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_plan_direct(w, plan_val, packed_slots)
+        });
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_monotonic_now_ns() -> u64 {
+    monotonic_now_ns()
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_shield_enter(worker: *mut OSWorker) {
+    if worker.is_null() {
+        return;
+    }
+    let task_ptr = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
+    if !task_ptr.is_null() {
+        unsafe {
+            (*task_ptr).shielded_depth = (*task_ptr).shielded_depth.saturating_add(1);
+        }
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_shield_exit(worker: *mut OSWorker) {
+    if worker.is_null() {
+        return;
+    }
+    let task_ptr = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
+    if !task_ptr.is_null() {
+        unsafe {
+            (*task_ptr).shielded_depth = (*task_ptr).shielded_depth.saturating_sub(1);
+        }
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_future_cancel(
+    worker: *mut OSWorker,
+    fut_hdr: u64,
+    fut_pay: u64,
+) -> u8 {
+    let w = unsafe { &*worker };
+    let val = value_from_parts(fut_hdr, fut_pay);
+    let Some(fut) = value_as_future(val) else {
+        return 0;
+    };
+    let Some(sched) = Scheduler::from_worker(w) else {
+        return 0;
+    };
+    u8::from(unsafe { sched.cancel_future(fut) })
+}
+
+/// `Future.state(self) -> baml.future.State`.
+///
+/// Looks up the static `EnumVariantObject` in `state_enum.variants[discriminant]`
+/// (`0 = Pending, 1 = Ready, 2 = Error, 3 = Cancelled`).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_future_state(
+    _worker: *mut OSWorker,
+    state_enum: *const u8,
+    fut_hdr: u64,
+    fut_pay: u64,
+    out: *mut Value,
+) {
+    let val = value_from_parts(fut_hdr, fut_pay);
+    let status = value_as_future(val).map_or(FUTURE_PENDING, |f| unsafe { future_status(f) });
+    let result = if let Some(en_ptr) = raw_enum_ptr(state_enum) {
+        let variants = unsafe { en_ptr.as_ref().variants() };
+        if variants.is_empty() {
+            Value::NULL
+        } else {
+            let idx = usize::try_from(status).unwrap_or(0).min(variants.len() - 1);
+            unsafe { enum_variant_to_value(variants[idx]) }
+        }
+    } else {
+        Value::int(status as i64)
+    };
+    unsafe { write_out(out, result) };
+}
+
+/// `Future._id(self) -> int`.
+///
+/// Assigns and returns a permanent, settlement-invariant and GC-relocation-invariant
+/// non-zero identity ID stored in `FutureObject::identity_id`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_future_id(fut_hdr: u64, fut_pay: u64) -> i64 {
+    let val = value_from_parts(fut_hdr, fut_pay);
+    let Some(fut) = value_as_future(val) else {
+        return 0;
+    };
+    i64::from(unsafe { future_identity_id(fut) })
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_cancel_token_new(
+    worker: *mut OSWorker,
+    token_cls: *const u8,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let inst = w.alloc_rust_arc(raw_class_ptr(token_cls), CancelTokenInner::new());
+    unsafe { write_out(out, inst) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_cancel_token_any(
+    worker: *mut OSWorker,
+    token_cls: *const u8,
+    tokens_hdr: u64,
+    tokens_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let parents = extract_rust_handle_arcs(value_from_parts(tokens_hdr, tokens_pay));
+    let combined = CancelTokenInner::any(&parents);
+    let inst = w.alloc_rust_arc(raw_class_ptr(token_cls), combined);
+    unsafe { write_out(out, inst) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_cancel_token_cancel(
+    worker: *mut OSWorker,
+    token_hdr: u64,
+    token_pay: u64,
+) -> i64 {
+    let w = unsafe { &*worker };
+    let val = value_from_parts(token_hdr, token_pay);
+    let Some(tok) = extract_rust_handle_arc::<CancelTokenInner>(val) else {
+        return 0;
+    };
+    let transitioned = if let Some(sched) = Scheduler::from_worker(w) {
+        sched.fire_cancel_token(&tok)
+    } else {
+        let mut unused = Vec::new();
+        tok.fire(&mut unused)
+    };
+    i64::from(transitioned)
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_cancel_token_is_cancelled(token_hdr: u64, token_pay: u64) -> u8 {
+    let val = value_from_parts(token_hdr, token_pay);
+    let Some(tok) = extract_rust_handle_arc::<CancelTokenInner>(val) else {
+        return 0;
+    };
+    u8::from(tok.is_cancelled())
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_semaphore_new(
+    worker: *mut OSWorker,
+    sem_cls: *const u8,
+    capacity: i64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    if capacity <= 0 {
+        w.throw_error(RtError::InvalidArgument(
+            "Semaphore capacity must be positive",
+        ));
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    }
+
+    let semaphore = SemaphoreInner::new(capacity.unsigned_abs());
+    let inst = w.alloc_rust_arc(raw_class_ptr(sem_cls), semaphore);
+    unsafe { write_out(out, inst) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_semaphore_capacity(sem_hdr: u64, sem_pay: u64) -> i64 {
+    extract_rust_handle_arc::<SemaphoreInner>(value_from_parts(sem_hdr, sem_pay))
+        .map_or(0, |s| s.capacity() as i64)
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_semaphore_active_count(sem_hdr: u64, sem_pay: u64) -> i64 {
+    extract_rust_handle_arc::<SemaphoreInner>(value_from_parts(sem_hdr, sem_pay))
+        .map_or(0, |s| s.active_count() as i64)
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_semaphore_queued_count(sem_hdr: u64, sem_pay: u64) -> i64 {
+    extract_rust_handle_arc::<SemaphoreInner>(value_from_parts(sem_hdr, sem_pay))
+        .map_or(0, |s| s.queued_count() as i64)
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
+    worker: *mut OSWorker,
+    permit_cls: *const u8,
+    sem_hdr: u64,
+    sem_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = value_from_parts(sem_hdr, sem_pay);
+    let Some(sem) = extract_rust_handle_arc::<SemaphoreInner>(val) else {
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    };
+    let Some(sched) = Scheduler::from_worker(w) else {
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    };
+    // SAFETY: the task that calls this is the one that then waits.
+    let task = unsafe { BexTaskRef::from_raw(w.ext.current_task.cast::<BexTask>()) };
+    let guard = PermitDropGuard {
+        ticket: sched
+            .admissions
+            .request([Need::Slot(sem)], task.ptr, task.generation),
+        admissions: Arc::clone(&sched.admissions),
+        wake_gate: sched.wake_gate(),
+    };
+    let inst = w.alloc_rust_handle(raw_class_ptr(permit_cls), guard);
+    unsafe { write_out(out, inst) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_semaphore_admitted(held_hdr: u64, held_pay: u64) -> u8 {
+    extract_permit_ticket(value_from_parts(held_hdr, held_pay))
+        .map_or(1, |ticket| u8::from(ticket.is_granted()))
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_permit_release(
+    worker: *mut OSWorker,
+    permit_hdr: u64,
+    permit_pay: u64,
+) {
+    let w = unsafe { &*worker };
+    let Some(ticket) = extract_permit_ticket(value_from_parts(permit_hdr, permit_pay)) else {
+        return;
+    };
+    if let Some(sched) = Scheduler::from_worker(w) {
+        sched.wake_tasks(sched.admissions.release(&ticket));
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_sync_held(
+    worker: *mut OSWorker,
+    key_hdr: u64,
+    key_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let key = value_from_parts(key_hdr, key_pay);
+    let result = if unsafe { value_layout(key) } == Some(ObjectLayout::Array) {
+        let mark = w.root_mark();
+        let r_arr = w.push_root(key);
+        let arr0 = value_as_raw_ptr(key).cast::<ArrayObject>();
+        let (len, _) = unsafe { snapshot_array_len_and_storage(arr0) };
+        let elem_ty = unsafe { (*arr0).ty };
+        let copy_val = w.alloc_array_val(len, elem_ty);
+        let cur_src = w.get_root(r_arr);
+        w.pop_roots_to(mark);
+
+        let src_arr = value_as_raw_ptr(cur_src).cast::<ArrayObject>();
+        let (src_len, src_storage) = unsafe { snapshot_array_len_and_storage(src_arr) };
+        let dst_arr = value_as_raw_ptr(copy_val).cast::<ArrayObject>();
+        let copy_len = src_len.min(len);
+        if copy_len > 0 {
+            let dst_storage = unsafe { (*dst_arr).ptr };
+            let src_data =
+                unsafe { array_storage_data_ptr(src_storage.addr().as_ptr().cast::<u8>()) };
+            let dst_data =
+                unsafe { array_storage_data_ptr(dst_storage.addr().as_ptr().cast::<u8>()) };
+            let no_gc = w.no_gc();
+            for i in 0..copy_len {
+                let v = unsafe { (*src_data.add(i)).get_relaxed() };
+                w.heap().store_slot(no_gc, unsafe { &*dst_data.add(i) }, v);
+            }
+            unsafe { (*dst_arr).len = copy_len as u64 };
+        }
+        copy_val
+    } else {
+        key
+    };
+    unsafe { write_out(out, result) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_sync_enter(
+    worker: *mut OSWorker,
+    key_hdr: u64,
+    key_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let key = value_from_parts(key_hdr, key_pay);
+    let task_ptr = w.ext.current_task.cast::<BexTask>();
+    let Some(sched) = Scheduler::from_worker(w) else {
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    };
+    if task_ptr.is_null() {
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    }
+    let task_gen = unsafe { (*task_ptr).generation(std::sync::atomic::Ordering::Acquire) };
+    let ids = extract_atomic_key_ids(key, &w.runtime().heap);
+    if !ids.is_empty() {
+        // Track active atomic lock depth on the `BexTask` so abnormal unwinds clean up
+        // via `release_keys_of`, while normal tasks skip the `AdmissionTable`'s mutex!
+        // SAFETY: `task_ptr` is the active `BexTask` exclusively owned by this `OSWorker`.
+        #[allow(clippy::cast_possible_truncation)]
+        unsafe {
+            (*task_ptr).atomic_lock_depth = (*task_ptr)
+                .atomic_lock_depth
+                .saturating_add(ids.len() as u32);
+        }
+    }
+    let result = match sched.admissions.enter(task_ptr, task_gen, ids) {
+        None => Value::NULL,
+        Some(ticket) => w.alloc_rust_arc(None, ticket),
+    };
+    unsafe { write_out(out, result) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_sync_exit(worker: *mut OSWorker, key_hdr: u64, key_pay: u64) {
+    let w = unsafe { &*worker };
+    let key = value_from_parts(key_hdr, key_pay);
+    let task_ptr = w.ext.current_task.cast::<BexTask>();
+    if task_ptr.is_null() {
+        return;
+    }
+    if let Some(sched) = Scheduler::from_worker(w) {
+        let task_gen = unsafe { (*task_ptr).generation(std::sync::atomic::Ordering::Acquire) };
+        let ids = extract_atomic_key_ids(key, &w.runtime().heap);
+        if !ids.is_empty() {
+            // SAFETY: `task_ptr` is the active `BexTask` exclusively owned by this `OSWorker`.
+            #[allow(clippy::cast_possible_truncation)]
+            unsafe {
+                (*task_ptr).atomic_lock_depth = (*task_ptr)
+                    .atomic_lock_depth
+                    .saturating_sub(ids.len() as u32);
+            }
+        }
+        sched.wake_tasks(sched.admissions.exit(task_ptr, task_gen, &ids));
+    }
+}
+
+#[inline]
+unsafe fn borrow_channel<'a>(ch_hdr: u64, ch_pay: u64) -> Option<&'a ChannelInner> {
+    unsafe {
+        extract_rust_handle_ref::<ChannelInner>(
+            value_from_parts(ch_hdr, ch_pay),
+            bex2_heap_types::arc_payload_vtable_traced::<ChannelInner>(),
+        )
+    }
+}
+
+#[inline]
+unsafe fn borrow_task_id<'a>(id_hdr: u64, id_pay: u64) -> Option<&'a TaskIdInner> {
+    unsafe {
+        extract_rust_handle_ref::<TaskIdInner>(
+            value_from_parts(id_hdr, id_pay),
+            bex2_heap_types::arc_payload_vtable_cloneable::<TaskIdInner>(),
+        )
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_new(
+    worker: *mut OSWorker,
+    channel_cls: *const u8,
+    capacity: i64,
+    ty_hdr: u64,
+    ty_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let type_args = [
+        extract_type_ptr(value_from_parts(ty_hdr, ty_pay)).unwrap_or(w.sentinels().unknown_type)
+    ];
+    let ch = ChannelInner::new(u64::try_from(capacity).ok());
+    let inst = w.alloc_rust_arc_traced(raw_class_ptr(channel_cls), ch, &type_args);
+    unsafe { write_out(out, inst) };
+}
+
+fn wake_from(w: &OSWorker, wakes: WakeList) {
+    if let Some(sched) = Scheduler::from_worker(w) {
+        sched.wake_tasks(wakes);
+    }
+}
+
+/// Non-suspending send attempt (`0` = sent, `1` = full/would-block, `2` = closed).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
+    worker: *mut OSWorker,
+    ch_hdr: u64,
+    ch_pay: u64,
+    val_hdr: u64,
+    val_pay: u64,
+) -> i64 {
+    let w = unsafe { &*worker };
+    let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
+        return i64::from(CHANNEL_WAIT_CLOSED);
+    };
+    let val = value_from_parts(val_hdr, val_pay);
+    let mut wakes = WakeList::default();
+    let status = ch.try_send(w.heap(), val, &mut wakes);
+    wake_from(w, wakes);
+    status as i64
+}
+
+/// Non-suspending receive attempt (`0` = received into `*out`, `1` = empty/would-block, `2` = closed).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
+    worker: *mut OSWorker,
+    ch_hdr: u64,
+    ch_pay: u64,
+    out: *mut Value,
+) -> i64 {
+    let w = unsafe { &*worker };
+    let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
+        unsafe { write_out(out, Value::NULL) };
+        return i64::from(CHANNEL_WAIT_CLOSED);
+    };
+    let mut wakes = WakeList::default();
+    let (status, val) = ch.try_recv(w.heap(), &mut wakes);
+    wake_from(w, wakes);
+    unsafe { write_out(out, val) };
+    status as i64
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_close(worker: *mut OSWorker, ch_hdr: u64, ch_pay: u64) {
+    let w = unsafe { &*worker };
+    let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
+        return;
+    };
+    wake_from(w, ch.close());
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_is_closed(ch_hdr: u64, ch_pay: u64) -> u8 {
+    unsafe { borrow_channel(ch_hdr, ch_pay) }.map_or(1, |ch| u8::from(ch.is_closed()))
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_len(ch_hdr: u64, ch_pay: u64) -> i64 {
+    unsafe { borrow_channel(ch_hdr, ch_pay) }.map_or(0, |ch| ch.len() as i64)
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_capacity(ch_hdr: u64, ch_pay: u64, out: *mut Value) {
+    let res = match unsafe { borrow_channel(ch_hdr, ch_pay) }.and_then(ChannelInner::capacity) {
+        Some(cap) => Value::int(cap as i64),
+        None => Value::NULL,
+    };
+    unsafe { write_out(out, res) };
+}
+
+/// Computes the monotonic deadline (ns) from an optional `bigint` nanosecond timeout:
+/// `null` -> `u64::MAX` (infinite wait), `<= 0` -> `0` (non-positive), `> 0` -> `now + ns`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_deadline_ns(ns_hdr: u64, ns_pay: u64) -> u64 {
+    let val = value_from_parts(ns_hdr, ns_pay);
+    if val.is_null() {
+        return u64::MAX;
+    }
+    let delay_ns = extract_delay_nanos(val);
+    if delay_ns == 0 {
+        return 0;
+    }
+    monotonic_now_ns()
+        .saturating_add(delay_ns)
+        .clamp(1, u64::MAX - 1)
+}
+
+/// Reads and clears the status (`0 = OK`, `1 = TIMED_OUT`, `2 = CLOSED`) recorded
+/// in `current_task.park_arg` immediately after a cold `baml_rt_channel_wait` receive.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_last_status(worker: *mut OSWorker) -> i64 {
+    if worker.is_null() {
+        return i64::from(CHANNEL_WAIT_OK);
+    }
+    let task_ptr = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
+    if task_ptr.is_null() {
+        return i64::from(CHANNEL_WAIT_OK);
+    }
+    let status = unsafe { (*task_ptr).park_arg };
+    unsafe { (*task_ptr).park_arg = 0 };
+    status as i64
+}
+
+/// Cold error-raising helper for `channel_try_recv`, `channel_recv`, and
+/// `channel_recv_timeout`. Raises a typed `ChannelClosed`, `ChannelEmpty`, or
+/// `baml.errors.Timeout` exception without ever multiplexing status into the
+/// payload type `T`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_throw_recv_err(
+    worker: *mut OSWorker,
+    status: i64,
+    closed_cls: *const u8,
+    err_cls: *const u8,
+    duration_hdr: u64,
+    duration_pay: u64,
+) {
+    let w = unsafe { &mut *worker };
+    let duration = value_from_parts(duration_hdr, duration_pay);
+    let is_closed = status == i64::from(CHANNEL_WAIT_CLOSED) || err_cls.is_null();
+    let raw_cls = if is_closed { closed_cls } else { err_cls };
+    let Some(cls) = raw_class_ptr(raw_cls) else {
+        w.throw_panic(bex2_abi::RtPanic::Unreachable(
+            "missing channel error class metadata",
+        ));
+        return;
+    };
+    let mark = w.root_mark();
+    let exc = if is_closed || duration.is_null() {
+        let msg = w.alloc_string_val(if is_closed {
+            "channel is closed"
+        } else {
+            "channel is empty"
+        });
+        w.alloc_instance_with_fields(cls, &[msg])
+    } else {
+        let r_dur = w.push_root(duration);
+        let msg = w.alloc_string_val("channel recv timed out");
+        let r_msg = w.push_root(msg);
+        let tt = w.alloc_string_val("channel_recv");
+        let (msg_live, dur_live) = (w.get_root(r_msg), w.get_root(r_dur));
+        w.alloc_instance_with_fields(cls, &[msg_live, dur_live, tt])
+    };
+    w.pop_roots_to(mark);
+    w.raise_exception(exc);
+}
+
+/// Cold helper raised on targets without green-thread stack switching
+/// when a channel `send`/`recv`/`send_timeout`/`recv_timeout` would need to suspend.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_wait_unsupported(worker: *mut OSWorker) {
+    let w = unsafe { &mut *worker };
+    w.throw_panic(bex2_abi::RtPanic::HostUnavailable {
+        resource: "baml.sync.Channel",
+        message: "suspending channel waits are not supported on this target",
+    });
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_task_id_current(
+    worker: *mut OSWorker,
+    task_id_cls: *const u8,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let task_ptr = w.ext.current_task.cast::<BexTask>();
+    let id = if !task_ptr.is_null()
+        && let Some(sched) = Scheduler::from_worker(w)
+    {
+        // SAFETY: `task_ptr` is the currently executing `BexTask` on `worker`.
+        unsafe { sched.current_task_id(task_ptr) }
+    } else {
+        w.direct_task_id()
+    };
+    let inst = w.alloc_rust_handle_cloneable(raw_class_ptr(task_id_cls), TaskIdInner(id));
+    unsafe { write_out(out, inst) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_task_id_eq(a_hdr: u64, a_pay: u64, b_hdr: u64, b_pay: u64) -> u8 {
+    let a = unsafe { borrow_task_id(a_hdr, a_pay) };
+    let b = unsafe { borrow_task_id(b_hdr, b_pay) };
+    u8::from(match (a, b) {
+        (Some(x), Some(y)) => x.0 == y.0,
+        _ => false,
+    })
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_task_id_hash(
+    worker: *mut OSWorker,
+    id_hdr: u64,
+    id_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let id = unsafe { borrow_task_id(id_hdr, id_pay) }.map_or(0, |t| t.0);
+    let mut buf = [0u8; 16];
+    buf[..8].copy_from_slice(b"TaskId\0\0");
+    buf[8..].copy_from_slice(&id.to_le_bytes());
+    let bytes_val = w.alloc_bytes_val(&buf);
+    unsafe { write_out(out, bytes_val) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_task_id_to_string(
+    worker: *mut OSWorker,
+    id_hdr: u64,
+    id_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let id = unsafe { borrow_task_id(id_hdr, id_pay) }.map_or(0, |t| t.0);
+    let text = format!("TaskId({id})");
+    let s = w.alloc_string_val(&text);
+    unsafe { write_out(out, s) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_spawn(
+    worker: *mut OSWorker,
+    os_thread_cls: *const u8,
+    name_hdr: u64,
+    name_pay: u64,
+    stack_hdr: u64,
+    stack_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let name_val = value_from_parts(name_hdr, name_pay);
+    let stack_val = value_from_parts(stack_hdr, stack_pay);
+
+    let name_opt = if name_val.is_null() {
+        None
+    } else if let Some(s) = unsafe { bex2_heap::read_string_str(name_val) } {
+        Some(s.to_owned())
+    } else {
+        w.throw_error(RtError::InvalidArgument(
+            "OsThread.spawn: name must be a string or null",
+        ));
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    };
+
+    let stack_opt = if stack_val.is_null() {
+        None
+    } else if let Some(sz) = stack_val.as_int() {
+        if sz <= 0 {
+            w.throw_error(RtError::InvalidArgument(
+                "OsThread.spawn: stack_size must be positive",
+            ));
+            unsafe { write_out(out, Value::NULL) };
+            return;
+        }
+        Some(usize::try_from(sz).unwrap_or(usize::MAX))
+    } else {
+        w.throw_error(RtError::InvalidArgument(
+            "OsThread.spawn: stack_size must be an int or null",
+        ));
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    };
+
+    match w.in_native(|| crate::os_thread::spawn_os_thread(name_opt.as_deref(), stack_opt)) {
+        Ok(handle) => {
+            let inst = w.alloc_rust_arc(raw_class_ptr(os_thread_cls), handle);
+            unsafe { write_out(out, inst) };
+        }
+        Err(err) => {
+            let msg = format!("OsThread.spawn failed: {err}");
+            w.throw_error(RtError::InvalidArgument(&msg));
+            unsafe { write_out(out, Value::NULL) };
+        }
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_main(
+    worker: *mut OSWorker,
+    os_thread_cls: *const u8,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    match crate::os_thread::main_thread() {
+        Some(handle) => {
+            let inst = w.alloc_rust_arc(raw_class_ptr(os_thread_cls), handle);
+            unsafe { write_out(out, inst) };
+        }
+        None => {
+            w.throw_error(RtError::InvalidArgument(
+                "OsThread.main is unavailable in this host environment",
+            ));
+            unsafe { write_out(out, Value::NULL) };
+        }
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_is_current(thread_hdr: u64, thread_pay: u64) -> u8 {
+    let val = value_from_parts(thread_hdr, thread_pay);
+    let Some(handle) = extract_rust_handle_arc::<crate::os_thread::OsThreadHandle>(val) else {
+        return 0;
+    };
+    u8::from(handle.is_current())
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_eq(
+    a_hdr: u64,
+    a_pay: u64,
+    b_hdr: u64,
+    b_pay: u64,
+) -> u8 {
+    let a =
+        extract_rust_handle_arc::<crate::os_thread::OsThreadHandle>(value_from_parts(a_hdr, a_pay));
+    let b =
+        extract_rust_handle_arc::<crate::os_thread::OsThreadHandle>(value_from_parts(b_hdr, b_pay));
+    u8::from(matches!((a, b), (Some(x), Some(y)) if Arc::ptr_eq(&x, &y)))
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_hash(
+    worker: *mut OSWorker,
+    thread_hdr: u64,
+    thread_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = value_from_parts(thread_hdr, thread_pay);
+    let addr = extract_rust_handle_arc::<crate::os_thread::OsThreadHandle>(val)
+        .map_or(0u64, |h| Arc::as_ptr(&h) as usize as u64);
+    let mut buf = [0u8; 16];
+    buf[..8].copy_from_slice(b"OsThread");
+    buf[8..].copy_from_slice(&addr.to_le_bytes());
+    let bytes_val = w.alloc_bytes_val(&buf);
+    unsafe { write_out(out, bytes_val) };
+}
+
+/// C-ABI registration hook for external cooperative runtime pumps (e.g.
+/// `bex2_tokio_compat` on wasm32).
+///
+/// # Safety
+/// If `pump` is `Some(f)`, `f` must satisfy the same safety contract as
+/// [`register_external_pump`].
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_register_external_pump(pump: Option<ExternalPumpFn>) {
+    if let Some(pump) = pump {
+        // SAFETY: Caller upholds `register_external_pump`'s safety contract.
+        unsafe { register_external_pump(pump) };
+    }
+}
+
+/// Poll function signature for C-ABI spawned [`NativeFutureTask`]s (`0` = Ready, `1` = Pending).
+///
+/// `waker_data` is a borrowed opaque `*const NativeFutureTask` handle usable with
+/// [`baml_rt_nf_waker_clone`], [`baml_rt_nf_waker_wake`], [`baml_rt_nf_waker_wake_by_ref`],
+/// and [`baml_rt_nf_waker_drop`] (eliminating cross-staticlib `#[repr(Rust)] Context` casts, `NB-76`).
+pub type CAbiNativeFuturePollFn =
+    unsafe extern "C" fn(data: *mut c_void, waker_data: *const c_void) -> u8;
+
+pub type CAbiNativeFutureDropFn = unsafe extern "C" fn(data: *mut c_void);
+
+/// C-ABI `RawWakerVTable::clone` for [`NativeFutureTask`] (`NB-76`).
+///
+/// # Safety
+/// `data` must be null or a live `*const NativeFutureTask` pointer with refcount >= 1.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_nf_waker_clone(data: *const c_void) -> *const c_void {
+    if !data.is_null() {
+        // SAFETY: Caller holds a live `NativeFutureTask` ref. The clone keeps `data`.
+        let _ = unsafe { NativeFutureTask::waker_clone(data.cast()) };
+    }
+    data
+}
+
+/// C-ABI `RawWakerVTable::wake` (wakes and consumes one owned reference) (`NB-76`).
+///
+/// # Safety
+/// `data` must be null or a live `*const NativeFutureTask` transferring one owned ref.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_nf_waker_wake(data: *const c_void) {
+    if !data.is_null() {
+        // SAFETY: Caller transfers one owned `NativeFutureTask` ref.
+        unsafe { NativeFutureTask::waker_wake(data.cast()) };
+    }
+}
+
+/// C-ABI `RawWakerVTable::wake_by_ref` (wakes without changing refcount) (`NB-76`).
+///
+/// # Safety
+/// `data` must be null or a live `*const NativeFutureTask` with refcount >= 1.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_nf_waker_wake_by_ref(data: *const c_void) {
+    if !data.is_null() {
+        // SAFETY: Caller holds a live `NativeFutureTask` ref.
+        unsafe { NativeFutureTask::waker_wake_by_ref(data.cast()) };
+    }
+}
+
+/// C-ABI `RawWakerVTable::drop` (consumes one owned reference) (`NB-76`).
+///
+/// # Safety
+/// `data` must be null or a live `*const NativeFutureTask` transferring one owned ref.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_nf_waker_drop(data: *const c_void) {
+    if !data.is_null() {
+        // SAFETY: Caller transfers one owned `NativeFutureTask` ref.
+        unsafe { NativeFutureTask::waker_drop(data.cast()) };
+    }
+}
+
+struct CAbiNativeFuture {
+    data: *mut c_void,
+    poll_fn: CAbiNativeFuturePollFn,
+    drop_fn: CAbiNativeFutureDropFn,
+}
+
+// SAFETY: Caller of `baml_rt_spawn_native_future` guarantees `data` is `Send`.
+unsafe impl Send for CAbiNativeFuture {}
+
+impl Future for CAbiNativeFuture {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let waker = cx.waker();
+        assert!(
+            ptr::eq(waker.vtable(), NativeFutureTask::waker_vtable()),
+            "CAbiNativeFuture must be polled by NativeFutureTask"
+        );
+        let waker_data = waker.data().cast::<c_void>();
+        // SAFETY: Valid `data`, `poll_fn`, and borrowed `waker_data` (`*const NativeFutureTask`).
+        if unsafe { (self.poll_fn)(self.data, waker_data) } == 0 {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+impl Drop for CAbiNativeFuture {
+    fn drop(&mut self) {
+        if !self.data.is_null() {
+            let d = std::mem::replace(&mut self.data, ptr::null_mut());
+            let drop_fn = self.drop_fn;
+            // SAFETY: Valid `data` and `drop_fn` called exactly once; guarded by `catch_unwind_swallow`.
+            let _ = catch_unwind_swallow(|| unsafe {
+                drop_fn(d);
+            });
+        }
+    }
+}
+
+/// Runs `f` on the scheduler of `gate`, or if `gate` is null, on that of the current
+/// thread. Returns `None` if there is none or it is gone.
+///
+/// # Safety
+/// `gate` must be null or point to a live [`SchedulerWakeGate`].
+unsafe fn on_gate<R>(gate: *const c_void, f: impl FnOnce(&BexScheduler) -> R) -> Option<R> {
+    // SAFETY: Forwarded from the caller.
+    if let Some(gate) = unsafe { gate.cast::<SchedulerWakeGate>().as_ref() } {
+        return gate.with_scheduler(f);
+    }
+    // SAFETY: the scheduler of the current thread is live while it runs this.
+    current_scheduler().map(|scheduler| f(unsafe { &*scheduler }))
+}
+
+/// Spawns a type-erased [`NativeFutureTask`] on the scheduler of `gate`, or if that is
+/// null, of the current thread. Returns an opaque [`NativeFutureHandle`] (free it with
+/// [`baml_rt_drop_native_future_handle`]), or null if there is no such scheduler, and
+/// then `data` has been dropped.
+///
+/// # Safety
+/// `gate` must be null or a live gate, and `data` must be `Send` and valid for
+/// `poll_fn` and `drop_fn`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_spawn_native_future_on_gate(
+    gate: *const c_void,
+    data: *mut c_void,
+    poll_fn: CAbiNativeFuturePollFn,
+    drop_fn: CAbiNativeFutureDropFn,
+) -> *mut c_void {
+    let future = CAbiNativeFuture {
+        data,
+        poll_fn,
+        drop_fn,
+    };
+    // SAFETY: Forwarded from the caller.
+    unsafe { on_gate(gate, |sched| sched.spawn_native_future(future).into_raw()) }
+        .unwrap_or(ptr::null_mut())
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_current_wake_gate() -> *const c_void {
+    // SAFETY: null is allowed.
+    unsafe { on_gate(ptr::null(), BexScheduler::wake_gate) }
+        .map_or(ptr::null(), |gate| Arc::into_raw(gate).cast())
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_clone_wake_gate(gate: *const c_void) -> *const c_void {
+    if gate.is_null() {
+        return ptr::null();
+    }
+    let ptr = gate.cast::<SchedulerWakeGate>();
+    // SAFETY: Caller passes a valid `Arc<SchedulerWakeGate>` raw pointer.
+    unsafe { Arc::increment_strong_count(ptr) };
+    gate
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_drop_wake_gate(gate: *const c_void) {
+    if !gate.is_null() {
+        // SAFETY: Caller transfers one owned `Arc<SchedulerWakeGate>` reference.
+        unsafe { drop(Arc::from_raw(gate.cast::<SchedulerWakeGate>())) };
+    }
+}
+
+/// Arms a timer on the scheduler of `gate`, or if that is null, of the current thread.
+/// Returns 0 if there is no such scheduler, and then `cb` never runs.
+///
+/// # Safety
+/// `gate` must be null or a live gate, and `cb` callable with `ctx` on any thread.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_arm_native_timer_cancellable(
+    gate: *const c_void,
+    deadline_ns: u64,
+    cb: unsafe extern "C" fn(*mut c_void),
+    ctx: *mut c_void,
+) -> u64 {
+    // SAFETY: Forwarded from the caller.
+    unsafe {
+        on_gate(gate, |sched| {
+            sched.arm_native_timer_cancellable(deadline_ns, cb, ctx).0
+        })
+    }
+    .unwrap_or(0)
+}
+
+/// Cancels a timer that [`baml_rt_arm_native_timer_cancellable`] armed for the same
+/// `gate`. Returns 1 if its callback will never run.
+///
+/// # Safety
+/// `gate` must be null or a live gate.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_cancel_native_timer(gate: *const c_void, handle: u64) -> u8 {
+    let handle = TimerHandle(handle);
+    // SAFETY: Forwarded from the caller.
+    let cancelled = handle.is_valid()
+        && unsafe { on_gate(gate, |sched| sched.cancel_timer(handle)) }.unwrap_or(false);
+    u8::from(cancelled)
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_cancel_native_future(handle: *mut c_void) {
+    if !handle.is_null() {
+        // SAFETY: Valid opaque `NativeFutureHandle` pointer (borrowed, not dropped).
+        unsafe { NativeFutureTask::cancel_raw(handle.cast::<NativeFutureTask>()) };
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_drop_native_future_handle(handle: *mut c_void) {
+    if !handle.is_null() {
+        // SAFETY: Transfers ownership of the opaque handle.
+        unsafe { drop(NativeFutureHandle::from_raw(handle)) };
+    }
+}

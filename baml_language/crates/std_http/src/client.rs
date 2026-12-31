@@ -644,7 +644,7 @@ impl SseReader {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 impl SseReader {
     /// Adds an event as if it had been parsed.
     pub(crate) fn push_parsed(&self, event: SseEvent) {

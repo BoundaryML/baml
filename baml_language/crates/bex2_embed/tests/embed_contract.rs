@@ -204,7 +204,7 @@ unsafe extern "C" fn yield_outside_task_trampoline(
     _type_args: *const Value,
     _type_arg_count: usize,
 ) {
-    let _ = unsafe { bex2_scheduler::task_yield(worker.cast::<OSWorker>()) };
+    let _ = unsafe { bex2_scheduler_test_support::task_yield(worker.cast::<OSWorker>()) };
     if !out.is_null() {
         unsafe { *out = Value::int(999) };
     }
@@ -245,6 +245,31 @@ fn guest_inline_call_and_accidental_park_raises_error_instead_of_abort() {
         msg.contains("cannot park/wait inside an inline"),
         "unexpected inline park exception message: {msg}"
     );
+}
+
+/// Compiled functions compare their frame with the stack limit, so a limit has to
+/// belong to the stack that the guest runs on.
+#[test]
+fn guest_stack_limit_belongs_to_the_stack_in_use() {
+    let _guard = SYSOPS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let engine = unsafe { Engine::start(empty_tables(), 1) }.expect("engine start");
+    let mut guest = engine.new_guest(DEFAULT_GUEST_STACK_BYTES);
+    let (limit, here) = guest
+        .run(|w| {
+            let here = 0_u8;
+            (
+                w.raw_mut().saved_stack_limit().addr(),
+                (&raw const here).addr(),
+            )
+        })
+        .expect("guest run did not panic");
+    if bex2_scheduler::SWITCHES_STACKS {
+        assert!((limit..limit + DEFAULT_GUEST_STACK_BYTES).contains(&here));
+    } else {
+        assert_eq!(limit, 0, "the host thread's stack has no known limit");
+    }
 }
 
 #[test]

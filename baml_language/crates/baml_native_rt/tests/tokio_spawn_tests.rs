@@ -1,13 +1,12 @@
 #![cfg(all(
     feature = "tokio",
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))
+    any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #![allow(unsafe_code, clippy::items_after_statements)]
 
 extern crate bex2_runtime;
 
 use std::{
-    ffi::c_void,
     ptr,
     sync::{
         Arc,
@@ -17,61 +16,16 @@ use std::{
 };
 
 use baml_native_rt::{__glue, AsyncCx, BamlCtx, tokio_spawn, tokio_spawn_blocking};
-use bex2_abi::{OSWorker, Runtime, value_from_parts, value_to_parts};
+use bex2_abi::{OSWorker, Runtime, value_to_parts};
 use bex2_heap::StackMaps;
 use bex2_heap_types::{FUTURE_CANCELLED, Value};
 use bex2_scheduler::{
-    BexScheduler, alloc_rust_task_closure, baml_rt_async_await, baml_rt_future_cancel,
-    baml_rt_spawn_closure, future_status, task_await_future, task_sleep_ns, value_as_future,
+    BexScheduler, baml_rt_future_cancel, baml_rt_spawn_closure_typed, future_status,
+    value_as_future,
 };
-
-#[cfg(target_arch = "aarch64")]
-unsafe fn call_async_await_on_worker(
-    worker: *mut OSWorker,
-    op_ptr: *mut c_void,
-    shielded: bool,
-) -> (*mut OSWorker, Value) {
-    let hdr: u64;
-    let pay: u64;
-    let out_worker: *mut OSWorker;
-    unsafe {
-        core::arch::asm!(
-            "blr {stub}",
-            stub = in(reg) baml_rt_async_await as *const () as usize,
-            in("x0") op_ptr as usize,
-            in("x1") usize::from(shielded),
-            inlateout("x21") worker => out_worker,
-            lateout("x0") hdr,
-            lateout("x1") pay,
-            clobber_abi("C"),
-        );
-    }
-    (out_worker, value_from_parts(hdr, pay))
-}
-
-#[cfg(all(unix, target_arch = "x86_64"))]
-unsafe fn call_async_await_on_worker(
-    worker: *mut OSWorker,
-    op_ptr: *mut c_void,
-    shielded: bool,
-) -> (*mut OSWorker, Value) {
-    let hdr: u64;
-    let pay: u64;
-    let out_worker: *mut OSWorker;
-    unsafe {
-        core::arch::asm!(
-            "call {stub}",
-            stub = in(reg) baml_rt_async_await as *const () as usize,
-            in("rdi") op_ptr as usize,
-            in("rsi") usize::from(shielded),
-            inlateout("r15") worker => out_worker,
-            lateout("rax") hdr,
-            lateout("rdx") pay,
-            clobber_abi("sysv64"),
-        );
-    }
-    (out_worker, value_from_parts(hdr, pay))
-}
+use bex2_scheduler_test_support::{
+    RustRootTask, alloc_rust_task_closure, task_async_await, task_await_future, task_sleep_ns,
+};
 
 #[test]
 fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
@@ -116,7 +70,7 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
         let op = unsafe {
             __glue::spawn_owned_async(worker.cast::<BamlCtx>(), user_cancellable_tokio_op())
         };
-        let (w_next, val) = unsafe { call_async_await_on_worker(worker, op, false) };
+        let (w_next, val) = unsafe { task_async_await(worker, op, false) };
         if !out.is_null() && !unsafe { (*w_next).has_exception() } {
             unsafe { *out = val };
         }
@@ -136,7 +90,7 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
                 Ok::<_, std::convert::Infallible>(root)
             })
         };
-        let (w1, val1) = unsafe { call_async_await_on_worker(worker, op, false) };
+        let (w1, val1) = unsafe { task_async_await(worker, op, false) };
         worker = w1;
         assert!(!unsafe { (*worker).has_exception() });
         let text = unsafe { bex2_heap::read_string_str(val1) };
@@ -146,7 +100,7 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
             unsafe { alloc_rust_task_closure(&mut *worker, cancellable_child_task, &[]) };
         let (ch, cp) = value_to_parts(child_clo);
         let mut child_fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(worker, ch, cp, &raw mut child_fut) };
+        unsafe { baml_rt_spawn_closure_typed(worker, ch, cp, 0, 0, &raw mut child_fut) };
         unsafe { (&mut *worker).set_global(0, child_fut) };
 
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -214,7 +168,7 @@ fn nb75_panicking_tokio_task_becomes_baml_user_panic() {
                 v
             })
         };
-        let (w1, _val) = unsafe { call_async_await_on_worker(worker, op, false) };
+        let (w1, _val) = unsafe { task_async_await(worker, op, false) };
         worker = w1;
         assert!(
             unsafe { (*worker).has_exception() },
@@ -228,7 +182,7 @@ fn nb75_panicking_tokio_task_becomes_baml_user_panic() {
                 tokio_spawn(async { 77_i64 }).await
             })
         };
-        let (w2, val2) = unsafe { call_async_await_on_worker(worker, op2, false) };
+        let (w2, val2) = unsafe { task_async_await(worker, op2, false) };
         worker = w2;
         assert!(!unsafe { (*worker).has_exception() });
         assert_eq!(val2.as_int(), Some(77));
@@ -270,7 +224,7 @@ fn self_waking_future_lets_other_tasks_run() {
         let closure = unsafe { alloc_rust_task_closure(&mut *worker, other_task, &[]) };
         let (hdr, pay) = value_to_parts(closure);
         let mut fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(worker, hdr, pay, &raw mut fut) };
+        unsafe { baml_rt_spawn_closure_typed(worker, hdr, pay, 0, 0, &raw mut fut) };
 
         let deadline = Instant::now() + Duration::from_secs(5);
         let busy = std::future::poll_fn(move |cx| {
@@ -281,7 +235,7 @@ fn self_waking_future_lets_other_tasks_run() {
             std::task::Poll::Pending
         });
         let op = unsafe { __glue::spawn_owned_async(worker.cast::<BamlCtx>(), busy) };
-        let (worker, val) = unsafe { call_async_await_on_worker(worker, op, false) };
+        let (worker, val) = unsafe { task_async_await(worker, op, false) };
         unsafe { *out = val };
         worker
     }

@@ -940,7 +940,7 @@ pub(crate) fn accept_upgraded<'s>(
     Ok(WebSocketHandle::new_with_ws(ws))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[allow(clippy::items_after_statements, unsafe_code)]
 mod tests {
     extern crate bex2_runtime;
@@ -957,7 +957,8 @@ mod tests {
     use bex2_async_io::AsyncTcpListener;
     use bex2_heap::StackMaps;
     use bex2_heap_types::Value;
-    use bex2_scheduler::{BexScheduler, task_sleep_ns};
+    use bex2_scheduler::BexScheduler;
+    use bex2_scheduler_test_support::{RustRootTask, task_sleep_ns};
 
     use super::*;
     use crate::{bindings::ws::WebSocket::Rust as _, natives::Socket};

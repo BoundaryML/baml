@@ -1,5 +1,4 @@
 use std::{
-    ffi::c_void,
     io, ptr,
     task::{Poll, Waker},
 };
@@ -81,115 +80,10 @@ pub enum CloseOutcome {
     MarkedClosed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArmOutcome {
-    /// Waiter was installed; caller must commit `TASK_PARKED`.
-    Armed,
-    /// Kernel edge readiness was already present and consumed; retry syscall now.
-    AlreadyReady,
-    Closed,
+struct WaiterEntry {
+    id: u64,
+    waker: Waker,
 }
-
-/// C-ABI function waking `(task, expected_gen)` on its owning scheduler's `SchedulerWakeGate`.
-pub type WakeGateWakeFn =
-    unsafe extern "C" fn(gate: *const c_void, task: *mut c_void, expected_gen: u32);
-
-/// C-ABI function releasing an owned reference to a scheduler's `SchedulerWakeGate`.
-pub type WakeGateDropFn = unsafe extern "C" fn(gate: *const c_void);
-
-/// Owned routing handle binding a parked `BexTask` waiter to its owning `BexScheduler`'s
-/// `SchedulerWakeGate` so cross-scheduler wakes and `close()` wakes always route to the
-/// right scheduler with zero global state.
-pub struct BexTaskGate {
-    gate: *const c_void,
-    wake_fn: Option<WakeGateWakeFn>,
-    drop_fn: Option<WakeGateDropFn>,
-}
-
-// SAFETY: Opaque `SchedulerWakeGate` pointer is `Send + Sync` by C-ABI contract.
-unsafe impl Send for BexTaskGate {}
-// SAFETY: Operations on `SchedulerWakeGate` are thread-safe.
-unsafe impl Sync for BexTaskGate {}
-
-impl BexTaskGate {
-    #[inline]
-    pub const fn none() -> Self {
-        Self {
-            gate: ptr::null(),
-            wake_fn: None,
-            drop_fn: None,
-        }
-    }
-
-    /// Creates an owned routing handle from a raw `Arc::into_raw(SchedulerWakeGate)` pointer
-    /// and its wake/drop C-ABI trampolines.
-    #[inline]
-    pub const fn from_raw(
-        gate: *const c_void,
-        wake_fn: Option<WakeGateWakeFn>,
-        drop_fn: Option<WakeGateDropFn>,
-    ) -> Self {
-        Self {
-            gate,
-            wake_fn,
-            drop_fn,
-        }
-    }
-
-    #[inline]
-    pub const fn raw_ptr(&self) -> *const c_void {
-        self.gate
-    }
-
-    #[inline]
-    pub fn wake_direct(&self, task: *mut c_void, expected_gen: u32) {
-        if let Some(wake_fn) = self.wake_fn {
-            // SAFETY: `self.gate` is kept alive by this owned `BexTaskGate` until `Drop`.
-            unsafe { wake_fn(self.gate, task, expected_gen) };
-        }
-    }
-}
-
-impl Drop for BexTaskGate {
-    fn drop(&mut self) {
-        if !self.gate.is_null()
-            && let Some(drop_fn) = self.drop_fn
-        {
-            let g = std::mem::replace(&mut self.gate, ptr::null());
-            // SAFETY: Transfers ownership of the `Arc<SchedulerWakeGate>` ref.
-            unsafe { drop_fn(g) };
-        }
-    }
-}
-
-/// A waiter drained from a [`PollDescriptor`] direction gate to be woken outside its lock.
-pub enum PollWaiter {
-    BexTask {
-        task: *mut c_void,
-        expected_gen: u32,
-        gate: BexTaskGate,
-    },
-    Waker(Waker),
-}
-
-// SAFETY: `PollWaiter` transfers exclusive wakeup ownership of either a non-moving
-// `*mut BexTask` + `BexTaskGate` or a `Send` `Waker`.
-unsafe impl Send for PollWaiter {}
-
-enum WaiterEntry {
-    BexTask {
-        task: *mut c_void,
-        expected_gen: u32,
-        gate: BexTaskGate,
-    },
-    Waker {
-        id: u64,
-        waker: Waker,
-    },
-}
-
-// SAFETY: Protected strictly by `PollDirectionGate::waiters` mutex.
-unsafe impl Send for WaiterEntry {}
 
 struct WaiterList {
     entries: Vec<WaiterEntry>,
@@ -216,11 +110,7 @@ impl WaiterList {
         if target_id == 0 {
             return false;
         }
-        if let Some(pos) = self
-            .entries
-            .iter()
-            .position(|e| matches!(e, WaiterEntry::Waker { id, .. } if *id == target_id))
-        {
+        if let Some(pos) = self.entries.iter().position(|e| e.id == target_id) {
             self.entries.swap_remove(pos);
             active_waiters.fetch_sub(1, Ordering::Release);
             true
@@ -229,26 +119,12 @@ impl WaiterList {
         }
     }
 
-    fn drain_all(&mut self, active_waiters: &AtomicUsize, out: &mut Vec<PollWaiter>) {
+    fn drain_all(&mut self, active_waiters: &AtomicUsize, out: &mut Vec<Waker>) {
         let count = self.entries.len();
         if count == 0 {
             return;
         }
-        out.reserve(count);
-        for entry in self.entries.drain(..) {
-            match entry {
-                WaiterEntry::BexTask {
-                    task,
-                    expected_gen,
-                    gate,
-                } => out.push(PollWaiter::BexTask {
-                    task,
-                    expected_gen,
-                    gate,
-                }),
-                WaiterEntry::Waker { waker, .. } => out.push(PollWaiter::Waker(waker)),
-            }
-        }
+        out.extend(self.entries.drain(..).map(|e| e.waker));
         active_waiters.fetch_sub(count, Ordering::Release);
     }
 }
@@ -521,85 +397,6 @@ impl PollDescriptor {
         }
     }
 
-    /// Multi-waiter arming for a stackful `BexTask` waiter (`baml_rt_net_wait`).
-    ///
-    /// Runs ONLY on the cold `EAGAIN` park path (acquires the per-fd direction mutex).
-    pub fn try_arm_bex_task(
-        &self,
-        mode: PollMode,
-        expected_seq: Option<u64>,
-        task: *mut c_void,
-        task_gen: u32,
-        gate: BexTaskGate,
-        active_waiters: &AtomicUsize,
-    ) -> ArmOutcome {
-        debug_assert!(!task.is_null());
-        let dir = self.dir(mode);
-        let mut list = dir.waiters.lock().unwrap();
-
-        if self.check_closed_opt(expected_seq) {
-            return ArmOutcome::Closed;
-        }
-        if (dir.readiness.load(Ordering::Acquire) & READY_BIT) != 0 {
-            dir.readiness.fetch_and(!READY_BIT, Ordering::AcqRel);
-            if self.check_closed_opt(expected_seq) {
-                return ArmOutcome::Closed;
-            }
-            return ArmOutcome::AlreadyReady;
-        }
-
-        for entry in &mut list.entries {
-            if let WaiterEntry::BexTask {
-                task: t,
-                expected_gen: g,
-                gate: existing_gate,
-            } = entry
-                && *t == task
-            {
-                *g = task_gen;
-                *existing_gate = gate;
-                return ArmOutcome::Armed;
-            }
-        }
-
-        list.entries.push(WaiterEntry::BexTask {
-            task,
-            expected_gen: task_gen,
-            gate,
-        });
-        active_waiters.fetch_add(1, Ordering::Release);
-        ArmOutcome::Armed
-    }
-
-    /// Removes a previously armed `BexTask` waiter on timeout or cancellation.
-    /// Returns `true` if removed, `false` if already claimed/woken by a notifier.
-    pub fn cancel_bex_task(
-        &self,
-        mode: PollMode,
-        task: *mut c_void,
-        expected_gen: Option<u32>,
-        active_waiters: &AtomicUsize,
-    ) -> bool {
-        let dir = self.dir(mode);
-        let mut list = dir.waiters.lock().unwrap();
-        if let Some(pos) = list.entries.iter().position(|e| {
-            matches!(
-                e,
-                WaiterEntry::BexTask {
-                    task: t,
-                    expected_gen: g,
-                    ..
-                } if *t == task && expected_gen.is_none_or(|eg| *g == eg)
-            )
-        }) {
-            list.entries.swap_remove(pos);
-            active_waiters.fetch_sub(1, Ordering::Release);
-            true
-        } else {
-            false
-        }
-    }
-
     /// Multi-waiter readiness registration for Rust `Future`s (`AsyncTcpStream`,
     /// `AsyncTcpListener`, `AsyncUdpSocket`, `AsyncPipeState`, `ProcExitHandle`).
     ///
@@ -683,27 +480,23 @@ impl PollDescriptor {
 
         if prev_waiter_id != 0 {
             for entry in &mut list.entries {
-                if let WaiterEntry::Waker { id, waker: w } = entry
-                    && *id == prev_waiter_id
-                {
-                    if !w.will_wake(waker) {
-                        w.clone_from(waker);
+                if entry.id == prev_waiter_id {
+                    if !entry.waker.will_wake(waker) {
+                        entry.waker.clone_from(waker);
                     }
                     return (Poll::Pending, prev_waiter_id);
                 }
             }
         } else if dedup_waker {
             for entry in &list.entries {
-                if let WaiterEntry::Waker { id, waker: w } = entry
-                    && w.will_wake(waker)
-                {
-                    return (Poll::Pending, *id);
+                if entry.waker.will_wake(waker) {
+                    return (Poll::Pending, entry.id);
                 }
             }
         }
 
         let id = list.alloc_id();
-        list.entries.push(WaiterEntry::Waker {
+        list.entries.push(WaiterEntry {
             id,
             waker: waker.clone(),
         });
@@ -733,7 +526,7 @@ impl PollDescriptor {
     /// bumps `readiness_gen`, sets `READY_BIT`, and drains **ALL** parked waiters
     /// on `mode` so edge-triggered `kqueue`/`EPOLLET` never strands a concurrent
     /// acceptor or reader.
-    pub fn notify(&self, mode: PollMode, active_waiters: &AtomicUsize) -> Vec<PollWaiter> {
+    pub fn notify(&self, mode: PollMode, active_waiters: &AtomicUsize) -> Vec<Waker> {
         let dir = self.dir(mode);
         let mut out = Vec::new();
         {
@@ -746,7 +539,7 @@ impl PollDescriptor {
 
     /// Drains **ALL** parked read and write waiters during `deregister_and_close` and
     /// bumps both directions' `readiness_gen` so concurrent parkers observe `CLOSED`.
-    pub fn drain_on_close(&self, active_waiters: &AtomicUsize) -> Vec<PollWaiter> {
+    pub fn drain_on_close(&self, active_waiters: &AtomicUsize) -> Vec<Waker> {
         let mut out = Vec::new();
         {
             let mut r = self.read.waiters.lock().unwrap();

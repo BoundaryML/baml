@@ -96,6 +96,7 @@ bex2_heap_types_macros = { path = "crates/bex2_heap_types_macros" }
 bex2_netpoll = { path = "crates/bex2_netpoll" }
 bex2_runtime = { path = "crates/bex2_runtime" }
 bex2_scheduler = { path = "crates/bex2_scheduler" }
+bex2_scheduler_test_support = { path = "crates/bex2_scheduler_test_support" }
 bex2_tokio_compat = { path = "crates/bex2_tokio_compat" }
 std_archive = { path = "crates/std_archive" }
 std_common_bindings = { path = "crates/std_common_bindings" }
@@ -177,6 +178,7 @@ jiff = { version = "0.2" }
 la-arena = { version = "0.3" }
 junction = "2.0.0"
 libc = "0.2.169"
+mio = { version = "1.2", default-features = false }
 libloading = "0.8"
 log = "0.4.20"
 logos = { version = "0.15" }
@@ -225,6 +227,7 @@ serde_json = { version = "1.0.113" }
 # package-renamed so `use serde_yaml::` imports stay unchanged.
 serde_yaml = { package = "yaml_serde", version = "0.10" }
 sqlparser = "0.62.0"
+smallvec = { version = "1.15" }
 smol_str = { version = "0.3", features = [ "serde", "borsh" ] }
 socket2 = { version = "0.6" }
 strsim = { version = "0.11.1" }
@@ -299,6 +302,8 @@ unreachable_pub = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(fuzzing)",
   "cfg(baml_loom)",
+  # Runs the stackless scheduler on native targets for testing.
+  "cfg(baml_stackless)",
   # Test-only: shrinks the inline int range of `Value` so tests box ints
   # (RUSTFLAGS="--cfg baml_narrow_inline_int").
   "cfg(baml_narrow_inline_int)",

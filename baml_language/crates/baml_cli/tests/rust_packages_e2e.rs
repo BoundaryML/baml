@@ -37,10 +37,6 @@ fn baml_tests_pass(workspace: &Path, options: &[&str]) {
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(workspace.file_name().unwrap());
     copy_sources(workspace, &copy);
     for command in [["check", "--rust"].as_slice(), ["test"].as_slice()] {
-        // Compiled BAML cannot switch between tasks on Windows yet.
-        if cfg!(windows) && command[0] == "test" {
-            continue;
-        }
         let args = [command, options].concat();
         let output = run(&copy, &args);
         assert!(output.status.success(), "{args:?}\n{}", text(&output));
@@ -876,12 +872,7 @@ fn check_and_native_builds_run_a_build_script_once() {
             .lines()
             .count()
     };
-    // Compiled BAML cannot switch between tasks on Windows yet.
-    let native: &[&str] = if cfg!(windows) {
-        &["run", "main"]
-    } else {
-        &["test"]
-    };
+    let native: &[&str] = &["test"];
     for command in [
         &["check", "--rust"][..],
         native,
@@ -902,10 +893,6 @@ fn check_and_native_builds_run_a_build_script_once() {
 
 #[test]
 fn programs_share_what_cargo_compiled() {
-    // Compiled BAML cannot switch between tasks on Windows yet.
-    if cfg!(windows) {
-        return;
-    }
     let project = Project::workspace();
     let both = |first: &str, second: &str| {
         format!(
@@ -1269,10 +1256,6 @@ fn two_packages_with_the_same_name() {
 
 #[test]
 fn tests_do_not_change_the_rust_of_a_package() {
-    // Compiled BAML cannot switch between tasks on Windows yet.
-    if cfg!(windows) {
-        return;
-    }
     let project = Project::workspace();
     project.add_app(
         "apps/app/",

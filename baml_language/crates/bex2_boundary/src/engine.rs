@@ -39,10 +39,7 @@ use bex2_embed::{
 
 use crate::deadline::DeadlineKey;
 
-pub(crate) const TASK_SWITCHING: bool = cfg!(any(
-    target_arch = "aarch64",
-    all(target_arch = "x86_64", not(windows))
-));
+pub(crate) const TASK_SWITCHING: bool = cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
 
 #[derive(Clone, Copy)]
 pub struct ProgramTables {
