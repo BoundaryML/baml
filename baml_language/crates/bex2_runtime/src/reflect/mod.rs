@@ -801,6 +801,16 @@ pub(crate) fn value_fits_ty(w: &OSWorker, val: Value, expected: &RealizedTy<Type
     if matches!(expected, RealizedTy::Unknown) {
         return true;
     }
+    if let Some(text) = unsafe { read_str(val) } {
+        // Decided on the borrowed text: the singleton type would own a copy.
+        match expected {
+            RealizedTy::String => return true,
+            RealizedTy::Literal(Literal::String(lit), _) => return lit.as_str() == text,
+            RealizedTy::Union(members) => return members.iter().any(|m| value_fits_ty(w, val, m)),
+            RealizedTy::Interface(..) | RealizedTy::TypeAlias(_) => {}
+            _ => return false,
+        }
+    }
     let Some(val_ty) = value_singleton_ty(w, val) else {
         return false;
     };
