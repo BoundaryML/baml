@@ -766,18 +766,6 @@ impl<M: ?Sized> std::fmt::Debug for Root<'_, M> {
 }
 
 impl<'s, M: ?Sized> Root<'s, Array<M>> {
-    /// Sets the element at `idx` in place. Returns `false` if `idx` is out of bounds
-    /// (non-panicking).
-    #[inline]
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn set(&self, gc: &mut Gc<'s>, idx: usize, elem: Root<'s, M>) -> bool {
-        let mut raw = __glue::RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_get_root(gc.ctx, elem.slot, &raw mut raw);
-            ffi::baml_native_rt_array_set(gc.ctx, self.slot, idx, &raw const raw) != 0
-        }
-    }
-
     /// Appends a rooted element to this array in place.
     #[inline]
     #[allow(clippy::needless_pass_by_value)]
@@ -786,104 +774,6 @@ impl<'s, M: ?Sized> Root<'s, Array<M>> {
         unsafe {
             ffi::baml_native_rt_get_root(gc.ctx, elem.slot, &raw mut raw);
             ffi::baml_native_rt_array_push(gc.ctx, self.slot, &raw const raw);
-        }
-    }
-
-    /// Allocates an owned Rust value onto the BAML heap and appends it to this array in place.
-    #[inline]
-    pub fn push_owned<T: ToBaml<Marker = M>>(&self, gc: &mut Gc<'s>, val: T) {
-        let elem = val.to_baml(gc);
-        self.push(gc, elem);
-    }
-
-    /// Pops and returns the last element as a rooted handle, or `None` if empty.
-    #[inline]
-    pub fn pop(&self, gc: &mut Gc<'s>) -> Option<Root<'s, M>> {
-        let mut out = __glue::RawVal::NULL;
-        let ok = unsafe { ffi::baml_native_rt_array_pop(gc.ctx, self.slot, &raw mut out) != 0 };
-        ok.then(|| gc.push_raw(out))
-    }
-
-    /// Removes all elements from this array in place.
-    #[inline]
-    pub fn clear(&self, gc: &mut Gc<'s>) {
-        unsafe { ffi::baml_native_rt_array_clear(gc.ctx, self.slot) };
-    }
-}
-
-impl<'s, K: ?Sized, V: ?Sized> Root<'s, Map<K, V>> {
-    /// Looks up `key` in this map, returning a rooted handle to the value if present.
-    #[inline]
-    pub fn get(&self, gc: &mut Gc<'s>, key: &Root<'s, K>) -> Option<Root<'s, V>> {
-        let mut k_raw = __glue::RawVal::NULL;
-        let mut out = __glue::RawVal::NULL;
-        let ok = unsafe {
-            ffi::baml_native_rt_get_root(gc.ctx, key.slot, &raw mut k_raw);
-            ffi::baml_native_rt_map_get(gc.ctx, self.slot, &raw const k_raw, &raw mut out) != 0
-        };
-        ok.then(|| gc.push_raw(out))
-    }
-
-    /// Inserts or updates `(key, val)` in this map in place.
-    #[inline]
-    pub fn set(&self, gc: &mut Gc<'s>, key: &Root<'s, K>, val: &Root<'s, V>) {
-        let mut k_raw = __glue::RawVal::NULL;
-        let mut v_raw = __glue::RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_get_root(gc.ctx, key.slot, &raw mut k_raw);
-            ffi::baml_native_rt_get_root(gc.ctx, val.slot, &raw mut v_raw);
-            ffi::baml_native_rt_map_set(gc.ctx, self.slot, &raw const k_raw, &raw const v_raw);
-        }
-    }
-
-    /// Removes `key` from this map, returning the removed value if present.
-    #[inline]
-    pub fn remove(&self, gc: &mut Gc<'s>, key: &Root<'s, K>) -> Option<Root<'s, V>> {
-        let mut k_raw = __glue::RawVal::NULL;
-        let mut out = __glue::RawVal::NULL;
-        let ok = unsafe {
-            ffi::baml_native_rt_get_root(gc.ctx, key.slot, &raw mut k_raw);
-            ffi::baml_native_rt_map_remove(gc.ctx, self.slot, &raw const k_raw, &raw mut out) != 0
-        };
-        ok.then(|| gc.push_raw(out))
-    }
-
-    /// Removes all entries from this map in place.
-    #[inline]
-    pub fn clear(&self, gc: &mut Gc<'s>) {
-        unsafe { ffi::baml_native_rt_map_clear(gc.ctx, self.slot) };
-    }
-}
-
-impl<'s> Root<'s, Bytes> {
-    /// Reads the byte at `idx`, returning `None` if `idx` is out of bounds (non-panicking).
-    #[inline]
-    pub fn get(&self, gc: &Gc<'s>, idx: usize) -> Option<u8> {
-        let mut out = 0u8;
-        let ok =
-            unsafe { ffi::baml_native_rt_bytes_get(gc.ctx, self.slot, idx, &raw mut out) != 0 };
-        ok.then_some(out)
-    }
-
-    /// Sets the byte at `idx` in place (copy-on-write safe if a [`BamlBytes`] is held).
-    /// Returns `false` if `idx` is out of bounds (non-panicking).
-    #[inline]
-    pub fn set(&self, gc: &mut Gc<'s>, idx: usize, byte: u8) -> bool {
-        unsafe { ffi::baml_native_rt_bytes_set(gc.ctx, self.slot, idx, byte) != 0 }
-    }
-
-    /// Writes `bytes` starting at `offset` (copy-on-write safe if a [`BamlBytes`] is held).
-    /// Returns `false` if `offset + bytes.len()` exceeds the buffer length (non-panicking).
-    #[inline]
-    pub fn write_at(&self, gc: &mut Gc<'s>, offset: usize, bytes: &[u8]) -> bool {
-        unsafe {
-            ffi::baml_native_rt_bytes_write_at(
-                gc.ctx,
-                self.slot,
-                offset,
-                bytes.as_ptr(),
-                bytes.len(),
-            ) != 0
         }
     }
 }
@@ -1014,11 +904,6 @@ impl<'a> Ref<'a, Any> {
     }
 
     #[inline]
-    pub fn as_float(self) -> Option<f64> {
-        self.raw.as_float()
-    }
-
-    #[inline]
     pub fn as_str(self) -> Option<&'a str> {
         use bex2_heap_types::ObjectLayout;
         match __glue::value_layout(self.raw) {
@@ -1026,15 +911,6 @@ impl<'a> Ref<'a, Any> {
                 Some(unsafe { __glue::borrow_str(self.raw) })
             }
             _ => None,
-        }
-    }
-
-    #[inline]
-    pub fn as_bytes(self) -> Option<BamlBytes> {
-        if __glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Bytes) {
-            Some(unsafe { __glue::borrow_bytes(self.raw) })
-        } else {
-            None
         }
     }
 
@@ -1050,29 +926,9 @@ impl<'a> Ref<'a, Any> {
     }
 
     #[inline]
-    pub fn as_array(self) -> Option<Ref<'a, Array<Any>>> {
-        (__glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Array))
-            .then_some(Ref::from_raw(self.raw))
-    }
-
-    #[inline]
     pub fn as_map(self) -> Option<Ref<'a, Map<Any, Any>>> {
         (__glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Map))
             .then_some(Ref::from_raw(self.raw))
-    }
-
-    #[inline]
-    pub fn tuple_len(self) -> Option<usize> {
-        (__glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Tuple))
-            .then(|| unsafe { __glue::tuple_len(self.raw) })
-    }
-
-    #[inline]
-    pub fn tuple_get(self, idx: usize) -> Option<Ref<'a, Any>> {
-        (__glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Tuple))
-            .then(|| unsafe { __glue::tuple_get_opt(self.raw, idx) })
-            .flatten()
-            .map(Ref::from_raw)
     }
 
     /// Returns `(package_name, namespace_path, class_name)` if this value is a
@@ -1094,20 +950,6 @@ impl<'a> Ref<'a, Str> {
     #[inline]
     pub fn as_str(self) -> &'a str {
         unsafe { __glue::borrow_str(self.raw) }
-    }
-}
-
-impl Ref<'_, Bytes> {
-    #[inline]
-    pub fn as_bytes(self) -> BamlBytes {
-        unsafe { __glue::borrow_bytes(self.raw) }
-    }
-}
-
-impl Ref<'_, Bigint> {
-    #[inline]
-    pub fn le_bytes(self) -> Vec<u8> {
-        unsafe { __glue::read_bigint_le_bytes(self.raw) }
     }
 }
 
@@ -1216,13 +1058,6 @@ impl<'s> Gc<'s> {
         Root::from_slot(slot)
     }
 
-    /// Returns the number of root slots currently pushed within this `Gc` handle.
-    #[inline]
-    pub fn root_count(&self) -> usize {
-        let cur = unsafe { ffi::baml_native_rt_root_mark(self.ctx) };
-        cur.saturating_sub(self.mark)
-    }
-
     #[inline]
     pub fn as_ref<'a, M: ?Sized>(&'a self, root: &Root<'s, M>) -> Ref<'a, M> {
         Ref::from_raw(self.get_root_raw(root))
@@ -1234,18 +1069,8 @@ impl<'s> Gc<'s> {
     }
 
     #[inline]
-    pub fn str_byte_len(&self, root: &Root<'s, Str>) -> usize {
-        unsafe { __glue::str_byte_len(self.get_root_raw(root)) }
-    }
-
-    #[inline]
     pub fn bytes(&self, root: &Root<'s, Bytes>) -> BamlBytes {
         unsafe { __glue::borrow_bytes(self.get_root_raw(root)) }
-    }
-
-    #[inline]
-    pub fn bytes_len(&self, root: &Root<'s, Bytes>) -> usize {
-        self.bytes(root).len()
     }
 
     #[inline]
@@ -1265,11 +1090,6 @@ impl<'s> Gc<'s> {
         idx: usize,
     ) -> Option<Ref<'a, M>> {
         unsafe { __glue::array_get(self.get_root_raw(root), idx) }.map(Ref::from_raw)
-    }
-
-    #[inline]
-    pub fn map_len<K: ?Sized, V: ?Sized>(&self, root: &Root<'s, Map<K, V>>) -> usize {
-        unsafe { __glue::map_len(self.get_root_raw(root)) }
     }
 
     #[inline]
@@ -1311,33 +1131,6 @@ impl<'s> Gc<'s> {
     }
 
     #[inline]
-    pub fn alloc_bytes_zeroed(&mut self, len: usize) -> Root<'s, Bytes> {
-        let raw = unsafe { __glue::alloc_bytes_zeroed_raw(self.ctx, len) };
-        self.push_raw(raw)
-    }
-
-    #[inline]
-    pub fn int(&mut self, v: i64) -> Root<'s, i64> {
-        self.push_raw(__glue::RawVal::int(v))
-    }
-
-    #[inline]
-    pub fn float(&mut self, v: f64) -> Root<'s, f64> {
-        self.push_raw(__glue::RawVal::float(v))
-    }
-
-    #[inline]
-    pub fn bool(&mut self, v: bool) -> Root<'s, bool> {
-        self.push_raw(__glue::RawVal::boolean(v))
-    }
-
-    /// Returns `true` if the active BAML task on this worker has been cancelled.
-    #[inline]
-    pub fn is_cancelled(&self) -> bool {
-        unsafe { ffi::baml_native_rt_task_is_cancelled(self.ctx) != 0 }
-    }
-
-    #[inline]
     pub fn alloc_bigint(&mut self, signed_le_bytes: &[u8]) -> Root<'s, Bigint> {
         let mut out = __glue::RawVal::NULL;
         unsafe {
@@ -1374,22 +1167,6 @@ impl<'s> Gc<'s> {
     #[inline]
     pub fn alloc_float(&mut self, f: f64) -> Root<'s, Any> {
         self.push_raw(__glue::RawVal::float(f))
-    }
-
-    #[inline]
-    pub fn alloc_tuple(&mut self, elems: &[&Root<'s, Any>]) -> Root<'s, Any> {
-        let raws: Vec<__glue::RawVal> = elems.iter().map(|r| self.get_root_raw(r)).collect();
-        let mut out = __glue::RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_typed_tuple(
-                self.ctx,
-                std::ptr::null(),
-                raws.as_ptr(),
-                raws.len(),
-                &raw mut out,
-            );
-        }
-        self.push_raw(out)
     }
 
     /// Allocates an [`ArrayBuilder`] tagged with the runtime BAML element type for `M`
@@ -1521,38 +1298,6 @@ impl<'s> Gc<'s> {
             slot,
             _marker: PhantomData,
         }
-    }
-
-    /// Detaches the current worker into `SAFEPOINT_IN_NATIVE` for blocking or
-    /// CPU-heavy work so concurrent Stop-The-World GC can proceed without
-    /// waiting (`NB-86`). Re-enters `RUNNING` unconditionally on return/unwind.
-    #[inline]
-    pub fn detach<R>(&mut self, f: impl FnOnce() -> R) -> R {
-        let _guard = unsafe { __glue::NativeGuard::enter(self.ctx) };
-        f()
-    }
-
-    /// Runs `f` in a nested GC root scope, preserving only the returned root in
-    /// the outer scope (`NB-92`).
-    #[inline]
-    pub fn scoped<M: ?Sized>(
-        &mut self,
-        f: impl for<'sub> FnOnce(&mut Gc<'sub>) -> Root<'sub, M>,
-    ) -> Root<'s, M> {
-        let null = __glue::RawVal::NULL;
-        let out_slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const null) };
-        let sub_mark = unsafe { ffi::baml_native_rt_root_mark(self.ctx) };
-        let mut sub = Gc {
-            ctx: self.ctx,
-            mark: sub_mark,
-            _inv: PhantomData,
-        };
-        let res = f(&mut sub);
-        let mut val = __glue::RawVal::NULL;
-        unsafe { ffi::baml_native_rt_get_root(self.ctx, res.slot, &raw mut val) };
-        drop(sub);
-        unsafe { ffi::baml_native_rt_set_root(self.ctx, out_slot, &raw const val) };
-        Root::from_slot(out_slot)
     }
 
     /// Runs fallible work in a nested GC root scope and reclaims every
@@ -1842,11 +1587,6 @@ impl<'s, 'gc> AsyncGc<'s, 'gc> {
     }
 
     #[inline]
-    pub fn rust_ref<'a, T: RustClassBacking>(&'a self, root: &AsyncRoot<'s, T::Marker>) -> &'a T {
-        unsafe { __glue::borrow_rust_class::<T>(self.get_async_raw(root)) }
-    }
-
-    #[inline]
     pub fn rust_arc<T: RustClassBacking>(&self, root: &AsyncRoot<'s, T::Marker>) -> Arc<T> {
         unsafe { __glue::share_rust_class::<T>(self.get_async_raw(root)) }
     }
@@ -1962,53 +1702,13 @@ pub struct Type<'s> {
     _marker: PhantomData<(&'s (), *mut ())>,
 }
 
-impl<'s> Type<'s> {
+impl Type<'_> {
     #[inline]
     pub(crate) const fn from_slot(slot: usize) -> Self {
         Self {
             slot,
             _marker: PhantomData,
         }
-    }
-
-    /// Returns the coarse [`TypeKind`] of this runtime type.
-    #[inline]
-    pub fn kind(self, gc: &Gc<'s>) -> TypeKind {
-        let code = unsafe { ffi::baml_native_rt_type_kind(gc.ctx, self.slot) };
-        TypeKind::from_u8(code)
-    }
-
-    /// Formats this runtime type as a human-readable BAML type string.
-    #[inline]
-    pub fn display(self, gc: &Gc<'s>) -> String {
-        unsafe { __glue::type_display(gc.ctx, self.slot) }
-    }
-
-    /// Returns `true` if `val` satisfies this runtime type (`val is T`).
-    #[inline]
-    pub fn admits<M: ?Sized>(self, gc: &Gc<'s>, val: &Root<'s, M>) -> bool {
-        unsafe { ffi::baml_native_rt_value_is_type(gc.ctx, val.slot, self.slot) != 0 }
-    }
-
-    /// If this type is an array (`T[]`), returns a GC-rooted handle to its element type `T`.
-    #[inline]
-    pub fn array_elem(self, gc: &mut Gc<'s>) -> Option<Type<'s>> {
-        let mut slot = 0usize;
-        let ok =
-            unsafe { ffi::baml_native_rt_type_array_elem(gc.ctx, self.slot, &raw mut slot) != 0 };
-        ok.then(|| Type::from_slot(slot))
-    }
-
-    /// If this type is a map (`map<K, V>`), returns GC-rooted handles to `(K, V)`.
-    #[inline]
-    pub fn map_kv(self, gc: &mut Gc<'s>) -> Option<(Type<'s>, Type<'s>)> {
-        let mut k_slot = 0usize;
-        let mut v_slot = 0usize;
-        let ok = unsafe {
-            ffi::baml_native_rt_type_map_kv(gc.ctx, self.slot, &raw mut k_slot, &raw mut v_slot)
-                != 0
-        };
-        ok.then(|| (Type::from_slot(k_slot), Type::from_slot(v_slot)))
     }
 }
 
@@ -2097,12 +1797,6 @@ mod ffi {
             ctx: *mut BamlCtx,
             len: usize,
             out: *mut RawVal,
-        ) -> u8;
-        pub(crate) fn baml_native_rt_bytes_get(
-            ctx: *mut BamlCtx,
-            bytes_slot: usize,
-            idx: usize,
-            out: *mut u8,
         ) -> u8;
         pub(crate) fn baml_native_rt_bytes_set(
             ctx: *mut BamlCtx,
@@ -2212,12 +1906,6 @@ mod ffi {
             key_len: usize,
             out: *mut RawVal,
         ) -> u8;
-        pub(crate) fn baml_native_rt_map_get(
-            ctx: *mut BamlCtx,
-            map_slot: usize,
-            key: *const RawVal,
-            out: *mut RawVal,
-        ) -> u8;
         pub(crate) fn baml_native_rt_map_remove(
             ctx: *mut BamlCtx,
             map_slot: usize,
@@ -2314,7 +2002,6 @@ mod ffi {
         pub(crate) fn baml_native_rt_root_mark(ctx: *mut BamlCtx) -> usize;
         pub(crate) fn baml_native_rt_push_root(ctx: *mut BamlCtx, val: *const RawVal) -> usize;
         pub(crate) fn baml_native_rt_get_root(ctx: *mut BamlCtx, slot: usize, out: *mut RawVal);
-        pub(crate) fn baml_native_rt_set_root(ctx: *mut BamlCtx, slot: usize, val: *const RawVal);
         pub(crate) fn baml_native_rt_pop_roots_to(ctx: *mut BamlCtx, mark: usize);
         pub(crate) fn baml_native_rt_set_exception(
             ctx: *mut BamlCtx,
@@ -5345,88 +5032,78 @@ mod tests {
         use bex2_abi::OSWorker;
         use bex2_heap::StackMaps;
 
+        use crate::api::Decode as _;
+
+        fn admits<M: ?Sized>(gc: &Gc<'_>, ty: Type<'_>, val: &Root<'_, M>) -> bool {
+            unsafe { ffi::baml_native_rt_value_is_type(gc.ctx, val.slot, ty.slot) != 0 }
+        }
+
         let mut worker = OSWorker::new_standalone(0, StackMaps::empty(), ptr::null());
         let ctx = ptr::from_mut(&mut *worker).cast::<BamlCtx>();
 
+        let new_type = |ty| unsafe {
+            let ty_ptr = (*ctx.cast::<OSWorker>()).alloc_type(None, ty);
+            Value::object(TEST_OBJ_TAG, ty_ptr.cast())
+        };
+        let collect = || unsafe { (*ctx.cast::<OSWorker>()).collect_minor(0) };
+        let int_list = || RealizedTy::List(Box::new(RealizedTy::Int));
+        let bool_map = || RealizedTy::Map {
+            key: Box::new(RealizedTy::String),
+            value: Box::new(RealizedTy::Bool),
+        };
+
+        unsafe {
+            api::glue::with_baml(ctx, |baml, cx| {
+                let buf = baml.alloc_bytes_zeroed(4);
+                assert!(baml.get_mut(&buf).set(1, 0xAB));
+                assert!(!baml.get_mut(&buf).set(4, 0xFF));
+                let lease_before = baml.get(&buf).keep();
+                assert_eq!(&*lease_before, &[0, 0xAB, 0, 0]);
+                assert!(baml.get_mut(&buf).write_at(2, &[0xCD, 0xEF]));
+                assert!(!baml.get_mut(&buf).write_at(3, &[1, 2]));
+                assert_eq!(&*lease_before, &[0, 0xAB, 0, 0]);
+                assert_eq!(&*baml.get(&buf).keep(), &[0, 0xAB, 0xCD, 0xEF]);
+
+                let arr = baml.alloc_owned::<Array<i64>>(vec![10_i64, 20]);
+                assert!(baml.get_mut(&arr).set(1, 30));
+                assert!(!baml.get_mut(&arr).set(99, 40));
+                assert_eq!(baml.get_mut(&arr).pop(), Some(30));
+                baml.get_mut(&arr).clear();
+                assert_eq!(baml.get_mut(&arr).pop(), None);
+
+                let map = baml.alloc_owned::<Map<Str, i64>>(vec![(BamlStr::from("k"), 7_i64)]);
+                assert_eq!(baml.get(&map).get("k"), Some(7));
+                assert_eq!(baml.get_mut(&map).remove("k".into()), Some(7));
+                assert_eq!(baml.get(&map).get("k"), None);
+                baml.get_mut(&map).insert("k".into(), 7);
+                baml.get_mut(&map).clear();
+                assert_eq!(baml.get(&map).len(), 0);
+
+                let list_ty = api::Type::decode(cx, new_type(int_list()));
+                let map_ty = api::Type::decode(cx, new_type(bool_map()));
+                collect();
+                assert_eq!(list_ty.kind(baml), TypeKind::Array);
+                assert_eq!(list_ty.display(baml), "int[]");
+                let elem_ty = list_ty.array_elem(baml).expect("array elem type");
+                collect();
+                assert_eq!(elem_ty.kind(baml), TypeKind::Int);
+                let int = baml.alloc_owned::<i64>(42_i64);
+                let boolean = baml.alloc_owned::<bool>(true);
+                assert!(elem_ty.admits(baml, &int));
+                assert!(!elem_ty.admits(baml, &boolean));
+
+                let (k_ty, v_ty) = map_ty.map_kv(baml).expect("map kv types");
+                collect();
+                assert_eq!(k_ty.kind(baml), TypeKind::String);
+                assert_eq!(v_ty.kind(baml), TypeKind::Bool);
+            });
+        }
+
         let mut gc = unsafe { __glue::enter_gc(ctx) };
-        let i_root = gc.int(42);
-        let f_root = gc.float(3.5);
-        let b_root = gc.bool(true);
-        assert_eq!(gc.to_owned::<i64>(&i_root), 42);
-        assert_eq!(gc.to_owned::<f64>(&f_root).to_bits(), 3.5_f64.to_bits());
-        assert!(gc.to_owned::<bool>(&b_root));
-
-        let buf = gc.alloc_bytes_zeroed(4);
-        assert_eq!(buf.get(&gc, 0), Some(0));
-        assert_eq!(buf.get(&gc, 4), None);
-        assert!(buf.set(&mut gc, 1, 0xAB));
-        assert!(!buf.set(&mut gc, 4, 0xFF));
-        let lease_before = gc.bytes(&buf);
-        assert_eq!(&*lease_before, &[0, 0xAB, 0, 0]);
-        assert!(buf.write_at(&mut gc, 2, &[0xCD, 0xEF]));
-        assert!(!buf.write_at(&mut gc, 3, &[1, 2]));
-        assert_eq!(&*lease_before, &[0, 0xAB, 0, 0]);
-        assert_eq!(&*gc.bytes(&buf), &[0, 0xAB, 0xCD, 0xEF]);
-
+        let list_ty = unsafe { __glue::root_type(&gc, new_type(int_list())) };
+        let map_ty = unsafe { __glue::root_type(&gc, new_type(bool_map())) };
         let arr = gc.array_builder::<i64>(2).finish();
-        arr.push_owned(&mut gc, 10_i64);
-        arr.push_owned(&mut gc, 20_i64);
-        let thirty = gc.int(30);
-        assert!(arr.set(&mut gc, 1, thirty));
-        let forty = gc.int(40);
-        assert!(!arr.set(&mut gc, 99, forty));
-        let popped = arr.pop(&mut gc).expect("non-empty pop");
-        assert_eq!(gc.to_owned::<i64>(&popped), 30);
-        arr.clear(&mut gc);
-        assert!(arr.pop(&mut gc).is_none());
-
         let map = gc.map_builder::<Str, i64>(4).finish();
-        let k = gc.alloc_str("k");
-        let v = gc.int(7);
-        map.set(&mut gc, &k, &v);
-        let got = map.get(&mut gc, &k).expect("key present");
-        assert_eq!(gc.to_owned::<i64>(&got), 7);
-        let removed = map.remove(&mut gc, &k).expect("removed");
-        assert_eq!(gc.to_owned::<i64>(&removed), 7);
-        assert!(map.get(&mut gc, &k).is_none());
-        map.set(&mut gc, &k, &v);
-        map.clear(&mut gc);
-        assert_eq!(gc.map_len(&map), 0);
-
-        let list_ty_val = unsafe {
-            let w = &mut *ctx.cast::<OSWorker>();
-            let ty_ptr = w.alloc_type(None, RealizedTy::List(Box::new(RealizedTy::Int)));
-            Value::object(TEST_OBJ_TAG, ty_ptr.cast())
-        };
-        let list_ty = unsafe { __glue::root_type(&gc, list_ty_val) };
-        let map_ty_val = unsafe {
-            let w = &mut *ctx.cast::<OSWorker>();
-            let ty_ptr = w.alloc_type(
-                None,
-                RealizedTy::Map {
-                    key: Box::new(RealizedTy::String),
-                    value: Box::new(RealizedTy::Bool),
-                },
-            );
-            Value::object(TEST_OBJ_TAG, ty_ptr.cast())
-        };
-        let map_ty = unsafe { __glue::root_type(&gc, map_ty_val) };
-
-        unsafe { (*ctx.cast::<OSWorker>()).collect_minor(0) };
-
-        assert_eq!(list_ty.kind(&gc), TypeKind::Array);
-        assert_eq!(list_ty.display(&gc), "int[]");
-        let elem_ty = list_ty.array_elem(&mut gc).expect("array elem type");
-        unsafe { (*ctx.cast::<OSWorker>()).collect_minor(0) };
-        assert_eq!(elem_ty.kind(&gc), TypeKind::Int);
-        assert!(elem_ty.admits(&gc, &i_root));
-        assert!(!elem_ty.admits(&gc, &b_root));
-
-        let (k_ty, v_ty) = map_ty.map_kv(&mut gc).expect("map kv types");
-        unsafe { (*ctx.cast::<OSWorker>()).collect_minor(0) };
-        assert_eq!(k_ty.kind(&gc), TypeKind::String);
-        assert_eq!(v_ty.kind(&gc), TypeKind::Bool);
-
         let str_arr = gc.array_builder::<Str>(1).finish();
         let any_arr = gc.array_builder::<Any>(1).finish();
         let nested_arr = gc.array_builder::<Array<Str>>(1).finish();
@@ -5434,37 +5111,30 @@ mod tests {
         let nested_map = gc.map_builder::<Str, Array<i64>>(2).finish();
         let opt_map = gc.map_builder::<Str, Option<Str>>(2).finish();
 
-        unsafe { (*ctx.cast::<OSWorker>()).collect_minor(0) };
+        collect();
 
         assert!(
-            list_ty.admits(&gc, &arr),
+            admits(&gc, list_ty, &arr),
             "array_builder::<i64> must be int[]"
         );
         assert!(
-            !list_ty.admits(&gc, &str_arr),
+            !admits(&gc, list_ty, &str_arr),
             "array_builder::<Str> must not match int[]"
         );
         assert!(
-            !list_ty.admits(&gc, &any_arr),
+            !admits(&gc, list_ty, &any_arr),
             "array_builder::<Any> must remain unknown[]"
         );
         assert!(
-            map_ty.admits(&gc, &str_bool_map),
+            admits(&gc, map_ty, &str_bool_map),
             "map_builder::<Str, bool> must be map<string, bool>"
         );
         assert!(
-            !map_ty.admits(&gc, &map),
+            !admits(&gc, map_ty, &map),
             "map_builder::<Str, i64> must not match map<string, bool>"
         );
 
-        let alloc_ty = |ty| -> Type<'_> {
-            let val = unsafe {
-                let w = &mut *ctx.cast::<OSWorker>();
-                let ty_ptr = w.alloc_type(None, ty);
-                Value::object(TEST_OBJ_TAG, ty_ptr.cast())
-            };
-            unsafe { __glue::root_type(&gc, val) }
-        };
+        let alloc_ty = |ty| unsafe { __glue::root_type(&gc, new_type(ty)) };
         let str_arr_ty = alloc_ty(RealizedTy::List(Box::new(RealizedTy::String)));
         let any_arr_ty = alloc_ty(RealizedTy::List(Box::new(RealizedTy::Unknown)));
         let nested_arr_ty = alloc_ty(RealizedTy::List(Box::new(RealizedTy::List(Box::new(
@@ -5483,12 +5153,12 @@ mod tests {
             value: Box::new(RealizedTy::optional(RealizedTy::String)),
         });
 
-        assert!(str_arr_ty.admits(&gc, &str_arr));
-        assert!(any_arr_ty.admits(&gc, &any_arr));
-        assert!(nested_arr_ty.admits(&gc, &nested_arr));
-        assert!(str_int_map_ty.admits(&gc, &map));
-        assert!(nested_map_ty.admits(&gc, &nested_map));
-        assert!(opt_map_ty.admits(&gc, &opt_map));
+        assert!(admits(&gc, str_arr_ty, &str_arr));
+        assert!(admits(&gc, any_arr_ty, &any_arr));
+        assert!(admits(&gc, nested_arr_ty, &nested_arr));
+        assert!(admits(&gc, str_int_map_ty, &map));
+        assert!(admits(&gc, nested_map_ty, &nested_map));
+        assert!(admits(&gc, opt_map_ty, &opt_map));
 
         drop(gc);
     }
