@@ -335,6 +335,19 @@ unsafe fn bridge_suspend(
     worker
 }
 
+/// Calls the parking stub `stub`, which takes at most three arguments, and returns the
+/// worker the task resumed on and the result.
+pub unsafe fn task_call_stub(
+    worker: *mut OSWorker,
+    stub: *const (),
+    [a, b, c]: [u64; 3],
+) -> (*mut OSWorker, Value) {
+    let mut res = Value::NULL;
+    // SAFETY: Caller guarantees `worker` runs the current task.
+    let worker = unsafe { bridge_suspend(worker, a, b, c, &raw mut res, stub) };
+    (worker, res)
+}
+
 /// Awaits `future` and returns the worker the task resumed on and the settled value. An
 /// error or cancellation is left on that worker as its exception.
 pub unsafe fn task_await_future(

@@ -1282,9 +1282,7 @@ impl BexScheduler {
                     &mut to_wake,
                 );
             }
-            for (w, g) in to_wake {
-                self.wake_task(w, g);
-            }
+            self.wake_tasks(to_wake);
         }
     }
 

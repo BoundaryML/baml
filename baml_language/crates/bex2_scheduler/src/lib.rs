@@ -76,6 +76,8 @@ pub use scheduler::{
 #[cfg(stackless)]
 pub use scheduler::{DriverStatus, RootTaskId, RootTaskOutcome};
 use scheduler::{extract_permit_ticket, extract_rust_handle_arcs};
+#[cfg(baml_loom)]
+pub use scheduler::{wait_until, wake_waiting};
 #[cfg(not(stackless))]
 pub use stack::{
     BexStackArena, BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_BATCH, LOCAL_STACK_CACHE_CAP,

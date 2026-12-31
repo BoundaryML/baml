@@ -156,7 +156,7 @@ impl<T> Drop for FastMutexGuard<'_, T> {
 /// every waker since the last clear, not only of the last one. A plain store on
 /// either side breaks that chain. The poller would then miss data whose wakeup
 /// it has just erased, and could wait forever. `SeqCst` also orders [`Self::set`] and
-/// [`Self::is_set`] against the task state word when the task parks.
+/// [`Self::clear`] against the task state word when the task parks.
 pub struct WakeFlag(AtomicBool);
 
 impl WakeFlag {
@@ -174,7 +174,7 @@ impl WakeFlag {
         self.0.swap(false, Ordering::SeqCst);
     }
 
-    #[inline]
+    #[cfg(baml_loom)]
     pub fn is_set(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }

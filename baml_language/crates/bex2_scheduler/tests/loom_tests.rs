@@ -7,11 +7,12 @@ use std::{
 
 use bex2_heap_types::Value;
 use bex2_scheduler::{
-    BexTask, CANCEL_INLINE_MAX, CancelNode, CancelTokenInner, ChaseLevDeque, FastMutex,
-    GlobalQueue, IDLE_EMPTY, NativeFutureState, OSWorkerParker, ParkHost, RunItem,
-    SchedulerParkState, StateWord, TimerTarget, Timers, WaiterNode, WaiterTarget, WakeFlag,
-    Watchdog,
+    AdmissionTable, BexTask, CANCEL_INLINE_MAX, CancelNode, CancelTokenInner, ChaseLevDeque,
+    FastMutex, GlobalQueue, IDLE_EMPTY, NativeFutureState, Need, OSWorkerParker, ParkHost, RunItem,
+    SchedulerParkState, SemaphoreInner, StateWord, TASK_RUNNABLE, Ticket, TimerTarget, Timers,
+    WaiterNode, WaiterTarget, WakeFlag, Watchdog,
     future::{link_waiter, settle_waiters, unlink_waiter},
+    pack_state_gen, wait_until, wake_waiting,
 };
 use loom::{
     cell::UnsafeCell,
@@ -1177,5 +1178,216 @@ fn loom_earlier_timer_ends_the_sleep_until_a_later_one() {
         for w in workers {
             w.join().unwrap();
         }
+    });
+}
+
+// ============================================================================
+// The Wait Driver
+// ============================================================================
+
+/// A task that waits with the scheduler's own [`wait_until`] and [`wake_waiting`].
+struct WaitingTask {
+    state: AtomicU64,
+    queued: AtomicUsize,
+    cancelled: AtomicBool,
+}
+
+impl WaitingTask {
+    fn new() -> Self {
+        Self {
+            state: AtomicU64::new(pack_state_gen(TASK_RUNNABLE, 1)),
+            queued: AtomicUsize::new(0),
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    fn wake(&self) {
+        if wake_waiting(&self.state, 1) {
+            assert_eq!(
+                self.queued.fetch_add(1, Ordering::AcqRel),
+                0,
+                "queued twice"
+            );
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.wake();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+/// Runs the task's wait against `wakers`, resuming it whenever it is queued. Returns how
+/// it ended. Once the wakers are done it must have ended: nobody would wake it again.
+fn run_wait<T, S: Send + Sync + 'static>(
+    model: &Arc<S>,
+    task: impl Fn(&S) -> &WaitingTask,
+    poll: impl Fn(&S) -> Option<T>,
+    wakers: Vec<fn(&S)>,
+) -> T {
+    let threads: Vec<_> = wakers
+        .into_iter()
+        .map(|waker| {
+            let model = Arc::clone(model);
+            thread::spawn(move || waker(&model))
+        })
+        .collect();
+    let task = task(model);
+    let wait = || wait_until(&task.state, || poll(model), || {});
+    let mut end = wait();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    while end.is_none() {
+        assert_eq!(
+            task.queued.swap(0, Ordering::AcqRel),
+            1,
+            "a wakeup was lost"
+        );
+        end = wait();
+    }
+    assert_eq!(
+        task.queued.load(Ordering::Acquire),
+        0,
+        "woken after its wait"
+    );
+    end.unwrap()
+}
+
+fn check_wait(model: impl Fn() + Sync + Send + 'static) {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(3);
+    builder.check(model);
+}
+
+/// A slot is granted while the task that waits for it is cancelled: the task either has
+/// the slot or has given it back.
+#[test]
+fn loom_wait_for_a_slot_races_grant_and_cancel() {
+    struct Model {
+        task: WaitingTask,
+        admissions: AdmissionTable,
+        holder: std::sync::Arc<Ticket>,
+        ticket: std::sync::Arc<Ticket>,
+    }
+    check_wait(|| {
+        let semaphore = SemaphoreInner::new(1);
+        let admissions = AdmissionTable::default();
+        let request = || {
+            let slot = vec![Need::Slot(std::sync::Arc::clone(&semaphore))];
+            admissions.request(slot, ptr::null_mut(), 1)
+        };
+        let (holder, ticket) = (request(), request());
+        let model = Arc::new(Model {
+            task: WaitingTask::new(),
+            admissions,
+            holder,
+            ticket,
+        });
+        let poll = |m: &Model| {
+            let cancelled = m.task.is_cancelled();
+            if m.ticket.is_granted() {
+                Some(true)
+            } else if cancelled {
+                m.admissions.release(&m.ticket);
+                Some(false)
+            } else {
+                None
+            }
+        };
+        let grant = |m: &Model| {
+            for _ in m.admissions.release(&m.holder) {
+                m.task.wake();
+            }
+        };
+        let granted = run_wait(&model, |m| &m.task, poll, vec![grant, |m| m.task.cancel()]);
+        assert_eq!(semaphore.active_count(), usize::from(granted));
+        assert_eq!(semaphore.queued_count(), 0);
+    });
+}
+
+/// A future settles while the task that awaits it is cancelled.
+#[test]
+fn loom_wait_for_a_future_races_settle_and_cancel() {
+    struct Model {
+        task: WaitingTask,
+        future: Arc<ModelFuture<GatedWord>>,
+        node: *mut WaiterNode,
+    }
+    // SAFETY: `node` is used under the lock of `future`.
+    unsafe impl Send for Model {}
+    // SAFETY: As above.
+    unsafe impl Sync for Model {}
+
+    check_wait(|| {
+        let model = Arc::new(Model {
+            task: WaitingTask::new(),
+            future: gated_future(),
+            node: waiter(None),
+        });
+        let poll = |m: &Model| unsafe {
+            let cancelled = m.task.is_cancelled();
+            if !link_waiter(&m.future.state, m.node) {
+                Some(true)
+            } else if cancelled {
+                Some(!unlink_waiter(&m.future.state, m.node))
+            } else {
+                None
+            }
+        };
+        let settle = |m: &Model| {
+            for _ in 0..settle(&m.future) {
+                m.task.wake();
+            }
+        };
+        let settled = run_wait(&model, |m| &m.task, poll, vec![settle, |m| m.task.cancel()]);
+        if settled {
+            model
+                .future
+                .value
+                .with(|value| assert_eq!(unsafe { *value }, 42));
+        }
+        // SAFETY: the wait has ended, so nothing else uses the node.
+        drop(unsafe { Box::from_raw(model.node) });
+    });
+}
+
+/// Two wakers complete one asynchronous operation. Their data is relaxed, so that only
+/// the wakeups make it visible to the poll.
+#[test]
+fn loom_wait_for_an_operation_sees_the_data_of_every_waker() {
+    struct Model {
+        task: WaitingTask,
+        io_notified: WakeFlag,
+        data: [AtomicBool; 2],
+    }
+    impl Model {
+        fn complete(&self, part: usize) {
+            self.data[part].store(true, Ordering::Relaxed);
+            self.io_notified.set();
+            self.task.wake();
+        }
+    }
+    check_wait(|| {
+        let model = Arc::new(Model {
+            task: WaitingTask::new(),
+            io_notified: WakeFlag::new(),
+            data: [AtomicBool::new(false), AtomicBool::new(false)],
+        });
+        let poll = |m: &Model| {
+            m.io_notified.clear();
+            let ready = m.data.iter().all(|part| part.load(Ordering::Relaxed));
+            ready.then_some(())
+        };
+        run_wait(
+            &model,
+            |m| &m.task,
+            poll,
+            vec![|m| m.complete(0), |m| m.complete(1)],
+        );
     });
 }
