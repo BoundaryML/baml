@@ -88,13 +88,51 @@ pub struct WasmDebugInfo {
     pub site_chains: Vec<u32>,
 }
 
+/// One module's debug info. It is only read to capture a stack trace, so it is
+/// decoded the first time one is, not when the program starts.
 #[cfg(not(target_arch = "wasm32"))]
 struct RegisteredNativeDebug {
+    entries: &'static [CompiledFnSymbol],
+    debug_bytes: &'static [u8],
+    decoded: std::sync::OnceLock<DecodedNativeDebug>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct DecodedNativeDebug {
     strings: Vec<String>,
     frames: Vec<DebugFrameEntry>,
     chains: Vec<DebugFrameChain>,
     /// Sorted by `start_pc`: `(start_pc, code_size, fn_debug)`.
     funcs: Vec<(usize, u32, NativeFnDebug)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RegisteredNativeDebug {
+    fn decoded(&self) -> &DecodedNativeDebug {
+        self.decoded.get_or_init(|| {
+            let Ok(info) = borsh::from_slice::<NativeDebugInfo>(self.debug_bytes) else {
+                return DecodedNativeDebug::default();
+            };
+            let mut funcs: Vec<(usize, u32, NativeFnDebug)> = self
+                .entries
+                .iter()
+                .zip(info.funcs)
+                .filter_map(|(sym, fn_dbg)| {
+                    let start = sym.start_pc.get();
+                    (start != 0 && sym.code_size != 0).then_some((start, sym.code_size, fn_dbg))
+                })
+                .collect();
+            funcs.sort_by_key(|(start, code_size, _)| (*start, std::cmp::Reverse(*code_size)));
+            funcs.dedup_by_key(|(start, _, _)| *start);
+            DecodedNativeDebug {
+                strings: info.strings,
+                frames: info.frames,
+                chains: info.chains,
+                funcs,
+            }
+        })
+    }
 }
 
 struct RegisteredWasmDebug {
@@ -107,43 +145,23 @@ static NATIVE_DEBUG_MODULES: Mutex<Vec<RegisteredNativeDebug>> = Mutex::new(Vec:
 static WASM_DEBUG_MODULES: Mutex<Vec<RegisteredWasmDebug>> = Mutex::new(Vec::new());
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn register_native_debug_info(entries: &[CompiledFnSymbol], debug_bytes: &[u8]) {
+pub fn register_native_debug_info(
+    entries: &'static [CompiledFnSymbol],
+    debug_bytes: &'static [u8],
+) {
     if entries.is_empty() || debug_bytes.is_empty() {
         return;
     }
-    let Ok(info) = borsh::from_slice::<NativeDebugInfo>(debug_bytes) else {
-        return;
-    };
-    let mut funcs: Vec<(usize, u32, NativeFnDebug)> = entries
-        .iter()
-        .zip(info.funcs)
-        .filter_map(|(sym, fn_dbg)| {
-            let start = sym.start_pc.get();
-            (start != 0 && sym.code_size != 0).then_some((start, sym.code_size, fn_dbg))
-        })
-        .collect();
-    if funcs.is_empty() {
-        return;
-    }
-    funcs.sort_by_key(|(start, code_size, _)| (*start, std::cmp::Reverse(*code_size)));
-    funcs.dedup_by_key(|(start, _, _)| *start);
-
     let Ok(mut modules) = NATIVE_DEBUG_MODULES.lock() else {
         return;
     };
-    let first_pc = funcs[0].0;
-    let count = funcs.len();
-    if modules
-        .iter()
-        .any(|m| m.funcs.len() == count && m.funcs.first().is_some_and(|f| f.0 == first_pc))
-    {
+    if modules.iter().any(|m| std::ptr::eq(m.entries, entries)) {
         return;
     }
     modules.push(RegisteredNativeDebug {
-        strings: info.strings,
-        frames: info.frames,
-        chains: info.chains,
-        funcs,
+        entries,
+        debug_bytes,
+        decoded: std::sync::OnceLock::new(),
     });
 }
 
@@ -229,7 +247,7 @@ fn lookup_native_debug_frames(pc: usize, out: &mut Vec<(String, i64, String)>) -
         return false;
     }
     let lookup_pc = pc.saturating_sub(1);
-    for m in modules.iter().rev() {
+    for m in modules.iter().rev().map(RegisteredNativeDebug::decoded) {
         let idx = m.funcs.partition_point(|(start, _, _)| *start <= lookup_pc);
         if idx == 0 {
             continue;
@@ -286,7 +304,7 @@ pub fn resolve_native_pc_function_name(pc: usize) -> Option<String> {
     }
     let lookup_pc = pc.saturating_sub(1);
     if let Ok(modules) = NATIVE_DEBUG_MODULES.lock() {
-        for m in modules.iter().rev() {
+        for m in modules.iter().rev().map(RegisteredNativeDebug::decoded) {
             let idx = m.funcs.partition_point(|(start, _, _)| *start <= lookup_pc);
             if idx == 0 {
                 continue;
