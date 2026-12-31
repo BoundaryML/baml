@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::regex::Regex {
     type Marker = crate::bindings::regex::Regex::Instance;
 }
@@ -26,7 +26,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_5_regex_9__ucompile(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let val_1 = __glue::take_owned(ctx, __glue::arg(argv, 1usize));
@@ -45,7 +45,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_5_regex_6_escape(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -64,7 +64,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_5_regex_17__uindex_uof_ufrom(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let val_1: ::baml_native_rt::SmallStr =
@@ -90,7 +90,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_10_has_umatch(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::regex::Regex> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -111,7 +111,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_11_match_uonce(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::regex::Regex> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -132,7 +132,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_10_match_uall(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::regex::Regex> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -153,7 +153,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_11_match_ufull(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::regex::Regex> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -174,7 +174,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_5_split(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::regex::Regex> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -195,7 +195,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_19__ureplace_utemplate(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::regex::Regex> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -218,7 +218,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_24__ureplace_uall_utemp
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::regex::Regex> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));

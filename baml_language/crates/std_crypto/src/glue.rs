@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::crypto::Aes256GcmSiv {
     type Marker = crate::bindings::crypto::Aes256GcmSiv::Instance;
 }
@@ -44,7 +44,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_12_Aes128GcmSiv_3_new(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res =
@@ -64,7 +64,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_12_Aes128GcmSiv_9__uencrypt(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::Aes128GcmSiv> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -91,7 +91,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_12_Aes128GcmSiv_9__udecrypt(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::Aes128GcmSiv> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -118,7 +118,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_12_Aes256GcmSiv_3_new(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res =
@@ -138,7 +138,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_12_Aes256GcmSiv_9__uencrypt(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::Aes256GcmSiv> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -165,7 +165,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_12_Aes256GcmSiv_9__udecrypt(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::Aes256GcmSiv> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -192,7 +192,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_16_ChaCha20Poly1305_3_new(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::crypto::ChaCha20Poly1305 as crate::bindings::crypto::ChaCha20Poly1305::Rust>::new(
@@ -212,7 +212,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_16_ChaCha20Poly1305_9__uencryp
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::ChaCha20Poly1305> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -239,7 +239,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_16_ChaCha20Poly1305_9__udecryp
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::ChaCha20Poly1305> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -266,7 +266,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_10_HmacSha256_3_new(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::crypto::HmacSha256 as crate::bindings::crypto::HmacSha256::Rust>::new(
@@ -285,7 +285,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_10_HmacSha256_8__uupdate(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::HmacSha256> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -307,7 +307,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_10_HmacSha256_8__ufinish(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::HmacSha256> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -328,7 +328,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_9_RsaSha256_16_from_upkcs8_upe
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::crypto::RsaSha256 as crate::bindings::crypto::RsaSha256::Rust>::from_pkcs8_pem(
@@ -348,7 +348,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_9_RsaSha256_4_sign(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::RsaSha256> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -369,7 +369,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_6_Sha256_3_new(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let res =
                 <crate::crypto::Sha256 as crate::bindings::crypto::Sha256::Rust>::new(&mut gc);
@@ -386,7 +386,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_6_Sha256_8__uupdate(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::Sha256> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -407,7 +407,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_6_Sha256_8__ufinish(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::Sha256> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -427,7 +427,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_17_XChaCha20Poly1305_3_new(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::crypto::XChaCha20Poly1305 as crate::bindings::crypto::XChaCha20Poly1305::Rust>::new(
@@ -447,7 +447,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_17_XChaCha20Poly1305_9__uencry
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::XChaCha20Poly1305> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -474,7 +474,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_17_XChaCha20Poly1305_9__udecry
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::crypto::XChaCha20Poly1305> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));

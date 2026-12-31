@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::url::Origin {
     type Marker = crate::bindings::url::Origin::Instance;
 }
@@ -29,7 +29,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_url_7__uparse(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let val_1 = __glue::root_opt(&mut gc, __glue::arg(argv, 1usize));
@@ -47,7 +47,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_url_11_parse_uhost(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::url::Rust>::parse_host(&mut gc, val_0);
@@ -64,7 +64,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_url_16_from_ufile_upath(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res =
@@ -82,7 +82,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_url_15_percent_uencode(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -101,7 +101,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_url_15_percent_udecode(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -120,7 +120,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_url_22_percent_udecode_ubytes(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -139,7 +139,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_url_15_form_uurlencode(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -159,7 +159,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_url_15_form_uurldecode(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -178,7 +178,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_url_14__uformat_uipv6(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -221,7 +221,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_9_is_utuple(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Origin> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -240,7 +240,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_6_scheme(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Origin> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -259,7 +259,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_4_host(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Origin> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -279,7 +279,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_4_port(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Origin> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -298,7 +298,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_12__uto_ustring(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Origin> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -317,7 +317,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_4__ueq(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Origin> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -338,7 +338,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_11__uhash_ukey(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Origin> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -357,7 +357,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_14_to_ufile_upath(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -377,7 +377,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_6_scheme(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -396,7 +396,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_8_username(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -415,7 +415,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_8_password(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -434,7 +434,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_4_host(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -453,7 +453,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_4_port(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -472,7 +472,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_24_port_uor_uknown_udefault
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -493,7 +493,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_6_origin(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -512,7 +512,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_4_path(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -531,7 +531,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_14_path_usegments(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -550,7 +550,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_5_query(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -569,7 +569,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_8_fragment(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -588,7 +588,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_19_cannot_ube_ua_ubase(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -607,7 +607,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_7_as_ustr(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let res = {
@@ -626,7 +626,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_12_with_uscheme(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -647,7 +647,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_14_with_uusername(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -668,7 +668,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_14_with_upassword(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -689,7 +689,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_10_with_uhost(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -710,7 +710,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_10_with_uport(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -731,7 +731,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_10_with_upath(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -752,7 +752,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_11_with_uquery(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -773,7 +773,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_14_with_ufragment(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::url::Url> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));

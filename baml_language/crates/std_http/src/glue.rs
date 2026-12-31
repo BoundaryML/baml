@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::http::_ResponseBody {
     type Marker = crate::bindings::http::_ResponseBody::Instance;
 }
@@ -37,7 +37,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_http_7__ufetch(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
@@ -60,7 +60,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_http_6__usend(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
@@ -83,7 +83,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_http_11__usend_usse(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
@@ -106,7 +106,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_8_Response_3_new(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::take_owned(ctx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
@@ -129,7 +129,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_8_Response_14_new_ustreaming(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::take_owned(ctx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
@@ -151,7 +151,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_6_Server_4_bind(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
                 async move {
@@ -170,7 +170,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_6_Server_7__userve(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
@@ -203,7 +203,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_9_TlsConfig_5__unew(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
@@ -227,7 +227,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_14__uResponseBody_4_text(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::http::_ResponseBody> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -246,7 +246,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_14__uResponseBody_5_bytes(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::http::_ResponseBody> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -265,7 +265,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_14__uResponseBody_5_write(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::http::_ResponseBody> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -287,7 +287,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_14__uResponseBody_3_end(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::http::_ResponseBody> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -306,7 +306,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_10__uSseState_4_next(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::http::_SseState> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -323,7 +323,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_10__uSseState_5_close(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::http::_SseState> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async(ctx, async move {

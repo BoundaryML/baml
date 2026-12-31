@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::fs::File {
     type Marker = crate::bindings::fs::File::Instance;
 }
@@ -28,7 +28,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_4_open(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -62,7 +62,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_6_exists(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -79,7 +79,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_6_remove(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -96,7 +96,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_4_size(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -113,7 +113,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_4_read(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -130,7 +130,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_12_write_ubytes(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -150,7 +150,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_9_read_udir(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -167,7 +167,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_5_mkdir(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -187,7 +187,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_11_remove_udir(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -204,7 +204,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_16_remove_udir_uall(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -221,7 +221,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_5_chmod(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -241,7 +241,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_7_symlink(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -261,7 +261,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_8_metadata(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -278,7 +278,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_6_rename(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -298,7 +298,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_12_canonicalize(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -315,7 +315,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_13_write_uatomic(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -335,7 +335,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_15_make_utemp_udir(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -352,7 +352,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_4_lock(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -386,7 +386,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_6__uread(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::fs::File> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -405,7 +405,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_7__ubytes(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::fs::File> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -421,7 +421,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_5_close(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::fs::File> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -437,7 +437,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_10_seek_ufrom(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::fs::File> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -462,7 +462,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_13__uwrite_usome(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::fs::File> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -482,7 +482,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_7__uflush(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::fs::File> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -498,7 +498,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_Lock_5_close(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::fs::Lock> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async(ctx, async move {

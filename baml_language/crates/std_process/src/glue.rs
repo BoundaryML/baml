@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::sys::_SubprocessState {
     type Marker = crate::bindings::sys::_SubprocessState::Instance;
 }
@@ -31,7 +31,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_5__urun(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
@@ -54,7 +54,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_7__ushell(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
@@ -74,7 +74,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_12__usubprocess(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
@@ -97,7 +97,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_sys_8_ReadPipe_5_close(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::sys::ReadPipe> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -114,7 +114,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_sys_8_ReadPipe_6__uread(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::sys::ReadPipe> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -136,7 +136,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_sys_9_WritePipe_5_close(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::sys::WritePipe> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -153,7 +153,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_sys_9_WritePipe_13__uwrite_usome(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::sys::WritePipe> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -175,7 +175,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_sys_9_WritePipe_7__uflush(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::sys::WritePipe> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -192,7 +192,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_sys_17__uSubprocessState_4_wait(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::sys::_SubprocessState> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -215,7 +215,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_sys_17__uSubprocessState_4_kill(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::sys::_SubprocessState> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -234,7 +234,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_sys_17__uSubprocessState_5_close(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::sys::_SubprocessState> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async(ctx, async move {

@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::hash::DefaultHasher {
     type Marker = crate::bindings::hash::DefaultHasher::Instance;
 }
@@ -25,7 +25,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_path_4_join(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -42,7 +42,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_path_6_parent(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -59,7 +59,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_path_12_is_uabsolute(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -76,7 +76,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_path_10__uabsolute(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -97,7 +97,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_Bigint_5_isqrt(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -117,7 +117,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_Bigint_3_pow(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let val_1 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
@@ -135,7 +135,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_Bigint_4_ilog(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -158,7 +158,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_Bigint_7_to_uint(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -178,7 +178,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_Bigint_5_parse(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -197,7 +197,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_Bigint_21__urandom_ubyte_ucount(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -220,7 +220,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_Bigint_19__urandom_uin_urange(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::BytesLease =
                 __glue::borrow_bytes(__glue::arg(argv, 0usize));
             let val_1 = unsafe {
@@ -347,7 +347,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_5_Float_5_parse(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -366,7 +366,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_3_Int_5_parse(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -385,7 +385,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_15_to_ulower_ucase(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -404,7 +404,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_15_to_uupper_ucase(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -423,7 +423,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_4_trim(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -442,7 +442,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_11_trim_ustart(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -461,7 +461,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_9_trim_uend(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -480,7 +480,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_8_includes(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let val_1: ::baml_native_rt::SmallStr =
@@ -501,7 +501,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_12_starts_uwith(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let val_1: ::baml_native_rt::SmallStr =
@@ -522,7 +522,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_10_ends_uwith(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let val_1: ::baml_native_rt::SmallStr =
@@ -543,7 +543,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_5_split(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let val_1: ::baml_native_rt::SmallStr =
@@ -564,7 +564,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_5_lines(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -583,7 +583,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_9_index_uof(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let val_1: ::baml_native_rt::SmallStr =
@@ -604,7 +604,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_15_last_uindex_uof(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let val_1: ::baml_native_rt::SmallStr =
@@ -625,7 +625,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_15_code_upoint_uat(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let val_1 = unsafe {
@@ -647,7 +647,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_18__ureplace_uliteral(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let val_1: ::baml_native_rt::SmallStr =
@@ -672,7 +672,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_23__ureplace_uall_uliteral(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let val_1: ::baml_native_rt::SmallStr =
@@ -697,7 +697,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_11_is_unumeric(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -716,7 +716,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_14_is_ualphabetic(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -735,7 +735,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_16_is_ualphanumeric(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -754,7 +754,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_13_is_uuppercase(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -773,7 +773,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_13_is_ulowercase(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -792,7 +792,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_14_is_uwhitespace(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -811,7 +811,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_11_is_ucontrol(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -830,7 +830,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_11_is_ugraphic(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -849,7 +849,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_9_is_uascii(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -868,7 +868,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_18_is_uascii_unumeric(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -887,7 +887,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_21_is_uascii_ualphabetic(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -906,7 +906,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_23_is_uascii_ualphanumeric(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -925,7 +925,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_20_is_uascii_uuppercase(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -944,7 +944,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_20_is_uascii_ulowercase(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -963,7 +963,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_21_is_uascii_uwhitespace(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -982,7 +982,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_18_is_uascii_ucontrol(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -1001,7 +1001,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_18_is_uascii_ugraphic(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -1020,7 +1020,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_14_is_uascii_uhex(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -1039,7 +1039,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_16_to_ucode_upoints(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -1058,7 +1058,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_18_from_ucode_upoints(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -1078,7 +1078,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_10_Uint8Array_9_from_uhex(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -1097,7 +1097,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_10_Uint8Array_7_to_uhex(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::BytesLease =
                 __glue::borrow_bytes(__glue::arg(argv, 0usize));
             let res = {
@@ -1116,7 +1116,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_10_Uint8Array_12_from_ubase64(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {
@@ -1135,7 +1135,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_10_Uint8Array_10_to_ubase64(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::BytesLease =
                 __glue::borrow_bytes(__glue::arg(argv, 0usize));
             let res = {
@@ -1154,7 +1154,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_hash_13_DefaultHasher_3_new(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let res =
                 <crate::hash::DefaultHasher as crate::bindings::hash::DefaultHasher::Rust>::new(
@@ -1173,7 +1173,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_hash_13_DefaultHasher_7__uwrite(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::hash::DefaultHasher> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -1195,7 +1195,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_hash_13_DefaultHasher_8__ufinish(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::hash::DefaultHasher> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));

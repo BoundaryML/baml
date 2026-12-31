@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::random::Xoshiro256PlusPlus {
     type Marker = crate::bindings::random::Xoshiro256PlusPlus::Instance;
 }
@@ -29,7 +29,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_random_8_ChaCha20_5__unew(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::random::ChaCha20 as crate::bindings::random::ChaCha20::Rust>::_new(
@@ -48,7 +48,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_random_8_ChaCha20_8__urandom(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::random::ChaCha20> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -69,7 +69,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_random_8_ChaCha20_13__urandom_uint(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::random::ChaCha20> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -89,7 +89,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_random_12_SystemRandom_8__urandom(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -112,7 +112,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_random_12_SystemRandom_13__urandom_ui
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -131,7 +131,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_random_18_Xoshiro256PlusPlus_5__unew(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::random::Xoshiro256PlusPlus as crate::bindings::random::Xoshiro256PlusPlus::Rust>::_new(
@@ -151,7 +151,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_random_18_Xoshiro256PlusPlus_8__urand
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::random::Xoshiro256PlusPlus> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -174,7 +174,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_random_18_Xoshiro256PlusPlus_13__uran
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::random::Xoshiro256PlusPlus> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));

@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_4_toml_5_Table_18__uto_ustring_uimpl(
     ctx: *mut BamlCtx,
@@ -23,7 +23,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_toml_5_Table_18__uto_ustring_uimpl(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::toml::Table::Rust>::_to_string_impl(
@@ -42,7 +42,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_toml_5_Table_5_parse(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::toml::Table::Rust>::parse(&mut gc, val_0);

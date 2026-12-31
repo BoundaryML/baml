@@ -1477,6 +1477,40 @@ function main_test() -> string throws never {
     assert_single_worker_yields("single_worker_preempt_calls", src);
 }
 
+/// A spawned task has a small stack, next to that of another task, so the Rust
+/// code of the standard library must not run on it.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn e2e_stdlib_rust_leaves_a_nearly_full_task_stack() {
+    let src = r#"
+// Recurses until the stack is full, and calls Rust in the last frame that fits.
+function parse_at_limit(text: string, n: int) -> string {
+    {
+        let r = parse_at_limit(text, n + 1);
+        `${r}`
+    } catch (_) {
+        baml.panics.StackOverflow => {
+            baml.yaml.parse(text);
+            `parsed at the limit: ${n > 100}`
+        }
+    }
+}
+
+function main_test() -> string {
+    let text = "[".repeat(120) + "1" + "]".repeat(120);
+    await spawn { parse_at_limit(text, 0) }
+}
+"#;
+    // With guard pages, leaving the stack is a crash, not silent corruption.
+    let envs = [("BAML_STACK_GUARD_PAGES", "1")];
+    for options in [O0_CHECKED, O2] {
+        assert_eq!(
+            compile_and_run_single(src, "main_test", &[], &envs, options),
+            "parsed at the limit: true"
+        );
+    }
+}
+
 /// Runs `main_test` of `src` on one worker, where a task that never yields stops
 /// all others.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
