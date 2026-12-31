@@ -2,7 +2,7 @@
 //! LIFO per-`OSWorker` parking, dual [`RunItem`] (`BexTask` + `NativeFutureTask`),
 //! per-`OSWorker` 4-ary timer heaps, null-default [`IoPollerOps`] capability
 //! vtable, cooperative `stack_limit = usize::MAX` preemption, direct-call `spawn`,
-//! stack-safe `baml_rt_async_await`, and `baml_rt_net_wait`.
+//! and stack-safe `baml_rt_async_await`.
 
 use std::{
     cell::{Cell, RefCell},
@@ -48,11 +48,10 @@ use crate::{
     },
     task::{
         ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, CHANNEL_WAIT_CLOSED,
-        CHANNEL_WAIT_OK, CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_CAP, NET_WAIT_CLOSED,
-        NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask,
-        PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
-        PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-        PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
+        CHANNEL_WAIT_OK, CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_CAP, NativeFutureHandle,
+        NativeFutureTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY,
+        PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE,
+        PARK_OP_FINALIZER_NEXT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
         RootCall, RootCallEnd, RunItem, TASK_DEAD, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING,
         TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow, pack_state_gen, unpack_task_handle,
     },
@@ -155,7 +154,7 @@ impl FinalizerState {
 }
 
 // ============================================================================
-// Null-Default Capability Plugin VTables (IoPollerOps, NetWaitOps, NativeAsyncOps)
+// Null-Default Capability Plugin VTables (IoPollerOps, NativeAsyncOps)
 // ============================================================================
 
 /// Callback invoked by [`IoPollerOps::poll_nonblocking`] / [`IoPollerOps::poll_blocking`]
@@ -167,13 +166,6 @@ pub type IoWakeCallbackFn = unsafe extern "C" fn(
     expected_gen: u32,
     owner_gate: *const c_void,
 );
-
-/// C-ABI function waking `(task, expected_gen)` via an opaque `SchedulerWakeGate`.
-pub type WakeGateWakeFn =
-    unsafe extern "C" fn(gate: *const c_void, task: *mut c_void, expected_gen: u32);
-
-/// C-ABI function dropping an owned reference to an opaque `SchedulerWakeGate`.
-pub type WakeGateDropFn = unsafe extern "C" fn(gate: *const c_void);
 
 /// Null-default capability vtable registered at runtime by
 /// `bex2_netpoll`. Pure-compute binaries never register an `IoPollerOps` and
@@ -208,29 +200,6 @@ pub struct IoPollerOps {
     pub has_waiters: unsafe extern "C" fn(state: *mut c_void) -> u8,
 }
 
-/// Null-default 2-function-pointer capability vtable registered by `bex2_netpoll`
-/// for naked [`crate::baml_rt_net_wait`] parking on `PollDescriptor`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct NetWaitOps {
-    /// Atomically arms `(task, task_gen, wake_gate)` on `poll_desc` (`mode`: `0` = read, `1` = write).
-    /// Takes ownership of one `Arc<SchedulerWakeGate>` ref in `wake_gate` (releasing it via
-    /// `gate_drop` if not armed or upon wake/cancel/close).
-    /// Returns `0` = armed (caller must park), `1` = already ready, `-1` = closed/error.
-    pub try_arm: unsafe extern "C" fn(
-        poll_desc: *mut c_void,
-        mode: u32,
-        task: *mut BexTask,
-        task_gen: u32,
-        wake_gate: *const c_void,
-        gate_wake: WakeGateWakeFn,
-        gate_drop: WakeGateDropFn,
-    ) -> i64,
-    /// Removes `(task, task_gen)` from `poll_desc` on cancellation or timeout.
-    pub cancel_wait:
-        unsafe extern "C" fn(poll_desc: *mut c_void, mode: u32, task: *mut BexTask, task_gen: u32),
-}
-
 /// Return codes shared with `bex2_runtime::native_abi` for `NativeAsyncOps::poll`.
 pub const NATIVE_ASYNC_DONE: u64 = 0;
 pub const NATIVE_ASYNC_WAIT: u64 = 1;
@@ -254,7 +223,6 @@ static GLOBAL_IO_POLLER_OPS: AtomicPtr<IoPollerOps> = AtomicPtr::new(ptr::null_m
 static GLOBAL_IO_POLLER_STATE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static GLOBAL_IO_POLLER_INIT_LOCK: Mutex<()> = Mutex::new(());
 
-static GLOBAL_NET_WAIT_OPS: AtomicPtr<NetWaitOps> = AtomicPtr::new(ptr::null_mut());
 static GLOBAL_NATIVE_ASYNC_OPS: AtomicPtr<NativeAsyncOps> = AtomicPtr::new(ptr::null_mut());
 
 /// Drops a pending `NativeAsyncOp` created by an inline-rejected async closure
@@ -356,23 +324,6 @@ pub fn current_scheduler() -> Option<*const BexScheduler> {
     CURRENT_WORKER_SLOT.with(|c| c.get().map(|(sched, _)| sched))
 }
 
-unsafe extern "C" fn c_wake_gate_wake(gate: *const c_void, task: *mut c_void, expected_gen: u32) {
-    if gate.is_null() || task.is_null() {
-        return;
-    }
-    // SAFETY: Caller holds a live `Arc<SchedulerWakeGate>` ref across this call.
-    let gate_ref = unsafe { &*gate.cast::<SchedulerWakeGate>() };
-    // SAFETY: `task` is a non-moving slab pointer owned by this gate's scheduler.
-    unsafe { gate_ref.wake_task(task.cast::<BexTask>(), expected_gen) };
-}
-
-unsafe extern "C" fn c_wake_gate_drop(gate: *const c_void) {
-    if !gate.is_null() {
-        // SAFETY: Consumes one `Arc<SchedulerWakeGate>` reference created by `Arc::into_raw`.
-        unsafe { drop(Arc::from_raw(gate.cast::<SchedulerWakeGate>())) };
-    }
-}
-
 /// Atomically gets or initializes the process-wide singleton `IoPollerOps` state so
 /// multiple `libstd_*.a` staticlibs share exactly ONE `BexNetPoller` instance.
 ///
@@ -402,16 +353,6 @@ pub unsafe fn get_or_init_io_poller(
         }
     }
     state
-}
-
-/// Registers the process-wide [`NetWaitOps`] hooks used by naked `baml_rt_net_wait`.
-///
-/// # Safety
-/// `ops` must remain valid for the lifetime of the process.
-pub unsafe fn register_net_wait_ops(ops: *const NetWaitOps) {
-    if !ops.is_null() {
-        GLOBAL_NET_WAIT_OPS.store(ops.cast_mut(), Ordering::Release);
-    }
 }
 
 /// Registers the process-wide [`NativeAsyncOps`] hooks used by naked `baml_rt_async_await`.
@@ -898,8 +839,6 @@ pub struct BexScheduler {
     /// Optional per-scheduler `IoPollerOps` override (falls back to process-wide `GLOBAL_IO_POLLER_OPS`).
     local_io_poller_ops: AtomicPtr<IoPollerOps>,
     local_io_poller_state: AtomicPtr<c_void>,
-    /// Optional per-scheduler `NetWaitOps` override (falls back to `GLOBAL_NET_WAIT_OPS`).
-    local_net_wait_ops: AtomicPtr<NetWaitOps>,
 
     shutdown: AtomicBool,
     /// Latched by [`Self::request_shutdown`] so an early shutdown signal is
@@ -916,12 +855,6 @@ pub struct BexScheduler {
 /// Embedder hook fired when a spawned task under an embedder call (`embedder_data != 0`)
 /// settles its future with an error: `(ctx, worker, call_id, future, error, context)`.
 pub type TaskFailedHook = unsafe fn(*const c_void, &mut OSWorker, u64, Value, Value, Value);
-
-#[inline]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-const fn net_wait_status_word(code: i64) -> usize {
-    code as usize
-}
 
 /// Public re-export alias preserving existing `Scheduler` API name.
 pub type Scheduler = BexScheduler;
@@ -1085,7 +1018,6 @@ impl BexScheduler {
             last_netpoll_ns: AtomicU64::new(0),
             local_io_poller_ops: AtomicPtr::new(ptr::null_mut()),
             local_io_poller_state: AtomicPtr::new(ptr::null_mut()),
-            local_net_wait_ops: AtomicPtr::new(ptr::null_mut()),
             shutdown: AtomicBool::new(false),
             #[cfg(not(target_family = "wasm"))]
             serve_shutdown: AtomicBool::new(false),
@@ -1180,15 +1112,6 @@ impl BexScheduler {
         self.on_io_poller_registered();
     }
 
-    /// Installs a per-scheduler [`NetWaitOps`] override (primarily for isolated tests).
-    ///
-    /// # Safety
-    /// `ops` must remain valid for the lifetime of this [`BexScheduler`].
-    pub unsafe fn set_local_net_wait_ops(&self, ops: *const NetWaitOps) {
-        self.local_net_wait_ops
-            .store(ops.cast_mut(), Ordering::Release);
-    }
-
     #[inline]
     fn active_io_poller(&self) -> Option<(&IoPollerOps, *mut c_void)> {
         let local_ops = self.local_io_poller_ops.load(Ordering::Acquire);
@@ -1202,21 +1125,6 @@ impl BexScheduler {
             let st = GLOBAL_IO_POLLER_STATE.load(Ordering::Acquire);
             // SAFETY: Registered `'static` process-wide `IoPollerOps`.
             return Some((unsafe { &*global_ops }, st));
-        }
-        None
-    }
-
-    #[inline]
-    fn active_net_wait_ops(&self) -> Option<&NetWaitOps> {
-        let local = self.local_net_wait_ops.load(Ordering::Acquire);
-        if !local.is_null() {
-            // SAFETY: Installed via `set_local_net_wait_ops` for scheduler lifetime.
-            return Some(unsafe { &*local });
-        }
-        let global = GLOBAL_NET_WAIT_OPS.load(Ordering::Acquire);
-        if !global.is_null() {
-            // SAFETY: Registered `'static` process-wide `NetWaitOps`.
-            return Some(unsafe { &*global });
         }
         None
     }
@@ -3201,48 +3109,6 @@ impl BexScheduler {
                     StepNext::YieldToScheduler => WaitResolution::ReParked,
                 }
             }
-            ActiveWait::NetWait {
-                poll_desc,
-                mode,
-                deadline_ns,
-                timer,
-                shielded,
-            } => {
-                let shielded = shielded && !abandoned;
-                if let Some(h) = timer {
-                    let _ = self.cancel_timer(h);
-                }
-                let task_gen = t.generation(Ordering::Acquire);
-                if abandoned || (!shielded && t.is_cancelled()) {
-                    if let Some(ops) = self.active_net_wait_ops() {
-                        // SAFETY: Registered `NetWaitOps::cancel_wait`.
-                        unsafe { (ops.cancel_wait)(poll_desc, mode, task, task_gen) };
-                    }
-                    Self::set_task_cancelled_exception(worker, task);
-                    return WaitResolution::Resume;
-                }
-                if deadline_ns != 0 && deadline_ns != u64::MAX && monotonic_now_ns() >= deadline_ns
-                {
-                    if let Some(ops) = self.active_net_wait_ops() {
-                        // SAFETY: Registered `NetWaitOps::cancel_wait`.
-                        unsafe { (ops.cancel_wait)(poll_desc, mode, task, task_gen) };
-                    }
-                    // SAFETY: `task` has a valid `SwitchFrame`.
-                    unsafe {
-                        t.set_switch_frame_raw_result(net_wait_status_word(NET_WAIT_TIMED_OUT), 0);
-                    }
-                    return WaitResolution::Resume;
-                }
-                // Woken by `bex2_netpoll` (or spurious wakeup): clear any stale waiter
-                // registration and resume so `std_net` retries the non-blocking syscall.
-                if let Some(ops) = self.active_net_wait_ops() {
-                    // SAFETY: Registered `NetWaitOps::cancel_wait`.
-                    unsafe { (ops.cancel_wait)(poll_desc, mode, task, task_gen) };
-                }
-                // SAFETY: `task` has a valid `SwitchFrame`.
-                unsafe { t.set_switch_frame_raw_result(net_wait_status_word(NET_WAIT_READY), 0) };
-                WaitResolution::Resume
-            }
             ActiveWait::AtomicLock { ticket, shielded } => {
                 let shielded = shielded && !abandoned;
                 if self.atomic_locks.is_granted(&ticket) {
@@ -3455,7 +3321,6 @@ impl BexScheduler {
             PARK_OP_AWAIT_ANY => self.handle_await_any(slot, worker, task),
             PARK_OP_SLEEP => self.handle_sleep(slot, worker, task),
             PARK_OP_ASYNC_AWAIT => self.handle_async_await(slot, worker, task),
-            PARK_OP_NET_WAIT => self.handle_net_wait(slot, worker, task),
             PARK_OP_YIELD => {
                 // SAFETY: Exclusive ownership of `task`.
                 let t = unsafe { &mut *task };
@@ -4276,104 +4141,6 @@ impl BexScheduler {
                     }
                     // Concurrent wakeup raced with `commit_park`: reclaim `ActiveWait` and re-poll!
                     t.active_wait = ActiveWait::None;
-                }
-            }
-        }
-    }
-
-    /// Naked `PARK_OP_NET_WAIT`: arms `(task, task_gen)` on `bex2_netpoll`'s `PollDescriptor`
-    /// (with optional deadline timer) and parks on `scheduler_sp`.
-    fn handle_net_wait(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-    ) -> StepNext {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let poll_desc = t.park_arg as *mut c_void;
-        let (mode, shielded) = backend::unpack_net_wait_extra(t.park_extra);
-        let shielded = shielded || t.shielded_depth > 0;
-        let deadline_ns = t.park_deadline_ns;
-        t.park_arg = 0;
-        t.park_extra = 0;
-        t.park_deadline_ns = 0;
-
-        if !shielded && t.is_cancelled() {
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-        if deadline_ns != 0 && deadline_ns != u64::MAX && monotonic_now_ns() >= deadline_ns {
-            unsafe { t.set_switch_frame_raw_result(net_wait_status_word(NET_WAIT_TIMED_OUT), 0) };
-            return StepNext::ContinueSameTask;
-        }
-        let Some(ops) = self.active_net_wait_ops() else {
-            unsafe { t.set_switch_frame_raw_result(net_wait_status_word(NET_WAIT_CLOSED), 0) };
-            return StepNext::ContinueSameTask;
-        };
-
-        let task_gen = t.generation(Ordering::Acquire);
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-
-        let wake_gate_raw = Arc::into_raw(self.wake_gate()).cast::<c_void>();
-        // SAFETY: Registered `NetWaitOps::try_arm` takes ownership of `wake_gate_raw`
-        // and releases it via `c_wake_gate_drop` (whether armed, ready, or closed).
-        let arm_rc = unsafe {
-            (ops.try_arm)(
-                poll_desc,
-                mode,
-                task,
-                task_gen,
-                wake_gate_raw,
-                c_wake_gate_wake,
-                c_wake_gate_drop,
-            )
-        };
-        if arm_rc > 0 {
-            // Already ready (`READY_BIT` consumed)!
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            unsafe { t.set_switch_frame_raw_result(net_wait_status_word(NET_WAIT_READY), 0) };
-            return StepNext::ContinueSameTask;
-        }
-        if arm_rc < 0 {
-            // Descriptor closed or errored.
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            unsafe { t.set_switch_frame_raw_result(net_wait_status_word(NET_WAIT_CLOSED), 0) };
-            return StepNext::ContinueSameTask;
-        }
-
-        let timer = if deadline_ns != 0 && deadline_ns != u64::MAX {
-            Some(self.arm_timer_for_task(slot, deadline_ns, task, task_gen))
-        } else {
-            None
-        };
-
-        t.active_wait = ActiveWait::NetWait {
-            poll_desc,
-            mode,
-            deadline_ns,
-            timer,
-            shielded,
-        };
-        if (!shielded && t.is_cancelled())
-            || (deadline_ns != 0 && deadline_ns != u64::MAX && monotonic_now_ns() >= deadline_ns)
-        {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            return match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
-            };
-        }
-
-        if self.commit_park(task) {
-            StepNext::YieldToScheduler
-        } else {
-            match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
                 }
             }
         }

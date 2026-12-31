@@ -116,12 +116,6 @@ pub(super) fn init_finalizer_stack(task: &mut BexTask, stack: BexTaskStack) {
     );
 }
 
-#[inline]
-#[allow(clippy::cast_possible_truncation)]
-pub(super) const fn unpack_net_wait_extra(extra: usize) -> (u32, bool) {
-    ((extra & 0xFFFF_FFFF) as u32, (extra >> 32) != 0)
-}
-
 pub(super) struct LocalCacheExtra {
     pub(super) poll_tick: u64,
     rng_state: u64,

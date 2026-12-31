@@ -25,9 +25,8 @@ use bex2_heap_types::{
     RustPayloadVTable, StartedCall, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
 };
 use bex2_scheduler::{
-    BexTask, IoPollerOps, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate,
-    future_mark_observed, future_status, get_or_init_io_poller, register_native_async_ops,
-    register_net_wait_ops,
+    BexTask, IoPollerOps, NativeAsyncOps, Scheduler, SchedulerWakeGate, future_mark_observed,
+    future_status, get_or_init_io_poller, register_native_async_ops,
 };
 
 use crate::static_materialize::{
@@ -1506,7 +1505,7 @@ pub unsafe extern "C" fn baml_native_rt_task_is_cancelled(worker: *mut OSWorker)
 }
 
 // ============================================================================
-// Process-Wide Singleton IoPollerOps & NetWaitOps Hooks (Shared Across Staticlibs)
+// Process-Wide Singleton IoPollerOps Hooks (Shared Across Staticlibs)
 // ============================================================================
 
 /// Atomically returns the existing singleton `IoPollerOps` state or initializes it
@@ -1518,13 +1517,6 @@ pub unsafe extern "C" fn baml_rt_io_poller_get_or_init(
 ) -> *mut c_void {
     // SAFETY: Caller guarantees `init_fn` returns a valid singleton state and `ops` is `'static`.
     unsafe { get_or_init_io_poller(init_fn, ops) }
-}
-
-/// Registers the process-wide [`NetWaitOps`] hooks used by naked `baml_rt_net_wait`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_register_net_wait_ops(ops: *const NetWaitOps) {
-    // SAFETY: Caller guarantees `ops` is `'static`.
-    unsafe { register_net_wait_ops(ops) };
 }
 
 /// A process-wide opaque pointer initialized at most once.

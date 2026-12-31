@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-use bex2_netpoll::{Interest, OwnedPollHandle, PollDescriptor, PollMode};
+use bex2_netpoll::{Interest, OwnedPollHandle, PollMode};
 use futures::future::{Either, select};
 #[cfg(feature = "hyper")]
 use hyper::rt::{Read, ReadBufCursor, Write};
@@ -568,12 +568,6 @@ impl AsyncTcpStream {
                 inner: Arc::clone(&self.inner),
             },
         )
-    }
-
-    /// Returns the underlying non-moving [`PollDescriptor`] pointer (for `std_net` `baml_rt_net_wait`).
-    #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.inner.handle.poll_desc()
     }
 
     /// Returns `true` if this stream's descriptor has been closed.
@@ -1332,12 +1326,6 @@ impl AsyncTcpListener {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Returns the underlying non-moving [`PollDescriptor`] pointer.
-    #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.inner.handle.poll_desc()
-    }
-
     /// Returns `true` if this listener's descriptor has been closed.
     #[inline]
     pub fn is_closed(&self) -> bool {
@@ -1539,12 +1527,6 @@ impl AsyncUdpSocket {
     #[cfg(windows)]
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
-    /// Returns the underlying non-moving [`PollDescriptor`] pointer.
-    #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.inner.handle.poll_desc()
     }
 
     /// Returns `true` if this UDP socket's descriptor has been closed.

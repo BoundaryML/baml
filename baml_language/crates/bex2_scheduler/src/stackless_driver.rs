@@ -142,11 +142,6 @@ pub(super) fn init_finalizer_stack(task: &mut BexTask, stack: BexTaskStack) {
     task.init_stack(stack);
 }
 
-#[inline]
-pub(super) fn unpack_net_wait_extra(extra: usize) -> (u32, bool) {
-    crate::stackless::unpack_net_wait_extra(extra)
-}
-
 /// Zero-sized per-worker local-cache extension (stackless uses one worker and no work-stealing RNG).
 pub(super) struct LocalCacheExtra;
 
