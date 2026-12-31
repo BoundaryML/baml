@@ -108,7 +108,9 @@ batches! {
 
     /// Programs that link the full codec by themselves: they have custom JSON
     /// hooks, or use library types that do, such as those of `baml.fs`.
-    host: WASM_FULL { archives, files, json_hooks, network, process_io, type_values }
+    host: WASM_FULL {
+        archives, files, json_hooks, network, process_io, type_values, unix_paths, zones_and_clocks,
+    }
 }
 
 /// Batches of the programs in `tests/parity/saved_output/`. Each has one

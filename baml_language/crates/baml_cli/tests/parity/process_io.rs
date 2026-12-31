@@ -1,12 +1,25 @@
 //! Environment variables, standard input, URLs, times and random numbers.
 
-use crate::{Program, WASM, json, prints, throws};
+use crate::{Program, json, prints};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
 function env(name: string) -> string { baml.env.get(name) ?? "unset" }
 function has_env(name: string) -> bool { baml.env.get(name) != null }
 function ask() -> string { baml.io.input(null) }
+function ask_six() -> string {
+    let lines = "";
+    for (let i in [1, 2, 3, 4, 5, 6]) { lines += `[${baml.io.input(null)}]`; }
+    lines
+}
+function ask_at_once() -> string {
+    let a = spawn { baml.io.input(null) };
+    let b = spawn { baml.io.input(null) };
+    let first = await a;
+    let second = await b;
+    // The two reads may start in either order.
+    if (first < second) { `${first}|${second}` } else { `${second}|${first}` }
+}
 
 function file_url(path: string) -> string { baml.url.from_file_path(path).as_str() }
 function url_path(url: string) -> string { baml.url.parse(url).to_file_path() }
@@ -19,34 +32,19 @@ function to_zone(s: string, zone: string) -> int {
     rows: &[
         json!("env", r#"{"name":"PARITY_VALUE"}"#, prints("é=1")).env(&[("PARITY_VALUE", "é=1")]),
         json!("env", r#"{"name":"PARITY_VALUE"}"#, prints("unset")),
-        json!("ask", "{}", prints("one")).stdin("one\ntwo\n").known(
-            WASM,
-            throws("HostUnavailable"),
-            "does not read stdin under Node",
-        ),
-        json!("has_env", r#"{"name":"TZ"}"#, prints("false")).known(
-            WASM,
-            prints("true"),
-            "sets `TZ` to the host's time zone",
-        ),
+        json!("ask", "{}", prints("one")).stdin("one\ntwo\n"),
+        json!("ask_six", "{}", prints("[a\r][b][][c d][é][]")).stdin("a\r\r\nb\n\nc d\r\né"),
+        json!("ask_six", "{}", prints("[][][][][][]")),
+        json!("ask_at_once", "{}", prints("one|two")).stdin("one\ntwo\n"),
+        json!("env", r#"{"name":"TZ"}"#, prints("unset")),
+        json!("has_env", r#"{"name":"TZ"}"#, prints("false")),
         json!(
             "file_url",
             r#"{"path":"/a b/c"}"#,
             prints("file:///a%20b/c")
         )
-        .on_unix()
-        .known(
-            WASM,
-            throws("file-path conversion is not supported"),
-            "does not convert file paths",
-        ),
-        json!("url_path", r#"{"url":"file:///a%20b"}"#, prints("/a b"))
-            .on_unix()
-            .known(
-                WASM,
-                throws("file-path conversion is not supported"),
-                "does not convert file paths",
-            ),
+        .on_unix(),
+        json!("url_path", r#"{"url":"file:///a%20b"}"#, prints("/a b")).on_unix(),
         json!(
             "to_zone",
             r#"{"s":"2026-07-01T00:00:00Z","zone":"America/New_York"}"#,

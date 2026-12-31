@@ -140,7 +140,7 @@ class PlainDateTime {
     /// With a `TimeZoneOffset` the conversion is exact arithmetic: a fixed
     /// offset has no transitions, every civil reading maps to exactly one
     /// instant, and none of the failures below can arise. With an IANA
-    /// identifier it is a lookup in the host's timezone database, and that
+    /// identifier it is a lookup in BAML's timezone data, and that
     /// mapping is not total — a spring-forward transition leaves a *gap* of
     /// readings that never happened, and a fall-back transition leaves an
     /// *overlap* of readings that happened twice. `disambiguation` decides what
@@ -164,19 +164,12 @@ class PlainDateTime {
     ///
     /// # Throws
     ///
-    /// - `baml.time.UnknownTimezoneError` if `timezone` is a string the host's
-    ///   timezone database does not know.
+    /// - `baml.time.UnknownTimezoneError` if `timezone` is a string that is not
+    ///   in BAML's timezone data.
     /// - `baml.time.AmbiguousTimeError` if `disambiguation` is `"reject"` and
     ///   the reading falls in a gap or an overlap.
-    /// - `baml.errors.Io` if the host's timezone database fails to resolve the
-    ///   reading, including when the civil value is outside the year range the
-    ///   host can represent.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.HostUnavailable` if the host has no timezone database at
-    ///   all. An unknown identifier is an error because the caller chose the
-    ///   identifier; a missing database is a property of the platform.
+    /// - `baml.errors.Io` if the timezone data fails to resolve the reading,
+    ///   including when the civil value is outside the supported year range.
     function to_zoned(
         self,
         timezone: TimeZoneOffset | string,

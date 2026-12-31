@@ -448,7 +448,12 @@ export const DEFAULT_INITIAL_HEAP_BYTES = 512 * 1024;
  * so instances fit comfortably within a 128 MiB Workers isolate.
  */
 export async function instantiate(env = {}, options = {}) {
-  const mergedEnv = { ...extractStringEnv(env), ...(options.env ?? {}) };
+  const own = extractStringEnv(env);
+  const extra = options.env;
+  const mergedEnv =
+    typeof extra === "function"
+      ? (key) => extra(key) ?? (Object.hasOwn(own, key) ? own[key] : undefined)
+      : { ...own, ...(extra ?? {}) };
   return BamlRuntime.instantiate(options.module ?? wasmModule, {
     maxHeapBytes: DEFAULT_MAX_HEAP_BYTES,
     initialHeapBytes: DEFAULT_INITIAL_HEAP_BYTES,
