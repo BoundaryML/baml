@@ -96,4 +96,4 @@ def duty(m, kill, secs=35):
 def main(args=()):
     todo = args or CONCURRENT + [d for d in DUTY if d != 'own-shares']; n = 0          # a dead name stays dead, so sharing it harms nobody
     for x in todo: n += one(x) if x in RULES else duty(x, DUTY[x]); sys.stdout.flush()
-    print(f'{n} of {len(todo)} shown necessary')
+    print(f'{n} of {len(todo)} shown necessary'); return n < len(todo)
