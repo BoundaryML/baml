@@ -287,7 +287,8 @@ impl RealizedTy {
     /// tagged/tagless heads.
     #[must_use]
     pub fn strict_eq(&self, other: &Self) -> bool {
-        self.eq_with_head_mode(other, true)
+        let mut memo = CmpMemo::default();
+        self.eq_with_head_mode(other, true, &mut memo)
     }
 
     /// Exact, symmetric structural equivalence between two `RealizedTy` values.
@@ -302,15 +303,39 @@ impl RealizedTy {
     ///   order-independent bipartite matching.
     #[must_use]
     pub fn exact_eq(&self, other: &Self) -> bool {
-        self.eq_with_head_mode(other, false)
+        let mut memo = CmpMemo::default();
+        self.eq_with_head_mode(other, false, &mut memo)
     }
 
-    fn eq_with_head_mode(&self, other: &Self, strict_heads: bool) -> bool {
+    fn eq_with_head_mode(&self, other: &Self, strict_heads: bool, memo: &mut CmpMemo) -> bool {
+        if std::ptr::eq(self, other) {
+            return true;
+        }
+        let mode = u8::from(strict_heads);
+        let key = (
+            std::ptr::from_ref(self) as usize,
+            std::ptr::from_ref(other) as usize,
+            mode,
+        );
+        if let Some(&cached) = memo.0.get(&key) {
+            return cached;
+        }
+        let result = self.eq_with_head_mode_uncached(other, strict_heads, memo);
+        memo.0.insert(key, result);
+        result
+    }
+
+    fn eq_with_head_mode_uncached(
+        &self,
+        other: &Self,
+        strict_heads: bool,
+        memo: &mut CmpMemo,
+    ) -> bool {
         let head_eq = |a: &WireHead, b: &WireHead| -> bool {
             if strict_heads { a == b } else { a.matches(b) }
         };
         if matches!(self, RealizedTy::Union(_)) || matches!(other, RealizedTy::Union(_)) {
-            return match_union_sets_eq(self, other, strict_heads);
+            return match_union_sets_eq(self, other, strict_heads, memo);
         }
         match (self, other) {
             (RealizedTy::Int, RealizedTy::Int)
@@ -332,7 +357,7 @@ impl RealizedTy {
                     && args_a
                         .iter()
                         .zip(args_b.iter())
-                        .all(|(a, b)| a.eq_with_head_mode(b, strict_heads))
+                        .all(|(a, b)| a.eq_with_head_mode(b, strict_heads, memo))
             }
             (RealizedTy::Interface(ha, ga, aa), RealizedTy::Interface(hb, gb, ab)) => {
                 head_eq(ha, hb)
@@ -340,9 +365,9 @@ impl RealizedTy {
                     && ga
                         .iter()
                         .zip(gb.iter())
-                        .all(|(a, b)| a.eq_with_head_mode(b, strict_heads))
+                        .all(|(a, b)| a.eq_with_head_mode(b, strict_heads, memo))
                     && bipartite_perfect_match(aa, ab, |(na, ta), (nb, tb)| {
-                        na == nb && ta.eq_with_head_mode(tb, strict_heads)
+                        na == nb && ta.eq_with_head_mode(tb, strict_heads, memo)
                     })
             }
             (RealizedTy::Enum(ha), RealizedTy::Enum(hb))
@@ -350,9 +375,12 @@ impl RealizedTy {
             (RealizedTy::EnumVariant(ha, va), RealizedTy::EnumVariant(hb, vb)) => {
                 head_eq(ha, hb) && va == vb
             }
-            (RealizedTy::List(a), RealizedTy::List(b)) => a.eq_with_head_mode(b, strict_heads),
+            (RealizedTy::List(a), RealizedTy::List(b)) => {
+                a.eq_with_head_mode(b, strict_heads, memo)
+            }
             (RealizedTy::Map { key: ka, value: va }, RealizedTy::Map { key: kb, value: vb }) => {
-                ka.eq_with_head_mode(kb, strict_heads) && va.eq_with_head_mode(vb, strict_heads)
+                ka.eq_with_head_mode(kb, strict_heads, memo)
+                    && va.eq_with_head_mode(vb, strict_heads, memo)
             }
             (
                 RealizedTy::Function {
@@ -366,19 +394,20 @@ impl RealizedTy {
                     throws: tb,
                 },
             ) => {
-                match_function_params(pa, pb, false, strict_heads)
-                    && ra.eq_with_head_mode(rb, strict_heads)
-                    && ta.eq_with_head_mode(tb, strict_heads)
+                match_function_params(pa, pb, false, strict_heads, memo)
+                    && ra.eq_with_head_mode(rb, strict_heads, memo)
+                    && ta.eq_with_head_mode(tb, strict_heads, memo)
             }
             (RealizedTy::Future(va, ta), RealizedTy::Future(vb, tb)) => {
-                va.eq_with_head_mode(vb, strict_heads) && ta.eq_with_head_mode(tb, strict_heads)
+                va.eq_with_head_mode(vb, strict_heads, memo)
+                    && ta.eq_with_head_mode(tb, strict_heads, memo)
             }
             (RealizedTy::Tuple(ea), RealizedTy::Tuple(eb)) => {
                 ea.len() == eb.len()
                     && ea
                         .iter()
                         .zip(eb.iter())
-                        .all(|(a, b)| a.eq_with_head_mode(b, strict_heads))
+                        .all(|(a, b)| a.eq_with_head_mode(b, strict_heads, memo))
             }
             _ => false,
         }
@@ -399,8 +428,30 @@ impl RealizedTy {
     /// - Containers (`List`, `Map`, `Tuple`, generic `Class`) use exact
     ///   structural invariance (`H8`).
     pub fn matches_expected(&self, expected: &Self) -> bool {
+        let mut memo = CmpMemo::default();
+        self.matches_expected_memo(expected, &mut memo)
+    }
+
+    fn matches_expected_memo(&self, expected: &Self, memo: &mut CmpMemo) -> bool {
+        if std::ptr::eq(self, expected) {
+            return true;
+        }
+        let key = (
+            std::ptr::from_ref(self) as usize,
+            std::ptr::from_ref(expected) as usize,
+            2u8,
+        );
+        if let Some(&cached) = memo.0.get(&key) {
+            return cached;
+        }
+        let result = self.matches_expected_uncached(expected, memo);
+        memo.0.insert(key, result);
+        result
+    }
+
+    fn matches_expected_uncached(&self, expected: &Self, memo: &mut CmpMemo) -> bool {
         if matches!(self, RealizedTy::Union(_)) || matches!(expected, RealizedTy::Union(_)) {
-            return match_union_sets(self, expected);
+            return match_union_sets(self, expected, memo);
         }
         match (self, expected) {
             (RealizedTy::Int, RealizedTy::Int)
@@ -422,14 +473,17 @@ impl RealizedTy {
                     && args_a
                         .iter()
                         .zip(args_b.iter())
-                        .all(|(a, b)| a.matches_expected(b))
+                        .all(|(a, b)| a.matches_expected_memo(b, memo))
             }
             (RealizedTy::Interface(ha, ga, aa), RealizedTy::Interface(hb, gb, ab)) => {
                 ha.matches(hb)
                     && ga.len() == gb.len()
-                    && ga.iter().zip(gb.iter()).all(|(a, b)| a.matches_expected(b))
+                    && ga
+                        .iter()
+                        .zip(gb.iter())
+                        .all(|(a, b)| a.matches_expected_memo(b, memo))
                     && bipartite_perfect_match(aa, ab, |(na, ta), (nb, tb)| {
-                        na == nb && ta.matches_expected(tb)
+                        na == nb && ta.matches_expected_memo(tb, memo)
                     })
             }
             (RealizedTy::Enum(ha), RealizedTy::Enum(hb))
@@ -437,9 +491,9 @@ impl RealizedTy {
             (RealizedTy::EnumVariant(ha, va), RealizedTy::EnumVariant(hb, vb)) => {
                 ha.matches(hb) && va == vb
             }
-            (RealizedTy::List(a), RealizedTy::List(b)) => a.matches_expected(b),
+            (RealizedTy::List(a), RealizedTy::List(b)) => a.matches_expected_memo(b, memo),
             (RealizedTy::Map { key: ka, value: va }, RealizedTy::Map { key: kb, value: vb }) => {
-                ka.matches_expected(kb) && va.matches_expected(vb)
+                ka.matches_expected_memo(kb, memo) && va.matches_expected_memo(vb, memo)
             }
             (
                 RealizedTy::Function {
@@ -453,16 +507,22 @@ impl RealizedTy {
                     throws: tb,
                 },
             ) => {
-                match_function_params(pa, pb, true, false)
-                    && ra.matches_expected(rb)
-                    && (matches!(tb.as_ref(), RealizedTy::Unknown) || ta.matches_expected(tb))
+                match_function_params(pa, pb, true, false, memo)
+                    && ra.matches_expected_memo(rb, memo)
+                    && (matches!(tb.as_ref(), RealizedTy::Unknown)
+                        || ta.matches_expected_memo(tb, memo))
             }
             (RealizedTy::Future(va, ta), RealizedTy::Future(vb, tb)) => {
-                va.matches_expected(vb)
-                    && (matches!(tb.as_ref(), RealizedTy::Unknown) || ta.matches_expected(tb))
+                va.matches_expected_memo(vb, memo)
+                    && (matches!(tb.as_ref(), RealizedTy::Unknown)
+                        || ta.matches_expected_memo(tb, memo))
             }
             (RealizedTy::Tuple(ea), RealizedTy::Tuple(eb)) => {
-                ea.len() == eb.len() && ea.iter().zip(eb.iter()).all(|(a, b)| a.matches_expected(b))
+                ea.len() == eb.len()
+                    && ea
+                        .iter()
+                        .zip(eb.iter())
+                        .all(|(a, b)| a.matches_expected_memo(b, memo))
             }
             _ => false,
         }
@@ -497,6 +557,11 @@ impl RealizedTy {
     }
 }
 
+/// Per-comparison memoization table caching `(lhs_ptr, rhs_ptr, mode) -> bool`
+/// so two-pass union matching and collapse never re-evaluate any pair twice.
+#[derive(Default)]
+struct CmpMemo(std::collections::HashMap<(usize, usize, u8), bool>);
+
 /// Compare function parameters: required parameters are matched positionally
 /// (ignoring their names), while optional parameters are matched by name
 /// independently of declaration order. When `directional` is true, an expected
@@ -508,6 +573,7 @@ fn match_function_params(
     pb: &[FunctionParamTy],
     directional: bool,
     strict_heads: bool,
+    memo: &mut CmpMemo,
 ) -> bool {
     if pa.len() != pb.len() {
         return false;
@@ -525,9 +591,9 @@ fn match_function_params(
     }
     let req_ok = req_a.iter().zip(req_b.iter()).all(|(a, b)| {
         if directional {
-            a.ty.matches_expected(&b.ty)
+            a.ty.matches_expected_memo(&b.ty, memo)
         } else {
-            a.ty.eq_with_head_mode(&b.ty, strict_heads)
+            a.ty.eq_with_head_mode(&b.ty, strict_heads, memo)
         }
     });
     if !req_ok {
@@ -543,9 +609,9 @@ fn match_function_params(
         .collect();
     bipartite_perfect_match(&opt_a, &opt_b, |a, b| {
         if directional {
-            (b.name.is_none() || a.name == b.name) && a.ty.matches_expected(&b.ty)
+            (b.name.is_none() || a.name == b.name) && a.ty.matches_expected_memo(&b.ty, memo)
         } else {
-            a.name == b.name && a.ty.eq_with_head_mode(&b.ty, strict_heads)
+            a.name == b.name && a.ty.eq_with_head_mode(&b.ty, strict_heads, memo)
         }
     })
 }
@@ -558,15 +624,22 @@ fn is_string_key_ty(ty: &RealizedTy) -> bool {
     }
 }
 
-fn flatten_union_members<'a>(ty: &'a RealizedTy, out: &mut Vec<&'a RealizedTy>) {
+fn flatten_union_members<'a>(
+    ty: &'a RealizedTy,
+    out: &mut Vec<&'a RealizedTy>,
+    memo: &mut CmpMemo,
+) {
     match ty {
         RealizedTy::Union(members) => {
             for m in members {
-                flatten_union_members(m, out);
+                flatten_union_members(m, out, memo);
             }
         }
         other => {
-            if !out.iter().any(|existing| existing.strict_eq(other)) {
+            if !out
+                .iter()
+                .any(|existing| existing.eq_with_head_mode(other, true, memo))
+            {
                 out.push(other);
             }
         }
@@ -575,27 +648,20 @@ fn flatten_union_members<'a>(ty: &'a RealizedTy, out: &mut Vec<&'a RealizedTy>) 
 
 /// Returns whether a 1:1 matching exists between `left` and `right` under
 /// `can_match` using Kuhn's bipartite augmenting-path algorithm.
-fn bipartite_perfect_match<L, R, F>(left: &[L], right: &[R], can_match: F) -> bool
+fn bipartite_perfect_match<L, R, F>(left: &[L], right: &[R], mut can_match: F) -> bool
 where
-    F: Fn(&L, &R) -> bool,
+    F: FnMut(&L, &R) -> bool,
 {
-    fn augment<L, R, F>(
+    fn augment(
         u: usize,
-        left: &[L],
-        right: &[R],
-        can_match: &F,
+        adj: &[Vec<usize>],
         visited: &mut [bool],
         match_right: &mut [Option<usize>],
-    ) -> bool
-    where
-        F: Fn(&L, &R) -> bool,
-    {
-        for v in 0..right.len() {
-            if !visited[v] && can_match(&left[u], &right[v]) {
+    ) -> bool {
+        for &v in &adj[u] {
+            if !visited[v] {
                 visited[v] = true;
-                if match_right[v]
-                    .is_none_or(|prev| augment(prev, left, right, can_match, visited, match_right))
-                {
+                if match_right[v].is_none_or(|prev| augment(prev, adj, visited, match_right)) {
                     match_right[v] = Some(u);
                     return true;
                 }
@@ -608,10 +674,26 @@ where
     if n != right.len() {
         return false;
     }
+    if n == 0 {
+        return true;
+    }
+    let mut adj: Vec<Vec<usize>> = Vec::with_capacity(n);
+    for l in left {
+        let mut row = Vec::new();
+        for (v, r) in right.iter().enumerate() {
+            if can_match(l, r) {
+                row.push(v);
+            }
+        }
+        if row.is_empty() {
+            return false;
+        }
+        adj.push(row);
+    }
     let mut match_right: Vec<Option<usize>> = vec![None; n];
     for u in 0..n {
         let mut visited = vec![false; n];
-        if !augment(u, left, right, &can_match, &mut visited, &mut match_right) {
+        if !augment(u, &adj, &mut visited, &mut match_right) {
             return false;
         }
     }
@@ -662,23 +744,24 @@ fn head_specificity(ty: &RealizedTy) -> usize {
 /// (e.g. `Class(id=1, "Foo") | Class("Foo")` compares equal to `Class(id=1, "Foo")`),
 /// while keeping ambiguous tagless heads that collide with multiple conflicting
 /// concrete heads.
-fn collapse_redundant_for_loose_cmp(members: &mut Vec<&RealizedTy>) {
+fn collapse_redundant_for_loose_cmp(members: &mut Vec<&RealizedTy>, memo: &mut CmpMemo) {
     if members.len() <= 1 {
         return;
     }
     let specs: Vec<usize> = members.iter().map(|m| head_specificity(m)).collect();
-    let keep: Vec<bool> = members
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            let more_specific_matches = members
-                .iter()
-                .enumerate()
-                .filter(|&(j, other)| j != i && specs[j] > specs[i] && other.exact_eq(m))
-                .count();
-            more_specific_matches != 1
-        })
-        .collect();
+    let mut keep = vec![true; members.len()];
+    for i in 0..members.len() {
+        let mut more_specific_matches = 0;
+        for j in 0..members.len() {
+            if j != i
+                && specs[j] > specs[i]
+                && members[j].eq_with_head_mode(members[i], false, memo)
+            {
+                more_specific_matches += 1;
+            }
+        }
+        keep[i] = more_specific_matches != 1;
+    }
     let mut idx = 0;
     members.retain(|_| {
         let k = keep[idx];
@@ -687,13 +770,18 @@ fn collapse_redundant_for_loose_cmp(members: &mut Vec<&RealizedTy>) {
     });
 }
 
-fn match_union_sets_eq(lhs: &RealizedTy, rhs: &RealizedTy, strict_heads: bool) -> bool {
+fn match_union_sets_eq(
+    lhs: &RealizedTy,
+    rhs: &RealizedTy,
+    strict_heads: bool,
+    memo: &mut CmpMemo,
+) -> bool {
     let mut a_members = Vec::new();
     let mut b_members = Vec::new();
-    flatten_union_members(lhs, &mut a_members);
-    flatten_union_members(rhs, &mut b_members);
+    flatten_union_members(lhs, &mut a_members, memo);
+    flatten_union_members(rhs, &mut b_members, memo);
     if bipartite_perfect_match(&a_members, &b_members, |a, b| {
-        a.eq_with_head_mode(b, strict_heads)
+        a.eq_with_head_mode(b, strict_heads, memo)
     }) {
         return true;
     }
@@ -701,29 +789,35 @@ fn match_union_sets_eq(lhs: &RealizedTy, rhs: &RealizedTy, strict_heads: bool) -
         return false;
     }
     let (orig_a, orig_b) = (a_members.len(), b_members.len());
-    collapse_redundant_for_loose_cmp(&mut a_members);
-    collapse_redundant_for_loose_cmp(&mut b_members);
+    collapse_redundant_for_loose_cmp(&mut a_members, memo);
+    collapse_redundant_for_loose_cmp(&mut b_members, memo);
     if a_members.len() == orig_a && b_members.len() == orig_b {
         return false;
     }
-    bipartite_perfect_match(&a_members, &b_members, |a, b| a.eq_with_head_mode(b, false))
+    bipartite_perfect_match(&a_members, &b_members, |a, b| {
+        a.eq_with_head_mode(b, false, memo)
+    })
 }
 
-fn match_union_sets(actual: &RealizedTy, expected: &RealizedTy) -> bool {
+fn match_union_sets(actual: &RealizedTy, expected: &RealizedTy, memo: &mut CmpMemo) -> bool {
     let mut a_members = Vec::new();
     let mut b_members = Vec::new();
-    flatten_union_members(actual, &mut a_members);
-    flatten_union_members(expected, &mut b_members);
-    if bipartite_perfect_match(&a_members, &b_members, |a, b| a.matches_expected(b)) {
+    flatten_union_members(actual, &mut a_members, memo);
+    flatten_union_members(expected, &mut b_members, memo);
+    if bipartite_perfect_match(&a_members, &b_members, |a, b| {
+        a.matches_expected_memo(b, memo)
+    }) {
         return true;
     }
     let (orig_a, orig_b) = (a_members.len(), b_members.len());
-    collapse_redundant_for_loose_cmp(&mut a_members);
-    collapse_redundant_for_loose_cmp(&mut b_members);
+    collapse_redundant_for_loose_cmp(&mut a_members, memo);
+    collapse_redundant_for_loose_cmp(&mut b_members, memo);
     if a_members.len() == orig_a && b_members.len() == orig_b {
         return false;
     }
-    bipartite_perfect_match(&a_members, &b_members, |a, b| a.matches_expected(b))
+    bipartite_perfect_match(&a_members, &b_members, |a, b| {
+        a.matches_expected_memo(b, memo)
+    })
 }
 
 impl fmt::Display for RealizedTy {
@@ -803,12 +897,16 @@ impl fmt::Display for RealizedTy {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    if let Some(name) = &p.name {
-                        write!(f, "{name}: ")?;
-                    }
-                    write!(f, "{}", p.ty)?;
-                    if p.mode == FunctionParamMode::Optional {
-                        f.write_str("?")?;
+                    match (&p.name, p.mode) {
+                        (Some(name), FunctionParamMode::Optional) => {
+                            write!(f, "{name}?: {}", p.ty)?;
+                        }
+                        (Some(name), FunctionParamMode::Required) => {
+                            write!(f, "{name}: {}", p.ty)?;
+                        }
+                        (None, _) => {
+                            write!(f, "{}", p.ty)?;
+                        }
                     }
                 }
                 write!(f, ") -> {ret} throws {throws}")
@@ -2397,5 +2495,17 @@ mod tests {
             RealizedTy::List(Box::new(u_ab))
                 .matches_expected(&RealizedTy::List(Box::new(u_redundant)))
         );
+
+        // Named optional parameter formats as `limit?: int` (matching core `baml_type`).
+        let fn_opt = RealizedTy::Function {
+            params: Box::new([FunctionParamTy {
+                name: Some("limit".to_string()),
+                ty: RealizedTy::Int,
+                mode: FunctionParamMode::Optional,
+            }]),
+            ret: Box::new(RealizedTy::String),
+            throws: Box::new(RealizedTy::Never),
+        };
+        assert_eq!(fn_opt.to_string(), "(limit?: int) -> string throws never");
     }
 }

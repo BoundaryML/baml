@@ -935,17 +935,21 @@ func TestUnionCanonicalizeOrderIndependentWithTaglessCollision(t *testing.T) {
 		t.Fatalf("expected List(Union(id=1, id=2)) to match List(Union(id=1, name-only))")
 	}
 
-	// Deep 20-level nested union comparison (both equal and mismatched) finishes rapidly.
+	// Deep 20-level nested union comparison with redundant name-only Foo members
+	// at every level (both equal and mismatched) finishes rapidly via pair memoization.
 	deepA := RTClassByID(1, "Leaf")
 	deepB := RTClassByID(2, "Other")
 	for i := 0; i < 20; i++ {
-		deepA = RTUnion(RTList(deepA), RTList(RTInt()))
-		deepB = RTUnion(RTList(deepB), RTList(RTInt()))
+		deepA = RTUnion(RTList(deepA), RTClassByID(1, "Foo"), RTClass(WireHead{QualifiedName: "Foo"}))
+		deepB = RTUnion(RTList(deepB), RTClassByID(1, "Foo"), RTClass(WireHead{QualifiedName: "Foo"}))
 	}
 	if !deepA.Equal(deepA.Canonicalize()) {
 		t.Fatal("deep nested union must equal its canonical copy")
 	}
 	if deepA.Equal(deepB) {
 		t.Fatal("distinct deep nested unions must not compare equal")
+	}
+	if deepA.MatchesExpected(deepB) {
+		t.Fatal("distinct deep nested unions must not match")
 	}
 }

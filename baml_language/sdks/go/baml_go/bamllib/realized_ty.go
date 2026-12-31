@@ -726,11 +726,20 @@ func (t *RealizedTy) headSpecificity() int {
 	}
 }
 
-// cmpCtx holds a per-call cache of collapsed union member slices so each
-// union node is collapsed at most once per top-level Equal/MatchesExpected call.
-// The context is allocated per top-level comparison and never retained across calls.
+// cmpKey uniquely identifies one memoized pair comparison inside a single
+// top-level Equal or MatchesExpected call.
+type cmpKey struct {
+	a    *RealizedTy
+	b    *RealizedTy
+	mode uint8 // 0 = strict equal, 1 = loose equal, 2 = erased-throws match
+}
+
+// cmpCtx holds per-call caches of pair comparison results and collapsed union
+// member slices so each pair and union node is evaluated at most once per
+// top-level Equal/MatchesExpected call. Never retained across calls.
 type cmpCtx struct {
 	collapsed map[*RealizedTy][]*RealizedTy
+	eqMemo    map[cmpKey]bool
 }
 
 // collapse drops a less-specific member during loose comparison when it
@@ -788,6 +797,25 @@ func (c *cmpCtx) equalCanonical(t, other *RealizedTy, strictHeads bool) bool {
 	if t == nil || other == nil {
 		return false
 	}
+	var mode uint8 = 1
+	if strictHeads {
+		mode = 0
+	}
+	key := cmpKey{a: t, b: other, mode: mode}
+	if c.eqMemo != nil {
+		if cached, ok := c.eqMemo[key]; ok {
+			return cached
+		}
+	}
+	res := c.equalCanonicalUncached(t, other, strictHeads)
+	if c.eqMemo == nil {
+		c.eqMemo = make(map[cmpKey]bool)
+	}
+	c.eqMemo[key] = res
+	return res
+}
+
+func (c *cmpCtx) equalCanonicalUncached(t, other *RealizedTy, strictHeads bool) bool {
 	if t.Kind != other.Kind {
 		if !strictHeads {
 			if t.Kind == RealizedTyUnion {
@@ -1021,6 +1049,21 @@ func (c *cmpCtx) equalWithErasedThrowsCanonical(t, expected *RealizedTy) bool {
 	if t == nil || expected == nil {
 		return false
 	}
+	key := cmpKey{a: t, b: expected, mode: 2}
+	if c.eqMemo != nil {
+		if cached, ok := c.eqMemo[key]; ok {
+			return cached
+		}
+	}
+	res := c.equalWithErasedThrowsCanonicalUncached(t, expected)
+	if c.eqMemo == nil {
+		c.eqMemo = make(map[cmpKey]bool)
+	}
+	c.eqMemo[key] = res
+	return res
+}
+
+func (c *cmpCtx) equalWithErasedThrowsCanonicalUncached(t, expected *RealizedTy) bool {
 	if t.Kind != expected.Kind {
 		if t.Kind == RealizedTyUnion {
 			if cm := c.collapse(t); len(cm) == 1 {
