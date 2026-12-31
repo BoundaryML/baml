@@ -38,10 +38,6 @@ const SCHEMA_VERSION: u32 = 1;
 /// File name of the persistent config file under `<baml_home>`.
 const CONFIG_FILE_NAME: &str = "telemetry.toml";
 
-/// Legacy plain-text UUID file. Adopted as `anonymous_id` on first load,
-/// then removed. See [`load_or_init_config`].
-const LEGACY_ID_FILE_NAME: &str = "telemetry_id";
-
 /// Persistent per-user telemetry state. Written as TOML to
 /// `<baml_home>/telemetry.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,9 +112,8 @@ impl Telemetry {
         })
     }
 
-    /// Load (and lazily create) the persistent config, migrating from the
-    /// legacy `telemetry_id` file if present. Never panics; on any I/O
-    /// failure we fall back to an in-memory config so downstream code
+    /// Load (and lazily create) the persistent config. Never panics; on any
+    /// I/O failure we fall back to an in-memory config so downstream code
     /// still has a working `anonymous_id` / `salt` for the duration of
     /// this process.
     ///
@@ -126,7 +121,7 @@ impl Telemetry {
     /// `load()` neither starts the rotation timer nor dedupes instances.
     pub(crate) fn load() -> Self {
         let config_path = config_path();
-        let config = load_or_init_config(&config_path, &legacy_id_path());
+        let config = load_or_init_config(&config_path);
         let session_id = random_hex_32();
         let disabled_by_env = env_disables();
         let live_path = queue::new_live_path_in(&queue::queue_dir());
@@ -371,50 +366,27 @@ fn config_path() -> PathBuf {
     baml_release::baml_home().join(CONFIG_FILE_NAME)
 }
 
-fn legacy_id_path() -> PathBuf {
-    baml_release::baml_home().join(LEGACY_ID_FILE_NAME)
-}
-
-/// Load `telemetry.toml`, migrating from the legacy `telemetry_id` file if
-/// present. On any parse or I/O failure we synthesize a fresh in-memory
-/// config so the CLI never crashes on a corrupted telemetry file.
+/// Load `telemetry.toml`, or create it on a fresh install. On any parse or
+/// I/O failure we synthesize a fresh in-memory config so the CLI never crashes
+/// on a corrupted telemetry file.
 ///
-/// Both file paths are parameters so tests can point them into a tempdir
-/// without touching `BAML_HOME`. Production callers pass
-/// `config_path()` / `legacy_id_path()`.
-fn load_or_init_config(path: &Path, legacy_path: &Path) -> Config {
+/// The path is a parameter so tests can point it into a tempdir without
+/// touching `BAML_HOME`. Production callers pass `config_path()`.
+fn load_or_init_config(path: &Path) -> Config {
     if let Ok(contents) = std::fs::read_to_string(path) {
         if let Ok(cfg) = toml::from_str::<Config>(&contents) {
             return cfg;
         }
     }
 
-    // Fresh install (or unreadable/corrupt file). Try to migrate a legacy
-    // UUID; otherwise mint a new anonymous id.
-    let legacy = std::fs::read_to_string(legacy_path).ok();
-    let anonymous_id = legacy
-        .as_ref()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(random_hex_32);
-
     let cfg = Config {
         schema_version: SCHEMA_VERSION,
         enabled: true,
-        // Deliberately 0: existing installs migrating from `telemetry_id`
-        // should still see the notice on their next invocation. This is
-        // exactly the transparency gap #4018 flagged.
         notified_at: 0,
-        anonymous_id,
+        anonymous_id: random_hex_32(),
         salt: random_hex_16(),
     };
-
     let _ = write_config(path, &cfg);
-
-    if legacy.is_some() {
-        let _ = std::fs::remove_file(legacy_path);
-    }
-
     cfg
 }
 
@@ -492,16 +464,11 @@ mod tests {
     /// chars) and `salt` (16 bytes = 32 hex chars), default to
     /// `enabled = true`, and leave `notified_at = 0` so the next
     /// invocation prints the notice.
-    ///
-    /// Passes an explicit (nonexistent) `legacy_path` so a real
-    /// `~/.baml/telemetry_id` on the developer's machine can't leak into
-    /// the assertion.
     #[test]
     fn fresh_config_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("telemetry.toml");
-        let legacy = dir.path().join("no_such_legacy_file");
-        let cfg = load_or_init_config(&path, &legacy);
+        let cfg = load_or_init_config(&path);
 
         assert_eq!(cfg.schema_version, SCHEMA_VERSION);
         assert!(cfg.enabled);
@@ -517,35 +484,10 @@ mod tests {
     fn config_persists_across_loads() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("telemetry.toml");
-        let legacy = dir.path().join("no_such_legacy_file");
-        let first = load_or_init_config(&path, &legacy);
-        let second = load_or_init_config(&path, &legacy);
+        let first = load_or_init_config(&path);
+        let second = load_or_init_config(&path);
         assert_eq!(first.anonymous_id, second.anonymous_id);
         assert_eq!(first.salt, second.salt);
-    }
-
-    /// A legacy plain-UUID `telemetry_id` file must be adopted as
-    /// `anonymous_id`, the new TOML must be written, and the legacy file
-    /// removed. `notified_at` must stay 0 so existing installs see the
-    /// notice — that's the whole point of the migration for #4018.
-    #[test]
-    fn legacy_id_migrates_and_shows_notice() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(CONFIG_FILE_NAME);
-        let legacy = dir.path().join(LEGACY_ID_FILE_NAME);
-
-        let legacy_id = "abc123def456abc123def456abc123de";
-        std::fs::write(&legacy, legacy_id).unwrap();
-
-        let cfg = load_or_init_config(&path, &legacy);
-
-        assert_eq!(cfg.anonymous_id, legacy_id);
-        assert_eq!(
-            cfg.notified_at, 0,
-            "existing users must still see the notice"
-        );
-        assert!(!legacy.exists(), "legacy file should be removed");
-        assert!(path.exists(), "new telemetry.toml should exist");
     }
 
     /// `set_enabled(false)` persists to disk. A subsequent `Telemetry::load`

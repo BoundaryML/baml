@@ -94,7 +94,7 @@ fn json_mode_writes_exactly_one_document_for_every_result() {
     assert!(baml(scratch.path(), &["new", "created"]).status.success());
     json(
         scratch.path(),
-        &["agent", "install", "--project-dir", "created"],
+        &["skill", "add", "--project-dir", "created"],
     );
 }
 

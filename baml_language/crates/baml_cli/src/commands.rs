@@ -189,9 +189,6 @@ pub(crate) enum Commands {
     )]
     Skill(crate::skill_command::SkillCommand),
 
-    #[command(subcommand, about = "Deprecated alias for `baml skill`", hide = true)]
-    Agent(crate::skill_command::AgentCommand),
-
     #[command(
         about = "Show or change BAML CLI telemetry preferences",
         after_long_help = "Examples:\n  Show the current setting:\n    baml telemetry\n\n  Opt out:\n    baml telemetry disable"
@@ -438,9 +435,6 @@ impl RuntimeCli {
             Commands::Logout(args) => crate::auth::AuthCommands::run_one(args, cx),
             Commands::Ide(crate::ide_command::IdeCommand::Install(args)) => run_command(args, cx),
             Commands::Skill(crate::skill_command::SkillCommand::Add(args)) => run_command(args, cx),
-            Commands::Agent(crate::skill_command::AgentCommand::Install(args)) => {
-                run_command(&crate::skill_command::DeprecatedAgentInstall(args), cx)
-            }
             Commands::Telemetry(args) => run_command(args, cx),
             Commands::Help(args) => run_command(args, cx),
             Commands::LanguageServer(args) => run_raw(args, cx),
@@ -757,7 +751,8 @@ mod tests {
             &["baml", "build", "main", "--output-format", "debug"],
             &["baml", "run", "main", "--output-format", "debug"],
             &["baml", "codequality", "--output-format", "table"],
-            &["baml", "agent", "install", "--dir", "x"],
+            &["baml", "agent", "install"],
+            &["baml", "build", "-e", "1 + 1"],
             &["baml", "skill", "add", "--dir", "x"],
             &["baml", "check", "--agent-skill-check", "off"],
             &["baml", "check", "--agent-skill-check=off"],

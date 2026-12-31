@@ -1,5 +1,4 @@
-//! End-to-end tests for the toolchain-owned BAML skill (`baml skill add` and
-//! the hidden deprecated `baml agent install` alias).
+//! End-to-end tests for the toolchain-owned BAML skill (`baml skill add`).
 
 mod common;
 
@@ -119,28 +118,6 @@ fn skill_add_is_network_independent_and_archives_the_previous_skill() {
         assert_eq!(
             fs::read_to_string(root.join("baml-old_skills/baml-core/SKILL.md")).unwrap(),
             "old"
-        );
-    }
-}
-
-#[test]
-fn deprecated_agent_install_alias_warns_and_installs() {
-    let project = tempfile::tempdir().unwrap();
-    let baml_home = tempfile::tempdir().unwrap();
-
-    let output = run_from(project.path(), baml_home.path(), &["agent", "install"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "agent install failed: {stderr}");
-    assert!(
-        stderr.contains("`baml agent install` has been renamed to `baml skill add`"),
-        "{stderr}"
-    );
-
-    let expected = common::installed_skill_content();
-    for dir in [".agents/skills", ".claude/skills"] {
-        assert_eq!(
-            fs::read_to_string(project.path().join(dir).join("baml-core/SKILL.md")).unwrap(),
-            expected
         );
     }
 }
