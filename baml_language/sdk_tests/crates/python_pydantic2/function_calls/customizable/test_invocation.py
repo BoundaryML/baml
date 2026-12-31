@@ -8,6 +8,7 @@ import pytest
 
 from baml_sdk import (
     BamlOptions,
+    ListRef,
     OptBox,
     hello_world,
     optional_args_probe,
@@ -20,18 +21,18 @@ from baml_sdk.baml.spawn import CancelToken
 # invocation_options: the four forms, empty controls, and omission.
 async def test_four_call_forms():
     opts: BamlOptions = {"timeout_ms": 1000}
-    assert await optional_args_probe(1) == [1, 5, 99]
-    assert await optional_args_probe(1, opt1=7) == [1, 7, 99]
-    assert await optional_args_probe(1, _baml=opts) == [1, 5, 99]
-    assert await optional_args_probe(1, opt1=7, _baml=opts) == [1, 7, 99]
+    assert list(await optional_args_probe(1)) == [1, 5, 99]
+    assert list(await optional_args_probe(1, opt1=7)) == [1, 7, 99]
+    assert list(await optional_args_probe(1, _baml=opts)) == [1, 5, 99]
+    assert list(await optional_args_probe(1, opt1=7, _baml=opts)) == [1, 7, 99]
 
 
 async def test_four_call_forms_async():
     opts: BamlOptions = {"timeout_ms": 1000}
-    assert await optional_args_probe(1) == [1, 5, 99]
-    assert await optional_args_probe(1, opt1=7) == [1, 7, 99]
-    assert await optional_args_probe(1, _baml=opts) == [1, 5, 99]
-    assert await optional_args_probe(1, opt1=7, _baml=opts) == [1, 7, 99]
+    assert list(await optional_args_probe(1)) == [1, 5, 99]
+    assert list(await optional_args_probe(1, opt1=7)) == [1, 7, 99]
+    assert list(await optional_args_probe(1, _baml=opts)) == [1, 5, 99]
+    assert list(await optional_args_probe(1, opt1=7, _baml=opts)) == [1, 7, 99]
 
 
 async def test_empty_controls():
@@ -45,8 +46,8 @@ async def test_empty_controls():
 
 
 async def test_omitted_argument_is_not_null():
-    assert await optional_args_probe(1, _baml={}) == [1, 5, 99]
-    assert await optional_args_probe(1, opt1=None, _baml={}) == [1, None, 99]
+    assert list(await optional_args_probe(1, _baml={})) == [1, 5, 99]
+    assert list(await optional_args_probe(1, opt1=None, _baml={})) == [1, None, 99]
 
 
 async def test_unknown_control_rejected():
@@ -97,14 +98,14 @@ async def test_legacy_controls_rejected():
 async def test_methods_accept_controls():
     box = await OptBox.make(1, _baml={})
     assert box.base == 8
-    assert await box.probe(2, _baml={}) == [8, 2, 5]
-    assert await box.probe(2, opt1=None, _baml={}) == [8, 2, None]
+    assert list(await box.probe(2, _baml={})) == [8, 2, 5]
+    assert list(await box.probe(2, opt1=None, _baml={})) == [8, 2, None]
 
 
 async def test_methods_accept_controls_async():
     box = await OptBox.make(1, _baml={})
     assert box.base == 8
-    assert await box.probe(2, _baml={}) == [8, 2, 5]
+    assert list(await box.probe(2, _baml={})) == [8, 2, 5]
 
 
 async def test_returned_callable_accepts_controls():
@@ -151,7 +152,7 @@ async def test_zero_timeout_does_not_enter_callback():
 async def test_composite_token_observes_every_source():
     for index in [0, 1]:
         sources = [await CancelToken.new(), await CancelToken.new()]
-        combined = await CancelToken.any(sources)
+        combined = await CancelToken.any(ListRef[CancelToken](sources))
         await sources[index].cancel()
         assert await combined.is_cancelled()
         try:

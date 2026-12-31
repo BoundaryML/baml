@@ -157,7 +157,12 @@ func TestCancelTokenSharedByCalls(t *testing.T) {
 func TestCancelTokensCombined(t *testing.T) {
 	ctx := context.Background()
 	a, b := newToken(t), newToken(t)
-	both, err := baml.SpawnCancelTokenAny(ctx, []baml.SpawnCancelToken{a, b})
+	tokens, err := baml_sdk.NewListRef(ctx, a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tokens.Close()
+	both, err := baml.SpawnCancelTokenAny(ctx, tokens)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +202,7 @@ func TestCancelTokenOnAFunctionValueAndAGenericCall(t *testing.T) {
 	}
 	token := newToken(t)
 	time.AfterFunc(30*time.Millisecond, func() { _, _ = token.Cancel(context.Background()) })
-	_, err = sleeper.Call(ctx, 5000, withToken(&token))
+	_, err = sleeper(ctx, 5000, withToken(&token))
 	wantTokenCancelled(t, "a function value cancelled by its token", err)
 	generic := newToken(t)
 	time.AfterFunc(30*time.Millisecond, func() { _, _ = generic.Cancel(context.Background()) })

@@ -194,8 +194,13 @@ allow = ["baml_cli", "baml_cranelift", "baml_db", "baml_native_compiler", "baml_
 
 [[rules]]
 crates = ["bex2_*"]
-deps = ["baml_*", "bex_*", "btel_*", "salsa", "sys_*", "!baml_native_rt", "!baml_type"]
-reason = "The runtime stays independent of the compiler; of the baml_* crates it may use baml_type."
+deps = ["baml_*", "bex_*", "btel_*", "salsa", "sys_*", "!baml_native_rt", "!baml_type", "!baml_type_pb"]
+reason = "The runtime stays independent of the compiler; of the baml_* crates it may use baml_type (and bex2_boundary may use baml_type_pb)."
+
+[[rules]]
+crates = ["bex2_*"]
+deps = ["baml_type_pb"]
+allow = ["bex2_boundary"]
 
 [[rules]]
 crates = ["bex2_*"]

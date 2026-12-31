@@ -1,13 +1,29 @@
+//! The native back end (`backend = "native"`, Node only, Format v7 flat
+//! handles-only wire protocol): the SDK calls the program compiled to a shared
+//! library (`baml pack --native --shared`) through its `baml_lib_*` C functions
+//! with koffi.
+//!
+//! Classes (`export class Foo extends _BamlRef`), enums, aliases, names, and
+//! layout come from the shared code. This module adds:
+//!
+//! - `_baml_rt.ts` (errors, flat slot tags, byte writer/reader, registry),
+//!   `_baml_ffi.ts` (koffi bindings for `baml_lib_*`), and `_baml_native.ts`
+//!   (loading, unified flat slot encoder/decoder, live handle proxies,
+//!   event pump, cancellation).
+//! - `_baml_codecs.ts`: lightweight function call tables (`FUNCS`,
+//!   `FUNC_ARITY`, `WHY`, `GENERIC`, `SHAPES`), class/enum/ref metadata
+//!   (`registry.names`, `REF_CLASSES`, `registry.classMethods`, `bindClasses`),
+//!   and `call_<fn>` / `call_<fn>_async` bindings via `functionSpec`. No
+//!   composite value wire codecs are generated.
+//! - a body for each function the library can run, in place of
+//!   `defineFunction(...)`.
+
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
 };
 
-use baml_base::Literal;
-use baml_sdkgen_types::{
-    NClass, NFn, NThrows, NTy, Name, NativePlan, Symbol, SymbolPool, describe_name,
-};
+use baml_sdkgen_types::{NThrows, NTy, Name, NativePlan, Symbol, SymbolPool, describe_name};
 
 use crate::{
     emit::{
@@ -21,37 +37,30 @@ use crate::{
     ts_string,
 };
 
+/// What the native back end knows while rendering.
 pub(crate) struct NativeCtx {
     pub(crate) plan: NativePlan,
+    /// Supported free functions and methods, by FQN, to their index in `FUNCS`.
     pub(crate) function_index: BTreeMap<String, usize>,
+    /// `(FQN, describe name, parameter count)` in index order.
     functions: Vec<(String, String, usize)>,
-    class_index: HashMap<(Name, Vec<NTy>), usize>,
-    enum_index: HashMap<Name, usize>,
+    /// FQN of every function and method → whether it is the project's own.
     local: HashMap<String, bool>,
-    exported: std::collections::HashSet<String>,
-    with_instance_methods: std::collections::HashSet<Name>,
-    fn_specs: Vec<NFn>,
-    fn_sites: Vec<Vec<(String, Option<usize>)>>,
-    names: Names,
-    codecs: RefCell<TypeCodecs>,
+    /// FQNs of the methods of interface implementations (any package): the
+    /// runtime gives their own reason when one cannot run.
+    exported: HashSet<String>,
+    /// Classes whose generated class has instance methods (set up by its
+    /// constructor, so handle/snapshot construction must run `new`).
+    with_instance_methods: HashSet<Name>,
+    /// Per supported function: its call binding base name (`call_<name>`).
+    call_names: Vec<String>,
+    /// Module-level identifiers already taken in `_baml_codecs.ts`.
+    taken_names: HashSet<String>,
 }
 
-#[derive(Default)]
-struct Names {
-    class: Vec<String>,
-    enums: Vec<String>,
-    handle: Vec<String>,
-    union: Vec<String>,
-    func: Vec<String>,
-    call: Vec<String>,
-}
-
-const CLASS_KINDS: &[&str] = &["@", "@_tag", "e_@", "d_@", "@_types"];
-const ENUM_KINDS: &[&str] = &["@_variants", "@_index", "@_tag"];
-const HANDLE_KINDS: &[&str] = &["@", "@_tag", "e_@", "d_@"];
-const FN_KINDS: &[&str] = &["@", "@_result", "@_throws", "@_args"];
 const CALL_KINDS: &[&str] = &["@", "@_async"];
 
+/// JavaScript reserved words and globals avoided by generated module identifiers.
 const JS_RESERVED_AND_GLOBALS: &[&str] = &[
     "arguments",
     "await",
@@ -154,129 +163,21 @@ const JS_RESERVED_AND_GLOBALS: &[&str] = &[
     "namespace",
 ];
 
-const CODEC_LOCALS: &[&str] = &[
-    "v", "w", "r", "i", "e", "o", "xs", "first", "start", "t", "d", "st", "byName", "k",
-];
-
-#[derive(Default)]
-struct TypeCodecs {
-    names: HashMap<(bool, String), String>,
-    taken: HashSet<String>,
-    pending: Vec<(String, Codec)>,
-}
-
-enum Codec {
-    Enc(NTy),
-    Dec(NTy),
-}
-
+/// Fixed module-level names defined or imported by `_baml_codecs.ts`.
 const CODECS_MODULE_NAMES: &[&str] = &[
-    "ArgError",
-    "Reader",
-    "Writer",
-    "badArgument",
-    "checkJson",
-    "decAny",
-    "describeValue",
-    "encAny",
-    "own",
     "registry",
-    "beginArgs",
-    "abortArgs",
-    "atField",
-    "atIndex",
-    "atEntry",
-    "whereText",
-    "tupleValue",
-    "e_int",
-    "e_float",
-    "e_bool",
-    "e_str",
-    "e_bytes",
-    "e_bigint",
-    "d_int",
-    "d_float",
-    "d_bool",
-    "d_str",
-    "d_bytes",
-    "d_bigint",
-    "d_null",
-    "prepare",
     "registerCodecs",
     "State",
-    "fnSpec",
-    "encFn",
-    "closure",
-    "handleObj",
-    "handleOf",
-    "hostValueBytes",
-    "hostValueOf",
-    "HostValue",
     "functionSpec",
     "OK",
-    "prefix",
-    "variantIndex",
-    "listed",
-    "tupleOf",
-    "hasKeys",
-    "objectOf",
-    "onlyKeys",
-    "missing",
-    "plainObject",
-    "setKey",
     "FUNCS",
     "FUNC_ARITY",
     "WHY",
     "GENERIC",
+    "REF_CLASSES",
     "SHAPES",
     "bindClasses",
 ];
-
-fn nested_functions(
-    plan: &NativePlan,
-    t: &NTy,
-    whole: bool,
-    out: &mut Vec<NFn>,
-    seen: &mut std::collections::HashSet<(Name, Vec<NTy>)>,
-) {
-    match t {
-        NTy::Function(sig) => {
-            if !whole && !out.contains(sig) {
-                out.push((**sig).clone());
-            }
-            for (_, p) in &sig.params {
-                nested_functions(plan, p, false, out, seen);
-            }
-            nested_functions(plan, &sig.ret, false, out, seen);
-            if let NThrows::Ty(t) = &sig.throws {
-                nested_functions(plan, t, false, out, seen);
-            }
-        }
-        NTy::Optional(inner) | NTy::List(inner) => nested_functions(plan, inner, false, out, seen),
-        NTy::Map(k, v) => {
-            nested_functions(plan, k, false, out, seen);
-            nested_functions(plan, v, false, out, seen);
-        }
-        NTy::Tuple(items) => {
-            for item in items {
-                nested_functions(plan, item, false, out, seen);
-            }
-        }
-        NTy::Union(i) => {
-            for m in &plan.unions[*i].members {
-                nested_functions(plan, m, false, out, seen);
-            }
-        }
-        NTy::Class(n, args) if seen.insert((n.clone(), args.clone())) => {
-            if let Some(c) = plan.class(n, args) {
-                for (_, f) in &c.fields {
-                    nested_functions(plan, f, false, out, seen);
-                }
-            }
-        }
-        _ => {}
-    }
-}
 
 impl NativeCtx {
     pub(crate) fn build(pool: &SymbolPool, exported: &[baml_sdkgen_types::ExportedMethod]) -> Self {
@@ -285,7 +186,7 @@ impl NativeCtx {
         let mut functions = Vec::new();
         let mut function_index = BTreeMap::new();
         let mut local = HashMap::new();
-        let mut with_instance_methods = std::collections::HashSet::new();
+        let mut with_instance_methods = HashSet::new();
         for (name, symbol) in pool {
             local.insert(name.to_string(), name.is_local());
             if let Symbol::Class(c) = symbol {
@@ -316,374 +217,34 @@ impl NativeCtx {
                 functions.push((fqn.clone(), f.describe_name.clone(), f.params.len()));
             }
         }
-        let class_index = plan
-            .classes
+        let mut taken_names: HashSet<String> = CODECS_MODULE_NAMES
             .iter()
-            .enumerate()
-            .map(|(i, c)| ((c.name.clone(), c.args.clone()), i))
+            .chain(JS_RESERVED_AND_GLOBALS)
+            .map(|n| (*n).to_string())
             .collect();
-        let enum_index = plan
-            .enums
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.name.clone(), i))
-            .collect();
-        // Every function type a supported function takes or returns whole,
-        // with every site of it: the runtime binds it to the describe type
-        // at the first site the library exports, where union members are in
-        // the order the library indexes them (a key sorts them).
-        let mut fn_specs: Vec<NFn> = Vec::new();
-        let mut fn_sites: Vec<Vec<(String, Option<usize>)>> = Vec::new();
-        for (fqn, dname, _) in &functions {
-            let f = plan.function(fqn).expect("supported");
-            let positions = f
-                .params
-                .iter()
-                .enumerate()
-                .map(|(i, (_, t))| (Some(i), t))
-                .chain([(None, &f.ret)]);
-            for (pos, t) in positions {
-                if let NTy::Function(sig) = t {
-                    match fn_specs.iter().position(|s| s == &**sig) {
-                        Some(k) => fn_sites[k].push((dname.clone(), pos)),
-                        None => {
-                            fn_specs.push((**sig).clone());
-                            fn_sites.push(vec![(dname.clone(), pos)]);
-                        }
-                    }
-                }
-            }
-        }
-        // Function types inside other values (a class field, a list element,
-        // an optional): no site of their own; the runtime binds each to the
-        // first describe type with its key.
-        let mut nested = Vec::new();
-        for (fqn, _, _) in &functions {
-            let f = plan.function(fqn).expect("supported");
-            for t in f.params.iter().map(|(_, t)| t).chain([&f.ret]) {
-                nested_functions(
-                    &plan,
-                    t,
-                    true,
-                    &mut nested,
-                    &mut std::collections::HashSet::new(),
-                );
-            }
-        }
-        for c in &plan.classes {
-            for (_, f) in &c.fields {
-                nested_functions(
-                    &plan,
-                    f,
-                    false,
-                    &mut nested,
-                    &mut std::collections::HashSet::new(),
-                );
-            }
-        }
-        for u in &plan.unions {
-            for m in &u.members {
-                nested_functions(
-                    &plan,
-                    m,
-                    false,
-                    &mut nested,
-                    &mut std::collections::HashSet::new(),
-                );
-            }
-        }
-        for sig in nested {
-            if !fn_specs.contains(&sig) {
-                fn_specs.push(sig);
-                fn_sites.push(Vec::new());
-            }
-        }
-        let ctx = Self {
-            plan,
-            function_index,
-            functions,
-            class_index,
-            enum_index,
-            local,
-            exported: exported_fqns,
-            with_instance_methods,
-            fn_specs,
-            fn_sites,
-            names: Names::default(),
-            codecs: RefCell::new(TypeCodecs {
-                taken: CODECS_MODULE_NAMES
-                    .iter()
-                    .chain(JS_RESERVED_AND_GLOBALS)
-                    .chain(CODEC_LOCALS)
-                    .map(|n| (*n).to_string())
-                    .collect(),
-                ..TypeCodecs::default()
-            }),
-        };
-        let mut ctx = ctx;
-        ctx.name_items();
-        for (fqn, _, _) in &ctx.functions {
-            let f = ctx.plan.function(fqn).expect("supported").clone();
-            for (_, t) in &f.params {
-                ctx.enc_of(t);
-            }
-            ctx.dec_of(&f.ret);
-        }
-        let shapes: Vec<NTy> = ctx
-            .plan
-            .functions
-            .values()
-            .filter_map(|r| r.as_ref().ok().map(|f| f.ret.clone()))
-            .chain(
-                ctx.plan
-                    .classes
-                    .iter()
-                    .flat_map(|c| c.fields.iter().map(|(_, t)| t.clone())),
-            )
-            .collect();
-        let mut seen_unions = HashSet::new();
-        for t in &shapes {
-            ctx.name_unions(t, &mut seen_unions);
-        }
-        ctx
-    }
-
-    fn name_unions(&self, t: &NTy, seen: &mut HashSet<usize>) {
-        match t {
-            NTy::Optional(inner) | NTy::List(inner) => self.name_unions(inner, seen),
-            NTy::Map(k, v) => {
-                self.name_unions(k, seen);
-                self.name_unions(v, seen);
-            }
-            NTy::Tuple(items) => {
-                for item in items {
-                    self.name_unions(item, seen);
-                }
-            }
-            NTy::Union(i) => {
-                self.dec_of(t);
-                if seen.insert(*i) {
-                    for m in &self.plan.unions[*i].members {
-                        self.name_unions(m, seen);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn name_items(&mut self) {
-        let plan = &self.plan;
-        let mut short: HashMap<String, HashSet<&Name>> = HashMap::new();
-        for n in plan
-            .classes
-            .iter()
-            .map(|c| &c.name)
-            .chain(plan.enums.iter().map(|e| &e.name))
-            .chain(&plan.handles)
-        {
-            short.entry(n.name().to_string()).or_default().insert(n);
-        }
-        let candidates = |n: &Name| -> Vec<String> {
-            let mut c = Vec::new();
-            if n.is_local() && short[&n.name().to_string()].len() == 1 {
-                c.push(ident_part(n.name()));
-            }
-            for q in [describe_name(n), n.render_dotted(false)] {
-                let q = ident_part(&q);
-                if !c.contains(&q) {
-                    c.push(q);
-                }
-            }
-            c
-        };
-        let mut names = Names {
-            class: vec![String::new(); plan.classes.len()],
-            ..Names::default()
-        };
-        let mut taken = std::mem::take(&mut self.codecs.borrow_mut().taken);
-        for (i, c) in plan.classes.iter().enumerate() {
-            if c.args.is_empty() {
-                names.class[i] = take(&mut taken, &candidates(&c.name), CLASS_KINDS);
-            }
-        }
-        names.enums = plan
-            .enums
-            .iter()
-            .map(|e| take(&mut taken, &candidates(&e.name), ENUM_KINDS))
-            .collect();
-        names.handle = plan
-            .handles
-            .iter()
-            .map(|h| take(&mut taken, &candidates(h), HANDLE_KINDS))
-            .collect();
-        for (i, c) in plan.classes.iter().enumerate() {
-            if !c.args.is_empty() {
-                let args: Vec<String> = c
-                    .args
-                    .iter()
-                    .map(|a| names.ty_ident(plan, &self.class_index, &self.enum_index, a))
-                    .collect();
-                let cands: Vec<String> = candidates(&c.name)
-                    .into_iter()
-                    .map(|b| format!("{b}_{}", args.join("_")))
-                    .collect();
-                names.class[i] = take(&mut taken, &cands, CLASS_KINDS);
-            }
-        }
-        names.union = (0..plan.unions.len())
-            .map(|i| {
-                let base = format!(
-                    "e_{}",
-                    names.ty_ident(plan, &self.class_index, &self.enum_index, &NTy::Union(i))
-                );
-                take(&mut taken, &[base], &["@"])
-            })
-            .collect();
-        names.func = self
-            .fn_specs
-            .iter()
-            .map(|sig| {
-                let id = |t: &NTy| names.ty_ident(plan, &self.class_index, &self.enum_index, t);
-                let base = id(&NTy::Function(Box::new(sig.clone())));
-                let throws = match &sig.throws {
-                    NThrows::Undeclared => None,
-                    NThrows::Never => Some("throws_never".to_string()),
-                    NThrows::Ty(t) => Some(format!("throws_{}", id(t))),
-                };
-                let named: Vec<String> = sig
-                    .params
-                    .iter()
-                    .filter_map(|(n, _)| n.as_deref().map(ident_part))
-                    .collect();
-                let named = (!named.is_empty()).then(|| format!("named_{}", named.join("_")));
-                let mut cands = vec![base.clone()];
-                cands.extend(throws.iter().map(|t| format!("{base}_{t}")));
-                cands.extend(named.iter().map(|n| format!("{base}_{n}")));
-                if let (Some(t), Some(n)) = (&throws, &named) {
-                    cands.push(format!("{base}_{t}_{n}"));
-                }
-                take(&mut taken, &cands, FN_KINDS)
-            })
-            .collect();
-        names.call = self
-            .functions
+        let call_names = functions
             .iter()
             .map(|(_, dname, _)| {
                 take(
-                    &mut taken,
+                    &mut taken_names,
                     &[format!("call_{}", ident_part(dname))],
                     CALL_KINDS,
                 )
             })
             .collect();
-        self.names = names;
-        self.codecs.borrow_mut().taken = taken;
-    }
-
-    pub(crate) fn enc_of(&self, t: &NTy) -> String {
-        match t {
-            NTy::Int => "e_int".into(),
-            NTy::Float => "e_float".into(),
-            NTy::Bool => "e_bool".into(),
-            NTy::String => "e_str".into(),
-            NTy::Bytes => "e_bytes".into(),
-            NTy::Bigint => "e_bigint".into(),
-            NTy::Any => "encAny".into(),
-            NTy::Class(n, a) => format!("e_{}", self.class_name(n, a)),
-            NTy::Handle(n) => format!("e_{}", self.handle_name(n)),
-            NTy::Union(i) => self.names.union[*i].clone(),
-            _ => self.codec_name(
-                "e_",
-                format!("{t:?}"),
-                &self.ty_ident(t),
-                Codec::Enc(t.clone()),
-            ),
+        Self {
+            plan,
+            function_index,
+            functions,
+            local,
+            exported: exported_fqns,
+            with_instance_methods,
+            call_names,
+            taken_names,
         }
     }
 
-    pub(crate) fn dec_of(&self, t: &NTy) -> String {
-        match t {
-            NTy::Int => "d_int".into(),
-            NTy::Float => "d_float".into(),
-            NTy::Bool => "d_bool".into(),
-            NTy::String => "d_str".into(),
-            NTy::Bytes => "d_bytes".into(),
-            NTy::Bigint | NTy::BigintLit(_) => "d_bigint".into(),
-            NTy::Null => "d_null".into(),
-            NTy::Any => "decAny".into(),
-            NTy::Class(n, a) => format!("d_{}", self.class_name(n, a)),
-            NTy::Handle(n) => format!("d_{}", self.handle_name(n)),
-            _ => self.codec_name(
-                "d_",
-                format!("{t:?}"),
-                &self.ty_ident(t),
-                Codec::Dec(t.clone()),
-            ),
-        }
-    }
-
-    fn class_name(&self, n: &Name, a: &[NTy]) -> &str {
-        &self.names.class[self.class_index[&(n.clone(), a.to_vec())]]
-    }
-
-    fn enum_name(&self, n: &Name) -> &str {
-        &self.names.enums[self.enum_index[n]]
-    }
-
-    fn handle_name(&self, n: &Name) -> &str {
-        let i = self
-            .plan
-            .handles
-            .iter()
-            .position(|h| h == n)
-            .expect("a handle class of the plan");
-        &self.names.handle[i]
-    }
-
-    fn fn_name(&self, sig: &NFn) -> &str {
-        let k = self
-            .fn_specs
-            .iter()
-            .position(|s| s == sig)
-            .expect("a function type of the plan");
-        &self.names.func[k]
-    }
-
-    fn ty_ident(&self, t: &NTy) -> String {
-        match t {
-            NTy::Function(sig) if self.fn_specs.contains(sig) => self.fn_name(sig).to_string(),
-            _ => self
-                .names
-                .ty_ident(&self.plan, &self.class_index, &self.enum_index, t),
-        }
-    }
-
-    fn codec_name(&self, prefix: &str, identity: String, readable: &str, what: Codec) -> String {
-        let enc = prefix == "e_";
-        let mut c = self.codecs.borrow_mut();
-        if let Some(n) = c.names.get(&(enc, identity.clone())) {
-            return n.clone();
-        }
-        let name = take(&mut c.taken, &[format!("{prefix}{readable}")], &["@"]);
-        c.names.insert((enc, identity), name.clone());
-        c.pending.push((name.clone(), what));
-        name
-    }
-
-    fn is_global(&self, n: &str) -> bool {
-        self.codecs.borrow().taken.contains(n)
-    }
-
-    fn take_pending(&self) -> Option<(String, Codec)> {
-        let mut c = self.codecs.borrow_mut();
-        if c.pending.is_empty() {
-            None
-        } else {
-            Some(c.pending.remove(0))
-        }
-    }
-
+    /// `(fqn, local, reason)` of each function left to a throwing binding.
     pub(crate) fn unsupported(&self) -> Vec<(String, bool, String)> {
         self.plan
             .skipped()
@@ -695,6 +256,8 @@ impl NativeCtx {
     }
 }
 
+/// The relative prefix from a file `depth` directories below the SDK root
+/// back to the root (`./`, `../`, ...).
 fn root_prefix(depth: usize) -> String {
     if depth == 0 {
         "./".to_string()
@@ -703,6 +266,7 @@ fn root_prefix(depth: usize) -> String {
     }
 }
 
+/// The banner of a native-back-end file.
 pub(crate) const BANNER: &str = "\
 /* eslint-disable */
 // prettier-ignore
@@ -719,10 +283,9 @@ pub(crate) const BANNER: &str = "\
 
 ";
 
+/// The loader and the error classes the root re-exports, in place of the
+/// engine start.
 pub(crate) fn root_preamble(taken: &std::collections::BTreeSet<String>) -> String {
-    // A class, enum or alias the program names `initNative` keeps its name
-    // (renaming a type would break every reference to it); the loader takes
-    // the first free name instead.
     let loader = free_name("initNative", taken);
     let export = if loader == "initNative" {
         "export { initNative } from \"./_baml_native.js\";\n".to_string()
@@ -748,22 +311,33 @@ pub(crate) fn root_preamble(taken: &std::collections::BTreeSet<String>) -> Strin
             errors.join(", ")
         );
     }
+    let types: Vec<&str> = ROOT_TYPES
+        .iter()
+        .copied()
+        .filter(|n| !taken.contains(*n))
+        .collect();
+    if !types.is_empty() {
+        let _ = writeln!(
+            out,
+            "export type {{ {} }} from \"./_baml_native.js\";",
+            types.join(", ")
+        );
+    }
     out
 }
 
-/// Native runtime wrapper class for `baml.media.<Kind>`, if `name` is one.
-fn media_ts_class(name: &Name) -> Option<&'static str> {
-    match name.to_string().as_str() {
-        "baml.media.Image" => Some("BamlImage"),
-        "baml.media.Audio" => Some("BamlAudio"),
-        "baml.media.Video" => Some("BamlVideo"),
-        "baml.media.Pdf" => Some("BamlPdf"),
-        _ => None,
-    }
-}
+/// Type-only re-exports from `_baml_native.ts` at the SDK root.
+const ROOT_TYPES: &[&str] = &[
+    "RealizedTy",
+    "RealizedNominalHead",
+    "RealizedLiteralValue",
+    "RealizedFreshness",
+    "RealizedFunctionParamMode",
+    "RealizedFunctionParam",
+    "RealizedAssociatedTypeBinding",
+];
 
-/// The error classes the root re-exports (today's SDK users import them from
-/// the bridge package, which a native SDK does not have).
+/// The error classes and Bridge3 handle types the root re-exports.
 const ROOT_ERRORS: &[&str] = &[
     "BamlError",
     "BamlPanic",
@@ -773,14 +347,26 @@ const ROOT_ERRORS: &[&str] = &[
     "BamlInvalidArgumentError",
     "BamlClientError",
     "BamlRefusedError",
+    "ReleasedHandleError",
+    "TypeMismatchError",
+    "FieldNotFoundError",
     "NativeUnavailableError",
     "BamlType",
     "BamlImage",
     "BamlAudio",
     "BamlVideo",
     "BamlPdf",
+    "abiInfo",
+    "BamlRef",
+    "BamlWeakRef",
+    "ListRef",
+    "MapRef",
+    "TupleRef",
+    "FutureRef",
 ];
 
+/// Renames a root function whose name the native root exports itself
+/// (`initNative`), so the export stays the documented loader.
 pub(crate) fn reserve_root_names(body: &mut LeafBody, kids: &std::collections::BTreeSet<String>) {
     if !body.leaf.segments.is_empty() {
         return;
@@ -810,6 +396,7 @@ pub(crate) fn bound_names(
     out
 }
 
+/// `base`, or `base` with `_` appended until no bound name takes it.
 fn free_name(base: &str, taken: &std::collections::BTreeSet<String>) -> String {
     let mut name = base.to_string();
     while taken.contains(&name) {
@@ -818,6 +405,7 @@ fn free_name(base: &str, taken: &std::collections::BTreeSet<String>) -> String {
     name
 }
 
+/// Imports a leaf with native function bodies needs.
 pub(crate) fn leaf_imports(depth: usize) -> String {
     let p = root_prefix(depth);
     format!(
@@ -825,6 +413,9 @@ pub(crate) fn leaf_imports(depth: usize) -> String {
     )
 }
 
+/// The right-hand side of a function binding the library can run, in place
+/// of `defineFunction(...)`; `sig` is the binding's surface type. `None`
+/// when it cannot run natively.
 pub(crate) fn render_function(
     f: &TypeScriptFunction,
     sig: &str,
@@ -833,7 +424,7 @@ pub(crate) fn render_function(
     let fi = *ctx.function_index.get(&f.baml_fqn)?;
     let required = f.arg_defaults.iter().take_while(|d| d.is_none()).count();
     Some(native_body(
-        &ctx.names.call[fi],
+        &ctx.call_names[fi],
         &f.baml_fqn,
         f.mode,
         &f.param_names[..required],
@@ -843,6 +434,7 @@ pub(crate) fn render_function(
     ))
 }
 
+/// The right-hand side of a method binding the library can run.
 pub(crate) fn render_method(
     m: &crate::emit::method::TypeScriptMethodBinding,
     sig: &str,
@@ -852,7 +444,7 @@ pub(crate) fn render_method(
     let optional = m.optional_names();
     let required: Vec<String> = m.required_args.iter().map(|a| a.name.clone()).collect();
     Some(native_body(
-        &ctx.names.call[fi],
+        &ctx.call_names[fi],
         &m.baml_fqn,
         m.mode,
         &required,
@@ -880,8 +472,6 @@ fn native_body(
         args.push("this".to_string());
     }
     args.extend(required.iter().cloned());
-    // Own properties only: an option named `toString` must not read the
-    // inherited function.
     for name in optional {
         args.push(format!("$rt.own($opts, {})", ts_string(name)));
     }
@@ -894,9 +484,6 @@ fn native_body(
     let sep = if args.is_empty() { "" } else { ", " };
     let params = params.join(", ");
     let keys: Vec<String> = optional.iter().map(|n| ts_string(n)).collect();
-    // The options and their `$baml` controls are read and checked before the
-    // arguments are encoded: once the bytes are written, no user code (a
-    // getter that calls BAML) may run before they reach the library.
     let ctl = format!("$rt.controls($opts, [{}], {fqn})", keys.join(", "));
     let (spec, kw) = match mode {
         SyncAsync::Sync => (format!("$c.{call}"), ""),
@@ -911,6 +498,8 @@ fn native_body(
     }
 }
 
+/// Renders `_baml_codecs.ts` (Format v7 metadata + `functionSpec` call tables,
+/// with zero generated composite wire codecs).
 pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBody>) -> String {
     let plan = &ctx.plan;
     let mut classes: HashMap<&Name, (&LeafPath, &TypeScriptClass)> = HashMap::new();
@@ -936,30 +525,23 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         .collect();
     leaves.sort();
     leaves.dedup();
-    {
-        let mut taken = ctx.codecs.borrow_mut();
-        for leaf in leaves {
-            let base = if leaf.segments.is_empty() {
-                "mod_root".to_string()
-            } else {
-                format!("mod_{}", ident_part(&leaf.segments.join("_")))
-            };
-            modules.insert(leaf, take(&mut taken.taken, &[base], &["@"]));
-        }
+    let mut taken = ctx.taken_names.clone();
+    for leaf in leaves {
+        let base = if leaf.segments.is_empty() {
+            "mod_root".to_string()
+        } else {
+            format!("mod_{}", ident_part(&leaf.segments.join("_")))
+        };
+        modules.insert(leaf, take(&mut taken, &[base], &["@"]));
     }
     let module_of = |leaf: &LeafPath| modules[leaf].clone();
 
     let mut out = String::new();
     out.push_str(
-        "// @ts-nocheck: generated codecs, checked by the generator's tests; this\n\
-         // keeps a project's stricter tsconfig flags from failing on them.\n\
-         // Encoders and decoders for this program's types, written against the byte\n\
-         // format of the native library (`bex2_boundary/README.md`). Type ids,\n\
-         // function ids and union member orders belong to one build of the library,\n\
-         // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
-         // written here.\n\n\
-         import { ArgError, Reader, Writer, badArgument, checkJson, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs, atField, atIndex, atEntry, whereText, tupleValue, e_int, e_float, e_bool, e_str, e_bytes, e_bigint, d_int, d_float, d_bool, d_str, d_bytes, d_bigint, d_null } from \"./_baml_rt.js\";\n\
-         import { prepare, registerCodecs, type State, fnSpec, encFn, encFnSd, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue, functionSpec, BamlImage, BamlAudio, BamlVideo, BamlPdf } from \"./_baml_native.js\";\n",
+        "// @ts-nocheck: generated metadata and call tables for the Format v7 flat\n\
+         // handles-only native wire protocol.\n\n\
+         import { registry } from \"./_baml_rt.js\";\n\
+         import { registerCodecs, type State, functionSpec, BamlImage, BamlAudio, BamlVideo, BamlPdf } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
         let spec = if leaf.segments.is_empty() {
@@ -972,19 +554,10 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     out.push_str(
         "\n/** Per function: true once the library is loaded, its tables are bound and\n\
           * the library can run it (the runtime sets it). */\n\
-         const OK: boolean[] = [];\n\
-         function prefix(tag: number, id: number): Uint8Array {\n  const b = new Uint8Array(5);\n  b[0] = tag;\n  new DataView(b.buffer).setUint32(1, id, true);\n  return b;\n}\n\
-         function variantIndex(m: Map<unknown, number>, v: unknown, what: string): number {\n  const i = m.get(v);\n  if (i === undefined) throw new ArgError(`${describeValue(v)} is not a variant of ${what}`);\n  return i;\n}\n\
-         function listed(p: Uint8Array | null, what: string): Uint8Array {\n  if (p === null) throw new ArgError(`${what} cannot cross self-described: the library does not list it`);\n  return p;\n}\n\
-         function tupleOf(t: unknown, n: number): any[] {\n  if (!Array.isArray(t) || t.length !== n) throw new ArgError(`expected a tuple of ${n}`);\n  return t;\n}\n\
-         function hasKeys(v: any, keys: string[]): boolean {\n  if (v === null || typeof v !== \"object\") return false;\n  const proto = Object.getPrototypeOf(v);\n  if (proto !== Object.prototype && proto !== null) return false;\n  for (const k of keys) if (own(v, k) === undefined) return false;\n  return true;\n}\n\
-         function objectOf(v: unknown, what: string): any {\n  if (v === null || typeof v !== \"object\") throw new ArgError(`expected ${what}, got ${v === null ? \"null\" : typeof v}`);\n  return v;\n}\n\
-         function onlyKeys(v: any, keys: string[], what: string): void {\n  const proto = Object.getPrototypeOf(v);\n  if (proto !== Object.prototype && proto !== null) throw new ArgError(`expected a ${what}, got ${describeValue(v)}`);\n  for (const k of Object.keys(v)) if (!keys.includes(k)) throw new ArgError(`${what} has no field \\`${k}\\``);\n}\n\
-         function missing(field: string): never {\n  throw new ArgError(`requires field \\`${field}\\``);\n}\n\
-         function plainObject(m: unknown): Record<string, unknown> {\n  const proto = m !== null && typeof m === \"object\" ? Object.getPrototypeOf(m) : undefined;\n  if (proto !== Object.prototype && proto !== null) throw new ArgError(\"expected a map (a plain object; a Map is not accepted)\");\n  return m as Record<string, unknown>;\n}\n\
-         function setKey(m: Record<string, unknown>, k: string, v: unknown): void {\n  if (k === \"__proto__\") Object.defineProperty(m, k, { value: v, enumerable: true, writable: true, configurable: true });\n  else m[k] = v;\n}\n\n",
+         const OK: boolean[] = [];\n\n",
     );
 
+    // Functions.
     out.push_str("/** Supported functions, by `describe` name; the index is the generated id. */\nexport const FUNCS: readonly string[] = [\n");
     for (_, dname, _) in &ctx.functions {
         writeln!(out, "  {},", ts_string(dname)).unwrap();
@@ -997,7 +570,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             .collect::<Vec<_>>()
             .join(", "),
     );
-    out.push_str("];\nfor (let i = 0; i < FUNCS.length; i++) OK.push(false);\n\n/** FQN -> why the native library cannot run it (other packages' functions all\n * have the same reason, which the runtime gives without a table). */\nexport const WHY: Readonly<Record<string, string>> = {\n");
+    out.push_str("];\nfor (let i = 0; i < FUNCS.length; i++) OK.push(false);\n\n/** FQN -> why the native library cannot run it. */\nexport const WHY: Readonly<Record<string, string>> = {\n");
     for (fqn, reason) in plan.unsupported() {
         if ctx.local.get(fqn).copied().unwrap_or(false) || ctx.exported.contains(fqn) {
             writeln!(out, "  {}: {},", ts_string(fqn), ts_string(reason)).unwrap();
@@ -1010,6 +583,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("};\n\n");
 
+    // Every class and enum of the SDK, for token resolution (`descOfToken`) and enums.
     let mut names: Vec<(String, String, String)> = Vec::new();
     for (name, (leaf, c)) in &classes {
         names.push((
@@ -1048,6 +622,38 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("};\n\n");
 
+    // Bridge3 handle classes (`export class Foo extends _BamlRef`) for all `Fields` classes.
+    let mut ref_classes: Vec<(String, String)> = classes
+        .iter()
+        .filter(|(_, (_, c))| {
+            c.crossing == baml_sdkgen_types::ClassCrossing::Fields
+                && !matches!(
+                    c.source.to_string().as_str(),
+                    "baml.media.Image"
+                        | "baml.media.Audio"
+                        | "baml.media.Pdf"
+                        | "baml.media.Video"
+                        | "ai.stream.Stream"
+                        | "ai.FunctionSpec"
+                        | "ai.Prompt"
+                        | "reflect.Type"
+                )
+        })
+        .map(|(name, (leaf, c))| {
+            (
+                describe_name(name),
+                format!("{}[{}]", module_of(leaf), ts_string(&c.name)),
+            )
+        })
+        .collect();
+    ref_classes.sort();
+    out.push_str("const REF_CLASSES: Record<string, () => any> = {\n");
+    for (d, getter) in &ref_classes {
+        writeln!(out, "  {}: () => (({getter}) as any),", ts_string(d)).unwrap();
+    }
+    out.push_str("};\n\n");
+
+    // Generated own instance-method field names for non-opaque classes.
     let mut class_methods: Vec<(String, Vec<String>)> = classes
         .iter()
         .filter(|(_, (_, c))| {
@@ -1076,71 +682,117 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("};\n\n");
 
-    let nm = &ctx.names;
-    for (i, c) in plan.classes.iter().enumerate() {
-        let me = &nm.class[i];
-        writeln!(out, "let {me}: any = null; // {}", c.name).unwrap();
-        writeln!(out, "let {me}_tag: Uint8Array | null = null;").unwrap();
-        if !c.args.is_empty() {
-            writeln!(out, "let {me}_types: any = undefined;").unwrap();
+    // Function types with optional parameters: canonical key -> [[name, optional], ...].
+    let mut fn_layouts: BTreeMap<String, Vec<(Option<String>, bool)>> = BTreeMap::new();
+    #[allow(clippy::items_after_statements)]
+    fn collect_ts_fn_layouts(
+        plan: &NativePlan,
+        ty: &NTy,
+        out: &mut BTreeMap<String, Vec<(Option<String>, bool)>>,
+        seen_unions: &mut HashSet<usize>,
+    ) {
+        match ty {
+            NTy::Function(sig) => {
+                if sig.optional.iter().any(|&b| b) {
+                    let key = NTy::Function(sig.clone()).key(plan);
+                    out.entry(key).or_insert_with(|| {
+                        sig.params
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (n, _))| {
+                                (n.clone(), sig.optional.get(i).copied().unwrap_or(false))
+                            })
+                            .collect()
+                    });
+                }
+                for (_, p) in &sig.params {
+                    collect_ts_fn_layouts(plan, p, out, seen_unions);
+                }
+                collect_ts_fn_layouts(plan, &sig.ret, out, seen_unions);
+                if let baml_sdkgen_types::NThrows::Ty(t) = &sig.throws {
+                    collect_ts_fn_layouts(plan, t, out, seen_unions);
+                }
+            }
+            NTy::Optional(a) | NTy::List(a) => collect_ts_fn_layouts(plan, a, out, seen_unions),
+            NTy::Map(k, v) => {
+                collect_ts_fn_layouts(plan, k, out, seen_unions);
+                collect_ts_fn_layouts(plan, v, out, seen_unions);
+            }
+            NTy::Tuple(xs) | NTy::Class(_, xs) => {
+                for x in xs {
+                    collect_ts_fn_layouts(plan, x, out, seen_unions);
+                }
+            }
+            NTy::Union(i) if seen_unions.insert(*i) => {
+                for m in &plan.unions[*i].members {
+                    collect_ts_fn_layouts(plan, m, out, seen_unions);
+                }
+            }
+            NTy::Future(v, e) => {
+                collect_ts_fn_layouts(plan, v, out, seen_unions);
+                if let baml_sdkgen_types::NThrows::Ty(t) = e.as_ref() {
+                    collect_ts_fn_layouts(plan, t, out, seen_unions);
+                }
+            }
+            _ => {}
         }
     }
-    for (i, e) in plan.enums.iter().enumerate() {
-        let me = &nm.enums[i];
-        writeln!(out, "let {me}_variants: readonly any[] = []; // {}", e.name).unwrap();
-        writeln!(
-            out,
-            "let {me}_index = new Map<unknown, number>();\nlet {me}_tag: Uint8Array | null = null;"
-        )
-        .unwrap();
+    let mut seen_unions = HashSet::new();
+    for f in plan.functions.values().flatten() {
+        for (_, pty) in &f.params {
+            collect_ts_fn_layouts(plan, pty, &mut fn_layouts, &mut seen_unions);
+        }
+        collect_ts_fn_layouts(plan, &f.ret, &mut fn_layouts, &mut seen_unions);
     }
-    for (i, h) in plan.handles.iter().enumerate() {
-        let me = &nm.handle[i];
-        writeln!(
-            out,
-            "let {me}: any = null; // {h}\nlet {me}_tag: Uint8Array | null = null;"
-        )
-        .unwrap();
+    if !fn_layouts.is_empty() {
+        out.push_str("registry.fnParamLayout = {\n");
+        for (key, params) in &fn_layouts {
+            let entries: Vec<String> = params
+                .iter()
+                .enumerate()
+                .map(|(i, (name, opt))| {
+                    let pname = name
+                        .as_deref()
+                        .map(ts_string)
+                        .unwrap_or_else(|| ts_string(&format!("arg{i}")));
+                    format!("[{pname}, {}]", if *opt { "true" } else { "false" })
+                })
+                .collect();
+            writeln!(out, "  {}: [{}],", ts_string(key), entries.join(", ")).unwrap();
+        }
+        out.push_str("};\n\n");
     }
-    out.push_str("\nfunction bindClasses(st: State, byName: Map<string, any>): void {\n  let t: number | null;\n  let d: any;\n");
-    for (i, h) in plan.handles.iter().enumerate() {
+
+    // Library link-time compatibility checks and opaque/enum/class bindings.
+    out.push_str(
+        "function bindClasses(st: State, byName: Map<string, any>): void {\n  let t: number | null;\n  let d: any;\n  let cls: any;\n",
+    );
+    for h in &plan.handles {
         let Some((leaf, tc)) = classes.get(h) else {
             continue;
         };
-        let me = &nm.handle[i];
         writeln!(
             out,
-            "  {me} = {}[{}];\n  d = byName.get({});\n  if (d !== undefined && d.kind === \"opaque\") {{\n    {me}_tag = prefix(10, d.id);\n    registry.handleClass.set(d.id, {me});\n    registry.handleTid.set({me}, d.id);\n  }}",
+            "  cls = {}[{}];\n  d = byName.get({});\n  if (d !== undefined && d.kind === \"opaque\") {{\n    registry.handleClass.set(d.id, cls);\n    registry.handleTid.set(cls, d.id);\n  }}",
             module_of(leaf),
             ts_string(&tc.name),
             ts_string(&describe_name(h)),
         )
         .unwrap();
         if ctx.with_instance_methods.contains(h) {
-            writeln!(out, "  registry.handleWithMethods.add({me});").unwrap();
+            writeln!(out, "  registry.handleWithMethods.add(cls);").unwrap();
         }
     }
-    for (i, c) in plan.classes.iter().enumerate() {
-        let ctor_expr = if let Some(media_ctor) = media_ts_class(&c.name) {
-            media_ctor.to_string()
-        } else if let Some((leaf, tc)) = classes.get(&c.name) {
-            format!("{}[{}]", module_of(leaf), ts_string(&tc.name))
-        } else {
+    for c in &plan.classes {
+        let Some((leaf, tc)) = classes.get(&c.name) else {
             continue;
         };
-        let me = &nm.class[i];
         let qn = ts_string(&describe_name(&c.name));
         let fields: Vec<String> = c.fields.iter().map(|(n, _)| ts_string(n)).collect();
-        // An instance of a generic class is not registered for the
-        // self-describing form: one type id stands for every instantiation.
-        // We still verify its substituted field types against the library's
-        // generic definition at link time before marking functions usable.
         let (check_args, register) = if c.args.is_empty() {
             (
                 String::new(),
-                format!(
-                    "\n  if (t !== null) {{\n    {me}_tag = prefix(10, t);\n    registry.sdClass.set({me}, [{me}_tag, e_{me}]);\n    registry.classDec.set(t, d_{me});\n    registry.classQn.set({me}, {qn});\n  }}"
-                ),
+                format!("\n  if (t !== null) registry.classQn.set(cls, {qn});"),
             )
         } else {
             let arg_keys: Vec<String> = c
@@ -1160,96 +812,58 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         };
         writeln!(
             out,
-            "  {me} = {ctor_expr};\n  t = st.checkClass(byName, {qn}, [{}]{check_args});{register}",
+            "  cls = {}[{}];\n  t = st.checkClass(byName, {qn}, [{}]{check_args});{register}",
+            module_of(leaf),
+            ts_string(&tc.name),
             fields.join(", ")
         )
         .unwrap();
     }
-    for (i, e) in plan.enums.iter().enumerate() {
+    for e in &plan.enums {
         let Some((leaf, te)) = enums.get(&e.name) else {
             continue;
         };
-        let me = &nm.enums[i];
         let qn = ts_string(&describe_name(&e.name));
         let variants: Vec<String> = e.variants.iter().map(|v| ts_string(v)).collect();
         writeln!(
             out,
-            "  {me}_variants = Object.values({}[{}]);\n  {me}_index = new Map({me}_variants.map((v, k) => [v, k]));\n  t = st.checkEnum(byName, {qn}, [{}]);\n  if (t !== null) {{\n    {me}_tag = prefix(11, t);\n    registry.enumVals.set(t, {me}_variants);\n  }}",
+            "  t = st.checkEnum(byName, {qn}, [{}]);\n  if (t !== null) registry.enumVals.set(t, Object.values({}[{}]));",
+            variants.join(", "),
             module_of(leaf),
             ts_string(&te.name),
-            variants.join(", ")
         )
         .unwrap();
-    }
-    for (i, c) in plan.classes.iter().enumerate() {
-        if c.args.is_empty() {
-            continue;
-        }
-        let tokens: Option<Vec<String>> = c.args.iter().map(|a| ts_type_token(ctx, a)).collect();
-        if let Some(tokens) = tokens {
-            let entries: Vec<String> = c
-                .params
-                .iter()
-                .zip(&tokens)
-                .map(|(p, t)| format!("{}: {t}", ts_string(p)))
-                .collect();
-            writeln!(
-                out,
-                "  {}_types = {{ {} }};",
-                nm.class[i],
-                entries.join(", ")
-            )
-            .unwrap();
-        }
     }
     out.push_str("}\n\n");
 
-    let mut g = Gen {
-        ctx,
-        out: String::new(),
-        locals: HashSet::new(),
-    };
-    for (i, c) in plan.classes.iter().enumerate() {
-        g.class_codec(i, c);
-    }
-    for (h, me) in plan.handles.iter().zip(&ctx.names.handle) {
-        let what = ts_string(h.name());
+    // Per-function flat call bindings (sync and async).
+    for (fi, (fqn, _, _)) in ctx.functions.iter().enumerate() {
+        let f = plan.function(fqn).expect("supported");
+        let me = &ctx.call_names[fi];
+        let pnames: Vec<String> = f.params.iter().map(|(n, _)| ts_string(n)).collect();
+        let args = format!("{fi}, {}, [{}]", ts_string(fqn), pnames.join(", "));
         writeln!(
-            g.out,
-            "function e_{me}(v: any, w: Writer): void {{\n  w.u64(handleOf(v, {me}, {what}));\n}}\nfunction d_{me}(r: Reader): any {{\n  return handleObj({me}, r.u64());\n}}\n"
+            out,
+            "export const {me} = functionSpec({args});\nexport const {me}_async = functionSpec({args}, \"async\");"
         )
         .unwrap();
     }
-    for i in 0..plan.unions.len() {
-        g.union_encoder(i);
-    }
-    for (k, sig) in ctx.fn_specs.iter().enumerate() {
-        g.fn_spec(k, sig);
-    }
-    while let Some((name, what)) = ctx.take_pending() {
-        match what {
-            Codec::Enc(t) => g.type_encoder(&name, &t),
-            Codec::Dec(d) => g.type_decoder(&name, &d),
-        }
-    }
-    for (fi, (fqn, _, _)) in ctx.functions.iter().enumerate() {
-        g.function_spec(fi, fqn);
-    }
+
     let shapes = ts_shapes_json(plan, |fqn| {
         ctx.function_index
             .get(fqn)
             .map(|&i| ctx.functions[i].1.clone())
     });
-    out.push_str(&g.out);
     writeln!(
         out,
-        "const SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, GENERIC, SHAPES, OK, bindClasses }});",
+        "\nconst SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, GENERIC, SHAPES, OK, REF_CLASSES, bindClasses }});",
         ts_string(&shapes)
     )
     .unwrap();
     out
 }
 
+/// RFC 8259 JSON string literal for `SHAPES`.
 fn json_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -1277,9 +891,7 @@ fn json_str_array<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
     format!("[{}]", parts.join(","))
 }
 
-/// Structural key matching `State.ckey()` in `native_runtime.ts`, including
-/// generic class arguments (`class:<qn><arg0,arg1>`) so signature checks reject
-/// libraries whose generic instantiation differs from the SDK's.
+/// Structural key matching `State.ckey()` in `native_runtime.ts`.
 fn ts_shape_key(t: &NTy, plan: &NativePlan) -> String {
     match t {
         NTy::Class(n, args) => {
@@ -1396,6 +1008,7 @@ fn ts_reach_from(
     }
 }
 
+/// JSON shape table checked against `describe` when the library loads.
 fn ts_shapes_json(
     plan: &NativePlan,
     function_describe_name: impl Fn(&str) -> Option<String>,
@@ -1452,6 +1065,7 @@ fn ts_shapes_json(
     )
 }
 
+/// `x` as identifier characters: ASCII letters, digits and single underscores.
 fn ident_part(x: &str) -> String {
     let mut out = String::new();
     for ch in x.chars() {
@@ -1470,6 +1084,7 @@ fn ident_part(x: &str) -> String {
     out
 }
 
+/// Picks the first base from `candidates` whose expanded names are all free.
 fn take(taken: &mut HashSet<String>, candidates: &[String], kinds: &[&str]) -> String {
     let make = |base: &str| -> Vec<String> { kinds.iter().map(|k| k.replace('@', base)).collect() };
     let free = |base: &str, taken: &HashSet<String>| make(base).iter().all(|n| !taken.contains(n));
@@ -1490,1083 +1105,6 @@ fn take(taken: &mut HashSet<String>, candidates: &[String], kinds: &[&str]) -> S
         });
     taken.extend(make(&base));
     base
-}
-
-impl Names {
-    fn ty_ident(
-        &self,
-        plan: &NativePlan,
-        class_index: &HashMap<(Name, Vec<NTy>), usize>,
-        enum_index: &HashMap<Name, usize>,
-        t: &NTy,
-    ) -> String {
-        let id = |t: &NTy| self.ty_ident(plan, class_index, enum_index, t);
-        let ids = |ts: &mut dyn Iterator<Item = &NTy>| ts.map(&id).collect::<Vec<_>>();
-        match t {
-            NTy::Int => "int".into(),
-            NTy::Float => "float".into(),
-            NTy::Bool => "bool".into(),
-            NTy::String => "string".into(),
-            NTy::Bytes => "bytes".into(),
-            NTy::Bigint => "bigint".into(),
-            NTy::Null => "null".into(),
-            NTy::Any => "unknown".into(),
-            NTy::HostValue => "host_value".into(),
-            NTy::BigintLit(_) | NTy::Literal(_) => ident_part(&t.key(plan)),
-            NTy::Class(n, a) => match class_index.get(&(n.clone(), a.clone())) {
-                Some(&i) if !self.class.get(i).is_none_or(String::is_empty) => {
-                    self.class[i].clone()
-                }
-                _ if a.is_empty() => ident_part(n.name()),
-                _ => format!("{}_{}", ident_part(n.name()), ids(&mut a.iter()).join("_")),
-            },
-            NTy::Enum(n) => enum_index
-                .get(n)
-                .and_then(|&i| self.enums.get(i))
-                .cloned()
-                .unwrap_or_else(|| ident_part(n.name())),
-            NTy::EnumLit(n, vals) => format!(
-                "{}_{}",
-                id(&NTy::Enum(n.clone())),
-                vals.iter()
-                    .map(|v| ident_part(v))
-                    .collect::<Vec<_>>()
-                    .join("_")
-            ),
-            NTy::Handle(n) => plan
-                .handles
-                .iter()
-                .position(|h| h == n)
-                .and_then(|i| self.handle.get(i))
-                .cloned()
-                .unwrap_or_else(|| ident_part(n.name())),
-            NTy::Optional(t) => format!("opt_{}", id(t)),
-            NTy::List(t) => format!("list_{}", id(t)),
-            NTy::Map(k, v) => format!("map_{}_{}", id(k), id(v)),
-            NTy::Tuple(items) => format!("tuple_{}", ids(&mut items.iter()).join("_")),
-            NTy::Union(i) => {
-                let u = &plan.unions[*i];
-                if u.json {
-                    "json".into()
-                } else {
-                    format!("union_{}", ids(&mut u.members.iter()).join("_"))
-                }
-            }
-            NTy::Function(f) => {
-                let params = ids(&mut f.params.iter().map(|(_, t)| t));
-                if params.is_empty() {
-                    format!("fn_to_{}", id(&f.ret))
-                } else {
-                    format!("fn_{}_to_{}", params.join("_"), id(&f.ret))
-                }
-            }
-            NTy::TypeParam(p) => ident_part(p),
-            NTy::TypeVal => "type".into(),
-            NTy::Future(ok, _) => format!("future_{}", id(ok)),
-        }
-    }
-}
-
-fn bigint_lit_test(v: &str, vals: &[String]) -> String {
-    vals.iter()
-        .map(|n| format!("{v} === {n}n"))
-        .collect::<Vec<_>>()
-        .join(" || ")
-}
-
-fn ts_literal(lit: &Literal) -> String {
-    match lit {
-        Literal::Int(v) => v.to_string(),
-        Literal::Bigint(v) => format!("{v}n"),
-        Literal::Float(v) => v.clone(),
-        Literal::String(v) => ts_string(v),
-        Literal::Bool(b) => b.to_string(),
-    }
-}
-
-struct Gen<'a> {
-    ctx: &'a NativeCtx,
-    out: String,
-    locals: HashSet<String>,
-}
-
-fn child(hint: &str, part: &str) -> String {
-    if hint != "v" && hint != "result" {
-        format!("{hint}_{part}")
-    } else if part.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("item_{part}")
-    } else {
-        part.to_string()
-    }
-}
-
-fn is_ident(expr: &str) -> bool {
-    !expr.is_empty()
-        && expr
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-}
-
-impl Gen<'_> {
-    fn begin(&mut self) {
-        self.locals.clear();
-    }
-
-    fn var(&mut self, hint: &str) -> String {
-        let mut base = ident_part(hint);
-        if base.starts_with(|c: char| c.is_ascii_digit()) {
-            base.insert_str(0, "item_");
-        }
-        let free = |n: &str, g: &Self| {
-            !g.locals.contains(n)
-                && !CODEC_LOCALS.contains(&n)
-                && !JS_RESERVED_AND_GLOBALS.contains(&n)
-                && !g.ctx.is_global(n)
-        };
-        let name = [base.clone(), format!("{base}_")]
-            .into_iter()
-            .find(|n| free(n, self))
-            .unwrap_or_else(|| {
-                let mut k = 2;
-                loop {
-                    let n = format!("{base}_{k}");
-                    if free(&n, self) {
-                        break n;
-                    }
-                    k += 1;
-                }
-            });
-        self.locals.insert(name.clone());
-        name
-    }
-
-    fn hold(&mut self, expr: &str, hint: &str, ind: usize) -> String {
-        if is_ident(expr) {
-            expr.to_string()
-        } else {
-            let x = self.var(hint);
-            self.line(ind, &format!("const {x} = {expr};"));
-            x
-        }
-    }
-
-    fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
-        let locals = self.locals.clone();
-        f(self);
-        self.locals = locals;
-    }
-
-    fn guarded(&mut self, ind: usize, handler: &str, f: impl FnOnce(&mut Self, usize)) {
-        let start = self.out.len();
-        self.line(ind, "try {");
-        let body = self.out.len();
-        f(self, ind + 1);
-        if self.out.len() <= body {
-            self.out.truncate(start);
-        } else {
-            self.line(ind, &format!("}} catch (e) {{ {handler}; throw e; }}"));
-        }
-    }
-
-    fn line(&mut self, indent: usize, text: &str) {
-        for _ in 0..indent {
-            self.out.push_str("  ");
-        }
-        self.out.push_str(text);
-        self.out.push('\n');
-    }
-
-    fn enum_idx(&self, n: &Name) -> usize {
-        self.ctx.enum_index[n]
-    }
-
-    fn enum_lit_indexes(&self, n: &Name, vals: &[String]) -> String {
-        let variants = &self.ctx.plan.enums[self.enum_idx(n)].variants;
-        let ix: Vec<String> = vals
-            .iter()
-            .filter_map(|v| variants.iter().position(|x| x == v))
-            .map(|k| k.to_string())
-            .collect();
-        format!("[{}]", ix.join(", "))
-    }
-
-    fn enum_lit_write(&mut self, n: &Name, vals: &[String], expr: &str, hint: &str, ind: usize) {
-        let me = self.ctx.enum_name(n).to_string();
-        let what = ts_string(&n.to_string());
-        let allowed = self.enum_lit_indexes(n, vals);
-        let want = ts_string(&format!(
-            "expected {}",
-            vals.iter()
-                .map(|v| format!("{}.{v}", n.name()))
-                .collect::<Vec<_>>()
-                .join(" or ")
-        ));
-        let k = self.var(&child(hint, "index"));
-        self.line(
-            ind,
-            &format!("const {k} = variantIndex({me}_index, {expr}, {what});"),
-        );
-        self.line(
-            ind,
-            &format!("if (!{allowed}.includes({k})) throw new ArgError({want});"),
-        );
-        self.line(ind, &format!("w.u32({k});"));
-    }
-
-    fn bind(&mut self, ind: usize, hint: &str, expr: &str) -> String {
-        let v = self.var(hint);
-        self.line(ind, &format!("const {v} = {expr};"));
-        v
-    }
-
-    fn class_codec(&mut self, i: usize, c: &NClass) {
-        let me = self.ctx.names.class[i].clone();
-        let is_media = media_ts_class(&c.name).is_some();
-        self.begin();
-        writeln!(
-            self.out,
-            "function e_{me}(v: any, w: Writer): void {{ // {}",
-            c.name
-        )
-        .unwrap();
-        if is_media {
-            self.line(
-                1,
-                &format!(
-                    "if (!(v instanceof {me})) throw new ArgError(`expected a {}, got ${{describeValue(v)}}`);",
-                    c.name.name()
-                ),
-            );
-        } else if !c.fields.is_empty() {
-            self.line(
-                1,
-                &format!(
-                    "objectOf(v, {});",
-                    ts_string(&format!("a {}", c.name.name()))
-                ),
-            );
-            let keys: Vec<String> = c.fields.iter().map(|(n, _)| ts_string(n)).collect();
-            self.line(
-                1,
-                &format!(
-                    "if (!(v instanceof {me})) onlyKeys(v, [{}], {});",
-                    keys.join(", "),
-                    ts_string(c.name.name())
-                ),
-            );
-        }
-        for (n, t) in &c.fields {
-            let field = ts_string(n);
-            let x = self.var(n);
-            self.line(1, &format!("const {x} = own(v, {field});"));
-            if !matches!(t, NTy::Optional(_) | NTy::Null | NTy::Literal(_) | NTy::Any) {
-                self.line(1, &format!("if ({x} === undefined) missing({field});"));
-            }
-            self.guarded(1, &format!("atField(e, {field})"), |g, ind| {
-                g.enc(t, &x, &x, ind);
-            });
-        }
-        self.out.push_str("}\n");
-        self.begin();
-        writeln!(self.out, "function d_{me}(r: Reader): any {{").unwrap();
-        let mut vals = Vec::new();
-        for (n, t) in &c.fields {
-            vals.push(self.dec(t, n, 1));
-        }
-        if self.ctx.with_instance_methods.contains(&c.name) {
-            let init: Vec<String> = c
-                .fields
-                .iter()
-                .zip(&vals)
-                .map(|((n, _), v)| format!("{}: {v}", ts_string(n)))
-                .collect();
-            self.line(
-                1,
-                &format!("const o = new {me}({{ {} }});", init.join(", ")),
-            );
-        } else {
-            self.line(1, &format!("const o = Object.create({me}.prototype);"));
-            for ((n, _), v) in c.fields.iter().zip(&vals) {
-                self.line(1, &format!("o[{}] = {v};", ts_string(n)));
-            }
-        }
-        if !c.args.is_empty() {
-            self.line(
-                1,
-                &format!("if ({me}_types !== undefined) Object.defineProperty(o, \"$types\", {{ value: {me}_types, enumerable: false, writable: true, configurable: true }});"),
-            );
-        }
-        self.line(1, "return o;");
-        self.out.push_str("}\n\n");
-    }
-
-    fn enc(&mut self, t: &NTy, expr: &str, hint: &str, ind: usize) {
-        match t {
-            NTy::Int => self.line(ind, &format!("w.i64({expr});")),
-            NTy::Float => self.line(ind, &format!("w.f64({expr});")),
-            NTy::Bool => self.line(ind, &format!("w.bool({expr});")),
-            NTy::String => self.line(ind, &format!("w.str({expr});")),
-            NTy::Bytes => self.line(ind, &format!("w.bytesValue({expr});")),
-            NTy::Bigint => self.line(ind, &format!("w.bigint({expr});")),
-            NTy::BigintLit(vals) => {
-                let x = self.hold(expr, hint, ind);
-                let test = bigint_lit_test(&x, vals);
-                let lits: Vec<String> = vals.iter().map(|v| format!("{v}n")).collect();
-                self.line(
-                    ind,
-                    &format!(
-                        "if (!({test})) throw new ArgError({});",
-                        ts_string(&format!("expected {}", lits.join(" or ")))
-                    ),
-                );
-                self.line(ind, &format!("w.bigint({x});"));
-            }
-            // No bytes: the library takes the value from the type, so a host
-            // value that is not that value must be refused here.
-            NTy::Null => self.line(
-                ind,
-                &format!("if ({expr} !== null && {expr} !== undefined) throw new ArgError(\"expected null\");"),
-            ),
-            NTy::Literal(lit) => {
-                let x = self.hold(expr, hint, ind);
-                let test = match lit {
-                    Literal::Int(n) => format!("{x} !== {n} && {x} !== {n}n"),
-                    _ => format!("{x} !== {}", ts_literal(lit)),
-                };
-                let lit = ts_literal(lit);
-                self.line(
-                    ind,
-                    &format!("if ({test}) throw new ArgError({});", ts_string(&format!("expected {lit}"))),
-                );
-            }
-            NTy::Class(n, targs) => {
-                let me = self.ctx.class_name(n, targs);
-                self.line(ind, &format!("e_{me}({expr}, w);"));
-            }
-            NTy::Enum(n) => {
-                let me = self.ctx.enum_name(n);
-                let what = ts_string(&n.to_string());
-                self.line(ind, &format!("w.u32(variantIndex({me}_index, {expr}, {what}));"));
-            }
-            NTy::EnumLit(n, vals) => self.enum_lit_write(n, vals, expr, hint, ind),
-            NTy::Optional(inner) => {
-                let x = self.hold(expr, hint, ind);
-                self.line(
-                    ind,
-                    &format!("if ({x} === null || {x} === undefined) w.u8(0);"),
-                );
-                self.line(ind, "else {");
-                self.line(ind + 1, "w.u8(1);");
-                self.enc(inner, &x, &x, ind + 1);
-                self.line(ind, "}");
-            }
-            NTy::List(inner) => {
-                let l = self.hold(expr, hint, ind);
-                self.line(
-                    ind,
-                    &format!(
-                        "if (!Array.isArray({l})) throw new ArgError(\"expected an array\");"
-                    ),
-                );
-                let method = match **inner {
-                    NTy::Int => Some("i64List"),
-                    NTy::Float => Some("f64List"),
-                    NTy::Bool => Some("boolList"),
-                    _ => None,
-                };
-                if let Some(m) = method {
-                    self.line(ind, &format!("w.{m}({l});"));
-                    return;
-                }
-                // By index: an iterator could yield another count than
-                // `length` says (and would run user code).
-                let count = self.var(&child(&l, "count"));
-                let idx = self.var(&child(&l, "index"));
-                let e = self.var(&child(&l, "item"));
-                self.line(ind, &format!("const {count} = {l}.length;"));
-                self.line(ind, &format!("w.u32({count});"));
-                self.line(ind, &format!("let {idx} = 0;"));
-                self.guarded(ind, &format!("atIndex(e, {idx})"), |g, ind| {
-                    g.line(ind, &format!("for (; {idx} < {count}; {idx}++) {{"));
-                    g.line(ind + 1, &format!("const {e} = {l}[{idx}];"));
-                    g.enc(inner, &e, &e, ind + 1);
-                    g.line(ind, "}");
-                });
-            }
-            NTy::Map(k, v) => {
-                let m = self.var(hint);
-                self.line(ind, &format!("const {m} = plainObject({expr});"));
-                let keys = self.var(&child(&m, "keys"));
-                let kk = self.var(&child(&m, "key"));
-                self.line(ind, &format!("const {keys} = Object.keys({m});"));
-                self.line(ind, &format!("w.u32({keys}.length);"));
-                self.line(ind, &format!("for (const {kk} of {keys}) {{"));
-                let key_expr = match **k {
-                    NTy::Int | NTy::Float => format!("Number({kk})"),
-                    _ => kk.clone(),
-                };
-                self.guarded(ind + 1, &format!("atEntry(e, {kk}, false)"), |g, ind| {
-                    g.enc(k, &key_expr, &kk, ind);
-                });
-                let vv = child(&m, "value");
-                self.guarded(ind + 1, &format!("atEntry(e, {kk}, true)"), |g, ind| {
-                    g.enc(v, &format!("{m}[{kk}]"), &vv, ind);
-                });
-                self.line(ind, "}");
-            }
-            NTy::Tuple(items) => {
-                let tv = self.var(hint);
-                self.line(
-                    ind,
-                    &format!("const {tv} = tupleOf({expr}, {});", items.len()),
-                );
-                for (j, it) in items.iter().enumerate() {
-                    self.guarded(ind, &format!("atIndex(e, {j})"), |g, ind| {
-                        g.enc(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
-                    });
-                }
-            }
-            NTy::Union(i) => {
-                let f = &self.ctx.names.union[*i];
-                self.line(ind, &format!("{f}({expr}, w);"));
-            }
-            NTy::Any => self.line(ind, &format!("encAny({expr}, w);")),
-            NTy::Handle(n) => {
-                let me = self.ctx.handle_name(n);
-                self.line(
-                    ind,
-                    &format!("w.u64(handleOf({expr}, {me}, {}));", ts_string(n.name())),
-                );
-            }
-            NTy::Function(sig) => {
-                let f = self.ctx.fn_name(sig);
-                self.line(ind, &format!("encFn({expr}, w, {f});"));
-            }
-            NTy::HostValue => self.line(ind, &format!("hostValueBytes({expr}, w);")),
-            NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
-                self.line(ind, "throw new ArgError(\"unsupported native value shape\");");
-            }
-        }
-    }
-
-    fn fn_spec(&mut self, k: usize, sig: &NFn) {
-        let me = self.ctx.names.func[k].clone();
-        self.begin();
-        writeln!(self.out, "function {me}_result(v: any, w: Writer): void {{").unwrap();
-        self.sd(&sig.ret, "v", "v", 1);
-        self.out.push_str("}\n");
-        let throws = match &sig.throws {
-            NThrows::Undeclared => "null".to_string(),
-            NThrows::Never => "false".to_string(),
-            NThrows::Ty(t) => {
-                self.begin();
-                writeln!(self.out, "function {me}_throws(v: any, w: Writer): void {{").unwrap();
-                self.sd(t, "v", "v", 1);
-                self.out.push_str("}\n");
-                format!("{me}_throws")
-            }
-        };
-        self.begin();
-        writeln!(
-            self.out,
-            "function {me}_args(xs: any[], w: Writer): void {{"
-        )
-        .unwrap();
-        self.line(1, &format!("w.u32({});", sig.params.len()));
-        for (j, (n, t)) in sig.params.iter().enumerate() {
-            let pname = n.clone().unwrap_or_else(|| format!("arg{j}"));
-            self.guarded(
-                1,
-                &format!("if (e instanceof ArgError) e.param = {}", ts_string(&pname)),
-                |g, ind| g.sd(t, &format!("xs[{j}]"), &pname, ind),
-            );
-        }
-        self.out.push_str("}\n");
-        let names: Vec<String> = sig
-            .params
-            .iter()
-            .enumerate()
-            .map(|(j, (n, _))| ts_string(n.as_deref().unwrap_or(&format!("arg{j}"))))
-            .collect();
-        let sites: Vec<String> = self.ctx.fn_sites[k]
-            .iter()
-            .map(|(site, pos)| {
-                let pos = pos.map_or_else(|| "-1".to_string(), |i| i.to_string());
-                format!("[{}, {pos}]", ts_string(site))
-            })
-            .collect();
-        let opt_arg = if sig.optional.iter().any(|&o| o) {
-            let flags: Vec<&str> = sig
-                .optional
-                .iter()
-                .map(|&o| if o { "true" } else { "false" })
-                .collect();
-            format!(", [{}]", flags.join(", "))
-        } else {
-            String::new()
-        };
-        writeln!(
-            self.out,
-            "const {me} = fnSpec([{}], {me}_result, {throws}, {me}_args, {}, [{}]{opt_arg});\n",
-            names.join(", "),
-            ts_string(&ts_shape_key(
-                &NTy::Function(Box::new(sig.clone())),
-                &self.ctx.plan
-            )),
-            sites.join(", "),
-        )
-        .unwrap();
-    }
-
-    fn sd(&mut self, t: &NTy, expr: &str, hint: &str, ind: usize) {
-        match t {
-            // The library takes no value here: anything but null must be
-            // refused, or it would be replaced by null.
-            NTy::Null => {
-                self.line(
-                    ind,
-                    &format!("if ({expr} !== null && {expr} !== undefined) throw new ArgError(\"expected null\");"),
-                );
-                self.line(ind, "w.u8(0);");
-            }
-            NTy::Bool => self.line(ind, &format!("w.u8(1); w.bool({expr});")),
-            NTy::Int => self.line(ind, &format!("w.u8(2); w.i64({expr});")),
-            NTy::Float => self.line(ind, &format!("w.u8(3); w.f64({expr});")),
-            NTy::String => self.line(ind, &format!("w.u8(4); w.str({expr});")),
-            NTy::Bytes => self.line(ind, &format!("w.u8(5); w.bytesValue({expr});")),
-            NTy::Bigint => self.line(ind, &format!("w.u8(6); w.bigint({expr});")),
-            // Elements inside a union member are reached without a member
-            // test, and the library does not check bool or bigint literals:
-            // the value is checked here, as the typed encoder does.
-            NTy::BigintLit(vals) => {
-                let x = self.hold(expr, hint, ind);
-                let lits: Vec<String> = vals.iter().map(|v| format!("{v}n")).collect();
-                self.line(
-                    ind,
-                    &format!(
-                        "if (!({})) throw new ArgError({});",
-                        bigint_lit_test(&x, vals),
-                        ts_string(&format!("expected {}", lits.join(" or ")))
-                    ),
-                );
-                self.line(ind, &format!("w.u8(6); w.bigint({x});"));
-            }
-            NTy::Literal(lit) => {
-                let x = self.hold(expr, hint, ind);
-                let test = match lit {
-                    Literal::Int(n) => format!("{x} === {n} || {x} === {n}n"),
-                    _ => format!("{x} === {}", ts_literal(lit)),
-                };
-                self.line(
-                    ind,
-                    &format!(
-                        "if (!({test})) throw new ArgError({});",
-                        ts_string(&format!("expected {}", ts_literal(lit)))
-                    ),
-                );
-                let base = match lit {
-                    Literal::Int(_) => NTy::Int,
-                    Literal::Bigint(_) => NTy::Bigint,
-                    Literal::Float(_) => NTy::Float,
-                    Literal::String(_) => NTy::String,
-                    Literal::Bool(_) => NTy::Bool,
-                };
-                self.sd(&base, &x, &x, ind);
-            }
-            NTy::Class(n, targs) => {
-                let me = self.ctx.class_name(n, targs);
-                let what = ts_string(&n.to_string());
-                self.line(
-                    ind,
-                    &format!("w.raw(listed({me}_tag, {what})); e_{me}({expr}, w);"),
-                );
-            }
-            NTy::Enum(n) => {
-                let me = self.ctx.enum_name(n);
-                let what = ts_string(&n.to_string());
-                self.line(
-                    ind,
-                    &format!(
-                        "w.raw(listed({me}_tag, {what})); w.u32(variantIndex({me}_index, {expr}, {what}));"
-                    ),
-                );
-            }
-            NTy::EnumLit(n, vals) => {
-                let me = self.ctx.enum_name(n).to_string();
-                let what = ts_string(&n.to_string());
-                self.line(ind, &format!("w.raw(listed({me}_tag, {what}));"));
-                self.enum_lit_write(n, vals, expr, hint, ind);
-            }
-            NTy::Optional(inner) => {
-                let x = self.hold(expr, hint, ind);
-                self.line(
-                    ind,
-                    &format!("if ({x} === null || {x} === undefined) w.u8(0);"),
-                );
-                self.line(ind, "else {");
-                self.sd(inner, &x, &x, ind + 1);
-                self.line(ind, "}");
-            }
-            NTy::List(inner) => {
-                let l = self.hold(expr, hint, ind);
-                self.line(
-                    ind,
-                    &format!("if (!Array.isArray({l})) throw new ArgError(\"expected an array\");"),
-                );
-                let count = self.var(&child(&l, "count"));
-                let idx = self.var(&child(&l, "index"));
-                let e = self.var(&child(&l, "item"));
-                self.line(ind, &format!("const {count} = {l}.length;"));
-                self.line(ind, &format!("w.u8(7); w.u32({count});"));
-                self.line(ind, &format!("let {idx} = 0;"));
-                self.guarded(ind, &format!("atIndex(e, {idx})"), |g, ind| {
-                    g.line(ind, &format!("for (; {idx} < {count}; {idx}++) {{"));
-                    g.line(ind + 1, &format!("const {e} = {l}[{idx}];"));
-                    g.sd(inner, &e, &e, ind + 1);
-                    g.line(ind, "}");
-                });
-            }
-            NTy::Map(k, v) => {
-                let m = self.var(hint);
-                self.line(ind, &format!("const {m} = plainObject({expr});"));
-                let keys = self.var(&child(&m, "keys"));
-                let kk = self.var(&child(&m, "key"));
-                self.line(ind, &format!("const {keys} = Object.keys({m});"));
-                self.line(ind, &format!("w.u8(8); w.u32({keys}.length);"));
-                self.line(ind, &format!("for (const {kk} of {keys}) {{"));
-                let key_expr = match **k {
-                    NTy::Int | NTy::Float => format!("Number({kk})"),
-                    _ => kk.clone(),
-                };
-                self.guarded(ind + 1, &format!("atEntry(e, {kk}, false)"), |g, ind| {
-                    g.sd(k, &key_expr, &kk, ind);
-                });
-                let vv = child(&m, "value");
-                self.guarded(ind + 1, &format!("atEntry(e, {kk}, true)"), |g, ind| {
-                    g.sd(v, &format!("{m}[{kk}]"), &vv, ind);
-                });
-                self.line(ind, "}");
-            }
-            NTy::Tuple(items) => {
-                let tv = self.var(hint);
-                self.line(
-                    ind,
-                    &format!("const {tv} = tupleOf({expr}, {});", items.len()),
-                );
-                self.line(ind, &format!("w.u8(9); w.u32({});", items.len()));
-                for (j, it) in items.iter().enumerate() {
-                    self.guarded(ind, &format!("atIndex(e, {j})"), |g, ind| {
-                        g.sd(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
-                    });
-                }
-            }
-            NTy::Union(i) => {
-                let f = &self.ctx.names.union[*i];
-                self.line(ind, &format!("{f}({expr}, w);"));
-            }
-            NTy::Any => self.line(ind, &format!("encAny({expr}, w);")),
-            NTy::Handle(n) => {
-                let me = self.ctx.handle_name(n);
-                let what = ts_string(n.name());
-                self.line(
-                    ind,
-                    &format!(
-                        "w.raw(listed({me}_tag, {what})); w.u64(handleOf({expr}, {me}, {what}));"
-                    ),
-                );
-            }
-            NTy::Function(sig) => {
-                let spec = self.ctx.fn_name(sig);
-                self.line(ind, &format!("encFnSd({expr}, w, {spec});"));
-            }
-            NTy::HostValue => self.line(ind, &format!("hostValueBytes({expr}, w);")),
-            NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
-                self.line(
-                    ind,
-                    "throw new ArgError(\"unsupported native value shape\");",
-                );
-            }
-        }
-    }
-
-    fn test(&self, t: &NTy, exact: bool, v: &str, deep: bool) -> Option<String> {
-        Some(match t {
-            NTy::Null => format!("({v} === null || {v} === undefined)"),
-            NTy::Bool => format!("typeof {v} === \"boolean\""),
-            NTy::Int => {
-                if exact {
-                    format!("(typeof {v} === \"number\" && Number.isInteger({v}))")
-                } else {
-                    format!(
-                        "((typeof {v} === \"number\" && Number.isInteger({v})) || (typeof {v} === \"bigint\" && {v} >= -(2n ** 63n) && {v} < 2n ** 63n))"
-                    )
-                }
-            }
-            NTy::Float => {
-                if exact {
-                    format!("(typeof {v} === \"number\" && !Number.isInteger({v}))")
-                } else {
-                    format!("typeof {v} === \"number\"")
-                }
-            }
-            NTy::Bigint => {
-                if exact {
-                    format!("typeof {v} === \"bigint\"")
-                } else {
-                    format!(
-                        "(typeof {v} === \"bigint\" || (typeof {v} === \"number\" && Number.isInteger({v})))"
-                    )
-                }
-            }
-            NTy::String => format!("typeof {v} === \"string\""),
-            NTy::Literal(Literal::Int(n)) if !exact => format!("({v} === {n} || {v} === {n}n)"),
-            NTy::Literal(lit) => format!("{v} === {}", ts_literal(lit)),
-            NTy::BigintLit(vals) => format!("({})", bigint_lit_test(v, vals)),
-            NTy::Bytes => format!("{v} instanceof Uint8Array"),
-            NTy::Class(n, targs) => {
-                let me = self.ctx.class_name(n, targs);
-                if exact || media_ts_class(n).is_some() {
-                    // The prototype decides, never an own `constructor`.
-                    format!("{v} instanceof {me}")
-                } else {
-                    let i = self.ctx.class_index[&(n.clone(), targs.clone())];
-                    let required: Vec<String> = self.ctx.plan.classes[i]
-                        .fields
-                        .iter()
-                        .filter(|(_, t)| !matches!(t, NTy::Optional(_) | NTy::Null))
-                        .map(|(f, _)| ts_string(f))
-                        .collect();
-                    format!(
-                        "({v} instanceof {me} || hasKeys({v}, [{}]))",
-                        required.join(", ")
-                    )
-                }
-            }
-            NTy::Enum(n) => format!("{}_index.has({v})", self.ctx.enum_name(n)),
-            NTy::EnumLit(n, vals) => format!(
-                "{}.includes({}_index.get({v}))",
-                self.enum_lit_indexes(n, vals),
-                self.ctx.enum_name(n)
-            ),
-            NTy::Optional(inner) => {
-                let inner = self.test(inner, exact, v, deep)?;
-                format!("({v} === null || {v} === undefined || {inner})")
-            }
-            NTy::List(inner) => {
-                let x = format!("{v}_");
-                match self.test(inner, exact, &x, false) {
-                    Some(t) if deep => {
-                        format!("(Array.isArray({v}) && {v}.every(({x}: any) => {t}))")
-                    }
-                    _ => format!("Array.isArray({v})"),
-                }
-            }
-            NTy::Map(_, val) => {
-                let x = format!("{v}_");
-                let base = format!(
-                    "({v} !== null && typeof {v} === \"object\" && !Array.isArray({v}) && !({v} instanceof Uint8Array) && (Object.getPrototypeOf({v}) === Object.prototype || Object.getPrototypeOf({v}) === null))"
-                );
-                match self.test(val, exact, &x, false) {
-                    Some(t) if deep => {
-                        format!("({base} && Object.values({v}).every(({x}: any) => {t}))")
-                    }
-                    _ => base,
-                }
-            }
-            NTy::Tuple(items) => format!("(Array.isArray({v}) && {v}.length === {})", items.len()),
-            NTy::Function(_) => format!("typeof {v} === \"function\""),
-            NTy::Union(_) | NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
-                return None;
-            }
-            NTy::Any => "true".into(),
-            NTy::Handle(n) => format!("{v} instanceof {}", self.ctx.handle_name(n)),
-            NTy::HostValue => format!("{v} instanceof HostValue"),
-        })
-    }
-
-    fn union_encoder(&mut self, i: usize) {
-        let members = self.ctx.plan.unions[i].members.clone();
-        let numbers = self.ctx.plan.unions[i].numbers.clone();
-        let me = self.ctx.names.union[i].clone();
-        self.begin();
-        let keys: Vec<String> = members.iter().map(|m| m.key(&self.ctx.plan)).collect();
-        writeln!(
-            self.out,
-            "function {me}(v: any, w: Writer): void {{ // {}",
-            keys.join(" | ")
-        )
-        .unwrap();
-        if self.ctx.plan.unions[i].json {
-            self.line(1, "checkJson(v);");
-        }
-        self.line(1, "const start = w.p;");
-        self.line(1, "let first: Error | null = null;");
-        let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
-        let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
-        let order: Vec<(usize, &NTy)> = members
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| matches!(m, NTy::Tuple(_)))
-            .chain(
-                members
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| !matches!(m, NTy::Tuple(_))),
-            )
-            .collect();
-        for exact in [true, false] {
-            for &(orig_idx, m) in &order {
-                if matches!(m, NTy::Any) && exact {
-                    continue;
-                }
-                let deep = match m {
-                    NTy::List(_) => lists > 1,
-                    NTy::Map(..) => maps > 1,
-                    _ => false,
-                };
-                let Some(test) = self.test(m, exact, "v", deep) else {
-                    continue;
-                };
-                self.line(1, &format!("if ({test}) {{"));
-                self.line(2, "try {");
-                if matches!(m, NTy::Function(_)) {
-                    let num = numbers[orig_idx];
-                    self.line(3, &format!("w.u8(16); w.u32({num});"));
-                    self.scoped(|g| g.enc(m, "v", "value", 3));
-                } else {
-                    self.scoped(|g| g.sd(m, "v", "value", 3));
-                }
-                self.line(3, "return;");
-                self.line(2, "} catch (e) {");
-                self.line(3, "if (!(e instanceof ArgError)) throw e;");
-                self.line(3, "w.p = start;");
-                self.line(3, "if (first === null) first = e;");
-                self.line(2, "}");
-                self.line(1, "}");
-            }
-        }
-        self.line(
-            1,
-            &format!(
-                "throw new ArgError(`${{describeValue(v)}} is not a member of {}${{first === null ? \"\" : `: ${{whereText(first)}}`}}`);",
-                members
-                    .iter()
-                    .map(|m| m.label(&self.ctx.plan))
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-                    .replace('`', "'")
-                    .replace("${", "$ {")
-            ),
-        );
-        self.out.push_str("}\n\n");
-    }
-
-    fn dec(&mut self, shape: &NTy, hint: &str, ind: usize) -> String {
-        match shape {
-            NTy::Null => "null".into(),
-            NTy::Literal(lit) => ts_literal(lit),
-            NTy::Optional(inner) => {
-                let v = self.var(hint);
-                self.line(ind, &format!("let {v}: any = null;"));
-                self.line(ind, "if (r.u8() !== 0) {");
-                let x = self.dec(inner, &child(&v, "value"), ind + 1);
-                self.line(ind + 1, &format!("{v} = {x};"));
-                self.line(ind, "}");
-                v
-            }
-            NTy::List(inner) => {
-                let v = self.var(hint);
-                let c = self.var(&child(&v, "count"));
-                let j = self.var(&child(&v, "index"));
-                self.line(ind, &format!("const {c} = r.u32();"));
-                self.line(ind, &format!("const {v}: any[] = new Array({c});"));
-                self.line(ind, &format!("for (let {j} = 0; {j} < {c}; {j}++) {{"));
-                let x = self.dec(inner, &child(&v, "item"), ind + 1);
-                self.line(ind + 1, &format!("{v}[{j}] = {x};"));
-                self.line(ind, "}");
-                v
-            }
-            NTy::Map(k, val) => {
-                let v = self.var(hint);
-                let c = self.var(&child(&v, "count"));
-                let j = self.var(&child(&v, "index"));
-                self.line(ind, &format!("const {c} = r.u32();"));
-                self.line(
-                    ind,
-                    &format!("const {v}: Record<string, any> = Object.create(null);"),
-                );
-                self.line(ind, &format!("for (let {j} = 0; {j} < {c}; {j}++) {{"));
-                let kv = self.dec(k, &child(&v, "key"), ind + 1);
-                let vx = self.dec(val, &child(&v, "value"), ind + 1);
-                self.line(ind + 1, &format!("setKey({v}, String({kv}), {vx});"));
-                self.line(ind, "}");
-                v
-            }
-            NTy::Tuple(items) => {
-                let xs: Vec<String> = items
-                    .iter()
-                    .enumerate()
-                    .map(|(j, t)| {
-                        let h = child(hint, &j.to_string());
-                        let x = self.dec(t, &h, ind);
-                        if self.locals.contains(&x) {
-                            x
-                        } else {
-                            self.bind(ind, &h, &x)
-                        }
-                    })
-                    .collect();
-                format!("tupleValue([{}])", xs.join(", "))
-            }
-            NTy::Union(_) => {
-                let read = format!("{}(r)", self.ctx.dec_of(shape));
-                self.bind(ind, hint, &read)
-            }
-            leaf => match leaf {
-                NTy::Int => self.bind(ind, hint, "r.i64()"),
-                NTy::Float => self.bind(ind, hint, "r.f64()"),
-                NTy::Bool => self.bind(ind, hint, "r.bool()"),
-                NTy::String => self.bind(ind, hint, "r.str()"),
-                NTy::Bytes => self.bind(ind, hint, "r.bytesValue()"),
-                NTy::Bigint | NTy::BigintLit(_) => self.bind(ind, hint, "r.bigint()"),
-                NTy::Class(n, targs) => {
-                    let read = format!("d_{}(r)", self.ctx.class_name(n, targs));
-                    self.bind(ind, hint, &read)
-                }
-                NTy::Enum(n) | NTy::EnumLit(n, _) => {
-                    let read = format!("{}_variants[r.u32()]", self.ctx.enum_name(n));
-                    self.bind(ind, hint, &read)
-                }
-                NTy::Handle(n) => {
-                    let read = format!("handleObj({}, r.u64())", self.ctx.handle_name(n));
-                    self.bind(ind, hint, &read)
-                }
-                NTy::HostValue => self.bind(ind, hint, "hostValueOf(r)"),
-                NTy::Function(sig) => {
-                    let read = format!("closure({}, r.u64())", self.ctx.fn_name(sig));
-                    self.bind(ind, hint, &read)
-                }
-                _ => self.bind(ind, hint, "decAny(r)"),
-            },
-        }
-    }
-
-    fn function_spec(&mut self, fi: usize, fqn: &str) {
-        let f = self.ctx.plan.function(fqn).expect("supported").clone();
-        let encs: Vec<String> = f.params.iter().map(|(_, t)| self.ctx.enc_of(t)).collect();
-        let absent: Vec<&str> = f
-            .params
-            .iter()
-            .zip(&f.defaults)
-            .map(|((_, t), defaulted)| match t {
-                _ if *defaulted => "0",
-                NTy::Optional(_) | NTy::Any => "1",
-                NTy::Null => "2",
-                _ => "0",
-            })
-            .collect();
-        let dec = self.ctx.dec_of(&f.ret);
-        let me = &self.ctx.names.call[fi];
-        let names: Vec<String> = f.params.iter().map(|(n, _)| ts_string(n)).collect();
-        let args = format!(
-            "{fi}, {}, [{}], [{}], [{}], {dec}",
-            ts_string(fqn),
-            names.join(", "),
-            encs.join(", "),
-            absent.join(", ")
-        );
-        writeln!(
-            self.out,
-            "export const {me} = functionSpec({args});\nexport const {me}_async = functionSpec({args}, \"async\");"
-        )
-        .unwrap();
-    }
-
-    fn type_encoder(&mut self, name: &str, t: &NTy) {
-        self.begin();
-        writeln!(
-            self.out,
-            "function {name}(v: any, w: Writer): void {{ // {}",
-            t.key(&self.ctx.plan)
-        )
-        .unwrap();
-        self.enc(t, "v", "v", 1);
-        self.out.push_str("}\n");
-    }
-
-    fn type_decoder(&mut self, name: &str, d: &NTy) {
-        self.begin();
-        writeln!(
-            self.out,
-            "function {name}(r: Reader): any {{ // {}",
-            d.key(&self.ctx.plan)
-        )
-        .unwrap();
-        if let NTy::Union(uid) = d {
-            self.line(1, "const i = r.u32();");
-            let members: Vec<(u32, NTy)> = self.ctx.plan.unions[*uid]
-                .members_by_wire_order()
-                .into_iter()
-                .map(|(num, m)| (num, m.clone()))
-                .collect();
-            for (num, m) in &members {
-                self.line(1, &format!("if (i === {num}) {{"));
-                self.scoped(|g| {
-                    let v = g.dec(m, "result", 2);
-                    g.line(2, &format!("return {v};"));
-                });
-                self.line(1, "}");
-            }
-            self.line(
-                1,
-                "throw new Error(`union member ${i} is not one of the SDK's`);",
-            );
-        } else {
-            let v = self.dec(d, "result", 1);
-            self.line(1, &format!("return {v};"));
-        }
-        self.out.push_str("}\n\n");
-    }
-}
-
-fn ts_type_token(ctx: &NativeCtx, t: &NTy) -> Option<String> {
-    let plan = &ctx.plan;
-    Some(match t {
-        NTy::Int => "\"int\"".into(),
-        NTy::Float => "\"float\"".into(),
-        NTy::String => "\"string\"".into(),
-        NTy::Bool => "\"bool\"".into(),
-        NTy::Null => "\"null\"".into(),
-        NTy::Bytes => "\"bytes\"".into(),
-        NTy::Bigint => "BigInt".into(),
-        NTy::Class(n, a) if a.is_empty() => ctx.names.class[plan.class_index(n, a)?].clone(),
-        NTy::Class(n, a) => format!(
-            "{{ class: {}, args: [{}] }}",
-            ctx.names.class[plan
-                .class_index(n, &[])
-                .or_else(|| plan.class_index(n, a))?],
-            a.iter()
-                .map(|t| ts_type_token(ctx, t))
-                .collect::<Option<Vec<_>>>()?
-                .join(", ")
-        ),
-        NTy::List(t) => format!("{{ list: {} }}", ts_type_token(ctx, t)?),
-        NTy::Map(k, v) => format!(
-            "{{ map: [{}, {}] }}",
-            ts_type_token(ctx, k)?,
-            ts_type_token(ctx, v)?
-        ),
-        NTy::Optional(t) => format!("{{ optional: {} }}", ts_type_token(ctx, t)?),
-        NTy::Tuple(items) => format!(
-            "{{ tuple: [{}] }}",
-            items
-                .iter()
-                .map(|t| ts_type_token(ctx, t))
-                .collect::<Option<Vec<_>>>()?
-                .join(", ")
-        ),
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
@@ -2695,15 +1233,22 @@ mod tests {
     fn supported_function_gets_a_body_that_calls_the_library() {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
+        assert!(
+            root.contains("export class Person extends _BamlRef {"),
+            "{root}"
+        );
+        assert!(!root.contains("PersonRef"), "{root}");
+        assert!(!root.contains("fromJs"), "{root}");
+        assert!(!root.contains("toJs"), "{root}");
         assert!(root.contains(
             "export const birthday = (async (p, $opts) => $c.call_birthday_async(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Promise<Person>;"
         ), "{root}");
         assert!(!root.contains("birthday_sync"), "{root}");
-        // Optional arguments come from the options object; undefined omits.
         assert!(root.contains("const $b = $rt.controls($opts, [\"opt\"], \"user.pick\"); return $c.call_pick_async(x, $rt.own($opts, \"opt\"), $b);"), "{root}");
-        // The function's call, from its types' codecs.
         let codecs = file(&sdk, "_baml_codecs.ts");
-        assert!(codecs.contains("export const call_birthday = functionSpec(0, \"user.birthday\", [\"p\"], [e_Person], [0], d_Person);\nexport const call_birthday_async = functionSpec(0, \"user.birthday\", [\"p\"], [e_Person], [0], d_Person, \"async\");"), "{codecs}");
+        assert!(codecs.contains(
+            "export const call_birthday = functionSpec(0, \"user.birthday\", [\"p\"]);\nexport const call_birthday_async = functionSpec(0, \"user.birthday\", [\"p\"], \"async\");"
+        ), "{codecs}");
         assert!(root.contains("import * as $c from \"./_baml_codecs.js\";\nimport * as $rt from \"./_baml_native.js\";\n"));
         assert!(root.contains("export { initNative } from \"./_baml_native.js\";"));
         assert!(!root.contains("initializeRuntimeFromBlob"));
@@ -2715,39 +1260,79 @@ mod tests {
     }
 
     #[test]
-    fn class_codec_is_straight_line_and_skips_the_constructor() {
+    fn format_v7_codecs_emit_metadata_without_composite_wire_codecs() {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.ts");
-        assert!(codecs.contains(
-            "function e_Person(v: any, w: Writer): void { // user.Person\n  objectOf(v, \"a Person\");\n  if (!(v instanceof Person)) onlyKeys(v, [\"name\", \"age\", \"nick\"], \"Person\");\n  const name = own(v, \"name\");\n  if (name === undefined) missing(\"name\");\n  try {\n    w.str(name);\n  } catch (e) { atField(e, \"name\"); throw e; }\n"
-        ), "{codecs}");
-        assert!(codecs.contains(
-            "  const o = Object.create(Person.prototype);\n  o[\"name\"] = name;\n  o[\"age\"] = age;\n  o[\"nick\"] = nick;\n  return o;\n"
-        ), "{codecs}");
+        assert!(
+            codecs.contains("\"Person\": () => ((mod_root[\"Person\"]) as any),"),
+            "{codecs}"
+        );
+        assert!(
+            codecs
+                .contains("\"Person\": [() => ((mod_root[\"Person\"]) as any), \"user.Person\"],"),
+            "{codecs}"
+        );
         assert!(
             codecs.contains(
-                "registerCodecs({ FUNCS, FUNC_ARITY, WHY, GENERIC, SHAPES, OK, bindClasses });"
+                "registerCodecs({ FUNCS, FUNC_ARITY, WHY, GENERIC, SHAPES, OK, REF_CLASSES, bindClasses });"
             ),
             "{codecs}"
         );
-        for bad in ["e_c0", "d_c0", "C0", "s_u0", "M0", "S0", "f1", "v1", "o3"] {
-            assert!(
-                !codecs.contains(&format!("{bad} ")) && !codecs.contains(&format!("{bad}(")),
-                "{bad}: {codecs}"
-            );
+        // No generated composite class or union wire codecs.
+        for bad in [
+            "PersonRef",
+            "function e_Person",
+            "function d_Person",
+            "function e_union_",
+            "function d_union_",
+            "encAny",
+            "decAny",
+            "registry.sdClass",
+            "registry.classDec",
+        ] {
+            assert!(!codecs.contains(bad), "unexpected {bad} in:\n{codecs}");
         }
-    }
-
-    #[test]
-    fn union_is_written_self_described_and_read_per_occurrence() {
-        let sdk = generate(&pool());
-        let codecs = file(&sdk, "_baml_codecs.ts");
-        assert!(codecs.contains(
-            "function e_union_int_string(v: any, w: Writer): void { // int | string\n  const start = w.p;\n  let first: Error | null = null;\n  if ((typeof v === \"number\" && Number.isInteger(v))) {\n    try {\n      w.u8(2); w.i64(v);\n"
-        ), "{codecs}");
-        assert!(codecs.contains("      w.p = start;\n"), "{codecs}");
-        assert!(codecs.contains("function d_union_int_string(r: Reader): any { // union(int|string)\n  const i = r.u32();\n  if (i === 0) {\n"), "{codecs}");
-        assert!(!codecs.contains("UD["), "{codecs}");
+        // Runtime uses Format v7 single-type handle-only architecture.
+        let rt = file(&sdk, "_baml_native.ts");
+        assert!(rt.contains("const FORMAT = 7;"));
+        assert!(rt.contains("const HANDLE_KIND_TUPLE = 6;"));
+        for bad in [
+            "TARGET_RETURN_HANDLE",
+            "encodeMixed",
+            "decodeTypedRef",
+            "StringRef",
+            "BytesRef",
+            "BigIntRef",
+            "snapshotHandle",
+            "fromJs",
+            "toJs",
+            "releaseTemps",
+            "narrowUnionMember",
+            "typeKeyOf",
+        ] {
+            assert!(!rt.contains(bad), "unexpected {bad} in _baml_native.ts");
+        }
+        assert!(rt.contains("export function decodeRealizedTyPb("));
+        assert!(rt.contains("export function realizedTyToDesc("));
+        let ffi = file(&sdk, "_baml_ffi.ts");
+        assert!(ffi.contains("baml_lib_handle_type"));
+        assert!(ffi.contains("baml_lib_realized_type"));
+        for bad in [
+            "baml_lib_snapshot",
+            "baml_lib_instance_fields",
+            "baml_lib_tuple_elements",
+            "baml_lib_string_alloc",
+            "baml_lib_string_len",
+            "baml_lib_string_read_utf8",
+            "baml_lib_bytes_alloc",
+            "baml_lib_bytes_len",
+            "baml_lib_bytes_read_at",
+            "baml_lib_bytes_write_at",
+            "baml_lib_bigint_from_words",
+            "baml_lib_bigint_to_words",
+        ] {
+            assert!(!ffi.contains(bad), "unexpected {bad} in _baml_ffi.ts");
+        }
     }
 
     #[test]
@@ -2882,15 +1467,12 @@ mod tests {
     fn methods_get_bodies_that_call_the_library() {
         let sdk = generate(&calls_pool());
         let root = file(&sdk, "index.ts");
-        // A static method: a class field with a body (async only, no `_sync`).
         assert!(
             root.contains("  static zero = (async ($opts) => $c.call_Counter_zero_async($rt.controls($opts, [], \"user.Counter.zero\")))"),
             "{root}"
         );
         assert!(!root.contains("zero_sync"), "{root}");
         assert!(!root.contains("bump_sync"), "{root}");
-        // Async: its own call (the runtime decodes a late result of a call
-        // given up too).
         assert!(
             root.contains("bump = (async (by, $opts) => $c.call_Counter_bump_async("),
             "{root}"
@@ -2903,29 +1485,26 @@ mod tests {
     }
 
     #[test]
-    fn handles_function_types_and_unions_have_codecs() {
+    fn opaque_handles_and_call_bindings_are_registered() {
         let sdk = generate(&calls_pool());
         let codecs = file(&sdk, "_baml_codecs.ts");
-        assert!(codecs.contains("handleObj(Tok, r.u64())"), "{codecs}");
         assert!(
-            codecs.contains("registry.handleClass.set(d.id, Tok);"),
+            codecs.contains("registry.handleClass.set(d.id, cls);"),
             "{codecs}"
         );
         assert!(
-            codecs.contains("encFn(v, w, fn_Tok_int_to_int);"),
+            codecs.contains("registry.handleTid.set(cls, d.id);"),
             "{codecs}"
         );
-        assert!(codecs.contains("const fn_Tok_int_to_int = fnSpec([\"arg0\", \"arg1\"], fn_Tok_int_to_int_result, false, fn_Tok_int_to_int_args, \"fn(class:Tok,int)->int!null\", [[\"apply\", 0], [\"make_fn\", -1]]);"), "{codecs}");
         assert!(
-            codecs.contains("closure(fn_Tok_int_to_int, r.u64())"),
+            codecs.contains("export const call_apply_async = functionSpec("),
             "{codecs}"
         );
-        let lt = &codecs[codecs
-            .find("// list(int) | tuple(int,int)")
-            .expect("lt union")..];
-        let tuple = lt.find("v.length === 2").expect("tuple test");
-        let list = lt.find("Array.isArray(v)) {").expect("list test");
-        assert!(tuple < list, "{lt}");
+        assert!(
+            codecs.contains("export const call_make_fn_async = functionSpec("),
+            "{codecs}"
+        );
+        assert!(!codecs.contains("fnSpec("), "{codecs}");
     }
 
     #[test]
@@ -3033,7 +1612,6 @@ mod tests {
             "{root}"
         );
         assert!(!root.contains("static_echo_sync"), "{root}");
-        // Instance method keeps `$types` limited to its own method param `U`.
         assert!(
             root.contains("$types?: { U?: BamlType | BamlTypeToken }"),
             "{root}"
@@ -3130,5 +1708,338 @@ mod tests {
         assert!(exp.contains("_invokeSync"), "{exp}");
         assert!(exp.contains("=> unknown;"), "{exp}");
         assert!(!exp.contains("=> Promise<unknown>;"), "{exp}");
+    }
+
+    #[test]
+    fn native_callback_type_alias_accepts_plain_host_callbacks_and_exposes_call_sync_on_return() {
+        let mut pool = SymbolPool::new();
+        let transform_name = name("Transform");
+        let fn_ty = Ty::Function {
+            params: vec![baml_sdkgen_types::CallableParam::required(
+                Some(BaseName::new("x")),
+                Ty::Int,
+            )]
+            .into(),
+            ret: Box::new(Ty::Int),
+            throws: Box::new(Ty::Never),
+        };
+        pool.insert(
+            transform_name.clone(),
+            Symbol::TypeAlias(baml_sdkgen_types::TypeAlias {
+                name: transform_name.clone(),
+                resolves_to: fn_ty,
+                recursive: false,
+                origin: origin(10),
+            }),
+        );
+        let transform_ty = Ty::TypeAlias(transform_name);
+        pool.insert(
+            name("apply"),
+            func(
+                "apply",
+                vec![arg("f", transform_ty.clone(), None)],
+                transform_ty,
+                20,
+            ),
+        );
+
+        let sdk = generate(&pool);
+        let root = file(&sdk, "index.ts");
+
+        // The exported alias preserves the returned BAML closure shape with `.callSync`.
+        assert!(
+            root.contains(
+                "export type Transform = (((x: number, $opts?: { $baml?: import(\"./_invocation.js\").BamlOptions | null | undefined } | undefined) => Promise<number>) & { callSync(x: number, $opts?: { $baml?: import(\"./_invocation.js\").BamlOptions | null | undefined } | undefined): number });"
+            ),
+            "{root}"
+        );
+        // The input parameter expands to accept plain host callbacks `(x: number) => number | Promise<number>`,
+        // while the return type remains `Promise<Transform>` (with `.callSync`).
+        assert!(
+            root.contains(
+                "as (f: (x: number) => number | Promise<number>, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Promise<Transform>;"
+            ),
+            "{root}"
+        );
+    }
+
+    fn realized_head_to_json(head: &baml_type_pb::WireHead) -> serde_json::Value {
+        serde_json::json!({
+            "typeTag": head.type_tag.to_string(),
+            "describeTypeId": head.describe_type_id,
+            "qualifiedName": head.qualified_name,
+        })
+    }
+
+    fn realized_ty_to_json(
+        ty: &baml_type::RealizedTy<baml_type_pb::WireHead>,
+    ) -> serde_json::Value {
+        use baml_type::{Freshness, FunctionParamMode, Literal, RealizedTy};
+        match ty {
+            RealizedTy::Int => serde_json::json!({ "kind": "int" }),
+            RealizedTy::Bigint => serde_json::json!({ "kind": "bigint" }),
+            RealizedTy::Float => serde_json::json!({ "kind": "float" }),
+            RealizedTy::String => serde_json::json!({ "kind": "string" }),
+            RealizedTy::Bool => serde_json::json!({ "kind": "bool" }),
+            RealizedTy::Null => serde_json::json!({ "kind": "null" }),
+            RealizedTy::Uint8Array => serde_json::json!({ "kind": "uint8array" }),
+            RealizedTy::Literal(lit, freshness) => {
+                let lit_json = match lit {
+                    Literal::Int(v) => serde_json::json!({ "kind": "int", "value": v.to_string() }),
+                    Literal::Bigint(v) => {
+                        serde_json::json!({ "kind": "bigint", "value": v.to_string() })
+                    }
+                    Literal::Float(v) => serde_json::json!({ "kind": "float", "value": v }),
+                    Literal::String(v) => serde_json::json!({ "kind": "string", "value": v }),
+                    Literal::Bool(v) => serde_json::json!({ "kind": "bool", "value": v }),
+                };
+                let fresh = match freshness {
+                    Freshness::Regular => "regular",
+                    Freshness::Fresh => "fresh",
+                };
+                serde_json::json!({
+                    "kind": "literal",
+                    "literal": lit_json,
+                    "freshness": fresh,
+                })
+            }
+            RealizedTy::Class(head, args) => serde_json::json!({
+                "kind": "class",
+                "head": realized_head_to_json(head),
+                "typeArgs": args.iter().map(realized_ty_to_json).collect::<Vec<_>>(),
+            }),
+            RealizedTy::Interface(head, generics, assoc) => serde_json::json!({
+                "kind": "interface",
+                "head": realized_head_to_json(head),
+                "generics": generics.iter().map(realized_ty_to_json).collect::<Vec<_>>(),
+                "associatedTypes": assoc.iter().map(|(n, t)| serde_json::json!({
+                    "name": n.as_str(),
+                    "ty": realized_ty_to_json(t),
+                })).collect::<Vec<_>>(),
+            }),
+            RealizedTy::Enum(head) => serde_json::json!({
+                "kind": "enum",
+                "head": realized_head_to_json(head),
+            }),
+            RealizedTy::EnumVariant(head, variant) => serde_json::json!({
+                "kind": "enum_variant",
+                "head": realized_head_to_json(head),
+                "variant": variant.as_str(),
+            }),
+            RealizedTy::List(elem) => serde_json::json!({
+                "kind": "list",
+                "elem": realized_ty_to_json(elem),
+            }),
+            RealizedTy::Map { key, value } => serde_json::json!({
+                "kind": "map",
+                "key": realized_ty_to_json(key),
+                "value": realized_ty_to_json(value),
+            }),
+            RealizedTy::Union(members) => serde_json::json!({
+                "kind": "union",
+                "members": members.iter().map(realized_ty_to_json).collect::<Vec<_>>(),
+            }),
+            RealizedTy::Function {
+                params,
+                ret,
+                throws,
+            } => serde_json::json!({
+                "kind": "function",
+                "params": params.iter().map(|p| serde_json::json!({
+                    "name": p.name.as_ref().map(baml_type::Name::as_str),
+                    "ty": realized_ty_to_json(&p.ty),
+                    "mode": match p.mode {
+                        FunctionParamMode::Required => "required",
+                        FunctionParamMode::Optional => "optional",
+                    },
+                })).collect::<Vec<_>>(),
+                "ret": realized_ty_to_json(ret),
+                "throws": realized_ty_to_json(throws),
+            }),
+            RealizedTy::Future(val, throws) => serde_json::json!({
+                "kind": "future",
+                "value": realized_ty_to_json(val),
+                "throws": realized_ty_to_json(throws),
+            }),
+            RealizedTy::Type => serde_json::json!({ "kind": "type" }),
+            RealizedTy::Resource => serde_json::json!({ "kind": "resource" }),
+            RealizedTy::PromptAst => serde_json::json!({ "kind": "prompt_ast" }),
+            RealizedTy::TypeAlias(head) => serde_json::json!({
+                "kind": "type_alias",
+                "head": realized_head_to_json(head),
+            }),
+            RealizedTy::Unknown => serde_json::json!({ "kind": "unknown" }),
+            RealizedTy::Never => serde_json::json!({ "kind": "never" }),
+            RealizedTy::Tuple(elems) => serde_json::json!({
+                "kind": "tuple",
+                "elements": elems.iter().map(realized_ty_to_json).collect::<Vec<_>>(),
+            }),
+        }
+    }
+
+    #[test]
+    fn decode_realized_ty_pb_matches_golden_fixtures() {
+        use baml_type::{Freshness, Literal, Name, RealizedFunctionParamTy, RealizedTy};
+        use baml_type_pb::{WireHead, encode_realized_ty, golden_fixtures};
+        use num_bigint::BigInt;
+
+        let mut fixtures: Vec<(String, RealizedTy<WireHead>)> = golden_fixtures()
+            .into_iter()
+            .map(|(label, ty)| (label.to_string(), ty))
+            .collect();
+
+        // Extra edge cases: extreme i64 literals, 512-bit BigInt, deeply nested compositions.
+        fixtures.push((
+            "literal_i64_min".to_string(),
+            RealizedTy::Literal(Literal::Int(i64::MIN), Freshness::Regular),
+        ));
+        fixtures.push((
+            "literal_i64_max".to_string(),
+            RealizedTy::Literal(Literal::Int(i64::MAX), Freshness::Fresh),
+        ));
+        fixtures.push((
+            "literal_bigint_512bit_neg".to_string(),
+            RealizedTy::Literal(
+                Literal::Bigint(-(BigInt::from(1u8) << 512u32) + BigInt::from(1)),
+                Freshness::Fresh,
+            ),
+        ));
+        fixtures.push((
+            "deeply_nested".to_string(),
+            RealizedTy::Future(
+                Box::new(RealizedTy::Map {
+                    key: Box::new(RealizedTy::EnumVariant(
+                        WireHead::new(10, Some(0), "user.Key"),
+                        Name::new("Primary"),
+                    )),
+                    value: Box::new(RealizedTy::Tuple(Box::new([
+                        RealizedTy::Function {
+                            params: Box::new([
+                                RealizedFunctionParamTy::required(None, RealizedTy::Int),
+                                RealizedFunctionParamTy::optional(
+                                    Some(Name::new("")),
+                                    RealizedTy::Interface(
+                                        WireHead::new(20, Some(2), "user.Handler"),
+                                        Box::new([RealizedTy::List(Box::new(RealizedTy::Class(
+                                            WireHead::new(30, None, ""),
+                                            Box::new([RealizedTy::TypeAlias(WireHead::new(
+                                                40,
+                                                Some(3),
+                                                "user.Rec",
+                                            ))]),
+                                        )))]),
+                                        Box::new([(
+                                            Name::new("Out"),
+                                            RealizedTy::Union(Box::new([
+                                                RealizedTy::Literal(
+                                                    Literal::Bool(false),
+                                                    Freshness::Fresh,
+                                                ),
+                                                RealizedTy::Type,
+                                                RealizedTy::Resource,
+                                                RealizedTy::PromptAst,
+                                                RealizedTy::Unknown,
+                                            ])),
+                                        )]),
+                                    ),
+                                ),
+                            ]),
+                            ret: Box::new(RealizedTy::Uint8Array),
+                            throws: Box::new(RealizedTy::Bigint),
+                        },
+                        RealizedTy::Float,
+                    ]))),
+                }),
+                Box::new(RealizedTy::Never),
+            ),
+        ));
+
+        let payload: Vec<serde_json::Value> = fixtures
+            .iter()
+            .map(|(label, ty)| {
+                let bytes = encode_realized_ty(ty);
+                let hex = bytes
+                    .iter()
+                    .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+                        let _ = write!(s, "{b:02x}");
+                        s
+                    });
+                serde_json::json!({
+                    "label": label,
+                    "hex": hex,
+                    "expected": realized_ty_to_json(ty),
+                })
+            })
+            .collect();
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path();
+        std::fs::write(dir.join("package.json"), r#"{"type":"module"}"#).unwrap();
+        std::fs::write(dir.join("_baml_rt.ts"), include_str!("native_rt.ts")).unwrap();
+        std::fs::write(dir.join("_baml_ffi.ts"), include_str!("native_ffi.ts")).unwrap();
+        let runtime_ts = include_str!("native_runtime.ts")
+            .replace("./_baml_ffi.js", "./_baml_ffi.ts")
+            .replace("./_baml_rt.js", "./_baml_rt.ts");
+        std::fs::write(dir.join("_baml_native.ts"), runtime_ts).unwrap();
+        std::fs::write(
+            dir.join("fixtures.json"),
+            serde_json::to_string(&payload).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("verify.ts"),
+            r#"
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import { decodeRealizedTyPb, realizedTyToDesc } from "./_baml_native.ts";
+
+function normalize(v: unknown): unknown {
+  if (typeof v === "bigint") return v.toString();
+  if (Array.isArray(v)) return v.map(normalize);
+  if (v !== null && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(v)) out[k] = normalize(val);
+    return out;
+  }
+  return v;
+}
+
+const fixtures = JSON.parse(fs.readFileSync(new URL("./fixtures.json", import.meta.url), "utf8"));
+assert.ok(fixtures.length >= 28);
+const seenKinds = new Set<string>();
+for (const fx of fixtures) {
+  const bytes = Uint8Array.from(Buffer.from(fx.hex, "hex"));
+  const decoded = decodeRealizedTyPb(bytes);
+  seenKinds.add(decoded.kind);
+  assert.deepEqual(normalize(decoded), fx.expected, `fixture ${fx.label} mismatch`);
+  const desc = realizedTyToDesc(decoded);
+  assert.ok(desc && typeof desc.kind === "string", `fixture ${fx.label} failed realizedTyToDesc`);
+}
+assert.equal(seenKinds.size, 24, `expected all 24 RealizedTy variants, got ${seenKinds.size}`);
+
+// Verify malformed inputs fail cleanly.
+assert.throws(() => decodeRealizedTyPb(new Uint8Array(0)), /missing required oneof/);
+assert.throws(() => decodeRealizedTyPb(new Uint8Array([0x80])), /truncated varint/);
+console.log("GOLDEN_REALIZED_TY_PB_OK");
+"#,
+        )
+        .unwrap();
+
+        let out = std::process::Command::new("node")
+            .current_dir(dir)
+            .args(["--experimental-transform-types", "verify.ts"])
+            .output()
+            .expect("spawn node");
+        assert!(
+            out.status.success(),
+            "TS decodeRealizedTyPb golden test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("GOLDEN_REALIZED_TY_PB_OK"),
+            "missing success marker: {}",
+            String::from_utf8_lossy(&out.stdout),
+        );
     }
 }

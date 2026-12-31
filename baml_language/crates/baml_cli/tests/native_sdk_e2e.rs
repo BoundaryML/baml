@@ -741,7 +741,8 @@ async def main():
         else:
             f = getattr(pkg, f"f{i}")
             if kind == "class":
-                assert (await f({"a": i})).a == i
+                cls = next(getattr(pkg, c) for c in cands(n) if getattr(getattr(pkg, c, None), "_baml_qn", None) == n)
+                assert (await f(cls(a=i))).a == i
             elif kind == "enum":
                 assert await f("B") == "B"
             else:
@@ -785,7 +786,10 @@ it("every function is reachable", async () => {
       }
     } else {
       const f = p[`f${i}`];
-      if (kind === "class") expect((await f({ a: i })).a).toBe(i);
+      if (kind === "class") {
+        const cls = cands(n).map((c) => p[c]).find((v) => typeof v === "function" && v.$bamlQn === n);
+        expect((await f(new cls({ a: i }))).a).toBe(i);
+      }
       else if (kind === "enum") expect(await f("B")).toBe("B");
       else expect(await f(i)).toBe(i);
       seen.add(i);

@@ -50,22 +50,6 @@ pub(crate) enum GeneratorIdent {
     UnionArmMatchMethod,
 }
 
-pub(crate) struct TupleSlotField {
-    index: usize,
-}
-
-impl TupleSlotField {
-    pub(crate) fn new(index: usize) -> Self {
-        Self { index }
-    }
-}
-
-impl fmt::Display for TupleSlotField {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Item{}", self.index)
-    }
-}
-
 /// A type parameter of a generic callback adapter, by the position of the
 /// BAML type variable in the callback's signature.
 pub(crate) struct CallbackTypeParameterIdent {
@@ -199,6 +183,10 @@ impl GoImports {
 
     pub(crate) fn add_package(&mut self, package: &GoPackageName, path: &str) {
         self.add(package.as_str(), path, true);
+    }
+
+    pub(crate) fn add_bamllib(&mut self) {
+        self.add(crate::native::LIB, crate::native::BAMLLIB_MODULE, true);
     }
 
     fn add(&mut self, alias: &str, path: &str, explicit_alias: bool) {

@@ -70,7 +70,7 @@ func (p *Program) instantiate(fn uint32, typeArgs []byte) (*derived, error) {
 	d := &derived{
 		id:      id,
 		desc:    desc,
-		discard: p.makeDiscard(desc.Returns, desc.Throws, false),
+		discard: p.discardResult,
 	}
 	if l.insts.m == nil {
 		l.insts.m = map[string]*derived{}
@@ -353,9 +353,16 @@ func (r *Reader) ReflectedType() baml_go.BAMLType {
 	return t
 }
 
-// SDReflectedType reads a self-describing BAMLType value (TagType + typed blob).
+// WriteSlotReflectedType writes SlotType (13) + length-prefixed JSON type
+// description.
+func (w *Writer) WriteSlotReflectedType(t baml_go.BAMLType) {
+	w.U8(SlotType)
+	w.ReflectedType(t)
+}
+
+// SDReflectedType reads a Format v7 SlotType (13) + JSON type description.
 func (r *Reader) SDReflectedType() baml_go.BAMLType {
-	if r.Tag(TagType) != TagType {
+	if r.ExpectSlot(SlotType) != SlotType {
 		return baml_go.BAMLType{}
 	}
 	return r.ReflectedType()

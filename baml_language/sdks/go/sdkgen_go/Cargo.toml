@@ -16,6 +16,7 @@ baml_sdkgen_types = { workspace = true }
 baml_type = { workspace = true }
 
 [dev-dependencies]
+baml_type_pb = { workspace = true }
 num-bigint = { workspace = true }
 
 [lib]

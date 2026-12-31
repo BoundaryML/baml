@@ -1,10 +1,5 @@
 package sdk_test
 
-// Instances the runtime keeps to itself (`baml.hash.DefaultHasher`) cross as
-// references: one passed back is the same instance, wherever a class can sit.
-// Its state shows which instance a call reached: one hasher fed "a" and then
-// "b" hashes as a fresh one fed "ab".
-
 import (
 	"context"
 	"testing"
@@ -39,7 +34,6 @@ func Test_references_a_returned_instance_passed_back_is_the_same_instance(t *tes
 	if want := hashAfter(t, ctx, makeHasher(t, ctx), "ab"); fedTwice != want {
 		t.Fatalf("hasher fed a then b = %d, fresh hasher fed ab = %d", fedTwice, want)
 	}
-	// Negative control: a fresh hasher fed only "b" differs.
 	if fedTwice == hashAfter(t, ctx, makeHasher(t, ctx), "b") {
 		t.Fatal("the hasher's earlier write was lost")
 	}
@@ -66,13 +60,25 @@ func Test_references_containers_hold_the_instance(t *testing.T) {
 	if absent, err := baml_sdk.ReferencesMaybeHasher(ctx, false); err != nil || absent != nil {
 		t.Fatalf("maybe hasher(false) = %v, %v", absent, err)
 	}
-	twice, err := baml_sdk.ReferencesHasherTwice(ctx, hasher)
+	twiceRef, err := baml_sdk.ReferencesHasherTwice(ctx, hasher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer twiceRef.Close()
+	twice, err := twiceRef.Slice(ctx, 0, 2)
 	if err != nil || len(twice) != 2 || !twice[0].Equal(hasher) || !twice[1].Equal(hasher) {
 		t.Fatalf("hasher twice = %#v, %v", twice, err)
 	}
-	under, err := baml_sdk.ReferencesHasherUnder(ctx, "key", hasher)
-	if err != nil || len(under) != 1 || !under["key"].Equal(hasher) {
-		t.Fatalf("hasher under = %#v, %v", under, err)
+	underRef, err := baml_sdk.ReferencesHasherUnder(ctx, "key", hasher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer underRef.Close()
+	if n, err := underRef.Len(ctx); err != nil || n != 1 {
+		t.Fatalf("hasher under len = %d, %v", n, err)
+	}
+	if v, ok, err := underRef.Get(ctx, "key"); err != nil || !ok || !v.Equal(hasher) {
+		t.Fatalf("hasher under[key] = %#v, %v, %v", v, ok, err)
 	}
 }
 
@@ -80,28 +86,46 @@ func Test_references_a_field_holds_the_instance(t *testing.T) {
 	ctx := context.Background()
 	hasher := makeHasher(t, ctx)
 	holder, err := baml_sdk.ReferencesHoldHasher(ctx, "label", hasher)
-	if err != nil || holder.Label != "label" || !holder.Hasher.Equal(hasher) {
-		t.Fatalf("holder = %#v, %v", holder, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if label, err := holder.Label(ctx); err != nil || label != "label" {
+		t.Fatalf("holder.Label = %q, %v", label, err)
+	}
+	if h, err := holder.Hasher(ctx); err != nil || !h.Equal(hasher) {
+		t.Fatalf("holder.Hasher = %#v, %v", h, err)
 	}
 }
 
 func Test_references_a_union_selects_the_instance_arm(t *testing.T) {
 	ctx := context.Background()
 	hasherArm, err := baml_sdk.ReferencesHasherOrMarker(ctx, true)
-	if err != nil || hasherArm.Kind() != baml_sdk.DefaultHasherOrHasherMarkerKindDefaultHasher {
-		t.Fatalf("hasher or marker(true) = %#v, %v", hasherArm, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := hasherArm.(baml_sdk.DefaultHasherOrHasherMarkerDefaultHasher); !ok {
+		t.Fatalf("hasher or marker(true) = %#v (%T)", hasherArm, hasherArm)
 	}
 	markerArm, err := baml_sdk.ReferencesHasherOrMarker(ctx, false)
-	if err != nil || markerArm.Kind() != baml_sdk.DefaultHasherOrHasherMarkerKindHasherMarker {
-		t.Fatalf("hasher or marker(false) = %#v, %v", markerArm, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := markerArm.(*baml_sdk.ReferencesHasherMarker); !ok {
+		t.Fatalf("hasher or marker(false) = %#v (%T)", markerArm, markerArm)
 	}
 	described, err := baml_sdk.ReferencesDescribeHasherOrMarker(
 		ctx, baml_sdk.NewDefaultHasherOrHasherMarkerFromDefaultHasher(makeHasher(t, ctx)))
 	if err != nil || described != "hasher" {
 		t.Fatalf("describe hasher = %q, %v", described, err)
 	}
+	marker, err := baml_sdk.NewReferencesHasherMarker(ctx, "marker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.Close()
 	described, err = baml_sdk.ReferencesDescribeHasherOrMarker(
-		ctx, baml_sdk.NewDefaultHasherOrHasherMarkerFromHasherMarker(baml_sdk.ReferencesHasherMarker{Tag: "marker"}))
+		ctx, baml_sdk.NewDefaultHasherOrHasherMarkerFromHasherMarker(marker))
 	if err != nil || described != "marker" {
 		t.Fatalf("describe marker = %q, %v", described, err)
 	}

@@ -1,8 +1,16 @@
 package bamllib
 
+// Format v7 flat-slot codecs for generic Go functions, generic classes, and
+// explicit container constructors (`AllocListRef`, `AllocMapRef`, `AllocTuple2Ref`).
+//
+// Because Format v7 has ONE unified flat slot format in every position
+// (function args, return values, class fields, container elements, callback
+// args/returns), each Codec[T] needs only a single Type + Encode + Decode pair!
+// Composite heap objects (`*Class`, `*ListRef[T]`, `*MapRef[K, V]`,
+// `*Tuple2Ref[T0, T1]`, `*FutureRef[T]`) cross strictly as live handles.
+
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,110 +26,187 @@ import (
 	baml_go "github.com/boundaryml/baml-go"
 )
 
-// Codec is how values of the Go type T cross the library: in the typed form
-// (where the library knows the type) and in the self-describing form (a
-// host function's arguments and result, values inside `unknown`).
+// Codec is how values of Go type T cross the Format v7 boundary as one flat slot.
 type Codec[T any] struct {
+	// Type is T's type as `describe` writes it (for baml_lib_instantiate and
+	// baml_lib_alloc_typed).
 	Type func(p *Program) (any, error)
+	// RealizedTy returns T's canonical *RealizedTy for deterministic handle
+	// matching and union dispatch.
+	RealizedTy func(p *Program) (*RealizedTy, error)
+	// MatchesHandle reports whether a live handle whose runtime type is actual
+	// inhabits T.
+	MatchesHandle func(p *Program, actual *RealizedTy) bool
+	// FromHandle wraps an already-adopted handle whose runtime type matched T.
+	FromHandle func(r *Reader, h *Handle, actual *RealizedTy) (T, error)
+	// Encode writes v as one flat Format v7 slot into w.
 	Encode func(w *Writer, v T, d int)
+	// Decode reads one flat Format v7 slot from r into T.
 	Decode func(r *Reader, d int) T
-	EncodeAny func(w *Writer, v T, d int)
-	DecodeAny func(r *Reader, d int) T
-	// Nullable: T writes its own presence byte (an optional, a nullable
-	// union). An optional around it is that same presence byte, as the
-	// library folds `T?` with a nullable T into one optional.
-	Nullable bool
-	optional *optionalParts
 }
 
-type optionalParts struct {
-	isNil func(v any) bool
-	inner *erased
-	deref func(v any) any
-	wrap  func(v any) any
-	none  any
+// CodecMatchesHandle reports whether c accepts a live handle of runtime type actual.
+func CodecMatchesHandle[T any](c *Codec[T], p *Program, actual *RealizedTy) bool {
+	if c == nil || actual == nil {
+		return false
+	}
+	if c.MatchesHandle != nil {
+		return c.MatchesHandle(p, actual)
+	}
+	if c.RealizedTy != nil {
+		expected, err := c.RealizedTy(p)
+		if err == nil && expected != nil {
+			return actual.MatchesExpected(expected)
+		}
+	}
+	return false
 }
 
+// RealizedTyOf returns the canonical *RealizedTy for Go type T.
+func RealizedTyOf[T any](p *Program) (*RealizedTy, error) {
+	c, err := CodecFor[T]()
+	if err != nil {
+		return nil, err
+	}
+	if c.RealizedTy == nil {
+		return nil, fmt.Errorf("Go type %s has no RealizedTy provider", reflect.TypeFor[T]())
+	}
+	return c.RealizedTy(p)
+}
+
+// MustRealizedTyOf returns the canonical *RealizedTy for Go type T, or RTUnknown on error.
+func MustRealizedTyOf[T any](p *Program) *RealizedTy {
+	rt, err := RealizedTyOf[T](p)
+	if err != nil || rt == nil {
+		return RTUnknown()
+	}
+	return rt
+}
+
+// ClassRealizedTyFromCodecs builds RTClass for slot using codec RealizedTy providers.
+func ClassRealizedTyFromCodecs(p *Program, slot int, args ...func(*Program) (*RealizedTy, error)) (*RealizedTy, error) {
+	argRTs := make([]*RealizedTy, len(args))
+	for i, fn := range args {
+		rt, err := fn(p)
+		if err != nil {
+			return nil, err
+		}
+		argRTs[i] = rt
+	}
+	return p.ClassRealizedTy(slot, argRTs...)
+}
+
+// UnionRealizedTyFromCodecs builds RTUnion using codec RealizedTy providers.
+func UnionRealizedTyFromCodecs(p *Program, members ...func(*Program) (*RealizedTy, error)) (*RealizedTy, error) {
+	list := make([]*RealizedTy, len(members))
+	for i, fn := range members {
+		rt, err := fn(p)
+		if err != nil {
+			return nil, err
+		}
+		list[i] = rt
+	}
+	return RTUnion(list...), nil
+}
+
+// NativeCodec is implemented by generated classes, enums, and unions.
 type NativeCodec[T any] interface {
 	BAMLCodec() (*Codec[T], error)
 }
 
+// TypeOf returns the describe JSON value of codec c.
 func (c *Codec[T]) TypeOf(p *Program) (any, error) { return c.Type(p) }
 
 type erased struct {
-	typ       func(p *Program) (any, error)
-	encode    func(w *Writer, v any, d int)
-	decode    func(r *Reader, d int) any
-	encodeAny func(w *Writer, v any, d int)
-	decodeAny func(r *Reader, d int) any
-	nullable  bool
-	optional  *optionalParts
+	typ           func(p *Program) (any, error)
+	realizedTy    func(p *Program) (*RealizedTy, error)
+	matchesHandle func(p *Program, actual *RealizedTy) bool
+	fromHandle    func(r *Reader, h *Handle, actual *RealizedTy) (any, error)
+	encode        func(w *Writer, v any, d int)
+	decode        func(r *Reader, d int) any
 }
 
 func (c *Codec[T]) erase() *erased {
+	var fh func(r *Reader, h *Handle, actual *RealizedTy) (any, error)
+	if c.FromHandle != nil {
+		fh = func(r *Reader, h *Handle, actual *RealizedTy) (any, error) {
+			return c.FromHandle(r, h, actual)
+		}
+	}
 	return &erased{
-		typ:       c.Type,
-		encode:    func(w *Writer, v any, d int) { c.Encode(w, v.(T), d) },
-		decode:    func(r *Reader, d int) any { return c.Decode(r, d) },
-		encodeAny: func(w *Writer, v any, d int) { c.EncodeAny(w, v.(T), d) },
-		decodeAny: func(r *Reader, d int) any { return c.DecodeAny(r, d) },
-		nullable:  c.Nullable,
-		optional:  c.optional,
+		typ:           c.Type,
+		realizedTy:    c.RealizedTy,
+		matchesHandle: c.MatchesHandle,
+		fromHandle:    fh,
+		encode:        func(w *Writer, v any, d int) { c.Encode(w, v.(T), d) },
+		decode:        func(r *Reader, d int) any { return c.Decode(r, d) },
 	}
 }
 
 type eraser interface{ erase() *erased }
 
+// ---------------------------------------------------------------- built-ins
+
 func kind(k string) func(*Program) (any, error) {
 	return func(*Program) (any, error) { return map[string]any{"kind": k}, nil }
 }
 
+func constRT(rt *RealizedTy) func(*Program) (*RealizedTy, error) {
+	return func(*Program) (*RealizedTy, error) { return rt, nil }
+}
+
 var IntCodec = &Codec[int64]{
-	Type:      kind("int"),
-	Encode:    func(w *Writer, v int64, _ int) { w.I64(v) },
-	Decode:    func(r *Reader, _ int) int64 { return r.I64() },
-	EncodeAny: func(w *Writer, v int64, _ int) { w.U8(TagInt); w.I64(v) },
-	DecodeAny: func(r *Reader, _ int) int64 { return r.SDInt() },
+	Type:       kind("int"),
+	RealizedTy: constRT(RTInt()),
+	Encode:     func(w *Writer, v int64, _ int) { w.WriteSlotInt(v) },
+	Decode:     func(r *Reader, _ int) int64 { return r.ReadSlotInt() },
 }
 
 var FloatCodec = &Codec[float64]{
-	Type:      kind("float"),
-	Encode:    func(w *Writer, v float64, _ int) { w.F64(v) },
-	Decode:    func(r *Reader, _ int) float64 { return r.F64() },
-	EncodeAny: func(w *Writer, v float64, _ int) { w.U8(TagFloat); w.F64(v) },
-	DecodeAny: func(r *Reader, _ int) float64 { return r.SDFloat() },
+	Type:       kind("float"),
+	RealizedTy: constRT(RTFloat()),
+	Encode:     func(w *Writer, v float64, _ int) { w.WriteSlotFloat(v) },
+	Decode:     func(r *Reader, _ int) float64 { return r.ReadSlotFloat() },
 }
 
 var StringCodec = &Codec[string]{
-	Type:      kind("string"),
-	Encode:    func(w *Writer, v string, _ int) { w.String(v) },
-	Decode:    func(r *Reader, _ int) string { return r.String() },
-	EncodeAny: func(w *Writer, v string, _ int) { w.U8(TagString); w.String(v) },
-	DecodeAny: func(r *Reader, _ int) string { return r.SDString() },
+	Type:       kind("string"),
+	RealizedTy: constRT(RTString()),
+	Encode:     func(w *Writer, v string, _ int) { w.WriteSlotString(v) },
+	Decode:     func(r *Reader, _ int) string { return r.ReadSlotString() },
 }
 
 var BoolCodec = &Codec[bool]{
-	Type:      kind("bool"),
-	Encode:    func(w *Writer, v bool, _ int) { w.Bool(v) },
-	Decode:    func(r *Reader, _ int) bool { return r.Bool() },
-	EncodeAny: func(w *Writer, v bool, _ int) { w.U8(TagBool); w.Bool(v) },
-	DecodeAny: func(r *Reader, _ int) bool { return r.SDBool() },
+	Type:       kind("bool"),
+	RealizedTy: constRT(RTBool()),
+	Encode:     func(w *Writer, v bool, _ int) { w.WriteSlotBool(v) },
+	Decode:     func(r *Reader, _ int) bool { return r.ReadSlotBool() },
 }
 
 var BytesCodec = &Codec[[]byte]{
-	Type:      kind("bytes"),
-	Encode:    func(w *Writer, v []byte, _ int) { w.Bytes(v) },
-	Decode:    func(r *Reader, _ int) []byte { return r.Bytes() },
-	EncodeAny: func(w *Writer, v []byte, _ int) { w.U8(TagBytes); w.Bytes(v) },
-	DecodeAny: func(r *Reader, _ int) []byte { return r.SDBytes() },
+	Type:       kind("bytes"),
+	RealizedTy: constRT(RTUint8Array()),
+	Encode:     func(w *Writer, v []byte, _ int) { w.WriteSlotBytes(v) },
+	Decode:     func(r *Reader, _ int) []byte { return r.ReadSlotBytes() },
 }
 
 var BigintCodec = &Codec[*big.Int]{
-	Type:      kind("bigint"),
-	Encode:    func(w *Writer, v *big.Int, _ int) { w.Bigint(v) },
-	Decode:    func(r *Reader, _ int) *big.Int { return r.Bigint() },
-	EncodeAny: func(w *Writer, v *big.Int, _ int) { w.U8(TagBigint); w.Bigint(v) },
-	DecodeAny: func(r *Reader, _ int) *big.Int { return r.SDBigint() },
+	Type:       kind("bigint"),
+	RealizedTy: constRT(RTBigint()),
+	Encode: func(w *Writer, v *big.Int, _ int) {
+		if v == nil {
+			w.WriteSlotNull()
+			return
+		}
+		w.WriteSlotBigInt(v)
+	},
+	Decode: func(r *Reader, _ int) *big.Int {
+		if r.PeekSlotTag() == int(SlotNull) {
+			r.U8()
+			return nil
+		}
+		return r.ReadSlotBigInt()
+	},
 }
 
 func intCodec[T int | int8 | int16 | int32 | uint | uint8 | uint16 | uint32 | uint64 | uintptr]() *Codec[T] {
@@ -143,30 +228,31 @@ func intCodec[T int | int8 | int16 | int32 | uint | uint8 | uint16 | uint32 | ui
 		return x
 	}
 	return &Codec[T]{
-		Type:      kind("int"),
-		Encode:    func(w *Writer, v T, _ int) { w.I64(to(w, v)) },
-		Decode:    func(r *Reader, _ int) T { return from(r, r.I64()) },
-		EncodeAny: func(w *Writer, v T, _ int) { w.U8(TagInt); w.I64(to(w, v)) },
-		DecodeAny: func(r *Reader, _ int) T { return from(r, r.SDInt()) },
+		Type:       kind("int"),
+		RealizedTy: constRT(RTInt()),
+		Encode:     func(w *Writer, v T, _ int) { w.WriteSlotInt(to(w, v)) },
+		Decode:     func(r *Reader, _ int) T { return from(r, r.ReadSlotInt()) },
 	}
 }
 
 var float32Codec = &Codec[float32]{
-	Type:      kind("float"),
-	Encode:    func(w *Writer, v float32, _ int) { w.F64(float64(v)) },
-	Decode:    func(r *Reader, _ int) float32 { return float32(r.F64()) },
-	EncodeAny: func(w *Writer, v float32, _ int) { w.U8(TagFloat); w.F64(float64(v)) },
-	DecodeAny: func(r *Reader, _ int) float32 { return float32(r.SDFloat()) },
+	Type:       kind("float"),
+	RealizedTy: constRT(RTFloat()),
+	Encode:     func(w *Writer, v float32, _ int) { w.WriteSlotFloat(float64(v)) },
+	Decode:     func(r *Reader, _ int) float32 { return float32(r.ReadSlotFloat()) },
 }
 
 var unknownCodec = &Codec[any]{
 	Type: func(*Program) (any, error) {
 		return nil, errors.New("unsupported Go type token interface {}: Go cannot state an interface type as a BAML type argument (state it with WithTypeArg)")
 	},
-	Encode:    func(w *Writer, v any, d int) { writeUnknown(w, v, d) },
-	Decode:    func(r *Reader, d int) any { return r.Any(d) },
-	EncodeAny: func(w *Writer, v any, d int) { writeUnknown(w, v, d) },
-	DecodeAny: func(r *Reader, d int) any { return r.Any(d) },
+	RealizedTy:    constRT(RTUnknown()),
+	MatchesHandle: func(*Program, *RealizedTy) bool { return true },
+	FromHandle: func(r *Reader, h *Handle, actual *RealizedTy) (any, error) {
+		return r.WrapDynamicHandle(h, 0xFF, ^uint32(0), actual), nil
+	},
+	Encode: func(w *Writer, v any, d int) { writeUnknown(w, v, d) },
+	Decode: func(r *Reader, d int) any { return r.ReadSlotAny(d) },
 }
 
 func writeUnknown(w *Writer, v any, d int) {
@@ -179,6 +265,9 @@ func writeUnknown(w *Writer, v any, d int) {
 }
 
 func (w *Writer) program() *Program {
+	if w.prog != nil {
+		return w.prog
+	}
 	if w.lib == nil {
 		return nil
 	}
@@ -190,169 +279,83 @@ func (w *Writer) program() *Program {
 	return w.lib.progs[0]
 }
 
-func ListOf[E any](e *Codec[E]) *Codec[[]E] {
-	return &Codec[[]E]{
-		Type: func(p *Program) (any, error) {
-			of, err := e.Type(p)
-			return map[string]any{"kind": "list", "of": of}, err
-		},
-		Encode: func(w *Writer, v []E, d int) {
-			w.Len(len(v))
-			for _, x := range v {
-				e.Encode(w, x, d+1)
-			}
-		},
-		Decode: func(r *Reader, d int) []E {
-			if !r.Enter(d) {
-				return nil
-			}
-			v := make([]E, r.Len())
-			for i := range v {
-				if r.Err() != nil {
-					break
-				}
-				v[i] = e.Decode(r, d+1)
-			}
-			return v
-		},
-		EncodeAny: func(w *Writer, v []E, d int) {
-			w.U8(TagList)
-			w.Len(len(v))
-			for _, x := range v {
-				e.EncodeAny(w, x, d+1)
-			}
-		},
-		DecodeAny: func(r *Reader, d int) []E {
-			if !r.Enter(d) || r.Tag(TagList) != TagList {
-				return nil
-			}
-			v := make([]E, r.Len())
-			for i := range v {
-				if r.Err() != nil {
-					break
-				}
-				v[i] = e.DecodeAny(r, d+1)
-			}
-			return v
-		},
+func codecTypeJSON(p *Program, typ func(*Program) (any, error)) ([]byte, error) {
+	v, err := typ(p)
+	if err != nil {
+		return nil, err
 	}
+	return json.Marshal(v)
 }
 
-func MapOf[K ~string, V any](k *Codec[K], v *Codec[V]) *Codec[map[K]V] {
-	return &Codec[map[K]V]{
-		Type: func(p *Program) (any, error) {
-			key, err := k.Type(p)
+// ---------------------------------------------------------------- optionals
+
+// OptionalOf builds a flat-slot Codec[*E]: nil encodes as SlotNull, non-nil
+// encodes as E's flat slot.
+func OptionalOf[E any](e *Codec[E]) *Codec[*E] {
+	var rtFn func(*Program) (*RealizedTy, error)
+	if e.RealizedTy != nil {
+		rtFn = func(p *Program) (*RealizedTy, error) {
+			inner, err := e.RealizedTy(p)
 			if err != nil {
 				return nil, err
 			}
-			value, err := v.Type(p)
-			return map[string]any{"kind": "map", "key": key, "value": value}, err
-		},
-		Encode: func(w *Writer, m map[K]V, d int) {
-			w.Len(len(m))
-			for key, value := range m {
-				k.Encode(w, key, d+1)
-				v.Encode(w, value, d+1)
-			}
-		},
-		Decode: func(r *Reader, d int) map[K]V {
-			if !r.Enter(d) {
-				return nil
-			}
-			n := r.Len()
-			m := make(map[K]V, n)
-			for i := 0; i < n && r.Err() == nil; i++ {
-				key := k.Decode(r, d+1)
-				m[key] = v.Decode(r, d+1)
-			}
-			return m
-		},
-		EncodeAny: func(w *Writer, m map[K]V, d int) {
-			w.U8(TagMap)
-			w.Len(len(m))
-			for key, value := range m {
-				k.EncodeAny(w, key, d+1)
-				v.EncodeAny(w, value, d+1)
-			}
-		},
-		DecodeAny: func(r *Reader, d int) map[K]V {
-			if !r.Enter(d) || r.Tag(TagMap) != TagMap {
-				return nil
-			}
-			n := r.Len()
-			m := make(map[K]V, n)
-			for i := 0; i < n && r.Err() == nil; i++ {
-				key := k.DecodeAny(r, d+1)
-				m[key] = v.DecodeAny(r, d+1)
-			}
-			return m
-		},
+			return RTOptional(inner), nil
+		}
 	}
-}
-
-// OptionalOf is `E?` from E's codec: a presence byte, then the value. Over
-// a nullable E (itself an optional) the presence byte is E's own.
-func OptionalOf[E any](e *Codec[E]) *Codec[*E] {
-	parts := &optionalParts{
-		isNil: func(v any) bool { return v.(*E) == nil },
-		inner: e.erase(),
-		deref: func(v any) any { return *v.(*E) },
-		wrap:  func(v any) any { x := v.(E); return &x },
-		none:  (*E)(nil),
+	var fh func(*Reader, *Handle, *RealizedTy) (*E, error)
+	if e.FromHandle != nil {
+		fh = func(r *Reader, h *Handle, actual *RealizedTy) (*E, error) {
+			v, err := e.FromHandle(r, h, actual)
+			if err != nil {
+				return nil, err
+			}
+			return &v, nil
+		}
 	}
 	return &Codec[*E]{
-		optional: parts,
 		Type: func(p *Program) (any, error) {
 			of, err := e.Type(p)
 			return map[string]any{"kind": "optional", "of": of}, err
 		},
+		RealizedTy: rtFn,
+		MatchesHandle: func(p *Program, actual *RealizedTy) bool {
+			return CodecMatchesHandle(e, p, actual)
+		},
+		FromHandle: fh,
 		Encode: func(w *Writer, v *E, d int) {
-			switch {
-			case v == nil:
-				w.Present(false)
-			case e.Nullable:
-				e.Encode(w, *v, d+1)
-			default:
-				w.Present(true)
-				e.Encode(w, *v, d+1)
+			if v == nil {
+				w.WriteSlotNull()
+				return
 			}
+			e.Encode(w, *v, d+1)
 		},
 		Decode: func(r *Reader, d int) *E {
-			if e.Nullable {
-				mark := r.Mark()
-				if !r.Present() {
-					return nil
-				}
-				r.Reset(mark)
-			} else if !r.Present() {
+			if r.PeekSlotTag() == int(SlotNull) {
+				r.U8()
 				return nil
 			}
 			x := e.Decode(r, d+1)
 			return &x
 		},
-		EncodeAny: func(w *Writer, v *E, d int) {
-			if v == nil {
-				w.U8(TagNull)
-				return
-			}
-			e.EncodeAny(w, *v, d+1)
-		},
-		DecodeAny: func(r *Reader, d int) *E {
-			if r.PeekTag() == TagNull {
-				r.Tag(TagNull)
-				return nil
-			}
-			x := e.DecodeAny(r, d+1)
-			return &x
-		},
-		Nullable: true,
 	}
 }
 
-var codecs sync.Map
+// ---------------------------------------------------------------- CodecFor
+
+var codecs sync.Map // reflect.Type → *Codec[T] (or codecErr)
 
 type codecErr struct{ err error }
 
+// RegisterCodec registers a flat-slot codec for Go type T (used by generated
+// sealed union interfaces so CodecFor[Union], AllocListRef[Union], etc. work).
+func RegisterCodec[T any](c *Codec[T]) {
+	if c == nil {
+		return
+	}
+	codecs.Store(reflect.TypeFor[T](), c)
+}
+
+// CodecFor returns the cached flat-slot codec for Go type T.
 func CodecFor[T any]() (*Codec[T], error) {
 	t := reflect.TypeFor[T]()
 	if c, ok := codecs.Load(t); ok {
@@ -414,22 +417,14 @@ func buildCodec[T any]() (*Codec[T], error) {
 		c = intCodec[uintptr]()
 	case float32:
 		c = float32Codec
-	case []int64:
-		c = ListOf(IntCodec)
-	case []string:
-		c = ListOf(StringCodec)
-	case []float64:
-		c = ListOf(FloatCodec)
-	case []bool:
-		c = ListOf(BoolCodec)
-	case map[string]string:
-		c = MapOf(StringCodec, StringCodec)
-	case map[string]int64:
-		c = MapOf(StringCodec, IntCodec)
 	case *int64:
 		c = OptionalOf(IntCodec)
 	case *string:
 		c = OptionalOf(StringCodec)
+	case *float64:
+		c = OptionalOf(FloatCodec)
+	case *bool:
+		c = OptionalOf(BoolCodec)
 	}
 	if c != nil {
 		return c.(*Codec[T]), nil
@@ -438,15 +433,420 @@ func buildCodec[T any]() (*Codec[T], error) {
 	if err != nil {
 		return nil, err
 	}
+	var fh func(*Reader, *Handle, *RealizedTy) (T, error)
+	if e.fromHandle != nil {
+		fh = func(r *Reader, h *Handle, actual *RealizedTy) (T, error) {
+			v, err := e.fromHandle(r, h, actual)
+			if err != nil {
+				var zero T
+				return zero, err
+			}
+			return v.(T), nil
+		}
+	}
 	return &Codec[T]{
-		Type:      e.typ,
-		Encode:    func(w *Writer, v T, d int) { e.encode(w, v, d) },
-		Decode:    func(r *Reader, d int) T { return e.decode(r, d).(T) },
-		EncodeAny: func(w *Writer, v T, d int) { e.encodeAny(w, v, d) },
-		DecodeAny: func(r *Reader, d int) T { return e.decodeAny(r, d).(T) },
-		Nullable:  e.nullable,
-		optional:  e.optional,
+		Type:          e.typ,
+		RealizedTy:    e.realizedTy,
+		MatchesHandle: e.matchesHandle,
+		FromHandle:    fh,
+		Encode:        func(w *Writer, v T, d int) { e.encode(w, v, d) },
+		Decode:        func(r *Reader, d int) T { return e.decode(r, d).(T) },
 	}, nil
+}
+
+// AliasType returns a Codec Type callback for a named recursive BAML alias.
+func AliasType(qn string) func(*Program) (any, error) {
+	return func(*Program) (any, error) {
+		return map[string]any{"kind": "alias", "qualified_name": qn}, nil
+	}
+}
+
+func classTypeByName(qn string) func(*Program) (any, error) {
+	return func(p *Program) (any, error) {
+		if err := p.Ensure(); err != nil {
+			return nil, err
+		}
+		t, ok := p.lib.desc.typeByName(qn)
+		if !ok || t == nil {
+			return nil, fmt.Errorf("type %q is not listed by this native library", qn)
+		}
+		return map[string]any{"kind": "class", "id": t.ID, "qualified_name": t.QualifiedName}, nil
+	}
+}
+
+func classRealizedTyByName(qn string) func(*Program) (*RealizedTy, error) {
+	return func(p *Program) (*RealizedTy, error) {
+		if err := p.Ensure(); err != nil {
+			return nil, err
+		}
+		t, ok := p.lib.desc.typeByName(qn)
+		if !ok || t == nil {
+			return nil, fmt.Errorf("type %q is not listed by this native library", qn)
+		}
+		return RTClassByID(t.ID, t.QualifiedName), nil
+	}
+}
+
+var nullCodec = &Codec[baml_go.Null]{
+	Type:       kind("null"),
+	RealizedTy: constRT(RTNull()),
+	Encode:     func(w *Writer, _ baml_go.Null, _ int) { w.WriteSlotNull() },
+	Decode:     func(r *Reader, _ int) baml_go.Null { r.ReadSlotNull(); return baml_go.Null{} },
+}
+
+var bamlTypeCodec = &Codec[baml_go.BAMLType]{
+	Type:       kind("type"),
+	RealizedTy: constRT(RTType()),
+	Encode:     func(w *Writer, v baml_go.BAMLType, _ int) { w.WriteSlotReflectedType(v) },
+	Decode:     func(r *Reader, _ int) baml_go.BAMLType { return r.SDReflectedType() },
+}
+
+func writeMediaSlotByName(w *Writer, qn string, url *string, rawBytes []byte, b64, mimeType, fileName *string, err error) {
+	if err != nil {
+		w.Fail(err)
+		return
+	}
+	p := w.program()
+	if p == nil || p.lib == nil {
+		w.Failf("media type %q requires a loaded library", qn)
+		return
+	}
+	t, ok := p.lib.desc.typeByName(qn)
+	if !ok || t == nil {
+		w.Failf("media type %q is not listed by this native library", qn)
+		return
+	}
+	sw := w.subWriter()
+	sw.U32(5)
+	if url == nil {
+		sw.WriteSlotNull()
+	} else {
+		sw.WriteSlotString(*url)
+	}
+	if rawBytes == nil {
+		sw.WriteSlotNull()
+	} else {
+		sw.WriteSlotBytes(rawBytes)
+	}
+	if b64 == nil {
+		sw.WriteSlotNull()
+	} else {
+		sw.WriteSlotString(*b64)
+	}
+	if mimeType == nil {
+		sw.WriteSlotNull()
+	} else {
+		sw.WriteSlotString(*mimeType)
+	}
+	if fileName == nil {
+		sw.WriteSlotNull()
+	} else {
+		sw.WriteSlotString(*fileName)
+	}
+	if sw.err != nil {
+		w.Fail(sw.err)
+		return
+	}
+	ctx := w.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h, aerr := p.lib.Alloc(ctx, t.ID, sw.B)
+	if aerr != nil {
+		w.Fail(aerr)
+		return
+	}
+	w.WriteSlotHandle(h)
+	h.Release()
+}
+
+func readMediaHandleByID(r *Reader, h *Handle, typeID uint32) (*string, []byte, *string, *string, *string) {
+	if r.err != nil || h == nil {
+		return nil, nil, nil, nil, nil
+	}
+	if r.prog == nil || r.prog.lib == nil {
+		r.Failf("media handle decode requires a loaded library")
+		return nil, nil, nil, nil, nil
+	}
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	readOptStr := func(idx uint32) *string {
+		if r.err != nil {
+			return nil
+		}
+		b, err := r.prog.lib.FieldGet(ctx, h, typeID, idx)
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		fr := Reader{B: b, ctx: ctx, prog: r.prog}
+		if fr.PeekSlotTag() == int(SlotNull) {
+			return nil
+		}
+		s := fr.ReadSlotString()
+		if fr.err != nil {
+			r.Fail(fr.err)
+			return nil
+		}
+		return &s
+	}
+	readOptBytes := func(idx uint32) []byte {
+		if r.err != nil {
+			return nil
+		}
+		b, err := r.prog.lib.FieldGet(ctx, h, typeID, idx)
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		fr := Reader{B: b, ctx: ctx, prog: r.prog}
+		if fr.PeekSlotTag() == int(SlotNull) {
+			return nil
+		}
+		raw := fr.ReadSlotBytes()
+		if fr.err != nil {
+			r.Fail(fr.err)
+			return nil
+		}
+		return raw
+	}
+	return readOptStr(0), readOptBytes(1), readOptStr(2), readOptStr(3), readOptStr(4)
+}
+
+func readMediaHandleByName(r *Reader, h *Handle, qn string) (*string, []byte, *string, *string, *string) {
+	if r.err != nil || h == nil {
+		return nil, nil, nil, nil, nil
+	}
+	if r.prog == nil || r.prog.lib == nil {
+		r.Failf("media type %q requires a loaded library", qn)
+		return nil, nil, nil, nil, nil
+	}
+	t, ok := r.prog.lib.desc.typeByName(qn)
+	if !ok || t == nil {
+		r.Failf("media type %q is not listed by this native library", qn)
+		return nil, nil, nil, nil, nil
+	}
+	return readMediaHandleByID(r, h, t.ID)
+}
+
+func readMediaSlotByName(r *Reader, qn string) (*string, []byte, *string, *string, *string) {
+	hid, hkind, _, ok := r.PeekSlotRefHandle()
+	if !ok {
+		// Fall through to standard error path.
+		_ = r.ReadSlotRefHandle(HandleKindInstance, -1)
+		return nil, nil, nil, nil, nil
+	}
+	if hkind != HandleKindInstance {
+		_ = r.ReadSlotRefHandle(HandleKindInstance, -1)
+		return nil, nil, nil, nil, nil
+	}
+	r.P += 14 // consume SlotRefHandle (1+8+1+4)
+	if r.prog == nil || r.prog.lib == nil {
+		r.Failf("media type %q requires a loaded library", qn)
+		return nil, nil, nil, nil, nil
+	}
+	lib := r.prog.lib
+	defer lib.releaseRaw(hid)
+	t, ok := lib.desc.typeByName(qn)
+	if !ok || t == nil {
+		r.Failf("media type %q is not listed by this native library", qn)
+		return nil, nil, nil, nil, nil
+	}
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	readOptStr := func(idx uint32) *string {
+		if r.err != nil {
+			return nil
+		}
+		b, err := lib.fieldGetRaw(ctx, hid, t.ID, idx)
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		fr := Reader{B: b, ctx: ctx, prog: r.prog}
+		if fr.PeekSlotTag() == int(SlotNull) {
+			return nil
+		}
+		s := fr.ReadSlotString()
+		if fr.err != nil {
+			r.Fail(fr.err)
+			return nil
+		}
+		return &s
+	}
+	readOptBytes := func(idx uint32) []byte {
+		if r.err != nil {
+			return nil
+		}
+		b, err := lib.fieldGetRaw(ctx, hid, t.ID, idx)
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		fr := Reader{B: b, ctx: ctx, prog: r.prog}
+		if fr.PeekSlotTag() == int(SlotNull) {
+			return nil
+		}
+		raw := fr.ReadSlotBytes()
+		if fr.err != nil {
+			r.Fail(fr.err)
+			return nil
+		}
+		return raw
+	}
+	return readOptStr(0), readOptBytes(1), readOptStr(2), readOptStr(3), readOptStr(4)
+}
+
+var imageCodec = &Codec[baml_go.Image]{
+	Type:       classTypeByName("baml.media.Image"),
+	RealizedTy: classRealizedTyByName("baml.media.Image"),
+	FromHandle: func(r *Reader, h *Handle, _ *RealizedTy) (baml_go.Image, error) {
+		url, raw, b64, mime, name := readMediaHandleByName(r, h, "baml.media.Image")
+		if r.Err() != nil {
+			var zero baml_go.Image
+			return zero, r.Err()
+		}
+		return baml_go.NewImageFromNativeFields(url, raw, b64, mime, name), nil
+	},
+	Encode: func(w *Writer, v baml_go.Image, _ int) {
+		url, raw, b64, mime, name, err := v.NativeFields()
+		writeMediaSlotByName(w, "baml.media.Image", url, raw, b64, mime, name, err)
+	},
+	Decode: func(r *Reader, _ int) baml_go.Image {
+		url, raw, b64, mime, name := readMediaSlotByName(r, "baml.media.Image")
+		return baml_go.NewImageFromNativeFields(url, raw, b64, mime, name)
+	},
+}
+
+var audioCodec = &Codec[baml_go.Audio]{
+	Type:       classTypeByName("baml.media.Audio"),
+	RealizedTy: classRealizedTyByName("baml.media.Audio"),
+	FromHandle: func(r *Reader, h *Handle, _ *RealizedTy) (baml_go.Audio, error) {
+		url, raw, b64, mime, name := readMediaHandleByName(r, h, "baml.media.Audio")
+		if r.Err() != nil {
+			var zero baml_go.Audio
+			return zero, r.Err()
+		}
+		return baml_go.NewAudioFromNativeFields(url, raw, b64, mime, name), nil
+	},
+	Encode: func(w *Writer, v baml_go.Audio, _ int) {
+		url, raw, b64, mime, name, err := v.NativeFields()
+		writeMediaSlotByName(w, "baml.media.Audio", url, raw, b64, mime, name, err)
+	},
+	Decode: func(r *Reader, _ int) baml_go.Audio {
+		url, raw, b64, mime, name := readMediaSlotByName(r, "baml.media.Audio")
+		return baml_go.NewAudioFromNativeFields(url, raw, b64, mime, name)
+	},
+}
+
+var videoCodec = &Codec[baml_go.Video]{
+	Type:       classTypeByName("baml.media.Video"),
+	RealizedTy: classRealizedTyByName("baml.media.Video"),
+	FromHandle: func(r *Reader, h *Handle, _ *RealizedTy) (baml_go.Video, error) {
+		url, raw, b64, mime, name := readMediaHandleByName(r, h, "baml.media.Video")
+		if r.Err() != nil {
+			var zero baml_go.Video
+			return zero, r.Err()
+		}
+		return baml_go.NewVideoFromNativeFields(url, raw, b64, mime, name), nil
+	},
+	Encode: func(w *Writer, v baml_go.Video, _ int) {
+		url, raw, b64, mime, name, err := v.NativeFields()
+		writeMediaSlotByName(w, "baml.media.Video", url, raw, b64, mime, name, err)
+	},
+	Decode: func(r *Reader, _ int) baml_go.Video {
+		url, raw, b64, mime, name := readMediaSlotByName(r, "baml.media.Video")
+		return baml_go.NewVideoFromNativeFields(url, raw, b64, mime, name)
+	},
+}
+
+var pdfCodec = &Codec[baml_go.Pdf]{
+	Type:       classTypeByName("baml.media.Pdf"),
+	RealizedTy: classRealizedTyByName("baml.media.Pdf"),
+	FromHandle: func(r *Reader, h *Handle, _ *RealizedTy) (baml_go.Pdf, error) {
+		url, raw, b64, mime, name := readMediaHandleByName(r, h, "baml.media.Pdf")
+		if r.Err() != nil {
+			var zero baml_go.Pdf
+			return zero, r.Err()
+		}
+		return baml_go.NewPdfFromNativeFields(url, raw, b64, mime, name), nil
+	},
+	Encode: func(w *Writer, v baml_go.Pdf, _ int) {
+		url, raw, b64, mime, name, err := v.NativeFields()
+		writeMediaSlotByName(w, "baml.media.Pdf", url, raw, b64, mime, name, err)
+	},
+	Decode: func(r *Reader, _ int) baml_go.Pdf {
+		url, raw, b64, mime, name := readMediaSlotByName(r, "baml.media.Pdf")
+		return baml_go.NewPdfFromNativeFields(url, raw, b64, mime, name)
+	},
+}
+
+type opaqueBAMLInput interface {
+	BAMLInput() baml_go.Input
+}
+
+type opaqueBAMLDecode interface {
+	BAMLDecode(baml_go.Value) (any, error)
+}
+
+func opaqueClassCodec(t reflect.Type, qn string) *erased {
+	rtFn := classRealizedTyByName(qn)
+	return &erased{
+		typ:        classTypeByName(qn),
+		realizedTy: rtFn,
+		matchesHandle: func(p *Program, actual *RealizedTy) bool {
+			expected, err := rtFn(p)
+			return err == nil && actual.MatchesExpected(expected)
+		},
+		fromHandle: func(_ *Reader, h *Handle, _ *RealizedTy) (any, error) {
+			zero := reflect.Zero(t).Interface()
+			dec, ok := zero.(opaqueBAMLDecode)
+			if !ok {
+				return zero, fmt.Errorf("cannot decode opaque %s: missing BAMLDecode", qn)
+			}
+			return dec.BAMLDecode(baml_go.NativeOpaqueValue(h))
+		},
+		encode: func(w *Writer, v any, _ int) {
+			if IsNilInput(v) {
+				w.WriteSlotNull()
+				return
+			}
+			in, ok := v.(opaqueBAMLInput)
+			if !ok {
+				w.Failf("cannot encode opaque %s: missing BAMLInput", qn)
+				return
+			}
+			owner, _ := baml_go.NativeOpaqueInputOwner(in.BAMLInput())
+			h, _ := owner.(*Handle)
+			w.WriteSlotHandle(h)
+		},
+		decode: func(r *Reader, _ int) any {
+			if r.PeekSlotTag() == int(SlotNull) {
+				r.U8()
+				return reflect.Zero(t).Interface()
+			}
+			h := r.ReadSlotRefHandle(HandleKindObject, -1)
+			if r.err != nil || h == nil {
+				return reflect.Zero(t).Interface()
+			}
+			zero := reflect.Zero(t).Interface()
+			dec, ok := zero.(opaqueBAMLDecode)
+			if !ok {
+				r.Failf("cannot decode opaque %s: missing BAMLDecode", qn)
+				return zero
+			}
+			x, err := dec.BAMLDecode(baml_go.NativeOpaqueValue(h))
+			if err != nil {
+				r.Fail(err)
+				return zero
+			}
+			return x
+		},
+	}
 }
 
 func reflectCodec(t reflect.Type, depth int) (*erased, error) {
@@ -461,13 +861,51 @@ func reflectCodec(t reflect.Type, depth int) (*erased, error) {
 			return er.erase(), nil
 		}
 	}
-	if m, ok := t.MethodByName("BAMLCodec"); ok && t.Kind() != reflect.Pointer && m.Type.NumIn() == 1 && m.Type.NumOut() == 2 {
-		out := m.Func.Call([]reflect.Value{reflect.Zero(t)})
-		if err, _ := out[1].Interface().(error); err != nil {
-			return nil, err
+	switch t {
+	case reflect.TypeFor[baml_go.Null]():
+		return nullCodec.erase(), nil
+	case reflect.TypeFor[baml_go.BAMLType]():
+		return bamlTypeCodec.erase(), nil
+	case reflect.TypeFor[baml_go.Image]():
+		return imageCodec.erase(), nil
+	case reflect.TypeFor[baml_go.Audio]():
+		return audioCodec.erase(), nil
+	case reflect.TypeFor[baml_go.Video]():
+		return videoCodec.erase(), nil
+	case reflect.TypeFor[baml_go.Pdf]():
+		return pdfCodec.erase(), nil
+	}
+	// Check for BAMLCodec defined directly on t (either a value type like an
+	// enum, or a pointer handle type like *Person / *ListRef[T] where t.Elem()
+	// does NOT define a value-receiver BAMLCodec). Ignore promoted
+	// ObjectHandle.BAMLCodec unless t is *ObjectHandle itself.
+	if m, ok := t.MethodByName("BAMLCodec"); ok && m.Type.NumIn() == 1 && m.Type.NumOut() == 2 {
+		isDirect := t.Kind() != reflect.Pointer
+		if !isDirect {
+			_, elemHas := t.Elem().MethodByName("BAMLCodec")
+			isDirect = !elemHas
 		}
-		if er, ok := out[0].Interface().(eraser); ok {
-			return er.erase(), nil
+		if isDirect && (t == reflect.TypeFor[*ObjectHandle]() || m.Type.Out(0) != reflect.TypeFor[*Codec[*ObjectHandle]]()) {
+			out := m.Func.Call([]reflect.Value{reflect.Zero(t)})
+			if err, _ := out[1].Interface().(error); err != nil {
+				return nil, err
+			}
+			if er, ok := out[0].Interface().(eraser); ok {
+				return er.erase(), nil
+			}
+		}
+	}
+	if t.Kind() == reflect.Struct &&
+		t.Implements(reflect.TypeOf((*opaqueBAMLInput)(nil)).Elem()) &&
+		t.Implements(reflect.TypeOf((*opaqueBAMLDecode)(nil)).Elem()) {
+		if t.Implements(reflect.TypeOf((*baml_go.DynamicClass)(nil)).Elem()) {
+			qn := reflect.Zero(t).Interface().(baml_go.DynamicClass).BAMLClassName()
+			return opaqueClassCodec(t, qn), nil
+		}
+		if t.Implements(reflect.TypeOf((*baml_go.DynamicType)(nil)).Elem()) {
+			if desc, err := baml_go.NativeTypeDesc(reflect.Zero(t).Interface().(baml_go.DynamicType).BAMLType()); err == nil && desc.Name != "" {
+				return opaqueClassCodec(t, desc.Name), nil
+			}
 		}
 	}
 	switch t.Kind() {
@@ -486,24 +924,9 @@ func reflectCodec(t reflect.Type, depth int) (*erased, error) {
 		if t.Elem().Kind() == reflect.Uint8 && t.ConvertibleTo(reflect.TypeFor[[]byte]()) {
 			return convertCodec(t, reflect.TypeFor[[]byte](), BytesCodec.erase()), nil
 		}
-		e, err := reflectCodec(t.Elem(), depth+1)
-		if err != nil {
-			return nil, err
-		}
-		return reflectList(t, e), nil
+		return nil, fmt.Errorf("unsupported Go type token %s: use *bamllib.ListRef[T] for BAML lists", t)
 	case reflect.Map:
-		if t.Key().Kind() != reflect.String {
-			return nil, fmt.Errorf("unsupported Go type token %s: BAML map keys are strings", t)
-		}
-		k, err := reflectCodec(t.Key(), depth+1)
-		if err != nil {
-			return nil, err
-		}
-		v, err := reflectCodec(t.Elem(), depth+1)
-		if err != nil {
-			return nil, err
-		}
-		return reflectMap(t, k, v), nil
+		return nil, fmt.Errorf("unsupported Go type token %s: use *bamllib.MapRef[K, V] for BAML maps", t)
 	case reflect.Pointer:
 		if t == reflect.TypeFor[*big.Int]() {
 			return BigintCodec.erase(), nil
@@ -557,11 +980,10 @@ func reflectIntCodec(t reflect.Type) *erased {
 		return out.Interface()
 	}
 	return &erased{
-		typ:       kind("int"),
-		encode:    func(w *Writer, v any, _ int) { w.I64(to(w, v)) },
-		decode:    func(r *Reader, _ int) any { return from(r, r.I64()) },
-		encodeAny: func(w *Writer, v any, _ int) { w.U8(TagInt); w.I64(to(w, v)) },
-		decodeAny: func(r *Reader, _ int) any { return from(r, r.SDInt()) },
+		typ:        kind("int"),
+		realizedTy: constRT(RTInt()),
+		encode:     func(w *Writer, v any, _ int) { w.WriteSlotInt(to(w, v)) },
+		decode:     func(r *Reader, _ int) any { return from(r, r.ReadSlotInt()) },
 	}
 }
 
@@ -580,106 +1002,12 @@ func convertCodec(t, base reflect.Type, b *erased) *erased {
 	to := func(v any) any { return reflect.ValueOf(v).Convert(base).Interface() }
 	from := func(v any) any { return reflect.ValueOf(v).Convert(t).Interface() }
 	return &erased{
-		typ:       b.typ,
-		encode:    func(w *Writer, v any, d int) { b.encode(w, to(v), d) },
-		decode:    func(r *Reader, d int) any { return from(b.decode(r, d)) },
-		encodeAny: func(w *Writer, v any, d int) { b.encodeAny(w, to(v), d) },
-		decodeAny: func(r *Reader, d int) any { return from(b.decodeAny(r, d)) },
-	}
-}
-
-func reflectList(t reflect.Type, e *erased) *erased {
-	read := func(r *Reader, d int, item func(*Reader, int) any) any {
-		if !r.Enter(d) {
-			return reflect.Zero(t).Interface()
-		}
-		n := r.Len()
-		v := reflect.MakeSlice(t, n, n)
-		for i := 0; i < n && r.Err() == nil; i++ {
-			if x := item(r, d+1); x != nil {
-				v.Index(i).Set(reflect.ValueOf(x))
-			}
-		}
-		return v.Interface()
-	}
-	return &erased{
-		typ: func(p *Program) (any, error) {
-			of, err := e.typ(p)
-			return map[string]any{"kind": "list", "of": of}, err
-		},
-		encode: func(w *Writer, v any, d int) {
-			s := reflect.ValueOf(v)
-			w.Len(s.Len())
-			for i := 0; i < s.Len(); i++ {
-				e.encode(w, s.Index(i).Interface(), d+1)
-			}
-		},
-		decode: func(r *Reader, d int) any { return read(r, d, e.decode) },
-		encodeAny: func(w *Writer, v any, d int) {
-			s := reflect.ValueOf(v)
-			w.U8(TagList)
-			w.Len(s.Len())
-			for i := 0; i < s.Len(); i++ {
-				e.encodeAny(w, s.Index(i).Interface(), d+1)
-			}
-		},
-		decodeAny: func(r *Reader, d int) any {
-			if r.Tag(TagList) != TagList {
-				return reflect.Zero(t).Interface()
-			}
-			return read(r, d, e.decodeAny)
-		},
-	}
-}
-
-func reflectMap(t reflect.Type, k, e *erased) *erased {
-	read := func(r *Reader, d int, key, item func(*Reader, int) any) any {
-		if !r.Enter(d) {
-			return reflect.Zero(t).Interface()
-		}
-		n := r.Len()
-		m := reflect.MakeMapWithSize(t, n)
-		for i := 0; i < n && r.Err() == nil; i++ {
-			kv, x := key(r, d+1), item(r, d+1)
-			if kv != nil && x != nil {
-				m.SetMapIndex(reflect.ValueOf(kv), reflect.ValueOf(x))
-			}
-		}
-		return m.Interface()
-	}
-	return &erased{
-		typ: func(p *Program) (any, error) {
-			key, err := k.typ(p)
-			if err != nil {
-				return nil, err
-			}
-			value, err := e.typ(p)
-			return map[string]any{"kind": "map", "key": key, "value": value}, err
-		},
-		encode: func(w *Writer, v any, d int) {
-			m := reflect.ValueOf(v)
-			w.Len(m.Len())
-			for it := m.MapRange(); it.Next(); {
-				k.encode(w, it.Key().Interface(), d+1)
-				e.encode(w, it.Value().Interface(), d+1)
-			}
-		},
-		decode: func(r *Reader, d int) any { return read(r, d, k.decode, e.decode) },
-		encodeAny: func(w *Writer, v any, d int) {
-			m := reflect.ValueOf(v)
-			w.U8(TagMap)
-			w.Len(m.Len())
-			for it := m.MapRange(); it.Next(); {
-				k.encodeAny(w, it.Key().Interface(), d+1)
-				e.encodeAny(w, it.Value().Interface(), d+1)
-			}
-		},
-		decodeAny: func(r *Reader, d int) any {
-			if r.Tag(TagMap) != TagMap {
-				return reflect.Zero(t).Interface()
-			}
-			return read(r, d, k.decodeAny, e.decodeAny)
-		},
+		typ:           b.typ,
+		realizedTy:    b.realizedTy,
+		matchesHandle: b.matchesHandle,
+		fromHandle:    b.fromHandle,
+		encode:        func(w *Writer, v any, d int) { b.encode(w, to(v), d) },
+		decode:        func(r *Reader, d int) any { return from(b.decode(r, d)) },
 	}
 }
 
@@ -691,60 +1019,53 @@ func reflectOptional(t reflect.Type, e *erased) *erased {
 		}
 		return p.Convert(t).Interface()
 	}
+	var rtFn func(*Program) (*RealizedTy, error)
+	if e.realizedTy != nil {
+		rtFn = func(p *Program) (*RealizedTy, error) {
+			inner, err := e.realizedTy(p)
+			if err != nil {
+				return nil, err
+			}
+			return RTOptional(inner), nil
+		}
+	}
+	var fh func(*Reader, *Handle, *RealizedTy) (any, error)
+	if e.fromHandle != nil {
+		fh = func(r *Reader, h *Handle, actual *RealizedTy) (any, error) {
+			v, err := e.fromHandle(r, h, actual)
+			if err != nil {
+				return nil, err
+			}
+			return wrap(v), nil
+		}
+	}
 	return &erased{
-		optional: &optionalParts{
-			isNil: func(v any) bool { return reflect.ValueOf(v).IsNil() },
-			inner: e,
-			deref: func(v any) any { return reflect.ValueOf(v).Elem().Interface() },
-			wrap:  wrap,
-			none:  reflect.Zero(t).Interface(),
-		},
 		typ: func(p *Program) (any, error) {
 			of, err := e.typ(p)
 			return map[string]any{"kind": "optional", "of": of}, err
 		},
+		realizedTy:    rtFn,
+		matchesHandle: e.matchesHandle,
+		fromHandle:    fh,
 		encode: func(w *Writer, v any, d int) {
 			p := reflect.ValueOf(v)
-			switch {
-			case p.IsNil():
-				w.Present(false)
-			case e.nullable:
-				e.encode(w, p.Elem().Interface(), d+1)
-			default:
-				w.Present(true)
-				e.encode(w, p.Elem().Interface(), d+1)
+			if p.IsNil() {
+				w.WriteSlotNull()
+				return
 			}
+			e.encode(w, p.Elem().Interface(), d+1)
 		},
 		decode: func(r *Reader, d int) any {
-			if e.nullable {
-				mark := r.Mark()
-				if !r.Present() {
-					return reflect.Zero(t).Interface()
-				}
-				r.Reset(mark)
-			} else if !r.Present() {
+			if r.PeekSlotTag() == int(SlotNull) {
+				r.U8()
 				return reflect.Zero(t).Interface()
 			}
 			return wrap(e.decode(r, d+1))
 		},
-		encodeAny: func(w *Writer, v any, d int) {
-			p := reflect.ValueOf(v)
-			if p.IsNil() {
-				w.U8(TagNull)
-				return
-			}
-			e.encodeAny(w, p.Elem().Interface(), d+1)
-		},
-		decodeAny: func(r *Reader, d int) any {
-			if r.PeekTag() == TagNull {
-				r.Tag(TagNull)
-				return reflect.Zero(t).Interface()
-			}
-			return wrap(e.decodeAny(r, d+1))
-		},
-		nullable: true,
 	}
 }
+
+// ---------------------------------------------------------------- generated type descriptors
 
 func ClassType(p *Program, slot int, args ...func(*Program) (any, error)) (any, error) {
 	return namedType(p, slot, "class", args)
@@ -806,106 +1127,83 @@ func namedType(p *Program, slot int, kind string, args []func(*Program) (any, er
 	return j, nil
 }
 
+// ---------------------------------------------------------------- generic unions (flat slots!)
+
+// UnionArm is one arm of a union whose arms include a type parameter (`T | string`).
 type UnionArm struct {
-	t      reflect.Type
-	err    error
-	opt    *optionalParts
-	typ    func(*Program) (any, error)
-	is     func(v any) bool
-	encode func(w *Writer, v any, d int)
-	decode func(r *Reader, d int) any
-	encAny func(w *Writer, v any, d int)
+	t             reflect.Type
+	err           error
+	typ           func(*Program) (any, error)
+	realizedTy    func(*Program) (*RealizedTy, error)
+	matchesHandle func(p *Program, actual *RealizedTy) bool
+	fromHandle    func(r *Reader, h *Handle, actual *RealizedTy) (any, error)
+	isCatchAll    bool
+	is            func(v any) bool
+	encode        func(w *Writer, v any, d int)
+	decode        func(r *Reader, d int) any
+	none          any
 }
 
+// Arm builds a UnionArm for codec c.
 func Arm[T any](c *Codec[T]) UnionArm {
+	var zero T
+	var fh func(*Reader, *Handle, *RealizedTy) (any, error)
+	if c.FromHandle != nil {
+		fh = func(r *Reader, h *Handle, actual *RealizedTy) (any, error) {
+			return c.FromHandle(r, h, actual)
+		}
+	}
+	isCatchAll := any(c) == any(unknownCodec)
 	return UnionArm{
-		opt:    c.optional,
-		typ:    c.Type,
-		is:     func(v any) bool { _, ok := v.(T); return ok },
-		encode: func(w *Writer, v any, d int) { c.Encode(w, v.(T), d) },
-		decode: func(r *Reader, d int) any { return c.Decode(r, d) },
-		encAny: func(w *Writer, v any, d int) { c.EncodeAny(w, v.(T), d) },
+		t:             reflect.TypeFor[T](),
+		typ:           c.Type,
+		realizedTy:    c.RealizedTy,
+		matchesHandle: func(p *Program, actual *RealizedTy) bool { return CodecMatchesHandle(c, p, actual) },
+		fromHandle:    fh,
+		isCatchAll:    isCatchAll,
+		is:            func(v any) bool { _, ok := v.(T); return ok },
+		encode:        func(w *Writer, v any, d int) { c.Encode(w, v.(T), d) },
+		decode:        func(r *Reader, d int) any { return c.Decode(r, d) },
+		none:          zero,
 	}
 }
 
-// optionalChainArm is arm a (of one or more optional layers, such as *int64 or
-// **int64) reading and writing its innermost non-optional value: the union's
-// single presence byte stands for the whole optional chain, and decoding
-// restores every Go pointer layer.
-func optionalChainArm(a UnionArm, layers []*optionalParts) UnionArm {
-	inner := layers[len(layers)-1].inner
-	combined := &optionalParts{
-		isNil: func(v any) bool {
-			cur := v
-			for _, o := range layers {
-				if o.isNil(cur) {
-					return true
-				}
-				cur = o.deref(cur)
-			}
-			return false
-		},
-		inner: inner,
-		deref: func(v any) any {
-			cur := v
-			for _, o := range layers {
-				cur = o.deref(cur)
-			}
-			return cur
-		},
-		wrap: func(v any) any {
-			cur := v
-			for idx := len(layers) - 1; idx >= 0; idx-- {
-				cur = layers[idx].wrap(cur)
-			}
-			return cur
-		},
-		none: layers[0].none,
+func typeNodeAcceptsExactInt(n *TypeNode) bool {
+	if n == nil {
+		return false
 	}
-	return UnionArm{
-		t:      a.t,
-		opt:    combined,
-		typ:    a.typ,
-		is:     a.is,
-		encode: func(w *Writer, v any, d int) { inner.encode(w, combined.deref(v), d) },
-		decode: func(r *Reader, d int) any { return combined.wrap(inner.decode(r, d)) },
-		encAny: a.encAny,
+	switch n.Kind {
+	case "int":
+		return true
+	case "literal":
+		return !n.Bigint && literalSort(n) == 1
+	case "optional":
+		return typeNodeAcceptsExactInt(n.Of)
+	case "union":
+		for _, m := range n.Members {
+			if typeNodeAcceptsExactInt(m) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
 	}
 }
 
-// UnionOf is the codec of a union whose arms include a type parameter, for
-// the type arguments its arms were built with. The library lays a union out
-// flat for each instantiation (crate README, "Unions and optionals"), so
-// the member numbers are found once here, from the arms' types: nested
-// unions inline, `null` and optionals make the whole union nullable,
-// repeats go (the first stays), and a member's number is its place in the
-// canonical order of what is left (README, "Union member numbers"). A Go
-// value goes to the first arm, in the order written, whose Go type it has.
-//
-// An arm instantiated as a union (`T | string` with T = IntOrBool, or
-// *IntOrBool) brings all its members. Its own codec says which of them a
-// value holds (its member number, in the arm's canonical order); the
-// union's number is that member's place in the flat union. A member number
-// from the library goes to the first arm, in the order written, that has
-// that member. An arm instantiated as `unknown` is one member, as in the
-// library: its values cross self-describing.
-//
-// The typed form is then: a presence byte when nullable; no member number
-// when one member is left; otherwise the member number (tag 16 from the
-// host, a plain u32 from the library) and the member's typed form.
+// UnionOf builds a flat-slot Codec[any] for a union whose arms include a type
+// parameter. For SlotRefHandle it peeks (hid, kind, rtid), resolves actual
+// RealizedTy ONCE, matches deterministically against arms (specific first,
+// catch-all last), and adopts hid ONCE with zero rewind or speculative adoption.
 func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 	arms = append([]UnionArm(nil), arms...)
 	var none any
-	type member struct {
-		key  string
-		arm  int
-		node *TypeNode
-		raw  any
-	}
-	var members []member
-	armMembers := make([][]int, len(arms))
-	isUnion := make([]bool, len(arms))
+	var memberList []any
+	exactInt := make([]bool, len(arms))
 	for i, a := range arms {
+		if a.err != nil {
+			return nil, a.err
+		}
 		raw, err := a.typ(p)
 		if err != nil {
 			return nil, err
@@ -915,92 +1213,17 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 		if err := json.Unmarshal(text, n); err != nil {
 			return nil, err
 		}
-		var optLayers []*optionalParts
-		curOpt := a.opt
-		for n.Kind == "optional" && curOpt != nil && n.Of != nil {
+		for n.Kind == "optional" && n.Of != nil {
 			nullable = true
-			optLayers = append(optLayers, curOpt)
 			n = n.Of
 			raw = field(raw, "of")
-			curOpt = curOpt.inner.optional
-		}
-		if len(optLayers) > 0 {
-			arms[i] = optionalChainArm(a, optLayers)
-		}
-		own, ownRaw := []*TypeNode{n}, []any{raw}
-		switch n.Kind {
-		case "union":
-			isUnion[i] = true
-			list, _ := field(raw, "members").([]any)
-			if len(list) != len(n.Members) {
-				return nil, fmt.Errorf("a union arm's type has no member list")
-			}
-			own, ownRaw = own[:0], ownRaw[:0]
-			for _, j := range canonicalOrder(p, n.Members) {
-				own = append(own, n.Members[j])
-				ownRaw = append(ownRaw, list[j])
-			}
-		case "optional", "null":
-			return nil, fmt.Errorf("a union arm instantiated as %s cannot be told apart from the other arms natively", n.canonicalKey(p))
-		}
-		for o, m := range own {
-			k := flatKey(m)
-			at := -1
-			for j := range members {
-				if members[j].key == k {
-					at = j
-					break
-				}
-			}
-			if at < 0 {
-				at = len(members)
-				members = append(members, member{k, i, m, ownRaw[o]})
-			}
-			armMembers[i] = append(armMembers[i], at)
-		}
-		if a.opt != nil && none == nil {
-			none = a.opt.none
-		}
-	}
-	// The members' numbers: their places in the canonical order (rule 9),
-	// not the order written, which only decides which arm a value goes to.
-	nodes := make([]*TypeNode, len(members))
-	for j, m := range members {
-		nodes[j] = m.node
-	}
-	order := canonicalOrder(p, nodes)
-	number := make([]uint32, len(members))
-	for place, j := range order {
-		number[j] = uint32(place)
-	}
-	armNumbers := make([][]uint32, len(arms))
-	for i, own := range armMembers {
-		for _, j := range own {
-			armNumbers[i] = append(armNumbers[i], number[j])
-		}
-	}
-	type target struct {
-		arm int
-		own int
-	}
-	targets := make([]target, len(members))
-	for j, m := range members {
-		own := -1
-		if isUnion[m.arm] {
-			for k, at := range armMembers[m.arm] {
-				if at == j {
-					own = k
-				}
+			if none == nil && a.t != nil && a.t.Kind() == reflect.Pointer {
+				none = reflect.Zero(a.t).Interface()
 			}
 		}
-		targets[number[j]] = target{m.arm, own}
+		exactInt[i] = typeNodeAcceptsExactInt(n)
+		memberList = append(memberList, raw)
 	}
-	types := make([]func(*Program) (any, error), len(members))
-	for place, j := range order {
-		raw := members[j].raw
-		types[place] = func(*Program) (any, error) { return raw, nil }
-	}
-	one := len(members) == 1
 	pick := func(w *Writer, v any) int {
 		for i, a := range arms {
 			if a.is(v) {
@@ -1010,103 +1233,156 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 		w.FailMismatch("a Go %T is none of the union's members", v)
 		return -1
 	}
+	findHandleArm := func(prog *Program, actual *RealizedTy) (UnionArm, bool) {
+		for _, a := range arms {
+			if a.isCatchAll || a.fromHandle == nil || a.matchesHandle == nil {
+				continue
+			}
+			if a.matchesHandle(prog, actual) {
+				return a, true
+			}
+		}
+		for _, a := range arms {
+			if !a.isCatchAll || a.fromHandle == nil || a.matchesHandle == nil {
+				continue
+			}
+			if a.matchesHandle(prog, actual) {
+				return a, true
+			}
+		}
+		return UnionArm{}, false
+	}
 	return &Codec[any]{
 		Type: func(p *Program) (any, error) {
-			list := make([]any, len(types))
-			for j, t := range types {
-				v, err := t(p)
-				if err != nil {
-					return nil, err
-				}
-				list[j] = v
-			}
-			var u any = map[string]any{"kind": "union", "members": list}
-			if one {
-				u = list[0]
+			var u any = map[string]any{"kind": "union", "members": memberList}
+			if len(memberList) == 1 {
+				u = memberList[0]
 			}
 			if nullable {
 				u = map[string]any{"kind": "optional", "of": u}
 			}
 			return u, nil
 		},
-		Encode: func(w *Writer, v any, d int) {
-			i := -1
-			if v != nil {
-				i = pick(w, v)
-				if i < 0 {
-					return
+		RealizedTy: func(p *Program) (*RealizedTy, error) {
+			var members []*RealizedTy
+			for _, a := range arms {
+				if a.realizedTy == nil {
+					return RTUnknown(), nil
 				}
-				if arms[i].opt != nil && arms[i].opt.isNil(v) {
-					v = nil
+				rt, err := a.realizedTy(p)
+				if err != nil {
+					return nil, err
 				}
+				members = append(members, rt)
 			}
 			if nullable {
-				w.Present(v != nil)
-				if v == nil {
+				members = append(members, RTNull())
+			}
+			return RTUnion(members...), nil
+		},
+		MatchesHandle: func(p *Program, actual *RealizedTy) bool {
+			_, ok := findHandleArm(p, actual)
+			return ok
+		},
+		FromHandle: func(r *Reader, h *Handle, actual *RealizedTy) (any, error) {
+			a, ok := findHandleArm(r.prog, actual)
+			if !ok {
+				return nil, fmt.Errorf("handle of type %s did not match any arm of the union", actual)
+			}
+			return a.fromHandle(r, h, actual)
+		},
+		Encode: func(w *Writer, v any, d int) {
+			if v == nil || isTypedNil(v) {
+				if nullable {
+					w.WriteSlotNull()
 					return
 				}
-			} else if v == nil {
 				w.FailMismatch("null is not a member of the union")
 				return
 			}
-			if isUnion[i] {
-				// The arm writes tag 16 and its own number; the union's
-				// number of that member takes its place.
-				start := len(w.B)
+			if i := pick(w, v); i >= 0 {
 				arms[i].encode(w, v, d+1)
-				if w.err != nil {
-					return
-				}
-				if len(w.B) < start+5 || w.B[start] != TagMember {
-					w.Failf("a union arm wrote no member number")
-					return
-				}
-				own := binary.LittleEndian.Uint32(w.B[start+1:])
-				if int(own) >= len(armNumbers[i]) {
-					w.Failf("union member %d out of range", own)
-					return
-				}
-				binary.LittleEndian.PutUint32(w.B[start+1:], armNumbers[i][own])
-				return
 			}
-			if !one {
-				w.U8(TagMember)
-				w.U32(armNumbers[i][0])
-			}
-			arms[i].encode(w, v, d+1)
 		},
 		Decode: func(r *Reader, d int) any {
-			if nullable && !r.Present() {
-				return none
-			}
-			j := 0
-			if !one {
-				j = int(r.U32())
-				if r.Err() != nil {
+			switch r.PeekSlotTag() {
+			case int(SlotNull):
+				if nullable {
+					r.U8()
+					return none
+				}
+				r.Failf("null is not a member of the union")
+				return nil
+			case int(SlotRefHandle):
+				hid, _, rtid, ok := r.PeekSlotRefHandle()
+				if !ok {
+					r.Failf("invalid SlotRefHandle in union")
 					return nil
 				}
-				if j >= len(targets) {
-					r.Failf("union member %d out of range", j)
+				actual, rok := r.ResolveHandleType(hid, rtid)
+				if !rok {
+					r.Failf("failed to resolve runtime type for handle (rtid %d)", rtid)
 					return nil
 				}
+				a, matched := findHandleArm(r.prog, actual)
+				if !matched {
+					r.Failf("handle of type %s did not match any arm of the union", actual)
+					return nil
+				}
+				r.P += 14
+				h := r.AdoptHandle(hid)
+				if r.Err() != nil || h == nil {
+					return nil
+				}
+				h.SetRealizedType(actual)
+				val, err := a.fromHandle(r, h, actual)
+				if err != nil {
+					r.Fail(err)
+					return nil
+				}
+				return val
 			}
-			t := targets[j]
-			if t.own >= 0 {
-				r.member = uint32(t.own) + 1
+			tag := r.PeekSlotTag()
+			if tag == int(SlotInt) {
+				// Prefer exact integer arms before widening arms (such as
+				// float64, which widens SlotInt with precision loss > 2^53).
+				for i, a := range arms {
+					if a.isCatchAll || !exactInt[i] {
+						continue
+					}
+					mark := r.Mark()
+					val := a.decode(r, d+1)
+					if r.Err() == nil {
+						return val
+					}
+					r.Reset(mark)
+				}
 			}
-			return arms[t.arm].decode(r, d+1)
+			for i, a := range arms {
+				if a.isCatchAll || (tag == int(SlotInt) && exactInt[i]) {
+					continue
+				}
+				mark := r.Mark()
+				val := a.decode(r, d+1)
+				if r.Err() == nil {
+					return val
+				}
+				r.Reset(mark)
+			}
+			for _, a := range arms {
+				if !a.isCatchAll {
+					continue
+				}
+				mark := r.Mark()
+				val := a.decode(r, d+1)
+				if r.Err() == nil {
+					return val
+				}
+				r.Reset(mark)
+			}
+			r.Failf("value did not match any arm of the union")
+			return nil
 		},
-		EncodeAny: func(w *Writer, v any, d int) {
-			if v == nil {
-				w.U8(TagNull)
-				return
-			}
-			if i := pick(w, v); i >= 0 {
-				arms[i].encAny(w, v, d+1)
-			}
-		},
-		DecodeAny: func(r *Reader, d int) any { return r.Any(d) },
-		Nullable:  nullable,
 	}, nil
 }
 
@@ -1114,6 +1390,8 @@ func field(raw any, key string) any {
 	m, _ := raw.(map[string]any)
 	return m[key]
 }
+
+// ---------------------------------------------------------------- generic instantiation & calls
 
 func TypeArgOf[T any](p *Program) (any, error) {
 	c, err := CodecFor[T]()
@@ -1130,9 +1408,6 @@ type TypeArg struct {
 
 func TypeArgFor[T any](name string) TypeArg { return TypeArg{name, TypeArgOf[T]} }
 
-// UnknownTypeArg stands for a type parameter the call does not state (a
-// static method of a generic class takes the class's parameters first even
-// when it does not use them).
 func UnknownTypeArg(name string) TypeArg {
 	return TypeArg{name, func(*Program) (any, error) { return map[string]any{"kind": "unknown"}, nil }}
 }
@@ -1141,7 +1416,6 @@ type Instance struct {
 	id          uint64
 	mayWait     bool
 	discard     func(uint32, []byte)
-	throws      *TypeNode
 	desc        *FuncDesc
 	hasStated   bool
 	returnSlots []*TypeNode
@@ -1159,12 +1433,6 @@ type instanceEntry struct {
 	err      error
 }
 
-// InstanceOf is generic function fn (manifest index) instantiated with the
-// type arguments args, in the order `describe` lists its type parameters
-// (a method's class's first); stated holds the ones a call states with
-// WithTypeArg, which take the place of the Go types. K names the Go type
-// arguments (a func type over them, such as func(T, U)): the instance is
-// made once per K, stated types and library, so a call costs one lookup.
 func InstanceOf[K any](p *Program, fn int, stated map[string]baml_go.BAMLType, args ...TypeArg) (*Instance, error) {
 	key := instanceKey{fn: fn, args: reflect.TypeFor[K]()}
 	if len(stated) > 0 {
@@ -1216,7 +1484,7 @@ func (p *Program) instantiateWith(fn int, typeArgs []func(*Program) (any, error)
 	}
 	fd := &p.lib.desc.Functions[slot.id]
 	if fd.TypeParams == 0 {
-		return &Instance{id: uint64(slot.id), mayWait: slot.mayWait, discard: slot.discard, throws: fd.Throws}, nil
+		return &Instance{id: uint64(slot.id), mayWait: slot.mayWait, discard: p.discardResult}, nil
 	}
 	if len(typeArgs) != fd.TypeParams {
 		return nil, fmt.Errorf("%s takes %d type arguments, %d were stated", fd.Name, fd.TypeParams, len(typeArgs))
@@ -1259,17 +1527,44 @@ func (p *Program) instantiateWith(fn int, typeArgs []func(*Program) (any, error)
 		id:          d.id,
 		mayWait:     d.desc.MayWait,
 		discard:     d.discard,
-		throws:      d.desc.Throws,
 		desc:        d.desc,
 		hasStated:   hasStated,
 		returnSlots: returnSlots,
 	}, nil
 }
 
+// BeginInstance starts a call of an instantiated generic function.
+func (p *Program) BeginInstance(ctx context.Context, in *Instance, timeout time.Duration, cancel ...any) (*Call, error) {
+	if ctx == nil {
+		return nil, errors.New("BAML call: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c := p.newCall(ctx, timeout)
+	c.kind, c.target, c.mayWait = targetExport, in.id, in.mayWait
+	c.discard = in.discard
+	if in.hasStated && in.desc != nil {
+		c.args.paramTypes = in.desc.Params
+		c.args.paramIndex = -1
+		c.returnType = in.desc.Returns
+		c.returnSlots = in.returnSlots
+	}
+	if err := c.cancelTokens(cancel); err != nil {
+		c.Abort()
+		return nil, err
+	}
+	return c, nil
+}
+
+// ---------------------------------------------------------------- generated-code helpers
+
+// Encode writes v as one flat Format v7 slot via CodecFor[T] (or the
+// WithTypeArg override when active).
 func Encode[T any](w *Writer, v T, d int) {
 	if d == 0 {
 		if n := w.currentParamType(); n != nil {
-			writeTypedNode(w, w.prog, n, v, 0)
+			writeSlotForTypeNode(w, w.program(), n, v, 0)
 			return
 		}
 	}
@@ -1281,10 +1576,12 @@ func Encode[T any](w *Writer, v T, d int) {
 	c.Encode(w, v, d)
 }
 
+// Decode reads one flat Format v7 slot into T via CodecFor[T] (or the
+// WithTypeArg override when active).
 func Decode[T any](r *Reader, d int) T {
 	if d == 0 {
 		if n := r.nextExpectedType(); n != nil {
-			return decodeTypedAs[T](r, n, 0)
+			return decodeSlotAs[T](r, n, 0)
 		}
 	}
 	c, err := CodecFor[T]()
@@ -1296,185 +1593,28 @@ func Decode[T any](r *Reader, d int) T {
 	return c.Decode(r, d)
 }
 
-func EncodeAny[T any](w *Writer, v T, d int) {
-	c, err := CodecFor[T]()
-	if err != nil {
-		w.Fail(err)
-		return
-	}
-	c.EncodeAny(w, v, d)
+func EncodeList[E any](w *Writer, v *ListRef[E], d int) {
+	Encode(w, v, d)
 }
 
-func DecodeAny[T any](r *Reader, d int) T {
-	c, err := CodecFor[T]()
-	if err != nil {
-		r.Fail(err)
-		var zero T
-		return zero
-	}
-	return c.DecodeAny(r, d)
+func DecodeList[E any](r *Reader, d int) *ListRef[E] {
+	return Decode[*ListRef[E]](r, d)
 }
 
-func EncodeList[E any](w *Writer, v []E, d int) {
-	if d == 0 {
-		if n := w.currentParamType(); n != nil {
-			writeTypedNode(w, w.prog, n, v, 0)
-			return
-		}
-	}
-	c, err := CodecFor[E]()
-	if err != nil {
-		w.Fail(err)
-		return
-	}
-	w.Len(len(v))
-	for _, x := range v {
-		c.Encode(w, x, d+1)
-	}
+func EncodeMap[K comparable, V any](w *Writer, m *MapRef[K, V], d int) {
+	Encode(w, m, d)
 }
 
-func DecodeList[E any](r *Reader, d int) []E {
-	if d == 0 {
-		if n := r.nextExpectedType(); n != nil {
-			return decodeTypedAs[[]E](r, n, 0)
-		}
-	}
-	c, err := CodecFor[E]()
-	if err != nil {
-		r.Fail(err)
-		return nil
-	}
-	if !r.Enter(d) {
-		return nil
-	}
-	v := make([]E, r.Len())
-	for i := range v {
-		if r.Err() != nil {
-			break
-		}
-		v[i] = c.Decode(r, d+1)
-	}
-	return v
-}
-
-func DecodeListAny[E any](r *Reader, d int) []E {
-	c, err := CodecFor[E]()
-	if err != nil {
-		r.Fail(err)
-		return nil
-	}
-	if !r.Enter(d) {
-		return nil
-	}
-	v := make([]E, r.Len())
-	for i := range v {
-		if r.Err() != nil {
-			break
-		}
-		v[i] = c.DecodeAny(r, d+1)
-	}
-	return v
-}
-
-func EncodeMap[K ~string, V any](w *Writer, m map[K]V, d int) {
-	if d == 0 {
-		if n := w.currentParamType(); n != nil {
-			writeTypedNode(w, w.prog, n, m, 0)
-			return
-		}
-	}
-	k, err := CodecFor[K]()
-	if err != nil {
-		w.Fail(err)
-		return
-	}
-	c, err := CodecFor[V]()
-	if err != nil {
-		w.Fail(err)
-		return
-	}
-	w.Len(len(m))
-	for key, value := range m {
-		k.Encode(w, key, d+1)
-		c.Encode(w, value, d+1)
-	}
-}
-
-func DecodeMap[K ~string, V any](r *Reader, d int) map[K]V {
-	if d == 0 {
-		if n := r.nextExpectedType(); n != nil {
-			return decodeTypedAs[map[K]V](r, n, 0)
-		}
-	}
-	return decodeMap[K, V](r, d, false)
-}
-
-func DecodeMapAny[K ~string, V any](r *Reader, d int) map[K]V {
-	return decodeMap[K, V](r, d, true)
-}
-
-func decodeMap[K ~string, V any](r *Reader, d int, valuesAny bool) map[K]V {
-	k, err := CodecFor[K]()
-	if err != nil {
-		r.Fail(err)
-		return nil
-	}
-	c, err := CodecFor[V]()
-	if err != nil {
-		r.Fail(err)
-		return nil
-	}
-	if !r.Enter(d) {
-		return nil
-	}
-	n := r.Len()
-	m := make(map[K]V, n)
-	for i := 0; i < n && r.Err() == nil; i++ {
-		key := k.Decode(r, d+1)
-		if valuesAny {
-			m[key] = c.DecodeAny(r, d+1)
-		} else {
-			m[key] = c.Decode(r, d+1)
-		}
-	}
-	return m
+func DecodeMap[K comparable, V any](r *Reader, d int) *MapRef[K, V] {
+	return Decode[*MapRef[K, V]](r, d)
 }
 
 func EncodeOptional[E any](w *Writer, v *E, d int) {
-	if d == 0 {
-		if n := w.currentParamType(); n != nil {
-			writeTypedNode(w, w.prog, n, v, 0)
-			return
-		}
-	}
-	c, err := CodecFor[*E]()
-	if err != nil {
-		w.Fail(err)
-		return
-	}
-	c.Encode(w, v, d)
+	Encode(w, v, d)
 }
 
 func DecodeOptional[E any](r *Reader, d int) *E {
-	if d == 0 {
-		if n := r.nextExpectedType(); n != nil {
-			return decodeTypedAs[*E](r, n, 0)
-		}
-	}
-	c, err := CodecFor[*E]()
-	if err != nil {
-		r.Fail(err)
-		return nil
-	}
-	return c.Decode(r, d)
-}
-
-func DecodeOptionalAny[E any](r *Reader, d int) *E {
-	if !r.Present() {
-		return nil
-	}
-	x := DecodeAny[E](r, d+1)
-	return &x
+	return Decode[*E](r, d)
 }
 
 func ArmOf[T any]() UnionArm {
@@ -1483,7 +1623,6 @@ func ArmOf[T any]() UnionArm {
 		return UnionArm{t: reflect.TypeFor[T](), err: err}
 	}
 	a := Arm(c)
-	a.t = reflect.TypeFor[T]()
 	if any(c) == any(unknownCodec) {
 		a.typ = func(*Program) (any, error) { return map[string]any{"kind": "unknown"}, nil }
 	}
@@ -1525,7 +1664,7 @@ func UnionFor(p *Program, nullable bool, arms ...func() UnionArm) (*Codec[any], 
 func EncodeUnion(w *Writer, p *Program, v any, d int, nullable bool, arms ...func() UnionArm) {
 	if d == 0 {
 		if n := w.currentParamType(); n != nil {
-			writeTypedNode(w, p, n, v, 0)
+			writeSlotForTypeNode(w, p, n, v, 0)
 			return
 		}
 	}
@@ -1537,19 +1676,10 @@ func EncodeUnion(w *Writer, p *Program, v any, d int, nullable bool, arms ...fun
 	c.Encode(w, v, d)
 }
 
-func EncodeUnionAny(w *Writer, p *Program, v any, d int, nullable bool, arms ...func() UnionArm) {
-	c, err := UnionFor(p, nullable, arms...)
-	if err != nil {
-		w.Fail(err)
-		return
-	}
-	c.EncodeAny(w, v, d)
-}
-
 func DecodeUnion(r *Reader, p *Program, d int, nullable bool, arms ...func() UnionArm) any {
 	if d == 0 {
 		if n := r.nextExpectedType(); n != nil {
-			return decodeTypedAs[any](r, n, 0)
+			return decodeSlotAs[any](r, n, 0)
 		}
 	}
 	c, err := UnionFor(p, nullable, arms...)
@@ -1560,37 +1690,9 @@ func DecodeUnion(r *Reader, p *Program, d int, nullable bool, arms ...func() Uni
 	return c.Decode(r, d)
 }
 
-func (p *Program) BeginInstance(ctx context.Context, in *Instance, timeout time.Duration, cancel ...any) (*Call, error) {
-	if ctx == nil {
-		return nil, errors.New("BAML call: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	c := p.newCall(ctx, timeout)
-	c.kind, c.target, c.mayWait = targetExport, in.id, in.mayWait
-	c.discard = in.discard
-	c.throws = in.throws
-	if in.hasStated && in.desc != nil {
-		c.args.paramTypes = in.desc.Params
-		c.args.paramIndex = -1
-		c.args.prog = p
-		c.returnType = in.desc.Returns
-		c.returnSlots = in.returnSlots
-	}
-	if err := c.cancelTokens(cancel); err != nil {
-		c.Abort()
-		return nil, err
-	}
-	return c, nil
-}
+// ---------------------------------------------------------------- WithTypeArg slot helpers
 
-// writeTypedNode encodes v in the typed wire form described by n (the
-// instantiated parameter type from baml_lib_instantiate). Used when a generic
-// call supplies WithTypeArg overrides whose wire form can differ from the Go
-// type's inferred codec (for example, Go `any` stated as `int`, or Go `string`
-// stated as a string literal).
-func writeTypedNode(w *Writer, p *Program, n *TypeNode, v any, d int) {
+func writeSlotForTypeNode(w *Writer, p *Program, n *TypeNode, v any, d int) {
 	if w.err != nil {
 		return
 	}
@@ -1608,9 +1710,11 @@ func writeTypedNode(w *Writer, p *Program, n *TypeNode, v any, d int) {
 	switch n.Kind {
 	case "null":
 		if isTypedNil(v) {
+			w.WriteSlotNull()
 			return
 		}
 		if _, ok := v.(baml_go.Null); ok {
+			w.WriteSlotNull()
 			return
 		}
 		w.FailMismatch("expected null, got %T", v)
@@ -1620,7 +1724,7 @@ func writeTypedNode(w *Writer, p *Program, n *TypeNode, v any, d int) {
 			w.FailMismatch("expected bool, got %T", v)
 			return
 		}
-		w.Bool(rv.Bool())
+		w.WriteSlotBool(rv.Bool())
 	case "int":
 		x, ok := toInt64Checked(w, v)
 		if !ok {
@@ -1629,34 +1733,34 @@ func writeTypedNode(w *Writer, p *Program, n *TypeNode, v any, d int) {
 			}
 			return
 		}
-		w.I64(x)
+		w.WriteSlotInt(x)
 	case "float":
 		rv := reflect.ValueOf(v)
 		if !rv.IsValid() || (rv.Kind() != reflect.Float32 && rv.Kind() != reflect.Float64) {
 			w.FailMismatch("expected float, got %T", v)
 			return
 		}
-		w.F64(rv.Float())
+		w.WriteSlotFloat(rv.Float())
 	case "string":
 		rv := reflect.ValueOf(v)
 		if !rv.IsValid() || rv.Kind() != reflect.String {
 			w.FailMismatch("expected string, got %T", v)
 			return
 		}
-		w.String(rv.String())
+		w.WriteSlotString(rv.String())
 	case "bytes":
 		rv := reflect.ValueOf(v)
 		if !rv.IsValid() || rv.Kind() != reflect.Slice || rv.Type().Elem().Kind() != reflect.Uint8 {
 			w.FailMismatch("expected bytes, got %T", v)
 			return
 		}
-		w.Bytes(rv.Bytes())
+		w.WriteSlotBytes(rv.Bytes())
 	case "bigint":
 		switch x := v.(type) {
 		case *big.Int:
-			w.Bigint(x)
+			w.WriteSlotBigInt(x)
 		case big.Int:
-			w.Bigint(&x)
+			w.WriteSlotBigInt(&x)
 		default:
 			w.FailMismatch("expected bigint, got %T", v)
 		}
@@ -1666,69 +1770,26 @@ func writeTypedNode(w *Writer, p *Program, n *TypeNode, v any, d int) {
 			w.FailMismatch("expected BAMLType, got %T", v)
 			return
 		}
-		w.ReflectedType(t)
+		w.WriteSlotReflectedType(t)
 	case "literal":
-		writeTypedLiteral(w, n, v)
+		writeLiteralSlot(w, n, v)
 	case "optional":
 		inner, present := unwrapOptionalValue(v)
-		w.Present(present)
-		if present {
-			writeTypedNode(w, p, n.Of, inner, d+1)
-		}
-	case "list":
-		rv := reflect.ValueOf(v)
-		if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
-			w.FailMismatch("expected list, got %T", v)
+		if !present {
+			w.WriteSlotNull()
 			return
 		}
-		w.Len(rv.Len())
-		for i := 0; i < rv.Len() && w.err == nil; i++ {
-			writeTypedNode(w, p, n.Of, rv.Index(i).Interface(), d+1)
-		}
-	case "map":
-		rv := reflect.ValueOf(v)
-		if !rv.IsValid() || rv.Kind() != reflect.Map {
-			w.FailMismatch("expected map, got %T", v)
+		writeSlotForTypeNode(w, p, n.Of, inner, d+1)
+	case "list", "map", "tuple", "function", "future":
+		if h, ok := v.(*Handle); ok {
+			w.WriteSlotHandle(h)
 			return
 		}
-		vt := n.MapValue()
-		w.Len(rv.Len())
-		for it := rv.MapRange(); it.Next() && w.err == nil; {
-			writeTypedNode(w, p, n.Key, it.Key().Interface(), d+1)
-			writeTypedNode(w, p, vt, it.Value().Interface(), d+1)
-		}
-	case "tuple":
-		rv := reflect.ValueOf(v)
-		if !rv.IsValid() {
-			w.FailMismatch("expected tuple, got nil")
+		if hc, ok := v.(handleCarrier); ok && !IsNilInput(hc) {
+			w.WriteSlotHandle(hc.Handle())
 			return
 		}
-		switch rv.Kind() {
-		case reflect.Slice, reflect.Array:
-			if rv.Len() != len(n.Items) {
-				w.FailMismatch("expected tuple of %d items, got %d", len(n.Items), rv.Len())
-				return
-			}
-			for i, it := range n.Items {
-				if w.err != nil {
-					return
-				}
-				writeTypedNode(w, p, it, rv.Index(i).Interface(), d+1)
-			}
-		case reflect.Struct:
-			if rv.NumField() != len(n.Items) {
-				w.FailMismatch("expected tuple of %d items, got %T", len(n.Items), v)
-				return
-			}
-			for i, it := range n.Items {
-				if w.err != nil {
-					return
-				}
-				writeTypedNode(w, p, it, rv.Field(i).Interface(), d+1)
-			}
-		default:
-			w.FailMismatch("expected tuple, got %T", v)
-		}
+		w.FailMismatch("expected %s handle, got %T", n.Kind, v)
 	case "enum":
 		if n.ID == nil || p == nil || p.lib == nil || int(*n.ID) >= len(p.lib.desc.Types) {
 			w.Failf("enum without id")
@@ -1747,15 +1808,34 @@ func writeTypedNode(w *Writer, p *Program, n *TypeNode, v any, d int) {
 					w.FailMismatch("expected enum variant %s.%s, got %q", t.QualifiedName, t.Variants[*n.Variant], s)
 					return
 				}
-				w.U32(uint32(i))
+				w.WriteSlotEnum(*n.ID, uint32(i))
 				return
 			}
 		}
 		w.FailMismatch("%q is not a variant of enum %s", s, t.QualifiedName)
 	case "class":
-		writeTypedClass(w, p, n, v, d)
+		writeClassSlotForTypeNode(w, p, n, v, d)
 	case "union":
-		writeTypedUnion(w, p, n, v, d)
+		if v == nil || isTypedNil(v) {
+			w.FailMismatch("null is not a member of the union")
+			return
+		}
+		for _, m := range n.Members {
+			if m.Kind == "unknown" || m.Kind == "interface" || m.Kind == "erased" {
+				continue
+			}
+			scratch := w.subWriter()
+			writeSlotForTypeNode(&scratch, p, m, v, d+1)
+			if scratch.err == nil {
+				w.B = append(w.B, scratch.B...)
+				w.fns = append(w.fns, scratch.fns...)
+				w.tokens = append(w.tokens, scratch.tokens...)
+				w.pins = append(w.pins, scratch.pins...)
+				return
+			}
+			scratch.rollback()
+		}
+		w.Any(p, v, d+1)
 	case "unknown", "interface", "erased":
 		w.Any(p, v, d)
 	case "host_value":
@@ -1764,23 +1844,187 @@ func writeTypedNode(w *Writer, p *Program, n *TypeNode, v any, d int) {
 				w.Failf("uninitialized BAML host value")
 				return
 			}
-			w.HostValue(hv, hv)
+			w.WriteSlotHostValue(hv, hv)
 			return
 		}
-		w.HostValue(nil, v)
-	case "function", "future":
-		if h, ok := v.(*Handle); ok {
-			if n.Kind == "function" {
-				w.FuncHandle(h)
-			} else {
-				w.Handle(h)
-			}
-			return
-		}
-		w.FailMismatch("expected %s handle, got %T", n.Kind, v)
+		w.WriteSlotHostValue(nil, v)
 	default:
 		w.Failf("values of type %s cannot cross natively", n.Kind)
 	}
+}
+
+func writeLiteralSlot(w *Writer, n *TypeNode, v any) {
+	if n.Bigint {
+		var text string
+		_ = json.Unmarshal(n.Value, &text)
+		want, ok := new(big.Int).SetString(text, 10)
+		if !ok {
+			w.Failf("invalid bigint literal %s", n.Value)
+			return
+		}
+		var got *big.Int
+		switch x := v.(type) {
+		case *big.Int:
+			got = x
+		case big.Int:
+			got = &x
+		default:
+			w.FailMismatch("expected bigint literal %s, got %T", text, v)
+			return
+		}
+		if got == nil || got.Cmp(want) != 0 {
+			w.FailMismatch("expected bigint literal %s, got %v", text, got)
+			return
+		}
+		w.WriteSlotBigInt(got)
+		return
+	}
+	text := strings.TrimSpace(string(n.Value))
+	switch literalSort(n) {
+	case 0: // bool
+		want := text == "true"
+		rv := reflect.ValueOf(v)
+		if !rv.IsValid() || rv.Kind() != reflect.Bool || rv.Bool() != want {
+			w.FailMismatch("expected bool literal %v, got %v", want, v)
+			return
+		}
+		w.WriteSlotBool(want)
+	case 1: // int
+		want, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			w.Failf("invalid int literal %s", n.Value)
+			return
+		}
+		got, ok := toInt64Checked(w, v)
+		if !ok {
+			if w.err == nil {
+				w.FailMismatch("expected int literal %d, got %T", want, v)
+			}
+			return
+		}
+		if got != want {
+			w.FailMismatch("expected int literal %d, got %d", want, got)
+			return
+		}
+		w.WriteSlotInt(want)
+	case 2: // float
+		want, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			w.Failf("invalid float literal %s", n.Value)
+			return
+		}
+		rv := reflect.ValueOf(v)
+		if !rv.IsValid() || (rv.Kind() != reflect.Float32 && rv.Kind() != reflect.Float64) || rv.Float() != want {
+			w.FailMismatch("expected float literal %s, got %v", text, v)
+			return
+		}
+		w.WriteSlotFloat(want)
+	case 3: // string
+		var want string
+		if err := json.Unmarshal(n.Value, &want); err != nil {
+			w.Failf("invalid string literal %s", n.Value)
+			return
+		}
+		rv := reflect.ValueOf(v)
+		if !rv.IsValid() || rv.Kind() != reflect.String || rv.String() != want {
+			w.FailMismatch("expected string literal %q, got %v", want, v)
+			return
+		}
+		w.WriteSlotString(want)
+	default:
+		w.Failf("unsupported literal %s", n.Value)
+	}
+}
+
+func writeClassSlotForTypeNode(w *Writer, p *Program, n *TypeNode, v any, d int) {
+	if n.ID == nil || p == nil || p.lib == nil || int(*n.ID) >= len(p.lib.desc.Types) {
+		w.Failf("class without id")
+		return
+	}
+	t := &p.lib.desc.Types[*n.ID]
+	if h, ok := v.(*Handle); ok {
+		w.WriteSlotHandle(h)
+		return
+	}
+	if hc, ok := v.(handleCarrier); ok && !IsNilInput(hc) {
+		w.WriteSlotHandle(hc.Handle())
+		return
+	}
+	if t.Kind == "opaque" {
+		if im, ok := v.(baml_go.InputMarshaler); ok {
+			if owner, ok := baml_go.NativeOpaqueInputOwner(im.BAMLInput()); ok {
+				if h, ok := owner.(*Handle); ok {
+					w.WriteSlotHandle(h)
+					return
+				}
+			}
+		}
+	}
+	w.FailMismatch("expected %s handle, got %T", t.QualifiedName, v)
+}
+
+func decodeSlotAs[T any](r *Reader, n *TypeNode, d int) T {
+	var zero T
+	target := reflect.TypeFor[T]()
+	rv := decodeSlotReflect(r, n, target, d)
+	if r.Err() != nil || !rv.IsValid() {
+		return zero
+	}
+	return rv.Interface().(T)
+}
+
+func decodeSlotReflect(r *Reader, n *TypeNode, target reflect.Type, d int) reflect.Value {
+	if r.Err() != nil || !r.Enter(d) {
+		return reflect.Zero(target)
+	}
+	if r.PeekSlotTag() == int(SlotNull) {
+		r.U8()
+		return reflect.Zero(target)
+	}
+	if target.Kind() == reflect.Interface {
+		if c, err := reflectCodec(target, 0); err == nil {
+			v := c.decode(r, d)
+			if r.Err() != nil || v == nil {
+				return reflect.Zero(target)
+			}
+			return reflect.ValueOf(v)
+		}
+		v := r.ReadSlotAny(d)
+		if r.Err() != nil || v == nil {
+			return reflect.Zero(target)
+		}
+		rv := reflect.ValueOf(v)
+		if rv.Type().AssignableTo(target) {
+			return rv
+		}
+		r.Failf("cannot assign BAML value %T to Go %s", v, target)
+		return reflect.Zero(target)
+	}
+	if c, err := reflectCodec(target, 0); err == nil {
+		v := c.decode(r, d)
+		if r.Err() != nil || v == nil {
+			return reflect.Zero(target)
+		}
+		return reflect.ValueOf(v)
+	}
+	bigIntPtr := reflect.TypeFor[*big.Int]()
+	if target.Kind() == reflect.Pointer && target != bigIntPtr {
+		innerNode := n
+		if innerNode != nil && innerNode.Kind == "optional" {
+			innerNode = innerNode.Of
+		}
+		inner := decodeSlotReflect(r, innerNode, target.Elem(), d+1)
+		ptr := reflect.New(target.Elem())
+		if inner.IsValid() {
+			ptr.Elem().Set(inner)
+		}
+		return ptr
+	}
+	v := r.ReadSlotAny(d)
+	if r.Err() != nil || v == nil {
+		return reflect.Zero(target)
+	}
+	return convertDecodedValue(r, v, target)
 }
 
 func isTypedNil(v any) bool {
@@ -1794,6 +2038,12 @@ func isTypedNil(v any) bool {
 func unwrapOptionalValue(v any) (any, bool) {
 	if v == nil {
 		return nil, false
+	}
+	if hc, ok := v.(handleCarrier); ok {
+		if IsNilInput(hc) {
+			return nil, false
+		}
+		return hc, true
 	}
 	rv := reflect.ValueOf(v)
 	bigIntPtr := reflect.TypeFor[*big.Int]()
@@ -1838,354 +2088,6 @@ func toInt64Checked(w *Writer, v any) (int64, bool) {
 	}
 }
 
-func writeTypedLiteral(w *Writer, n *TypeNode, v any) {
-	if n.Bigint {
-		var text string
-		_ = json.Unmarshal(n.Value, &text)
-		want, ok := new(big.Int).SetString(text, 10)
-		if !ok {
-			w.Failf("invalid bigint literal %s", n.Value)
-			return
-		}
-		var got *big.Int
-		switch x := v.(type) {
-		case *big.Int:
-			got = x
-		case big.Int:
-			got = &x
-		default:
-			w.FailMismatch("expected bigint literal %s, got %T", text, v)
-			return
-		}
-		if got == nil || got.Cmp(want) != 0 {
-			w.FailMismatch("expected bigint literal %s, got %v", text, got)
-			return
-		}
-		w.Bigint(got)
-		return
-	}
-	text := strings.TrimSpace(string(n.Value))
-	switch literalSort(n) {
-	case 0:
-		want := text == "true"
-		rv := reflect.ValueOf(v)
-		if !rv.IsValid() || rv.Kind() != reflect.Bool || rv.Bool() != want {
-			w.FailMismatch("expected bool literal %v, got %v", want, v)
-		}
-	case 1:
-		want, err := strconv.ParseInt(text, 10, 64)
-		if err != nil {
-			w.Failf("invalid int literal %s", n.Value)
-			return
-		}
-		got, ok := toInt64Checked(w, v)
-		if !ok {
-			if w.err == nil {
-				w.FailMismatch("expected int literal %d, got %T", want, v)
-			}
-			return
-		}
-		if got != want {
-			w.FailMismatch("expected int literal %d, got %d", want, got)
-		}
-	case 2:
-		want, err := strconv.ParseFloat(text, 64)
-		if err != nil {
-			w.Failf("invalid float literal %s", n.Value)
-			return
-		}
-		rv := reflect.ValueOf(v)
-		if !rv.IsValid() || (rv.Kind() != reflect.Float32 && rv.Kind() != reflect.Float64) || rv.Float() != want {
-			w.FailMismatch("expected float literal %s, got %v", text, v)
-		}
-	case 3:
-		var want string
-		if err := json.Unmarshal(n.Value, &want); err != nil {
-			w.Failf("invalid string literal %s", n.Value)
-			return
-		}
-		rv := reflect.ValueOf(v)
-		if !rv.IsValid() || rv.Kind() != reflect.String || rv.String() != want {
-			w.FailMismatch("expected string literal %q, got %v", want, v)
-		}
-	default:
-		w.Failf("unsupported literal %s", n.Value)
-	}
-}
-
-func writeTypedClass(w *Writer, p *Program, n *TypeNode, v any, d int) {
-	if n.ID == nil || p == nil || p.lib == nil || int(*n.ID) >= len(p.lib.desc.Types) {
-		w.Failf("class without id")
-		return
-	}
-	t := &p.lib.desc.Types[*n.ID]
-	if t.Kind == "opaque" {
-		if h, ok := v.(*Handle); ok {
-			w.Handle(h)
-			return
-		}
-		if im, ok := v.(baml_go.InputMarshaler); ok {
-			if owner, ok := baml_go.NativeOpaqueInputOwner(im.BAMLInput()); ok {
-				if h, ok := owner.(*Handle); ok {
-					w.Handle(h)
-					return
-				}
-			}
-		}
-		w.FailMismatch("expected %s, got %T", t.QualifiedName, v)
-		return
-	}
-	rv := reflect.ValueOf(v)
-	if !rv.IsValid() {
-		w.FailMismatch("expected %s, got nil", t.QualifiedName)
-		return
-	}
-	if len(n.Args) == 0 {
-		if c, err := reflectCodec(rv.Type(), 0); err == nil {
-			if raw, err := c.typ(p); err == nil {
-				if m, ok := raw.(map[string]any); ok && m["kind"] == "class" {
-					if id, ok := m["id"].(uint32); ok && id == *n.ID {
-						c.encode(w, v, d)
-						return
-					}
-				}
-			}
-		}
-	}
-	bigIntPtr := reflect.TypeFor[*big.Int]()
-	if rv.Kind() == reflect.Struct && rv.NumField() == len(t.Fields) {
-		for i, f := range t.Fields {
-			if w.err != nil {
-				return
-			}
-			ft := f.Type
-			if len(n.Args) > 0 {
-				ft = substituteTypeNode(p, ft, n.Args)
-			}
-			fv := rv.Field(i)
-			if ft != nil && ft.Kind != "optional" && fv.Kind() == reflect.Pointer && fv.Type() != bigIntPtr {
-				if fv.IsNil() {
-					w.Failf("required field %s of %s is nil", f.Name, t.QualifiedName)
-					return
-				}
-				fv = fv.Elem()
-			}
-			writeTypedNode(w, p, ft, fv.Interface(), d+1)
-		}
-		return
-	}
-	if rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
-		for _, f := range t.Fields {
-			if w.err != nil {
-				return
-			}
-			ft := f.Type
-			if len(n.Args) > 0 {
-				ft = substituteTypeNode(p, ft, n.Args)
-			}
-			mv := rv.MapIndex(reflect.ValueOf(f.Name))
-			var fv any
-			if mv.IsValid() {
-				fv = mv.Interface()
-			}
-			writeTypedNode(w, p, ft, fv, d+1)
-		}
-		return
-	}
-	w.FailMismatch("expected %s, got %T", t.QualifiedName, v)
-}
-
-func writeTypedUnion(w *Writer, p *Program, n *TypeNode, v any, d int) {
-	if v == nil {
-		w.FailMismatch("null is not a member of the union")
-		return
-	}
-	if rv := reflect.ValueOf(v); rv.IsValid() && rv.Kind() == reflect.Struct {
-		if c, err := reflectCodec(rv.Type(), 0); err == nil {
-			if raw, err := c.typ(p); err == nil {
-				text, _ := json.Marshal(raw)
-				cn := new(TypeNode)
-				if json.Unmarshal(text, cn) == nil && cn.Kind == "union" {
-					scratch := Writer{lib: w.lib, prog: p}
-					c.encode(&scratch, v, d+1)
-					if scratch.err == nil && len(scratch.B) >= 5 && scratch.B[0] == TagMember {
-						ownIdx := binary.LittleEndian.Uint32(scratch.B[1:])
-						ordered := sortedMembers(p, cn.Members)
-						if int(ownIdx) < len(ordered) {
-							wantKey := flatKey(ordered[ownIdx])
-							for i, m := range n.Members {
-								if flatKey(m) == wantKey {
-									w.U8(TagMember)
-									w.U32(uint32(i))
-									w.B = append(w.B, scratch.B[5:]...)
-									w.fns = append(w.fns, scratch.fns...)
-									w.tokens = append(w.tokens, scratch.tokens...)
-									w.pins = append(w.pins, scratch.pins...)
-									return
-								}
-							}
-						}
-					}
-					scratch.rollback()
-				}
-			}
-		}
-	}
-	unknownIdx := -1
-	for i, m := range n.Members {
-		if m.Kind == "unknown" || m.Kind == "interface" || m.Kind == "erased" {
-			if unknownIdx < 0 {
-				unknownIdx = i
-			}
-			continue
-		}
-		scratch := Writer{lib: w.lib, prog: p}
-		writeTypedNode(&scratch, p, m, v, d+1)
-		if scratch.err == nil {
-			w.U8(TagMember)
-			w.U32(uint32(i))
-			w.B = append(w.B, scratch.B...)
-			w.fns = append(w.fns, scratch.fns...)
-			w.tokens = append(w.tokens, scratch.tokens...)
-			w.pins = append(w.pins, scratch.pins...)
-			return
-		}
-		scratch.rollback()
-	}
-	if unknownIdx >= 0 {
-		w.U8(TagMember)
-		w.U32(uint32(unknownIdx))
-		w.Any(p, v, d+1)
-		return
-	}
-	w.FailMismatch("a Go %T is none of the union's members", v)
-}
-
-func decodeTypedAs[T any](r *Reader, n *TypeNode, d int) T {
-	var zero T
-	target := reflect.TypeFor[T]()
-	rv := decodeTypedReflect(r, n, target, d)
-	if r.Err() != nil || !rv.IsValid() {
-		return zero
-	}
-	return rv.Interface().(T)
-}
-
-func decodeTypedReflect(r *Reader, n *TypeNode, target reflect.Type, d int) reflect.Value {
-	if r.Err() != nil || !r.Enter(d) || n == nil {
-		return reflect.Zero(target)
-	}
-	if target.Kind() == reflect.Interface {
-		v := r.Node(n, d)
-		if r.Err() != nil || v == nil {
-			return reflect.Zero(target)
-		}
-		rv := reflect.ValueOf(v)
-		if rv.Type().AssignableTo(target) {
-			return rv
-		}
-		r.Failf("cannot assign BAML value %T to Go %s", v, target)
-		return reflect.Zero(target)
-	}
-	bigIntPtr := reflect.TypeFor[*big.Int]()
-	if n.Kind == "optional" {
-		if !r.Present() {
-			return reflect.Zero(target)
-		}
-		if target.Kind() == reflect.Pointer && target != bigIntPtr {
-			inner := decodeTypedReflect(r, n.Of, target.Elem(), d+1)
-			ptr := reflect.New(target.Elem())
-			if inner.IsValid() {
-				ptr.Elem().Set(inner)
-			}
-			return ptr
-		}
-		return decodeTypedReflect(r, n.Of, target, d+1)
-	}
-	if target.Kind() == reflect.Pointer && target != bigIntPtr {
-		inner := decodeTypedReflect(r, n, target.Elem(), d)
-		ptr := reflect.New(target.Elem())
-		if inner.IsValid() {
-			ptr.Elem().Set(inner)
-		}
-		return ptr
-	}
-	switch n.Kind {
-	case "list":
-		if target.Kind() == reflect.Slice {
-			count := r.Len()
-			out := reflect.MakeSlice(target, count, count)
-			for i := 0; i < count && r.Err() == nil; i++ {
-				if elem := decodeTypedReflect(r, n.Of, target.Elem(), d+1); elem.IsValid() {
-					out.Index(i).Set(elem)
-				}
-			}
-			return out
-		}
-	case "map":
-		if target.Kind() == reflect.Map {
-			count := r.Len()
-			out := reflect.MakeMapWithSize(target, count)
-			vt := n.MapValue()
-			for i := 0; i < count && r.Err() == nil; i++ {
-				kv := decodeTypedReflect(r, n.Key, target.Key(), d+1)
-				vv := decodeTypedReflect(r, vt, target.Elem(), d+1)
-				if r.Err() == nil && kv.IsValid() && vv.IsValid() {
-					out.SetMapIndex(kv, vv)
-				}
-			}
-			return out
-		}
-	case "tuple":
-		if target.Kind() == reflect.Struct && target.NumField() == len(n.Items) {
-			out := reflect.New(target).Elem()
-			for i, it := range n.Items {
-				if r.Err() != nil {
-					break
-				}
-				if elem := decodeTypedReflect(r, it, target.Field(i).Type, d+1); elem.IsValid() {
-					out.Field(i).Set(elem)
-				}
-			}
-			return out
-		}
-	case "class":
-		if n.ID != nil && r.prog != nil && int(*n.ID) < len(r.prog.lib.desc.Types) && target.Kind() == reflect.Struct {
-			if len(n.Args) == 0 {
-				if c, err := reflectCodec(target, 0); err == nil {
-					v := c.decode(r, d)
-					if r.Err() != nil || v == nil {
-						return reflect.Zero(target)
-					}
-					return reflect.ValueOf(v)
-				}
-			}
-			t := &r.prog.lib.desc.Types[*n.ID]
-			if target.NumField() == len(t.Fields) {
-				out := reflect.New(target).Elem()
-				for i, f := range t.Fields {
-					if r.Err() != nil {
-						break
-					}
-					ft := f.Type
-					if len(n.Args) > 0 {
-						ft = substituteTypeNode(r.prog, ft, n.Args)
-					}
-					if fv := decodeTypedReflect(r, ft, target.Field(i).Type, d+1); fv.IsValid() {
-						out.Field(i).Set(fv)
-					}
-				}
-				return out
-			}
-		}
-	}
-	v := r.Node(n, d)
-	if r.Err() != nil || v == nil {
-		return reflect.Zero(target)
-	}
-	return convertDecodedValue(r, v, target)
-}
-
 func convertDecodedValue(r *Reader, v any, target reflect.Type) reflect.Value {
 	rv := reflect.ValueOf(v)
 	if rv.Type().AssignableTo(target) {
@@ -2213,8 +2115,6 @@ func convertDecodedValue(r *Reader, v any, target reflect.Type) reflect.Value {
 		}
 	}
 	if rv.Type().ConvertibleTo(target) {
-		// Only allow same-family conversions (named strings, floats, bools, etc.),
-		// not arbitrary int->string conversions.
 		if rv.Kind() == target.Kind() || (rv.Kind() == reflect.Float64 && target.Kind() == reflect.Float32) {
 			return rv.Convert(target)
 		}
@@ -2223,6 +2123,7 @@ func convertDecodedValue(r *Reader, v any, target reflect.Type) reflect.Value {
 	return reflect.Zero(target)
 }
 
+// CheckDepth fails w when a value is nested deeper than the library takes.
 func CheckDepth(w *Writer, d int) bool {
 	if d >= MaxDepth {
 		w.Failf("value is nested deeper than %d levels", MaxDepth)

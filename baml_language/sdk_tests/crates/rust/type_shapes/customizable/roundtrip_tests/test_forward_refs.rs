@@ -5,6 +5,7 @@
 //! constructed from the host side. It still emits and type-checks; the
 //! import below proves the symbol exists.
 
+use baml_sdk::ListRef;
 #[allow(unused_imports)]
 use baml_sdk::forward_refs::round_trip_node as _; // uninhabitable (required self-ref); import-only
 use baml_sdk::forward_refs::{
@@ -14,17 +15,16 @@ use baml_sdk::forward_refs::{
 
 #[tokio::test]
 async fn test_forward_refs_round_trip_other() {
-    let o = Other { v: 7 };
+    let o = Other::new(7).unwrap();
     assert_eq!(round_trip_other(o.clone()).await.unwrap(), o);
 }
 
 #[tokio::test]
 async fn test_forward_refs_round_trip_rec_list() {
     // `RecList = int | RecList[]`: the alias names its union's enum.
-    let r = RecList::RecListList(vec![
-        RecList::Int(1),
-        RecList::RecListList(vec![RecList::Int(2), RecList::Int(3)]),
-    ]);
+    let inner = ListRef::<RecList>::new([RecList::Int(2), RecList::Int(3)]).unwrap();
+    let outer = ListRef::<RecList>::new([RecList::Int(1), RecList::RecListList(inner)]).unwrap();
+    let r = RecList::RecListList(outer);
     assert_eq!(round_trip_rec_list(r.clone()).await.unwrap(), r);
 }
 
@@ -37,11 +37,14 @@ async fn test_forward_refs_round_trip_rec_list_with_other() {
             .unwrap(),
         RecListWithOther::Int(1)
     );
-    let r = RecListWithOther::RecListWithOtherList(vec![
+    let inner = ListRef::<RecListWithOther>::new([RecListWithOther::Int(3)]).unwrap();
+    let outer = ListRef::<RecListWithOther>::new([
         RecListWithOther::Int(1),
-        RecListWithOther::Other(Other { v: 2 }),
-        RecListWithOther::RecListWithOtherList(vec![RecListWithOther::Int(3)]),
-    ]);
+        RecListWithOther::Other(Other::new(2).unwrap()),
+        RecListWithOther::RecListWithOtherList(inner),
+    ])
+    .unwrap();
+    let r = RecListWithOther::RecListWithOtherList(outer);
     assert_eq!(round_trip_rec_list_with_other(r.clone()).await.unwrap(), r);
 }
 

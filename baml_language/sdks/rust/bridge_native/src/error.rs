@@ -22,7 +22,7 @@
 
 use std::{convert::Infallible, fmt, sync::Arc};
 
-use super::value::Value;
+use super::{realized_ty::RealizedTy, value::Value};
 
 /// Error type of a generated BAML function, generic over the function's
 /// declared `throws` type.
@@ -32,10 +32,12 @@ pub enum Error<E = Infallible> {
     /// A value thrown by BAML code, decoded as the function's declared
     /// `throws` type.
     Thrown {
+        /// The thrown BAML value.
         value: Box<E>,
         /// BAML stack-trace lines, outermost first. The native library
         /// reports no trace yet, so this is empty.
         trace: Vec<String>,
+        /// The thrown value as the library sent it.
         thrown: ThrownValue,
     },
     /// A thrown value that is not the declared throws type.
@@ -46,6 +48,7 @@ pub enum Error<E = Infallible> {
         message: String,
         /// BAML stack-trace lines (empty on the native back end).
         trace: Vec<String>,
+        /// The thrown value as the library sent it.
         thrown: ThrownValue,
     },
     /// A BAML panic, a cancelled call or a call that ran out of time.
@@ -53,9 +56,11 @@ pub enum Error<E = Infallible> {
         /// Qualified name of the panic value's class (`baml.panics.UserPanic`,
         /// `baml.panics.Cancelled`, ...), when there is one.
         class_name: Option<String>,
+        /// The panic message.
         message: String,
         /// BAML stack-trace lines (empty on the native back end).
         trace: Vec<String>,
+        /// The panic value as the library sent it.
         thrown: ThrownValue,
     },
     /// An argument could not be written in the library's byte format.
@@ -68,7 +73,82 @@ pub enum Error<E = Infallible> {
     /// The library did not run the call (bad arguments, too many calls in
     /// flight, a deadline, a function that waits on a platform that cannot
     /// switch tasks), or ran it but could not copy its result.
-    Refused { message: String },
+    Refused {
+        /// The library's message.
+        message: String,
+    },
+    /// A Bridge3 handle operation failed (stale handle, index out of bounds,
+    /// key not found, type mismatch, etc.).
+    Handle(HandleError),
+}
+
+impl<E> Error<E> {
+    /// Returns `true` when this error indicates a stale or released handle.
+    pub fn is_stale_handle(&self) -> bool {
+        matches!(self, Error::Handle(HandleError::StaleHandle { .. }))
+    }
+}
+
+/// Errors returned by Bridge3 handle operations (`field_get`, `list_get`,
+/// `map_get`, `tuple_get`, etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HandleError {
+    /// The handle is unknown, already released, or invalidated by runtime shutdown.
+    StaleHandle { handle_id: u64, message: String },
+    /// A list or tuple index/range was out of bounds.
+    IndexOutOfBounds { message: String },
+    /// A map key was not found.
+    KeyNotFound { message: String },
+    /// The handle's runtime type did not match the expected type or field type.
+    TypeMismatch { message: String },
+    /// The requested field was not found on the instance.
+    FieldNotFound { message: String },
+    /// The operation is not valid on this handle kind or state.
+    InvalidOperation { message: String },
+    /// The BAML library has not been initialized or has been shut down.
+    RuntimeShutdown { message: String },
+    /// Another error code returned by a handle C ABI function.
+    Unknown { code: i32, message: String },
+}
+
+impl fmt::Display for HandleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HandleError::StaleHandle { handle_id, message } => {
+                if message.is_empty() {
+                    write!(f, "stale or released BAML handle {handle_id}")
+                } else {
+                    write!(f, "stale or released BAML handle {handle_id}: {message}")
+                }
+            }
+            HandleError::IndexOutOfBounds { message } => {
+                write!(f, "index out of bounds: {message}")
+            }
+            HandleError::KeyNotFound { message } => write!(f, "key not found: {message}"),
+            HandleError::TypeMismatch { message } => write!(f, "type mismatch: {message}"),
+            HandleError::FieldNotFound { message } => write!(f, "field not found: {message}"),
+            HandleError::InvalidOperation { message } => write!(f, "invalid operation: {message}"),
+            HandleError::RuntimeShutdown { message } => {
+                if message.is_empty() {
+                    write!(f, "BAML library is not initialized or has shut down")
+                } else {
+                    write!(f, "BAML library shut down: {message}")
+                }
+            }
+            HandleError::Unknown { code, message } => {
+                write!(f, "BAML handle operation failed (code {code}): {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for HandleError {}
+
+impl<E> From<HandleError> for Error<E> {
+    fn from(e: HandleError) -> Self {
+        Error::Handle(e)
+    }
 }
 
 impl<E: fmt::Debug> fmt::Display for Error<E> {
@@ -115,6 +195,7 @@ impl<E: fmt::Debug> fmt::Display for Error<E> {
             Error::Decode(e) => write!(f, "failed to decode BAML result: {e}"),
             Error::Sdk(e) => write!(f, "BAML SDK error: {e}"),
             Error::Refused { message } => write!(f, "the BAML library refused the call: {message}"),
+            Error::Handle(e) => write!(f, "BAML handle error: {e}"),
         }
     }
 }
@@ -128,6 +209,7 @@ impl<E: fmt::Debug> std::error::Error for Error<E> {
             Error::Argument(e) => Some(e),
             Error::Decode(e) => Some(e),
             Error::Sdk(e) => Some(e),
+            Error::Handle(e) => Some(e),
             Error::Refused { .. } => None,
         }
     }
@@ -153,62 +235,123 @@ impl<E> From<SdkError> for Error<E> {
 
 /// The value a BAML call threw or panicked with, decoded from the library's
 /// self-describing form.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ThrownValue {
-    value: Arc<Value>,
+#[derive(Debug, Clone)]
+struct ThrownValueInner {
+    value: Value,
+    /// The call ended `Panicked` (or `Cancelled`, `TimedOut`), not `Threw`.
     panic: bool,
-    message: Arc<str>,
+    message: Box<str>,
     /// The panic as the library wrote it (self-describing), passed back
     /// unchanged by a callback that forwards it.
-    bytes: Option<Arc<[u8]>>,
+    bytes: Option<Box<[u8]>>,
+    /// Live handle when the thrown value crossed in ref mode (`TAG_REF_HANDLE`).
+    ref_handle: Option<(
+        super::handles::ObjectHandle,
+        u8,
+        u32,
+        Option<Arc<RealizedTy>>,
+    )>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ThrownValue(Arc<ThrownValueInner>);
+
+impl PartialEq for ThrownValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.value == other.0.value
+            && self.0.panic == other.0.panic
+            && self.0.message == other.0.message
+            && self.0.bytes == other.0.bytes
+    }
 }
 
 impl ThrownValue {
     pub(crate) fn new(value: Value) -> Self {
         let message = value.message().into();
-        Self {
-            value: Arc::new(value),
+        Self(Arc::new(ThrownValueInner {
+            value,
             panic: false,
             message,
             bytes: None,
-        }
+            ref_handle: None,
+        }))
     }
 
     pub(crate) fn panic(value: Value, message: &str) -> Self {
-        Self {
-            value: Arc::new(value),
+        Self(Arc::new(ThrownValueInner {
+            value,
             panic: true,
             message: message.into(),
             bytes: None,
-        }
+            ref_handle: None,
+        }))
     }
 
     pub(crate) fn with_bytes(mut self, bytes: &[u8]) -> Self {
-        self.bytes = Some(bytes.into());
+        Arc::make_mut(&mut self.0).bytes = Some(bytes.into());
         self
     }
 
+    pub(crate) fn with_ref_handle(
+        mut self,
+        handle: super::handles::ObjectHandle,
+        kind: u8,
+        type_id: u32,
+        realized_ty: Option<Arc<RealizedTy>>,
+    ) -> Self {
+        Arc::make_mut(&mut self.0).ref_handle = Some((handle, kind, type_id, realized_ty));
+        self
+    }
+
+    /// Concrete [`RealizedTy`] of a thrown ref-mode handle, when available.
+    pub fn realized_ty(&self) -> Option<&RealizedTy> {
+        self.0
+            .ref_handle
+            .as_ref()
+            .and_then(|(_, _, _, ty)| ty.as_deref())
+    }
+
+    /// Attempts to downcast a thrown ref-mode handle to a concrete handle type
+    /// (for example `InvalidAge` or `Box<i64>`).
+    pub fn downcast<T: super::handles::RefObject + super::codec::BamlType>(&self) -> Option<T> {
+        let (handle, kind, type_id, realized_ty) = self.0.ref_handle.as_ref()?;
+        if *kind != T::expected_handle_kind() {
+            return None;
+        }
+        if let Some(actual) = realized_ty.as_deref() {
+            if !T::matches_handle_ty(handle.linked(), actual) {
+                return None;
+            }
+        } else if let Some(expected_name) = T::expected_type_name() {
+            let actual_name = handle.linked().described(*type_id)?.qualified.as_str();
+            if actual_name != expected_name {
+                return None;
+            }
+        }
+        T::from_object_handle(handle.clone()).ok()
+    }
+
     pub(crate) fn bytes(&self) -> Option<&[u8]> {
-        self.bytes.as_deref()
+        self.0.bytes.as_deref()
     }
 
     pub fn value(&self) -> &Value {
-        &self.value
+        &self.0.value
     }
 
     /// Whether BAML panicked (a callback that forwards it panics too).
     pub fn is_panic(&self) -> bool {
-        self.panic
+        self.0.panic
     }
 
     pub(crate) fn message(&self) -> &str {
-        &self.message
+        &self.0.message
     }
 }
 
 impl fmt::Display for ThrownValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.value.class_name() {
+        match self.0.value.class_name() {
             Some(name) => write!(f, "the thrown BAML `{name}` value"),
             None => write!(f, "the thrown BAML value"),
         }
@@ -222,17 +365,29 @@ impl std::error::Error for ThrownValue {}
 #[non_exhaustive]
 pub enum EncodeError {
     /// The value nests deeper than the library reads (256 levels).
-    TooDeep { limit: usize },
+    TooDeep {
+        /// The nesting limit.
+        limit: usize,
+    },
     /// The value names a class or enum the loaded library does not list.
-    UnknownType { name: &'static str },
+    UnknownType {
+        /// The qualified type name.
+        name: &'static str,
+    },
     /// A length does not fit the format's 32-bit counts.
     TooLong,
     /// The value is of a class or enum the loaded library defines
     /// differently than the SDK was generated for.
-    TypeMismatch { reason: String },
+    TypeMismatch {
+        /// Which type, and how it differs.
+        reason: String,
+    },
     /// A dynamic [`Value`] does not fit the type of the place
     /// it is sent to.
-    WrongValue { expected: String },
+    WrongValue {
+        /// The type the place has.
+        expected: String,
+    },
 }
 
 impl fmt::Display for EncodeError {
@@ -258,7 +413,9 @@ impl std::error::Error for EncodeError {}
 /// An argument that could not be encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArgumentError {
+    /// The parameter the argument fills.
     pub name: String,
+    /// Why it could not be encoded.
     pub error: EncodeError,
 }
 
@@ -278,57 +435,78 @@ pub enum DecodeError {
     Truncated,
     /// Bytes were left after the value.
     TrailingBytes {
+        /// How many.
         count: usize,
     },
     /// A byte that must be 0 or 1 held something else.
     InvalidBool {
+        /// The byte.
         byte: u8,
     },
     /// A string was not UTF-8.
     InvalidUtf8,
     /// An enum value's index is past the variants the SDK knows.
     UnknownEnumVariant {
+        /// The enum's qualified name.
         enum_fqn: &'static str,
+        /// What arrived (`#<index>`).
         got: String,
     },
     /// A union's member index is past the members the SDK knows.
     InvalidUnionOptionIndex {
+        /// The generated union type.
         union: &'static str,
+        /// The index that arrived.
         index: u32,
+        /// How many members the SDK knows.
         arm_count: usize,
     },
     /// A self-describing value had a tag this SDK does not read.
     UnknownTag {
+        /// The tag.
         tag: u8,
     },
     /// A self-describing value names a type id the library does not list.
     UnknownTypeId {
+        /// The id.
         id: u32,
     },
     /// The value nests deeper than the format allows (256 levels).
     TooDeep,
     /// A value of another type than the one expected.
     WrongType {
+        /// What was expected.
         expected: &'static str,
+        /// What arrived.
         got: &'static str,
     },
     /// A class or enum of another name than the one expected.
     FqnMismatch {
+        /// What was expected.
         expected: &'static str,
+        /// The qualified name that arrived.
         got: String,
     },
+    // The variants below carry the names `baml_bridge::DecodeError` has, so
+    // code that matches on them compiles on both back ends. The native back
+    // end never returns them: classes cross by position (no missing field),
+    // bigints as bytes, and there are no handles or `json` yet.
     /// Not returned by the native back end.
     MissingField {
+        /// Expected class.
         class: &'static str,
+        /// Missing field.
         field: &'static str,
     },
     /// Not returned by the native back end.
     InvalidBigint {
+        /// Length of the offending value.
         len: usize,
     },
     /// A `json` value that has no JSON form (a `bigint` outside
     /// `i64`/`u64`, a non-finite float, a class, bytes, a handle, ...).
     NotJson {
+        /// What arrived instead.
         got: &'static str,
     },
     /// Not returned by the native back end.
@@ -337,10 +515,9 @@ pub enum DecodeError {
     /// than the SDK was generated for (it is never read as the SDK's type).
     /// A `baml.host.Value` token this process does not hold (it was let go,
     /// or another host sent it).
-    DeadHostValue {
-        token: u64,
-    },
+    DeadHostValue { token: u64 },
     TypeMismatch {
+        /// Which type, and how it differs.
         reason: String,
     },
 }

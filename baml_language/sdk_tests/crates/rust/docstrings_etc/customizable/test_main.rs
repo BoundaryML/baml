@@ -49,6 +49,10 @@ fn item_doc(src: &str, needle: &str) -> String {
     doc.join("\n")
 }
 
+#[expect(
+    unused_imports,
+    reason = "reachability is asserted by the imports resolving at compile time"
+)]
 #[test]
 fn test_main_imports_symbols_reachable() {
     use docstrings_sdk as _;
@@ -68,10 +72,10 @@ fn test_main_class_doc_summary_and_attributes_section() {
         "A document with a title and an optional body."
     );
     assert_eq!(
-        item_doc(&src, "pub title:"),
+        item_doc(&src, "pub fn title("),
         "Title shown in lists and search results."
     );
-    assert_eq!(item_doc(&src, "pub body:"), "Free-form body text.");
+    assert_eq!(item_doc(&src, "pub fn body("), "Free-form body text.");
 }
 
 #[test]
@@ -80,7 +84,7 @@ fn test_main_undocumented_field_listed_as_bare_name_under_attributes() {
     // the Attributes: section appears (because `id` carries a `///`)
     // and lists every field, with `text` rendered as a bare name.
     // ADAPTATION(rust): with per-item docs the rule surfaces as — `id`
-    // carries its `///`, `text` carries none, and both fields exist.
+    // carries its `///`, `text` carries none, and both getter methods exist.
     let src = docs_source();
 
     let summary = item_doc(&src, "pub struct Note");
@@ -89,12 +93,12 @@ fn test_main_undocumented_field_listed_as_bare_name_under_attributes() {
         "got:\n{summary:?}"
     );
     assert!(
-        item_doc(&src, "pub id:").starts_with("Stable identifier"),
+        item_doc(&src, "pub fn id(").starts_with("Stable identifier"),
         "got:\n{src}"
     );
-    // Bare-name entry: the field is present and carries no doc of its own.
-    assert!(src.contains("pub text:"), "got:\n{src}");
-    assert_eq!(item_doc(&src, "pub text:"), "");
+    // Bare-name entry: the getter is present and carries no doc of its own.
+    assert!(src.contains("pub fn text("), "got:\n{src}");
+    assert_eq!(item_doc(&src, "pub fn text("), "");
 }
 
 #[test]

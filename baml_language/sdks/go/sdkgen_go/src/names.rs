@@ -56,6 +56,7 @@ pub(crate) enum GoNameKind {
     FunctionOptionSetter,
     MethodOptionSetter,
     Class,
+    ClassConstructor,
     InterfaceToken,
     InterfaceView,
     InterfaceAsMethod,
@@ -217,6 +218,7 @@ impl NameRequest {
             | GoNameKind::MethodOptionType
             | GoNameKind::MethodOptionSetter
             | GoNameKind::Class
+            | GoNameKind::ClassConstructor
             | GoNameKind::InterfaceToken
             | GoNameKind::InterfaceView
             | GoNameKind::Enum
@@ -354,20 +356,13 @@ pub(crate) struct GoUnionArmNames {
     wrapper: GoName,
     constructor: GoName,
     kind_constant: GoName,
+    #[allow(dead_code)]
     as_method: GoName,
 }
 
 impl GoUnionNames {
     pub(crate) fn type_name(&self) -> &GoName {
         &self.type_name
-    }
-
-    pub(crate) fn variant_name(&self) -> &GoName {
-        &self.variant_name
-    }
-
-    pub(crate) fn kind_name(&self) -> &GoName {
-        &self.kind_name
     }
 
     pub(crate) fn arm(&self, ty: &GoTy) -> &GoUnionArmNames {
@@ -382,14 +377,6 @@ impl GoUnionArmNames {
 
     pub(crate) fn constructor(&self) -> &GoName {
         &self.constructor
-    }
-
-    pub(crate) fn kind_constant(&self) -> &GoName {
-        &self.kind_constant
-    }
-
-    pub(crate) fn as_method(&self) -> &GoName {
-        &self.as_method
     }
 }
 
@@ -486,6 +473,13 @@ impl GoNames {
                 );
             }
             if let Symbol::Class(class) = symbol {
+                if class.crossing == ClassCrossing::Fields {
+                    requests.push(NameRequest::new(
+                        fqn.clone(),
+                        GoNameKind::ClassConstructor,
+                        GoVisibility::Exported,
+                    ));
+                }
                 requests.extend(class.generic_params.iter().map(|parameter| {
                     NameRequest::new(
                         fqn.member(parameter),
@@ -723,20 +717,6 @@ impl GoNames {
         self.unions
             .get(&(package.clone(), key.clone()))
             .expect("typed union name was not registered during allocation")
-    }
-
-    pub(crate) fn try_union(
-        &self,
-        package: &baml_base::Name,
-        key: &GoUnionKey,
-    ) -> Option<&GoUnionNames> {
-        self.unions.get(&(package.clone(), key.clone()))
-    }
-
-    pub(crate) fn tuple(&self, package: &baml_base::Name, key: &GoTupleKey) -> &GoName {
-        self.tuples
-            .get(&(package.clone(), key.clone()))
-            .expect("tuple name was not registered during allocation")
     }
 
     pub(crate) fn callback_options(
@@ -1378,6 +1358,7 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
             .join("Or"),
         GoTy::Tuple(key) => tuple_type_component(key, names),
         GoTy::Function(_) => "Function".into(),
+        GoTy::Future { value } => format!("Future{}", union_type_component(value, names)),
         GoTy::Unsupported => "Unsupported".into(),
     }
 }
@@ -1445,6 +1426,10 @@ fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
         }
         GoTy::Stream { value } => {
             hash.byte(24);
+            hash_go_ty(hash, value);
+        }
+        GoTy::Future { value } => {
+            hash.byte(25);
             hash_go_ty(hash, value);
         }
         GoTy::TypeVar(name) => {
@@ -1611,6 +1596,13 @@ fn project_base(package: GoPackageName, request: &NameRequest) -> GoIdent {
             }
             push_upper_component(&mut value, request.fqn.symbol.name());
         }
+        GoNameKind::ClassConstructor => {
+            value.push_str("New");
+            for segment in request.fqn.symbol.namespace() {
+                push_upper_component(&mut value, segment);
+            }
+            push_upper_component(&mut value, request.fqn.symbol.name());
+        }
         GoNameKind::InterfaceView => {
             for segment in request.fqn.symbol.namespace() {
                 push_upper_component(&mut value, segment);
@@ -1701,6 +1693,7 @@ fn wire_name(request: &NameRequest) -> BamlWireName {
         GoNameKind::Function
         | GoNameKind::FunctionOptionType
         | GoNameKind::Class
+        | GoNameKind::ClassConstructor
         | GoNameKind::InterfaceToken
         | GoNameKind::InterfaceView
         | GoNameKind::Enum
@@ -1764,6 +1757,7 @@ fn short_hash(request: &NameRequest) -> String {
         GoNameKind::Method => 9,
         GoNameKind::MethodHelper => 14,
         GoNameKind::Class => 1,
+        GoNameKind::ClassConstructor => 20,
         GoNameKind::InterfaceToken => 16,
         GoNameKind::InterfaceView => 18,
         GoNameKind::InterfaceAsMethod => 19,

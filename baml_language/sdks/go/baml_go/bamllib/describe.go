@@ -41,7 +41,7 @@ type FuncDesc struct {
 	// TypeParamNames name a generic function's type parameters, in order
 	// (a method of a generic class: the class's first).
 	TypeParamNames []string `json:"type_param_names"`
-	InstanceOf *uint32 `json:"instance_of"`
+	InstanceOf     *uint32  `json:"instance_of"`
 	// A method of an `implements` block: its class (as method_of), its
 	// name, the interface with its arguments, and whether the body is the
 	// interface's default. A host resolves such a method by these, never by
@@ -85,18 +85,18 @@ type TypeNode struct {
 	ID      *uint32         `json:"id"`
 	Name    string          `json:"name"`
 	// Bigint marks a bigint literal (format 4): Value is its decimal text.
-	Bigint bool `json:"bigint"`
-	Params  []*TypeNode `json:"params"`
-	Returns *TypeNode   `json:"returns"`
-	Throws  *TypeNode   `json:"throws"`
-	Exact   bool        `json:"exact"`
-	Args []*TypeNode `json:"args"`
-	TypeParam *int `json:"type_param"`
+	Bigint    bool        `json:"bigint"`
+	Params    []*TypeNode `json:"params"`
+	Returns   *TypeNode   `json:"returns"`
+	Throws    *TypeNode   `json:"throws"`
+	Exact     bool        `json:"exact"`
+	Args      []*TypeNode `json:"args"`
+	TypeParam *int        `json:"type_param"`
 	// QualifiedName names a class, enum or interface where a node carries
 	// it itself (the shared union order test cases); describe gives ID.
-	QualifiedName string `json:"qualified_name"`
-	Variant *int `json:"variant"`
-	Signature *TypeNode `json:"signature"`
+	QualifiedName string    `json:"qualified_name"`
+	Variant       *int      `json:"variant"`
+	Signature     *TypeNode `json:"signature"`
 
 	mapValue *TypeNode
 }

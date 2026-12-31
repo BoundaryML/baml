@@ -26,7 +26,11 @@ func hasMethod(value any, name string) bool {
 // interface's default, plain.
 func TestAnOwnMethodKeepsThePlainName(t *testing.T) {
 	ctx := context.Background()
-	dog := baml_sdk.Dog{Name: "Rex"}
+	dog, err := baml_sdk.NewDog(ctx, "Rex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dog.Close()
 	if got, err := dog.Speak(ctx); err != nil || got != "own Rex" {
 		t.Fatalf("dog.Speak = %q, %v", got, err)
 	}
@@ -45,7 +49,11 @@ func TestAnOwnMethodKeepsThePlainName(t *testing.T) {
 // plain Speak; each view reaches its own.
 func TestTwoInterfacesGiveTheNameOnlyViews(t *testing.T) {
 	ctx := context.Background()
-	cyborg := baml_sdk.Cyborg{Id: 7}
+	cyborg, err := baml_sdk.NewCyborg(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cyborg.Close()
 	if hasMethod(cyborg, "Speak") {
 		t.Fatal("Cyborg has a plain Speak")
 	}
@@ -64,7 +72,11 @@ func TestTwoInterfacesGiveTheNameOnlyViews(t *testing.T) {
 // with its argument, and no plain method.
 func TestOneInterfaceImplementedTwice(t *testing.T) {
 	ctx := context.Background()
-	num := baml_sdk.Num{N: 4}
+	num, err := baml_sdk.NewNum(ctx, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer num.Close()
 	if hasMethod(num, "Into") {
 		t.Fatal("Num has a plain Into")
 	}
@@ -84,14 +96,23 @@ func TestOneInterfaceImplementedTwice(t *testing.T) {
 // instantiation.
 func TestAGenericImplementor(t *testing.T) {
 	ctx := context.Background()
-	ints := baml_sdk.Crate[int64]{Item: 5}
+	ints, err := baml_sdk.NewCrate[int64](ctx, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ints.Close()
 	if got, err := ints.Into(ctx); err != nil || got != 5 {
 		t.Fatalf("Crate[int64].Into = %d, %v", got, err)
 	}
 	if got, err := ints.AsInto().Into(ctx); err != nil || got != 5 {
 		t.Fatalf("Crate[int64].AsInto().Into = %d, %v", got, err)
 	}
-	if got, err := (baml_sdk.Crate[string]{Item: "s"}).Into(ctx); err != nil || got != "s" {
+	strs, err := baml_sdk.NewCrate[string](ctx, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer strs.Close()
+	if got, err := strs.Into(ctx); err != nil || got != "s" {
 		t.Fatalf("Crate[string].Into = %q, %v", got, err)
 	}
 	if got, err := ints.Speak(ctx); err != nil || got != "crate" {
@@ -104,28 +125,48 @@ func TestAGenericImplementor(t *testing.T) {
 }
 
 // An iterator: `next` is plain, and the view is the standard library's.
-// Countdown crosses by its fields, so each call starts from the value Go
-// holds; `collect` runs it to the end in BAML.
+// Countdown is a live handle in Bridge3, so `next` advances it in place.
 func TestAnIteratorFromGo(t *testing.T) {
 	ctx := context.Background()
 	countdown, err := baml_sdk.MakeCountdown(ctx, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer countdown.Close()
 	first, err := countdown.Next(ctx)
-	if v, ok := first.AsInt(); err != nil || !ok || v != 3 {
+	if v, ok := first.(baml_sdk.DoneOrIntInt); err != nil || !ok || v.Value != 3 {
 		t.Fatalf("countdown.Next = %#v, %v", first, err)
 	}
-	all, err := countdown.Collect(ctx)
-	if err != nil || !reflect.DeepEqual(all, []int64{3, 2, 1}) {
+	allRef, err := countdown.Collect(ctx)
+	if err != nil {
+		t.Fatalf("countdown.Collect = %v", err)
+	}
+	defer allRef.Close()
+	all, err := allRef.Slice(ctx, 0, 10)
+	if err != nil || !reflect.DeepEqual(all, []int64{2, 1}) {
 		t.Fatalf("countdown.Collect = %v, %v", all, err)
 	}
-	viaView, err := countdown.AsIterator().Collect(ctx)
+	countdown2, err := baml_sdk.MakeCountdown(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer countdown2.Close()
+	viaViewRef, err := countdown2.AsIterator().Collect(ctx)
+	if err != nil {
+		t.Fatalf("countdown.AsIterator().Collect = %v", err)
+	}
+	defer viaViewRef.Close()
+	viaView, err := viaViewRef.Slice(ctx, 0, 10)
 	if err != nil || !reflect.DeepEqual(viaView, []int64{3, 2, 1}) {
 		t.Fatalf("countdown.AsIterator().Collect = %v, %v", viaView, err)
 	}
-	empty, err := (baml_sdk.Countdown{Left: 0}).Next(ctx)
-	if _, done := empty.AsDone(); err != nil || !done {
+	emptyCd, err := baml_sdk.NewCountdown(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer emptyCd.Close()
+	empty, err := emptyCd.Next(ctx)
+	if _, done := empty.(baml_sdk.DoneOrIntDone); err != nil || !done {
 		t.Fatalf("an empty countdown's Next = %#v, %v", empty, err)
 	}
 }

@@ -2,48 +2,85 @@ package sdk_test
 
 import (
 	"context"
-	"reflect"
 	"testing"
 
 	"baml.local/sdk/baml_sdk"
 )
 
-// Supported subset of the direct Python test_forward_refs.py port. Recursive
-// aliases are deferred; the uninhabitable required self-reference remains
-// compile-only in both languages.
+// Supported subset of the direct Python test_forward_refs.py port.
 func Test_round_trip_forward_ref_other(t *testing.T) {
-	want := baml_sdk.ForwardRefsOther{V: 7}
-	got, err := baml_sdk.ForwardRefsRoundTripOther(context.Background(), want)
+	ctx := context.Background()
+	want, err := baml_sdk.NewForwardRefsOther(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Close()
+	got, err := baml_sdk.ForwardRefsRoundTripOther(ctx, want)
 	if err != nil || got != want {
 		t.Fatalf("other = %#v, %v", got, err)
+	}
+	if v, err := got.V(ctx); err != nil || v != 7 {
+		t.Fatalf("V = %v, %v", v, err)
 	}
 }
 
 var _ = baml_sdk.ForwardRefsNode{}
 
 func Test_round_trip_forward_ref_g_node_int(t *testing.T) {
-	want := baml_sdk.ForwardRefsGNode[int64]{
-		Children: []baml_sdk.ForwardRefsGNode[int64]{{Children: []baml_sdk.ForwardRefsGNode[int64]{}}},
+	ctx := context.Background()
+	empty, err := baml_sdk.NewListRef[*baml_sdk.ForwardRefsGNode[int64]](ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	got, err := baml_sdk.ForwardRefsRoundTripGNodeInt(context.Background(), want)
-	if err != nil || !reflect.DeepEqual(got, want) {
+	defer empty.Close()
+	child, err := baml_sdk.NewForwardRefsGNode[int64](ctx, empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	children, err := baml_sdk.NewListRef[*baml_sdk.ForwardRefsGNode[int64]](ctx, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer children.Close()
+	want, err := baml_sdk.NewForwardRefsGNode[int64](ctx, children)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Close()
+	got, err := baml_sdk.ForwardRefsRoundTripGNodeInt(ctx, want)
+	if err != nil || got != want {
 		t.Fatalf("generic node = %#v, %v, want %#v", got, err, want)
 	}
 }
 
-// Python recursive-alias tests remain deferred with recursive unions.
-
 // RecListWithOther = int | Other | RecListWithOther[].
 func Test_forward_refs_round_trip_rec_list_with_other(t *testing.T) {
 	ctx := context.Background()
-	value := baml_sdk.NewForwardRefsRecListWithOtherFromRecListWithOtherList([]baml_sdk.ForwardRefsRecListWithOther{
-		baml_sdk.NewForwardRefsRecListWithOtherFromInt(1),
-		baml_sdk.NewForwardRefsRecListWithOtherFromRecListWithOtherList([]baml_sdk.ForwardRefsRecListWithOther{
-			baml_sdk.NewForwardRefsRecListWithOtherFromInt(2),
-		}),
-	})
+	innerList, err := baml_sdk.NewListRef[baml_sdk.ForwardRefsRecListWithOther](
+		ctx,
+		baml_sdk.NewIntOrOtherOrRecListWithOtherListFromInt(2),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer innerList.Close()
+	outerList, err := baml_sdk.NewListRef[baml_sdk.ForwardRefsRecListWithOther](
+		ctx,
+		baml_sdk.NewIntOrOtherOrRecListWithOtherListFromInt(1),
+		baml_sdk.NewIntOrOtherOrRecListWithOtherListFromRecListWithOtherList(innerList),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outerList.Close()
+	value := baml_sdk.NewIntOrOtherOrRecListWithOtherListFromRecListWithOtherList(outerList)
 	got, err := baml_sdk.ForwardRefsRoundTripRecListWithOther(ctx, value)
-	if err != nil || !reflect.DeepEqual(got, value) {
-		t.Fatalf("rec list with other = %#v, %v", got, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotOuter, ok := got.(baml_sdk.IntOrOtherOrRecListWithOtherListRecListWithOtherList)
+	if !ok || gotOuter.Value != outerList {
+		t.Fatalf("rec list with other = %#v, want %#v", got, outerList)
 	}
 }

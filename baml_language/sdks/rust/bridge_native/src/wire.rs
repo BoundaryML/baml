@@ -17,6 +17,7 @@ use super::{
     library::Linked,
 };
 
+/// Flat Format v7 wire slot tags (strictly non-recursive).
 pub mod tag {
     pub const NULL: u8 = 0;
     pub const BOOL: u8 = 1;
@@ -25,22 +26,18 @@ pub mod tag {
     pub const STRING: u8 = 4;
     pub const BYTES: u8 = 5;
     pub const BIGINT: u8 = 6;
-    pub const LIST: u8 = 7;
-    pub const MAP: u8 = 8;
-    pub const TUPLE: u8 = 9;
-    pub const INSTANCE: u8 = 10;
-    pub const ENUM: u8 = 11;
-    pub const HANDLE: u8 = 12;
-    pub const UNLISTED_INSTANCE: u8 = 13;
-    pub const UNLISTED_ENUM: u8 = 14;
-    pub const HOST_FN: u8 = 15;
-    pub const MEMBER: u8 = 16;
-    pub const HOST_VALUE: u8 = 17;
-    pub const TYPE: u8 = 18;
-    pub const TYPED_TUPLE: u8 = 19;
-    pub const OMITTED: u8 = 20;
+    pub const ENUM: u8 = 7;
+    pub const UNLISTED_ENUM: u8 = 8;
+    pub const HANDLE: u8 = 9;
+    pub const REF_HANDLE: u8 = 10;
+    pub const HOST_FN: u8 = 11;
+    pub const HOST_VALUE: u8 = 12;
+    pub const TYPE: u8 = 13;
+    pub const OMITTED: u8 = 14;
+    pub const PANIC_RECORD: u8 = 15;
 }
 
+/// Inline capacity of [`EncodeBuf`] before spilling to a heap `Vec<u8>`.
 pub(crate) const INLINE_CAP: usize = 256;
 
 /// Stack-first byte buffer for wire encoding.
@@ -114,11 +111,6 @@ impl EncodeBuf {
             Self::Inline { len, .. } => *len = 0,
             Self::Heap(vec) => vec.clear(),
         }
-    }
-
-    #[inline]
-    pub(crate) fn get(&self, index: usize) -> Option<&u8> {
-        self.as_slice().get(index)
     }
 
     #[inline]
@@ -201,6 +193,7 @@ impl EncodeBuf {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn splice(&mut self, at: usize, remove: usize, bytes: &[u8]) {
         match self {
             Self::Inline { buf, len } => {
@@ -248,7 +241,11 @@ pub struct Writer<'a> {
     buf: &'a mut EncodeBuf,
     linked: &'a Arc<Linked>,
     error: Option<EncodeError>,
+    /// What the bytes hand over to the library (host values, host
+    /// functions, pinned handles).
     pub(crate) sent: Sent,
+    /// Nesting depth of the value being written (classes and dynamic
+    /// values count; see [`Writer::enter`]).
     depth: usize,
     /// Library image and generation cached for any host values or callbacks
     /// registered while writing these bytes.
@@ -268,6 +265,7 @@ impl Drop for Writer<'_> {
     }
 }
 
+/// The deepest value the library reads (`bex2_boundary/README.md`).
 pub(crate) const MAX_DEPTH: usize = 256;
 
 impl<'a> Writer<'a> {
@@ -306,9 +304,16 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Leaves the level [`enter`](Self::enter) entered.
     #[inline]
     pub fn leave(&mut self) {
         self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// Current nesting depth entered on this writer.
+    #[inline]
+    pub(crate) fn depth(&self) -> usize {
+        self.depth
     }
 
     /// Records that a value is not the one its type allows (a literal field
@@ -319,6 +324,7 @@ impl<'a> Writer<'a> {
         });
     }
 
+    /// Records that the value cannot be sent, with the reason.
     pub fn refuse(&mut self, reason: String) {
         self.fail(EncodeError::TypeMismatch { reason });
     }
@@ -334,12 +340,13 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// The first error seen so far, taken (used to name the argument).
     #[doc(hidden)]
     pub fn take_error(&mut self) -> Option<EncodeError> {
         self.error.take()
     }
 
-    fn fail(&mut self, error: EncodeError) {
+    pub(crate) fn fail(&mut self, error: EncodeError) {
         if self.error.is_none() {
             self.error = Some(error);
         }
@@ -355,14 +362,6 @@ impl<'a> Writer<'a> {
     #[doc(hidden)]
     pub fn position(&self) -> usize {
         self.buf.len()
-    }
-
-    pub(crate) fn byte_at(&self, at: usize) -> Option<u8> {
-        self.buf.get(at).copied()
-    }
-
-    pub(crate) fn splice(&mut self, at: usize, remove: usize, bytes: &[u8]) {
-        self.buf.splice(at, remove, bytes);
     }
 
     #[inline]
@@ -415,6 +414,7 @@ impl<'a> Writer<'a> {
         self.buf.extend_from_slice(&v.to_bits().to_le_bytes());
     }
 
+    /// A length or element count.
     #[inline]
     pub fn count(&mut self, n: usize) {
         match u32::try_from(n) {
@@ -437,6 +437,8 @@ impl<'a> Writer<'a> {
         self.buf.extend_from_slice(b);
     }
 
+    /// Writes a length-prefixed slice of `i64` values with a single upfront
+    /// capacity reservation.
     #[inline]
     pub fn i64_slice(&mut self, values: &[i64]) {
         if values.len().checked_mul(8).is_none() {
@@ -448,6 +450,8 @@ impl<'a> Writer<'a> {
         self.buf.extend_chunks(values, |&v| v.to_le_bytes());
     }
 
+    /// Writes a length-prefixed slice of `f64` values with a single upfront
+    /// capacity reservation.
     #[inline]
     pub fn f64_slice(&mut self, values: &[f64]) {
         if values.len().checked_mul(8).is_none() {
@@ -460,6 +464,8 @@ impl<'a> Writer<'a> {
             .extend_chunks(values, |&v| v.to_bits().to_le_bytes());
     }
 
+    /// Writes a length-prefixed slice of `bool` values with a single upfront
+    /// capacity reservation.
     #[inline]
     pub fn bool_slice(&mut self, values: &[bool]) {
         self.count(values.len());
@@ -476,14 +482,79 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Writes a flat `NULL` slot.
     #[inline]
-    pub fn present(&mut self) {
-        self.buf.push(1);
+    pub fn slot_null(&mut self) {
+        self.buf.push(tag::NULL);
     }
 
+    /// Writes a flat `OMITTED` slot (default parameter in export calls).
+    #[inline]
+    pub fn slot_omitted(&mut self) {
+        self.buf.push(tag::OMITTED);
+    }
+
+    /// Writes a flat `BOOL` slot.
+    #[inline]
+    pub fn slot_bool(&mut self, v: bool) {
+        self.buf.push(tag::BOOL);
+        self.bool(v);
+    }
+
+    /// Writes a flat `INT` slot.
+    #[inline]
+    pub fn slot_int(&mut self, v: i64) {
+        self.buf.push(tag::INT);
+        self.i64(v);
+    }
+
+    /// Writes a flat `FLOAT` slot.
+    #[inline]
+    pub fn slot_float(&mut self, v: f64) {
+        self.buf.push(tag::FLOAT);
+        self.f64(v);
+    }
+
+    /// Writes a flat `STRING` leaf slot.
+    #[inline]
+    pub fn slot_string(&mut self, s: &str) {
+        self.buf.push(tag::STRING);
+        self.str(s);
+    }
+
+    /// Writes a flat `BYTES` leaf slot.
+    #[inline]
+    pub fn slot_bytes(&mut self, b: &[u8]) {
+        self.buf.push(tag::BYTES);
+        self.bytes(b);
+    }
+
+    /// Writes a flat `BIGINT` leaf slot.
+    #[inline]
+    pub fn slot_bigint(&mut self, v: &BigInt) {
+        self.buf.push(tag::BIGINT);
+        self.bigint(v);
+    }
+
+    /// Writes a flat `ENUM` slot.
+    #[inline]
+    pub fn slot_enum(&mut self, type_id: u32, variant: u32) {
+        self.buf.push(tag::ENUM);
+        self.u32(type_id);
+        self.u32(variant);
+    }
+
+    /// Writes a flat `HANDLE` slot, pinning `handle` until the call completes.
+    #[inline]
+    pub fn slot_handle(&mut self, handle: &Handle) {
+        self.buf.push(tag::HANDLE);
+        self.handle(handle);
+    }
+
+    /// Writes an omitted argument slot (`slot_tag::OMITTED`).
     #[inline]
     pub fn absent(&mut self) {
-        self.buf.push(0);
+        self.buf.push(tag::OMITTED);
     }
 
     /// The library's id of the SDK's type number `index`, for a tag 10 or 11
@@ -506,16 +577,13 @@ impl<'a> Writer<'a> {
         }
     }
 
-    pub(crate) fn linked(&self) -> &'a Linked {
+    #[doc(hidden)]
+    pub fn linked(&self) -> &'a Linked {
         self.linked
     }
 
     pub(crate) fn linked_arc(&self) -> &'a Arc<Linked> {
         self.linked
-    }
-
-    pub(crate) fn record(&mut self, error: EncodeError) {
-        self.fail(error);
     }
 }
 
@@ -524,41 +592,28 @@ pub struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
     linked: &'a Arc<Linked>,
-    /// The declared type of the value being read, where generated code
-    /// cannot know the library's member order (a thrown value).
-    declared: Option<&'a super::value::DescribedTy>,
     /// Handles already read from these bytes by another reader (a thrown
     /// value is read twice): one owner per encoded handle occurrence
     /// (keyed by wire byte offset and handle id), shared between passes.
     handles: Option<&'a std::cell::RefCell<std::collections::HashMap<(usize, u64), Handle>>>,
-    present_at: Option<usize>,
-    present_armed: bool,
+    /// Offset of the handle adopted by this reader when `handles` is `None`
+    /// (zero-allocation tracking for single-slot cleanup on decode failure).
+    adopted_pos: std::cell::Cell<Option<usize>>,
 }
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(buf: &'a [u8], linked: &'a Arc<Linked>) -> Self {
+    #[doc(hidden)]
+    pub fn new(buf: &'a [u8], linked: &'a Arc<Linked>) -> Self {
         Self {
             buf,
             pos: 0,
             linked,
-            declared: None,
             handles: None,
-            present_at: None,
-            present_armed: false,
+            adopted_pos: std::cell::Cell::new(None),
         }
     }
 
-    /// The next byte read is a presence byte that says present, though the
-    /// bytes do not hold it: an optional arm of a generic union (`T | string`
-    /// with `T = Option<i64>`) reads its own presence byte, which the union's
-    /// one presence byte stood for. Reading from here again (a `seek` back)
-    /// sees it again.
-    #[doc(hidden)]
-    pub fn present_next(&mut self) {
-        self.present_at = Some(self.pos);
-        self.present_armed = true;
-    }
-
+    /// Shares the handles read with every reader given the same table.
     pub(crate) fn with_handles(
         mut self,
         handles: &'a std::cell::RefCell<std::collections::HashMap<(usize, u64), Handle>>,
@@ -567,91 +622,7 @@ impl<'a> Reader<'a> {
         self
     }
 
-    pub(crate) fn with_declared(mut self, ty: Option<&'a super::value::DescribedTy>) -> Self {
-        self.declared = ty;
-        self
-    }
-
-    /// Which arm, and which of that arm's own flat members, the library's
-    /// member `index` of the declared union is. `arms` holds each arm's
-    /// members as shapes. The library lists a throws union in its own
-    /// order (not the source's), so the member is matched by type.
-    ///
-    /// A member that reaches a class or enum the library defines
-    /// differently than the SDK is an error, never a value.
-    ///
-    /// `path` is where the union sits inside the declared type: `e` a
-    /// list element, `v` a map value, `tN.` tuple slot N.
-    pub fn member_arm(
-        &self,
-        index: u32,
-        path: &str,
-        arms: &[&[&str]],
-    ) -> Result<Option<(usize, u32)>, DecodeError> {
-        let Some(member) = self.member_at(index, path) else {
-            return Ok(None);
-        };
-        let mut reached = Vec::new();
-        super::check::mentions(member, &mut reached);
-        if let Some(reason) = self.linked.reached_type_error(reached) {
-            return Err(DecodeError::TypeMismatch { reason });
-        }
-        Ok(arms.iter().enumerate().find_map(|(k, shapes)| {
-            shapes.iter().enumerate().find_map(|(j, shape)| {
-                let ty = super::check::parse_ty(shape)?;
-                super::check::same(member, &ty, self.linked)
-                    .then(|| (k, u32::try_from(j).unwrap_or(u32::MAX)))
-            })
-        }))
-    }
-
-    /// The value of the library's member `index` of the declared union at
-    /// `path`, read in that member's typed form (a literal member reads
-    /// nothing and is its value): for a Rust type that keeps a scalar
-    /// member (`("a" | string)[]` is `Vec<String>`).
-    pub fn member_value(
-        &mut self,
-        index: u32,
-        path: &str,
-    ) -> Result<Option<super::Value>, DecodeError> {
-        let Some(member) = self.member_at(index, path) else {
-            return Ok(None);
-        };
-        super::value::decode_typed(self, member).map(Some)
-    }
-
-    /// The declared union member `index` at `path` (see [`member_arm`]).
-    ///
-    /// [`member_arm`]: Self::member_arm
-    fn member_at(&self, index: u32, path: &str) -> Option<&'a super::value::DescribedTy> {
-        use super::value::DescribedTy as D;
-        fn strip(ty: &D) -> &D {
-            match ty {
-                D::Optional(inner) => inner.as_ref(),
-                other => other,
-            }
-        }
-        let mut declared = self.declared?;
-        let mut rest = path;
-        while let Some(c) = rest.chars().next() {
-            rest = &rest[1..];
-            declared = match (c, strip(declared)) {
-                ('e', D::List(inner)) => inner,
-                ('v', D::Map(_, value)) => value,
-                ('t', D::Tuple(items)) => {
-                    let (n, after) = rest.split_once('.')?;
-                    rest = after;
-                    n.parse::<usize>().ok().and_then(|n| items.get(n))?
-                }
-                _ => return None,
-            };
-        }
-        let D::Union(members) = strip(declared) else {
-            return None;
-        };
-        members.get(index as usize)
-    }
-
+    /// Fails when bytes are left over.
     pub fn finish(&self) -> Result<(), DecodeError> {
         let left = self.buf.len() - self.pos;
         if left == 0 {
@@ -684,10 +655,6 @@ impl<'a> Reader<'a> {
 
     #[inline]
     pub fn u8(&mut self) -> Result<u8, DecodeError> {
-        if self.present_armed && self.present_at == Some(self.pos) {
-            self.present_armed = false;
-            return Ok(1);
-        }
         let b = *self.buf.get(self.pos).ok_or(DecodeError::Truncated)?;
         self.pos += 1;
         Ok(b)
@@ -722,9 +689,20 @@ impl<'a> Reader<'a> {
         Ok(u64::from_le_bytes(self.array()?))
     }
 
+    /// A handle the library issued (released when the last owner drops it).
     pub fn handle(&mut self) -> Result<Handle, DecodeError> {
         let pos = self.pos;
         let id = self.u64()?;
+        self.adopt_handle(pos, id)
+    }
+
+    /// Adopts an already-read handle ID at byte offset `pos`.
+    ///
+    /// Trial decoders read the raw `u64` id, kind, and type_id first and only
+    /// call `adopt_handle` after all checks pass, so a failed trial never
+    /// creates and drops an owning [`Handle`] (which would call `baml_lib_release`).
+    #[doc(hidden)]
+    pub fn adopt_handle(&self, pos: usize, id: u64) -> Result<Handle, DecodeError> {
         if id == 0 {
             return Err(DecodeError::WrongType {
                 expected: "a handle",
@@ -739,8 +717,49 @@ impl<'a> Reader<'a> {
                 .entry((pos, id))
                 .or_insert_with(|| Handle::new(id, load, release))
                 .clone(),
-            None => Handle::new(id, load, release),
+            None => {
+                self.adopted_pos.set(Some(pos));
+                Handle::new(id, load, release)
+            }
         })
+    }
+
+    /// Resolves the canonical [`RealizedTy`](super::RealizedTy) for a `REF_HANDLE`
+    /// slot `(hid, rtid)` using `Linked`'s O(1) cache (falling back to
+    /// `baml_lib_realized_type` / `baml_lib_handle_type`).
+    #[doc(hidden)]
+    pub fn resolve_handle_ty(
+        &self,
+        hid: u64,
+        rtid: u32,
+    ) -> Result<Arc<super::realized_ty::RealizedTy>, DecodeError> {
+        self.linked.resolve_realized_type(hid, rtid)
+    }
+
+    /// Releases an unadopted single-slot `REF_HANDLE` in `self.buf` when
+    /// top-level decoding fails before adoption (Invariant T4 leak safety).
+    #[allow(unsafe_code)]
+    pub(crate) fn release_unadopted_ref_handle(&self) {
+        if self.buf.first() != Some(&tag::REF_HANDLE) || self.buf.len() < 9 {
+            return;
+        }
+        let Ok(raw) = <[u8; 8]>::try_from(&self.buf[1..9]) else {
+            return;
+        };
+        let hid = u64::from_le_bytes(raw);
+        if hid == 0 {
+            return;
+        }
+        let already_adopted = match self.handles {
+            Some(handles) => handles.borrow().contains_key(&(1, hid)),
+            None => self.adopted_pos.get() == Some(1),
+        };
+        if !already_adopted && let Some(release) = self.linked.release_fn() {
+            // SAFETY: releasing a raw handle ID that was never adopted into a `Handle`.
+            unsafe {
+                release(hid);
+            }
+        }
     }
 
     /// A `baml.host.Value` (tag 17 and its token).
@@ -748,10 +767,12 @@ impl<'a> Reader<'a> {
         <super::HostValue as super::codec::Decode>::decode(self)
     }
 
+    /// The qualified name of the library's type `id`.
     pub fn type_name(&self, id: u32) -> Option<&'a str> {
         self.linked.described(id).map(|d| d.qualified.as_str())
     }
 
+    /// An element count.
     #[inline]
     pub fn count(&mut self) -> Result<usize, DecodeError> {
         Ok(self.u32()? as usize)
@@ -775,6 +796,8 @@ impl<'a> Reader<'a> {
         Ok(self.byte_slice()?.to_vec())
     }
 
+    /// Reads a length-prefixed list of `i64` values with a single upfront
+    /// bounds check and contiguous little-endian conversion.
     #[inline]
     pub fn i64_vec(&mut self) -> Result<Vec<i64>, DecodeError> {
         let n = self.count()?;
@@ -788,6 +811,8 @@ impl<'a> Reader<'a> {
             .collect())
     }
 
+    /// Reads a length-prefixed list of `f64` values with a single upfront
+    /// bounds check and contiguous little-endian conversion.
     #[inline]
     pub fn f64_vec(&mut self) -> Result<Vec<f64>, DecodeError> {
         let n = self.count()?;
@@ -801,6 +826,8 @@ impl<'a> Reader<'a> {
             .collect())
     }
 
+    /// Reads a length-prefixed list of `bool` values with a single upfront
+    /// bounds check and bulk byte validation before allocating.
     #[inline]
     pub fn bool_vec(&mut self) -> Result<Vec<bool>, DecodeError> {
         let n = self.count()?;
@@ -812,12 +839,14 @@ impl<'a> Reader<'a> {
     }
 
     #[inline]
-    pub fn string(&mut self) -> Result<String, DecodeError> {
+    pub fn str(&mut self) -> Result<&'a str, DecodeError> {
         let bytes = self.byte_slice()?;
-        match std::str::from_utf8(bytes) {
-            Ok(s) => Ok(s.to_owned()),
-            Err(_) => Err(DecodeError::InvalidUtf8),
-        }
+        std::str::from_utf8(bytes).map_err(|_| DecodeError::InvalidUtf8)
+    }
+
+    #[inline]
+    pub fn string(&mut self) -> Result<String, DecodeError> {
+        self.str().map(str::to_owned)
     }
 
     pub fn bigint(&mut self) -> Result<BigInt, DecodeError> {
@@ -827,6 +856,7 @@ impl<'a> Reader<'a> {
         Ok(BigInt::from_bytes_le(sign, magnitude))
     }
 
+    /// The SDK type number of a library type id, if the SDK knows the type.
     #[inline]
     pub fn sdk_type(&self, id: u32) -> Option<usize> {
         self.linked.sdk_type(id)
@@ -840,14 +870,17 @@ impl<'a> Reader<'a> {
         self.linked.is_type(id, index)
     }
 
-    pub(crate) fn linked(&self) -> &'a Linked {
+    #[doc(hidden)]
+    pub fn linked(&self) -> &'a Linked {
         self.linked
     }
 
-    pub(crate) fn linked_arc(&self) -> Arc<Linked> {
+    #[doc(hidden)]
+    pub fn linked_arc(&self) -> Arc<Linked> {
         Arc::clone(self.linked)
     }
 
+    /// The position, to come back to (used to read a thrown value twice).
     #[inline]
     pub fn position(&self) -> usize {
         self.pos
@@ -856,8 +889,5 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn seek(&mut self, pos: usize) {
         self.pos = pos.min(self.buf.len());
-        if self.present_at == Some(self.pos) {
-            self.present_armed = true;
-        }
     }
 }

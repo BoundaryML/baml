@@ -9,6 +9,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 mod analyze;
+mod bridge3;
 mod effect_rename;
 mod embedded_runtime;
 mod emit;
@@ -668,23 +669,10 @@ doctest = false
 indexmap = "2"
 libloading = "0.8"
 num-bigint = "0.4"
-serde = {{ version = "1", features = ["derive"], optional = true }}
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[features]
-# `serde::Serialize` and `serde::Deserialize` for the generated classes,
-# enums and unions, in the JSON shape of BAML's own `baml.json`: keys are
-# the `@json.rename` or BAML field names, an enum is its variant name, and a
-# union is untagged (deserializing takes the first arm that fits, or the arm
-# whose literals match when the union has a `@json.fallback` member). A
-# `baml.ToJson` or `baml.FromJson` override on one of your classes is not
-# applied: `@json` attributes are. BAML standard-library classes, and any class holding a `bigint`,
-# `uint8array`, function or handle, directly or nested, get no impls; the
-# class docs name the field.
-serde = ["dep:serde", "indexmap/serde"]
 "#
     );
     if let Some(extra) = manifest_extra {

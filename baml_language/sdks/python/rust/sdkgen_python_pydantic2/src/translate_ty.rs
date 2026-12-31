@@ -10,6 +10,7 @@ use crate::{
     routing::{LeafPath, route},
 };
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TranslateCtx {
     pub(crate) current_leaf: LeafPath,
@@ -29,6 +30,12 @@ pub(crate) struct TranslateCtx {
     pub(crate) include_stream_done: bool,
     pub(crate) names: Option<std::rc::Rc<PythonNames>>,
     pub(crate) type_var_names: BTreeMap<String, String>,
+    /// Native Bridge3 backend: classes project directly to their single handle
+    /// class (`Person`), `string`/`uint8array`/`bigint` project to inline
+    /// `str`/`bytes`/`int`, and composite containers project to `_ListRef[T]`,
+    /// `_MapRef[K, V]`, `_TupleRef[T1, T2]`, `_FutureRef[T]` on both inputs
+    /// and outputs.
+    pub(crate) native: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,22 +149,53 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
             .get(name.as_str())
             .cloned()
             .unwrap_or_else(|| name.as_str().to_string()),
-        Ty::List(inner) => format!("typing.List[{}]", translate_ty_from(inner, ctx, side)),
-        Ty::Map { key, value, .. } => {
-            format!(
-                "typing.Dict[{}, {}]",
-                translate_ty_from(key, ctx, side),
-                translate_ty_from(value, ctx, side)
-            )
+        Ty::List(inner) => {
+            if ctx.native {
+                format!("_ListRef[{}]", translate_ty_from(inner, ctx, side))
+            } else {
+                format!("typing.List[{}]", translate_ty_from(inner, ctx, side))
+            }
         }
-        Ty::Tuple(items) => format!(
-            "typing.Tuple[{}]",
-            items
-                .iter()
-                .map(|item| translate_ty_from(item, ctx, side))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Ty::Map { key, value, .. } => {
+            if ctx.native {
+                format!(
+                    "_MapRef[{}, {}]",
+                    translate_ty_from(key, ctx, side),
+                    translate_ty_from(value, ctx, side)
+                )
+            } else {
+                format!(
+                    "typing.Dict[{}, {}]",
+                    translate_ty_from(key, ctx, side),
+                    translate_ty_from(value, ctx, side)
+                )
+            }
+        }
+        Ty::Tuple(items) => {
+            if ctx.native {
+                if items.is_empty() {
+                    "_TupleRef[()]".to_string()
+                } else {
+                    format!(
+                        "_TupleRef[{}]",
+                        items
+                            .iter()
+                            .map(|item| translate_ty_from(item, ctx, side))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            } else {
+                format!(
+                    "typing.Tuple[{}]",
+                    items
+                        .iter()
+                        .map(|item| translate_ty_from(item, ctx, side))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        }
         Ty::Union(items) => {
             let non_null: Vec<&Ty> = items.iter().filter(|t| !matches!(t, Ty::Null)).collect();
             if non_null.len() == 1 && non_null.len() < items.len() {
@@ -181,8 +219,8 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
         | Ty::Interface(..)
         | Ty::Type
         | Ty::Resource
-        | Ty::PromptAst
-        | Ty::Future(..) => "typing.Any".to_string(),
+        | Ty::PromptAst => "typing.Any".to_string(),
+        Ty::Future(ok, _) => format!("_FutureRef[{}]", translate_ty_from(ok, ctx, side)),
         Ty::Function { params, ret, .. } => {
             let protocols = match side {
                 CallableSide::Host => &ctx.callback_protocols,
@@ -353,6 +391,7 @@ mod tests {
             include_stream_done: false,
             names: None,
             type_var_names: BTreeMap::new(),
+            native: false,
         }
     }
 
@@ -374,6 +413,7 @@ mod tests {
             }),
             names: None,
             type_var_names: BTreeMap::new(),
+            native: false,
         }
     }
 
@@ -395,6 +435,7 @@ mod tests {
             }),
             names: None,
             type_var_names: BTreeMap::new(),
+            native: false,
         }
     }
 
@@ -559,6 +600,46 @@ mod tests {
         assert_eq!(
             translate_return_ty(&list(Box::new(optional)), &ctx),
             "typing.List[_BamlReturned1]",
+        );
+    }
+
+    /// Native Bridge3 projections: identical types on input and output,
+    /// inline `str`/`bytes`/`int` for string/uint8array/bigint, bare class
+    /// names (`Person`), and `_ListRef`/`_MapRef`/`_TupleRef`/`_FutureRef`.
+    #[test]
+    fn native_ty_projects_single_handle_types_symmetrically() {
+        let mut nctx = ctx(&["lorem"]);
+        nctx.native = true;
+        let person = class_ty(name("user", &["lorem"], "Person"), vec![]);
+        assert_eq!(translate_ty(&person, &nctx), "Person");
+        assert_eq!(translate_return_ty(&person, &nctx), "Person");
+        assert_eq!(translate_ty(&Ty::String, &nctx), "str");
+        assert_eq!(translate_return_ty(&Ty::String, &nctx), "str");
+        assert_eq!(translate_ty(&Ty::Uint8Array, &nctx), "bytes");
+        assert_eq!(translate_return_ty(&Ty::Uint8Array, &nctx), "bytes");
+        assert_eq!(translate_ty(&Ty::Bigint, &nctx), "int");
+        assert_eq!(translate_return_ty(&Ty::Bigint, &nctx), "int");
+        assert_eq!(
+            translate_ty(&list(Box::new(person.clone())), &nctx),
+            "_ListRef[Person]"
+        );
+        assert_eq!(
+            translate_return_ty(
+                &Ty::Map {
+                    key: Box::new(Ty::String),
+                    value: Box::new(union(vec![person.clone(), Ty::Null])),
+                },
+                &nctx,
+            ),
+            "_MapRef[str, typing.Optional[Person]]"
+        );
+        assert_eq!(
+            translate_ty(&Ty::Tuple(vec![Ty::Int, Ty::String].into()), &nctx),
+            "_TupleRef[int, str]"
+        );
+        assert_eq!(
+            translate_return_ty(&Ty::Future(Box::new(person), Box::new(Ty::Never)), &nctx),
+            "_FutureRef[Person]"
         );
     }
 

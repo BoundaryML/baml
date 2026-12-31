@@ -22,30 +22,30 @@ def make_profile():
     invoice = Invoice(
         id="inv-001",
         status="sent",
-        items=[
+        items=ListRef[LineItem]([
             LineItem(
                 sku="sdk-pro",
                 quantity=2,
                 unit_price=19.5,
-                tags=["sdk", "typescript"],
-                attributes={"language": "ts", "support": "priority"},
+                tags=ListRef[str](["sdk", "typescript"]),
+                attributes=MapRef[str, str]({"language": "ts", "support": "priority"}),
             )
-        ],
+        ]),
         payment=CardPayment(brand="visa", last4="4242", billing_address=home),
         notes="first invoice",
     )
     wire_invoice = Invoice(
         id="inv-002",
         status="paid",
-        items=[
+        items=ListRef[LineItem]([
             LineItem(
                 sku="sdk-enterprise",
                 quantity=1,
                 unit_price=250,
-                tags=["sdk", "enterprise"],
-                attributes={"language": "python", "term": "annual"},
+                tags=ListRef[str](["sdk", "enterprise"]),
+                attributes=MapRef[str, str]({"language": "python", "term": "annual"}),
             )
-        ],
+        ]),
         payment=WirePayment(
             bank_name="Boundary Bank",
             routing_code="110000000",
@@ -59,25 +59,25 @@ def make_profile():
         owner=ProfileOwner(
             name="Ada Lovelace",
             primary_contact=email,
-            backup_contacts=[phone],
+            backup_contacts=ListRef[ContactMethod]([phone]),
         ),
-        addresses=[home, office],
-        invoices=[invoice, wire_invoice],
-        audit_trail=[
+        addresses=ListRef[PostalAddress]([home, office]),
+        invoices=ListRef[Invoice]([invoice, wire_invoice]),
+        audit_trail=ListRef[AuditEvent]([
             AuditEvent(
                 actor="system",
                 action="created",
-                context={"source": "fixture"},
+                context=MapRef[str, str]({"source": "fixture"}),
             ),
             AuditEvent(
                 actor="reviewer",
                 action="approved",
-                context={"level": "2", "region": "us"},
+                context=MapRef[str, str]({"level": "2", "region": "us"}),
             ),
-        ],
-        metadata={"cohort": "beta", "owner_kind": "internal"},
+        ]),
+        metadata=MapRef[str, str]({"cohort": "beta", "owner_kind": "internal"}),
         featured=invoice,
-        flags=[7, "manual-review", True],
+        flags=ListRef[int | str | bool]([7, "manual-review", True]),
     )
 
     return profile
