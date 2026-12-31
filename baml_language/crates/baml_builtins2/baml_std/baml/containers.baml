@@ -302,11 +302,12 @@ class Array<T> {
     /// xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws never { a.cmp(b) })
     /// ```
     function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
-        let n = self.length();
-        if (n <= 1) {
+        if (self.length() <= 1) {
             return self;
         }
-        let source = self.slice(0, n);
+        let source = self.slice(0, self.length());
+        // Another task may have shrunk `self` before the copy.
+        let n = source.length();
         let merged: T[] = [];
         let width = 1;
         while (width < n) {
@@ -350,12 +351,7 @@ class Array<T> {
             merged.clear();
             width *= 2;
         }
-        self.clear();
-        let i = 0;
-        while (i < n) {
-            self.push(source[i]);
-            i += 1;
-        }
+        self._replace_all(source);
         self
     }
 
@@ -392,11 +388,21 @@ class Array<T> {
             a.0.cmp(b.0)
         });
         // Write back only after every key and comparison succeeds.
-        self.clear();
+        let sorted: T[] = [];
         for (let pair in decorated) {
-            self.push(pair.1);
+            sorted.push(pair.1);
         }
+        self._replace_all(sorted);
         return self;
+    }
+
+    /// Replaces the whole contents with `items` in one step, so a task that sorts
+    /// or reads the same array never sees it partly written.
+    function _replace_all(self, items: T[]) -> void throws never {
+        // The count is clamped to the length at the moment of the write.
+        self.splice(0, 9223372036854775807, items) catch (_) {
+            _ => null,
+        };
     }
 
     /// Returns the elements from `start` (inclusive) to `end` (exclusive).

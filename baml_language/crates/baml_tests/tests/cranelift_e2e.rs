@@ -5060,3 +5060,39 @@ function main_test() -> string {
         "Paint { shade: Dark } Paint { shade: Dark }"
     );
 }
+
+/// Tasks that sort one array at the same time neither lose nor repeat elements.
+#[test]
+fn e2e_concurrent_sorts_keep_every_element() {
+    let source = r#"
+function by(a: int[]) -> null {
+    a.sort_by((x: int, y: int) -> baml.ops.Ordering throws never { x.cmp(y) });
+    null
+}
+function by_key(a: int[]) -> null {
+    a.sort_by_key((x: int) -> int throws never { x });
+    null
+}
+function broken_rounds(sort: (int[]) -> null) -> int {
+    let expected = baml.Array.generate(500, (i: int) -> int { i });
+    let broken = 0;
+    for (let round = 0; round < 100; round += 1) {
+        let a = baml.Array.generate(500, (i: int) -> int { 499 - i });
+        await baml.future.all([spawn { sort(a) }, spawn { sort(a) }]);
+        if (a != expected) { broken += 1; }
+    }
+    broken
+}
+function main_test() -> string {
+    // What a comparator does to the array is discarded.
+    let grown = [3, 1, 2];
+    grown.sort_by((x: int, y: int) -> baml.ops.Ordering throws never { grown.push(9); x.cmp(y) });
+    `${broken_rounds(by)} ${broken_rounds(by_key)} ${grown}`
+}
+"#;
+    let envs = [("BAML_WORKERS", "4")];
+    assert_eq!(
+        compile_and_run_single(source, "main_test", &[], &envs, O2),
+        "0 0 [1, 2, 3]"
+    );
+}

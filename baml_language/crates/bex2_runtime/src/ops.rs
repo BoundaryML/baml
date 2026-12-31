@@ -2070,8 +2070,10 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
 
     let out = w.alloc_array_val(slice_len, elem_ty);
     if slice_len > 0 {
-        let src_arr = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
-        let dst_arr = value_as_raw_ptr(out).cast::<ArrayObject>();
+        // `splice`, `shift` and others move elements in place, so the copy needs the lock.
+        let r_out = w.push_root(out);
+        let src_arr = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
+        let dst_arr = value_as_raw_ptr(w.get_root(r_out)).cast::<ArrayObject>();
         let (cur_len, src_st) = unsafe { snapshot_array_len_and_storage(src_arr) };
         let actual_len = cur_len.saturating_sub(s).min(slice_len);
         let dst_st = unsafe { (*dst_arr).ptr };
@@ -2087,6 +2089,10 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
                 publish_array_len_and_storage(w, dst_arr, actual_len, dst_st);
             }
         }
+        unsafe { unlock_container(src_arr) };
+        let out = w.get_root(r_out);
+        w.pop_roots_to(mark);
+        return out;
     }
 
     w.pop_roots_to(mark);
