@@ -32,8 +32,10 @@ use bex2_heap_types::{
 };
 
 use crate::{
-    dynamic::RegisterScionParams, runtime_compile::CompileDiagnostic,
-    runtime_symbols::runtime_symbol_address, static_materialize::MaterializedProgram,
+    dynamic::{ScionEntry, ScionIds},
+    runtime_compile::CompileDiagnostic,
+    runtime_symbols::runtime_symbol_address,
+    static_materialize::MaterializedProgram,
     type_build::build_ty_template,
 };
 
@@ -127,7 +129,6 @@ pub struct PreparedScion {
     arena: Option<ThinPtr<PackageArena>>,
     packages: Vec<ThinPtr<PackageObject>>,
     tag_base: u64,
-    own_tags: u32,
     global_base: u32,
     own_globals: u32,
     runtime: Option<Arc<Runtime>>,
@@ -157,54 +158,8 @@ impl Drop for PreparedScion {
         if let Some(arena) = self.arena.take() {
             // SAFETY: uncommitted arena has no external references registered yet.
             unsafe { PackageArena::release(arena) };
-            let _rt = self.runtime.take();
-            if !self.host_ptr.is_null() {
-                // Release reservations against the exact host that allocated them,
-                // even if `Runtime::set_static_program` was cleared or replaced.
-                let host: &MaterializedProgram = unsafe { &*self.host_ptr };
-                host.dynamic_packages()
-                    .release_uncommitted_scion_reservations(
-                        self.package_id,
-                        self.tag_base,
-                        self.own_tags,
-                        self.type_base,
-                        self.type_end,
-                        self.global_base,
-                        self.own_globals,
-                    );
-            }
         }
         self.wasm_resource = None;
-    }
-}
-
-struct UncommittedScionGuard<'a> {
-    host: &'a MaterializedProgram,
-    package_id: u32,
-    tag_base: u64,
-    own_tags: u32,
-    type_base: u32,
-    type_end: u32,
-    global_base: u32,
-    own_globals: u32,
-    active: bool,
-}
-
-impl Drop for UncommittedScionGuard<'_> {
-    fn drop(&mut self) {
-        if self.active {
-            self.host
-                .dynamic_packages()
-                .release_uncommitted_scion_reservations(
-                    self.package_id,
-                    self.tag_base,
-                    self.own_tags,
-                    self.type_base,
-                    self.type_end,
-                    self.global_base,
-                    self.own_globals,
-                );
-        }
     }
 }
 
@@ -319,7 +274,12 @@ pub unsafe fn prepare_scion(
     let current_globals_len = worker.runtime().globals_len();
     let current_globals_u32 =
         u32::try_from(current_globals_len).map_err(|_| GraftError::InvalidExtents)?;
-    let (package_id, tag_base, type_base, global_base) = host
+    let ScionIds {
+        package_id,
+        tag_base,
+        type_base,
+        global_base,
+    } = host
         .dynamic_packages()
         .alloc_scion_ids(
             host,
@@ -332,18 +292,6 @@ pub unsafe fn prepare_scion(
     let type_end = type_base
         .checked_add(type_count)
         .ok_or(GraftError::InvalidExtents)?;
-    let mut reservations_guard = UncommittedScionGuard {
-        host,
-        package_id,
-        tag_base,
-        own_tags: contents.own_tags,
-        type_base,
-        type_end,
-        global_base,
-        own_globals: scion.own_globals,
-        active: true,
-    };
-
     let drop_nodes = contents
         .fixups
         .iter()
@@ -639,13 +587,11 @@ pub unsafe fn prepare_scion(
         .map(CompileDiagnostic::from)
         .collect::<Vec<_>>()
         .into_boxed_slice();
-    reservations_guard.active = false;
     Ok(PreparedScion {
         package_id,
         arena: Some(arena),
         packages,
         tag_base,
-        own_tags: contents.own_tags,
         global_base,
         own_globals: scion.own_globals,
         runtime: Some(Arc::clone(worker.runtime())),
@@ -745,24 +691,24 @@ pub unsafe fn commit_prepared_scion(
     let diagnostics = std::mem::replace(&mut prepared.diagnostics, Box::new([]));
     let wasm_resource = prepared.wasm_resource.take();
 
-    host.dynamic_packages().register_scion(
-        host,
-        RegisterScionParams {
+    let registry = host.dynamic_packages();
+    registry.register_scion(
+        ScionEntry {
             package_id: prepared.package_id,
+            package: packages[0],
             arena,
-            packages: packages.clone(),
-            tag_base: prepared.tag_base,
-            own_tags: prepared.own_tags,
             type_base: prepared.type_base,
             type_end: prepared.type_end,
             type_templates: templates,
-            interface_assoc_names,
-            interface_requires,
             diagnostics,
             resources: wasm_resource,
-            staged,
         },
+        interface_assoc_names,
+        interface_requires,
     );
+    if !staged {
+        registry.publish_package(prepared.package_id, packages[0]);
+    }
 
     Ok(GraftedScion {
         package_id: prepared.package_id,
@@ -778,7 +724,7 @@ pub unsafe fn commit_prepared_scion(
 ///
 /// When `staged` is `true`, the new package is hidden from `loaded_packages()`
 /// until the caller calls `program.dynamic_packages().publish_package(package_id, pkg)`
-/// (or undoes registration on `$init` failure via `rollback_package(package_id)`).
+/// (which it does not do if `$init` fails).
 ///
 /// # Safety
 /// Combines the safety requirements of [`prepare_scion`] and

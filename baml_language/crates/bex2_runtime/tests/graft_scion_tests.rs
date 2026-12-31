@@ -297,7 +297,9 @@ fn host_arch() -> ScionArch {
     }
 }
 
-fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
+/// `foreign_target` implements the host's `Describe` for the host's `Target`
+/// rather than for the scion's `DynWidget`, which the compiler rejects (E0139).
+fn build_cross_package_scion(code: ScionCode, host_app_edge: &str, foreign_target: bool) -> Scion {
     let mut arena = ArenaDefinition::<Infallible, HostSymbol>::default();
 
     let dependencies = vec![
@@ -497,7 +499,11 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
     let (pkg_ptr, cls_ptr, fn_ptr) = (pkg_place.pointer(), cls_place.pointer(), fn_place.pointer());
 
     let target_ty = arena.type_desc(TypeDesc::Class {
-        class: Symbol::External(host_target_sym),
+        class: if foreign_target {
+            Symbol::External(host_target_sym)
+        } else {
+            Symbol::Defined(cls_ptr.allocation())
+        },
         type_args: vec![],
     });
 
@@ -631,7 +637,7 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
 }
 
 #[test]
-fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
+fn graft_scion_resolves_cross_namespace_diamond_transitive() {
     let mut host = setup_host();
 
     let scion = build_cross_package_scion(
@@ -640,6 +646,7 @@ fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
             stack_maps: vec![],
         },
         "app",
+        false,
     );
     let encoded = borsh::to_vec(&scion).unwrap();
     let decoded: Scion = borsh::from_slice(&encoded).unwrap();
@@ -716,34 +723,40 @@ fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
     );
     assert_ne!(read_u64(80), 0);
 
+    let (_, dyn_widget) = class_entries(dyn_pkg)[0];
     let target_val = unsafe {
         let mut out = Value::NULL;
         bex2_runtime::alloc_abi::baml_rt_alloc_instance(
             ptr::from_mut(&mut *host.worker).cast(),
-            host.host_target_class.addr().as_ptr().cast(),
+            dyn_widget.addr().as_ptr().cast(),
             &raw mut out,
         );
         out
     };
     let rule =
         unsafe { resolve_interface_rule(&host.worker, target_val, host.host_describe_iface) }
-            .expect("grafted rule for host interface Describe on Target should resolve");
+            .expect("grafted rule for host interface Describe on DynWidget should resolve");
     assert_eq!(unsafe { (&*rule).owner }, dyn_pkg);
     assert_eq!(unsafe { (&*rule).interface_type_tag.raw() }, 203);
+}
 
-    let prog = unsafe {
-        &*host
-            .worker
-            .runtime()
-            .static_program()
-            .cast::<MaterializedProgram>()
-    };
-    prog.dynamic_packages().rollback_package(grafted.package_id);
-    assert!(
-        unsafe { resolve_interface_rule(&host.worker, target_val, host.host_describe_iface) }
-            .is_none(),
-        "rollback must remove dynamic rule targeting preexisting host class"
+#[test]
+#[should_panic(expected = "E0139")]
+fn graft_scion_refuses_a_rule_that_breaks_the_orphan_rule() {
+    let mut host = setup_host();
+    let scion = build_cross_package_scion(
+        ScionCode::Native {
+            arch: host_arch(),
+            stack_maps: vec![],
+        },
+        "app",
+        true,
     );
+    let mounts = vec![
+        ("mid".to_owned(), unsafe { host.mid_pkg.cast::<Object>() }),
+        ("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() }),
+    ];
+    let _ = unsafe { graft_scion(&mut host.worker, &scion, &mounts, true, None) };
 }
 
 type WasmCallLog = Arc<Mutex<Vec<(u32, u32, u32, u32, Vec<u8>)>>>;
@@ -823,7 +836,7 @@ fn graft_scion_wasm_rejects_u32_overflow_bases() {
 }
 
 #[test]
-fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
+fn prepare_scion_wasm_reserves_table_and_can_be_dropped() {
     let mut host = setup_host();
 
     let scion = build_cross_package_scion(
@@ -833,6 +846,7 @@ fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
             site_table: vec![],
         },
         "app",
+        false,
     );
     let direct_mounts = vec![
         ("mid".to_owned(), unsafe { host.mid_pkg.cast::<Object>() }),
@@ -845,6 +859,7 @@ fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
         Ok((500u32, 900u32, Box::new(()) as Box<dyn Any + Send + Sync>))
     };
 
+    // Prepare and drop without committing: `Runtime::globals` must not have grown.
     let dropped_prepared = unsafe {
         prepare_scion(
             &mut host.worker,
@@ -866,6 +881,7 @@ fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
     );
     drop(dropped_prepared);
 
+    // The next graft gets ids of its own.
     let prepared = unsafe {
         prepare_scion(
             &mut host.worker,
@@ -878,10 +894,10 @@ fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
     let grafted = unsafe { commit_prepared_scion(&mut host.worker, prepared, false) }
         .expect("commit_prepared_scion succeeds");
     assert_eq!(grafted.packages.len(), 1);
-    assert_eq!(grafted.global_base as usize, initial_globals_len);
+    assert_eq!(grafted.global_base as usize, initial_globals_len + 1);
     assert_eq!(
         host.worker.runtime().globals_raw_parts().1,
-        initial_globals_len + 1
+        initial_globals_len + 2
     );
 }
 
@@ -894,6 +910,7 @@ fn graft_scion_rejects_mismatched_runtime_abi() {
             stack_maps: vec![],
         },
         "app",
+        false,
     );
     let mut abi_bytes = borsh::to_vec(&scion.runtime_abi).unwrap();
     abi_bytes[0] ^= 0xff;
@@ -1397,7 +1414,7 @@ fn graft_scion_rejects_a_dependency_that_is_not_mounted() {
 }
 
 #[test]
-fn staged_graft_is_hidden_until_published_and_rollback_keeps_lexical_lookup() {
+fn staged_graft_is_hidden_until_published_and_keeps_lexical_lookup() {
     let mut host = setup_host();
     let app_mount = vec![("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() })];
     let w = &mut *host.worker;
@@ -1416,15 +1433,6 @@ fn staged_graft_is_hidden_until_published_and_rollback_keeps_lexical_lookup() {
     .expect("staged graft");
     let failed_pkg = failed.packages[0];
     assert!(registry.loaded_packages().is_empty());
-    assert_eq!(registry.package(failed.package_id), None);
-    assert_eq!(
-        prog.package_by_runtime_id(failed.package_id),
-        Some(failed_pkg)
-    );
-
-    registry.rollback_package(failed.package_id);
-    assert!(registry.loaded_packages().is_empty());
-    assert_eq!(registry.package(failed.package_id), None);
     assert_eq!(
         prog.package_by_runtime_id(failed.package_id),
         Some(failed_pkg)
@@ -1441,10 +1449,8 @@ fn staged_graft_is_hidden_until_published_and_rollback_keeps_lexical_lookup() {
     }
     .expect("second staged graft");
     assert_ne!(ok.package_id, failed.package_id);
-    assert_eq!(registry.package(ok.package_id), None);
     assert!(registry.loaded_packages().is_empty());
     registry.publish_package(ok.package_id, ok.packages[0]);
-    assert_eq!(registry.package(ok.package_id), Some(ok.packages[0]));
     assert_eq!(
         registry.loaded_packages(),
         vec![(ok.package_id, ok.packages[0])]

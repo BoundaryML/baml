@@ -1097,10 +1097,15 @@ pub(crate) fn as_type_alias_ref<'a>(head: TypeHead) -> Option<&'a TypeAliasObjec
     Some(unsafe { &*ptr })
 }
 
-fn read_dynamic_rules(iface_ptr: ThinPtr<InterfaceObject>) -> Option<Vec<ThinPtr<ImplRuleObject>>> {
+/// The rules that packages loaded at run time added to an interface. A table
+/// does not change and outlives the resolution that reads it.
+fn read_dynamic_rules<'a>(
+    iface_ptr: ThinPtr<InterfaceObject>,
+) -> Option<&'a [ThinPtr<ImplRuleObject>]> {
     let iface_ref = unsafe { iface_ptr.as_ref() };
     let table_ptr = iface_ref.dynamic_rules().load()?;
-    Some(unsafe { table_ptr.as_ref() }.rules().to_vec())
+    let rules: *const [_] = unsafe { table_ptr.as_ref() }.rules();
+    Some(unsafe { &*rules })
 }
 
 fn template_slots_available(ty: &TyTemplate<TypeHead>, present: &[bool]) -> bool {

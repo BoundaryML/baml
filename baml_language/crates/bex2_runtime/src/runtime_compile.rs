@@ -1099,25 +1099,12 @@ struct Shared {
     init_done: bool,
     cancelled: bool,
     waker: Option<usize>,
-    /// Cleanup metadata captured when `Phase::Initializing` starts so a dropped
-    /// `_finish` future cancels `$init` and rolls back the staged package.
-    cleanup_program: Option<usize>,
-    cleanup_pkg_id: u32,
+    /// Set when `Phase::Initializing` starts, so that a dropped `_finish` future
+    /// cancels `$init`.
     init_cleanup: InitCleanup,
 }
 
 impl Shared {
-    fn run_cancel_cleanup(&mut self) {
-        self.init_cleanup.cancel();
-        if let Some(prog_addr) = self.cleanup_program.take() {
-            // SAFETY: `static_program` lives for the runtime's lifetime.
-            let prog =
-                unsafe { &*(prog_addr as *const crate::static_materialize::MaterializedProgram) };
-            prog.dynamic_packages()
-                .rollback_package(self.cleanup_pkg_id);
-        }
-    }
-
     fn wake(&mut self) {
         if let Some(w) = self.waker.take() {
             unsafe { baml_native_rt_waker_wake(w as *const c_void) };
@@ -1216,7 +1203,7 @@ unsafe extern "C" fn finish_drop(fut: *mut c_void) {
             Phase::Initializing(_) => {
                 let mut s = lock(&op.shared);
                 s.cancelled = true;
-                s.run_cancel_cleanup();
+                s.init_cleanup.cancel();
             }
             Phase::Start | Phase::Settled | Phase::Done => {}
         }
@@ -1274,55 +1261,28 @@ fn commit_and_start_init(
     op.package_id = grafted.package_id;
 
     match init {
-        Some(init_fn) => {
-            {
-                let mut s = lock(&op.shared);
-                s.cleanup_program = program_of(w).map(|p| std::ptr::from_ref(p) as usize);
-                s.cleanup_pkg_id = grafted.package_id;
+        Some(init_fn) => match unsafe { spawn_init(w, init_fn, &op.shared, waker) } {
+            SpawnInitResult::Spawned(id) => {
+                op.phase = Phase::Initializing(id);
+                Ok(())
             }
-            match unsafe { spawn_init(w, init_fn, &op.shared, waker) } {
-                SpawnInitResult::Spawned(id) => {
-                    op.phase = Phase::Initializing(id);
-                    Ok(())
-                }
-                SpawnInitResult::Unsupported => {
-                    {
-                        let mut s = lock(&op.shared);
-                        s.cleanup_program = None;
-                    }
-                    if let Some(program) = program_of(w) {
-                        program
-                            .dynamic_packages()
-                            .rollback_package(grafted.package_id);
-                        w.ext.virtual_cache.clear();
-                    }
+            SpawnInitResult::Unsupported => {
+                throw_user_panic(
+                    w,
+                    "reflect.Package._finish: running package init needs an active scheduler",
+                );
+                Err(NATIVE_ASYNC_THREW)
+            }
+            SpawnInitResult::ExceptionThrown => {
+                if !w.has_exception() {
                     throw_user_panic(
                         w,
-                        "reflect.Package._finish: running package init needs an active scheduler",
+                        "reflect.Package._finish: failed to spawn package initializer",
                     );
-                    Err(NATIVE_ASYNC_THREW)
                 }
-                SpawnInitResult::ExceptionThrown => {
-                    {
-                        let mut s = lock(&op.shared);
-                        s.cleanup_program = None;
-                    }
-                    if let Some(program) = program_of(w) {
-                        program
-                            .dynamic_packages()
-                            .rollback_package(grafted.package_id);
-                        w.ext.virtual_cache.clear();
-                    }
-                    if !w.has_exception() {
-                        throw_user_panic(
-                            w,
-                            "reflect.Package._finish: failed to spawn package initializer",
-                        );
-                    }
-                    Err(NATIVE_ASYNC_THREW)
-                }
+                Err(NATIVE_ASYNC_THREW)
             }
-        }
+        },
         None => {
             op.phase = Phase::Done;
             Ok(())
@@ -1481,19 +1441,11 @@ unsafe extern "C" fn finish_poll(
                 match take_init_outcome(w, id) {
                     InitOutcome::Pending => return NATIVE_ASYNC_WAIT,
                     InitOutcome::Threw(value, context) => {
-                        if let Some(program) = program_of(w) {
-                            program.dynamic_packages().rollback_package(op.package_id);
-                            w.ext.virtual_cache.clear();
-                        }
                         op.phase = Phase::Done;
                         w.rethrow_exception(value, context);
                         return NATIVE_ASYNC_THREW;
                     }
                     InitOutcome::Cancelled => {
-                        if let Some(program) = program_of(w) {
-                            program.dynamic_packages().rollback_package(op.package_id);
-                            w.ext.virtual_cache.clear();
-                        }
                         op.phase = Phase::Done;
                         let (exc, ctx) = w.build_panic_with_cause(
                             bex2_abi::RtPanic::Cancelled("task cancelled"),
@@ -1503,10 +1455,6 @@ unsafe extern "C" fn finish_poll(
                         return NATIVE_ASYNC_THREW;
                     }
                     InitOutcome::Failed => {
-                        if let Some(program) = program_of(w) {
-                            program.dynamic_packages().rollback_package(op.package_id);
-                            w.ext.virtual_cache.clear();
-                        }
                         op.phase = Phase::Done;
                         if !w.has_exception() {
                             throw_user_panic(
@@ -1606,7 +1554,7 @@ mod init_driver {
             let mut s = lock(&shared_cb);
             s.init_done = true;
             if s.cancelled {
-                s.run_cancel_cleanup();
+                s.init_cleanup.cancel();
             } else {
                 s.wake();
             }
@@ -1624,7 +1572,7 @@ mod init_driver {
             let mut s = lock(shared);
             s.init_cleanup.init_id = Some(id);
             if s.cancelled && s.init_done {
-                s.run_cancel_cleanup();
+                s.init_cleanup.cancel();
             }
         }
         SpawnInitResult::Spawned(id)
@@ -1700,7 +1648,7 @@ mod init_driver {
             let mut s = lock(&shared_cb);
             s.init_done = true;
             if s.cancelled {
-                s.run_cancel_cleanup();
+                s.init_cleanup.cancel();
             } else {
                 s.wake();
             }
@@ -1718,7 +1666,7 @@ mod init_driver {
             s.init_cleanup.pin_id = Some(pin_id);
             s.init_cleanup.task_handle = task_handle;
             if s.cancelled && s.init_done {
-                s.run_cancel_cleanup();
+                s.init_cleanup.cancel();
             }
         }
         SpawnInitResult::Spawned(pin_id)

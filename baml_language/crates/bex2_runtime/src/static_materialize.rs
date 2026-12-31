@@ -356,11 +356,35 @@ impl MaterializedProgram {
     /// or one registered at run time (including a staged package executing
     /// `$init` for lexical `reflect.Package.current()`).
     pub fn package_by_runtime_id(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
-        self.dynamic.package_by_runtime_id(id, &self.packages)
+        self.packages
+            .get(id as usize)
+            .copied()
+            .or_else(|| self.dynamic.package_by_runtime_id(id))
     }
 
     pub fn runtime_id_of_package(&self, pkg: ThinPtr<PackageObject>) -> Option<u32> {
-        self.dynamic.runtime_id_of_package(pkg, &self.packages)
+        match self.packages.iter().position(|&p| p == pkg) {
+            Some(idx) => u32::try_from(idx).ok(),
+            None => self.dynamic.runtime_id_of_package(pkg),
+        }
+    }
+
+    /// The largest type tag of a declaration of this program.
+    pub(crate) fn max_type_tag(&self) -> u64 {
+        let classes = self
+            .classes
+            .iter()
+            .map(|c| unsafe { c.as_ref() }.type_tag().raw());
+        let enums = self
+            .enums
+            .iter()
+            .map(|e| unsafe { e.as_ref() }.type_tag().raw());
+        let interfaces = self.interfaces.iter();
+        let interfaces = interfaces.map(|i| unsafe { i.as_ref() }.type_tag().raw());
+        let aliases = self.type_aliases.iter();
+        let aliases = aliases.map(|a| unsafe { a.as_ref() }.type_tag.raw());
+        let tags = classes.chain(enums).chain(interfaces).chain(aliases);
+        tags.max().unwrap_or(100)
     }
 
     pub fn dynamic_packages(&self) -> &crate::dynamic::Registry {
