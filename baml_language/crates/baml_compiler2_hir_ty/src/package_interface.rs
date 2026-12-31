@@ -1,7 +1,7 @@
 //! Package interfaces: what a package exports, and how it is stored and read back.
 //!
 //! `PackageInterface` is a fully-resolved typed summary of everything a package
-//! exports — classes, enums, type aliases and functions.
+//! exports — classes, enums, type aliases, functions, and values.
 //! Dependent packages consume this instead of reaching into raw `ItemTree` /
 //! `TypeExpr` data.
 
@@ -22,6 +22,7 @@ use baml_compiler2_hir::{
 };
 use baml_type::{
     DeclName, FunctionParamTy, Interface, ParamTy, Ty, WireName,
+    interned::ClosedTy,
     wire::{Dependencies, Digest},
 };
 use indexmap::IndexMap;
@@ -58,20 +59,6 @@ pub enum ResolvedValue<'db> {
     Source(Definition<'db>),
     External(ExternFunctionLoc<'db>),
     ExternalLet(ExternLetLoc<'db>),
-}
-
-/// Whether an exported function declares a `self` receiver, and is therefore
-/// an instance method rather than a static one.
-///
-/// The receiver is an ordinary first parameter named `self` (there is no
-/// separate receiver slot), so this is the whole test — the row-side twin of
-/// [`crate::callable::callable_takes_self`], for readers holding a row.
-pub fn exported_takes_self(function: &ExportedFunction) -> bool {
-    function
-        .params
-        .first()
-        .and_then(|param| param.name.as_ref())
-        .is_some_and(|name| name.as_str() == "self")
 }
 
 /// The type row `root` exports at `namespace.item`: its own row, or — for
@@ -1230,40 +1217,13 @@ pub(crate) fn plain_bounds(
         .collect()
 }
 
-/// Reduce GROUND associated-type projections in a type MIR records:
-/// `(IntDecoder as Decoder<..>).Output` IS `int` once the impl is known. Symbolic
-/// bases (rigid vars) stay - a signature over `T` keeps `T.Item`.
-///
-/// Unlike `crate::impls::reduce_ground_projections_plain`, this keeps every
-/// alias as written, its arguments included, and keeps a projection over a
-/// type variable even when the projection's own interface pins the member.
-pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel: u32) -> Ty {
-    use baml_type::normalize::{ProjectionStep, TypeContext as _};
-    match ty {
-        Ty::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => {
-            let base = reduce_ground_projections(db, base, fuel);
-            if fuel > 0 && !baml_type_runtime::contains_typevar(&base) {
-                let facts = crate::facts::Facts::judging(db, FxHashMap::default());
-                if let ProjectionStep::Reduced(reduced) =
-                    facts.project(&base, interface, member, fuel)
-                {
-                    return reduce_ground_projections(db, &reduced, fuel - 1);
-                }
-            }
-            Ty::AssociatedTypeProjection {
-                base: Box::new(base),
-                interface: Box::new(
-                    interface.map_tys(|ty| reduce_ground_projections(db, ty, fuel)),
-                ),
-                member: member.clone(),
-            }
-        }
-        _ => ty.map_children(&mut |child| reduce_ground_projections(db, child, fuel)),
-    }
+/// Reduce associated-type projections in a type MIR records:
+/// `(IntDecoder as Decoder<..>).Output` IS `int` once the impl is known. A
+/// signature over `T` keeps `T.Item`, about which nothing is known here, and
+/// every alias stays as written, its arguments included.
+pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
+    let facts = crate::facts::Facts::judging(db, FxHashMap::default());
+    crate::impls::reduce_written_projections(&facts, &ClosedTy::from_plain(ty)).to_plain()
 }
 
 fn map_function_origin(
@@ -1284,8 +1244,7 @@ fn map_function_origin(
 
 /// Assemble an [`ExportedFunction`] from `function_signature` (the one
 /// signature road; `Self`, projections, and bounds resolve exactly as the
-/// type provider sees them) plus the effective-throws oracle
-/// (`callable_throws`). The one place the two facts are paired.
+/// type provider sees them).
 fn exported_function<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
@@ -1306,16 +1265,6 @@ fn exported_function<'db>(
             ..param.clone()
         })
         .collect();
-    let is_required_iface_method =
-        baml_compiler2_hir::item_data::is_required_interface_method(db, func_loc);
-    let callable_throws = if is_required_iface_method {
-        // Total: an interface contract is written or REJECTED to the
-        // error sentinel (already diagnosed as E0170) - never inferred,
-        // so no body run and no Unknown stand-in.
-        reduce(&sig.throws)
-    } else {
-        reduce(&crate::callable::callable_throws(db, func_loc).0)
-    };
     let inline = (func_data.is_inline
         && crate::inline_analysis::inline_target_violation(db, func_loc).is_none())
     .then(|| baml_bcu::ExportedInline {
@@ -1330,7 +1279,8 @@ fn exported_function<'db>(
         docstring: func_data.docstring.clone(),
         params,
         return_type: reduce(&own.return_type),
-        callable_throws,
+        // The written clause, or what the body throws where it is open.
+        callable_throws: reduce(&sig.throws),
         generic_param_bounds: plain_bounds(&own.generic_params, &all_bounds),
         generic_params: own.generic_params.clone(),
         builtin_kind: own.builtin_kind,
@@ -1469,17 +1419,6 @@ fn lower_interface_export<'db>(
     debug_assert_eq!(self_param, ParamTy::new(0, Name::new("Self")));
     let generic_params = crate::lower::interface_declared_params(db, interface_loc);
     let bounds = crate::lower::interface_scope_bounds(db, interface_loc);
-    let ctx = crate::lower::lower_ctx_for_file(db, interface_loc.file(db))
-        .with_frame(frame)
-        .with_bounds(bounds.clone());
-    let constraint = |id| {
-        crate::lower::reject_holes(&ctx.lower_type_ref_at(
-            &data.type_refs,
-            id,
-            crate::lower::TypePosition::ConstraintHead,
-        ))
-        .as_interface()
-    };
 
     let self_ty = Ty::TypeVar(self_param.clone());
     let mut requires: Vec<Interface> = Vec::new();
@@ -1501,7 +1440,9 @@ fn lower_interface_export<'db>(
         .iter()
         .map(|assoc| ExportedAssociatedType {
             name: assoc.name.clone(),
-            bound: assoc.bound.and_then(constraint),
+            bound: crate::lower::interface_assoc_bound(db, interface_loc, assoc.name.clone())
+                .as_ref()
+                .and_then(Ty::as_interface),
             default: crate::interfaces::interface_associated_type_default(
                 db,
                 interface_loc,
@@ -1782,7 +1723,7 @@ fn fold_package_interface(
     }
 }
 
-// ── Throw sets (the runtime's per-function throw metadata) ─────────────────
+// ── Throw facts (the runtime's per-function throw metadata) ────────────────
 
 /// Decompose a throws surface into its leaf facts (union members flattened,
 /// `never` dropped - the empty set IS `never`).

@@ -19,9 +19,8 @@ use baml_compiler2_hir_ty::{
     lower::{lower_ctx_for_file, reject_holes},
     package_interface::{
         BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedType, ExportedValue,
-        PackageInterface, ReExport, ResolvedValue, export_interface, exported_takes_self,
-        import_interface, interface_digest, package_interface, reduce_ground_projections,
-        runtime_throw_facts,
+        PackageInterface, ReExport, ResolvedValue, export_interface, import_interface,
+        interface_digest, package_interface, reduce_ground_projections, runtime_throw_facts,
     },
     render::Viewpoint,
 };
@@ -1213,8 +1212,9 @@ fn mounted_witnesses_members_defaults_and_symbolic_calls_type_check_source_less(
             db,
             baml_compiler2_hir::body::BodyOwnerId::Function(function),
         );
-        let body = baml_compiler2_hir::body::function_body(db, function);
-        let baml_compiler2_hir::body::FunctionBody::Expr(body) = body.as_ref() else {
+        let baml_compiler2_hir::body::FunctionBody::Expr(body) =
+            baml_compiler2_hir::body::function_body(db, function)
+        else {
             panic!("inspect has an expression body")
         };
         let root = body.root_expr.expect("inspect root expression");
@@ -2327,7 +2327,7 @@ fn extern_signature_is_the_source_signature_after_export_reduction() {
         let Some(loc) = loc else { continue };
         let source = function_signature_ty(&db, function);
         let exported = extern_signature_ty(&db, loc);
-        let reduce = |ty: &baml_type::Ty| reduce_ground_projections(&db, ty, 8);
+        let reduce = |ty: &baml_type::Ty| reduce_ground_projections(&db, ty);
         assert_eq!(source.params.len(), exported.params.len());
         for (from_source, from_row) in source.params.iter().zip(&exported.params) {
             assert_eq!(from_source.name, from_row.name);
@@ -2347,7 +2347,7 @@ fn extern_signature_is_the_source_signature_after_export_reduction() {
 }
 
 #[test]
-fn callable_takes_self_agrees_across_lanes_and_with_the_export_predicate() {
+fn callable_takes_self_agrees_across_lanes() {
     let (db, file) = library_db_and_file();
     let app = app_root(&db);
     let (mut seen_instance, mut seen_static) = (false, false);
@@ -2360,10 +2360,6 @@ fn callable_takes_self_agrees_across_lanes_and_with_the_export_predicate() {
         let takes_self = callable_takes_self(&db, DeclRef::Source(function));
         assert_eq!(takes_self, declared);
         assert_eq!(takes_self, callable_takes_self(&db, DeclRef::External(loc)));
-        assert_eq!(
-            takes_self,
-            exported_takes_self(extern_function_row(&db, loc))
-        );
         if takes_self {
             seen_instance = true;
         } else {
@@ -2440,7 +2436,7 @@ fn view_world(reexports: &[(&str, ReExport<TypeName>)]) -> Result<ProjectDatabas
 /// and the declaration displays by its package's own name.
 #[test]
 fn a_re_export_through_a_shadowed_edge_is_not_a_source_spelling() {
-    use baml_compiler2_hir_ty::render::{Unspellable, Viewpoint};
+    use baml_compiler2_hir_ty::render::Viewpoint;
     let mut db = view_world(&[("Entry", ReExport::Type(wire_name("app", &[], "Entry")))])
         .expect("a faithful view mounts");
     db.file(
@@ -2453,10 +2449,7 @@ fn a_re_export_through_a_shadowed_edge_is_not_a_source_spelling() {
     let workspace = db.workspace_root().unwrap();
     let entry = DeclName::in_root(lib, Vec::new(), Name::new("Entry"));
     let viewpoint = Viewpoint::user_facing(&db, workspace);
-    assert_eq!(
-        viewpoint.source_path(&entry),
-        Err(Unspellable(entry.clone()))
-    );
+    assert_eq!(viewpoint.source_path(&entry), None);
     assert_eq!(viewpoint.path(&entry), "app.Entry");
 }
 
@@ -2496,7 +2489,7 @@ fn a_re_export_resolves_to_the_defining_declaration() {
     // re-export that reaches it.
     let viewpoint = Viewpoint::user_facing(&db, workspace);
     assert_eq!(viewpoint.path(&entry), "view.Entry");
-    assert_eq!(viewpoint.source_path(&entry).as_deref(), Ok("view.Entry"));
+    assert_eq!(viewpoint.source_path(&entry).as_deref(), Some("view.Entry"));
 
     // Source sees one type under both spellings.
     db.file(
@@ -2699,27 +2692,22 @@ function fail_or_int<T>(x: T, flag: bool) -> int throws int | T {
 }
 function apply(f: () -> int) -> int { f() }
 "#;
-    let file = db.file("main.baml", source);
+    db.file("main.baml", source);
     assert_no_diagnostic_errors(&db);
 
+    let root = db.workspace_root().expect("workspace root");
+    let items = baml_compiler2_hir::package::package_items(&db, root);
     let facts = |name: &str| {
-        let function = *baml_compiler2_hir::item_data::file_functions(&db, file)
-            .iter()
-            .find(|&&function| {
-                baml_compiler2_hir::item_data::function_data(&db, function)
-                    .name
-                    .as_str()
-                    == name
-            })
-            .unwrap_or_else(|| panic!("no function `{name}`"));
+        let Some(baml_compiler2_hir::contributions::Definition::Function(function)) =
+            items.lookup_value(&[], &Name::new(name))
+        else {
+            panic!("`{name}` is a function");
+        };
         runtime_throw_facts(&db, function)
     };
     let t_var = baml_type::Ty::TypeVar(ParamTy::new(0, Name::new("T")));
 
-    assert_eq!(
-        facts("fail").into_iter().collect::<Vec<_>>(),
-        vec![t_var.clone()]
-    );
+    assert_eq!(Vec::from_iter(facts("fail")), std::slice::from_ref(&t_var));
 
     let union_facts = facts("fail_or_int");
     assert!(union_facts.contains(&baml_type::Ty::Int) && union_facts.contains(&t_var));
@@ -2733,7 +2721,7 @@ function apply(f: () -> int) -> int { f() }
     let imported = import_interface(&db, root, &BcuMeta::decode_artifact(&bytes).unwrap()).unwrap();
     let fail = imported
         .lookup_function(&[], &Name::new("fail"))
-        .expect("fail is exported");
+        .expect("`fail` is exported");
     assert_eq!(fail.callable_throws, t_var);
 }
 

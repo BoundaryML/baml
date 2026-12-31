@@ -113,6 +113,7 @@ pub fn class_impls<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> Vec<Imp
 ///
 /// `None` for a free block, which has a for-type of its own and is found
 /// through it.
+#[salsa::tracked(returns(clone))]
 pub fn impl_enclosing_class<'db>(
     db: &'db dyn crate::Db,
     block: ImplLoc<'db>,

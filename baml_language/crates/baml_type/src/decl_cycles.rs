@@ -1,13 +1,10 @@
 //! Declaration cycles: the type aliases that name no type
-//! ([`find_invalid_alias_cycles`]) and the classes no value could inhabit
-//! ([`find_invalid_class_cycles`]), over the cycles of any graph ([`cycles`]).
+//! ([`find_invalid_alias_cycles`]), over the cycles of any graph ([`cycles`]).
 
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
 };
-
-use baml_base::Name;
 
 use crate::{DeclName, Ty};
 
@@ -208,163 +205,9 @@ impl<N: Clone + Eq + Hash + Ord> Tarjan<'_, N> {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// CLASS REQUIRED-FIELD CYCLE DETECTION
-// ═══════════════════════════════════════════════════════════════════════════
-//
-// Classes with required (non-optional, non-list, non-map) fields that form
-// a cycle are impossible to construct at runtime. We detect these using the
-// same Tarjan's SCC infrastructure.
-//
-// Unlike type alias cycles, there is no "structural guard" exemption —
-// every SCC found is unconditionally an error.
-
-/// A class cycle: the classes participating, in cycle order.
-pub struct ClassCycleInfo {
-    /// All class names in this cycle.
-    pub members: Vec<DeclName>,
-}
-
-impl ClassCycleInfo {
-    /// The cycle as a path, `A -> B -> A`, with each head spelled by `render`
-    /// (a compile-time head has no spelling of its own; the caller supplies
-    /// the viewpoint).
-    pub fn cycle_path(&self, render: impl Fn(&DeclName) -> String) -> String {
-        match self.members.as_slice() {
-            [only] => render(only),
-            members => members
-                .iter()
-                .chain(members.first())
-                .map(render)
-                .collect::<Vec<_>>()
-                .join(" -> "),
-        }
-    }
-}
-
-/// Find all classes that participate in unconstructable required-field cycles.
-///
-/// A "required" field is one that is NOT optional, NOT a list, and NOT a map.
-/// Optional/list/map fields can be null/empty, breaking the construction chain.
-///
-/// Returns a list of `ClassCycleInfo`, one per SCC found.
-pub fn find_invalid_class_cycles(
-    class_fields: &HashMap<DeclName, Vec<(Name, Ty)>>,
-    type_aliases: &HashMap<DeclName, Ty>,
-) -> Vec<ClassCycleInfo> {
-    let graph = build_class_graph(class_fields, type_aliases);
-    let sccs = cycles(&graph);
-
-    sccs.into_iter()
-        .map(|scc| ClassCycleInfo { members: scc })
-        .collect()
-}
-
-/// Build a dependency graph of classes based on required field types.
-fn build_class_graph(
-    class_fields: &HashMap<DeclName, Vec<(Name, Ty)>>,
-    type_aliases: &HashMap<DeclName, Ty>,
-) -> HashMap<DeclName, HashSet<DeclName>> {
-    let mut graph: HashMap<DeclName, HashSet<DeclName>> = HashMap::new();
-
-    // All classes must be in the graph (even if they have no required deps)
-    for class_name in class_fields.keys() {
-        graph.entry(class_name.clone()).or_default();
-    }
-
-    let mut walk = RequiredDeps {
-        class_fields,
-        type_aliases,
-        visiting: HashSet::new(),
-        alias_deps: HashMap::new(),
-        cut: 0,
-    };
-    for (class_name, fields) in class_fields {
-        let mut deps = HashSet::new();
-        for (_field_name, field_ty) in fields {
-            walk.collect(field_ty, &mut deps);
-        }
-        graph.insert(class_name.clone(), deps);
-    }
-
-    graph
-}
-
-/// The walk that finds the classes a field type requires.
-///
-/// A class reference is "required" only if it is NOT behind Optional, List,
-/// or Map. Type aliases are resolved transparently.
-struct RequiredDeps<'a> {
-    class_fields: &'a HashMap<DeclName, Vec<(Name, Ty)>>,
-    type_aliases: &'a HashMap<DeclName, Ty>,
-    /// The aliases being looked through, each inside the last.
-    visiting: HashSet<DeclName>,
-    /// What each alias looked through so far requires, so one that is named
-    /// many times (`type A1 = (A0, A0)`, and so on up) is walked once. An
-    /// alias whose walk passed over one already being looked through is not
-    /// kept: what it requires then depends on where it was reached from.
-    alias_deps: HashMap<DeclName, HashSet<DeclName>>,
-    /// How many times an alias was passed over for being looked through
-    /// already.
-    cut: usize,
-}
-
-impl RequiredDeps<'_> {
-    /// Add the classes `ty` requires to `deps`.
-    fn collect(&mut self, ty: &Ty, deps: &mut HashSet<DeclName>) {
-        match ty {
-            Ty::Class(qn, _) if self.class_fields.contains_key(qn) => {
-                deps.insert(qn.clone());
-            }
-            Ty::TypeAlias(qn) => {
-                if let Some(known) = self.alias_deps.get(qn) {
-                    deps.extend(known.iter().cloned());
-                } else if self.visiting.contains(qn) {
-                    self.cut += 1;
-                } else if let Some(alias_ty) = self.type_aliases.get(qn) {
-                    let cut_before = self.cut;
-                    let mut own = HashSet::new();
-                    self.visiting.insert(qn.clone());
-                    self.collect(alias_ty, &mut own);
-                    self.visiting.remove(qn);
-                    deps.extend(own.iter().cloned());
-                    if self.cut == cut_before {
-                        self.alias_deps.insert(qn.clone(), own);
-                    }
-                }
-            }
-            // `T?` lowers to `Union([T, Null])`, so optionals are handled here
-            // too: Null yields no dependency, which breaks the hard one.
-            Ty::Union(members) => {
-                // Union: only a hard dependency if ALL variants lead to the same class.
-                // If any variant provides an alternative (e.g. string), the cycle is broken.
-                let mut variant_deps_list = Vec::new();
-                for member in members {
-                    let mut variant_deps = HashSet::new();
-                    self.collect(member, &mut variant_deps);
-                    variant_deps_list.push(variant_deps);
-                }
-                // Only add if ALL variants produce the same single dep
-                if !variant_deps_list.is_empty() {
-                    let first = &variant_deps_list[0];
-                    if first.len() == 1 && variant_deps_list.iter().all(|d| d == first) {
-                        deps.extend(first.iter().cloned());
-                    }
-                }
-            }
-            Ty::Tuple(elements) => {
-                for element in elements {
-                    self.collect(element, deps);
-                }
-            }
-            // A list or map can be empty, so it requires nothing.
-            _ => {}
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use baml_base::Name;
 
     use super::*;
 
@@ -518,28 +361,5 @@ mod tests {
     fn vacuous_self_member_beside_a_finite_one_is_valid() {
         assert!(invalid(&[("A", optional(type_alias("A")))]).is_empty());
         assert_eq!(invalid(&[("A", type_alias("A"))]), ["A"]);
-    }
-
-    #[test]
-    fn class_cycle_follows_tuple_elements() {
-        let required: HashMap<DeclName, Vec<(Name, Ty)>> = HashMap::from([(
-            qn("A"),
-            vec![(
-                Name::new("x"),
-                tuple(vec![Ty::Int, Ty::Class(qn("A"), Box::new([]))]),
-            )],
-        )]);
-        assert_eq!(
-            find_invalid_class_cycles(&required, &HashMap::new()).len(),
-            1
-        );
-        let optional_field: HashMap<DeclName, Vec<(Name, Ty)>> = HashMap::from([(
-            qn("A"),
-            vec![(
-                Name::new("x"),
-                tuple(vec![Ty::Int, optional(Ty::Class(qn("A"), Box::new([])))]),
-            )],
-        )]);
-        assert!(find_invalid_class_cycles(&optional_field, &HashMap::new()).is_empty());
     }
 }

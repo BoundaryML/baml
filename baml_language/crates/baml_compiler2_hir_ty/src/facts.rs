@@ -212,7 +212,8 @@ impl TypeContext for Facts<'_> {
     fn implements_interface(&self, concrete: &Ty, interface: &Interface) -> bool {
         let concrete = crate::impls::interned_ty(concrete);
         let target = InferInterface::from_constraint(interface);
-        crate::impls::implements_interface(self.db, self, &concrete, &target)
+        let rigid = crate::impls::RigidBounds::Judge(self);
+        crate::impls::resolve_implementation(self.db, rigid, &concrete, &target).is_some()
     }
 
     fn interface_has_unconditional_default(&self, interface: &Interface) -> bool {

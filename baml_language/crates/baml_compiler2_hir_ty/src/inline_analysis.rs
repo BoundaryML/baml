@@ -15,12 +15,11 @@ use baml_compiler2_ast::{
     BuiltinKind, Expr, ExprBody, ExprId, Literal, SiteToken, TemplateSegment, TemplateTag,
 };
 use baml_compiler2_hir::{
-    body::{BodyOwnerId, FunctionBody, body, body_source_map, function_body},
+    body::{BodyOwnerId, FunctionBody, body, body_source_map, file_inferred_owners, function_body},
     contributions::Definition,
     file_package::file_package,
     item_data::{
-        MethodOwner, class_data, file_classes, file_enums, file_functions, file_lets,
-        file_tagged_functions, function_data, function_source_map, method_owner,
+        MethodOwner, class_data, file_functions, function_data, function_source_map, method_owner,
     },
     loc::{DeclRef, FunctionLoc},
 };
@@ -59,7 +58,7 @@ pub fn inline_target_violation<'db>(
         }
         Some(MethodOwner::Class(_)) | None => {}
     }
-    match function_body(db, function).as_ref() {
+    match function_body(db, function) {
         FunctionBody::Builtin(BuiltinKind::Vm | BuiltinKind::Io) => {
             return Some("`inline` is not allowed on `rust function` declarations");
         }
@@ -230,8 +229,7 @@ pub fn package_inline_analysis<'db>(
             BodyOwnerId::Function(function),
             BodyOwnerId::ParameterDefaults(function),
         ] {
-            let owner_body = body(db, owner);
-            let Some(expr_body) = owner_body.expr_body() else {
+            let Some(expr_body) = body(db, owner) else {
                 continue;
             };
             // The arena holds the bodies of nested lambdas too. The file of a
@@ -356,28 +354,8 @@ pub fn file_inline_diagnostics(
     }
 
     // 3. Bare value capture of call-site-sensitive `inline` functions (E0202).
-    let functions = file_functions(db, file).iter().flat_map(|&function| {
-        [
-            BodyOwnerId::Function(function),
-            BodyOwnerId::ParameterDefaults(function),
-        ]
-    });
-    let lets = file_lets(db, file).iter().copied().map(BodyOwnerId::Let);
-    let classes = file_classes(db, file)
-        .iter()
-        .copied()
-        .map(BodyOwnerId::ClassTags);
-    let enums = file_enums(db, file)
-        .iter()
-        .copied()
-        .map(BodyOwnerId::EnumTags);
-    let tagged = file_tagged_functions(db, file)
-        .iter()
-        .copied()
-        .map(BodyOwnerId::FunctionTags);
-    for owner in (functions.chain(lets).chain(classes).chain(enums)).chain(tagged) {
-        let owner_body = body(db, owner);
-        let Some(expr_body) = owner_body.expr_body() else {
+    for owner in file_inferred_owners(db, file) {
+        let Some(expr_body) = body(db, owner) else {
             continue;
         };
         for reference in function_references(db, infer_body(db, owner), expr_body, false) {

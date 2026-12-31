@@ -51,16 +51,6 @@ pub struct ImplBlockSourceMap {
     pub associated_type_bindings: Vec<AssociatedTypeBindingSourceMap>,
 }
 
-/// The declared generic parameters scoping an impl block's methods, with the
-/// `TypeRefStore` their bound refs live in.
-pub fn impl_declared_generics<'db>(
-    db: &'db dyn crate::Db,
-    block: ImplLoc<'db>,
-) -> (&'db [GenericParamData], &'db crate::type_ref::TypeRefStore) {
-    let data = impl_block_data(db, block);
-    (&data.generics, &data.type_refs)
-}
-
 firewall_queries!("one `implements` block": ImplLoc => impl_block_data -> ImplBlockData<'db>, impl_block_source_map -> ImplBlockSourceMap);
 
 /// Type refs are allocated in a fixed order (for-target and its bounds, then the

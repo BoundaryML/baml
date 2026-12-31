@@ -1035,8 +1035,9 @@ fn pattern_from_owner_body(
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'_>,
     stmt_id: baml_compiler2_ast::StmtId,
 ) -> Option<baml_compiler2_ast::PatId> {
-    let body = baml_compiler2_hir::body::function_body(db, func_loc);
-    let baml_compiler2_hir::body::FunctionBody::Expr(top_body) = body.as_ref() else {
+    let baml_compiler2_hir::body::FunctionBody::Expr(top_body) =
+        baml_compiler2_hir::body::function_body(db, func_loc)
+    else {
         return None;
     };
     crate::syntax::extract_pat_from_stmt(top_body, stmt_id)
@@ -1151,8 +1152,7 @@ fn resolve_definition<'db>(
 ) -> Option<Definition<'db>> {
     let name = baml_base::Name::new(&sym.name);
     match baml_compiler2_hir::resolve::resolve_name_at(db, file, sym.name_span.start(), &name) {
-        baml_compiler2_hir::resolve::ResolvedName::Item(def)
-        | baml_compiler2_hir::resolve::ResolvedName::Builtin(def) => Some(def),
+        baml_compiler2_hir::resolve::ResolvedName::Item(def) => Some(def),
         _ => None,
     }
 }
@@ -1691,7 +1691,7 @@ fn describe_type_method_at(
     // inline-MIR body) is elided to the resolved signature.
     let full_body = if m.trust_me_bro.is_some()
         || matches!(
-            baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
+            baml_compiler2_hir::body::function_body(db, method_loc),
             baml_compiler2_hir::body::FunctionBody::Builtin(_)
         ) {
         let mut body = docstring_lines(m.docstring.as_deref());
@@ -1834,9 +1834,7 @@ fn resolve_member_type(
         &container_baml_name,
     );
 
-    let (baml_compiler2_hir::resolve::ResolvedName::Item(def)
-    | baml_compiler2_hir::resolve::ResolvedName::Builtin(def)) = resolved
-    else {
+    let baml_compiler2_hir::resolve::ResolvedName::Item(def) = resolved else {
         return None;
     };
 
@@ -1951,14 +1949,12 @@ fn member_docstring(
 ) -> Option<String> {
     use baml_compiler2_hir::{item_data, resolve::ResolvedName};
     let container_name = baml_base::Name::new(sym.container_name.as_ref()?);
-    let (ResolvedName::Item(container) | ResolvedName::Builtin(container)) =
-        baml_compiler2_hir::resolve::resolve_name_at(
-            db,
-            file,
-            sym.name_span.start(),
-            &container_name,
-        )
-    else {
+    let ResolvedName::Item(container) = baml_compiler2_hir::resolve::resolve_name_at(
+        db,
+        file,
+        sym.name_span.start(),
+        &container_name,
+    ) else {
         return None;
     };
     let name = sym.name.as_str();
@@ -2249,9 +2245,7 @@ fn resolve_dep(
         &baml_name,
     );
 
-    let (baml_compiler2_hir::resolve::ResolvedName::Item(def)
-    | baml_compiler2_hir::resolve::ResolvedName::Builtin(def)) = resolved
-    else {
+    let baml_compiler2_hir::resolve::ResolvedName::Item(def) = resolved else {
         return None;
     };
 

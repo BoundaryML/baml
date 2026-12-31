@@ -223,7 +223,7 @@ reason = "Unlisted crates must not depend on baml_mir_linker."
 [[namespaces]]
 name = "tools"
 # Allow tools_stow folder to have package name "cargo-stow" for cargo subcommand convention
-name_exceptions = { "tools_stow" = "cargo-stow", "tools_size_gate" = "cargo-size-gate" }
+name_exceptions = { "tools_stow" = "cargo-stow" }
 
 # bex namespace configuration (shared string/ringbuffer primitives)
 [[namespaces]]

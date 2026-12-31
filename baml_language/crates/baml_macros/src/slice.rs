@@ -430,10 +430,6 @@ fn has_unknown_type(
             && !is_type_parameter(tree, &index, name, *range)
             && baml_type::compiler_aliases::by_spelling(name.as_str()).is_none()
             && items.lookup_type(&package.namespace_path, name).is_none()
-            && !matches!(
-                resolve_name_at(db, file, range.start(), name),
-                ResolvedName::Builtin(_)
-            )
     })
 }
 

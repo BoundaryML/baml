@@ -470,8 +470,7 @@ fn reading(
         }
         owner = BodyOwnerId::ParameterDefaults(func);
     }
-    let body = body(db, owner);
-    let exprs = &body.expr_body()?.exprs;
+    let exprs = &body(db, owner)?.exprs;
     let spells = |name: &str| match &exprs[key.expr] {
         Expr::Path(path) => path.iter().any(|segment| segment == name),
         Expr::MemberAccess { member, .. }

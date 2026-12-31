@@ -595,3 +595,35 @@ test "one package under two aliases is one package" {
     let main = generated.get_function<() -> int>("root.main");
     assert.equal(main(), 7)
 }
+
+test "an implementation overlapping a standard library blanket is rejected" {
+    let codes = {
+        reflect.Package.compile({ "main.baml": `
+            class Point { x: int }
+            implement baml.Concrete for Point {}
+        ` });
+        []
+    } catch (e) {
+        reflect.errors.CompilationError =>
+            e.diagnostics.map((diagnostic) -> string { diagnostic.code }),
+    };
+    assert.equal(codes, ["E0132"])
+}
+
+test "a mounted alias fills a default from an associated type declared after it" {
+    let lib = reflect.Package.compile({ "lib.baml": `
+        interface Source {
+            type List = Self.Item[]
+            type Item = string
+            function all(self) -> Self.List throws never
+        }
+        type IntSource = Source<Item = int>
+    ` });
+    let app = reflect.Package.compile(
+        { "main.baml": `
+            function all(source: lib.IntSource) -> int[] throws never { source.all() }
+        ` },
+        packages = { "lib": lib },
+    );
+    assert.equal(app.diagnostics().length(), 0)
+}
