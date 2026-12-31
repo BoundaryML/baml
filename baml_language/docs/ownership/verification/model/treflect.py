@@ -2,6 +2,7 @@
 treflect.py            : programs with a known answer, then with the run-time check off
 treflect.py small K    : every program of up to K statements; more words switch rules off
 treflect.py unchecked K: the same with the run-time check off
+treflect.py lax K      : the same when a `match` on a function ignores its kind
 treflect.py perm K     : does `permission x` agree with what the checker then accepts, after every program of up to K statements?"""
 import sys, time, itertools
 from concurrent.futures import ProcessPoolExecutor
@@ -22,7 +23,7 @@ function named(s: string) -> string { s }
 function shows(c: Cart) -> void { print(c); }
 function keeps(own c: View) -> View { c }
 function archive(own xs: int[]) -> void { drop xs; }
-function run(f: AnyFunction, mut a: int[]) -> void { f(mut a, 3); f(a); }
+function run(f: AnyFunctionLook, mut a: int[]) -> void { f(mut a, 3); f(a); }
 function once_(own f: AnyFunctionOnce) -> void { f(); }
 function many(mut f: AnyFunctionMut) -> void { f(); f(); }
 ''')
@@ -30,8 +31,26 @@ I = ('arr', ('int',)); GT = dict(xs=I, ys=I, n=('int',))
 W = lambda: dict(xs=[1, 2], ys=[4], n=2)
 def errs(s, off=DOC): return Checker(s, PP, off).check(GT)
 def wrong(s): return next((b for f in itertools.product((0, 1), repeat=2 if 'coin' in s else 1) for late in ((False, True) if 'spawn' in s else (False,)) for b in [execute(PP, s, W(), late, f, 200)] if b), None)
-F = lambda n: f'own f: AnyFunction = {n};\n'
+F = lambda n: f'own f: AnyFunctionLook = {n};\n'
+ANY3 = '''function any(own f: AnyFunction) -> void { match (f) { own g: AnyFunctionOnce => { g(); }, borrow g: AnyFunctionLook => { g(); g(); }, borrow mut g: AnyFunctionMut => { g(); g(); } } }
+'''
+
 T = {
+# AnyFunction is any of the three. Find out which one it is before calling
+'any: called directly': ('function g(f: AnyFunction) -> void { f(); }', 0),
+'any: called with a map': ('function g(f: AnyFunction) -> void { f.call_dynamic(own { "a": [1] }); }', 0),
+'any: closures that borrow are not given away': (ANY3 + 'any(() -> |mut xs| { xs.push(1); });', 0),
+'any: match, all three': (ANY3 + 'own h = () -> { print(1); };\nany(own h);\nany(() -> |own xs| { archive(own xs); });', 1),
+'any: the changing one': ('function any(mut f: AnyFunction) -> void { match (f) { borrow mut g: AnyFunctionMut => { g(); g(); }, borrow g: AnyFunctionLook => { g(); }, _ => {} } }\nany(() -> |mut xs| { xs.push(1); });\nprint(xs);', 1),
+'any: the changing one, through a look': ('function any(f: AnyFunction) -> void { match (f) { borrow mut g: AnyFunctionMut => { g(); }, _ => {} } }', 0),
+'any: the changing one, looked at and called': ('function any(mut f: AnyFunction) -> void { match (f) { borrow g: AnyFunctionMut => { g(); }, _ => {} } }', 0),
+'any: the one-time one, borrowed': ('function any(mut f: AnyFunction) -> void { match (f) { own g: AnyFunctionOnce => { g(); }, _ => {} } }', 0),
+'any: the one-time one, twice': ('function any(own f: AnyFunction) -> void { match (f) { own g: AnyFunctionOnce => { g(); g(); }, _ => {} } }', 0),
+'any: gone after it was called once': ('function any(own f: AnyFunction) -> void { match (f) { own g: AnyFunctionOnce => { g(); }, _ => {} }\nprint(f); }', 0),
+'any: lent for change needs the umbrella': ('function s(mut g: AnyFunction, own ys: int[]) -> void { g = () -> |own ys| { archive(own ys); }; }\nown f: AnyFunctionLook = looks;\ns(mut f, own xs);\nf(ys);', 0),
+'any: replaced, then matched again': ('function s(mut g: AnyFunction, own ys: int[]) -> void { g = () -> |own ys| { archive(own ys); }; }\nown f: AnyFunction = looks;\ns(mut f, own xs);\nmatch (f) { own g: AnyFunctionOnce => { g(); }, borrow g: AnyFunctionLook => { g(ys); }, _ => {} }', 1),
+'any: replaced while matched': ('own f: AnyFunction = looks;\nmatch (f) { borrow g: AnyFunctionLook => { f = () -> { print(1); }; g(ys); }, _ => {} }', 0),
+'a type does not lie': ('own f: AnyFunctionLook = () -> |own xs| { archive(own xs); };', 0),
 # marks at a dynamic call
 'look': (F('looks') + 'f(xs);\nf(xs);\nprint(xs);', 1),
 'change': (F('adds') + 'f(mut xs, 3);\nprint(xs);', 1),
@@ -44,8 +63,8 @@ T = {
 'same list twice, once for change': (F('both') + 'f(xs, mut xs);', 0),
 'two lists': (F('both') + 'f(xs, mut ys);\nprint(xs, ys);', 1),
 'change something lent': (F('adds') + 'borrow a = xs;\nf(mut xs, 1);\nprint(a);', 0),
-'change through a look': ('function g(a: int[], f: AnyFunction) -> void { f(mut a, 1); }', 0),
-'give what is borrowed': ('function g(a: int[], f: AnyFunction) -> void { f(own a); }', 0),
+'change through a look': ('function g(a: int[], f: AnyFunctionLook) -> void { f(mut a, 1); }', 0),
+'give what is borrowed': ('function g(a: int[], f: AnyFunctionLook) -> void { f(own a); }', 0),
 'new value to own': (F('takes') + 'own r = f([1]);\nr.push(2);\nprint(r);', 1),
 'new value to mut': (F('adds') + 'f([1], 2);', 1),
 'view to a look': (F('shows') + 'f(Cart { items: xs, name: "a" });\nprint(xs);', 1),
@@ -64,27 +83,27 @@ T = {
 'map: no mark': (F('looks') + 'own m = { "a": [1] };\nf.call_dynamic(m);', 0),
 'map: wrong name': (F('looks') + 'f.call_dynamic(own { "b": [1] });', 1),
 # the three kinds
-'look fits mut': ('own f = () -> { print(1); };\nfunction g(f: AnyFunction) -> void { h(f); }\nfunction h(f: AnyFunctionMut) -> void { print(1); }', 1),
-'look fits once': ('own f: AnyFunction = looks;\nonce_(own f);', 1),
-'mut does not fit look': ('function g(f: AnyFunctionMut) -> void { h(f); }\nfunction h(f: AnyFunction) -> void { print(1); }', 0),
-'once does not fit look': ('function g(own f: AnyFunctionOnce) -> void { h(f); }\nfunction h(f: AnyFunction) -> void { print(1); }', 0),
+'look does not fit mut': ('own f = () -> { print(1); };\nfunction g(f: AnyFunctionLook) -> void { h(f); }\nfunction h(f: AnyFunctionMut) -> void { print(1); }', 0),
+'look does not fit once': ('own f: AnyFunctionLook = looks;\nonce_(own f);', 0),
+'mut does not fit look': ('function g(f: AnyFunctionMut) -> void { h(f); }\nfunction h(f: AnyFunctionLook) -> void { print(1); }', 0),
+'once does not fit look': ('function g(own f: AnyFunctionOnce) -> void { h(f); }\nfunction h(f: AnyFunctionLook) -> void { print(1); }', 0),
 'once does not fit mut': ('function g(own f: AnyFunctionOnce) -> void { many(mut f); }', 0),
 'once called once': ('once_(() -> |own xs| { archive(own xs); });', 1),
 'once called twice': ('function g(own f: AnyFunctionOnce) -> void { f(); f(); }', 0),
 'once, only borrowed': ('function g(f: AnyFunctionOnce) -> void { f(); }', 0),
 'mut called through a look': ('function g(f: AnyFunctionMut) -> void { f(); }', 0),
 'mut called': ('many(() -> |mut xs| { xs.push(1); });\nprint(xs);', 1),
-'mut closure for look': ('function g(f: AnyFunction) -> void { f(); }\ng(() -> |mut xs| { xs.push(1); });', 0),
-'look given to own mut': ('function g(own f: AnyFunctionMut) -> void { f(); f(); }\nown h: AnyFunction = looks;\ng(own h);', 1),
+'mut closure for look': ('function g(f: AnyFunctionLook) -> void { f(); }\ng(() -> |mut xs| { xs.push(1); });', 0),
+'look given to own mut: separate': ('function g(own f: AnyFunctionMut) -> void { f(); f(); }\nown h: AnyFunctionLook = looks;\ng(own h);', 0),
 'look given to own once': ('function g(own f: once () -> void) -> void { f(); }\nown h = () -> { print(1); };\ng(own h);', 1),
 'look lent as mut, by name': ('function g(mut f: mut () -> void) -> void { f(); f(); }\nown h = () -> { print(1); };\ng(mut h);', 0),
 'look lent as mut, written in place': ('function g(mut f: mut () -> void) -> void { f(); f(); }\ng(() -> { print(1); });', 1),
 'look lent as mut, wrapped': ('function g(mut f: mut () -> void) -> void { f(); f(); }\nown h = () -> { print(1); };\ng(() -> { h(); });\nh();', 1),
-'mut given to own once': ('function g(own f: AnyFunctionMut) -> void { once_(own f); }', 1),
+'mut given to own once: separate': ('function g(own f: AnyFunctionMut) -> void { once_(own f); }', 0),
 # `mut` needs the exact type
 'once put where look was': ('function s(mut g: once () -> void, own ys: int[]) -> void { g = () -> |own ys| { archive(own ys); }; }\nown f = () -> { print(1); };\ns(mut f, own xs);\nf();\nf();', 0),
-'the same with AnyFunction': ('function s(mut g: AnyFunctionOnce, own ys: int[]) -> void { g = () -> |own ys| { archive(own ys); }; }\nown f: AnyFunction = looks;\ns(mut f, own xs);\nf(ys);', 0),
-'exact type': ('function s(mut g: AnyFunction) -> void { g = looks; }\nown f: AnyFunction = adds;\ns(mut f);\nf(ys);', 1),
+'the same with AnyFunction': ('function s(mut g: AnyFunctionOnce, own ys: int[]) -> void { g = () -> |own ys| { archive(own ys); }; }\nown f: AnyFunctionLook = looks;\ns(mut f, own xs);\nf(ys);', 0),
+'exact type': ('function s(mut g: AnyFunctionLook) -> void { g = looks; }\nown f: AnyFunctionLook = adds;\ns(mut f);\nf(ys);', 1),
 'once assigned to look': ('own f = () -> { print(1); };\nf = () -> |own xs| { archive(own xs); };', 0),
 'one of a union, for change': ('class A { x: int[] }\nclass B { y: int[] }\nfunction s(mut u: A | B) -> void { u = B { y: [1] }; }\nown a = A { x: [1] };\ns(mut a);\nprint(a.x);', 0),
 'one of a union, to look': ('class A { x: int[] }\nclass B { y: int[] }\nfunction s(u: A | B) -> void { print(u); }\nown a = A { x: [1] };\ns(a);\nprint(a.x);', 1),
@@ -102,11 +121,11 @@ P = {   # the last `permission` line, then the level, what it borrows from, and 
 'needed by a defer': ('defer { print(xs); }\npermission xs;', 'BorrowMut', [], 0), 'a task looks': ('scope { spawn { print(xs); };\npermission xs;\n}', 'Borrows', [], 1),
 'later in a loop': ('while (coin()) {\npermission xs;\narchive(own xs); }', 'DoesNotExist', [], 1),
 }
-AL = '''own A: AnyFunction = looks;|own A: AnyFunction = adds;|own A: AnyFunction = takes;|own A: AnyFunction = both;|own A: AnyFunction = lends_it;|own A: AnyFunction = keeps;|f(xs);|f(mut xs);|f(own xs);|f(mut xs, 1);|f(xs, mut ys);|f(xs, mut xs);|f([1]);|f([1], 2);|f(View { items: xs });|f(g);|f(mut g);|f(own g);
+AL = '''own A: AnyFunction = () -> { print(1); };|own A: AnyFunction = () -> |own xs| { archive(own xs); };|own A: AnyFunction = adds;|any(own f);|anym(mut f);|anym(() -> |mut xs| { xs.push(1); });|match (f) { borrow g: AnyFunctionLook => { BODY g(); }, _ => {} }|match (f) { own g: AnyFunctionOnce => { g(); BODY }, _ => {} }|match (f) { borrow mut g: AnyFunctionMut => { g(); BODY g(); }, _ => {} }|setu(mut f);|setuo(mut f, own xs);|own A: AnyFunctionLook = looks;|own A: AnyFunctionLook = adds;|own A: AnyFunctionLook = takes;|own A: AnyFunctionLook = both;|own A: AnyFunctionLook = lends_it;|own A: AnyFunctionLook = keeps;|f(xs);|f(mut xs);|f(own xs);|f(mut xs, 1);|f(xs, mut ys);|f(xs, mut xs);|f([1]);|f([1], 2);|f(View { items: xs });|f(g);|f(mut g);|f(own g);
 own A = f(xs);|own A = f(own xs);|own A = f([1]);|own A = f(View { items: xs });|borrow A = f(xs);|own A = f.call_dynamic(own { "a": own xs });|own A = f.call_dynamic(own { "a": xs });|f.call_dynamic(own { "a": [1], "b": own ys });|f.call_dynamic(own m);|own m = { "a": own xs };|borrow m = { "a": xs };|print(m);
 run(f, mut xs);|many(mut f);|once_(own f);|once_(() -> |own xs| { archive(own xs); });|many(() -> |mut xs| { xs.push(1); });|set1(mut f);|setm(mut f, own xs);|set0(mut f);|own A = () -> { print(1); };|own A = () -> |own xs| { archive(own xs); };|borrow mut A = () -> |mut xs| { xs.push(1); };|borrow A = () -> { print(xs); };|f();|f = g;
 xs.push(1);|print(xs);|print(f);|print(g);|drop f;|drop xs;|archive(own xs);|borrow A = xs;|borrow mut A = xs;|f.push(1);|scope { spawn { f(xs); }; xs.push(1); }|scope { spawn |mut xs| { f(mut xs, 1); }; print(ys); }|if (coin()) { BODY }|while (coin()) { BODY }|{ BODY }'''
-H = 'function set1(mut a: once () -> void) -> void { a = () -> { print(1); }; }\nfunction setm(mut a: AnyFunctionOnce, own ys: int[]) -> void { a = () -> |own ys| { archive(own ys); }; }\nfunction set0(mut a: AnyFunction) -> void { a = looks; }\n'
+H = ANY3 + 'function anym(mut f: AnyFunction) -> void { match (f) { borrow mut g: AnyFunctionMut => { g(); g(); }, borrow g: AnyFunctionLook => { g(); }, _ => {} } }\nfunction setu(mut a: AnyFunction) -> void { a = () -> { print(1); }; }\nfunction setuo(mut a: AnyFunction, own ys: int[]) -> void { a = () -> |own ys| { archive(own ys); }; }\n' + 'function set1(mut a: once () -> void) -> void { a = () -> { print(1); }; }\nfunction setm(mut a: AnyFunctionOnce, own ys: int[]) -> void { a = () -> |own ys| { archive(own ys); }; }\nfunction set0(mut a: AnyFunctionLook) -> void { a = looks; }\n'
 def alphabet():
     out, cur, d = [], '', 0
     for ch in AL.replace('\n', '|'):
@@ -128,7 +147,7 @@ def tree(k, inner=False):
         else:
             for rest in tree(k - 1, inner): yield a + '\n' + rest
 def part(a):
-    K, i, m, off, un, perm = a; interp.Interp.unchecked = un; t = n = 0; bad = []
+    K, i, m, off, un, perm, lax = a; interp.Interp.unchecked = un; interp.Interp.lax = lax; t = n = 0; bad = []
     for k in range(1, K + 1):
         for j, s in enumerate(tree(k)):
             if j % m != i: continue
@@ -156,7 +175,7 @@ def agree(s):
 if __name__ == '__main__':
     if sys.argv[1:]:
         k = sys.argv[1]; t0 = time.time(); K = int(sys.argv[2])
-        with ProcessPoolExecutor(4) as ex: R = list(ex.map(part, [(K, i, 16, tuple(sys.argv[3:]), k == 'unchecked', k == 'perm') for i in range(16)]))
+        with ProcessPoolExecutor(4) as ex: R = list(ex.map(part, [(K, i, 16, tuple(sys.argv[3:]), k == 'unchecked', k == 'perm', k == 'lax') for i in range(16)]))
         print(f'{k}: {len(A)} kinds of statement, up to {K}: {sum(r[0] for r in R)} tried, {sum(r[1] for r in R)} accepted, {sum(r[2] for r in R)} went wrong, {time.time() - t0:.0f}s')
         for b, s in [x for r in R for x in r[3]][:5]: print('---', b); print(s)
         sys.exit(any(r[2] for r in R))

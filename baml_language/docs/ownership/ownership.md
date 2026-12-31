@@ -1736,10 +1736,34 @@ own copy = table.clone();         // ok
 
 **You want `unknown` or a type parameter to hold anything.** It can. Ownership is on the binding, so a `T` is never secretly a borrow.
 
-**You want to call a function you only know while running.** Its type is `AnyFunction`, and you call it like any other. The marks you write are sent along with the values.
+**You want to hold any function at all.** That is an `AnyFunction`. You can pass it around, store it and read its signature, but you can't call it. First `match` it, to find out which of the three kinds it is.
 
 ```baml
-function run(f: AnyFunction, mut cart: Cart) -> void {
+function use(own f: AnyFunction) -> void {
+  match (f) {
+    borrow g: AnyFunctionLook => { g(); g(); },
+    borrow mut g: AnyFunctionMut => { g(); g(); },
+    own g: AnyFunctionOnce => { g(); }
+  }
+}
+
+function hurry(f: AnyFunction) -> void {
+  f();                            // error: `match` it first
+}
+```
+
+| Type | To call it, you need |
+| --- | --- |
+| `AnyFunctionLook` | a look |
+| `AnyFunctionMut` | `borrow mut`, or to own it |
+| `AnyFunctionOnce` | to own it. The call uses it up |
+
+Every function is exactly one of the three, and none stands in for another. All three fit `AnyFunction`.
+
+**You want to call a function you only know while running.** Once you know its kind, call it like any other. The marks you write are sent along with the values.
+
+```baml
+function run(f: AnyFunctionLook, mut cart: Cart) -> void {
   f(mut cart, 3);                 // throws if `f` doesn't take a `mut Cart` and an `int`
   print(cart);
 }
@@ -1752,18 +1776,10 @@ Here the compiler checks your side: that you may lend `cart` for change, that no
 - A function with a `lends` clause is refused, since nothing here could say what the result borrows. `match` it on its full type instead.
 - Nothing in the program can hold this list of arguments. It would be a list of borrows.
 
-There are three such types, like the three kinds of closure. Given away or looked at, `AnyFunction` fits both of the others, and `AnyFunctionMut` fits `AnyFunctionOnce`. Lent with `mut`, none fits another.
-
-| Type | Calling it |
-| --- | --- |
-| `AnyFunction` | is a look |
-| `AnyFunctionMut` | changes it |
-| `AnyFunctionOnce` | uses it up |
-
 **You want to call it with values from a map.** Give the map away.
 
 ```baml
-function run_tool(f: AnyFunction, own args: map<string, unknown>) -> void {
+function run_tool(f: AnyFunctionLook, own args: map<string, unknown>) -> void {
   own result = f.call_dynamic(own args);
   print(result);
   print(args);                    // error: `args` was given away
@@ -1812,7 +1828,7 @@ In a loop or a `defer`, it's the least you have on any pass. It can't unlock any
 | `throws` | the same or fewer |
 | `lends` | the same clause |
 
-Each of these fits `AnyFunction`, `AnyFunctionMut` or `AnyFunctionOnce`, by who may call it. An `AnyFunction` never fits a full type by itself. `match` it.
+A function with a full type also fits `AnyFunction`, and the one of `AnyFunctionLook`, `AnyFunctionMut` and `AnyFunctionOnce` that says who may call it. None of those four fits a full type by itself. `match` it.
 
 All of this holds for a function you give away or lend as a look. **Lent with `mut`, the type must be exactly the same,** because the other side could put a different function there. So a named closure that only looks can't be lent as a `mut` one. Wrap it in a new one:
 
@@ -1899,16 +1915,17 @@ The rules hold up in a model of the language. There is no compiler support yet, 
 
 | Check | Result |
 | --- | --- |
-| Every snippet here, through a checker written from the rules | 145 snippets. All 91 error lines are rejected, and nothing else is. |
+| Every snippet here, through a checker written from the rules | 146 snippets. All 92 error lines are rejected, and nothing else is. |
 | Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
 | Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 222,675 accepted. None went wrong when run. |
 | Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
 | Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
 | Each rule switched off in turn | For 27 of 29 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
 | Every program of up to 3 statements, from 106 kinds built around classes with a `drop` | 1,659,854 tried and 132,918 accepted. None went wrong when run. |
-| Every program of up to 3 statements, from 78 kinds built around `AnyFunction` and closures that stand in for each other | 532,914 tried and 159,104 accepted. None went wrong when run. Without the check at run time, some do. |
-| 454 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
-| Every snippet rewritten in Rust | All 145 compile once the error lines are taken out or fixed. Rust rejects 78 of the 91 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
+| Every program of up to 2 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 9,072 tried and 3,757 accepted. None went wrong when run. Some do without the check at run time, or if `match` ignores the kind. |
+| `permission`, asked after 159,104 accepted programs | It always said what the checker then allowed. |
+| 468 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
+| Every snippet rewritten in Rust | All 146 compile once the error lines are taken out or fixed. Rust rejects 79 of the 92 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
 "Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
@@ -1943,7 +1960,7 @@ Everything is in `verification/`, next to this file in the repo.
 - **Taking apart needs the whole thing.** `own` with a pattern uses the value up, and a class with a `drop` can't be taken apart.
 - **A class with a `drop` owns all its parts.** It can't be built from borrows, not even when its `drop` only looks.
 - **A spread is its pieces, written out.**
-- **Calling a function known only while running** looks like any other call, on `AnyFunction`, `AnyFunctionMut` and `AnyFunctionOnce`. `reflect.call_any` goes away, and `call_dynamic` takes a map it uses up.
+- **Calling a function known only while running** looks like any other call, on `AnyFunctionLook`, `AnyFunctionMut` and `AnyFunctionOnce`. `AnyFunction` is any of the three, and has to be matched before it can be called. `reflect.call_any` goes away, and `call_dynamic` takes a map it uses up.
 - **`permission x`** says what you may do with `x` on that line.
 - **Words.** `own`, `borrow`, `lend`, `drop`. `baml.Cleanup` becomes `baml.Drop`, and its function takes `last self`.
 - **`mut` on the clause,** not on the return type.

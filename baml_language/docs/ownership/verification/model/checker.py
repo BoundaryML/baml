@@ -310,7 +310,10 @@ class Checker:
 
     def fits(self, want, got, line):
         """a closure may do less than its type says, never more"""
-        if want[0] in ('fn', 'Any') and got[0] in ('fn', 'Any') and 'look mut once'.split().index(got[1]) > 'look mut once'.split().index(want[1]):
+        if want[0] not in ('fn', 'Any') or got[0] not in ('fn', 'Any') or want == ('Any', 'any'): return
+        if got == ('Any', 'any') or 'Any' in (want[0], got[0]) and want[1] != got[1]: self.err(line, 'closure-kind', '`match` it first, to find out which kind of function this is')
+        elif got[0] == 'Any' and want[0] == 'fn': self.err(line, 'closure-kind', '`match` it on its full type first')
+        elif 'look mut once'.split().index(got[1]) > 'look mut once'.split().index(want[1]):
             self.err(line, 'closure-kind', f'this closure {"changes something" if got[1] == "mut" else "can be called only once"}, the type says it {"only looks" if want[1] == "look" else "can be called again"}')
 
     def exact(self, want, got, line):
@@ -590,7 +593,8 @@ class Checker:
 
     def dynamic(self, e, kind, recv, args):
         """f(mut a, b) on an AnyFunction: the marks at the call are the signature, checked against the real one at run time"""
-        ps = [({'look': 'look', 'mut': 'mut', 'once': 'own'}[kind], 'self', UNK)] + [(m or 'look', f'a{i}', UNK) for i, (m, _) in enumerate(args)]
+        if kind == 'any': self.err(e.line, 'closure-kind', '`match` it first, to find out which kind of function this is')
+        ps = [({'any': 'look', 'look': 'look', 'mut': 'mut', 'once': 'own'}[kind], 'self', UNK)] + [(m or 'look', f'a{i}', UNK) for i, (m, _) in enumerate(args)]
         return self.call(N('call', e.line, f='the function', args=args), Fn('the function', ps, UNK, False, None, None, e.line, False), recv)
 
     def call_closure(self, e, v):
@@ -850,7 +854,7 @@ class Checker:
             if value and s.tail: return self.tail_value(s.e)
             self.value(s.e)
         elif k == 'own':
-            t = self.owned(s.e, f'`{s.x}`'); self.declare(s.x, 'own', s.ty or t)
+            t = self.owned(s.e, f'`{s.x}`'); s.ty and self.fits(s.ty, t, line); self.declare(s.x, 'own', s.ty or t)
         elif k == 'borrow' and s.pat[0] == 'arr': self.positions(s, line)
         elif k == 'borrow' and s.pat[0] == 'cls' and self.place(s.e):
             vs = [(m, n, self.borrowed(N('field', line, e=s.e, f=n), m)) for m, n in s.pat[2]]

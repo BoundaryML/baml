@@ -397,7 +397,7 @@ class P:
         raise ParseError(f"line {line}: unexpected {v!r}")
 
 
-ANY = {'AnyFunction': 'look', 'AnyFunctionMut': 'mut', 'AnyFunctionOnce': 'once'}
+ANY = {'AnyFunction': 'any', 'AnyFunctionLook': 'look', 'AnyFunctionMut': 'mut', 'AnyFunctionOnce': 'once'}
 
 
 def parse(src):

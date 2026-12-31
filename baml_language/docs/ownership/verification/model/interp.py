@@ -118,6 +118,7 @@ OWNS, MUT, LOOK = 3, 2, 1
 
 
 class Interp:
+    lax = False                       # True: a `match` on a function ignores its kind, to show that it matters
     unchecked = False                 # True: skip the run-time check of a dynamic call, to show it is needed
     def __init__(self, prelude, src, tasks_late=False, fuel=4000, pick=0):
         c0, f0, _ = parse(prelude) if isinstance(prelude, str) else prelude
@@ -687,6 +688,22 @@ class Interp:
         if not p or m == 'own': self.temps.append(s)
         return s, None
 
+    def kind(self, v):
+        """which of the three kinds a function really is"""
+        if isinstance(v, FnRef): return 'look'
+        mine = {n for n, b in v.env.items() if b.own}; hit = []
+        def go(x, tail=False):
+            if isinstance(x, (list, tuple)):
+                if len(x) == 2 and x[0] == 'own' and isinstance(x[1], N) and x[1].k == 'var' and x[1].x in mine: hit.append(1)
+                for y in x: go(y)
+            elif isinstance(x, N):
+                if x.k == 'drop' and x.x in mine or x.k in ('own', 'assign') and (x.e if x.k == 'own' else x.r).k == 'var' and (x.e if x.k == 'own' else x.r).x in mine: hit.append(1)
+                for a, y in x.__dict__.items():
+                    if a not in ('k', 'line'): go(y)
+        go(v.body); t = v.body.ss and v.body.ss[-1]
+        if hit or t and t.k == 'expr' and t.tail and t.e.k == 'var' and t.e.x in mine: return 'once'
+        return 'mut' if any(b.mut and not b.own for b in v.env.values()) else 'look'
+
     def like(self, t, v):
         """does this value fit the parameter's type?"""
         if t[0] == 'union': return any(self.like(x, v) for x in t[1:])
@@ -934,7 +951,7 @@ class Interp:
             for pt, b in s.arms:
                 t = pt[3] if len(pt) > 2 else None
                 if len(pt) > 2 and pt[2][0] == 'arr' and not self.fits(pt[2], v): continue
-                if not (pt[0] == 'any' or pt[0] == 'null' and v is None or len(pt) > 2 and v is not None and (t is None or t[0] == 'Clone' and self.clones(v) or (v.c if isinstance(v, Obj) else 'arr' if isinstance(v, Arr) else 'int' if isinstance(v, int) else 'string') == t[0])): continue
+                if not (pt[0] == 'any' or pt[0] == 'null' and v is None or len(pt) > 2 and v is not None and (t is None or t[0] == 'Clone' and self.clones(v) or t[0] == 'Any' and isinstance(v, (Clo, FnRef)) and (t[1] == 'any' or self.lax or t[1] == self.kind(v)) or (v.c if isinstance(v, Obj) else 'arr' if isinstance(v, Arr) else 'int' if isinstance(v, int) else 'string') == t[0])): continue
                 self.env.append(Env())
                 try:
                     if len(pt) > 2:
