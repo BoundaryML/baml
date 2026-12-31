@@ -54,6 +54,12 @@ function families() -> Family[] {
             },
         },
         Family {
+            name: "baml-lld-",
+            expectation: Unfingerprinted {
+                why: "LLVM's linker, built from a pinned LLVM release",
+            },
+        },
+        Family {
             name: "baml-wrapper-tests-",
             expectation: Unfingerprinted {
                 why: "shared wrapper scenario reports",
@@ -283,6 +289,7 @@ test "every artifact name belongs to exactly one family" {
         "wrapper-baml",
         "baml-wrapper-tests-x86_64-unknown-linux-gnu",
         "native-verify-x86_64-unknown-linux-gnu",
+        "baml-lld-x86_64-linux",
         "native-cross-pack-macos-musl-log",
         "native-cross-packed-macos-musl",
         "baml-vscode-vsix",
