@@ -293,3 +293,9 @@ pub mod fs {
         }
     }
 }
+impl ::baml_native_rt::RustClassBacking for crate::fs::File {
+    type Marker = crate::bindings::fs::File::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::fs::Lock {
+    type Marker = crate::bindings::fs::Lock::Instance;
+}

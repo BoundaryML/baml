@@ -15,15 +15,6 @@
     clippy::redundant_clone
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
-impl ::baml_native_rt::RustClassBacking for crate::net::TcpStream {
-    type Marker = crate::bindings::net::TcpStream::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::net::TcpListener {
-    type Marker = crate::bindings::net::TcpListener::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::net::UdpSocket {
-    type Marker = crate::bindings::net::UdpSocket::Instance;
-}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_3_net_11_TcpListener_4_bind(
     ctx: *mut BamlCtx,

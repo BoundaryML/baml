@@ -15,12 +15,6 @@
     clippy::redundant_clone
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
-impl ::baml_native_rt::RustClassBacking for crate::fs::File {
-    type Marker = crate::bindings::fs::File::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::fs::Lock {
-    type Marker = crate::bindings::fs::Lock::Instance;
-}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_4_open(
     ctx: *mut BamlCtx,

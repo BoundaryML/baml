@@ -186,3 +186,12 @@ pub mod net {
         }
     }
 }
+impl ::baml_native_rt::RustClassBacking for crate::net::TcpStream {
+    type Marker = crate::bindings::net::TcpStream::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::net::TcpListener {
+    type Marker = crate::bindings::net::TcpListener::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::net::UdpSocket {
+    type Marker = crate::bindings::net::UdpSocket::Instance;
+}

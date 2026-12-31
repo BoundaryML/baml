@@ -105,3 +105,6 @@ pub mod regex {
         }
     }
 }
+impl ::baml_native_rt::RustClassBacking for crate::regex::Regex {
+    type Marker = crate::bindings::regex::Regex::Instance;
+}

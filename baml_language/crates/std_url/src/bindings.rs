@@ -230,3 +230,9 @@ pub mod url {
         }
     }
 }
+impl ::baml_native_rt::RustClassBacking for crate::url::Origin {
+    type Marker = crate::bindings::url::Origin::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::url::Url {
+    type Marker = crate::bindings::url::Url::Instance;
+}

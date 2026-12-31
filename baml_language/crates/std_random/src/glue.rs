@@ -15,12 +15,6 @@
     clippy::redundant_clone
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
-impl ::baml_native_rt::RustClassBacking for crate::random::Xoshiro256PlusPlus {
-    type Marker = crate::bindings::random::Xoshiro256PlusPlus::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::random::ChaCha20 {
-    type Marker = crate::bindings::random::ChaCha20::Instance;
-}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_6_random_8_ChaCha20_5__unew(
     ctx: *mut BamlCtx,

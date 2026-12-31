@@ -8,16 +8,6 @@ pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
-#[cfg(test)]
-mod test_backing {
-    impl ::baml_native_rt::RustClassBacking for crate::fs::File {
-        type Marker = crate::bindings::fs::File::Instance;
-    }
-    impl ::baml_native_rt::RustClassBacking for crate::fs::Lock {
-        type Marker = crate::bindings::fs::Lock::Instance;
-    }
-}
-
 #[cfg(not(target_family = "wasm"))]
 mod os;
 #[cfg(not(target_family = "wasm"))]

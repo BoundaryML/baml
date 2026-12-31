@@ -10,7 +10,7 @@ use quote::quote;
 use super::{
     Module,
     plan::{CallMode, Plan, RustFn, StdCrate, Throws, TraitOwner},
-    types::{owned_ty, rooted_ty, signature},
+    types::{owned_ty, rooted_ty, rust_class, signature, type_path},
 };
 use crate::ident::rust_ident;
 
@@ -33,7 +33,20 @@ pub(super) fn emit(plan: &Plan, std_crate: &StdCrate) -> TokenStream {
         }
         root.at(&module).functions = Some((owner, functions));
     }
-    root.emit(&quote! { ::std_common_bindings }, &emit_module)
+    let modules = root.emit(&quote! { ::std_common_bindings }, &emit_module);
+    let classes = std_crate.rust_classes.iter().map(rust_class);
+    let markers = std_crate
+        .rust_classes
+        .iter()
+        .map(|path| type_path(&bindings_root(), path));
+    quote! {
+        #modules
+        #(
+            impl ::baml_native_rt::RustClassBacking for #classes {
+                type Marker = #markers::Instance;
+            }
+        )*
+    }
 }
 
 /// Whether there is a type in `module`, or a class that is the module.

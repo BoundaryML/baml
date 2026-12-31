@@ -22,16 +22,6 @@ mod glue;
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
-#[cfg(test)]
-mod test_backing {
-    impl ::baml_native_rt::RustClassBacking for crate::random::Xoshiro256PlusPlus {
-        type Marker = crate::bindings::random::Xoshiro256PlusPlus::Instance;
-    }
-    impl ::baml_native_rt::RustClassBacking for crate::random::ChaCha20 {
-        type Marker = crate::bindings::random::ChaCha20::Instance;
-    }
-}
-
 pub struct Natives;
 
 /// Minimum seed length, in bytes, for the seedable PRNGs.

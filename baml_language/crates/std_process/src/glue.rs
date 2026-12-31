@@ -15,15 +15,6 @@
     clippy::redundant_clone
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
-impl ::baml_native_rt::RustClassBacking for crate::sys::_SubprocessState {
-    type Marker = crate::bindings::sys::_SubprocessState::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::sys::ReadPipe {
-    type Marker = crate::bindings::sys::ReadPipe::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::sys::WritePipe {
-    type Marker = crate::bindings::sys::WritePipe::Instance;
-}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_5__urun(
     ctx: *mut BamlCtx,

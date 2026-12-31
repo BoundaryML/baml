@@ -11,6 +11,7 @@ license.workspace = true
 
 [lib]
 crate-type = [ "rlib", "staticlib" ]
+test = false
 
 [lints]
 workspace = true
@@ -22,9 +23,6 @@ regex = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 walkdir = { workspace = true }
-
-[dev-dependencies]
-bex2_runtime = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = true

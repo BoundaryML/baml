@@ -221,3 +221,12 @@ pub mod sys {
         }
     }
 }
+impl ::baml_native_rt::RustClassBacking for crate::sys::_SubprocessState {
+    type Marker = crate::bindings::sys::_SubprocessState::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::sys::ReadPipe {
+    type Marker = crate::bindings::sys::ReadPipe::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::sys::WritePipe {
+    type Marker = crate::bindings::sys::WritePipe::Instance;
+}

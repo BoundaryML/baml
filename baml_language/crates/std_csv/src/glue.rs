@@ -15,15 +15,6 @@
     clippy::redundant_clone
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
-impl ::baml_native_rt::RustClassBacking for crate::csv::Record {
-    type Marker = crate::bindings::csv::Record::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::csv::_ReaderState {
-    type Marker = crate::bindings::csv::_ReaderState::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::csv::_WriterState {
-    type Marker = crate::bindings::csv::_WriterState::Instance;
-}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_8__ureader(
     ctx: *mut BamlCtx,

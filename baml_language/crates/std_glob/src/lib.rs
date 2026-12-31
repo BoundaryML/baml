@@ -1,23 +1,11 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
-#[cfg(all(test, not(target_family = "wasm")))]
-extern crate bex2_runtime;
-
 pub mod bindings;
-#[cfg(not(test))]
 mod glue;
 
 #[cfg(not(target_family = "wasm"))]
 mod os;
 mod web;
-
-#[cfg(test)]
-mod test_backing {
-    impl ::baml_native_rt::RustClassBacking for crate::glob::Glob {
-        type Marker = crate::bindings::glob::Glob::Instance;
-    }
-}
 
 use std::{future::Future, sync::Arc};
 
