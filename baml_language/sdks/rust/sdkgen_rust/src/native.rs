@@ -990,9 +990,11 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
 
 /// The typed form, library → host: an expression of the Rust type of `ty`
 /// that reads from `r` (inside a function returning `Result<_, DecodeError>`).
+/// A class, enum or union reached through an alias that is boxed at its use
+/// site still decodes: `Box<T>` implements `Decode`.
 pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
     let analysis = ctx.analysis;
-    let expr = match resolve(ty, analysis) {
+    match resolve(ty, analysis) {
         Ty::Int => quote! { __r.i64()? },
         Ty::Float => quote! { __r.f64()? },
         Ty::Bool => quote! { __r.bool()? },
@@ -1138,10 +1140,7 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
             }
         }
         other => panic!("native back end: no decoder for `{other}` (checked before emitting)"),
-    };
-    // A class, enum or union reached through an alias that is boxed at
-    // its use site still decodes: `Box<T>` implements `Decode`.
-    expr
+    }
 }
 
 /// The value of `ty` (an expression of its Rust type) that is member `j` of
