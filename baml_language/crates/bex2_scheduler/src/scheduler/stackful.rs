@@ -920,19 +920,29 @@ impl BexScheduler {
 
     /// Queues a task that is pinned to an `OsThread` there. Returns `false` if `item` goes
     /// to the workers instead.
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(super) fn queue_pinned(&self, item: RunItem) -> bool {
         let Some(task) = item.as_bex_task() else {
             return false;
         };
         // SAFETY: slab tasks never move, and the caller owns this one.
-        let Some(os_thread) = (unsafe { (*task).os_thread.as_ref() }) else {
-            return false;
-        };
+        match unsafe { (*task).os_thread.as_ref() } {
+            Some(os_thread) => self.queue_on_os_thread(os_thread, task),
+            None => false,
+        }
+    }
+
+    #[cold]
+    fn queue_on_os_thread(
+        &self,
+        os_thread: &crate::os_thread::OsThreadHandle,
+        task: *mut BexTask,
+    ) -> bool {
         let Some(sched) = self.backend.self_weak.get() else {
             return false;
         };
-        // SAFETY: as above.
+        // SAFETY: the caller owns `task`, and slab tasks never move.
         if unsafe { os_thread.enqueue_baml_task(sched.clone(), task) } {
             return true;
         }
@@ -941,7 +951,7 @@ impl BexScheduler {
         self.cancel_task(unsafe { (*task).handle() });
         let is_dropped = self.shutdown.load(Ordering::Acquire);
         if is_dropped {
-            self.give_up_turn(item);
+            self.give_up_turn(RunItem::from_bex_task(task));
         }
         is_dropped
     }

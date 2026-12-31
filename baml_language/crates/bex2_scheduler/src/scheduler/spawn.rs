@@ -61,13 +61,13 @@ pub(super) fn capture_spawn_site(worker: &OSWorker) -> usize {
 
 /// What the `Plan` of a `spawn` can ask for. The default is a plain `spawn { ... }`.
 #[derive(Default)]
-pub(crate) struct SpawnOptions {
+pub(crate) struct SpawnOptions<'a> {
     name: Option<Arc<str>>,
     /// Not cancelled with the parent.
     is_root: bool,
     /// The task runs only there.
     os_thread: Option<Arc<OsThreadHandle>>,
-    cancel_tokens: Vec<Arc<CancelTokenInner>>,
+    cancel_tokens: &'a [Arc<CancelTokenInner>],
     /// The task starts once it holds a permit of each.
     semaphores: Vec<Arc<SemaphoreInner>>,
 }
@@ -202,7 +202,7 @@ impl BexScheduler {
         &self,
         worker: &mut OSWorker,
         future_ty_val: Value,
-        options: SpawnOptions,
+        options: SpawnOptions<'_>,
         install: impl FnOnce(&OSWorker, &mut BexTask),
     ) -> Value {
         let SpawnOptions {
@@ -260,7 +260,7 @@ impl BexScheduler {
                     &mut cancel_wakes,
                 );
             }
-            for token in &cancel_tokens {
+            for token in cancel_tokens {
                 CancelNode::attach_ext_token(child_node, child_gen, token, &mut cancel_wakes);
             }
         }
@@ -333,9 +333,10 @@ impl BexScheduler {
             (*instance_slots_ptr(value_as_raw_ptr(plan)).add(slot as usize)).get_relaxed()
         };
         // Nothing allocates on the heap before these are read.
+        let cancel_tokens = extract_rust_handle_arcs(field(plan_val, 2));
         let options = SpawnOptions {
             semaphores: extract_rust_handle_arcs(field(plan_val, 1)),
-            cancel_tokens: extract_rust_handle_arcs(field(plan_val, 2)),
+            cancel_tokens: &cancel_tokens,
             is_root: field(plan_val, 3).as_boolean().unwrap_or(false),
             os_thread: extract_rust_handle_arc(field(plan_val, 4)),
             // SAFETY: as above.
