@@ -4763,7 +4763,7 @@ unsafe fn value_eq_core(
     }
 
     match ll {
-        ObjectLayout::BigInt => Ok(unsafe { bigint_eq(lhs, rhs) }),
+        ObjectLayout::BigInt => Ok(unsafe { bigint_cmp(lhs, rhs) }.is_eq()),
         ObjectLayout::EnumVariant => {
             let a = value_as_raw_ptr(lhs).cast::<EnumVariantObject>();
             let b = value_as_raw_ptr(rhs).cast::<EnumVariantObject>();
@@ -6792,16 +6792,7 @@ pub unsafe fn is_truthy(mut val: Value) -> bool {
             ObjectLayout::Bytes => {
                 return unsafe { read_bytes_slice(val) }.is_some_and(|b| !b.is_empty());
             }
-            ObjectLayout::BigInt => {
-                let raw = value_as_raw_ptr(val);
-                let obj = unsafe {
-                    ThinPtr::<BigIntObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                };
-                #[allow(clippy::cast_possible_truncation)]
-                let count = unsafe { *obj.as_ref().limb_count() } as usize;
-                let limbs = unsafe { std::slice::from_raw_parts(bigint_limbs_ptr(raw), count) };
-                return limbs.iter().any(|&limb| limb != 0);
-            }
+            ObjectLayout::BigInt => return unsafe { bigint_as_i128(val) } != Some(0),
             _ => return true,
         }
     }
@@ -7046,59 +7037,36 @@ pub unsafe fn bigint_to_num(val: Value) -> BigInt {
     if let Some(i) = val.as_int() {
         return BigInt::from(i);
     }
-    if unsafe { value_layout(val) } == Some(ObjectLayout::BigInt) {
-        let raw = value_as_raw_ptr(val);
-        let obj = unsafe { ThinPtr::<BigIntObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
-        #[allow(clippy::cast_possible_truncation)]
-        let count = unsafe { *obj.as_ref().limb_count() } as usize;
-        if count == 0 {
-            return BigInt::from(0);
-        }
-        let limbs = unsafe { bigint_limbs_ptr(raw) };
-        let bytes = unsafe { std::slice::from_raw_parts(limbs.cast::<u8>(), count * 8) };
-        BigInt::from_signed_bytes_le(bytes)
-    } else {
-        BigInt::from(0)
-    }
+    let mut scratch = [0];
+    let limbs = unsafe { bigint_limbs(val, &mut scratch) };
+    let bytes = unsafe { std::slice::from_raw_parts(limbs.as_ptr().cast::<u8>(), limbs.len() * 8) };
+    BigInt::from_signed_bytes_le(bytes)
 }
 
-/// Reads the canonical signed two's-complement little-endian `u64` limbs of a `BigInt`
-/// (or `int`) [`Value`] without allocating.
+/// The two's-complement limbs of a `bigint` (or `int`, through `scratch`): least
+/// significant first, never none, and canonical because `alloc_bigint` trims.
+/// The slice must not be held across an allocation.
 #[inline]
-unsafe fn bigint_canonical_limbs(val: Value, scratch: &mut [u64; 1]) -> &[u64] {
-    if let Some(i) = val.as_int() {
-        scratch[0] = i.cast_unsigned();
-        return &scratch[..];
-    }
+unsafe fn bigint_limbs(val: Value, scratch: &mut [u64; 1]) -> &[u64] {
     if unsafe { value_layout(val) } == Some(ObjectLayout::BigInt) {
-        let raw = value_as_raw_ptr(val);
-        let obj = unsafe { ThinPtr::<BigIntObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
-        #[allow(clippy::cast_possible_truncation)]
-        let mut len = unsafe { *obj.as_ref().limb_count() } as usize;
-        if len > 0 {
-            let limbs = unsafe { std::slice::from_raw_parts(bigint_limbs_ptr(raw), len) };
-            while len > 1 {
-                let top = limbs[len - 1];
-                let prev_sign = limbs[len - 2] >> 63;
-                if (top == 0 && prev_sign == 0) || (top == u64::MAX && prev_sign == 1) {
-                    len -= 1;
-                } else {
-                    break;
-                }
-            }
-            return &limbs[..len];
-        }
+        let raw = value_as_raw_ptr(val).cast();
+        let obj = unsafe { ThinPtr::<BigIntObject>::from_addr(NonNull::new_unchecked(raw)) };
+        return unsafe { obj.as_ref() }.limbs();
     }
-    scratch[0] = 0;
-    &scratch[..]
+    debug_assert!(val.as_int().is_some(), "not a bigint or an int");
+    scratch[0] = val.as_int().unwrap_or(0).cast_unsigned();
+    scratch
 }
 
-/// Returns `Some(i64)` if `val` is an `int` or a 1-limb `BigIntObject`.
+/// The value of an `int` or of a `bigint` of at most two limbs.
 #[inline]
-unsafe fn bigint_as_i64(val: Value) -> Option<i64> {
-    let mut scratch = [0u64; 1];
-    let limbs = unsafe { bigint_canonical_limbs(val, &mut scratch) };
-    (limbs.len() == 1).then(|| limbs[0].cast_signed())
+unsafe fn bigint_as_i128(val: Value) -> Option<i128> {
+    let mut scratch = [0];
+    match *unsafe { bigint_limbs(val, &mut scratch) } {
+        [lo] => Some(i128::from(lo.cast_signed())),
+        [lo, hi] => Some((i128::from(hi.cast_signed()) << 64) | i128::from(lo)),
+        _ => None,
+    }
 }
 
 /// Allocates a canonical two's-complement [`BigIntObject`] from a `num_bigint::BigInt`.
@@ -7106,35 +7074,22 @@ pub fn alloc_num_bigint(w: &mut OSWorker, v: &BigInt) -> Value {
     if let Ok(n) = i128::try_from(v) {
         return w.alloc_bigint_i128_val(n);
     }
-    let bytes = v.to_signed_bytes_le();
-    if bytes.is_empty() {
-        return w.alloc_bigint_val(&[0]);
-    }
-    let sign_ext: u8 = if (bytes[bytes.len() - 1] & 0x80) != 0 {
-        0xff
-    } else {
-        0x00
-    };
-    let limb_count = bytes.len().div_ceil(8);
-    if limb_count <= 8 {
-        let mut limbs = [0u64; 8];
-        for (dst, chunk) in limbs.iter_mut().zip(bytes.chunks(8)) {
-            let mut buf = [sign_ext; 8];
-            buf[..chunk.len()].copy_from_slice(chunk);
-            *dst = u64::from_le_bytes(buf);
+    let digits = v.iter_u64_digits();
+    // One more limb than the magnitude for the sign; `alloc_bigint` trims it.
+    let mut limbs = Vec::with_capacity(digits.len() + 1);
+    limbs.extend(digits);
+    limbs.push(0);
+    if v.sign() == Sign::Minus {
+        let mut carry = true;
+        for limb in &mut limbs {
+            (*limb, carry) = (!*limb).overflowing_add(u64::from(carry));
         }
-        return w.alloc_bigint_val(&limbs[..limb_count]);
-    }
-    let mut limbs = Vec::with_capacity(limb_count);
-    for chunk in bytes.chunks(8) {
-        let mut buf = [sign_ext; 8];
-        buf[..chunk.len()].copy_from_slice(chunk);
-        limbs.push(u64::from_le_bytes(buf));
     }
     w.alloc_bigint_val(&limbs)
 }
 
-/// Evaluates a `BigInt` binary arithmetic/bitwise op with a zero-alloc 1-limb `i128` fast path.
+/// Evaluates a `BigInt` binary arithmetic/bitwise op: in `i128` when the operands
+/// and the result fit, else through `num_bigint`.
 /// Shared by `baml_rt_bigint_binop` and `dispatch_binary_op_fast`.
 pub(crate) unsafe fn eval_bigint_op(
     w: &mut OSWorker,
@@ -7142,192 +7097,96 @@ pub(crate) unsafe fn eval_bigint_op(
     lhs: Value,
     rhs: Value,
 ) -> Value {
-    if let (Some(a64), Some(b64)) = (unsafe { bigint_as_i64(lhs) }, unsafe { bigint_as_i64(rhs) }) {
-        let a = i128::from(a64);
-        let b = i128::from(b64);
-        match op {
-            BigintOp::Add => return w.alloc_bigint_i128_val(a + b),
-            BigintOp::Sub => return w.alloc_bigint_i128_val(a - b),
-            BigintOp::Mul => return w.alloc_bigint_i128_val(a * b),
-            BigintOp::Div => {
-                if b == 0 {
-                    let dividend = if lhs.as_int().is_some() {
-                        w.alloc_bigint_i128_val(a)
-                    } else {
-                        lhs
-                    };
-                    w.throw_panic(RtPanic::DivisionByZero { dividend });
-                    return Value::NULL;
-                }
-                return w.alloc_bigint_i128_val(a / b);
-            }
-            BigintOp::Mod => {
-                if b == 0 {
-                    let dividend = if lhs.as_int().is_some() {
-                        w.alloc_bigint_i128_val(a)
-                    } else {
-                        lhs
-                    };
-                    w.throw_panic(RtPanic::DivisionByZero { dividend });
-                    return Value::NULL;
-                }
-                return w.alloc_bigint_i128_val(a % b);
-            }
-            BigintOp::BitAnd => return w.alloc_bigint_i128_val(a & b),
-            BigintOp::BitOr => return w.alloc_bigint_i128_val(a | b),
-            BigintOp::BitXor => return w.alloc_bigint_i128_val(a ^ b),
-            BigintOp::Shl => {
-                if b64 < 0 {
-                    w.throw_panic(RtPanic::NegativeBitShift(&format!(
-                        "negative shift count: {b64}"
-                    )));
-                    return Value::NULL;
-                }
-                if b64 <= 63 {
-                    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-                    return w.alloc_bigint_i128_val(a << (b64 as u32));
-                }
-            }
-            BigintOp::Shr => {
-                if b64 < 0 {
-                    w.throw_panic(RtPanic::NegativeBitShift(&format!(
-                        "negative shift count: {b64}"
-                    )));
-                    return Value::NULL;
-                }
-                if b64 >= 64 {
-                    return w.alloc_bigint_i128_val(if a64 < 0 { -1 } else { 0 });
-                }
-                #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-                return w.alloc_bigint_i128_val(a >> (b64 as u32));
-            }
+    let mut scratch = [0];
+    let rhs_limbs = unsafe { bigint_limbs(rhs, &mut scratch) };
+    let rhs_negative = rhs_limbs[rhs_limbs.len() - 1] >> 63 != 0;
+    match op {
+        BigintOp::Div | BigintOp::Mod if rhs_limbs == [0] => {
+            let dividend = lhs
+                .as_int()
+                .map_or(lhs, |i| w.alloc_bigint_i128_val(i128::from(i)));
+            w.throw_panic(RtPanic::DivisionByZero { dividend });
+            return Value::NULL;
+        }
+        BigintOp::Shl | BigintOp::Shr if rhs_negative => {
+            let count = unsafe { bigint_to_num(rhs) };
+            w.throw_panic(RtPanic::NegativeBitShift(&format!(
+                "negative shift count: {count}"
+            )));
+            return Value::NULL;
+        }
+        _ => {}
+    }
+
+    if let (Some(a), Some(b)) = (unsafe { bigint_as_i128(lhs) }, unsafe { bigint_as_i128(rhs) }) {
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+        let res = match op {
+            BigintOp::Add => a.checked_add(b),
+            BigintOp::Sub => a.checked_sub(b),
+            BigintOp::Mul => a.checked_mul(b),
+            BigintOp::Div => a.checked_div(b),
+            BigintOp::Mod => a.checked_rem(b),
+            BigintOp::BitAnd => Some(a & b),
+            BigintOp::BitOr => Some(a | b),
+            BigintOp::BitXor => Some(a ^ b),
+            BigintOp::Shl => (b < 127 && (a << b) >> b == a).then(|| a << b),
+            BigintOp::Shr => Some(a >> b.min(127)),
+        };
+        if let Some(res) = res {
+            return w.alloc_bigint_i128_val(res);
         }
     }
 
     let a = unsafe { bigint_to_num(lhs) };
     let b = unsafe { bigint_to_num(rhs) };
-    let zero = BigInt::from(0);
-    let res = match op {
-        BigintOp::Add | BigintOp::Sub => {
-            // A sum is at most one bit wider than its operands, so unlike a
-            // product it is cheap to build before measuring it.
-            let (res, message) = if op == BigintOp::Add {
-                (
-                    a + b,
-                    "bigint add: result would exceed the bigint size limit",
-                )
-            } else {
-                (
-                    a - b,
-                    "bigint sub: result would exceed the bigint size limit",
-                )
-            };
-            if res.bits() > baml_type::MAX_BIGINT_BITS {
-                w.throw_panic(RtPanic::AllocFailure(message));
-                return Value::NULL;
-            }
-            res
-        }
-        BigintOp::Mul => {
-            if a.bits().saturating_add(b.bits()) > baml_type::MAX_BIGINT_BITS {
-                w.throw_panic(RtPanic::AllocFailure(
-                    "bigint mul: result would exceed the bigint size limit",
-                ));
-                return Value::NULL;
-            }
-            a * b
-        }
-        BigintOp::Div => {
-            if b == zero {
-                let dividend = if lhs.as_int().is_some() {
-                    alloc_num_bigint(w, &a)
-                } else {
-                    lhs
-                };
-                w.throw_panic(RtPanic::DivisionByZero { dividend });
-                return Value::NULL;
-            }
-            a / b
-        }
-        BigintOp::Mod => {
-            if b == zero {
-                let dividend = if lhs.as_int().is_some() {
-                    alloc_num_bigint(w, &a)
-                } else {
-                    lhs
-                };
-                w.throw_panic(RtPanic::DivisionByZero { dividend });
-                return Value::NULL;
-            }
-            a % b
-        }
-        BigintOp::BitAnd => a & b,
-        BigintOp::BitOr => a | b,
-        BigintOp::BitXor => a ^ b,
+    // `None` is a result past the size cap, refused before it is computed
+    // where it could be much larger than the operands.
+    let max = baml_type::MAX_BIGINT_BITS;
+    let (name, res) = match op {
+        BigintOp::Add => ("add", Some(a + b).filter(|r| r.bits() <= max)),
+        BigintOp::Sub => ("sub", Some(a - b).filter(|r| r.bits() <= max)),
+        BigintOp::Mul => (
+            "mul",
+            (a.bits().saturating_add(b.bits()) <= max).then(|| a * b),
+        ),
+        BigintOp::Div => ("div", Some(a / b)),
+        BigintOp::Mod => ("mod", Some(a % b)),
+        BigintOp::BitAnd => ("and", Some(a & b)),
+        BigintOp::BitOr => ("or", Some(a | b)),
+        BigintOp::BitXor => ("xor", Some(a ^ b)),
         BigintOp::Shl => {
-            if b.sign() == Sign::Minus {
-                w.throw_panic(RtPanic::NegativeBitShift(&format!(
-                    "negative shift count: {b}"
-                )));
-                return Value::NULL;
-            }
-            let within_limit = u64::try_from(&b).ok().and_then(|sh| {
-                (a.bits().saturating_add(sh) <= baml_type::MAX_BIGINT_BITS)
-                    .then(|| usize::try_from(sh).ok())
-                    .flatten()
-            });
-            let Some(sh) = within_limit else {
-                w.throw_panic(RtPanic::AllocFailure(
-                    "bigint shl: result would exceed the bigint size limit",
-                ));
-                return Value::NULL;
-            };
-            a << sh
+            let count = u64::try_from(&b).ok();
+            let count = count.filter(|&sh| a.bits().saturating_add(sh) <= max);
+            ("shl", count.map(|sh| a << sh))
         }
         BigintOp::Shr => {
-            if b.sign() == Sign::Minus {
-                w.throw_panic(RtPanic::NegativeBitShift(&format!(
-                    "negative shift count: {b}"
-                )));
-                return Value::NULL;
-            }
-            match usize::try_from(&b) {
-                Ok(sh) if (sh as u64) < a.bits() => a >> sh,
-                _ => {
-                    if a.sign() == Sign::Minus {
-                        BigInt::from(-1)
-                    } else {
-                        zero
-                    }
-                }
-            }
+            let count = u64::try_from(&b).ok().filter(|&sh| sh < a.bits());
+            let sign = BigInt::from(-i32::from(a.sign() == Sign::Minus));
+            ("shr", Some(count.map_or(sign, |sh| a >> sh)))
         }
+    };
+    let Some(res) = res else {
+        w.throw_panic(RtPanic::AllocFailure(&format!(
+            "bigint {name}: result would exceed the bigint size limit"
+        )));
+        return Value::NULL;
     };
     alloc_num_bigint(w, &res)
 }
 
-/// Compares two `BIGINT` values for exact equality.
-pub(crate) unsafe fn bigint_eq(a: Value, b: Value) -> bool {
-    let pa = value_as_raw_ptr(a);
-    let pb = value_as_raw_ptr(b);
-    if pa == pb {
-        return true;
-    }
-    if pa.is_null() || pb.is_null() {
-        return false;
-    }
-    let oa = unsafe { ThinPtr::<BigIntObject>::from_addr(NonNull::new_unchecked(pa.cast())) };
-    let ob = unsafe { ThinPtr::<BigIntObject>::from_addr(NonNull::new_unchecked(pb.cast())) };
-    #[allow(clippy::cast_possible_truncation)]
-    let ca = unsafe { *oa.as_ref().limb_count() } as usize;
-    #[allow(clippy::cast_possible_truncation)]
-    let cb = unsafe { *ob.as_ref().limb_count() } as usize;
-    if ca == cb {
-        let la = unsafe { std::slice::from_raw_parts(bigint_limbs_ptr(pa), ca) };
-        let lb = unsafe { std::slice::from_raw_parts(bigint_limbs_ptr(pb), cb) };
-        return la == lb;
-    }
-    unsafe { bigint_to_num(a) == bigint_to_num(b) }
+/// Compares two `bigint` (or `int`) values without allocating.
+pub(crate) unsafe fn bigint_cmp(a: Value, b: Value) -> std::cmp::Ordering {
+    let (mut sa, mut sb) = ([0], [0]);
+    let a = unsafe { bigint_limbs(a, &mut sa) };
+    let b = unsafe { bigint_limbs(b, &mut sb) };
+    // The signed limb count orders values of unlike sign or length.
+    let signed_len = |limbs: &[u64]| {
+        let len = limbs.len().cast_signed();
+        if limbs[limbs.len() - 1] >> 63 != 0 { -len } else { len }
+    };
+    signed_len(a)
+        .cmp(&signed_len(b))
+        .then_with(|| a.iter().rev().cmp(b.iter().rev()))
 }
 
 /// Allocates a `BigIntObject` from a signed 64-bit integer.
@@ -7387,27 +7246,10 @@ pub extern "C" fn baml_rt_bigint_cmp(
     rhs_hdr: u64,
     rhs_pay: u64,
 ) -> i64 {
-    let mut sa = [0u64; 1];
-    let mut sb = [0u64; 1];
-    let a = unsafe { bigint_canonical_limbs(value_from_parts(lhs_hdr, lhs_pay), &mut sa) };
-    let b = unsafe { bigint_canonical_limbs(value_from_parts(rhs_hdr, rhs_pay), &mut sb) };
-    let a_neg = (a[a.len() - 1] >> 63) != 0;
-    let b_neg = (b[b.len() - 1] >> 63) != 0;
-    if a_neg != b_neg {
-        return if a_neg { -1 } else { 1 };
-    }
-    if a.len() != b.len() {
-        let more_a = a.len() > b.len();
-        return if more_a ^ a_neg { 1 } else { -1 };
-    }
-    for i in (0..a.len()).rev() {
-        match a[i].cmp(&b[i]) {
-            std::cmp::Ordering::Less => return -1,
-            std::cmp::Ordering::Greater => return 1,
-            std::cmp::Ordering::Equal => {}
-        }
-    }
-    0
+    let lhs = value_from_parts(lhs_hdr, lhs_pay);
+    let rhs = value_from_parts(rhs_hdr, rhs_pay);
+    let ord = unsafe { bigint_cmp(lhs, rhs) };
+    ord as i64
 }
 
 /// Negates a `BigInt` value (`-x`).
@@ -7420,8 +7262,8 @@ pub unsafe extern "C" fn baml_rt_bigint_neg(
 ) {
     let w = unsafe { &mut *worker };
     let val = value_from_parts(hdr, pay);
-    let res = if let Some(a64) = unsafe { bigint_as_i64(val) } {
-        w.alloc_bigint_i128_val(-i128::from(a64))
+    let res = if let Some(res) = unsafe { bigint_as_i128(val) }.and_then(i128::checked_neg) {
+        w.alloc_bigint_i128_val(res)
     } else {
         let v = -unsafe { bigint_to_num(val) };
         alloc_num_bigint(w, &v)
@@ -9983,19 +9825,8 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
             }
         }
         PrimitiveSortDomain::BigInt => {
-            let mut keyed: Vec<(Value, BigInt)> = elems
-                .into_iter()
-                .map(|v| {
-                    let bi = if let Some(i) = v.as_int() {
-                        BigInt::from(i)
-                    } else {
-                        unsafe { bigint_to_num(v) }
-                    };
-                    (v, bi)
-                })
-                .collect();
-            keyed.sort_by(|(_, a), (_, b)| a.cmp(b));
-            for (i, (v, _)) in keyed.into_iter().enumerate() {
+            elems.sort_by(|a, b| unsafe { bigint_cmp(*a, *b) });
+            for (i, v) in elems.into_iter().enumerate() {
                 w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
             }
         }
@@ -10176,9 +10007,7 @@ pub(crate) unsafe fn compare_structural_depth_fast(
             return Ok(sa.cmp(sb));
         }
         (Some(ObjectLayout::BigInt), Some(ObjectLayout::BigInt)) => {
-            let ba = unsafe { bigint_to_num(lhs) };
-            let bb = unsafe { bigint_to_num(rhs) };
-            return Ok(ba.cmp(&bb));
+            return Ok(unsafe { bigint_cmp(lhs, rhs) });
         }
         (Some(ObjectLayout::Bytes), Some(ObjectLayout::Bytes)) => {
             let ba = unsafe { read_bytes_slice(lhs) }.unwrap_or(&[]);
