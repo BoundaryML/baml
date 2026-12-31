@@ -14,7 +14,6 @@
 //!   (`defined = 0`, or `function_def.state = 0`). Placeholders keep unresolved identities
 //!   visible; they never make a thread a root or a path a top-level path.
 
-/// Physical layout of these tables. Change on any DDL change.
 pub const SCHEMA_VERSION: i64 = 23;
 /// Interpretation of evidence into rows. Change when reconciliation changes
 /// meaning without a DDL change; either mismatch rebuilds the index.
@@ -445,7 +444,6 @@ CREATE TABLE usage_pending (
 ) STRICT, WITHOUT ROWID;
 ";
 
-/// Every fact table keyed by `rec`, for per-recording rebuilds.
 pub const FACT_TABLES: &[&str] = &[
     "event_context",
     "ledger",

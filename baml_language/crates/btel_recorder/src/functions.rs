@@ -10,10 +10,7 @@ use crate::proto::{self, function_definition::Resolution};
 #[derive(Default)]
 pub(crate) struct FunctionDefinitions {
     table: Option<Arc<FunctionMetadataTable>>,
-    // Definitions registered after startup: a host's, and those of packages
-    // compiled at run time.
     late: FxHashMap<FunctionId, FunctionMetadata>,
-    // Functions whose metadata this recording already published.
     published: FxHashSet<FunctionId>,
 }
 
@@ -195,8 +192,6 @@ mod tests {
         }
     }
 
-    /// Code of 30 bytes: nothing maps PCs 0..4, lines 10 and 11 of the
-    /// function's own file follow, and PCs 20..30 are code from another file.
     fn map() -> SourceMap {
         SourceMap {
             code_bytes: 30,
@@ -216,7 +211,6 @@ mod tests {
             unreachable!()
         };
         let mut definitions = FunctionDefinitions::default();
-        // Without a table, no function has a line.
         assert_eq!(definitions.line(mapped, 4), None);
         definitions.set_table(Arc::new(FunctionMetadataTable {
             functions: vec![
@@ -228,33 +222,26 @@ mod tests {
         definitions.register_late(&metadata(host, Some(own_span()), Some(map())));
 
         for (pc, line) in [
-            // Before the first entry: no instruction there is mapped.
             (0, None),
             (3, None),
-            // An entry applies from its PC until the next entry's.
             (4, Some(10)),
             (11, Some(10)),
             (12, Some(11)),
             (19, Some(11)),
-            // Code inlined from another file has no line in this one.
             (20, None),
             (29, None),
-            // At or past the end of the code, and the saturated sentinel.
             (30, None),
             (31, None),
             (u32::MAX - 1, None),
             (u32::MAX, None),
         ] {
             assert_eq!(definitions.line(mapped, pc), line, "pc {pc}");
-            // A host-registered definition resolves like a table one.
             assert_eq!(definitions.line(host, pc), line, "host pc {pc}");
             assert_eq!(definitions.line(unmapped, pc), None, "no map, pc {pc}");
-            // Without a definition span there is no own file to be a line of.
             assert_eq!(definitions.line(no_span, pc), None, "no span, pc {pc}");
             assert_eq!(definitions.line(unknown, pc), None, "unknown, pc {pc}");
         }
 
-        // An empty table covers no PC.
         let empty = allocator.allocate().unwrap();
         definitions.register_late(&metadata(
             empty,
