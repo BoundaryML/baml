@@ -682,16 +682,21 @@ fn class_hash_seed(class: Ref<'_, ClassObject>) -> u64 {
 /// The state of one hash walk. The collector cannot run, so addresses are stable.
 #[derive(Default)]
 pub(crate) struct HashWalk {
+    depth: usize,
+    /// Addresses of the open containers. A tuple is not listed: it cannot be
+    /// part of a cycle that has no other container.
     active: Vec<u64>,
     steps: usize,
     /// Containers already hashed, so that shared children are hashed once.
-    /// Only filled past `HASH_MEMO_AFTER` containers: small keys pay nothing.
-    done: HashMap<u64, u32>,
+    /// Only made past `HASH_MEMO_AFTER` containers: small keys pay nothing.
+    #[allow(clippy::box_collection)] // small keys make and drop a `HashWalk` too
+    done: Option<Box<HashMap<u64, u32>>>,
 }
 impl HashWalk {
     /// A walk inside the containers at the `active` addresses.
     pub(crate) fn inside(active: Vec<u64>) -> Self {
         Self {
+            depth: active.len(),
             active,
             ..Self::default()
         }
@@ -699,7 +704,7 @@ impl HashWalk {
 }
 
 /// See [`HashWalk::done`].
-const HASH_MEMO_AFTER: usize = 64;
+const HASH_MEMO_AFTER: usize = 4096;
 
 unsafe fn hash_children(
     w: &OSWorker,
@@ -720,10 +725,10 @@ unsafe fn hash_children(
         }
         _ => {
             let mut acc = unsafe { HashAcc::children(val, layout) };
-            let children = unsafe { Children::of(val, layout) };
-            for child in (0..children.len()).filter_map(|i| children.get(i)) {
+            unsafe { Children::of(val, layout) }.try_each(|child| {
                 acc.add_child(hash(child)?);
-            }
+                Ok(())
+            })?;
             Ok(acc.finish())
         }
     }
@@ -807,14 +812,13 @@ pub(crate) unsafe fn hash_value_depth_fast(
         | ObjectLayout::Cell
         | ObjectLayout::Map => {
             let payload = value_raw_payload(val);
-            if let Some(&hash) = walk.done.get(&payload) {
+            if let Some(&hash) = walk.done.as_ref().and_then(|done| done.get(&payload)) {
                 return Ok(hash);
             }
-            if walk.active.contains(&payload) {
+            if layout != ObjectLayout::Tuple && walk.active.contains(&payload) {
                 return Err(FastHashErr::Unhashable(format!(
                     "TypeError: cannot hash a cyclic {}",
                     match layout {
-                        ObjectLayout::Tuple => "tuple",
                         ObjectLayout::Instance => "instance",
                         ObjectLayout::Array => "array",
                         ObjectLayout::Cell => "cell",
@@ -828,20 +832,27 @@ pub(crate) unsafe fn hash_value_depth_fast(
                     return Err(FastHashErr::NeedsResumable);
                 }
             }
-            if walk.active.len() >= MAX_RECURSION_DEPTH {
+            if walk.depth >= MAX_RECURSION_DEPTH {
                 return Err(FastHashErr::NeedsResumable);
             }
             if stack_is_low(w) {
                 return on_thread_stack(w, || unsafe { hash_value_depth_fast(w, val, walk) });
             }
-            walk.active.push(payload);
-            let res = unsafe { hash_children(w, val, layout, walk) };
-            walk.active.pop();
+            walk.depth += 1;
+            let res = if layout == ObjectLayout::Tuple {
+                unsafe { hash_children(w, val, layout, walk) }
+            } else {
+                walk.active.push(payload);
+                let res = unsafe { hash_children(w, val, layout, walk) };
+                walk.active.pop();
+                res
+            };
+            walk.depth -= 1;
             walk.steps += 1;
             if walk.steps > HASH_MEMO_AFTER
                 && let Ok(hash) = res
             {
-                walk.done.insert(payload, hash);
+                walk.done.get_or_insert_default().insert(payload, hash);
             }
             res
         }
@@ -3397,6 +3408,14 @@ impl Children<'_> {
             Self::Tuple(slots) => slots.get(i).map(|slot| slot.value),
         }
     }
+
+    #[inline]
+    fn try_each<E>(&self, mut f: impl FnMut(Value) -> Result<(), E>) -> Result<(), E> {
+        match self {
+            Self::Shared(slots) => slots.iter().try_for_each(|slot| f(slot.get_relaxed())),
+            Self::Tuple(slots) => slots.iter().try_for_each(|slot| f(slot.value)),
+        }
+    }
 }
 
 /// Child `i` of `val`, read afresh: for walks that let the collector run
@@ -3528,7 +3547,9 @@ pub unsafe fn value_eq(w: &mut OSWorker, lhs: Value, rhs: Value) -> bool {
 ///    `EqDriver` finishes deep or shared-child graphs on the heap.
 struct EqWalk<'a> {
     w: &'a OSWorker,
+    depth: usize,
     /// Addresses of the pairs being compared. The collector cannot run.
+    /// Tuples are not listed, as in [`HashWalk::active`].
     active: Vec<(u64, u64)>,
     steps: usize,
 }
@@ -3537,13 +3558,14 @@ impl<'a> EqWalk<'a> {
     fn new(w: &'a OSWorker) -> Self {
         Self {
             w,
+            depth: 0,
             active: Vec::new(),
             steps: 0,
         }
     }
 
     fn take_step(&mut self) -> Result<(), NeedsResumable> {
-        if self.active.len() >= MAX_RECURSION_DEPTH || self.steps >= FAST_EQ_MAX_STEPS {
+        if self.depth >= MAX_RECURSION_DEPTH || self.steps >= FAST_EQ_MAX_STEPS {
             return Err(NeedsResumable);
         }
         self.steps += 1;
@@ -3768,16 +3790,34 @@ impl<'a> EqWalk<'a> {
             return Ok(true);
         }
         self.take_step()?;
-        self.active.push(pair);
-        let mut res = Ok(true);
-        for (a, b) in (0..lhs.len()).filter_map(|i| lhs.get(i).zip(rhs.get(i))) {
-            res = unsafe { self.eq(a, b) };
-            if !matches!(res, Ok(true)) {
-                break;
+        self.depth += 1;
+        let res = match (&lhs, &rhs) {
+            (Children::Tuple(lhs), Children::Tuple(rhs)) => {
+                self.all_eq(lhs.iter().zip(*rhs).map(|(a, b)| (a.value, b.value)))
+            }
+            _ => {
+                self.active.push(pair);
+                let pairs = (0..lhs.len()).filter_map(|i| lhs.get(i).zip(rhs.get(i)));
+                let res = self.all_eq(pairs);
+                self.active.pop();
+                res
+            }
+        };
+        self.depth -= 1;
+        res
+    }
+
+    #[inline]
+    fn all_eq(
+        &mut self,
+        mut pairs: impl Iterator<Item = (Value, Value)>,
+    ) -> Result<bool, NeedsResumable> {
+        loop {
+            match pairs.next() {
+                Some((a, b)) if unsafe { self.eq(a, b) }? => {}
+                next => return Ok(next.is_none()),
             }
         }
-        self.active.pop();
-        res
     }
 
     unsafe fn maps(
@@ -3804,9 +3844,11 @@ impl<'a> EqWalk<'a> {
         }) {
             return Err(NeedsResumable);
         }
+        self.depth += 1;
         self.active.push(pair);
         let res = unsafe { self.map_entries(&entries, rhs) };
         self.active.pop();
+        self.depth -= 1;
         res
     }
 
@@ -8012,7 +8054,7 @@ pub(crate) unsafe fn compare_structural_fast(
     rhs: Value,
 ) -> Result<std::cmp::Ordering, NeedsResumable> {
     let mut active = Vec::new();
-    unsafe { compare_structural_depth_fast(w, compare_iface, lhs, rhs, &mut active, false) }
+    unsafe { compare_structural_depth_fast(w, compare_iface, lhs, rhs, &mut active, 0, false) }
 }
 
 pub(crate) unsafe fn compare_structural_depth_fast(
@@ -8021,6 +8063,7 @@ pub(crate) unsafe fn compare_structural_depth_fast(
     lhs: Value,
     rhs: Value,
     active: &mut Vec<(u64, u64)>,
+    depth: usize,
     allow_custom: bool,
 ) -> Result<std::cmp::Ordering, NeedsResumable> {
     use std::cmp::Ordering as StdOrdering;
@@ -8101,20 +8144,32 @@ pub(crate) unsafe fn compare_structural_depth_fast(
             if active.contains(&pair) {
                 return Ok(StdOrdering::Equal);
             }
-            if active.len() >= MAX_RECURSION_DEPTH {
+            if depth >= MAX_RECURSION_DEPTH {
                 return Err(NeedsResumable);
             }
             if stack_is_low(w) {
                 return on_thread_stack(w, || unsafe {
-                    compare_structural_depth_fast(w, compare_iface, lhs, rhs, active, allow_custom)
+                    compare_structural_depth_fast(
+                        w,
+                        compare_iface,
+                        lhs,
+                        rhs,
+                        active,
+                        depth,
+                        allow_custom,
+                    )
                 });
             }
-            active.push(pair);
+            // Tuples are not listed, as in `HashWalk::active`.
+            if layout != ObjectLayout::Tuple {
+                active.push(pair);
+            }
             let (lhs, rhs) = unsafe { (Children::of(lhs, layout), Children::of(rhs, layout)) };
             let mut result = Ok(StdOrdering::Equal);
             for (a, b) in (0..lhs.len()).map_while(|i| lhs.get(i).zip(rhs.get(i))) {
-                result =
-                    unsafe { compare_structural_depth_fast(w, compare_iface, a, b, active, true) };
+                result = unsafe {
+                    compare_structural_depth_fast(w, compare_iface, a, b, active, depth + 1, true)
+                };
                 if !matches!(result, Ok(StdOrdering::Equal)) {
                     break;
                 }
@@ -8122,7 +8177,9 @@ pub(crate) unsafe fn compare_structural_depth_fast(
             if matches!(result, Ok(StdOrdering::Equal)) {
                 result = Ok(lhs.len().cmp(&rhs.len()));
             }
-            active.pop();
+            if layout != ObjectLayout::Tuple {
+                active.pop();
+            }
             result
         }
         _ => Ok(StdOrdering::Equal),

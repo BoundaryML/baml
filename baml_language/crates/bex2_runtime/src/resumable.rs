@@ -2115,7 +2115,7 @@ impl CompareDriver {
         loop {
             if let Some((r_l, r_r, allow_custom)) = self.pending.take() {
                 let payload = |r| value_raw_payload(pool.get(w, r));
-                let mut active = self
+                let mut active: Vec<_> = self
                     .frames
                     .iter()
                     .map(|f| (payload(f.r_l), payload(f.r_r)))
@@ -2127,6 +2127,7 @@ impl CompareDriver {
                         pool.get(w, r_l),
                         pool.get(w, r_r),
                         &mut active,
+                        self.frames.len(),
                         allow_custom,
                     )
                 };
