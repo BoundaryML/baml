@@ -598,7 +598,7 @@ fn stale_copy_in_either_agent_directory_prompts_upgrade() {
 }
 
 #[test]
-fn skill_add_and_deprecated_agent_install_never_nag() {
+fn skill_add_never_nags() {
     let empty = tempfile::tempdir().unwrap();
     let baml_home = tempfile::tempdir().unwrap();
 
@@ -606,14 +606,4 @@ fn skill_add_and_deprecated_agent_install_never_nag() {
     let add_stderr = stderr_of(&add);
     assert!(add.status.success(), "{add_stderr}");
     assert!(!has_skill_message(&add_stderr), "{add_stderr}");
-
-    let alias_dir = tempfile::tempdir().unwrap();
-    let alias = run_as_detected_agent(&["agent", "install"], alias_dir.path(), baml_home.path());
-    let alias_stderr = stderr_of(&alias);
-    assert!(alias.status.success(), "{alias_stderr}");
-    assert!(!has_skill_message(&alias_stderr), "{alias_stderr}");
-    assert!(
-        alias_stderr.contains("`baml agent install` has been renamed to `baml skill add`"),
-        "{alias_stderr}"
-    );
 }

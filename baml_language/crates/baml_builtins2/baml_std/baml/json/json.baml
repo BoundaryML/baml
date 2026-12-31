@@ -70,10 +70,13 @@ class DecodeError {
 /// - `non_finite`: a `float` that is NaN or infinite. JSON text cannot write
 ///   one, so only `stringify` raises this.
 /// - `cycle`: a list, map, or class instance that contains itself.
-/// - `map_key`: a map whose keys are not strings.
+/// - `map_key`: a map key with no JSON form, or an object that would have one
+///   key twice, such as two fields renamed to the same key.
 /// - `enum`: an enum variant that is `@skip` under `Naming.Aliased`, which
 ///   gives it no name.
 /// - `indent`: an `indent` that `stringify` does not take.
+/// - `too_large`: a value whose JSON would be over 512 MiB, or more than the
+///   memory there is.
 /// - `unserializable`: any other runtime object with no JSON form.
 class SerializationError {
     message: string,

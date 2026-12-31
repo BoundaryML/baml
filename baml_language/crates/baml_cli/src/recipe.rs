@@ -384,7 +384,12 @@ export const DEFAULT_INITIAL_HEAP_BYTES = 512 * 1024;
  * so instances fit comfortably within a 128 MiB Workers isolate.
  */
 export async function instantiate(env = {}, options = {}) {
-  const mergedEnv = { ...extractStringEnv(env), ...(options.env ?? {}) };
+  const own = extractStringEnv(env);
+  const extra = options.env;
+  const mergedEnv =
+    typeof extra === "function"
+      ? (key) => extra(key) ?? (Object.hasOwn(own, key) ? own[key] : undefined)
+      : { ...own, ...(extra ?? {}) };
   return BamlRuntime.instantiate(options.module ?? wasmModule, {
     maxHeapBytes: DEFAULT_MAX_HEAP_BYTES,
     initialHeapBytes: DEFAULT_INITIAL_HEAP_BYTES,
@@ -991,7 +996,7 @@ pub(crate) fn run_cloudflare_workers_recipe(
 }
 
 /// Converts the arguments after `baml run --recipe cloudflare-workers <target> --`
-/// to the JSON body of the request. The rules are those of `cli_nodes` in
+/// to the JSON body of the request. The rules are those of `cli_args` in
 /// `bex2_runtime`, which other runs use. A parameter may also be spelled with
 /// `-` for `_`.
 fn parse_worker_cli_args(
@@ -1094,10 +1099,10 @@ fn coerce_cli_value(raw: &str, ty: &TyTemplate) -> Result<serde_json::Value> {
         TyTemplate::String
         | TyTemplate::Enum(_)
         | TyTemplate::Literal(baml_db::Literal::String(_), _) => {
-            // Other runs read the value of a nullable type as JSON.
+            // Other runs also accept JSON, except for a plain `string`.
             let quoted = match ty {
-                TyTemplate::Union(_) => serde_json::from_str(raw).ok(),
-                _ => None,
+                TyTemplate::String => None,
+                _ => serde_json::from_str(raw).ok(),
             };
             Ok(serde_json::Value::String(
                 quoted.unwrap_or_else(|| raw.to_string()),

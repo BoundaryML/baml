@@ -4,7 +4,7 @@
 //! control-flow structuring. Parameter locals (`0..num_params`) keep their
 //! fixed indices; non-parameter locals of the same [`ValType`] whose live ranges
 //! do not interfere are greedily colored onto shared physical wasm local
-//! indices, dramatically reducing local counts and `engine_frame_charge`.
+//! indices, dramatically reducing local counts and `engine_frame_minimum`.
 
 use wasm_encoder::{Instruction, ValType};
 

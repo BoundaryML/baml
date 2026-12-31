@@ -1,6 +1,7 @@
 #![allow(clippy::print_stderr)]
 
 use std::{
+    fmt::Write as _,
     fs,
     io::Write as _,
     path::{Path, PathBuf},
@@ -512,6 +513,35 @@ export async function instantiate(options = {}) {
     out
 }
 
+/// `run-node.mjs` as statements for the body of an async function in which
+/// `nodeImport` and the exports of `loader.mjs` are in scope.
+fn node_runner_source() -> String {
+    let mut out = String::with_capacity(RUN_NODE_MJS.len());
+    for line in RUN_NODE_MJS.lines() {
+        if let Some(import) = line.strip_prefix("import ") {
+            let (names, module) = import
+                .strip_suffix("\";")
+                .and_then(|import| import.split_once(" from \""))
+                .expect("run-node.mjs: an import on one line");
+            if module == "./loader.mjs" {
+                continue;
+            }
+            let module = module
+                .strip_prefix("node:")
+                .expect("run-node.mjs: imports only `node:` modules and the loader");
+            let names = names.strip_prefix("* as ").unwrap_or(names);
+            let _ = writeln!(
+                out,
+                "const {names} = await nodeImport(\"node:\" + \"{module}\");"
+            );
+        } else {
+            out.push_str(line.strip_prefix("export ").unwrap_or(line));
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Appends the guarded Node-only CLI entrypoint (zero top-level `node:*` imports,
 /// so browsers and bundlers tree-shake or ignore it cleanly).
 fn append_node_cli_footer(out: &mut String) {
@@ -533,29 +563,15 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
     if (!isMain) return;
 "#,
     );
-    let (_, shared) = RUN_NODE_MJS
-        .split_once("// --- shared with packed programs ---")
-        .expect("run-node.mjs marks its shared part");
-    out.push_str(&shared.replace("\nexport ", "\n"));
+    out.push_str(&node_runner_source());
     out.push_str(
         r#"
-    const { constants } = await nodeImport("node:" + "fs");
-    const modules = {
-      fs: await nodeImport("node:" + "fs/promises"),
-      constants,
-      os: await nodeImport("node:" + "os"),
-      path: await nodeImport("node:" + "path"),
-      crypto: await nodeImport("node:" + "crypto"),
-    };
-    process.exitCode = await runNodeCli(
-      instantiate,
-      {
-        progName: BAML_PROG_NAME,
-        argv: process.argv.slice(2),
-        supportsRuntimeCompile: BAML_SUPPORTS_RUNTIME_COMPILE,
-      },
-      modules,
-    );
+    process.exitCode = await runNodeCli(instantiate, {
+      progName: BAML_PROG_NAME,
+      argv: process.argv.slice(2),
+      outputFormat: process.env.BAML_CLI_OUTPUT_FORMAT === "json" ? "json" : "text",
+      supportsRuntimeCompile: BAML_SUPPORTS_RUNTIME_COMPILE,
+    });
   })().catch((err) => {
     process.stderr.write(`${err?.stack ?? err}\n`);
     process.exitCode = 1;
@@ -900,8 +916,6 @@ export declare const FsOp: Readonly<{
   MKDIR: 5;
   REMOVE: 6;
   RENAME: 7;
-  COPY: 8;
-  EXISTS: 9;
   CANONICALIZE: 10;
   CWD: 11;
   MAKE_TEMP_DIR: 12;
@@ -909,12 +923,11 @@ export declare const FsOp: Readonly<{
   FILE_READ: 14;
   FILE_WRITE: 15;
   FILE_SEEK: 16;
-  FILE_FLUSH: 17;
   CHMOD: 18;
   SYMLINK: 19;
-  WRITE_ATOMIC: 20;
   LOCK: 21;
   FILE_CLOSE: 22;
+  FILE_SET_ATTRIBUTES: 23;
 }>;
 
 export declare const FsErr: Readonly<{
@@ -940,22 +953,42 @@ export declare function encodeFsError(code: number, message: unknown): Uint8Arra
 export declare const fsCodec: Readonly<{
   readStr(buf: Uint8Array, off: number): [string, number];
   readBytes(buf: Uint8Array, off: number): [Uint8Array, number];
-  encodeStat(kind: number, size: number | bigint, isExec: boolean, mtimeMs?: number | null): Uint8Array;
+  encodeStat(kind: number, size: number | bigint, isExec: boolean, mtimeMs?: number | null, mode?: number): Uint8Array;
   encodeReadDir(entries: ReadonlyArray<{ name: string; kind: number }>): Uint8Array;
   encodeU32(n: number): Uint8Array;
   encodeU64(n: number | bigint): Uint8Array;
 }>;
 
+export interface BamlStdinProvider {
+  /** Resolves to the raw bytes of the next line including its terminator, or to no bytes at end of input. Lines go to callers in order; an aborted call takes none. */
+  readLine(options: { signal: AbortSignal }): Promise<Uint8Array | null>;
+}
+
 export interface BamlInstantiateOptions {
   /** Pre-compiled `WebAssembly.Module` (required in Cloudflare Workers `workerd`) or raw bytes/Response. */
   module?: WebAssembly.Module | ArrayBuffer | Uint8Array | Response | Promise<Response>;
-  env?: Record<string, string | undefined>;
+  /** Variables for `baml.env`, or a function that looks one up. Bytes that are not valid UTF-8 are reported as such. */
+  env?: Record<string, string | Uint8Array | undefined> | ((key: string) => string | Uint8Array | undefined);
+  /** System timezone used when `env` has no `TZ`: an IANA name, or a function returning one or `undefined` if unknown (default: the one `Intl` reports). */
+  timeZone?: string | (() => string | undefined);
+  /** Standard input for `baml.io.input`. Without it, `input` panics with `HostUnavailable`. */
+  stdin?: BamlStdinProvider;
   args?: string[];
   stdout?: (bytes: Uint8Array) => void;
   stderr?: (bytes: Uint8Array) => void;
   fs?: BamlFsProvider;
+  /**
+   * Largest BAML heap in bytes (default 64 MiB; `BAML_WASM_MAX_HEAP` sets it when a
+   * program runs under Node from the command line). A single value too large for it
+   * throws `baml.panics.AllocFailure`, which BAML code can catch. A heap filled up by
+   * many small values rejects the call with `BamlOutOfMemory` and closes the runtime.
+   */
   maxHeapBytes?: number;
   initialHeapBytes?: number;
+  /**
+   * Bytes a task's stack may grow to before `baml.panics.StackOverflow` (default 8 MiB
+   * for a call from the host and 1 MiB for a spawned task; a value applies to both).
+   */
   taskStackSize?: number;
   timeSliceMs?: number;
   fuel?: number;
@@ -973,11 +1006,13 @@ export interface BamlInstantiateOptions {
 
 export interface BamlCallOutcome {
   status: "returned" | "failed";
-  json?: string;
+  json?: string | null;
   display?: string | null;
   kind?: "uncaught" | "init" | "exit" | "arguments" | "render" | "deadlock";
   message?: string;
   context?: string | null;
+  /** What a native executable prints on stderr for this failure. */
+  report?: string;
   exit_code?: number;
 }
 
@@ -1001,6 +1036,13 @@ export declare class BamlOutOfMemory extends Error {
   readonly code: "BAML_OUT_OF_MEMORY";
 }
 
+/** Prints `outcome` as a native executable does, and returns its exit code. */
+export declare function printOutcome(
+  outcome: BamlCallOutcome,
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+): number;
+
 export declare function createMemoryFs(
   initialFiles?: Record<string, string | Uint8Array>,
   options?: { cwd?: string },
@@ -1015,7 +1057,7 @@ export declare class BamlRuntime {
   callRaw(
     name: string,
     args?: Record<string, unknown> | unknown[] | string,
-    options?: { cli?: boolean; packed?: boolean },
+    options?: { cli?: boolean; packed?: boolean; format?: "json" | "text" },
   ): Promise<BamlCallOutcome>;
 "#,
     );

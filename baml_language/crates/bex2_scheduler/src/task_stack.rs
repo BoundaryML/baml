@@ -7,6 +7,11 @@
 //! allocator, acquired lazily when a task first runs and pooled for reuse when
 //! the task completes.
 //!
+//! Frames hold no addresses of other frames, so a suspended task's stack can be
+//! moved. Tasks start with [`INITIAL_STACK_USABLE`] bytes and the driver moves
+//! them to a stack twice as large when they run out, up to the sizes in
+//! `stack_size.rs`.
+//!
 //! This module replaces `stack.rs` under `cfg(stackless)` and offers the subset
 //! of its API the scheduler uses, under the same names.
 
@@ -21,7 +26,10 @@ use std::{
     },
 };
 
-pub const DEFAULT_TASK_STACK_USABLE: usize = 256 * 1024;
+use crate::stack_size::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE};
+
+/// Size of the stack a task starts with (256 KiB).
+pub const INITIAL_STACK_USABLE: usize = 256 * 1024;
 
 pub const MIN_TASK_STACK_USABLE: usize = 16 * 1024;
 
@@ -31,21 +39,40 @@ pub const LOCAL_STACK_CACHE_CAP: usize = 32;
 
 pub const MAX_POOLED_STACKS: usize = 64;
 
-static TASK_STACK_SIZE: AtomicUsize = AtomicUsize::new(DEFAULT_TASK_STACK_USABLE);
+/// The size given to [`set_task_stack_size`], or 0.
+static TASK_STACK_SIZE: AtomicUsize = AtomicUsize::new(0);
 
-/// Sets the size of task stacks created from now on. The size is rounded up to
-/// a multiple of 16 and to at least [`MIN_TASK_STACK_USABLE`]. Stacks already
-/// pooled keep their size and are freed instead of reused once released.
-pub fn set_task_stack_size(bytes: usize) {
-    let size = bytes
-        .max(MIN_TASK_STACK_USABLE)
-        .next_multiple_of(TASK_STACK_ALIGN);
+/// Sets the size of task stacks, which then do not grow. The size is rounded up to a multiple
+/// of 16 and to at least [`MIN_TASK_STACK_USABLE`], and applies to root tasks
+/// too; `None` restores the default sizes. Stacks already pooled keep their size
+/// and are freed instead of reused once released.
+pub fn set_task_stack_size(bytes: Option<usize>) {
+    let size = bytes.map_or(0, |bytes| {
+        bytes
+            .max(MIN_TASK_STACK_USABLE)
+            .next_multiple_of(TASK_STACK_ALIGN)
+    });
     TASK_STACK_SIZE.store(size, Ordering::Relaxed);
 }
 
+/// The size of new task stacks. An explicit size is allocated at once, so that
+/// any frame that fits it can run as a task's first.
 #[inline]
 pub fn task_stack_usable_bytes() -> usize {
-    TASK_STACK_SIZE.load(Ordering::Relaxed)
+    match TASK_STACK_SIZE.load(Ordering::Relaxed) {
+        0 => INITIAL_STACK_USABLE,
+        size => size,
+    }
+}
+
+/// The size a task's stack may grow to (see [`set_task_stack_size`]).
+#[inline]
+pub fn max_stack_usable_bytes(is_root: bool) -> usize {
+    match TASK_STACK_SIZE.load(Ordering::Relaxed) {
+        0 if is_root => MAIN_STACK_USABLE,
+        0 => DEFAULT_TASK_STACK_USABLE,
+        size => size,
+    }
 }
 
 /// One task stack: `usable_size` bytes at a 16-byte-aligned address. Frames
@@ -140,6 +167,10 @@ mod wasm_stacks {
 
     use bex2_heap::va_arena::WASM_PAGE_SIZE;
 
+    use super::INITIAL_STACK_USABLE;
+
+    /// Initial stacks obtained per `memory.grow` (2 × 256 KiB = 512 KiB per chunk instead of
+    /// 4 MiB). Grown stacks are obtained one at a time.
     const STACKS_PER_CHUNK: usize = 2;
 
     const RESERVE_PAGES: usize = 1024;
@@ -176,7 +207,12 @@ mod wasm_stacks {
         }
         // Grown memory is page aligned, so every stack in a chunk is 16-byte
         // aligned.
-        for count in [STACKS_PER_CHUNK, 1] {
+        let chunk = if size > INITIAL_STACK_USABLE {
+            1
+        } else {
+            STACKS_PER_CHUNK
+        };
+        for count in [chunk, 1] {
             let Some(bytes) = size.checked_mul(count) else {
                 continue;
             };

@@ -806,7 +806,7 @@ fn moving_collection_updates_suspended_frames() {
 #[test]
 fn deep_recursion_raises_stack_overflow() {
     StacklessConfig {
-        task_stack_size: 16 * 1024,
+        task_stack_size: Some(16 * 1024),
         ..StacklessConfig::default()
     }
     .apply();

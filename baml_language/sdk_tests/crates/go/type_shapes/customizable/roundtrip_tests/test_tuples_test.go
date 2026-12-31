@@ -116,21 +116,21 @@ func Test_tuples_round_trip_generic_argument(t *testing.T) {
 func Test_tuples_round_trip_union_arms(t *testing.T) {
 	ctx := context.Background()
 	pair := baml_sdk.Tuple2_IntString{Item0: 1, Item1: "one"}
-	got, err := baml_sdk.TuplesRoundTripTupleOrString(ctx, baml_sdk.NewStringOrTuple2_IntStringFromTuple2_IntString(pair))
-	if gotPair, ok := got.AsTuple2_IntString(); err != nil || !ok || gotPair != pair {
+	got, err := baml_sdk.TuplesRoundTripTupleOrString(ctx, baml_sdk.NewIntStringTupleOrStringFromIntStringTuple(pair))
+	if gotPair, ok := got.AsIntStringTuple(); err != nil || !ok || gotPair != pair {
 		t.Fatalf("tuple arm = %#v, %v", got, err)
 	}
-	got, err = baml_sdk.TuplesRoundTripTupleOrString(ctx, baml_sdk.NewStringOrTuple2_IntStringFromString("text"))
+	got, err = baml_sdk.TuplesRoundTripTupleOrString(ctx, baml_sdk.NewIntStringTupleOrStringFromString("text"))
 	if text, ok := got.AsString(); err != nil || !ok || text != "text" {
 		t.Fatalf("string arm = %#v, %v", got, err)
 	}
 	swapped := baml_sdk.Tuple2_StringInt{Item0: "one", Item1: 1}
-	arms, err := baml_sdk.TuplesRoundTripTupleArms(ctx, baml_sdk.NewTuple2_StringIntOrTuple2_IntStringFromTuple2_StringInt(swapped))
-	if gotSwapped, ok := arms.AsTuple2_StringInt(); err != nil || !ok || gotSwapped != swapped {
+	arms, err := baml_sdk.TuplesRoundTripTupleArms(ctx, baml_sdk.NewIntStringTupleOrStringIntTupleFromStringIntTuple(swapped))
+	if gotSwapped, ok := arms.AsStringIntTuple(); err != nil || !ok || gotSwapped != swapped {
 		t.Fatalf("(string, int) arm = %#v, %v", arms, err)
 	}
-	arms, err = baml_sdk.TuplesRoundTripTupleArms(ctx, baml_sdk.NewTuple2_StringIntOrTuple2_IntStringFromTuple2_IntString(pair))
-	if gotPair, ok := arms.AsTuple2_IntString(); err != nil || !ok || gotPair != pair {
+	arms, err = baml_sdk.TuplesRoundTripTupleArms(ctx, baml_sdk.NewIntStringTupleOrStringIntTupleFromIntStringTuple(pair))
+	if gotPair, ok := arms.AsIntStringTuple(); err != nil || !ok || gotPair != pair {
 		t.Fatalf("(int, string) arm = %#v, %v", arms, err)
 	}
 }

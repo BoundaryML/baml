@@ -1,10 +1,19 @@
 #![allow(clippy::print_stderr)]
 
+mod common;
+
+#[allow(dead_code)] // Shared helpers; this test only needs the archives.
+#[path = "common/native.rs"]
+mod native;
+
 use std::{
     fmt::Write as _,
     path::{Path, PathBuf},
     process::Command,
 };
+
+#[path = "common/json_args_cases.rs"]
+mod json_args_cases;
 
 fn baml_cli_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_baml-cli"))
@@ -241,6 +250,134 @@ console.log("ESM_OK");
     assert_eq!(
         String::from_utf8_lossy(&embed_run.stdout).trim(),
         "hello embedded!"
+    );
+}
+
+/// Builds `functions` of `source` with `baml build --wasm` and returns the
+/// `.mjs` launcher.
+fn build_json_args_wasm(dir: &Path, source: &str, functions: &[&str]) -> PathBuf {
+    let src = dir.join("app.baml");
+    std::fs::write(&src, source).unwrap();
+    let out = baml_cli_cmd()
+        .args(["build", "--wasm", "--file"])
+        .arg(&src)
+        .args(functions.iter().flat_map(|f| ["-f", *f]))
+        .arg("-o")
+        .arg(dir.join("app"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    dir.join("app.mjs")
+}
+
+/// The same table as `pack_native_e2e::pack_native_json_args_cases`.
+#[test]
+fn json_args_match_native() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mjs = build_json_args_wasm(
+        tmp.path(),
+        json_args_cases::SOURCE,
+        json_args_cases::FUNCTIONS,
+    );
+    let run = |function: &str, json: &str| {
+        Command::new("node")
+            .arg(&mjs)
+            .args([function, "--json-args", json])
+            .env_remove("BAML_CLI_OUTPUT_FORMAT")
+            .output()
+            .expect("run app.mjs")
+    };
+    // Only the full decoder raises a `DecodeError`: without this check the
+    // table could silently stop covering the lean one.
+    let refused = run("big_lit", r#"{"v":6}"#);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !stderr.contains("DecodeError"),
+        "the program linked the full JSON decoder: {stderr}"
+    );
+    json_args_cases::check_all(run);
+}
+
+/// The same table as `pack_native_e2e::pack_native_json_args_hooks`.
+#[test]
+fn json_args_hooks_match_native() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mjs = build_json_args_wasm(
+        tmp.path(),
+        json_args_cases::HOOKS_SOURCE,
+        json_args_cases::HOOKS_FUNCTIONS,
+    );
+    json_args_cases::check_hooks(|function, json| {
+        Command::new("node")
+            .arg(&mjs)
+            .args([function, "--json-args", json])
+            .env_remove("BAML_CLI_OUTPUT_FORMAT")
+            .output()
+            .expect("run app.mjs")
+    });
+}
+
+/// A bigint argument with more digits than any bigint can have is refused at
+/// once. Converting it first would take days, so the call runs in a worker
+/// that is stopped after a deadline.
+#[test]
+fn json_args_bigint_over_size_limit_is_refused() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mjs = build_json_args_wasm(
+        tmp.path(),
+        "function positive(v: bigint) -> bool { v > 0n }",
+        &["positive"],
+    );
+    let harness = tmp.path().join("limit.mjs");
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+import {{ Worker, isMainThread, parentPort }} from "node:worker_threads";
+
+if (isMainThread) {{
+  const worker = new Worker(new URL(import.meta.url));
+  const timer = setTimeout(() => {{
+    console.log("still converting after 60s");
+    worker.terminate();
+  }}, 60_000);
+  worker.on("message", (text) => {{
+    clearTimeout(timer);
+    console.log(text);
+  }});
+}} else {{
+  const mod = await import(pathToFileURL({mjs}).href);
+  const rt = await mod.instantiate();
+  try {{
+    const result = await rt.call("positive", {{ v: "9".repeat({digits}) }});
+    parentPort.postMessage(`returned ${{result}}`);
+  }} catch (err) {{
+    parentPort.postMessage(err.message);
+  }} finally {{
+    rt.close();
+  }}
+}}
+"#,
+            mjs = serde_json::to_string(mjs.to_str().unwrap()).unwrap(),
+            digits = 89_478_488, // `baml_type::MAX_BIGINT_DECIMAL_DIGITS` + 1
+        ),
+    )
+    .unwrap();
+    let out = Command::new("node").arg(&harness).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "invalid value for parameter `v`: integer exceeds bigint limit",
+        "{out:?}"
     );
 }
 
@@ -837,6 +974,98 @@ console.log("REAL_WORKERD_OK");
         String::from_utf8_lossy(&client_out.stdout).trim(),
         "REAL_WORKERD_OK"
     );
+}
+
+/// A call can need several custom hooks, one after another, to decode its
+/// arguments or to render its result or error. Each of them has to run without
+/// another host event: Node, browsers, and Workers share the loader that calls
+/// the deadlock detector.
+#[test]
+fn build_wasm_runs_several_hooks_in_one_call() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("hooks.baml");
+    std::fs::write(
+        &src,
+        r#"
+class Out {
+  a: int,
+  implements baml.ToJson {
+    function to_json(self) -> baml.json.json { { "custom": self.a } }
+  }
+}
+
+class In {
+  a: int,
+  implements baml.FromJson {
+    function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+      In { a: baml.json.to<int>(j) }
+    }
+  }
+}
+
+class Leaf {
+  a: int,
+  implements baml.ToString {
+    function to_string(self) -> string { `leaf ${self.a}` }
+  }
+}
+
+class Pair { l: Leaf, r: Leaf }
+
+function results() -> Out[] { [Out { a: 1 }, Out { a: 2 }, Out { a: 3 }] }
+function arguments(x: In, y: In) -> int { x.a * 10 + y.a }
+function in_one_argument(xs: In[]) -> int { xs[0].a * 10 + xs[1].a }
+function error() -> int { throw Pair { l: Leaf { a: 1 }, r: Leaf { a: 2 } } }
+"#,
+    )
+    .expect("write hooks.baml");
+
+    let out_base = tmp.path().join("hooks");
+    let pack = baml_cli_cmd()
+        .args(["build", "--wasm", "--file", src.to_str().unwrap()])
+        .args(["-f", "results", "-f", "arguments"])
+        .args(["-f", "in_one_argument", "-f", "error"])
+        .args(["--output", out_base.to_str().unwrap()])
+        .output()
+        .expect("run baml build --wasm");
+    assert!(
+        pack.status.success(),
+        "baml build --wasm failed:\nstderr: {}",
+        String::from_utf8_lossy(&pack.stderr)
+    );
+
+    let driver = format!(
+        r#"
+import {{ pathToFileURL }} from "node:url";
+import assert from "node:assert/strict";
+const {{ instantiate }} = await import(pathToFileURL({mjs:?}).href);
+const rt = await instantiate();
+assert.deepEqual(await rt.call("results"), [{{ custom: 1 }}, {{ custom: 2 }}, {{ custom: 3 }}]);
+assert.equal(await rt.call("arguments", {{ x: 4, y: 2 }}), 42);
+assert.equal(await rt.call("in_one_argument", {{ xs: [4, 2] }}), 42);
+const failed = await rt.callRaw("error");
+assert.equal(failed.kind, "uncaught");
+assert.match(failed.message, /leaf 1.*leaf 2/);
+rt.close();
+console.log("HOOKS_OK");
+"#,
+        mjs = tmp.path().join("hooks.mjs").to_str().unwrap()
+    );
+    let run = Command::new("node")
+        .args(["--input-type=module", "-e", &driver])
+        .output()
+        .expect("run node");
+    assert!(
+        run.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "HOOKS_OK");
 }
 
 #[test]
@@ -1463,6 +1692,31 @@ function try_node_lock(path: string) -> string {
   return "acquired";
 }
 
+function files_in_new_folders() -> string {
+  baml.fs.write("/new/a/one.txt", "1");
+  baml.fs.write("here.txt", "0");
+  let f = baml.fs.open("/new/b/two.txt", "w");
+  f.write("2");
+  f.close();
+  baml.fs.remove_dir_all("/missing");
+  baml.fs.write_atomic("/new/c/three.txt", b"3");
+  let zip = baml.http.fetch("https://files.example.test/a.zip").bytes();
+  baml.archive.extract(zip, "zip", "/out");
+  let names = baml.glob.new("**/*.txt").scan("/");
+  return names.join(",") + "|" + baml.fs.read("/out/dir/x.txt");
+}
+
+function read_archived(data: string) -> string {
+    `${baml.archive.read_file(uint8array.from_base64(data), "tar.gz", "a").length()}`
+        catch (e) { baml.errors.Io => e.message }
+}
+
+function extract_only() -> string {
+  let zip = baml.http.fetch("https://files.example.test/a.zip").bytes();
+  baml.archive.extract(zip, "zip", "/out");
+  return "extracted";
+}
+
 function sleep_zero_loop(n: int) -> int {
   let i = 0;
   let z = baml.time.Duration.from_nanoseconds(0n);
@@ -1531,6 +1785,12 @@ function echo_val(v: int) -> int {
             "--function",
             "try_node_lock",
             "--function",
+            "files_in_new_folders",
+            "--function",
+            "extract_only",
+            "--function",
+            "read_archived",
+            "--function",
             "sleep_zero_loop",
             "--function",
             "throw_dag_explosion",
@@ -1596,6 +1856,7 @@ function echo_val(v: int) -> int {
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import {{ pathToFileURL }} from "node:url";
+import {{ gzipSync }} from "node:zlib";
 const mod = await import(pathToFileURL({mjs_json}).href);
 const {{ createNodeFs }} = await import(pathToFileURL({run_node_json}).href);
 
@@ -1710,6 +1971,70 @@ const {{ createNodeFs }} = await import(pathToFileURL({run_node_json}).href);
     );
   }} finally {{
     rt.close();
+  }}
+}}
+
+// An archived file that is too big for the heap throws, and the program goes on.
+{{
+  const tarOf = (size) => {{
+    const tar = Buffer.alloc(512 + size + 1024);
+    tar.write("a");
+    tar.write("0000644\0", 100);
+    tar.write(size.toString(8).padStart(11, "0"), 124);
+    tar.write("        0", 148);
+    tar.write("ustar\x0000", 257);
+    const sum = tar.subarray(0, 512).reduce((a, b) => a + b, 0);
+    tar.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+    return gzipSync(tar).toString("base64");
+  }};
+  const rt = await mod.instantiate({{ maxHeapBytes: 16 * 1024 * 1024 }});
+  try {{
+    assert.equal(
+      await rt.call("read_archived", {{ data: tarOf(64 * 1024 * 1024) }}),
+      "The archived file of 67108864 bytes does not fit in the heap; raise the `maxHeapBytes` option",
+    );
+    assert.equal(await rt.call("read_archived", {{ data: tarOf(1000) }}), "1000");
+  }} finally {{
+    rt.close();
+  }}
+}}
+
+// The rules for files are not the host's, so they hold on any filesystem. A host
+// that lacks a call that they need is reported, not worked around.
+{{
+  const zip = Buffer.from(
+    // One file, `dir/x.txt`, with mode 0644.
+    "UEsDBBQAAAAAAAAAIQCGphA2BQAAAAUAAAAJAAAAZGlyL3gudHh0aGVsbG9QSwECFAMUAAAAAAAAACEAhqYQNgUAAAAFAAAACQAAAAAAAAAAAAAApAEAAAAAZGlyL3gudHh0UEsFBgAAAAABAAEANwAAACwAAAAAAA==",
+    "base64",
+  );
+  const fetch = async () => new Response(zip, {{ status: 200 }});
+  const rt = await mod.instantiate({{
+    fs: mod.createMemoryFs({{}}, {{ cwd: "/work" }}),
+    fetch,
+  }});
+  try {{
+    assert.equal(
+      await rt.call("files_in_new_folders", {{}}),
+      "new/a/one.txt,new/b/two.txt,new/c/three.txt,out/dir/x.txt,work/here.txt|hello",
+    );
+  }} finally {{
+    rt.close();
+  }}
+
+  const memory = mod.createMemoryFs();
+  const older = {{
+    ...memory,
+    exec: (kind, ...rest) =>
+      memory.exec(kind === mod.FsOp.FILE_SET_ATTRIBUTES ? 99 : kind, ...rest),
+  }};
+  const rt2 = await mod.instantiate({{ fs: older, fetch }});
+  try {{
+    await assert.rejects(
+      () => rt2.call("extract_only", {{}}),
+      (e) => e instanceof mod.BamlError && /HostUnavailable.*does not support/s.test(e.message),
+    );
+  }} finally {{
+    rt2.close();
   }}
 }}
 
@@ -1894,6 +2219,82 @@ function entry_token() -> string {
         String::from_utf8_lossy(&expr_out.stdout).trim(),
         "baml.sys.argv()[1]"
     );
+}
+
+/// An uncaught error prints one-element tuples as `(x,)`: at any depth, when
+/// the output is cut short, and at the depth limit.
+#[test]
+fn run_wasm_uncaught_error_prints_one_element_tuple_comma() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let error_line = |name: &str, source: &str| {
+        let src = tmp.path().join(format!("{name}.baml"));
+        std::fs::write(&src, source).expect("write baml source");
+        let out = baml_cli_cmd()
+            .args(["run", "--wasm", "--file", src.to_str().unwrap(), "main"])
+            .output()
+            .expect("run baml-cli run --wasm");
+        let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert_eq!(out.status.code(), Some(1), "{name}: stderr:\n{stderr}");
+        // The error is the line before its traceback, which prints it again.
+        let (before, _) = stderr
+            .split_once("\nTraceback (most recent call last):\n")
+            .unwrap_or_else(|| panic!("{name}: no traceback in stderr:\n{stderr}"));
+        let line = before.lines().last().unwrap_or_default();
+        line.strip_prefix("error (uncaught exception): ")
+            .unwrap_or_else(|| panic!("{name}: no error prefix in stderr:\n{stderr}"))
+            .to_owned()
+    };
+
+    assert_eq!(
+        error_line("plain", "function main() -> null { throw (1,); }"),
+        "(1,)"
+    );
+    assert_eq!(
+        error_line(
+            "nested",
+            r#"
+class Shapes {
+  one: (int,),
+  two: (int, string),
+  nested: ((int,),),
+  list: (int,)[],
+  dict: map<string, (int,)>,
+}
+
+function main() -> null {
+  throw Shapes { one: (1,), two: (1, "a"), nested: ((1,),), list: [(1,)], dict: {"k": (1,)} };
+}
+"#
+        ),
+        r#"Shapes { one: (1,), two: (1, "a"), nested: ((1,),), list: [(1,)], dict: {"k": (1,)} }"#
+    );
+
+    let truncated = error_line(
+        "truncated",
+        r#"function main() -> null { throw (["x".repeat(65532), "b"],); }"#,
+    );
+    assert!(
+        truncated.ends_with(r#"xxx", <...>],)"#),
+        "truncated: {}",
+        &truncated[truncated.len().saturating_sub(40)..]
+    );
+
+    let deep = error_line(
+        "deep",
+        r#"
+function main() -> null {
+  let value: unknown = 1;
+  for (let i = 0; i < 200; i += 1) { value = (value,); }
+  throw value;
+}
+"#,
+    );
+    let (open, close) = deep.split_once("<...>").expect("depth limit marker");
+    assert!(!open.is_empty() && open.chars().all(|c| c == '('), "{deep}");
+    assert_eq!(close, ",)".repeat(open.len()), "{deep}");
 }
 
 #[test]
@@ -2266,6 +2667,13 @@ assert.equal(await rNonNullList.json(), 2);
 // Default heap sizing fits comfortably inside Cloudflare Workers' 128 MiB isolate limit
 assert.equal(indexMod.namespace.DEFAULT_MAX_HEAP_BYTES, 64 * 1024 * 1024);
 assert.equal(indexMod.namespace.DEFAULT_INITIAL_HEAP_BYTES, 512 * 1024);
+// `options.env` may be a lookup function; the Worker's own strings stay visible.
+const lookupRt = await indexMod.namespace.instantiate({{ WORKER_SECRET: "from-worker" }}, {{ env: () => undefined }});
+assert.equal(await lookupRt.call("main", {{}}), "edge:from-worker");
+lookupRt.close();
+const overrideRt = await indexMod.namespace.instantiate({{ WORKER_SECRET: "from-worker" }}, {{ env: () => "from-lookup" }});
+assert.equal(await overrideRt.call("main", {{}}), "edge:from-lookup");
+overrideRt.close();
 const sizedRt = await indexMod.namespace.instantiate();
 try {{
   assert.ok(
@@ -2552,6 +2960,105 @@ fn bridge_add_and_build_package_selector_e2e() {
         .output()
         .expect("baml bridge build -p other_pkg");
     assert_eq!(wrong_pkg.status.code(), Some(2));
+}
+
+/// A JSON argument whose class has a field typed by an associated type
+/// (`(T as Source).Item`) decodes as the type that `T` picks: the class
+/// instance is built, and a value of another type is rejected. Covers the
+/// projection as the whole field and nested in a list, a map, and a union.
+#[test]
+fn build_wasm_decodes_associated_type_fields_e2e() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let user = r#"{"name":"Ada"}"#;
+    // (field type, body of `show`, how the JSON wraps a value)
+    let cases: [(&str, &str, &str, &str); 4] = [
+        ("(T as Source).Item", "page.first.name", "", ""),
+        ("((T as Source).Item)[]", "page.first[0].name", "[", "]"),
+        (
+            "map<string, (T as Source).Item>",
+            r#"page.first["k"].name"#,
+            r#"{"k":"#,
+            "}",
+        ),
+        (
+            "(T as Source).Item | null",
+            r#"page.first?.name ?? "none""#,
+            "",
+            "",
+        ),
+    ];
+    let tmp = tempfile::tempdir().expect("tempdir");
+    for (i, (field_ty, show_body, open, close)) in cases.into_iter().enumerate() {
+        let src = tmp.path().join(format!("app{i}.baml"));
+        let program = r#"
+interface Source {
+    type Item;
+    function tag(self) -> string throws never;
+}
+
+class User {
+    name: string,
+}
+
+class Users {
+    implements Source {
+        type Item = User;
+        function tag(self) -> string { "users" }
+    }
+}
+
+class Page<T extends Source> {
+    first: FIELD_TY,
+}
+
+function show(page: Page<Users>) -> string {
+    SHOW
+}
+"#
+        .replace("FIELD_TY", field_ty)
+        .replace("SHOW", show_body);
+        std::fs::write(&src, program).expect("write app.baml");
+        let out_base = tmp.path().join(format!("app{i}"));
+        let built = baml_cli_cmd()
+            .args(["build", "--wasm", "--file"])
+            .arg(&src)
+            .args(["-f", "show", "-o"])
+            .arg(&out_base)
+            .output()
+            .expect("run baml build --wasm");
+        assert!(
+            built.status.success(),
+            "`{field_ty}`: build failed:\n{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let show = |item: &str| {
+            Command::new("node")
+                .arg(out_base.with_extension("mjs"))
+                .args(["show", "--page"])
+                .arg(format!(r#"{{"first":{open}{item}{close}}}"#))
+                .env_remove("BAML_CLI_OUTPUT_FORMAT")
+                .output()
+                .expect("run node")
+        };
+
+        let good = show(user);
+        assert_eq!(
+            String::from_utf8_lossy(&good.stdout).trim(),
+            "Ada",
+            "`{field_ty}`: stderr: {}",
+            String::from_utf8_lossy(&good.stderr)
+        );
+
+        let bad = show("42");
+        let bad_stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            !bad.status.success() && bad_stderr.contains(": .first"),
+            "`{field_ty}`: 42 is not a User, but got stdout {:?}, stderr {bad_stderr:?}",
+            String::from_utf8_lossy(&bad.stdout)
+        );
+    }
 }
 
 fn wasm_archives_dir() -> PathBuf {
@@ -3921,4 +4428,788 @@ try {{
         String::from_utf8_lossy(&run.stdout).trim(),
         "SIDECAR_E2E_OK"
     );
+}
+
+/// An enum with its own `Equals` is all that makes this program link the check
+/// for it. `parity_e2e` runs more such calls, in a build that always has it.
+#[test]
+fn enum_map_key_with_its_own_equals_is_refused_wasm_e2e() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("app.baml");
+    std::fs::write(
+        &src,
+        r#"
+enum Shade { Light, Dark }
+implements baml.ops.Equals for Shade {
+    function eq(self, other: Self) -> bool { true }
+    function hash(self, state: baml.hash.Hasher) -> void { baml.ops.Equals.hash("same", state) }
+}
+function dark(m: map<Shade, int>) -> int { m[Shade.Dark] }
+"#,
+    )
+    .expect("write app.baml");
+    let out = baml_cli_cmd()
+        .args(["run", "--wasm", "--file"])
+        .arg(&src)
+        .args(["dark", "--", "--m", r#"{"Dark":2}"#])
+        .output()
+        .expect("run baml run --wasm");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("its own `baml.ops.Equals`"),
+        "{stderr}"
+    );
+}
+
+/// What a wasm program gets from its host: the environment, stdin, the clock's
+/// zone and the facts in `baml.sys`. `parity_e2e` compares ordinary calls with
+/// native; this covers what its table cannot express.
+#[test]
+fn host_environment_stdin_and_missing_providers_wasm_e2e() {
+    use std::{
+        io::{Read as _, Write as _},
+        process::{Child, Stdio},
+        time::{Duration, Instant},
+    };
+
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("app.baml");
+    std::fs::write(
+        &src,
+        r#"
+function env(name: string) -> string { baml.env.get(name) ?? "unset" }
+function zone() -> string { baml.time.system_timezone() }
+function pid() -> int { baml.sys.pid() }
+function home() -> string { baml.sys.home_dir() ?? "unset" }
+function cwd() -> string { baml.sys.current_dir() }
+function absolute(path: string) -> string { baml.path.absolute(path) }
+function exe() -> string { baml.sys.current_exe() }
+function info() -> string {
+    let i = baml.sys.host_info();
+    `${baml.sys.platform()} ${i.platform} ${i.architecture} ${i.cpu_count} ${i.stderr_is_terminal}`
+}
+function ask() -> string { baml.io.input(null) }
+function ask_name() -> string { baml.io.input("name? ") }
+function close_twice() -> string {
+    let f = baml.fs.open("/closed", "w");
+    let first = spawn { f.close() };
+    let second = spawn { f.close(); baml.time.Instant.now() };
+    let start = baml.time.Instant.now();
+    let end = await second;
+    await first;
+    (end - start).to_milliseconds().to_string()
+}
+function write_at(path: string) -> string { baml.fs.write_atomic(path, b"x"); "ok" }
+function cancel_atomic() -> int {
+    let write = spawn { baml.fs.write_atomic("/dir/f", b"x") };
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+    write.cancel();
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+    baml.fs.read_dir("/dir").length()
+}
+function ask_after_cancel() -> string {
+    let first = spawn { baml.io.input(null) };
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+    first.cancel();
+    baml.io.println("cancelled");
+    baml.io.input(null)
+}
+function ask_after_quick_cancel() -> string {
+    let first = spawn { baml.io.input(null) };
+    // Runs right after the read starts, before the host has a turn.
+    let cancel = spawn { first.cancel(); };
+    await cancel;
+    baml.io.input(null)
+}
+function chatter() -> null {
+    for (let i in [1, 2, 3, 4, 5, 6, 7, 8]) {
+        baml.io.println("x".repeat(20000));
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+    }
+    baml.io.eprintln("finished");
+}
+"#,
+    )
+    .expect("write app.baml");
+    let mut build = baml_cli_cmd();
+    build.args(["build", "--wasm", "--file"]).arg(&src);
+    for function in [
+        "env",
+        "zone",
+        "pid",
+        "home",
+        "cwd",
+        "absolute",
+        "exe",
+        "info",
+        "ask",
+        "ask_name",
+        "close_twice",
+        "cancel_atomic",
+        "write_at",
+        "ask_after_cancel",
+        "ask_after_quick_cancel",
+        "chatter",
+    ] {
+        build.args(["-f", function]);
+    }
+    let built = build
+        .arg("-o")
+        .arg(tmp.path().join("app"))
+        .output()
+        .expect("run baml build --wasm");
+    assert!(
+        built.status.success(),
+        "build failed:\n{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mjs = tmp.path().join("app.mjs");
+    let app = |args: &[&str]| {
+        let mut command = Command::new("node");
+        command
+            .env_remove("BAML_CLI_OUTPUT_FORMAT")
+            .arg(&mjs)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    };
+    // Unlike `wait_with_output`, leaves stdin open.
+    let finish = |mut child: Child| {
+        let started = Instant::now();
+        while child.try_wait().expect("wait").is_none() {
+            if started.elapsed() > Duration::from_secs(60) {
+                child.kill().expect("kill");
+                panic!("the program did not exit while its stdin stayed open");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut stdout = String::new();
+        let mut pipe = child.stdout.take().expect("stdout");
+        pipe.read_to_string(&mut stdout).expect("read stdout");
+        stdout
+    };
+
+    // An unset `TZ` is unset, and the zone still comes from the system.
+    let out = app(&["env", "--name", "TZ"])
+        .env_remove("TZ")
+        .output()
+        .expect("run env");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "unset");
+    let out = app(&["zone"]).env_remove("TZ").output().expect("run zone");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The process id is Node's own.
+    let child = app(&["pid"]).spawn().expect("run pid");
+    let id = child.id().to_string();
+    assert_eq!(finish(child).trim_end(), id);
+
+    // A program that has read what it wants exits although stdin is still open.
+    let mut child = app(&["ask"]).spawn().expect("run ask");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(b"one\ntwo\n").expect("write stdin");
+    assert_eq!(finish(child).trim_end(), "one");
+    drop(stdin);
+
+    // A cancelled read does not swallow the next line.
+    let mut child = app(&["ask_after_cancel"]).spawn().expect("run ask");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = child.stdout.take().expect("stdout");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = [0; 10];
+        let read = stdout.read_exact(&mut line).map(|()| line);
+        drop(sender.send((read, stdout)));
+    });
+    let Ok((line, stdout)) = receiver.recv_timeout(Duration::from_secs(60)) else {
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        panic!("the program did not say that it cancelled the read");
+    };
+    child.stdout = Some(stdout);
+    assert_eq!(&line.expect("read stdout"), b"cancelled\n");
+    stdin.write_all(b"one\n").expect("write stdin");
+    assert_eq!(finish(child).trim_end(), "one");
+    drop(stdin);
+
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+        // A value that is not UTF-8 is an error, not a changed value; one that
+        // really holds U+FFFD is itself.
+        let out = app(&["env", "--name", "BAD"])
+            .env("BAD", OsStr::from_bytes(b"a\xffb"))
+            .output()
+            .expect("run env");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("ParseError"), "{stderr}");
+        if cfg!(target_os = "linux") {
+            let out = app(&["env", "--name", "GOOD"])
+                .env("GOOD", "a\u{fffd}b")
+                .output()
+                .expect("run env");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim_end(),
+                "a\u{fffd}b"
+            );
+        }
+
+        // A reader that goes away does not crash the program.
+        let mut child = app(&["chatter"]).spawn().expect("run chatter");
+        drop(child.stdout.take());
+        let out = child.wait_with_output().expect("wait");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        assert_eq!(stderr, "finished\n");
+    }
+
+    // An embedder supplies the providers. What it leaves out fails loudly.
+    let harness = tmp.path().join("embed.mjs");
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+import assert from "node:assert/strict";
+import {{ pathToFileURL }} from "node:url";
+const mod = await import(pathToFileURL({mjs}).href);
+const bare = await mod.instantiate();
+const unavailable = (name, args) => assert.rejects(() => bare.call(name, args), /HostUnavailable|not available/i, name);
+await unavailable("ask", {{}});
+await unavailable("cwd", {{}});
+await unavailable("absolute", {{ path: "rel" }});
+assert.equal(await bare.call("absolute", {{ path: "/a/./b" }}), "/a/b");
+await assert.rejects(() => bare.call("exe", {{}}), /Io .*current_exe/);
+assert.equal(await bare.call("env", {{ name: "PATH" }}), "unset");
+assert.equal(await bare.call("env", {{ name: "TZ" }}), "unset");
+assert.equal(await bare.call("home", {{}}), "unset");
+assert.equal(await bare.call("info", {{}}), "wasm wasm wasm32 1 false");
+bare.close();
+
+const lines = ["from the page\r\n", "last", "Ada"].map((line) => new TextEncoder().encode(line));
+let printed = "";
+const promptsSeen = [];
+const full = await mod.instantiate({{
+  env: {{ HOME: "/home/x", LONE: "\ud800" }},
+  timeZone: "Asia/Tokyo",
+  stdout: (bytes) => {{ printed += new TextDecoder().decode(bytes); }},
+  // The prompt is there before the page is asked.
+  stdin: {{ readLine: () => {{ promptsSeen.push(printed); return lines.shift(); }} }},
+  fs: mod.createMemoryFs({{}}),
+}});
+assert.equal(await full.call("home", {{}}), "/home/x");
+assert.equal(await full.call("zone", {{}}), "Asia/Tokyo");
+assert.equal(await full.call("ask", {{}}), "from the page");
+assert.equal(await full.call("ask", {{}}), "last");
+assert.equal(await full.call("ask_name", {{}}), "Ada");
+assert.equal(promptsSeen[2], "name? ");
+assert.equal(await full.call("ask", {{}}), "");
+await assert.rejects(() => full.call("env", {{ name: "LONE" }}), /ParseError|UTF-8/i);
+assert.match(await full.call("absolute", {{ path: "rel" }}), /^\/(.*\/)?rel$/);
+full.close();
+
+// A filesystem that takes 200 ms to write to an open file (15) and to close it (22).
+const memory = mod.createMemoryFs({{}});
+const slowFs = {{
+  exec: async (kind, ...rest) => {{
+    if (kind === 15 || kind === 22) await new Promise((done) => setTimeout(done, 200));
+    return memory.exec(kind, ...rest);
+  }},
+  closeHandle: (handle) => memory.closeHandle(handle),
+}};
+const slow = await mod.instantiate({{ fs: slowFs }});
+// The second `close` waits for the first.
+assert.ok(Number(await slow.call("close_twice", {{}})) >= 150);
+// A cancelled write leaves no temporary file.
+assert.equal(await slow.call("cancel_atomic", {{}}), 0);
+slow.close();
+
+// On a Windows host, `//` starts a network path and `D:f` is on drive D.
+// Elsewhere they are `/` and a name. The temporary file is beside the target.
+for (const [cwd, path, target, temporary] of [
+  ["C:\\w", "//server/share/f", "//server/share/f", "//server/share/.baml_tmp_"],
+  ["/w", "//server/share/f", "/server/share/f", "/server/share/.baml_tmp_"],
+  ["C:\\w", "D:f", "D:f", "D:.baml_tmp_"],
+  ["/w", "D:f", "D:f", ".baml_tmp_"],
+]) {{
+  const renamed = [];
+  const host = await mod.instantiate({{ fs: {{
+    exec: async (kind, request, signal) => {{
+      if (kind === 11) return new TextEncoder().encode(cwd);
+      if (kind === 7) renamed.push(new TextDecoder().decode(request));
+      return memory.exec(kind, request, signal);
+    }},
+    closeHandle: (handle) => memory.closeHandle(handle),
+  }} }});
+  assert.equal(await host.call("write_at", {{ path }}), "ok");
+  host.close();
+  assert.equal(renamed.length, 1);
+  // The second path of the request, after its length.
+  assert.equal(renamed[0].slice(-target.length - 1), "\0" + target);
+  // The first, after its length of four bytes.
+  assert.equal(renamed[0].slice(4, 4 + temporary.length), temporary);
+}}
+
+// A read cancelled before the host was asked takes no line.
+const typed = ["first", "second"].map((line) => new TextEncoder().encode(line));
+const quick = await mod.instantiate({{ stdin: {{ readLine: async () => typed.shift() }} }});
+assert.equal(await quick.call("ask_after_quick_cancel", {{}}), "first");
+quick.close();
+
+// A provider that fails, or gives the wrong type, fails that call alone.
+const failing = await mod.instantiate({{
+  env: (key) => {{ if (key === "THROWS") throw new Error("boom"); return key === "PORT" ? 8080 : undefined; }},
+  timeZone: () => {{ throw new Error("boom"); }},
+  stdin: {{ readLine: async () => {{ throw new Error("boom"); }} }},
+}});
+await assert.rejects(() => failing.call("env", {{ name: "THROWS" }}), /THROWS.*boom/);
+await assert.rejects(() => failing.call("env", {{ name: "PORT" }}), /PORT.*got number/);
+await assert.rejects(() => failing.call("zone", {{}}), /timezone/);
+await assert.rejects(() => failing.call("ask", {{}}), /boom/);
+assert.equal(await failing.call("env", {{ name: "OTHER" }}), "unset");
+failing.close();
+console.log("EMBED_OK");
+"#,
+            mjs = serde_json::to_string(mjs.to_str().unwrap()).unwrap(),
+        ),
+    )
+    .expect("write embed.mjs");
+    let out = Command::new("node")
+        .arg(&harness)
+        .output()
+        .expect("run embed.mjs");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "EMBED_OK",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // `baml run --wasm` starts Node another way.
+    let out = baml_cli_cmd()
+        .args(["run", "--wasm", "--file"])
+        .arg(&src)
+        .arg("zone")
+        .env("TZ", ":America/New_York")
+        .output()
+        .expect("run baml run --wasm");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "America/New_York",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The program that the argument table below runs. `@ID_*@` mark the additions
+/// that make wasm link the full JSON codec instead of the lean one.
+const CLI_ARGS_PROGRAM: &str = r#"
+enum Color {
+  Red
+  Green
+}
+
+class Point {
+  x: int
+  y: int?
+}
+@ID_CLASS@
+class Out {
+  s: string
+  i: int
+  f: string
+  b: bool
+  ob: bool?
+  os: string?
+  oi: int?
+  ls: "a" | "b"
+  l1: 1
+  li: 1 | 2
+  lb: true
+  si: string | int
+  ist: int | string
+  e: Color
+  oe: Color?
+  v: Color.Red | Color.Green
+  p: Point?
+  xs: int[]
+  m: map<string, int>
+  j: json
+  n: null
+@ID_FIELD@
+}
+
+/// Shows every argument.
+function show(
+  s: string,
+  i: int = 1,
+  f: float = 1.5,
+  b: bool = false,
+  ob: bool? = null,
+  os: string? = null,
+  oi: int? = null,
+  ls: "a" | "b" = "a",
+  l1: 1 = 1,
+  li: 1 | 2 = 1,
+  lb: true = true,
+  si: string | int = "d",
+  ist: int | string = 0,
+  e: Color = Color.Red,
+  oe: Color? = null,
+  v: Color.Red | Color.Green = Color.Red,
+  p: Point? = null,
+  xs: int[] = [],
+  m: map<string, int> = {},
+  j: json = null,
+  n: null = null,
+@ID_PARAM@
+) -> Out {
+  return Out {
+    s: s, i: i, f: `${f}`, b: b, ob: ob, os: os, oi: oi, ls: ls, l1: l1, li: li, lb: lb,
+    si: si, ist: ist, e: e, oe: oe, v: v, p: p, xs: xs, m: m, j: j, n: n, @ID_VALUE@
+  };
+}
+"#;
+
+/// Argument lists for `show` and the exit code of each.
+const CLI_ARGS_SHOW: &[(&[&str], i32)] = &[
+    // Help, and usage errors before and after it.
+    (&["--help"], 0),
+    (&["-h"], 0),
+    (&["--s", "x", "-h"], 0),
+    (&["--help", "--bogus", "1"], 0),
+    (&["--b", "--help"], 0),
+    (&["--json-args", "{", "--help"], 0),
+    (&["--bogus", "--help"], 2),
+    (&["--bogus", "1", "--help"], 2),
+    (&["--bogus=1", "--help"], 2),
+    (&["pos", "--help"], 2),
+    (&["--s", "--help"], 2),
+    (&["--s", "x", "--s", "y", "--help"], 2),
+    (&["--json-args", "--help"], 2),
+    (&["--json-args", "{}", "--json-args", "{}", "--help"], 2),
+    (&["--s", "-h"], 0),
+    (&["--help=1"], 2),
+    // The scanner.
+    (&[], 2),
+    (&["--s", "x"], 0),
+    (&["--s=x"], 0),
+    (&["--s="], 0),
+    (&["--s", ""], 0),
+    (&["--s", "-5"], 0),
+    (&["--s=--y"], 0),
+    (&["--s=a=b"], 0),
+    (&["--s", "--y"], 2),
+    (&["--s"], 2),
+    (&["--s=x", "--s=y"], 2),
+    (&["--bogus"], 2),
+    (&["--bogus=1"], 2),
+    (&["pos"], 2),
+    (&["-x"], 2),
+    (&["--"], 2),
+    (&["--s", "x", "--"], 2),
+    (&["--=x"], 2),
+    (&["--S", "x"], 2),
+    // Scalars.
+    (&["--s", "x", "--b"], 0),
+    (&["--s", "x", "--b", "--i", "3"], 0),
+    (&["--s", "x", "--b", "1"], 0),
+    (&["--s", "x", "--b="], 2),
+    (&["--s", "x", "--b", "yes"], 2),
+    (&["--s", "x", "--b", "--b"], 2),
+    (&["--s", "x", "--i", "-5"], 0),
+    (&["--s", "x", "--i=-5"], 0),
+    (&["--s", "x", "--i", "+5"], 0),
+    (&["--s", "x", "--i", "1.5"], 2),
+    (&["--s", "x", "--i", ""], 2),
+    (&["--s", "x", "--i", "9223372036854775808"], 2),
+    (&["--s", "x", "--f", "-1.5"], 0),
+    (&["--s", "x", "--f", "2"], 0),
+    (&["--s", "x", "--f", "inf"], 0),
+    (&["--s", "x", "--f", "nan"], 0),
+    (&["--s", "x", "--f", "1e400"], 0),
+    (&["--s", "x", "--f", "x"], 2),
+    (&["--s", "x", "--n", "null"], 0),
+    (&["--s", "x", "--n", "x"], 2),
+    // Optionals.
+    (&["--s", "x", "--ob"], 0),
+    (&["--s", "x", "--ob", "null"], 0),
+    (&["--s", "x", "--ob", "1"], 0),
+    (&["--s", "x", "--ob", "0"], 0),
+    (&["--s", "x", "--ob", "x"], 2),
+    (&["--s", "x", "--os", "123"], 0),
+    (&["--s", "x", "--os", "-5"], 0),
+    (&["--s", "x", "--os", "1.5"], 0),
+    (&["--s", "x", "--os", "true"], 0),
+    (&["--s", "x", "--os", "null"], 0),
+    (&["--s", "x", "--os", "hi"], 0),
+    (&["--s", "x", "--os", "\"q\""], 0),
+    (&["--s", "x", "--os", "[1]"], 0),
+    (&["--s", "x", "--os", ""], 0),
+    (&["--s", "x", "--oi", "5"], 0),
+    (&["--s", "x", "--oi", "+5"], 0),
+    (&["--s", "x", "--oi", "007"], 0),
+    (&["--s", "x", "--oi", "x"], 2),
+    // Literals, unions, and enums.
+    (&["--s", "x", "--ls", "b"], 0),
+    (&["--s", "x", "--ls", "\"b\""], 0),
+    (&["--s", "x", "--ls", "c"], 2),
+    (&["--s", "x", "--l1", "1"], 0),
+    (&["--s", "x", "--l1", "2"], 2),
+    (&["--s", "x", "--l1", "x"], 2),
+    (&["--s", "x", "--li", "2"], 0),
+    (&["--s", "x", "--li", "3"], 2),
+    (&["--s", "x", "--lb", "true"], 0),
+    (&["--s", "x", "--lb", "false"], 2),
+    (&["--s", "x", "--lb"], 2),
+    (&["--s", "x", "--si", "5"], 0),
+    (&["--s", "x", "--si", "1.5"], 0),
+    (&["--s", "x", "--si", "true"], 0),
+    (&["--s", "x", "--ist", "x"], 0),
+    (&["--s", "x", "--ist", "+5"], 0),
+    (&["--s", "x", "--ist", "\"5\""], 0),
+    (&["--s", "x", "--e", "Green"], 0),
+    (&["--s", "x", "--e", "\"Green\""], 0),
+    (&["--s", "x", "--e", "Blue"], 2),
+    (&["--s", "x", "--oe", "Green"], 0),
+    (&["--s", "x", "--oe", "Blue"], 2),
+    // JSON.
+    (&["--s", "x", "--p", r#"{"x":1}"#], 0),
+    (&["--s", "x", "--p", r#"{"x":1,"y":2}"#], 0),
+    (&["--s", "x", "--p", r#"{"y":2}"#], 2),
+    (&["--s", "x", "--p", "{"], 2),
+    (&["--s", "x", "--xs", "[1,2]"], 0),
+    (&["--s", "x", "--xs", "1"], 2),
+    (&["--s", "x", "--xs", "x"], 2),
+    (&["--s", "x", "--m", r#"{"a":1}"#], 0),
+    (&["--s", "x", "--m", r#"{"a":"b"}"#], 2),
+    (&["--s", "x", "--j", r#"{"a":[1]}"#], 0),
+    (&["--s", "x", "--j", "x"], 2),
+    // `--json-args`.
+    (&["--json-args", r#"{"s":"x"}"#], 0),
+    (&["--json-args", r#"{"s":"x","i":7}"#, "--i", "9"], 0),
+    (&["--json-args", r#"{"s":"x","os":"5"}"#], 0),
+    (&["--json-args", r#"{"s":"x","s":"y"}"#], 0),
+    (&["--json-args", r#"{"s":"x","os":5}"#], 2),
+    (&["--json-args", r#"{"s":5}"#], 2),
+    (&["--json-args", r#"{"i":1}"#], 2),
+    (&["--json-args", r#"{"zz":1,"aa":2}"#], 2),
+    (&["--json-args", "[1]"], 2),
+    (&["--json-args", "{"], 2),
+    (&["--json-args="], 2),
+    (&["--json-args"], 2),
+    (&["--json-args=5", "--bogus"], 2),
+];
+
+/// Rows for a class with its own `FromJson`.
+const CLI_ARGS_CUSTOM_JSON: &[(&[&str], i32)] = &[
+    (&["--s", "x", "--id", "\"abc\""], 0),
+    (&["--s", "x", "--id", "5"], 0),
+    (&["--s", "x", "--id", "abc"], 2),
+    (&["--s", "x", "--oid", "\"abc\""], 0),
+    (&["--s", "x", "--oid", "null"], 0),
+    (&["--s", "x", "--oid", "abc"], 2),
+];
+
+const CLI_ARGS_SUBCOMMANDS: &str = r#"
+/// Adds.
+function add(a: int, b: int = 2) -> int { return a + b; }
+
+function pair(xs: int[], n: int) -> int { return xs.length() + n; }
+
+function raw() -> string {
+  return baml.sys.argv().slice(1, baml.sys.argv().length()).join("|");
+}
+"#;
+
+const CLI_ARGS_SUBCOMMAND_ROWS: &[(&[&str], i32)] = &[
+    (&[], 0),
+    (&["--help"], 0),
+    (&["-h"], 0),
+    (&["nope"], 2),
+    (&["nope", "--help"], 2),
+    (&["--a", "1"], 2),
+    (&["--", "add"], 2),
+    (&["add"], 2),
+    (&["add", "--help"], 0),
+    (&["add", "--a", "1", "-h"], 0),
+    (&["add", "--zz", "--help"], 2),
+    (&["add", "--a", "-1", "--b=-2"], 0),
+    (&["add", "--a", "x"], 2),
+    (&["add", "1"], 2),
+    (&["pair", "--xs", "x"], 2),
+    (&["pair", "--xs", "[1]", "--n", "1"], 0),
+    (&["raw"], 0),
+    (&["raw", "--help"], 0),
+    (&["raw", "--json-args", "{}", "x"], 0),
+];
+
+/// Builds `program` as a native executable and as a wasm module. The native
+/// program calls itself `stem` when `stem` is its only function, or `user` when
+/// it has subcommands; wasm uses the source file's name.
+fn build_native_and_wasm(
+    dir: &Path,
+    stem: &str,
+    program: &str,
+    functions: &[&str],
+) -> (PathBuf, PathBuf) {
+    std::fs::create_dir_all(dir).expect("create program dir");
+    let src = dir.join(format!("{stem}.baml"));
+    std::fs::write(&src, program).expect("write program");
+    let native = dir.join(format!("native{}", std::env::consts::EXE_SUFFIX));
+    let wasm = dir.join("wasm");
+    let build = |wasm_flag: &[&str], out: &Path| {
+        let output = baml_cli_cmd()
+            .arg("build")
+            .args(wasm_flag)
+            .arg("--file")
+            .arg(&src)
+            .args(functions)
+            .arg("-o")
+            .arg(out)
+            .output()
+            .expect("run baml build");
+        assert!(output.status.success(), "build failed: {output:?}");
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| build(&["--wasm"], &wasm));
+        build(&[], &native);
+    });
+    (native, dir.join("wasm.mjs"))
+}
+
+fn run_packed(mut command: Command, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = command
+        .args(args)
+        .env("BAML_TELEMETRY", "off")
+        .output()
+        .expect("run packed program");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+fn node(script: &Path) -> Command {
+    let mut command = Command::new("node");
+    command.arg(script);
+    command
+}
+
+/// Describes how the wasm program's result for `args` is wrong, if it is.
+fn cli_args_mismatch(native: &Path, wasm: &Path, args: &[&str], exit: i32) -> Option<String> {
+    let expected = run_packed(Command::new(native), args);
+    let got = run_packed(node(wasm), args);
+    // The JSON parsers of the two runtimes word their errors differently.
+    let detail = ["ParseError {", "DecodeError {", "`--json-args` JSON: "]
+        .iter()
+        .find_map(|marker| expected.2.find(marker).map(|at| (marker, at)));
+    let same_stderr = match detail {
+        Some((marker, at)) if marker.ends_with('{') => got.2.starts_with(&expected.2[..at]),
+        Some((marker, at)) => got.2.starts_with(&expected.2[..at + marker.len()]),
+        None => got.2 == expected.2,
+    };
+    let same = expected.0 == Some(exit) && got.0 == expected.0 && got.1 == expected.1;
+    (!(same && same_stderr))
+        .then(|| format!("{args:?} (exit {exit})\n  native: {expected:?}\n  wasm:   {got:?}"))
+}
+
+#[test]
+fn packed_wasm_reads_arguments_like_a_native_executable() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    native::ensure_native_built();
+    let program = |class: &str, field: &str, param: &str, value: &str| {
+        CLI_ARGS_PROGRAM
+            .replace("@ID_CLASS@", class)
+            .replace("@ID_FIELD@", field)
+            .replace("@ID_PARAM@", param)
+            .replace("@ID_VALUE@", value)
+    };
+    let lean = program("", "", "", "");
+    let full = program(
+        r#"
+class Id {
+  v: string
+  implements baml.FromJson {
+    function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+      Id { v: match (j) { let s: string => s, _ => "other" } }
+    }
+  }
+}
+"#,
+        "  id: Id\n  oid: Id?",
+        "  id: Id = Id { v: \"d\" },\n  oid: Id? = null,",
+        "id: id, oid: oid",
+    );
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let builds = std::thread::scope(|scope| {
+        [
+            ("lean", "show", lean.as_str(), &["show"][..]),
+            ("full", "show", full.as_str(), &["show"]),
+            (
+                "subcommands",
+                "user",
+                CLI_ARGS_SUBCOMMANDS,
+                &["-f", "add", "-f", "pair", "-f", "raw"],
+            ),
+        ]
+        .map(|(dir, stem, text, functions)| {
+            let dir = tmp.path().join(dir);
+            scope.spawn(move || build_native_and_wasm(&dir, stem, text, functions))
+        })
+        .map(|build| build.join().expect("build program"))
+    });
+    let [lean, full, subcommands] = &builds;
+
+    let rows: Vec<_> = [
+        (lean, CLI_ARGS_SHOW),
+        (full, CLI_ARGS_SHOW),
+        (full, CLI_ARGS_CUSTOM_JSON),
+        (subcommands, CLI_ARGS_SUBCOMMAND_ROWS),
+    ]
+    .iter()
+    .flat_map(|(build, rows)| rows.iter().map(move |row| (*build, *row)))
+    .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(((native, wasm), (args, exit))) =
+                    rows.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    if let Some(failure) = cli_args_mismatch(native, wasm, args, *exit) {
+                        failures.lock().unwrap().push(failure);
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    assert!(
+        failures.is_empty(),
+        "{} of {} argument lists differ:\n{}",
+        failures.len(),
+        rows.len(),
+        failures.join("\n")
+    );
+
+    // A native executable refuses the bare name of a single-variant type.
+    for (_, wasm) in [lean, full] {
+        let (code, stdout, stderr) = run_packed(node(wasm), &["--s", "x", "--v", "Green"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.contains(r#""v":"Green""#), "{stdout}");
+    }
 }
