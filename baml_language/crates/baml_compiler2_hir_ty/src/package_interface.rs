@@ -1374,9 +1374,9 @@ fn external_target<'db>(
 /// `(IntDecoder as Decoder<..>).Output` IS `int` once the impl is known. A
 /// signature over `T` keeps `T.Item`, about which nothing is known here, and
 /// every alias stays as written, its arguments included.
-pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel: u32) -> Ty {
+pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
     let facts = crate::facts::Facts::judging(db, FxHashMap::default());
-    crate::impls::reduce_written_projections(&facts, &ClosedTy::from_plain(ty), fuel).to_plain()
+    crate::impls::reduce_written_projections(&facts, &ClosedTy::from_plain(ty)).to_plain()
 }
 
 fn map_function_origin(

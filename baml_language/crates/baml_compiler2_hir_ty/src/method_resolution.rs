@@ -998,7 +998,7 @@ fn instantiate_per_arm(
                 instantiation,
                 &arm_instantiation,
             );
-            reduce_closed_projections(facts, &instantiated, crate::infer::PROJECTION_FINALIZE_FUEL)
+            reduce_closed_projections(facts, &instantiated)
         })
         .collect()
 }

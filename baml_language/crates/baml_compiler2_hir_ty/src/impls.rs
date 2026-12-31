@@ -56,6 +56,12 @@ use crate::{
 /// the resolver.
 pub(crate) const BLANKET_IMPL_BOUND_DEPTH: u32 = 16;
 
+/// Reduction budget for a projection: bounds a reduction CHAIN (`(A as I).X`
+/// -> `(B as J).Y` -> ...), the same discipline as the canonical walk's fuel.
+/// Any real chain is far shorter; a cyclic binding is a declaration-level
+/// error caught elsewhere.
+const PROJECTION_FUEL: u32 = 32;
+
 /// The plain-to-interned conversion at the `TypeContext` boundary.
 pub fn interned_ty(ty: &baml_type::Ty) -> Ty {
     Ty::from_plain(ty)
@@ -388,7 +394,7 @@ impl<'db> AliasOnlyFacts<'db> {
     /// `type Output = T.Item` by VALUE once the match binds `T`, and this
     /// context's equality cannot project.
     fn reduce_projections(&self, ty: &Ty) -> Ty {
-        reduce_closed_projections(&self.0, ty, 8)
+        reduce_closed_projections(&self.0, ty)
     }
 }
 
@@ -1994,7 +2000,7 @@ pub(crate) fn reduce_projections_plain(
     facts: &crate::facts::Facts<'_>,
     ty: &baml_type::Ty,
 ) -> baml_type::Ty {
-    ClosedTy::try_from(&reduce_closed_projections(facts, &interned_ty(ty), 8))
+    ClosedTy::try_from(&reduce_closed_projections(facts, &interned_ty(ty)))
         .unwrap_or_else(|_| unreachable!("reduction of a closed type is closed"))
         .to_plain()
 }
@@ -2008,7 +2014,7 @@ pub(crate) fn reduce_alias_value(
 ) -> baml_type::Ty {
     let mut reducer = ProjectionReducer::new(facts, AliasValues::Reduce);
     reducer.active_aliases.push(name.clone());
-    let (reduced, _) = reducer.reduce(&interned_ty(value), 8);
+    let (reduced, _) = reducer.reduce(&interned_ty(value), PROJECTION_FUEL);
     ClosedTy::try_from(&reduced)
         .unwrap_or_else(|_| unreachable!("reduction of a closed type is closed"))
         .to_plain()
@@ -2055,9 +2061,9 @@ fn may_reach_projection(
 /// by `facts`, whatever the rest of the type carries, down into the aliases it
 /// names. An alias gives way to its value only where that reduces a projection;
 /// any other stays as written.
-pub(crate) fn reduce_closed_projections(facts: &crate::facts::Facts<'_>, ty: &Ty, fuel: u32) -> Ty {
+pub(crate) fn reduce_closed_projections(facts: &crate::facts::Facts<'_>, ty: &Ty) -> Ty {
     ProjectionReducer::new(facts, AliasValues::Reduce)
-        .reduce(ty, fuel)
+        .reduce(ty, PROJECTION_FUEL)
         .0
 }
 
@@ -2065,9 +2071,8 @@ pub(crate) fn reduce_closed_projections(facts: &crate::facts::Facts<'_>, ty: &Ty
 pub(crate) fn reduce_written_projections(
     facts: &crate::facts::Facts<'_>,
     ty: &ClosedTy,
-    fuel: u32,
 ) -> ClosedTy {
-    let (reduced, _) = ProjectionReducer::new(facts, AliasValues::Keep).reduce(ty, fuel);
+    let (reduced, _) = ProjectionReducer::new(facts, AliasValues::Keep).reduce(ty, PROJECTION_FUEL);
     ClosedTy::try_from(&reduced)
         .unwrap_or_else(|_| unreachable!("reduction of a closed type is closed"))
 }

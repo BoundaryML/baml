@@ -852,7 +852,7 @@ impl<'db> InferenceContext<'db> {
     /// leaving open inference variables intact.
     fn normalize_confirmation_pin(&mut self, pin: &Ty) -> Ty {
         let pin = self.table.resolve_completely(pin);
-        crate::impls::reduce_closed_projections(&self.facts, &pin, super::PROJECTION_FINALIZE_FUEL)
+        crate::impls::reduce_closed_projections(&self.facts, &pin)
     }
 
     /// The impl's declared bounds at `instantiation` become NESTED

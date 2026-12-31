@@ -382,7 +382,7 @@ fn compute_function_metadata<'db>(
             // base (`(UserRepository as Repository<Record = UserRecord>)
             // .Record`) reduces to what it IS; a rigid-var base stays
             // symbolic (`(T as BoxLike).Item`).
-            baml_compiler2_hir_ty::package_interface::reduce_ground_projections(db, &realized, 8)
+            baml_compiler2_hir_ty::package_interface::reduce_ground_projections(db, &realized)
         };
 
     // Each scoped generic parameter's bound as a displayable `Ty`, kept only when it
@@ -495,7 +495,7 @@ fn compute_function_metadata<'db>(
         // reduces through the oracle; a rigid-var base stays symbolic
         // (`(T as BoxLike).Item`), rendered as written.
         let tir_ty =
-            &baml_compiler2_hir_ty::package_interface::reduce_ground_projections(db, tir_ty, 8);
+            &baml_compiler2_hir_ty::package_interface::reduce_ground_projections(db, tir_ty);
         let decl_tmpl = crate::tir2_to_template(tir_ty, cache, &frame_params);
         interner.intern_template(&decl_tmpl)
     };

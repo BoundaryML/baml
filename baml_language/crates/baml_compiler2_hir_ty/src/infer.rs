@@ -202,13 +202,6 @@ fn syntactic_union(members: &[Ty]) -> Ty {
     )
 }
 
-/// Reduction budget for the finalize-time projection pass: bounds a
-/// reduction CHAIN (`(A as I).X` -> `(B as J).Y` -> ...), the same
-/// discipline as the canonical walk's fuel. Any real chain is far
-/// shorter; a cyclic binding is a declaration-level error caught
-/// elsewhere.
-pub(crate) const PROJECTION_FINALIZE_FUEL: u32 = 32;
-
 /// Depth budget for the role-marker walk over an interpolated type; a
 /// recursive alias (`baml.json.json`) would otherwise never bottom out.
 const ROLE_MARKER_FUEL: u8 = 16;

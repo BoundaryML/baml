@@ -2453,7 +2453,7 @@ fn extern_signature_is_the_source_signature_after_export_reduction() {
         let Some(loc) = loc else { continue };
         let source = function_signature_ty(&db, function);
         let exported = extern_signature_ty(&db, loc);
-        let reduce = |ty: &baml_type::Ty| reduce_ground_projections(&db, ty, 8);
+        let reduce = |ty: &baml_type::Ty| reduce_ground_projections(&db, ty);
         assert_eq!(source.params.len(), exported.params.len());
         for (from_source, from_row) in source.params.iter().zip(&exported.params) {
             assert_eq!(from_source.name, from_row.name);

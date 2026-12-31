@@ -1663,6 +1663,6 @@ impl<'db> InferenceContext<'db> {
     /// full canonicalization, which would also expand nominal aliases;
     /// renders keep those by design.
     pub(super) fn reduce_projections(&self, ty: &ClosedTy) -> ClosedTy {
-        crate::impls::reduce_written_projections(&self.facts, ty, PROJECTION_FINALIZE_FUEL)
+        crate::impls::reduce_written_projections(&self.facts, ty)
     }
 }

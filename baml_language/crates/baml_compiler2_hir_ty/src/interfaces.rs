@@ -985,11 +985,8 @@ pub fn lower_projection(
     if matches!(base, Ty::AssociatedTypeProjection { .. })
         && !matches!(determination, Determination::Determined(_))
     {
-        let value = crate::impls::reduce_closed_projections(
-            facts,
-            &crate::impls::interned_ty(&base),
-            crate::infer::PROJECTION_FINALIZE_FUEL,
-        );
+        let value =
+            crate::impls::reduce_closed_projections(facts, &crate::impls::interned_ty(&base));
         if let Ok(value) = baml_type::interned::ClosedTy::try_from(&value)
             && let value = value.to_plain()
             && value != base

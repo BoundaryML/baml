@@ -1346,7 +1346,6 @@ fn substitute_decl_runtime_ty(
             let reduced = baml_compiler2_hir_ty::package_interface::reduce_ground_projections(
                 db,
                 &baml_type::Ty::from(&substituted),
-                8,
             );
             baml_type::lower_to_runtime(&reduced, runtime.aliases).unwrap_or(substituted)
         }
