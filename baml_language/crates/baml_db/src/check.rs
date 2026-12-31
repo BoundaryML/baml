@@ -38,8 +38,8 @@ use std::collections::{HashMap, HashSet};
 
 use baml_base::{FileId, SourceFile, Span};
 use baml_compiler_diagnostics::{
-    Diagnostic, DiagnosticId, DiagnosticIdentifierKind, DiagnosticPhase, DiagnosticText, Severity,
-    runtime_type, typed_parse_error_diagnostic,
+    Diagnostic, DiagnosticId, DiagnosticPhase, DiagnosticText, Severity, runtime_type,
+    typed_parse_error_diagnostic,
 };
 use baml_compiler2_ast::LoweringDiagnostic;
 use baml_compiler2_hir::{
@@ -1089,11 +1089,13 @@ dependency's `{partner}`)"
         for (error, loc) in structural.into_iter().flatten().chain(signatures) {
             for span in baml_compiler2_hir_ty::interfaces::impl_diagnostic_spans(db, impl_loc, loc)
             {
-                diagnostics.push(
-                    Diagnostic::error(tir_type_error_to_diagnostic_id(error), error.render(&vp))
-                        .with_primary_span(span)
-                        .with_phase(DiagnosticPhase::Type),
-                );
+                diagnostics.push(spanned_diagnostic(
+                    db,
+                    file,
+                    span.range,
+                    error.clone(),
+                    DiagnosticSeverity::Error,
+                ));
             }
         }
     }
@@ -1246,8 +1248,8 @@ fn tir_rendered_to_diagnostic_for_file(
     file: SourceFile,
     rendered: RenderedTirDiagnostic,
 ) -> Diagnostic {
-    let message = rich_source_aware_tir_type_error_message(db, file, &rendered.error);
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
+    let message = rendered.error.text(&vp);
     tir_rendered_to_diagnostic_with_message(&vp, rendered, file.file_id(db), message)
 }
 
@@ -1352,127 +1354,6 @@ fn new_tir_diagnostic(
         }
     };
     diagnostic.with_phase(DiagnosticPhase::Type)
-}
-
-fn rich_source_aware_tir_type_error_message(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    error: &TirTypeError,
-) -> DiagnosticText {
-    let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
-    match error {
-        TirTypeError::TypeMismatch { expected, got } => DiagnosticText::new()
-            .text("expected ")
-            .type_expr(ty(expected))
-            .text(", found ")
-            .type_expr(ty(got)),
-        TirTypeError::UnresolvedName { name, suggestions } => {
-            let text = DiagnosticText::new()
-                .text("unresolved name: ")
-                .identifier(name, DiagnosticIdentifierKind::Variable);
-            match &**suggestions {
-                [] => text,
-                [only] => text.text(". Did you mean ").code(only).text("?"),
-                [first, rest @ ..] => rest
-                    .iter()
-                    .fold(
-                        text.text(". Did you mean one of these: ").code(first),
-                        |text, suggestion| text.text(", ").code(suggestion),
-                    )
-                    .text("?"),
-            }
-        }
-        TirTypeError::UnresolvedMember {
-            base_type, member, ..
-        } => {
-            let message = DiagnosticText::new()
-                .text("type ")
-                .type_expr(ty(base_type))
-                .text(" has no member ")
-                .identifier(member, DiagnosticIdentifierKind::Field);
-            if matches!(base_type, Ty::Tuple(_)) {
-                message.text("; tuple slots are numbered, such as `.0`")
-            } else {
-                message
-            }
-        }
-        TirTypeError::NotCallable { ty: callee_ty } => DiagnosticText::new()
-            .type_expr(ty(callee_ty))
-            .text(" is not a function and cannot be called"),
-        TirTypeError::NotIterable { ty: iter_ty } => DiagnosticText::new()
-            .text("cannot iterate over type ")
-            .type_expr(ty(iter_ty)),
-        TirTypeError::NotIndexable { ty: index_ty } => {
-            let message = DiagnosticText::new()
-                .text("cannot index into type ")
-                .type_expr(ty(index_ty));
-            if matches!(index_ty, Ty::Tuple(_)) {
-                message.text("; tuples use fixed dot slots such as `.0`; use `reflect.Tuple.get_element` for a runtime-selected slot")
-            } else {
-                message
-            }
-        }
-        TirTypeError::ImplicitUnit {
-            form,
-            expected,
-            admits_unit,
-        } => {
-            let (before, after) = form.around_expected(*admits_unit);
-            DiagnosticText::new()
-                .text(before)
-                .type_expr(ty(expected))
-                .text(after)
-        }
-        TirTypeError::ListPatternNeverMatches { scrutinee } => DiagnosticText::new()
-            .text("a list pattern never matches a value of type ")
-            .type_expr(ty(scrutinee)),
-        TirTypeError::UnitExpected { context, found } => {
-            let (before, after) = context.around_found();
-            DiagnosticText::new()
-                .text(before)
-                .type_expr(ty(found))
-                .text(after)
-        }
-        _ => DiagnosticText::from(source_aware_tir_type_error_message(db, file, error)),
-    }
-}
-
-fn source_aware_tir_type_error_message(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    error: &TirTypeError,
-) -> String {
-    let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
-    match error {
-        TirTypeError::NonExhaustive {
-            keyword,
-            scrutinee_type,
-            missing_cases,
-        } => format!(
-            "non-exhaustive {keyword} on type {}; missing: {}",
-            ty(scrutinee_type),
-            missing_cases.join(", ")
-        ),
-        TirTypeError::OrPatternBindingTypeMismatch {
-            name,
-            first_type,
-            other_type,
-        } => {
-            format!(
-                "or-pattern binding `{name}` has conflicting types: {} and {}",
-                ty(first_type),
-                ty(other_type)
-            )
-        }
-        // Both spellings that write an interface qualifier report here:
-        // `x.upcast<T>()` and `(Base as T).item`.
-        TirTypeError::InvalidInterfaceUpcastTarget { target } => {
-            format!("expected an interface qualifier, got {}", ty(target))
-        }
-        _ => error.render(&baml_compiler2_hir_ty::render::Viewpoint::for_file(
-            db, file,
-        )),
-    }
 }
 
 /// Map a `TirTypeError` to an approximate `DiagnosticId` for structural items.

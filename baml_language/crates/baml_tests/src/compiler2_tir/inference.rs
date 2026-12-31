@@ -121,7 +121,7 @@ fn type_mismatch() {
       { : never
         return 1 : 1
       }
-      !! 32..33: type mismatch: expected string, got 1
+      !! 32..33: expected `string`, found `1`
     }
     ");
 }
@@ -211,26 +211,31 @@ function f() -> string {
       { : never
         return o.value : !error
       }
-      !! 34..41: unresolved name: o.value
+      !! 34..41: unresolved name: `o.value`
     }
     ");
 }
 
 #[test]
 fn unknown_field_access_uses_narrowing_diagnostic() {
-    let output = tir_of(
+    let mut db = make_db();
+    db.file(
+        "test.baml",
         "\
 function load(raw: unknown) -> string {
   return raw.email.to_lower_case();
 }",
     );
-    assert!(
-        output.contains("cannot access field `email` on `unknown`"),
-        "expected unknown-specific field access diagnostic, got:\n{output}"
-    );
-    assert!(
-        !output.contains("type `unknown` has no member `email`"),
-        "unknown field access should not use the generic missing-member wording:\n{output}"
+    let messages: Vec<String> = baml_db::collect_compiler2_diagnostics(&db)
+        .iter()
+        .map(|diag| diag.message_with_primary_label().into_owned())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "type `unknown` has no member `email`: use `match` to narrow this value before \
+             accessing `email`"
+        ]
     );
 }
 
@@ -326,7 +331,7 @@ fn two_functions_independent() {
       { : never
         return 42 : 42
       }
-      !! 69..71: type mismatch: expected string, got 42
+      !! 69..71: expected `string`, found `42`
     }
     ");
 }
@@ -338,11 +343,11 @@ fn unresolved_path_after_valid_type() {
     let output = tir_of("function f() -> int { return baml.media.Image.missing; }");
     // The error should mention `missing`, not `Image`
     assert!(
-        output.contains("unresolved name: missing"),
+        output.contains("unresolved name: `missing`"),
         "Expected error to mention 'missing' as unresolved, got:\n{output}"
     );
     assert!(
-        !output.contains("unresolved name: Image"),
+        !output.contains("unresolved name: `Image`"),
         "Error should NOT mention 'Image' as unresolved (it's a valid type), got:\n{output}"
     );
 }
@@ -351,7 +356,7 @@ fn unresolved_path_after_valid_type() {
 fn io_input_requires_baml_prefix() {
     let output = tir_of("function f() -> string { io.input(\"x\") }");
     assert!(
-        output.contains("unresolved name: io"),
+        output.contains("unresolved name: `io`"),
         "Expected bare io namespace to be rejected, got:\n{output}"
     );
 }
@@ -360,7 +365,7 @@ fn io_input_requires_baml_prefix() {
 fn env_builtin_calls_require_baml_prefix() {
     let output = tir_of("function f() -> string? { env.get(\"X\") }");
     assert!(
-        output.contains("unresolved name: env"),
+        output.contains("unresolved name: `env`"),
         "Expected bare env builtin call to be rejected, got:\n{output}"
     );
 }
@@ -695,7 +700,7 @@ function main() -> int {
 
     let output = render_tir(&db, file);
     assert!(
-        !output.contains("type mismatch: expected string, got int"),
+        !output.contains("expected `string`, found `int`"),
         "lambda parameter assignment should use the parameter annotation, got:\n{output}"
     );
     assert!(
@@ -856,11 +861,11 @@ function wrong_type_argument() -> Left<int> {
         "{tir}"
     );
     assert!(
-        tir.contains("type mismatch: expected Left<int>, got Right<int>"),
+        tir.contains("expected `Left<int>`, found `Right<int>`"),
         "{tir}"
     );
     assert!(
-        tir.contains("type mismatch: expected Left<int>, got Left<string>"),
+        tir.contains("expected `Left<int>`, found `Left<string>`"),
         "{tir}"
     );
 }

@@ -7,7 +7,7 @@
 use std::fmt;
 
 use baml_base::{FileId, Name, SourceFile};
-use baml_compiler_diagnostics::runtime_type;
+use baml_compiler_diagnostics::{DiagnosticIdentifierKind, DiagnosticText, runtime_type};
 use baml_compiler2_ast::{AstSourceMap, ExprId, PatId, StmtId};
 use baml_compiler2_hir::{
     body_type_refs::{BodyTypeRefId, BodyTypeRefSourceMap},
@@ -1430,32 +1430,45 @@ pub enum TirTypeError {
 }
 
 impl TirTypeError {
-    /// The message, with every type spelled from `vp`.
+    /// The message as plain text, with every type spelled from `vp`.
     pub fn render(&self, vp: &Viewpoint<'_>) -> String {
+        self.text(vp).to_string()
+    }
+
+    /// The message, with every type spelled from `vp`. An error that says
+    /// which of its parts are types or names returns the parts; the message of
+    /// any other is a string, whose parts in backticks are highlighted as code.
+    pub fn text(&self, vp: &Viewpoint<'_>) -> DiagnosticText {
         // Types, declared names and interfaces all spell the same way.
         let t = |item: &dyn Spell| item.spell(vp);
-        match self {
+        let message = match self {
             Self::InvalidTraceHook { message } | Self::InvalidTrustMeBroBody { message } => {
                 message.clone()
             }
             Self::TypeMismatch { expected, got } => {
-                format!("type mismatch: expected {}, got {}", t(expected), t(got))
+                return DiagnosticText::new()
+                    .text("expected ")
+                    .type_expr(t(expected))
+                    .text(", found ")
+                    .type_expr(t(got));
             }
             Self::ListPatternNeverMatches { scrutinee } => {
-                format!(
-                    "a list pattern never matches a value of type `{}`",
-                    t(scrutinee)
-                )
+                return DiagnosticText::new()
+                    .text("a list pattern never matches a value of type ")
+                    .type_expr(t(scrutinee));
             }
-            Self::UnresolvedMember { base_type, member } => match base_type {
-                Ty::Unknown => format!("cannot access field `{member}` on `unknown`"),
-                Ty::Tuple(_) => format!(
-                    "tuple `{}` has no named member `{member}`; tuple slots are numbered, such as \
-                     `.0`",
-                    t(base_type)
-                ),
-                _ => format!("type `{}` has no member `{member}`", t(base_type)),
-            },
+            Self::UnresolvedMember { base_type, member } => {
+                let message = DiagnosticText::new()
+                    .text("type ")
+                    .type_expr(t(base_type))
+                    .text(" has no member ")
+                    .identifier(member, DiagnosticIdentifierKind::Field);
+                return if matches!(base_type, Ty::Tuple(_)) {
+                    message.text("; tuple slots are numbered, such as `.0`")
+                } else {
+                    message
+                };
+            }
             Self::UnionMemberNoCommonInterface { union, member } => {
                 if member.as_str().parse::<usize>().is_ok()
                     && let Ty::Union(members) = union
@@ -1505,10 +1518,20 @@ impl TirTypeError {
                  the package cannot be reached by that name from here"
             ),
             Self::UnresolvedName { name, suggestions } => {
-                format!(
-                    "unresolved name: {name}{}",
-                    did_you_mean(suggestions.iter())
-                )
+                let text = DiagnosticText::new()
+                    .text("unresolved name: ")
+                    .identifier(name, DiagnosticIdentifierKind::Variable);
+                return match &**suggestions {
+                    [] => text,
+                    [only] => text.text(". Did you mean ").code(only).text("?"),
+                    [first, rest @ ..] => rest
+                        .iter()
+                        .fold(
+                            text.text(". Did you mean one of these: ").code(first),
+                            |text, suggestion| text.text(", ").code(suggestion),
+                        )
+                        .text("?"),
+                };
             }
             Self::ComputedGenericArgumentRequiresLetType { name } => {
                 runtime_type::computed_generic_argument_requires_let_type(name.as_str()).message
@@ -1598,12 +1621,21 @@ impl TirTypeError {
             ),
             Self::UnitExpected { context, found } => {
                 let (before, after) = context.around_found();
-                format!("{before}`{}`{after}", t(found))
+                return DiagnosticText::new()
+                    .text(before)
+                    .type_expr(t(found))
+                    .text(after);
             }
             Self::NotCallable { ty } => {
-                format!("`{}` is not a function — it cannot be called", t(ty))
+                return DiagnosticText::new()
+                    .type_expr(t(ty))
+                    .text(" is not a function and cannot be called");
             }
-            Self::NotIterable { ty } => format!("cannot iterate over type `{}`", t(ty)),
+            Self::NotIterable { ty } => {
+                return DiagnosticText::new()
+                    .text("cannot iterate over type ")
+                    .type_expr(t(ty));
+            }
             Self::ExplicitCleanupCall => {
                 "cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers \
                  are invoked automatically by the garbage collector"
@@ -1633,13 +1665,17 @@ impl TirTypeError {
                 )
             }
             Self::NotIndexable { ty } => {
-                let advice = if matches!(ty, Ty::Tuple(_)) {
-                    "; tuples use fixed dot slots such as `.0`; use `reflect.Tuple.get_element` \
-                     for a runtime-selected slot"
+                let message = DiagnosticText::new()
+                    .text("cannot index into type ")
+                    .type_expr(t(ty));
+                return if matches!(ty, Ty::Tuple(_)) {
+                    message.text(
+                        "; tuples use fixed dot slots such as `.0`; use \
+                         `reflect.Tuple.get_element` for a runtime-selected slot",
+                    )
                 } else {
-                    ""
+                    message
                 };
-                format!("type `{}` is not indexable{advice}", t(ty))
             }
             Self::UnknownClassField {
                 class_name,
@@ -1807,7 +1843,10 @@ impl TirTypeError {
                 admits_unit,
             } => {
                 let (before, after) = form.around_expected(*admits_unit);
-                format!("{before}`{}`{after}", t(expected))
+                return DiagnosticText::new()
+                    .text(before)
+                    .type_expr(t(expected))
+                    .text(after);
             }
             Self::AliasCycle { name } => format!("recursive type alias cycle: {name}"),
             Self::NonExhaustive {
@@ -1815,7 +1854,7 @@ impl TirTypeError {
                 scrutinee_type,
                 missing_cases,
             } => format!(
-                "non-exhaustive {keyword} on `{}`; missing: {}",
+                "non-exhaustive {keyword} on type {}; missing: {}",
                 t(scrutinee_type),
                 missing_cases.join(", ")
             ),
@@ -1825,7 +1864,7 @@ impl TirTypeError {
                 first_type,
                 other_type,
             } => format!(
-                "Or-pattern alternatives bind `{name}` with conflicting types: `{}` vs `{}`",
+                "or-pattern binding `{name}` has conflicting types: {} and {}",
                 t(first_type),
                 t(other_type)
             ),
@@ -2170,10 +2209,11 @@ impl TirTypeError {
                 "interface-qualified field `{field_name}` cannot be used in a class constructor; \
                  use class field `{qualified_name}`"
             ),
-            Self::InvalidInterfaceUpcastTarget { target } => format!(
-                "`.upcast<T>()` target must be an interface, got `{}`",
-                t(target)
-            ),
+            // Both spellings that write an interface qualifier report here:
+            // `x.upcast<T>()` and `(Base as T).item`.
+            Self::InvalidInterfaceUpcastTarget { target } => {
+                format!("expected an interface qualifier, got {}", t(target))
+            }
             Self::SelflessInstanceMember {
                 interface_name,
                 method_name,
@@ -2636,7 +2676,8 @@ impl TirTypeError {
                      and no order can satisfy a cycle"
                 )
             }
-        }
+        };
+        DiagnosticText::from(message)
     }
 }
 
