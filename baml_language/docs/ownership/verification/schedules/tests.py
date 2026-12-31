@@ -140,7 +140,7 @@ def main():
                 if key in want and {'|'.join(dict(o[1]).get(task, ())) for o in r.outcomes} != {want[key]}: why.append(f'{key} {[o[1] for o in r.outcomes]}')
             ended = {dict(o[0])['failed'] for o in r.outcomes}
             if ended != {want['ends']} if 'ends' in want else ok == 1 and not opt.get('kill') and ended - {''}: why.append(f'ends {[o[0][-1] for o in r.outcomes]}')
-            if 'dead' in want and bool(r.deadlocks) != bool(want['dead']): why.append(f'deadlocks {list(r.deadlocks)}')
+            if (ok or 'dead' in want) and bool(r.deadlocks) != bool(want.get('dead')): why.append(f'deadlocks {list(r.deadlocks)}')
         if any(set(r.outcomes) != set(rs[0].outcomes) or set(r.deadlocks) != set(rs[0].deadlocks) for r in rs[1:]) and not rs[0].bads: why.append('modes disagree')
         fail += bool(why); print('FAIL' if why else 'ok  ', name.ljust(24), f'{rs[0].states:5} states {rs[0].paths:9} schedules | fast {rs[1].states:4}', *why[:2])
     print(f'{len(T)} programs, {fail} wrong'); return fail
