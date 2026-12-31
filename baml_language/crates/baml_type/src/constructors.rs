@@ -116,5 +116,5 @@ family_constructors! {
     ]
     RealizedTy: [int, string, null, unknown, list, optional, is_null, flatten_union]
     RecordedTy: [int, string, unknown, list, optional]
-    TyTemplate: [list, map, union]
+    TyTemplate: [list, map, union, optional]
 }

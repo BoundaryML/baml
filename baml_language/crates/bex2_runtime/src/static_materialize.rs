@@ -1,12 +1,10 @@
 use std::{
+    convert::Infallible,
     mem::{align_of, needs_drop, size_of},
     ptr::{self, NonNull},
 };
 
-use baml_type::{
-    Freshness, Literal, Name, RealizedFunctionParamTy, RealizedTy, TyTemplate,
-    TyTemplateFunctionParamTy, TyTemplateInterface,
-};
+use baml_type::{Name, RealizedTy, TyTemplate, TyTemplateInterface};
 use bex2_abi::{
     CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING,
     STATIC_WELL_KNOWN_NONE, StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc,
@@ -20,50 +18,15 @@ use bex2_heap_types::{
     AbiSlot, ArenaList, ArenaMap, ArenaOption, AssocBinding, AssocIndex, AtomicOptionThinPtr,
     CalleeLayout, ClassField, ClassFieldAttributes, ClassKind, ClassObject, Edge, EdgeKind,
     EntryPoint, EnumObject, EnumVariantAttributes, EnumVariantObject, FunctionIdentity,
-    FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod, InterfaceObject,
-    LangPackage, LocalName, MapEntry, MethodImpl, Object, ObjectLayout, PackageArena, PackageKind,
-    PackageObject, PackageSurface, RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam,
-    RustPayloadKind, SharedStr, SlotIndex, StringHash, StringObject, TagEntry, ThinPtr,
-    TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, usize_from_u64, write_header,
+    FunctionSignatureMeta, HeadKind, ImplRuleObject, InterfaceBound, InterfaceMethod,
+    InterfaceObject, LangPackage, LocalName, MapEntry, MethodImpl, Object, ObjectLayout,
+    PackageArena, PackageKind, PackageObject, PackageSurface, RawFunctionObject,
+    RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind, SharedStr, SlotIndex, StringHash,
+    StringObject, TagEntry, ThinPtr, TombstoneObject, TypeAliasObject, TypeHead, TypeObject,
+    TypeTag, usize_from_u64, write_header,
 };
 
-/// Parses an ASCII base-10 integer into a `num_bigint::BigInt` via a tiny
-/// base-10 limb loop rather than `str::parse`, avoiding pulling Karatsuba /
-/// Toom-Cook multiplication (`num_bigint::biguint::multiplication::mac3`,
-/// ~11 KiB) into every wasm32 binary.
-pub(crate) fn parse_decimal_bigint_lean(raw: &str) -> Option<num_bigint::BigInt> {
-    let (neg, digits) = match raw.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, raw.strip_prefix('+').unwrap_or(raw)),
-    };
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let mut limbs: Vec<u32> = Vec::new();
-    for b in digits.bytes() {
-        let mut carry = u64::from(b - b'0');
-        for limb in &mut limbs {
-            let v = u64::from(*limb) * 10 + carry;
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                *limb = v as u32;
-            }
-            carry = v >> 32;
-        }
-        if carry != 0 {
-            #[allow(clippy::cast_possible_truncation)]
-            limbs.push(carry as u32);
-        }
-    }
-    let sign = if limbs.is_empty() {
-        num_bigint::Sign::NoSign
-    } else if neg {
-        num_bigint::Sign::Minus
-    } else {
-        num_bigint::Sign::Plus
-    };
-    Some(num_bigint::BigInt::from_slice(sign, &limbs))
-}
+use crate::type_desc::{build_realized_ty, build_ty_template};
 
 #[derive(Clone, Copy)]
 pub struct MaterializedWellKnown {
@@ -509,219 +472,31 @@ impl MaterializeCtx<'_> {
         }
     }
 
-    fn build_realized_ty(&self, ty_idx: u32) -> RealizedTy<TypeHead> {
-        match &self.meta.types[ty_idx as usize] {
-            StaticTypeDesc::Null => RealizedTy::Null,
-            StaticTypeDesc::Bool => RealizedTy::Bool,
-            StaticTypeDesc::Int => RealizedTy::Int,
-            StaticTypeDesc::Float => RealizedTy::Float,
-            StaticTypeDesc::String => RealizedTy::String,
-            StaticTypeDesc::Bytes => RealizedTy::Uint8Array,
-            StaticTypeDesc::BigInt => RealizedTy::Bigint,
-            StaticTypeDesc::Class(ci, args) => {
-                let head = self.class_head(*ci);
-                let args: Box<[RealizedTy<TypeHead>]> =
-                    args.iter().map(|&a| self.build_realized_ty(a)).collect();
-                RealizedTy::Class(head, args)
-            }
-            StaticTypeDesc::Enum(ei) => RealizedTy::Enum(self.enum_head(*ei)),
-            StaticTypeDesc::EnumVariant(ei, vname) => {
-                RealizedTy::EnumVariant(self.enum_head(*ei), Name::new(vname))
-            }
-            StaticTypeDesc::Interface(ii, args, assoc) => {
-                let head = self.interface_head(*ii);
-                let args: Box<[RealizedTy<TypeHead>]> =
-                    args.iter().map(|&a| self.build_realized_ty(a)).collect();
-                let assoc: Box<[(Name, RealizedTy<TypeHead>)]> = assoc
-                    .iter()
-                    .map(|(n, t)| (Name::new(n), self.build_realized_ty(*t)))
-                    .collect();
-                RealizedTy::Interface(head, args, assoc)
-            }
-            StaticTypeDesc::TypeAlias(ai) => RealizedTy::TypeAlias(self.alias_head(*ai)),
-            StaticTypeDesc::Array(elem) => {
-                RealizedTy::List(Box::new(self.build_realized_ty(*elem)))
-            }
-            StaticTypeDesc::Map(k, v) => RealizedTy::Map {
-                key: Box::new(self.build_realized_ty(*k)),
-                value: Box::new(self.build_realized_ty(*v)),
-            },
-            StaticTypeDesc::Tuple(elems) => {
-                RealizedTy::Tuple(elems.iter().map(|&e| self.build_realized_ty(e)).collect())
-            }
-            StaticTypeDesc::Optional(inner) => RealizedTy::optional(self.build_realized_ty(*inner)),
-            StaticTypeDesc::Union(members) => {
-                RealizedTy::Union(members.iter().map(|&m| self.build_realized_ty(m)).collect())
-            }
-            StaticTypeDesc::LiteralInt(n) => {
-                RealizedTy::Literal(Literal::Int(*n), Freshness::Regular)
-            }
-            StaticTypeDesc::LiteralBool(b) => {
-                RealizedTy::Literal(Literal::Bool(*b), Freshness::Regular)
-            }
-            StaticTypeDesc::LiteralString(s) => {
-                RealizedTy::Literal(Literal::String(s.clone()), Freshness::Regular)
-            }
-            StaticTypeDesc::LiteralFloat(bits) => RealizedTy::Literal(
-                Literal::Float(f64::from_bits(*bits).to_string()),
-                Freshness::Regular,
-            ),
-            StaticTypeDesc::LiteralBigInt(s) => parse_decimal_bigint_lean(s)
-                .map_or(RealizedTy::Bigint, |bi| {
-                    RealizedTy::Literal(Literal::Bigint(bi), Freshness::Regular)
-                }),
-            StaticTypeDesc::Function {
-                params,
-                ret,
-                throws,
-            } => RealizedTy::Function {
-                params: params
-                    .iter()
-                    .map(|p| RealizedFunctionParamTy {
-                        name: p.name.as_deref().map(Name::new),
-                        ty: self.build_realized_ty(p.ty_idx),
-                        mode: p.mode,
-                    })
-                    .collect(),
-                ret: Box::new(self.build_realized_ty(*ret)),
-                throws: Box::new(self.build_realized_ty(*throws)),
-            },
-            StaticTypeDesc::Future(ok, err) => RealizedTy::Future(
-                Box::new(self.build_realized_ty(*ok)),
-                Box::new(self.build_realized_ty(*err)),
-            ),
-            StaticTypeDesc::Resource => RealizedTy::Resource,
-            StaticTypeDesc::PromptAst => RealizedTy::PromptAst,
-            StaticTypeDesc::Unknown
-            | StaticTypeDesc::TypeArgRef(_)
-            | StaticTypeDesc::AssociatedTypeProjection { .. } => RealizedTy::Unknown,
-            StaticTypeDesc::Never => RealizedTy::Never,
-            StaticTypeDesc::Type => RealizedTy::Type,
+    fn head(&self, kind: HeadKind, idx: u32) -> TypeHead {
+        match kind {
+            HeadKind::Class => self.class_head(idx),
+            HeadKind::Enum => self.enum_head(idx),
+            HeadKind::Interface => self.interface_head(idx),
+            HeadKind::TypeAlias => self.alias_head(idx),
         }
     }
 
+    fn build_realized_ty(&self, ty_idx: u32) -> RealizedTy<TypeHead> {
+        let Ok(ty) = build_realized_ty(
+            &self.meta.types[ty_idx as usize],
+            |kind, idx| Ok::<_, Infallible>(self.head(kind, idx)),
+            |id| Ok(self.build_realized_ty(id.0)),
+        );
+        ty
+    }
+
     fn build_ty_template_head(&self, ty_idx: u32) -> TyTemplate<TypeHead> {
-        match &self.meta.types[ty_idx as usize] {
-            StaticTypeDesc::Null => TyTemplate::Null,
-            StaticTypeDesc::Bool => TyTemplate::Bool,
-            StaticTypeDesc::Int => TyTemplate::Int,
-            StaticTypeDesc::Float => TyTemplate::Float,
-            StaticTypeDesc::String => TyTemplate::String,
-            StaticTypeDesc::Bytes => TyTemplate::Uint8Array,
-            StaticTypeDesc::BigInt => TyTemplate::Bigint,
-            StaticTypeDesc::Class(ci, args) => {
-                let head = self.class_head(*ci);
-                let args: Box<[TyTemplate<TypeHead>]> = args
-                    .iter()
-                    .map(|&a| self.build_ty_template_head(a))
-                    .collect();
-                TyTemplate::Class(head, args)
-            }
-            StaticTypeDesc::Enum(ei) => TyTemplate::Enum(self.enum_head(*ei)),
-            StaticTypeDesc::EnumVariant(ei, vname) => {
-                TyTemplate::EnumVariant(self.enum_head(*ei), Name::new(vname))
-            }
-            StaticTypeDesc::Interface(ii, args, assoc) => {
-                let head = self.interface_head(*ii);
-                let args: Box<[TyTemplate<TypeHead>]> = args
-                    .iter()
-                    .map(|&a| self.build_ty_template_head(a))
-                    .collect();
-                let assoc: Box<[(Name, TyTemplate<TypeHead>)]> = assoc
-                    .iter()
-                    .map(|(n, t)| (Name::new(n), self.build_ty_template_head(*t)))
-                    .collect();
-                TyTemplate::Interface(head, args, assoc)
-            }
-            StaticTypeDesc::TypeAlias(ai) => TyTemplate::TypeAlias(self.alias_head(*ai)),
-            StaticTypeDesc::Array(elem) => {
-                TyTemplate::List(Box::new(self.build_ty_template_head(*elem)))
-            }
-            StaticTypeDesc::Map(k, v) => TyTemplate::Map {
-                key: Box::new(self.build_ty_template_head(*k)),
-                value: Box::new(self.build_ty_template_head(*v)),
-            },
-            StaticTypeDesc::Tuple(elems) => TyTemplate::Tuple(
-                elems
-                    .iter()
-                    .map(|&e| self.build_ty_template_head(e))
-                    .collect(),
-            ),
-            StaticTypeDesc::Optional(inner) => TyTemplate::Union(Box::new([
-                self.build_ty_template_head(*inner),
-                TyTemplate::Null,
-            ])),
-            StaticTypeDesc::Union(members) => TyTemplate::Union(
-                members
-                    .iter()
-                    .map(|&m| self.build_ty_template_head(m))
-                    .collect(),
-            ),
-            StaticTypeDesc::LiteralInt(n) => {
-                TyTemplate::Literal(Literal::Int(*n), Freshness::Regular)
-            }
-            StaticTypeDesc::LiteralBool(b) => {
-                TyTemplate::Literal(Literal::Bool(*b), Freshness::Regular)
-            }
-            StaticTypeDesc::LiteralString(s) => {
-                TyTemplate::Literal(Literal::String(s.clone()), Freshness::Regular)
-            }
-            StaticTypeDesc::LiteralFloat(bits) => TyTemplate::Literal(
-                Literal::Float(f64::from_bits(*bits).to_string()),
-                Freshness::Regular,
-            ),
-            StaticTypeDesc::LiteralBigInt(s) => parse_decimal_bigint_lean(s)
-                .map_or(TyTemplate::Bigint, |bi| {
-                    TyTemplate::Literal(Literal::Bigint(bi), Freshness::Regular)
-                }),
-            StaticTypeDesc::Function {
-                params,
-                ret,
-                throws,
-            } => TyTemplate::Function {
-                params: params
-                    .iter()
-                    .map(|p| TyTemplateFunctionParamTy {
-                        name: p.name.as_deref().map(Name::new),
-                        ty: self.build_ty_template_head(p.ty_idx),
-                        mode: p.mode,
-                    })
-                    .collect(),
-                ret: Box::new(self.build_ty_template_head(*ret)),
-                throws: Box::new(self.build_ty_template_head(*throws)),
-            },
-            StaticTypeDesc::Future(ok, err) => TyTemplate::Future(
-                Box::new(self.build_ty_template_head(*ok)),
-                Box::new(self.build_ty_template_head(*err)),
-            ),
-            StaticTypeDesc::Resource => TyTemplate::Resource,
-            StaticTypeDesc::PromptAst => TyTemplate::PromptAst,
-            StaticTypeDesc::Unknown => TyTemplate::Unknown,
-            StaticTypeDesc::Never => TyTemplate::Never,
-            StaticTypeDesc::Type => TyTemplate::Type,
-            StaticTypeDesc::TypeArgRef(slot) => TyTemplate::TypeArgRef(*slot),
-            StaticTypeDesc::AssociatedTypeProjection {
-                base,
-                iface_idx,
-                iface_args,
-                iface_assoc,
-                member,
-            } => TyTemplate::AssociatedTypeProjection {
-                base: Box::new(self.build_ty_template_head(*base)),
-                interface: Box::new(TyTemplateInterface {
-                    name: self.interface_head(*iface_idx),
-                    generics: iface_args
-                        .iter()
-                        .map(|&a| self.build_ty_template_head(a))
-                        .collect(),
-                    associated_types: iface_assoc
-                        .iter()
-                        .map(|(n, t)| (Name::new(n), self.build_ty_template_head(*t)))
-                        .collect(),
-                }),
-                member: Name::new(member),
-            },
-        }
+        let Ok(ty) = build_ty_template(
+            &self.meta.types[ty_idx as usize],
+            |kind, idx| Ok::<_, Infallible>(self.head(kind, idx)),
+            |id| Ok(self.build_ty_template_head(id.0)),
+        );
+        ty
     }
 }
 

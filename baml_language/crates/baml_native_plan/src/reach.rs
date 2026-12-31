@@ -23,6 +23,7 @@ pub use baml_bcu::{RustCallAbi, ScalarAbi};
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
 use baml_type::Literal;
 use bex2_abi::WellKnownClass;
+use bex2_heap_types::{FunctionParamDesc, HeadKind, ImageTypeId, TypeDesc};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
@@ -263,6 +264,127 @@ pub enum TypeKey {
         iface_assoc: Vec<(String, TypeKey)>,
         member: String,
     },
+}
+
+impl TypeKey {
+    /// This type as a [`TypeDesc`], one level deep: `head` names a declaration
+    /// and `child` numbers a nested type. A declaration `head` cannot name
+    /// makes the type `unknown`.
+    pub(crate) fn describe<C, Head>(
+        &self,
+        cx: &mut C,
+        head: impl Fn(&mut C, HeadKind, TypeDefId) -> Option<Head>,
+        child: impl Fn(&mut C, &TypeKey) -> ImageTypeId,
+    ) -> TypeDesc<Head> {
+        fn all<C>(
+            cx: &mut C,
+            keys: &[TypeKey],
+            child: &impl Fn(&mut C, &TypeKey) -> ImageTypeId,
+        ) -> Vec<ImageTypeId> {
+            keys.iter().map(|key| child(cx, key)).collect()
+        }
+        fn named<C>(
+            cx: &mut C,
+            entries: &[(String, TypeKey)],
+            child: &impl Fn(&mut C, &TypeKey) -> ImageTypeId,
+        ) -> Vec<(String, ImageTypeId)> {
+            entries
+                .iter()
+                .map(|(name, key)| (name.clone(), child(cx, key)))
+                .collect()
+        }
+        match self {
+            TypeKey::Null => TypeDesc::Null,
+            TypeKey::Bool => TypeDesc::Bool,
+            TypeKey::Int => TypeDesc::Int,
+            TypeKey::Float => TypeDesc::Float,
+            TypeKey::String => TypeDesc::String,
+            TypeKey::Bytes => TypeDesc::Bytes,
+            TypeKey::Bigint => TypeDesc::BigInt,
+            TypeKey::Class(tid, args) => match head(cx, HeadKind::Class, *tid) {
+                Some(class) => TypeDesc::Class {
+                    class,
+                    type_args: all(cx, args, &child),
+                },
+                None => TypeDesc::Unknown,
+            },
+            TypeKey::Enum(tid) => {
+                head(cx, HeadKind::Enum, *tid).map_or(TypeDesc::Unknown, TypeDesc::Enum)
+            }
+            TypeKey::EnumVariant(tid, name) => match head(cx, HeadKind::Enum, *tid) {
+                Some(of) => TypeDesc::EnumVariant {
+                    of,
+                    name: name.clone(),
+                },
+                None => TypeDesc::Unknown,
+            },
+            TypeKey::Interface(tid, args, assoc) => match head(cx, HeadKind::Interface, *tid) {
+                Some(interface) => TypeDesc::Interface {
+                    interface,
+                    type_args: all(cx, args, &child),
+                    assoc_bindings: named(cx, assoc, &child),
+                },
+                None => TypeDesc::Unknown,
+            },
+            TypeKey::TypeAlias(tid) => {
+                head(cx, HeadKind::TypeAlias, *tid).map_or(TypeDesc::Unknown, TypeDesc::TypeAlias)
+            }
+            TypeKey::Array(elem) => TypeDesc::Array(child(cx, elem)),
+            TypeKey::Map(key, value) => TypeDesc::Map {
+                key: child(cx, key),
+                value: child(cx, value),
+            },
+            TypeKey::Tuple(elems) => TypeDesc::Tuple(all(cx, elems, &child)),
+            TypeKey::Optional(inner) => TypeDesc::Optional(child(cx, inner)),
+            TypeKey::Union(members) => TypeDesc::Union(all(cx, members, &child)),
+            TypeKey::LiteralInt(value) => TypeDesc::LiteralInt(*value),
+            TypeKey::LiteralBool(value) => TypeDesc::LiteralBool(*value),
+            TypeKey::LiteralString(value) => TypeDesc::LiteralString(value.clone()),
+            TypeKey::LiteralFloat(bits) => TypeDesc::LiteralFloat(*bits),
+            TypeKey::LiteralBigint(value) => TypeDesc::LiteralBigInt(value.clone()),
+            TypeKey::Function(params, ret, throws) => TypeDesc::Function {
+                params: params
+                    .iter()
+                    .map(|(name, ty, mode)| FunctionParamDesc {
+                        name: name.clone(),
+                        ty: child(cx, ty),
+                        mode: *mode,
+                    })
+                    .collect(),
+                ret: child(cx, ret),
+                throws: child(cx, throws),
+            },
+            TypeKey::Future(ok, throws) => TypeDesc::Future {
+                ok: child(cx, ok),
+                throws: child(cx, throws),
+            },
+            TypeKey::Resource => TypeDesc::Resource,
+            TypeKey::PromptAst => TypeDesc::PromptAst,
+            TypeKey::Unknown => TypeDesc::Unknown,
+            TypeKey::Never => TypeDesc::Never,
+            TypeKey::Type => TypeDesc::Type,
+            TypeKey::TypeArgRef(slot) => TypeDesc::TypeArgRef(*slot),
+            TypeKey::AssociatedTypeProjection {
+                base,
+                iface,
+                iface_args,
+                iface_assoc,
+                member,
+            } => {
+                let base = child(cx, base);
+                match head(cx, HeadKind::Interface, *iface) {
+                    Some(interface) => TypeDesc::AssociatedTypeProjection {
+                        base,
+                        interface,
+                        interface_args: all(cx, iface_args, &child),
+                        interface_assoc: named(cx, iface_assoc, &child),
+                        member: member.clone(),
+                    },
+                    None => TypeDesc::Unknown,
+                }
+            }
+        }
+    }
 }
 
 macro_rules! named_types {

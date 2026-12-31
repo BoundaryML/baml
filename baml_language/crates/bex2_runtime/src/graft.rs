@@ -17,10 +17,7 @@
 
 use std::{any::Any, collections::HashMap, ptr::NonNull, sync::Arc};
 
-use baml_type::{
-    Freshness, Literal, Name, RealizedFunctionParamTy, RealizedTy, TyTemplate,
-    TyTemplateFunctionParamTy, TyTemplateInterface,
-};
+use baml_type::{Name, RealizedTy, TyTemplate, TyTemplateInterface};
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_abi::ScionArch;
 use bex2_abi::{
@@ -31,14 +28,15 @@ use bex2_heap::{ArenaCapacity, PackageArenaBuilder, StackMaps};
 use bex2_heap_types::{
     ClassObject, EnumObject, FixupValue, ImageSection, ImageTypeId, InterfaceObject, LangPackage,
     LocalName, MapEntry, Object, ObjectLayout, PackageArena, PackageObject, SharedStr, ThinPtr,
-    TypeAliasObject, TypeDesc, TypeHead, TypeTag,
+    TypeAliasObject, TypeHead, TypeTag,
 };
 
 use crate::{
     dynamic::RegisterScionParams,
     runtime_compile::CompileDiagnostic,
     runtime_symbols::runtime_symbol_address,
-    static_materialize::{MaterializedProgram, parse_decimal_bigint_lean},
+    static_materialize::MaterializedProgram,
+    type_desc::{build_realized_ty, build_ty_template},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -480,21 +478,10 @@ pub unsafe fn prepare_scion(
 
     let mut templates: Vec<TyTemplate<TypeHead>> = Vec::with_capacity(contents.types.len());
     let mut realized: Vec<RealizedTy<TypeHead>> = Vec::with_capacity(contents.types.len());
+    let head = |_, target| resolve_type_head(&bases, &resolved_deps, &contents.texts, target);
     for desc in &contents.types {
-        templates.push(build_ty_template(
-            desc,
-            &templates,
-            &bases,
-            &resolved_deps,
-            &contents.texts,
-        )?);
-        realized.push(build_realized_ty(
-            desc,
-            &realized,
-            &bases,
-            &resolved_deps,
-            &contents.texts,
-        )?);
+        templates.push(build_ty_template(desc, head, |id| get_ty(&templates, id))?);
+        realized.push(build_realized_ty(desc, head, |id| get_ty(&realized, id))?);
     }
 
     for fixup in &contents.fixups {
@@ -1383,268 +1370,4 @@ fn get_ty<T: Clone>(pool: &[T], id: ImageTypeId) -> Result<T, GraftError> {
     pool.get(id.0 as usize)
         .cloned()
         .ok_or(GraftError::InvalidTypeIndex(id.0))
-}
-
-fn build_ty_template(
-    desc: &TypeDesc<ImageTarget<HostSymbol>>,
-    pool: &[TyTemplate<TypeHead>],
-    bases: &SectionBases,
-    resolved_deps: &[ThinPtr<Object>],
-    texts: &[String],
-) -> Result<TyTemplate<TypeHead>, GraftError> {
-    Ok(match desc {
-        TypeDesc::Null => TyTemplate::Null,
-        TypeDesc::Bool => TyTemplate::Bool,
-        TypeDesc::Int => TyTemplate::Int,
-        TypeDesc::Float => TyTemplate::Float,
-        TypeDesc::String => TyTemplate::String,
-        TypeDesc::Bytes => TyTemplate::Uint8Array,
-        TypeDesc::BigInt => TyTemplate::Bigint,
-        TypeDesc::Class { class, type_args } => {
-            let head = resolve_type_head(bases, resolved_deps, texts, *class)?;
-            let args: Box<[TyTemplate<TypeHead>]> = type_args
-                .iter()
-                .map(|&a| get_ty(pool, a))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice();
-            TyTemplate::Class(head, args)
-        }
-        TypeDesc::Enum(head) => {
-            TyTemplate::Enum(resolve_type_head(bases, resolved_deps, texts, *head)?)
-        }
-        TypeDesc::EnumVariant { of, name } => TyTemplate::EnumVariant(
-            resolve_type_head(bases, resolved_deps, texts, *of)?,
-            Name::new(name),
-        ),
-        TypeDesc::Interface {
-            interface,
-            type_args,
-            assoc_bindings,
-        } => {
-            let head = resolve_type_head(bases, resolved_deps, texts, *interface)?;
-            let args: Box<[TyTemplate<TypeHead>]> = type_args
-                .iter()
-                .map(|&a| get_ty(pool, a))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice();
-            let assoc: Box<[(Name, TyTemplate<TypeHead>)]> = assoc_bindings
-                .iter()
-                .map(|(n, t)| Ok((Name::new(n), get_ty(pool, *t)?)))
-                .collect::<Result<Vec<_>, GraftError>>()?
-                .into_boxed_slice();
-            TyTemplate::Interface(head, args, assoc)
-        }
-        TypeDesc::TypeAlias(head) => {
-            TyTemplate::TypeAlias(resolve_type_head(bases, resolved_deps, texts, *head)?)
-        }
-        TypeDesc::Array(elem) => TyTemplate::List(Box::new(get_ty(pool, *elem)?)),
-        TypeDesc::Map { key, value } => TyTemplate::Map {
-            key: Box::new(get_ty(pool, *key)?),
-            value: Box::new(get_ty(pool, *value)?),
-        },
-        TypeDesc::Tuple(elems) => TyTemplate::Tuple(
-            elems
-                .iter()
-                .map(|&e| get_ty(pool, e))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
-        ),
-        TypeDesc::Optional(inner) => {
-            TyTemplate::Union(Box::new([get_ty(pool, *inner)?, TyTemplate::Null]))
-        }
-        TypeDesc::Union(members) => TyTemplate::Union(
-            members
-                .iter()
-                .map(|&m| get_ty(pool, m))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
-        ),
-        TypeDesc::LiteralInt(n) => TyTemplate::Literal(Literal::Int(*n), Freshness::Regular),
-        TypeDesc::LiteralBool(b) => TyTemplate::Literal(Literal::Bool(*b), Freshness::Regular),
-        TypeDesc::LiteralString(s) => {
-            TyTemplate::Literal(Literal::String(s.clone()), Freshness::Regular)
-        }
-        TypeDesc::LiteralFloat(bits) => TyTemplate::Literal(
-            Literal::Float(f64::from_bits(*bits).to_string()),
-            Freshness::Regular,
-        ),
-        TypeDesc::LiteralBigInt(s) => parse_decimal_bigint_lean(s)
-            .map_or(TyTemplate::Bigint, |bi| {
-                TyTemplate::Literal(Literal::Bigint(bi), Freshness::Regular)
-            }),
-        TypeDesc::Function {
-            params,
-            ret,
-            throws,
-        } => TyTemplate::Function {
-            params: params
-                .iter()
-                .map(|p| {
-                    Ok(TyTemplateFunctionParamTy {
-                        name: p.name.as_deref().map(Name::new),
-                        ty: get_ty(pool, p.ty)?,
-                        mode: p.mode,
-                    })
-                })
-                .collect::<Result<Vec<_>, GraftError>>()?
-                .into_boxed_slice(),
-            ret: Box::new(get_ty(pool, *ret)?),
-            throws: Box::new(get_ty(pool, *throws)?),
-        },
-        TypeDesc::Future { ok, throws } => TyTemplate::Future(
-            Box::new(get_ty(pool, *ok)?),
-            Box::new(get_ty(pool, *throws)?),
-        ),
-        TypeDesc::Resource => TyTemplate::Resource,
-        TypeDesc::PromptAst => TyTemplate::PromptAst,
-        TypeDesc::Unknown => TyTemplate::Unknown,
-        TypeDesc::Never => TyTemplate::Never,
-        TypeDesc::Type => TyTemplate::Type,
-        TypeDesc::TypeArgRef(slot) => TyTemplate::TypeArgRef(*slot),
-        TypeDesc::AssociatedTypeProjection {
-            base,
-            interface,
-            interface_args,
-            interface_assoc,
-            member,
-        } => {
-            let generics: Box<[TyTemplate<TypeHead>]> = interface_args
-                .iter()
-                .map(|&a| get_ty(pool, a))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice();
-            let associated_types: Box<[(Name, TyTemplate<TypeHead>)]> = interface_assoc
-                .iter()
-                .map(|(n, t)| Ok((Name::new(n), get_ty(pool, *t)?)))
-                .collect::<Result<Vec<_>, GraftError>>()?
-                .into_boxed_slice();
-            TyTemplate::AssociatedTypeProjection {
-                base: Box::new(get_ty(pool, *base)?),
-                interface: Box::new(TyTemplateInterface {
-                    name: resolve_type_head(bases, resolved_deps, texts, *interface)?,
-                    generics,
-                    associated_types,
-                }),
-                member: Name::new(member),
-            }
-        }
-    })
-}
-
-fn build_realized_ty(
-    desc: &TypeDesc<ImageTarget<HostSymbol>>,
-    pool: &[RealizedTy<TypeHead>],
-    bases: &SectionBases,
-    resolved_deps: &[ThinPtr<Object>],
-    texts: &[String],
-) -> Result<RealizedTy<TypeHead>, GraftError> {
-    Ok(match desc {
-        TypeDesc::Null => RealizedTy::Null,
-        TypeDesc::Bool => RealizedTy::Bool,
-        TypeDesc::Int => RealizedTy::Int,
-        TypeDesc::Float => RealizedTy::Float,
-        TypeDesc::String => RealizedTy::String,
-        TypeDesc::Bytes => RealizedTy::Uint8Array,
-        TypeDesc::BigInt => RealizedTy::Bigint,
-        TypeDesc::Class { class, type_args } => {
-            let head = resolve_type_head(bases, resolved_deps, texts, *class)?;
-            let args: Box<[RealizedTy<TypeHead>]> = type_args
-                .iter()
-                .map(|&a| get_ty(pool, a))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice();
-            RealizedTy::Class(head, args)
-        }
-        TypeDesc::Enum(head) => {
-            RealizedTy::Enum(resolve_type_head(bases, resolved_deps, texts, *head)?)
-        }
-        TypeDesc::EnumVariant { of, name } => RealizedTy::EnumVariant(
-            resolve_type_head(bases, resolved_deps, texts, *of)?,
-            Name::new(name),
-        ),
-        TypeDesc::Interface {
-            interface,
-            type_args,
-            assoc_bindings,
-        } => {
-            let head = resolve_type_head(bases, resolved_deps, texts, *interface)?;
-            let args: Box<[RealizedTy<TypeHead>]> = type_args
-                .iter()
-                .map(|&a| get_ty(pool, a))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice();
-            let assoc: Box<[(Name, RealizedTy<TypeHead>)]> = assoc_bindings
-                .iter()
-                .map(|(n, t)| Ok((Name::new(n), get_ty(pool, *t)?)))
-                .collect::<Result<Vec<_>, GraftError>>()?
-                .into_boxed_slice();
-            RealizedTy::Interface(head, args, assoc)
-        }
-        TypeDesc::TypeAlias(head) => {
-            RealizedTy::TypeAlias(resolve_type_head(bases, resolved_deps, texts, *head)?)
-        }
-        TypeDesc::Array(elem) => RealizedTy::List(Box::new(get_ty(pool, *elem)?)),
-        TypeDesc::Map { key, value } => RealizedTy::Map {
-            key: Box::new(get_ty(pool, *key)?),
-            value: Box::new(get_ty(pool, *value)?),
-        },
-        TypeDesc::Tuple(elems) => RealizedTy::Tuple(
-            elems
-                .iter()
-                .map(|&e| get_ty(pool, e))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
-        ),
-        TypeDesc::Optional(inner) => RealizedTy::optional(get_ty(pool, *inner)?),
-        TypeDesc::Union(members) => RealizedTy::Union(
-            members
-                .iter()
-                .map(|&m| get_ty(pool, m))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
-        ),
-        TypeDesc::LiteralInt(n) => RealizedTy::Literal(Literal::Int(*n), Freshness::Regular),
-        TypeDesc::LiteralBool(b) => RealizedTy::Literal(Literal::Bool(*b), Freshness::Regular),
-        TypeDesc::LiteralString(s) => {
-            RealizedTy::Literal(Literal::String(s.clone()), Freshness::Regular)
-        }
-        TypeDesc::LiteralFloat(bits) => RealizedTy::Literal(
-            Literal::Float(f64::from_bits(*bits).to_string()),
-            Freshness::Regular,
-        ),
-        TypeDesc::LiteralBigInt(s) => parse_decimal_bigint_lean(s)
-            .map_or(RealizedTy::Bigint, |bi| {
-                RealizedTy::Literal(Literal::Bigint(bi), Freshness::Regular)
-            }),
-        TypeDesc::Function {
-            params,
-            ret,
-            throws,
-        } => RealizedTy::Function {
-            params: params
-                .iter()
-                .map(|p| {
-                    Ok(RealizedFunctionParamTy {
-                        name: p.name.as_deref().map(Name::new),
-                        ty: get_ty(pool, p.ty)?,
-                        mode: p.mode,
-                    })
-                })
-                .collect::<Result<Vec<_>, GraftError>>()?
-                .into_boxed_slice(),
-            ret: Box::new(get_ty(pool, *ret)?),
-            throws: Box::new(get_ty(pool, *throws)?),
-        },
-        TypeDesc::Future { ok, throws } => RealizedTy::Future(
-            Box::new(get_ty(pool, *ok)?),
-            Box::new(get_ty(pool, *throws)?),
-        ),
-        TypeDesc::Resource => RealizedTy::Resource,
-        TypeDesc::PromptAst => RealizedTy::PromptAst,
-        TypeDesc::Unknown | TypeDesc::TypeArgRef(_) | TypeDesc::AssociatedTypeProjection { .. } => {
-            RealizedTy::Unknown
-        }
-        TypeDesc::Never => RealizedTy::Never,
-        TypeDesc::Type => RealizedTy::Type,
-    })
 }
