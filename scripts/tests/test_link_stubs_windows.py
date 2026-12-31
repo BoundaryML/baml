@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import struct
 import subprocess
 import sys
@@ -136,7 +137,10 @@ class Stage(unittest.TestCase):
         for target, (machine, name) in windows.MACHINES.items():
             with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
                 if not has_target(target):
-                    self.skipTest(f"rustc has no {target} standard library")
+                    missing = f"rustc has no {target} standard library; run `rustup target add {target}`"
+                    if os.environ.get("CI"):
+                        self.fail(missing)
+                    self.skipTest(missing)
                 lib_dir = Path(tmp)
                 runtime = coff([("__imp_ReadFile", 0, 0, EXTERNAL)], machine)
                 (lib_dir / windows.RUNTIME_LIB).write_bytes(archive(runtime))

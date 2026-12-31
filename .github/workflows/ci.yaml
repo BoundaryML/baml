@@ -484,6 +484,10 @@ jobs:
       - name: "Validate baml_language release metadata"
         run: scripts/baml-language-version check
 
+      - name: "Install the Windows Rust targets the link stub tests build for"
+        working-directory: baml_language
+        run: rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+
       - name: "Test release contracts and workflow graph"
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
