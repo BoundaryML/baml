@@ -9,7 +9,7 @@ use baml_db::{ProjectDatabase, baml_compiler2_hir};
 use baml_ide::ResolvedTarget;
 
 use crate::describe_command::{
-    DescribeOptions, Lookup, Reach, Viewer, definition_line_range, dispatch,
+    DescribeOptions, Lookup, Reach, Viewer, definition_line_range, dispatch, truncate_body,
     write_description_with_options, write_keyword, write_listing,
 };
 
@@ -1481,6 +1481,71 @@ fn render_describe_fields_only_body_fits_tight_budget() {
         full.contains("function Greet(self) -> string")
             && full.contains("function IsAdult(self) -> bool"),
         "generous budgets should still show full methods:\n{full}"
+    );
+}
+
+/// A limit that cuts the body cuts it at the same lines with and without color.
+#[test]
+fn color_does_not_change_which_body_lines_are_shown() {
+    let mut text = String::from("function long_fn(x: int) -> int {\n    let a0 = x;\n");
+    for i in 1..20 {
+        text.push_str(&format!("    let a{i} = a{} + {i};\n", i - 1));
+    }
+    text.push_str("    a19\n}\n");
+    let db = make_db(&[("long.baml", &text)]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    let desc = sole(baml_ide::describe(&db, package(&db), &files, "long_fn"));
+    let colored = crate::paint::Painter::new(true, false);
+    for budget in 1..30 {
+        let plain = capture_description(&db, &desc, budget);
+        let styled = capture_with(&colored, &db, &desc, budget, DescribeOptions::default());
+        assert!(styled.contains('\x1b'), "{styled}");
+        assert_eq!(console::strip_ansi_codes(&styled), plain, "budget {budget}");
+    }
+    // The room is used, and below that only the signature shows.
+    assert!(capture_description(&db, &desc, 3).contains("function long_fn(x: int) -> int"));
+    assert!(capture_description(&db, &desc, 6).contains("showing 5 of 23 lines"));
+}
+
+/// `//#` blocks survive a cut in colored lines too, and no gap is silent.
+#[test]
+fn truncated_bodies_keep_annotated_blocks_and_mark_every_gap() {
+    let body = [
+        "function f() -> int {",
+        "    let a = 1;",
+        "    let b = 2;",
+        "    \x1b[2m//# important\x1b[0m",
+        "    let c = 3;",
+        "",
+        "    let d = 4;",
+        "}",
+    ];
+    assert_eq!(
+        truncate_body(&body, 5),
+        [
+            body[0],
+            "    [... skipped 2 lines ...]",
+            body[3],
+            body[4],
+            "[... skipped 3 lines ...]",
+        ]
+    );
+}
+
+/// The signature shows however long the docs above it are.
+#[test]
+fn truncated_bodies_keep_the_declaration_under_long_docs() {
+    let mut body = vec!["/// Docs."; 20];
+    body.extend(["function f() -> int {", "    1", "}"]);
+    assert_eq!(
+        truncate_body(&body, 5),
+        [
+            body[0],
+            "[... skipped 19 lines ...]",
+            body[20],
+            body[21],
+            body[22]
+        ]
     );
 }
 

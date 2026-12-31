@@ -153,15 +153,8 @@ enum Found {
 
 impl Serialize for DescribeReport {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let describe = |desc| {
-            description_to_json(
-                &self.db,
-                desc,
-                usize::MAX,
-                &self.root,
-                self.options.include_refs,
-            )
-        };
+        let describe =
+            |desc| description_to_json(&self.db, desc, &self.root, self.options.include_refs);
         match &self.found {
             Found::Nothing => serializer.serialize_unit(),
             Found::Search(hits) => hits.serialize(serializer),
@@ -1012,46 +1005,42 @@ pub fn write_description_with_options(
         } => Some((members.as_slice(), implementations.as_slice())),
         _ => None,
     };
-    let raw_full_source: Option<String> = (options.full_body
+    let has_full_source = options.full_body
         && matches!(
             desc.kind,
-            baml_ide::SymbolKind::ConcreteType { .. }
-                | baml_ide::SymbolKind::Item {
+            SymbolKind::ConcreteType { .. }
+                | SymbolKind::Item {
                     kind: baml_ide::ItemKind::Function,
                     ..
                 }
-                | baml_ide::SymbolKind::Member {
+                | SymbolKind::Member {
                     kind: baml_ide::MemberKind::Method,
                     ..
                 }
         )
-        && desc.file.source_root(db).kind(db) != baml_db::SourceRootKind::Stdlib)
-        .then(|| {
-            let (tree, range) = declaration_source(db, desc.file, desc.item_range);
-            baml_db::without_variable_marks(&tree.text()[range])
-        });
-    let body_lines: Vec<&str> = match &raw_full_source {
-        Some(slice) => {
-            let mut lines: Vec<&str> = slice.lines().collect();
-            while lines.first().is_some_and(|l| l.trim().is_empty()) {
-                lines.remove(0);
-            }
-            while lines.last().is_some_and(|l| l.trim().is_empty()) {
-                lines.pop();
-            }
-            lines
-        }
+        && desc.file.source_root(db).kind(db) != SourceRootKind::Stdlib;
+    // Colored output shows the definition as it was written, through the
+    // compiler's semantic tokens. Plain output (pipes, tests) shows the cleaned
+    // body, or with `--body` the source of anything that has one.
+    let source = if interface.is_some() {
+        None
+    } else if colors {
+        Some(hl.declaration(desc.file, desc.item_range))
+    } else if has_full_source {
+        let (tree, range) = declaration_source(db, desc.file, desc.item_range);
+        Some(tree.text()[range].to_string())
+    } else {
+        None
+    };
+    let source = source.map(|text| baml_db::without_variable_marks(&text));
+    let body_lines: Vec<&str> = match &source {
+        Some(text) => trim_blank_edge_lines(text),
         None => desc.full_body.lines().collect(),
     };
-    let highlighted_body = (colors && interface.is_none())
-        .then(|| baml_db::without_variable_marks(&hl.declaration(desc.file, desc.item_range)));
-    let highlighted_body_lines = highlighted_body.as_deref().map(trim_blank_edge_lines);
     let body_line_count = if let Some((members, _)) = interface {
         interface_full_line_count(desc, members)
     } else {
-        highlighted_body_lines
-            .as_ref()
-            .map_or(body_lines.len(), Vec::len)
+        body_lines.len()
     };
     let full_output_budget =
         minimum_full_output_budget(desc, body_line_count, is_local, options.include_refs);
@@ -1084,45 +1073,14 @@ pub fn write_description_with_options(
             budget.saturating_sub(lines_used)
         };
 
-        if let Some(lines) = highlighted_body_lines.as_deref() {
-            lines_used += write_highlighted_body(w, lines, available_for_body, full_output_budget)?;
-        } else {
-            let was_truncated = body_lines.len() > available_for_body;
-            let shown_body_lines;
-            if body_lines.len() <= available_for_body {
-                for line in &body_lines {
-                    writeln!(w, "{line}")?;
-                }
-                shown_body_lines = body_lines.len();
-                lines_used += shown_body_lines;
-            } else if available_for_body >= 5 {
-                let truncated = truncate_body(&body_lines, available_for_body);
-                for line in &truncated {
-                    writeln!(w, "{line}")?;
-                }
-                shown_body_lines = truncated.len();
-                lines_used += shown_body_lines;
-            } else {
-                let elided_text = shape_with_elision(&desc.shape, &desc.full_body);
-                let elided_lines: Vec<&str> = elided_text.lines().collect();
-                for line in &elided_lines {
-                    writeln!(w, "{line}")?;
-                }
-                shown_body_lines = elided_lines.len();
-                lines_used += shown_body_lines;
-            }
-            if was_truncated {
-                writeln!(w)?;
-                writeln!(
-                    w,
-                    "[INFO] showing {shown} of {total} lines; use `--limit {needed}` for full output",
-                    shown = shown_body_lines,
-                    total = body_lines.len(),
-                    needed = full_output_budget,
-                )?;
-                lines_used += 2;
-            }
-        }
+        lines_used += write_body(
+            w,
+            painter,
+            desc,
+            &body_lines,
+            available_for_body,
+            full_output_budget,
+        )?;
     }
 
     // Whatever budget the body didn't consume flows into the list sections
@@ -1512,47 +1470,39 @@ fn write_interface_body(
     Ok(printed)
 }
 
-/// Render the definition body with ANSI highlighting (colored-output path).
-///
-/// Highlights the verbatim source slice of the item via the compiler's semantic
-/// tokens, then applies the soft line budget by line count (so an ANSI escape
-/// run is never split). Returns the number of output lines consumed.
-fn write_highlighted_body(
+/// Print the body, or as much of it as `available` lines hold: a window on it,
+/// or below five lines only its shape. Returns the number of lines printed.
+fn write_body(
     w: &mut impl std::io::Write,
+    painter: &crate::paint::Painter,
+    desc: &SymbolDescription,
     lines: &[&str],
-    available_for_body: usize,
+    available: usize,
     full_output_budget: usize,
 ) -> std::io::Result<usize> {
-    if lines.len() <= available_for_body {
+    if lines.len() <= available {
         for line in lines {
             writeln!(w, "{line}")?;
         }
         return Ok(lines.len());
     }
-
-    // Doesn't fit: show a head/tail window with a skip marker, split purely on
-    // line count. One line is reserved for the marker; `saturating_sub` keeps a
-    // tiny budget (0..=2) from underflowing or dumping the whole body, and
-    // biasing `head` upward favors showing the declaration line.
-    let window = available_for_body.saturating_sub(1);
-    let head = window.div_ceil(2);
-    let tail = window - head;
-    for line in &lines[..head] {
-        writeln!(w, "{line}")?;
-    }
-    writeln!(w, "  [... skipped {} lines ...]", lines.len() - head - tail)?;
-    for line in &lines[lines.len() - tail..] {
+    let shown = if available >= 5 {
+        truncate_body(lines, available)
+    } else {
+        let shape = elided_shape(painter, desc);
+        shape.lines().map(str::to_string).collect()
+    };
+    for line in &shown {
         writeln!(w, "{line}")?;
     }
     writeln!(w)?;
     writeln!(
         w,
-        "[INFO] showing {} of {} lines; use `--limit {}` for full output",
-        head + tail + 1,
+        "[INFO] showing {} of {} lines; use `--limit {full_output_budget}` for full output",
+        shown.len(),
         lines.len(),
-        full_output_budget,
     )?;
-    Ok(head + tail + 3)
+    Ok(shown.len() + 2)
 }
 
 fn trim_blank_edge_lines(text: &str) -> Vec<&str> {
@@ -1940,110 +1890,75 @@ fn listing_to_json(
         .collect()
 }
 
-pub fn shape_with_elision(shape: &str, full_body: &str) -> String {
-    let has_block = full_body.contains('{');
-    let shape_already_has_block = shape.contains('{');
-    if has_block && !shape_already_has_block {
-        format!("{shape} {{ ... }}")
+/// The shape of `desc`, with `{ ... }` for a body that it leaves out.
+fn elided_shape(painter: &crate::paint::Painter, desc: &SymbolDescription) -> String {
+    if desc.full_body.contains('{') && !desc.shape.contains('{') {
+        format!("{} {{ ... }}", styled_declaration(painter, &desc.shape))
     } else {
-        shape.to_string()
+        painter.fragment(&desc.shape)
     }
 }
 
-/// Priority:
-/// 1. Always show the function header (first line)
-/// 2. Preserve `//# ...` annotated comment blocks and their following content
-/// 3. Show first `head_lines` and last `tail_lines` of the body
-/// 4. Insert "... skipped N lines ..." at the appropriate indentation
-pub fn truncate_body(body_lines: &[&str], available_lines: usize) -> Vec<String> {
-    if body_lines.len() <= available_lines {
-        return body_lines.iter().map(|s| s.to_string()).collect();
-    }
-
-    let mut annotated_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut i = 0;
-    while i < body_lines.len() {
-        if body_lines[i].trim().starts_with("//#") {
-            let start = i;
-            i += 1;
-            while i < body_lines.len() {
-                let trimmed = body_lines[i].trim();
-                if trimmed.is_empty() || trimmed.starts_with("//#") {
-                    break;
-                }
-                i += 1;
-            }
-            annotated_ranges.push((start, i));
-        } else {
-            i += 1;
-        }
-    }
-
-    let annotated_line_count: usize = annotated_ranges
+/// Cut `lines` down to `available`, colored or not: the declaration, every
+/// `//# ...` comment with the block under it, and what else fits from both ends.
+/// `[... skipped N lines ...]` stands for each gap.
+pub(crate) fn truncate_body(lines: &[&str], available: usize) -> Vec<String> {
+    let plain: Vec<_> = lines
         .iter()
-        .map(|(start, end)| end - start)
-        .sum();
-
-    let skip_line_reserve = 2;
-    let header_reserve = 1;
-    let remaining_for_content = available_lines
-        .saturating_sub(header_reserve)
-        .saturating_sub(skip_line_reserve)
-        .saturating_sub(annotated_line_count);
-
-    let head_lines_count = remaining_for_content / 2;
-    let tail_lines_count = remaining_for_content.saturating_sub(head_lines_count);
-
-    let mut included: std::collections::HashSet<usize> = std::collections::HashSet::new();
-
-    included.insert(0);
-
-    for idx in 1..(1 + head_lines_count).min(body_lines.len()) {
-        included.insert(idx);
-    }
-
-    let tail_start = body_lines.len().saturating_sub(tail_lines_count);
-    for idx in tail_start..body_lines.len() {
-        included.insert(idx);
-    }
-
-    for (start, end) in &annotated_ranges {
-        for idx in *start..*end {
-            included.insert(idx);
+        .map(|line| console::strip_ansi_codes(line))
+        .collect();
+    let mut annotated = false;
+    let mut keep: Vec<bool> = plain
+        .iter()
+        .map(|line| {
+            let line = line.trim();
+            annotated = line.starts_with("//#") || (annotated && !line.is_empty());
+            annotated
+        })
+        .collect();
+    // Below its docs and attributes.
+    let declaration = plain.iter().position(|line| {
+        let line = line.trim_start();
+        !line.is_empty() && !line.starts_with("//") && !line.starts_with("#[")
+    });
+    keep[declaration.unwrap_or(0)] = true;
+    let cost = |keep: &[bool]| -> usize {
+        let runs = keep.chunk_by(|a, b| a == b);
+        runs.map(|run| if run[0] { run.len() } else { 1 }).sum()
+    };
+    for from_end in [true, false].into_iter().cycle() {
+        let next = if from_end {
+            keep.iter().rposition(|kept| !kept)
+        } else {
+            keep.iter().position(|kept| !kept)
+        };
+        let Some(next) = next else { break };
+        keep[next] = true;
+        if cost(&keep) > available {
+            keep[next] = false;
+            break;
         }
     }
 
-    let mut result = Vec::new();
-    let mut last_included: Option<usize> = None;
-
-    for (idx, line) in body_lines.iter().enumerate() {
-        if included.contains(&idx) {
-            if let Some(last) = last_included {
-                let skipped = idx - last - 1;
-                if skipped > 0 {
-                    let indent = line.len() - line.trim_start().len();
-                    let indent_str: String = line.chars().take(indent).collect();
-                    result.push(format!("{}[... skipped {} lines ...]", indent_str, skipped));
-                }
-            }
-            result.push(line.to_string());
-            last_included = Some(idx);
+    let mut shown = Vec::new();
+    let mut skipped = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if !keep[i] {
+            skipped += 1;
+            continue;
         }
+        if skipped > 0 {
+            let indent = plain[i].len() - plain[i].trim_start().len();
+            let indent = &plain[i][..indent];
+            shown.push(format!("{indent}[... skipped {skipped} lines ...]"));
+            skipped = 0;
+        }
+        shown.push((*line).to_string());
     }
-
-    result
-}
-
-fn budget_body(desc: &SymbolDescription, budget: usize) -> String {
-    let body_lines: Vec<&str> = desc.full_body.lines().collect();
-
-    if body_lines.len() <= budget {
-        desc.full_body.clone()
-    } else if budget >= 5 {
-        truncate_body(&body_lines, budget).join("\n")
-    } else {
-        shape_with_elision(&desc.shape, &desc.full_body)
+    if skipped > 0 {
+        shown.push(format!("[... skipped {skipped} lines ...]"));
     }
+    shown
 }
 
 fn method_json(
@@ -2076,12 +1991,10 @@ fn method_json(
 fn description_to_json(
     db: &ProjectDatabase,
     desc: &SymbolDescription,
-    budget: usize,
     project_root: &std::path::Path,
     include_refs: bool,
 ) -> serde_json::Value {
     let file_path = relative_path(db.file_location(desc.file), project_root);
-    let body = budget_body(desc, budget);
     // The wire shape keeps every section field present (empty for kinds that
     // don't carry it), so consumers never branch on absence.
     let (instance_methods, static_methods): (&[baml_ide::MethodRef], &[baml_ide::MethodRef]) =
@@ -2104,7 +2017,7 @@ fn description_to_json(
         "file": file_path.to_string_lossy(),
         "line": written_line(db, desc.file, desc.name_span.start()),
         "shape": desc.shape,
-        "body": body,
+        "body": desc.full_body,
         "docstring": desc.docstring,
         "resolved_type": desc.resolved_type,
         "dependencies": desc.dependencies.iter().map(|dep| {
