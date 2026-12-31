@@ -1,6 +1,3 @@
-//! Terminators and calls: direct, tail, indirect, virtual, `reflect.call_any`,
-//! BEP-092, and unimplemented builtins.
-
 use baml_bcu::{
     FuncId as MirFuncId, LocalTypeDecl, TypeDefId,
     mir::{
@@ -41,7 +38,6 @@ use super::{
 use crate::ir::{Callee, Effects, LocalId, Operand, Terminator, ValueLocal};
 
 impl<'a> FnCx<'_, 'a> {
-    /// Runs `f` with the current unwind target replaced by `u`.
     fn with_unwind<T>(&mut self, u: Option<Unwind>, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let saved = self.unwind;
         self.unwind = u;
@@ -307,7 +303,6 @@ impl<'a> FnCx<'_, 'a> {
             } => {
                 let eu = self.eff_unwind(*unwind)?;
                 self.with_unwind(eu, |s| {
-                    // Non-resumable fast paths for primitive-keyed map HeapCalls.
                     if args.len() >= 2
                         && is_prim_map_access(
                             s.static_operand_ty(&args[0]),
@@ -469,7 +464,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(())
     }
 
-    /// Classes for the virtual-call class-pointer fast path.
     fn nominal_cases(
         &self,
         iface: TypeDefId,
@@ -550,10 +544,6 @@ impl<'a> FnCx<'_, 'a> {
         out
     }
 
-    // ---- trampolines ----
-
-    /// Calls a trampoline (table index `fn_idx`) with an argument vector and
-    /// returns its result.
     fn call_trampoline_raw(
         &mut self,
         fn_idx: LocalId,
@@ -596,8 +586,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline_raw(fn_idx, argv, Operand::I32(len32(args.len())), ta, nta)
     }
 
-    /// A trampoline call whose type arguments are the callable's bound ones
-    /// (`bound`, when nonzero) or else `fallback`.
     fn call_trampoline_targs(
         &mut self,
         fn_idx: LocalId,
@@ -632,7 +620,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline(fn_idx, args, ta, nta)
     }
 
-    /// Calls a callable value: a closure, bound method, or raw function.
     pub(crate) fn lower_indirect_call(
         &mut self,
         callee: ValueLocal,
@@ -713,10 +700,6 @@ impl<'a> FnCx<'_, 'a> {
         (Operand::Local(ptr), n)
     }
 
-    /// Runs a prepare call (`CallAnyPrepare` or `CallValuePrepare`, whose
-    /// last argument is the `PreparedCallArgs` out slot appended here) and
-    /// calls the trampoline it returns with the argument and type-argument
-    /// slices it wrote.
     fn prepare_and_call_trampoline(&mut self, imp: RtImport, args: &[A]) -> R<ValueLocal> {
         let slot = self.scratch(u32_of(PREPARED_CALL_ARGS_SIZE));
         self.zero_frame(slot, u32_of(PREPARED_CALL_ARGS_SIZE));
@@ -736,8 +719,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline_raw(tramp, argv, argc, ta, nta)
     }
 
-    /// Calls a callable value whose arguments are remapped by `layout`
-    /// (named and optional parameters).
     pub(crate) fn lower_indirect_call_with_layout(
         &mut self,
         callee: ValueLocal,
@@ -764,7 +745,6 @@ impl<'a> FnCx<'_, 'a> {
         )
     }
 
-    /// `virtual_call_prepare` (named/optional `CallLayout`) and a trampoline call.
     #[allow(clippy::too_many_arguments)]
     fn virtual_call_with_layout(
         &mut self,
@@ -801,7 +781,6 @@ impl<'a> FnCx<'_, 'a> {
         )
     }
 
-    /// `virtual_resolve` and a trampoline call.
     fn virtual_resolve_and_invoke(
         &mut self,
         recv: ValueLocal,
@@ -921,8 +900,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline(f, args, ta, nta)
     }
 
-    // ---- direct calls ----
-
     fn tail_ok(&self, callee: &CompiledFuncSpec, dest: &Place, target: MirBlockId) -> bool {
         let frame = TailCallFrame {
             has_unwind_handler: self.unwind.is_some(),
@@ -932,7 +909,6 @@ impl<'a> FnCx<'_, 'a> {
         is_tail_position_call(self.body, self.spec, callee, dest, target, frame)
     }
 
-    /// Type arguments padded to the callee's arity with `unknown`.
     fn padded_type_args(
         &mut self,
         callee: &CompiledFuncSpec,
@@ -964,8 +940,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(out)
     }
 
-    /// Emits a direct call to a compiled function with the given wasm
-    /// argument operands (after `fp`). Returns `None` for a tail call.
     fn emit_baml_call(
         &mut self,
         callee: &'a CompiledFuncSpec,
@@ -1042,7 +1016,6 @@ impl<'a> FnCx<'_, 'a> {
                 .lower_direct_call_values(fid, type_args, &vals, tail)?
                 .map(Val::Boxed));
         }
-        // Inline trivial single-op `baml.*` stdlib wrappers directly at the call site.
         if let Some(method) = classify_stdlib_inline_method(self.m.program, fid) {
             match (method, arg_ops) {
                 (StdlibInlineMethod::ArrayLength, [a]) => {
@@ -1183,7 +1156,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(&reach.funcs[cfid.as_usize()])
     }
 
-    /// A direct call with already-boxed arguments.
     pub(crate) fn lower_direct_call_values(
         &mut self,
         fid: MirFuncId,
@@ -1325,7 +1297,6 @@ impl<'a> FnCx<'_, 'a> {
         }
     }
 
-    /// `baml_rt_unimplemented_native_stdlib(name)`: raises an exception.
     pub(crate) fn unimplemented_native_stdlib(&mut self, name: &str) -> R<ValueLocal> {
         let a = self.raw_bytes_operand(name.as_bytes())?;
         self.rt_out_check(
