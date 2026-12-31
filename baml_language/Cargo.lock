@@ -337,6 +337,7 @@ dependencies = [
  "baml_rust_workspace",
  "baml_sdkgen_types",
  "baml_sdkpool",
+ "baml_syntax",
  "baml_tests",
  "baml_version",
  "baml_wasm",

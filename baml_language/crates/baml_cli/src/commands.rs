@@ -10,7 +10,7 @@
 //   and agents use the explicit commands.
 // - Commands return a `Report`; only the dispatcher writes stdout.
 
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
 
 use anyhow::Result;
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -101,18 +101,29 @@ pub(crate) struct GlobalArgs {
     pub quiet: bool,
 }
 
-#[derive(Args, Clone, Debug, Default)]
-pub(crate) struct CompilerArgs {
-    #[arg(
-        short = 'F',
-        long = "features",
-        value_name = "FEATURES",
-        value_delimiter = ',',
-        action = clap::ArgAction::Append,
-        help_heading = "Compiler options",
-        help = "Enable compiler features; repeatable or comma-separated [possible values: beta, display_all_warnings]"
-    )]
-    pub features: Vec<String>,
+/// The options that the command line of `baml test` gives, spelled out again.
+fn given_options(command: &clap::Command, test: &clap::ArgMatches) -> Vec<OsString> {
+    let options = command.find_subcommand("test").expect("it was matched");
+    let mut given = Vec::new();
+    for option in options.get_arguments() {
+        let id = option.get_id().as_str();
+        let Some(long) = option.get_long() else {
+            continue;
+        };
+        if test.value_source(id) != Some(clap::parser::ValueSource::CommandLine) {
+            continue;
+        }
+        if !option.get_action().takes_values() {
+            given.push(format!("--{long}").into());
+            continue;
+        }
+        for value in test.get_raw(id).into_iter().flatten() {
+            let mut argument = OsString::from(format!("--{long}="));
+            argument.push(value);
+            given.push(argument);
+        }
+    }
+    given
 }
 
 #[derive(Subcommand, Debug)]
@@ -340,18 +351,12 @@ impl RuntimeCli {
 
         cli.invoked_subcommand = matches.subcommand_name().map(str::to_string);
 
-        // Preserve whether global test-compatible options were supplied on the
-        // real command line. Test profiles are parsed later, after locating the
-        // project manifest, and direct scalar values must take precedence.
-        if let Commands::Test(test) = &mut cli.command {
-            test.cli_output =
-                crate::test_command::TestOutputOverrides::from_cli_matches(&matches, cli.output);
-            test.cli_log = matches
-                .subcommand_matches("test")
-                .filter(|matches| {
-                    matches.value_source("log") == Some(clap::parser::ValueSource::CommandLine)
-                })
-                .map(|_| test.log);
+        // A test profile is only known once its project is found. The options are
+        // then parsed again, after those of the profile.
+        if let Commands::Test(test) = &mut cli.command
+            && let Some(matches) = matches.subcommand_matches("test")
+        {
+            test.given = given_options(&command, matches);
         }
 
         cli
@@ -628,10 +633,7 @@ mod tests {
         let Commands::Test(args) = parse(&["baml", "test", "--color", "always"]).command else {
             panic!("expected test command")
         };
-        assert_eq!(
-            args.cli_output.color,
-            Some(crate::output::ColorChoice::Always)
-        );
+        assert_eq!(args.given, ["--color=always"]);
     }
 
     #[test]
@@ -1018,21 +1020,12 @@ mod tests {
     }
 
     #[test]
-    fn compiler_features_are_scoped_and_cargo_shaped() {
-        let Commands::Check(args) =
-            parse(&["baml", "check", "-F", "beta,display_all_warnings"]).command
-        else {
-            panic!("expected check command");
-        };
-        assert_eq!(args.compiler.features, ["beta", "display_all_warnings"]);
-
-        let help = crate::help_command::render_for_test(&["check"]);
-        assert!(
-            help.contains("Enable compiler features; repeatable or comma-separated"),
-            "{help}"
-        );
-        assert!(help.contains("[possible values: beta,"), "{help}");
-        assert!(help.contains("display_all_warnings]"), "{help}");
-        assert!(!help.contains("Available features:"), "{help}");
+    fn there_are_no_compiler_features_to_enable() {
+        for command in ["check", "test", "run", "build", "describe"] {
+            let error = RuntimeCli::command()
+                .try_get_matches_from(["baml", command, "-F", "beta"])
+                .unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
     }
 }

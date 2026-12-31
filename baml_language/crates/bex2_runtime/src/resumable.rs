@@ -4978,22 +4978,39 @@ pub unsafe extern "C" fn baml_rt_array_join_start(
     )
 }
 
+/// The host's `BAML_LOG`. No level is longer than the buffer, so a longer
+/// value is as good as an unknown one.
+#[cfg(target_family = "wasm")]
+fn host_log_level() -> Option<String> {
+    #[link(wasm_import_module = "baml_host")]
+    unsafe extern "C" {
+        fn env_get(key: *const u8, key_len: usize, out: *mut u8, out_cap: usize) -> i32;
+    }
+    const KEY: &str = "BAML_LOG";
+    let mut buf = [0; 32];
+    let len = unsafe { env_get(KEY.as_ptr(), KEY.len(), buf.as_mut_ptr(), buf.len()) };
+    let value = buf.get(..usize::try_from(len).ok()?)?;
+    std::str::from_utf8(value).ok().map(str::to_owned)
+}
+
 fn baml_log_level_enabled(level: u8) -> bool {
     #[cfg(not(target_family = "wasm"))]
-    let max_level: i8 = match std::env::var("BAML_LOG") {
-        Ok(raw) => match raw.trim().to_ascii_lowercase().as_str() {
-            "off" => -1,
-            "error" => 0,
-            "warn" => 1,
-            "info" | "" => 2,
-            "debug" => 3,
-            "trace" => 4,
-            _ => 2,
-        },
-        Err(_) => 2,
-    };
+    let wanted = std::env::var("BAML_LOG").ok();
     #[cfg(target_family = "wasm")]
-    let max_level: i8 = 2;
+    let wanted = host_log_level();
+    let max_level: i8 = match wanted
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "off" => -1,
+        "error" => 0,
+        "warn" => 1,
+        "debug" => 3,
+        "trace" => 4,
+        _ => 2,
+    };
     i8::try_from(level).unwrap_or(2) <= max_level
 }
 

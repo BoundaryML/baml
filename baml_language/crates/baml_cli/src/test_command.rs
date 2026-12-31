@@ -1,22 +1,35 @@
 #![allow(clippy::print_stderr)]
 
 use std::{
-    io::{self, Write},
-    path::{Path, PathBuf},
+    ffi::OsString,
+    io::{self, BufRead, Write},
+    path::PathBuf,
+    process::Stdio,
 };
 
 use anyhow::{Context, Result, anyhow};
+use baml_bcu::mir::OptLevel;
+use baml_db::{
+    CheckedWorld, Dependency, Name, ProjectDatabase, ProjectDiagnostics, SourceRoot,
+    SourceRootKind, SourceRootSpec,
+    baml_compiler_diagnostics::{Diagnostic, DiagnosticId},
+};
 use clap::{Args, FromArgMatches};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     ExitCode,
+    check_command::render_project_diagnostics,
+    commands::{Commands, RuntimeCli},
+    launch::Launched,
     native_build::Program,
     output::{Command, CommandContext, Outcome, Report, Style},
+    pack_command::{collect_native_callables, resolve_one_native},
     project_load::{
-        PackagesArgs, ResolvedProject, Scope, Selected, build_db_from_packages, resolve_package,
+        Loading, PackagesArgs, ResolvedProject, Scope, SourceCache, build_db_from_packages,
+        resolve_package,
     },
-    project_session::ProjectSession,
+    recipe::Recipe,
     reporter::Reporter,
     run_command::{LOG_ENV, LogFilter},
 };
@@ -47,7 +60,7 @@ PROFILES:
   Profile includes establish the initial candidates; direct CLI includes narrow
   them. Excludes accumulate and always win. Direct scalar options override
   profile scalar options. Profile args cannot contain --profile, --no-profile,
-  --project-dir, --package, --workspace, --features, --output-format, or --help.
+  --project-dir, --package, --workspace, --output-format, or --help.
   With no default profile, all tests are selected.
 
 WORKSPACES:
@@ -68,9 +81,6 @@ Examples:
   Run integration tests except slow tests:
     baml test -i "*::integration::*" -x "slow""#)]
 pub struct TestArgs {
-    #[command(flatten)]
-    pub compiler: crate::commands::CompilerArgs,
-
     #[command(flatten)]
     packages: PackagesArgs,
 
@@ -109,10 +119,9 @@ pub struct TestArgs {
     /// Exclude tests matching a selector. Exclusions take precedence.
     pub exclude: Vec<String>,
 
-    /// Explicit global output options, injected by the top-level parser so
-    /// direct scalar values can override the selected profile's values.
+    /// The options of the command line, for a profile to be put before them.
     #[arg(skip)]
-    pub(crate) cli_output: TestOutputOverrides,
+    pub(crate) given: Vec<OsString>,
 
     #[arg(
         long = "log",
@@ -128,11 +137,6 @@ pub struct TestArgs {
         help_heading = "Test output options"
     )]
     pub log: LogFilter,
-
-    /// Explicit command-line log level, injected by the top-level parser so a
-    /// direct scalar value can override the selected profile's value.
-    #[arg(skip)]
-    pub(crate) cli_log: Option<LogFilter>,
 
     /// Fail any single test that runs longer than this.
     ///
@@ -231,83 +235,16 @@ impl TestOptLevel {
     }
 }
 
+/// How to run the tests of one package.
 #[derive(Clone, Debug)]
 struct TestInvocation {
     package: Option<String>,
-    recipe: Option<crate::recipe::Recipe>,
-    native_flags: crate::pack_command::NativeBuildFlags,
-    opt: Option<TestOptLevel>,
-    list: bool,
-    fail_fast: FailFast,
+    /// The options of its profile and of the command line together.
+    args: TestArgs,
+    output: crate::output::OutputArgs,
+    is_quiet: bool,
     profile_include: Vec<String>,
     profile_exclude: Vec<String>,
-    cli_include: Vec<String>,
-    cli_exclude: Vec<String>,
-    output: crate::output::OutputArgs,
-    logs: LogFilter,
-}
-
-#[derive(Debug)]
-struct ParsedProfileArgs {
-    test: TestArgs,
-    output: TestOutputOverrides,
-    logs: Option<LogFilter>,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct TestOutputOverrides {
-    pub(crate) preset: Option<crate::output::OutputPreset>,
-    pub(crate) color: Option<crate::output::ColorChoice>,
-    pub(crate) hyperlinks: Option<crate::output::HyperlinkChoice>,
-    pub(crate) diagnostic_format: Option<crate::output::DiagnosticFormatChoice>,
-}
-
-impl TestOutputOverrides {
-    fn from_matches_where(
-        matches: &clap::ArgMatches,
-        output: crate::output::OutputArgs,
-        keep: impl Fn(clap::parser::ValueSource) -> bool,
-    ) -> Self {
-        let include = |id| matches.value_source(id).is_some_and(&keep);
-        Self {
-            preset: include("preset").then_some(output.preset),
-            color: include("color").then_some(output.color).flatten(),
-            hyperlinks: include("hyperlinks").then_some(output.hyperlinks).flatten(),
-            diagnostic_format: include("diagnostic_format")
-                .then_some(output.diagnostic_format)
-                .flatten(),
-        }
-    }
-
-    pub(crate) fn from_cli_matches(
-        matches: &clap::ArgMatches,
-        output: crate::output::OutputArgs,
-    ) -> Self {
-        Self::from_matches_where(matches, output, |source| {
-            source != clap::parser::ValueSource::DefaultValue
-        })
-    }
-
-    fn from_profile_matches(matches: &clap::ArgMatches, output: crate::output::OutputArgs) -> Self {
-        Self::from_matches_where(matches, output, |source| {
-            source == clap::parser::ValueSource::CommandLine
-        })
-    }
-
-    fn apply_to(self, output: &mut crate::output::OutputArgs) {
-        if let Some(preset) = self.preset {
-            output.preset = preset;
-        }
-        if let Some(color) = self.color {
-            output.color = Some(color);
-        }
-        if let Some(hyperlinks) = self.hyperlinks {
-            output.hyperlinks = Some(hyperlinks);
-        }
-        if let Some(diagnostic_format) = self.diagnostic_format {
-            output.diagnostic_format = Some(diagnostic_format);
-        }
-    }
 }
 
 fn validate_selectors<'a>(selectors: impl Iterator<Item = &'a String>) -> Result<()> {
@@ -476,15 +413,73 @@ impl Command for TestArgs {
     }
 }
 
+/// The tests of one package, and what is known about them before they run.
+struct Tests {
+    name: String,
+    invocation: TestInvocation,
+    state: State,
+}
+
+enum State {
+    /// It can't be loaded, which has been reported.
+    Unloadable,
+    /// It has no code, and nor does anything it uses. This is its folder.
+    Empty(String),
+    /// It doesn't compile.
+    Refused(Vec<Diagnostic>),
+    Ready {
+        root: SourceRoot,
+        /// Whether it only works as the root of a program of its own.
+        is_alone: bool,
+    },
+}
+
+impl Tests {
+    fn is_immediate(&self) -> bool {
+        self.invocation.args.fail_fast == Some(FailFast::Immediate)
+    }
+
+    /// Whether one program can run the tests of both packages.
+    fn can_join(&self, other: &Self) -> bool {
+        let joins = |tests: &Self| {
+            matches!(
+                tests.state,
+                State::Ready {
+                    is_alone: false,
+                    ..
+                }
+            ) && tests.invocation.args.recipe.is_none()
+        };
+        let (this, that) = (&self.invocation.args, &other.invocation.args);
+        joins(self)
+            && joins(other)
+            && this.opt == that.opt
+            && this.log == that.log
+            && this.native_flags == that.native_flags
+    }
+}
+
+/// How the tests of one package went. A report without a summary is of tests that
+/// could not be started, or were only listed.
+type Results = (ExitCode, TestReport);
+
+enum Ran {
+    /// The results of the first packages, at least one. The tests of the others
+    /// have not been started.
+    Until(Vec<Results>),
+    /// A signal stopped it.
+    Interrupted(i32),
+}
+
 impl TestArgs {
     fn execute(&self, cx: &CommandContext, report: &mut TestReport) -> Result<ExitCode> {
         let reporter = Reporter::new();
-        let scope = Scope::open(cx.project_dir.as_deref())?;
-        let workspace_root = scope.workspace.clone();
-        let in_workspace = workspace_root.is_some();
+        let scope = Scope::open(cx.project_dir.as_deref(), Loading::Strict)?;
+        let in_workspace = scope.workspace.is_some();
         let packages = scope.many(&self.packages)?;
         let several = packages.len() > 1;
 
+        // 1. Every package's profile is read before any test runs.
         let profile_exists = self.profile.as_ref().is_none_or(|name| {
             packages
                 .iter()
@@ -497,8 +492,8 @@ impl TestArgs {
                 self.profile.as_deref().unwrap_or_default()
             );
         }
-        let mut runs = Vec::new();
-        for package in packages {
+        let mut invocations = Vec::new();
+        for package in &packages {
             let mut args = self.clone();
             if several
                 && let Some(name) = &args.profile
@@ -508,92 +503,147 @@ impl TestArgs {
             }
             let mut invocation = args.resolve_invocation(package.text.as_deref(), &package.root)?;
             invocation.package = in_workspace.then(|| package.name.clone());
-            runs.push((package, invocation));
+            invocations.push(invocation);
         }
-        if let Some((_, invocation)) = runs.first() {
+        if let Some(invocation) = invocations.first() {
             crate::output::init(invocation.output)?;
+            crate::reporter::init(invocation.is_quiet);
         }
 
-        let unified_native = several
-            && runs.iter().all(|(_, inv)| inv.recipe.is_none())
-            && runs.windows(2).all(|w| {
-                w[0].1.opt == w[1].1.opt
-                    && w[0].1.native_flags.rust == w[1].1.native_flags.rust
-                    && w[0].1.native_flags.runtime_lib == w[1].1.native_flags.runtime_lib
-                    && w[0].1.native_flags.std_lib_dir == w[1].1.native_flags.std_lib_dir
-            });
-        if unified_native {
-            return self.execute_native_workspace(
-                workspace_root.as_deref(),
-                runs,
-                &reporter,
-                report,
-            );
-        }
-
-        let mut status = ExitCode::Success;
-        let mut listed = false;
-        let mut empty = Vec::new();
-        let mut unfinished = Vec::new();
+        // 2. All packages share one database, and are checked once.
+        let mut sources = SourceCache::new();
         let mut loaded = Vec::new();
-        let mut refused = false;
-        let mut runs = runs.into_iter();
-        while let Some((package, invocation)) = runs.next() {
-            let immediate = invocation.fail_fast == FailFast::Immediate;
-            listed |= invocation.list;
-            let (name, label) = (package.name.clone(), invocation.package.clone());
-            let mut part = TestReport::default();
-            let ran = ProjectSession::open_package(&package).and_then(|session| {
-                if several {
-                    loaded.push(session.resolved.clone());
-                }
-                if session.is_empty() {
-                    empty.push(session.root().display().to_string());
-                    return Ok(None);
-                }
-                let mut errors = None;
-                let ran =
-                    self.execute_package(session, invocation, &reporter, &mut part, &mut errors);
-                match errors {
-                    Some(_) if several => refused = true,
-                    Some(errors) => eprintln!("{errors}"),
-                    None => {}
-                }
-                ran.map(Some)
-            });
-            let ran = match ran {
-                Ok(Some(ran)) => ran,
-                Ok(None) => continue,
+        for package in &packages {
+            match resolve_package(package, Loading::Strict, &mut sources) {
+                Ok(resolved) => loaded.push(Some(resolved)),
                 Err(error) if several => {
                     crate::reporter::print_anyhow_error(&error);
-                    ExitCode::Failure
+                    loaded.push(None);
                 }
                 Err(error) => return Err(error),
+            }
+        }
+        let with_code: Vec<ResolvedProject> = loaded
+            .iter()
+            .flatten()
+            .filter(|resolved| !resolved.is_empty())
+            .cloned()
+            .collect();
+        let (mut db, roots) = build_db_from_packages(&with_code)?;
+        let mut tests = Vec::new();
+        {
+            let diagnostics = ProjectDiagnostics::collect(&db);
+            let mut ready = with_code.iter().zip(roots);
+            for ((package, invocation), resolved) in packages.iter().zip(invocations).zip(&loaded) {
+                let state = match resolved {
+                    None => State::Unloadable,
+                    Some(resolved) if resolved.is_empty() => {
+                        State::Empty(resolved.package.root.display().to_string())
+                    }
+                    Some(_) => {
+                        let (resolved, root) = ready.next().expect("one for each with code");
+                        match CheckedWorld::check(&diagnostics, root) {
+                            Err(refused) => State::Refused(refused.errors().to_vec()),
+                            Ok(_) => State::Ready {
+                                root,
+                                is_alone: needs_own_program(resolved)
+                                    || init_can_throw(&diagnostics, root),
+                            },
+                        }
+                    }
+                };
+                tests.push(Tests {
+                    name: package.name.clone(),
+                    invocation,
+                    state,
+                });
+            }
+        }
+
+        // 3. Neighbours that can share a program do. The rest have one each.
+        let mut status = ExitCode::Success;
+        let mut unfinished = Vec::new();
+        let mut refused: Vec<Diagnostic> = Vec::new();
+        let mut next = 0;
+        // Up to here, packages don't share: their common program can't be built.
+        let mut separate_until = 0;
+        while let Some(first) = tests.get(next) {
+            let mut end = next + 1;
+            while next >= separate_until
+                && tests.get(end).is_some_and(|other| first.can_join(other))
+            {
+                end += 1;
+            }
+            let ran = match &first.state {
+                State::Empty(_) => {
+                    next = end;
+                    continue;
+                }
+                State::Unloadable => Vec::new(),
+                State::Refused(errors) => {
+                    for error in errors {
+                        if !refused.contains(error) {
+                            refused.push(error.clone());
+                        }
+                    }
+                    Vec::new()
+                }
+                State::Ready { .. } => match run_together(&mut db, &tests[next..end], &reporter) {
+                    Ok(Ran::Until(results)) => results,
+                    Ok(Ran::Interrupted(signal)) => return Ok(ExitCode::Signal(signal)),
+                    // One of them may be to blame, and the others do without it.
+                    Err(_) if end - next > 1 => {
+                        separate_until = end;
+                        continue;
+                    }
+                    Err(error) if several => {
+                        crate::reporter::print_anyhow_error(&error);
+                        Vec::new()
+                    }
+                    Err(error) => return Err(error),
+                },
             };
-            if ran != ExitCode::Success {
-                if part.summary.is_none() {
-                    unfinished.push(format!("`{name}`"));
-                    if several && !listed {
-                        part.summary = Some(TestSummary::could_not_run(&name));
+            let ran = match ran.is_empty() {
+                true => vec![(ExitCode::Failure, TestReport::default())],
+                false => ran,
+            };
+            for (exit, mut part) in ran {
+                let tests_of = &tests[next];
+                next += 1;
+                let failed = exit != ExitCode::Success;
+                if failed && part.summary.is_none() {
+                    unfinished.push(format!("`{}`", tests_of.name));
+                    if several && !tests_of.invocation.args.list {
+                        part.summary = Some(TestSummary::could_not_run(&tests_of.name));
                     }
                 }
                 if status == ExitCode::Success {
-                    status = ran;
+                    status = exit;
                 }
-            }
-            for test in &mut part.tests {
-                test.package.clone_from(&label);
-            }
-            report.merge(part);
-            if immediate && ran != ExitCode::Success {
-                if let Some(summary) = &mut report.summary
-                    && runs.next().is_some()
-                {
-                    summary.skipped_unknown = true;
+                for test in &mut part.tests {
+                    test.package.clone_from(&tests_of.invocation.package);
                 }
-                break;
+                report.merge(part);
+                if failed && tests_of.is_immediate() {
+                    if let Some(summary) = &mut report.summary
+                        && next < tests.len()
+                    {
+                        summary.skipped_unknown = true;
+                    }
+                    next = tests.len();
+                }
             }
         }
+
+        // 4. The compile errors, each once however many packages have it, and one
+        // closing line.
+        let empty: Vec<&str> = tests
+            .iter()
+            .filter_map(|tests| match &tests.state {
+                State::Empty(folder) => Some(folder.as_str()),
+                _ => None,
+            })
+            .collect();
         if report.tests.is_empty()
             && report.summary.is_none()
             && unfinished.is_empty()
@@ -603,25 +653,18 @@ impl TestArgs {
                 "no .baml files found in {}",
                 empty.join(", ")
             ));
-            return Ok(crate::ExitCode::Failure);
+            return Ok(ExitCode::Failure);
         }
-
-        if refused {
-            let (db, _) = build_db_from_packages(&loaded)?;
-            let mut errors = baml_db::collect_diagnostics(&db);
-            errors.retain(|error| {
-                error.severity == baml_db::baml_compiler_diagnostics::Severity::Error
-            });
-            eprintln!(
-                "{}",
-                crate::check_command::render_project_diagnostics(&db, &errors)
-            );
+        if !refused.is_empty() {
+            eprintln!("{}", render_project_diagnostics(&db, &refused));
         }
         if let Some(summary) = &report.summary {
             if unfinished.is_empty() || !summary.nothing_selected() {
                 print_summary(summary, &reporter);
             }
-        } else if listed && status == ExitCode::Success {
+        } else if status == ExitCode::Success
+            && tests.iter().any(|tests| tests.invocation.args.list)
+        {
             match report.tests.len() {
                 0 => reporter.finish("Finished", "no tests selected"),
                 count => reporter.status("Selected", format!("{count} test(s)")),
@@ -634,33 +677,6 @@ impl TestArgs {
             ));
         }
         Ok(status)
-    }
-
-    fn execute_package(
-        &self,
-        session: ProjectSession,
-        invocation: TestInvocation,
-        reporter: &Reporter,
-        report: &mut TestReport,
-        errors: &mut Option<String>,
-    ) -> Result<ExitCode> {
-        let db = &session.db;
-        let package = session.package;
-        let diagnostics = baml_db::ProjectDiagnostics::collect(db);
-        let world = match baml_db::CheckedWorld::check(&diagnostics, package) {
-            Ok(world) => world,
-            Err(refused) => {
-                *errors = Some(crate::check_command::render_project_diagnostics(
-                    db,
-                    refused.errors(),
-                ));
-                return Ok(crate::ExitCode::Failure);
-            }
-        };
-
-        drop(world);
-        drop(diagnostics);
-        self.execute_native(session, invocation, reporter, report)
     }
 
     fn resolve_invocation(
@@ -686,7 +702,7 @@ impl TestArgs {
             manifest.as_ref().and_then(|m| m.test.default.as_deref())
         };
 
-        let profile_args = if let Some(name) = selected_name {
+        let profile_args: &[String] = if let Some(name) = selected_name {
             let manifest = manifest.as_ref().ok_or_else(|| {
                 anyhow!(
                     "test profile `{name}` was requested, but {} does not exist",
@@ -715,1768 +731,484 @@ impl TestArgs {
                     "{}: invalid [test.profiles.{name}].args",
                     project_root.join("baml.toml").display()
                 )
-            })?
+            })?;
+            profile.args.as_slice()
         } else {
-            None
+            &[]
         };
 
-        let mut output = crate::output::OutputArgs::default();
-        if let Some(profile) = &profile_args {
-            profile.output.apply_to(&mut output);
-        }
-        self.cli_output.apply_to(&mut output);
-
-        let fail_fast = self
-            .fail_fast
-            .or_else(|| profile_args.as_ref().and_then(|p| p.test.fail_fast))
-            .unwrap_or(FailFast::Off);
-
-        let recipe = self
-            .recipe
-            .or_else(|| profile_args.as_ref().and_then(|p| p.test.recipe));
-        let native_flags = crate::pack_command::NativeBuildFlags {
-            rust: profile_args
-                .as_ref()
-                .map_or(self.native_flags.rust, |profile| {
-                    self.native_flags.rust.or(profile.test.native_flags.rust)
-                }),
-            runtime_lib: self.native_flags.runtime_lib.clone(),
-            std_lib_dir: self.native_flags.std_lib_dir.clone(),
+        // Of an option given twice, the later one counts.
+        let given = profile_args.iter().map(OsString::from);
+        let all = Self::parse(given.chain(self.given.iter().cloned()))?;
+        let Commands::Test(args) = all.command else {
+            unreachable!("only the options of `test` were parsed")
         };
-        native_flags.validate(true)?;
-        crate::macros::configure(native_flags.rust, false);
-
-        let invocation = TestInvocation {
+        validate_selectors(args.include.iter().chain(&args.exclude))?;
+        args.native_flags.validate(true)?;
+        crate::macros::configure(args.native_flags.rust, false);
+        // The selectors of the profile come first.
+        let of_profile = |all: &[String], given: &[String]| all[..all.len() - given.len()].to_vec();
+        Ok(TestInvocation {
             package: None,
-            recipe,
-            native_flags,
-            opt: self
-                .opt
-                .or_else(|| profile_args.as_ref().and_then(|p| p.test.opt)),
-            list: self.list || profile_args.as_ref().is_some_and(|p| p.test.list),
-            fail_fast,
-            profile_include: profile_args
-                .as_ref()
-                .map(|p| p.test.include.clone())
-                .unwrap_or_default(),
-            profile_exclude: profile_args
-                .as_ref()
-                .map(|p| p.test.exclude.clone())
-                .unwrap_or_default(),
-            cli_include: self.include.clone(),
-            cli_exclude: self.exclude.clone(),
-            output,
-            logs: self
-                .cli_log
-                .or_else(|| profile_args.as_ref().and_then(|p| p.logs))
-                .unwrap_or(self.log),
-        };
-        validate_selectors(
-            invocation
-                .profile_include
-                .iter()
-                .chain(&invocation.profile_exclude)
-                .chain(&invocation.cli_include)
-                .chain(&invocation.cli_exclude),
-        )?;
-        Ok(invocation)
+            profile_include: of_profile(&args.include, &self.include),
+            profile_exclude: of_profile(&args.exclude, &self.exclude),
+            args,
+            output: all.output,
+            is_quiet: all.global.quiet,
+        })
     }
 
-    fn parse_profile_args(name: &str, tokens: &[String]) -> Result<Option<ParsedProfileArgs>> {
-        for token in tokens {
-            let bootstrap = matches!(
-                token.as_str(),
-                "--profile"
-                    | "--no-profile"
-                    | "--project-dir"
-                    | "--package"
-                    | "--workspace"
-                    | "--features"
-                    | "--output-format"
-                    | "--help"
-                    | "-h"
-            ) || token.starts_with("--profile=")
-                || token.starts_with("--project-dir=")
-                || token.starts_with("--package=")
-                || (token.starts_with("-p") && !token.starts_with("--"))
-                || token.starts_with("--features=")
-                || token.starts_with("--output-format=");
-            if bootstrap {
-                anyhow::bail!(
-                    "invalid argument `{token}` in test profile `{name}`: profile args cannot contain --profile, --no-profile, --project-dir, --package, --workspace, --features, --output-format, or --help"
-                );
-            }
-        }
-        if tokens.is_empty() {
-            return Ok(None);
-        }
-        let command = crate::commands::RuntimeCli::command();
-        let matches = command
-            .try_get_matches_from(
-                ["baml", "test"]
-                    .into_iter()
-                    .chain(tokens.iter().map(String::as_str)),
+    fn parse(options: impl IntoIterator<Item = OsString>) -> Result<RuntimeCli, clap::Error> {
+        let arguments = ["baml", "test"].into_iter().map(OsString::from);
+        let matches = RuntimeCli::command()
+            .mut_subcommand("test", |test| test.args_override_self(true))
+            .try_get_matches_from(arguments.chain(options))?;
+        RuntimeCli::from_arg_matches(&matches)
+    }
+
+    /// Checks the arguments of a profile with the grammar of `baml test` itself.
+    fn parse_profile_args(name: &str, tokens: &[String]) -> Result<RuntimeCli> {
+        let refuse = |argument: &str| {
+            anyhow!(
+                "invalid argument `{argument}` in test profile `{name}`: profile args cannot contain --profile, --no-profile, --project-dir, --package, --workspace, --output-format, or --help"
             )
-            .map_err(|e| anyhow!("invalid args in test profile `{name}`: {e}"))?;
-        let logs_is_explicit = matches
-            .subcommand_matches("test")
-            .and_then(|matches| matches.value_source("log"))
-            == Some(clap::parser::ValueSource::CommandLine);
-        let parsed = crate::commands::RuntimeCli::from_arg_matches(&matches)
-            .map_err(|e| anyhow!("invalid args in test profile `{name}`: {e}"))?;
-        let output = TestOutputOverrides::from_profile_matches(&matches, parsed.output);
-        let crate::commands::Commands::Test(test) = parsed.command else {
-            unreachable!("synthetic profile argv always selects the test command")
         };
-        Ok(Some(ParsedProfileArgs {
-            logs: logs_is_explicit.then_some(test.log),
-            test,
-            output,
-        }))
+        let parsed =
+            Self::parse(tokens.iter().map(OsString::from)).map_err(|error| match error.kind() {
+                clap::error::ErrorKind::DisplayHelp => refuse("--help"),
+                _ => anyhow!("invalid args in test profile `{name}`: {error}"),
+            })?;
+        let Commands::Test(test) = &parsed.command else {
+            unreachable!("only the options of `test` were parsed")
+        };
+        let refused = [
+            ("--profile", test.profile.is_some()),
+            ("--no-profile", test.no_profile),
+            ("--project-dir", parsed.global.project_dir.is_some()),
+            ("--package", !test.packages.packages.is_empty()),
+            ("--workspace", test.packages.workspace),
+            (
+                "--output-format",
+                parsed.output.format != crate::output::OutputFormat::default()
+                    || tokens
+                        .iter()
+                        .any(|token| token.starts_with("--output-format")),
+            ),
+        ];
+        match refused.iter().find(|(_, is_given)| *is_given) {
+            Some((argument, _)) => Err(refuse(argument)),
+            None => Ok(parsed),
+        }
     }
+}
 
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn execute_native(
-        &self,
-        mut session: ProjectSession,
-        invocation: TestInvocation,
-        reporter: &Reporter,
-        report: &mut TestReport,
-    ) -> Result<ExitCode> {
-        let fail_fast = invocation.fail_fast;
-        let max_concurrency = resolved_max_concurrency(self.max_concurrency);
-        let test_timeout_ms = resolved_test_timeout_ms(self.test_timeout);
-        let opt_level = invocation.opt.map_or(
-            if invocation.recipe.is_some() {
-                crate::project_session::CLI_OPT_LEVEL
-            } else {
-                baml_bcu::mir::OptLevel::Zero
-            },
-            TestOptLevel::to_mir_opt_level,
-        );
+/// Whether code of the package, or of what it uses, asks which package is the
+/// root of the program (`Package.root`, `Package.current`), or which tests the
+/// program has (`testing.registry`). The answers are only right in a program of
+/// its own.
+fn needs_own_program(resolved: &ResolvedProject) -> bool {
+    let packages = resolved.dependencies.iter().chain([&resolved.package]);
+    packages
+        .flat_map(|package| package.files.iter())
+        .any(|(_, source)| source_mentions_reflection_api(source))
+}
 
-        // 2. Synthesize pure-delimiter-framed native test driver (never uses
-        //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
-        let framing = NativeTestFraming::fresh();
-        let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.package.files);
-        let driver_source = render_native_test_driver(
-            &driver_fn_name,
-            &framing,
-            &invocation,
-            max_concurrency,
-            test_timeout_ms,
-            fail_fast,
-        );
-        let occupied: Vec<PathBuf> = session
-            .resolved
-            .package
-            .files
+fn source_mentions_reflection_api(source: &str) -> bool {
+    // Few sources do, and most don't have to be lexed to see it.
+    if !source.contains("Package") && !source.contains("testing") {
+        return false;
+    }
+    let tokens = baml_syntax::lexer::lex(source);
+    let words: Vec<&str> = tokens
+        .iter()
+        .filter(|&token| !tokens.kind(token).is_trivia())
+        .map(|token| tokens.text(source, token))
+        .collect();
+    words.windows(3).any(|words| {
+        matches!(
+            words,
+            ["Package", ".", "root" | "current"] | ["testing", ".", "registry"]
+        )
+    })
+}
+
+/// Whether starting the program can fail in the code of `root` or of what it uses,
+/// which would take the tests of other packages with it.
+fn init_can_throw(diagnostics: &ProjectDiagnostics<'_>, root: SourceRoot) -> bool {
+    let db = diagnostics.db();
+    let mut throwing = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.id == DiagnosticId::InitThrowNotHandled)
+        .peekable();
+    if throwing.peek().is_none() {
+        return false;
+    }
+    let files: std::collections::HashSet<_> =
+        baml_db::baml_compiler2_hir::package::world_files(db, root)
             .iter()
-            .map(|(p, _)| p.clone())
+            .map(|file| file.file_id(db))
             .collect();
-        let driver_path = synthetic_test_driver_path(session.root(), &occupied);
-        session
-            .db
-            .add_test_driver(session.package, &driver_path, &driver_source)?;
-
-        reporter.spin("Checking", "BAML sources");
-        let linked = {
-            let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
-            let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
-                Ok(world) => world,
-                Err(refused) => {
-                    let rendered = crate::check_command::render_project_diagnostics(
-                        &session.db,
-                        refused.errors(),
-                    );
-                    eprintln!("{rendered}");
-                    return Ok(ExitCode::Failure);
-                }
-            };
-            world
-                .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
-                .map_err(|e| anyhow!("compilation failed: {e}"))?
-        };
-
-        let callables = crate::pack_command::collect_native_callables(&linked);
-        let driver_target = crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
-            .ok_or_else(|| anyhow!("synthetic native test driver `{driver_fn_name}` not found"))?;
-
-        let program = Program::with_entry(
-            &session.db,
-            session.package,
-            linked,
-            driver_target.entry(),
-            opt_level,
-        );
-        let (mut child, _temp_guard, exe_display) = match invocation.recipe {
-            Some(crate::recipe::Recipe::NodeWasm) => {
-                let runner = crate::wasm_build::compile_temp_wasm_runner(
-                    "baml-test-node-wasm-",
-                    "baml_test_node_wasm",
-                    &program,
-                    &invocation.native_flags,
-                    &crate::wasm_build::TempWasmRunOptions::default(),
-                    reporter,
-                )?;
-                reporter.spin(
-                    if invocation.list {
-                        "Discovering"
-                    } else {
-                        "Running"
-                    },
-                    "tests (node-wasm)",
-                );
-                let display = runner.entry_mjs.display().to_string();
-                let child = std::process::Command::new("node")
-                    .arg(&runner.entry_mjs)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::inherit())
-                    .spawn()
-                    .with_context(|| {
-                        format!("failed to execute node-wasm test runner {display}")
-                    })?;
-                (child, Box::new(runner) as Box<dyn std::any::Any>, display)
-            }
-            Some(crate::recipe::Recipe::CloudflareWorkers) => {
-                let runner = crate::recipe::compile_temp_cloudflare_workers_runner(
-                    "baml-test-cf-worker-",
-                    &program,
-                    &driver_target.display_name,
-                    &serde_json::json!({}),
-                    None,
-                    false,
-                    &invocation.native_flags,
-                    reporter,
-                )?;
-                reporter.spin(
-                    if invocation.list {
-                        "Discovering"
-                    } else {
-                        "Running"
-                    },
-                    "tests (cloudflare-workers)",
-                );
-                let display = runner.runner_mjs.display().to_string();
-                let child = std::process::Command::new("node")
-                    .args(["--experimental-vm-modules", "--no-warnings"])
-                    .arg(&runner.runner_mjs)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::inherit())
-                    .spawn()
-                    .with_context(|| {
-                        format!("failed to execute cloudflare-workers test runner {display}")
-                    })?;
-                (child, Box::new(runner) as Box<dyn std::any::Any>, display)
-            }
-            None => {
-                let exe = crate::pack_command::compile_temp_native_exe(
-                    "baml-test-native-",
-                    "baml_test_native",
-                    &program,
-                    &invocation.native_flags,
-                    reporter,
-                )?;
-                reporter.spin(
-                    if invocation.list {
-                        "Discovering"
-                    } else {
-                        "Running"
-                    },
-                    "tests",
-                );
-                let display = exe.path.display().to_string();
-                let child = std::process::Command::new(&exe.path)
-                    .env(crate::run_command::LOG_ENV, invocation.logs.as_env_str())
-                    .env("BAML_LOG_STREAM", "stderr")
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::inherit())
-                    .spawn()
-                    .with_context(|| format!("failed to execute native test binary {display}"))?;
-                (child, Box::new(exe) as Box<dyn std::any::Any>, display)
-            }
-        };
-        let stdout = child.stdout.take().expect("piped test stdout");
-        let mut reader = std::io::BufReader::new(stdout);
-        let read_res = framing.read_payload_from(&mut reader);
-        drop(reader);
-        let status = child
-            .wait()
-            .with_context(|| format!("failed waiting for test runner {exe_display}"))?;
-        drop(_temp_guard);
-        let framed = read_res.with_context(|| {
-            format!("failed to read output from native test binary {exe_display}")
-        })?;
-
-        let Some(payload) = framed else {
-            let reason = if status.success() {
-                "native test runner exited without emitting a test report".to_string()
-            } else {
-                format!(
-                    "native test runner crashed or exited abnormally ({status}) without emitting a test report"
-                )
-            };
-            crate::reporter::print_error(&reason);
-            record_runner_crash(report, reason);
-            return Ok(ExitCode::Failure);
-        };
-
-        if !status.success() {
-            let reason =
-                format!("native test runner exited with status {status} after emitting output");
-            crate::reporter::print_error(&reason);
-            record_runner_crash(report, reason);
-            return Ok(ExitCode::Failure);
-        }
-
-        if invocation.list {
-            let tests = parse_native_list_payload(&payload, &framing)?;
-            return Ok(list_tests(tests, report));
-        }
-
-        let flat = parse_native_flat_report_payload(&payload, &framing)?;
-        let mut summary = TestSummary::default();
-        let command_failed = consume_flat_report(flat, report, &mut summary);
-        Ok(finalize_test_report(summary, command_failed, report))
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn execute_native_workspace(
-        &self,
-        workspace_root: Option<&Path>,
-        runs: Vec<(Selected, TestInvocation)>,
-        reporter: &Reporter,
-        report: &mut TestReport,
-    ) -> Result<ExitCode> {
-        enum Slot {
-            LoadError {
-                name: String,
-                immediate: bool,
-                list: bool,
-            },
-            Empty(String),
-            Resolved {
-                selected: Selected,
-                invocation: Box<TestInvocation>,
-                resolved_idx: usize,
-            },
-        }
-
-        enum PkgResult {
-            Empty(String),
-            Done {
-                name: String,
-                label: Option<String>,
-                immediate: bool,
-                list: bool,
-                exit: ExitCode,
-                part: TestReport,
-            },
-            CompileFailed {
-                name: String,
-                immediate: bool,
-                list: bool,
-                resolved_idx: usize,
-            },
-            Batched {
-                name: String,
-                label: Option<String>,
-                immediate: bool,
-                batch_idx: usize,
-            },
-            Isolated {
-                selected: Selected,
-                invocation: Box<TestInvocation>,
-            },
-            SkippedByImmediate,
-        }
-
-        struct BatchedPkg {
-            selected: Selected,
-            root: baml_db::SourceRoot,
-            resolved_idx: usize,
-            invocation: TestInvocation,
-            fail_fast: FailFast,
-            framing: NativeTestFraming,
-            driver_fn_name: String,
-            edge_name: String,
-        }
-
-        let max_concurrency = resolved_max_concurrency(self.max_concurrency);
-        let test_timeout_ms = resolved_test_timeout_ms(self.test_timeout);
-        let opt_level = runs.first().and_then(|(_, inv)| inv.opt).map_or(
-            baml_bcu::mir::OptLevel::Zero,
-            TestOptLevel::to_mir_opt_level,
-        );
-        let native_flags = runs
-            .first()
-            .map(|(_, inv)| inv.native_flags.clone())
-            .unwrap_or_default();
-
-        let mut slots = Vec::with_capacity(runs.len());
-        let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
-        for (selected, invocation) in runs {
-            let name = selected.name.clone();
-            let immediate = invocation.fail_fast == FailFast::Immediate;
-            let list = invocation.list;
-            match resolve_package(&selected) {
-                Ok(resolved) => {
-                    let is_empty = resolved.package.files.is_empty()
-                        && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
-                    if is_empty {
-                        slots.push(Slot::Empty(resolved.package.root.display().to_string()));
-                    } else {
-                        let resolved_idx = resolved_projects.len();
-                        resolved_projects.push(resolved);
-                        slots.push(Slot::Resolved {
-                            selected,
-                            invocation: Box::new(invocation),
-                            resolved_idx,
-                        });
-                    }
-                }
-                Err(error) => {
-                    crate::reporter::print_anyhow_error(&error);
-                    slots.push(Slot::LoadError {
-                        name,
-                        immediate,
-                        list,
-                    });
-                }
-            }
-        }
-
-        let mut shared_db = if resolved_projects.is_empty() {
-            None
-        } else {
-            Some(build_db_from_packages(&resolved_projects)?)
-        };
-
-        let mut refused_rendered: Option<String> = None;
-        let mut refused_errors: Vec<Vec<baml_db::baml_compiler_diagnostics::Diagnostic>> =
-            vec![Vec::new(); resolved_projects.len()];
-        let mut valid_worlds: Vec<bool> = vec![false; resolved_projects.len()];
-        let mut has_throwing_init: Vec<bool> = vec![false; resolved_projects.len()];
-        if let Some((db, roots)) = &shared_db {
-            let diagnostics = baml_db::ProjectDiagnostics::collect(db);
-            for (idx, &root) in roots.iter().enumerate() {
-                match baml_db::CheckedWorld::check(&diagnostics, root) {
-                    Ok(_) => {
-                        valid_worlds[idx] = true;
-                        let world_file_ids: std::collections::HashSet<_> =
-                            baml_db::baml_compiler2_hir::package::world_files(db, root)
-                                .iter()
-                                .map(|f| f.file_id(db))
-                                .collect();
-                        has_throwing_init[idx] = diagnostics.iter().any(|d| {
-                            d.id
-                                == baml_db::baml_compiler_diagnostics::DiagnosticId::InitThrowNotHandled
-                                && d.primary_span()
-                                    .is_none_or(|span| world_file_ids.contains(&span.file_id))
-                        });
-                    }
-                    Err(refused) => {
-                        refused_errors[idx] = refused.errors().to_vec();
-                    }
-                }
-            }
-        }
-
-        let mut pkg_results: Vec<PkgResult> = Vec::with_capacity(slots.len());
-        let mut batched: Vec<BatchedPkg> = Vec::new();
-        let mut stopped_early = false;
-
-        for slot in slots {
-            if stopped_early {
-                pkg_results.push(PkgResult::SkippedByImmediate);
-                continue;
-            }
-            match slot {
-                Slot::Empty(path) => pkg_results.push(PkgResult::Empty(path)),
-                Slot::LoadError {
-                    name,
-                    immediate,
-                    list,
-                } => {
-                    pkg_results.push(PkgResult::Done {
-                        name,
-                        label: None,
-                        immediate,
-                        list,
-                        exit: ExitCode::Failure,
-                        part: TestReport::default(),
-                    });
-                    if immediate {
-                        stopped_early = true;
-                    }
-                }
-                Slot::Resolved {
-                    selected,
-                    invocation,
-                    resolved_idx,
-                } => {
-                    let name = selected.name.clone();
-                    let label = invocation.package.clone();
-                    let immediate = invocation.fail_fast == FailFast::Immediate;
-                    let list = invocation.list;
-                    if !valid_worlds[resolved_idx] {
-                        pkg_results.push(PkgResult::CompileFailed {
-                            name,
-                            immediate,
-                            list,
-                            resolved_idx,
-                        });
-                        if immediate {
-                            stopped_early = true;
-                        }
-                        continue;
-                    }
-
-                    let (_db, roots) = shared_db
-                        .as_ref()
-                        .expect("shared_db exists when resolved_projects is non-empty");
-                    let root = roots[resolved_idx];
-                    let resolved = &resolved_projects[resolved_idx];
-                    let fail_fast = invocation.fail_fast;
-
-                    let needs_isolated = has_throwing_init[resolved_idx]
-                        || package_needs_isolated_native_runner(resolved);
-                    if needs_isolated {
-                        pkg_results.push(PkgResult::Isolated {
-                            selected,
-                            invocation,
-                        });
-                    } else {
-                        let batch_idx = batched.len();
-                        let driver_fn_name = synthetic_test_driver_fn_name(&resolved.package.files);
-                        batched.push(BatchedPkg {
-                            selected,
-                            root,
-                            resolved_idx,
-                            invocation: *invocation,
-                            fail_fast,
-                            framing: NativeTestFraming::fresh(),
-                            driver_fn_name,
-                            edge_name: format!("__baml_ws_pkg_{batch_idx}"),
-                        });
-                        pkg_results.push(PkgResult::Batched {
-                            name,
-                            label,
-                            immediate,
-                            batch_idx,
-                        });
-                    }
-                }
-            }
-        }
-
-        // 4. Execute and merge packages in exact selection order. Contiguous
-        //    runs of >= 2 eligible packages are compiled and run in ONE unified
-        //    native binary at their exact position in selection order (never
-        //    crossing an isolated package). Pre-launch build/link errors fall
-        //    back to clean per-package sessions. Post-launch abnormal exits or
-        //    unexpected missing frames record the runner crash without
-        //    repeating started side effects.
-        let mut status = ExitCode::Success;
-        let mut listed = false;
-        let mut empty = Vec::new();
-        let mut unfinished = Vec::new();
-        let mut reached_refused_errors: Vec<baml_db::baml_compiler_diagnostics::Diagnostic> =
-            Vec::new();
-        let mut shared_db_poisoned = false;
-        let mut occupied_harness_roots: Vec<PathBuf> = resolved_projects
-            .iter()
-            .flat_map(|proj| {
-                std::iter::once(proj.package.root.clone())
-                    .chain(proj.dependencies.iter().map(|d| d.root.clone()))
-            })
-            .collect();
-
-        let mut iter = pkg_results.into_iter().peekable();
-        'merge: while let Some(entry) = iter.next() {
-            match entry {
-                PkgResult::Empty(path) => empty.push(path),
-                PkgResult::SkippedByImmediate => break,
-                PkgResult::CompileFailed {
-                    name,
-                    immediate,
-                    list,
-                    resolved_idx,
-                } => {
-                    listed |= list;
-                    for diag in &refused_errors[resolved_idx] {
-                        if !reached_refused_errors.contains(diag) {
-                            reached_refused_errors.push(diag.clone());
-                        }
-                    }
-                    let mut part = TestReport::default();
-                    unfinished.push(format!("`{name}`"));
-                    if !listed {
-                        part.summary = Some(TestSummary::could_not_run(&name));
-                    }
-                    if status == ExitCode::Success {
-                        status = ExitCode::Failure;
-                    }
-                    report.merge(part);
-                    if immediate {
-                        if let Some(summary) = &mut report.summary
-                            && iter.peek().is_some()
-                        {
-                            summary.skipped_unknown = true;
-                        }
-                        break;
-                    }
-                }
-                PkgResult::Done {
-                    name,
-                    label,
-                    immediate,
-                    list,
-                    exit,
-                    mut part,
-                } => {
-                    listed |= list;
-                    if exit != ExitCode::Success {
-                        if part.summary.is_none() {
-                            unfinished.push(format!("`{name}`"));
-                            if !listed {
-                                part.summary = Some(TestSummary::could_not_run(&name));
-                            }
-                        }
-                        if status == ExitCode::Success {
-                            status = exit;
-                        }
-                    }
-                    for test in &mut part.tests {
-                        test.package.clone_from(&label);
-                    }
-                    report.merge(part);
-                    if immediate && exit != ExitCode::Success {
-                        if let Some(summary) = &mut report.summary
-                            && iter.peek().is_some()
-                        {
-                            summary.skipped_unknown = true;
-                        }
-                        break;
-                    }
-                }
-                PkgResult::Batched {
-                    name,
-                    label,
-                    immediate,
-                    batch_idx,
-                } => {
-                    let mut run = vec![(name, label, immediate, batch_idx)];
-                    while matches!(iter.peek(), Some(PkgResult::Batched { .. })) {
-                        if let Some(PkgResult::Batched {
-                            name,
-                            label,
-                            immediate,
-                            batch_idx,
-                        }) = iter.next()
-                        {
-                            run.push((name, label, immediate, batch_idx));
-                        }
-                    }
-
-                    type BatchedOutcome = Option<(ExitCode, TestReport)>;
-                    let mut unified_outputs: Option<Vec<BatchedOutcome>> = None;
-                    if run.len() >= 2
-                        && !shared_db_poisoned
-                        && let Some((db, _)) = shared_db.as_mut()
-                    {
-                        let unified_attempt: Result<Option<Vec<BatchedOutcome>>> = (|| {
-                            let mut harness_entries = Vec::with_capacity(run.len());
-                            for (_, _, _, bi) in &run {
-                                let item = &batched[*bi];
-                                let resolved = &resolved_projects[item.resolved_idx];
-                                let driver_source = render_native_test_driver_with_mode(
-                                    &item.driver_fn_name,
-                                    &item.framing,
-                                    &item.invocation,
-                                    max_concurrency,
-                                    test_timeout_ms,
-                                    item.fail_fast,
-                                    true,
-                                    true,
-                                );
-                                let occupied: Vec<PathBuf> = resolved
-                                    .package
-                                    .files
-                                    .iter()
-                                    .map(|(p, _)| p.clone())
-                                    .collect();
-                                let driver_path =
-                                    synthetic_test_driver_path(&resolved.package.root, &occupied);
-                                db.add_or_update_file_in(item.root, &driver_path, &driver_source)?;
-                                harness_entries.push((
-                                    item.edge_name.as_str(),
-                                    item.driver_fn_name.as_str(),
-                                    item.invocation.fail_fast == FailFast::Immediate,
-                                ));
-                            }
-
-                            let harness_base = workspace_root.unwrap_or_else(|| {
-                                resolved_projects[batched[run[0].3].resolved_idx]
-                                    .package
-                                    .root
-                                    .as_path()
-                            });
-                            let harness_dir =
-                                unique_harness_dir(harness_base, &occupied_harness_roots);
-                            occupied_harness_roots.push(harness_dir.clone());
-                            let harness_root = db
-                                .add_source_root(baml_db::SourceRootSpec::new(
-                                    &harness_dir,
-                                    baml_db::SourceRootKind::Workspace,
-                                ))
-                                .map_err(|e| {
-                                    anyhow!("failed to register unified test harness root: {e}")
-                                })?;
-                            for (_, _, _, bi) in &run {
-                                let item = &batched[*bi];
-                                db.add_dependency(
-                                    harness_root,
-                                    baml_db::Dependency {
-                                        name: baml_db::Name::new(&item.edge_name),
-                                        root: item.root,
-                                    },
-                                )
-                                .map_err(|e| {
-                                    anyhow!("failed to wire unified test harness dependency: {e}")
-                                })?;
-                            }
-                            let harness_source = render_workspace_native_harness(&harness_entries);
-                            let harness_file =
-                                harness_dir.join("__baml_workspace_test_driver__.baml");
-                            db.add_test_driver(harness_root, &harness_file, &harness_source)?;
-
-                            reporter.spin("Checking", format!("{} workspace packages", run.len()));
-                            let linked =
-                                {
-                                    let diagnostics = baml_db::ProjectDiagnostics::collect(db);
-                                    let world =
-                                        baml_db::CheckedWorld::check(&diagnostics, harness_root)
-                                            .map_err(|refused| {
-                                                anyhow!(
-                                            "unified native test harness failed to compile:\n{}",
-                                            crate::check_command::render_project_diagnostics(
-                                                db,
-                                                refused.errors()
-                                            )
-                                        )
-                                            })?;
-                                    world
-                                        .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
-                                        .map_err(|e| anyhow!("compilation failed: {e}"))?
-                                };
-
-                            let callables = crate::pack_command::collect_native_callables(&linked);
-                            let driver_target = crate::pack_command::find_native_callable(
-                                &callables,
-                                WORKSPACE_NATIVE_TEST_DRIVER_FN,
-                            )?
-                            .ok_or_else(|| {
-                                anyhow!(
-                                    "synthetic workspace test driver `{WORKSPACE_NATIVE_TEST_DRIVER_FN}` not found"
-                                )
-                            })?;
-
-                            let program = Program::with_entry(
-                                db,
-                                harness_root,
-                                linked,
-                                driver_target.entry(),
-                                opt_level,
-                            );
-                            let exe = crate::pack_command::compile_temp_native_exe(
-                                "baml-test-ws-native-",
-                                "baml_test_ws_native",
-                                &program,
-                                &native_flags,
-                                reporter,
-                            )?;
-                            let any_list =
-                                run.iter().all(|(_, _, _, bi)| batched[*bi].invocation.list);
-                            reporter.spin(
-                                if any_list { "Discovering" } else { "Running" },
-                                format!("tests ({} packages)", run.len()),
-                            );
-                            let exe_display = exe.path.display().to_string();
-                            let batch_log = run
-                                .first()
-                                .map_or(self.log, |(_, _, _, bi)| batched[*bi].invocation.logs);
-                            let mut child = std::process::Command::new(&exe.path)
-                                .env(crate::run_command::LOG_ENV, batch_log.as_env_str())
-                                .env("BAML_LOG_STREAM", "stderr")
-                                .stdin(std::process::Stdio::null())
-                                .stdout(std::process::Stdio::piped())
-                                .stderr(std::process::Stdio::inherit())
-                                .spawn()
-                                .with_context(|| {
-                                    format!(
-                                        "failed to execute unified native test binary {exe_display}"
-                                    )
-                                })?;
-                            let stdout = child.stdout.take().expect("piped test stdout");
-                            let mut reader = std::io::BufReader::new(stdout);
-                            let framings: Vec<NativeTestFraming> = run
-                                .iter()
-                                .map(|(_, _, _, bi)| batched[*bi].framing.clone())
-                                .collect();
-                            let read_res =
-                                NativeTestFraming::read_multi_payloads_from(&framings, &mut reader);
-                            drop(reader);
-                            let child_status = child.wait().with_context(|| {
-                                format!("failed waiting for unified test runner {exe_display}")
-                            })?;
-                            drop(exe);
-                            if !child_status.success() {
-                                let reason = format!(
-                                    "native test runner crashed or exited abnormally ({child_status}) without emitting a test report"
-                                );
-                                crate::reporter::print_error(&reason);
-                                let mut outputs = Vec::with_capacity(run.len());
-                                for _ in &run {
-                                    let mut part = TestReport::default();
-                                    record_runner_crash(&mut part, reason.clone());
-                                    outputs.push(Some((ExitCode::Failure, part)));
-                                }
-                                return Ok(Some(outputs));
-                            }
-                            let payloads = read_res.with_context(|| {
-                                format!(
-                                    "failed to read output from unified native test binary {exe_display}"
-                                )
-                            })?;
-
-                            let mut outputs: Vec<BatchedOutcome> =
-                                (0..run.len()).map(|_| None).collect();
-                            let mut immediate_failed = false;
-                            for (pos, ((_, _, _, bi), maybe_payload)) in
-                                run.iter().zip(payloads).enumerate()
-                            {
-                                if immediate_failed {
-                                    break;
-                                }
-                                let item = &batched[*bi];
-                                let Some(payload) = maybe_payload else {
-                                    let mut part = TestReport::default();
-                                    let reason =
-                                        "native test runner exited without emitting a test report"
-                                            .to_string();
-                                    crate::reporter::print_error(&reason);
-                                    record_runner_crash(&mut part, reason);
-                                    outputs[pos] = Some((ExitCode::Failure, part));
-                                    continue;
-                                };
-                                let mut part = TestReport::default();
-                                let exit = if item.invocation.list {
-                                    let tests = parse_native_list_payload(&payload, &item.framing)?;
-                                    list_tests(tests, &mut part)
-                                } else {
-                                    let flat =
-                                        parse_native_flat_report_payload(&payload, &item.framing)?;
-                                    let mut summary = TestSummary::default();
-                                    let command_failed =
-                                        consume_flat_report(flat, &mut part, &mut summary);
-                                    finalize_test_report(summary, command_failed, &mut part)
-                                };
-                                if item.invocation.fail_fast == FailFast::Immediate
-                                    && exit != ExitCode::Success
-                                {
-                                    immediate_failed = true;
-                                }
-                                outputs[pos] = Some((exit, part));
-                            }
-                            Ok(Some(outputs))
-                        })(
-                        );
-                        match unified_attempt {
-                            Ok(Some(outputs)) => {
-                                unified_outputs = Some(outputs);
-                            }
-                            Ok(None) | Err(_) => {
-                                shared_db_poisoned = true;
-                            }
-                        }
-                    }
-
-                    let run_len = run.len();
-                    for (pos, (name, label, immediate, batch_idx)) in run.into_iter().enumerate() {
-                        listed |= batched[batch_idx].invocation.list;
-                        let (exit, mut part) = if let Some(outputs) = unified_outputs.as_mut() {
-                            let Some(res) = outputs[pos].take() else {
-                                break 'merge;
-                            };
-                            res
-                        } else if !shared_db_poisoned && let Some((db, _)) = shared_db.as_mut() {
-                            let item = &batched[batch_idx];
-                            let resolved = &resolved_projects[item.resolved_idx];
-                            let run_single = (|| -> Result<(ExitCode, TestReport)> {
-                                let driver_source = render_native_test_driver(
-                                    &item.driver_fn_name,
-                                    &item.framing,
-                                    &item.invocation,
-                                    max_concurrency,
-                                    test_timeout_ms,
-                                    item.fail_fast,
-                                );
-                                let occupied: Vec<PathBuf> = resolved
-                                    .package
-                                    .files
-                                    .iter()
-                                    .map(|(p, _)| p.clone())
-                                    .collect();
-                                let driver_path =
-                                    synthetic_test_driver_path(&resolved.package.root, &occupied);
-                                db.add_test_driver(item.root, &driver_path, &driver_source)?;
-
-                                reporter.spin("Checking", "BAML sources");
-                                let linked = {
-                                    let diagnostics = baml_db::ProjectDiagnostics::collect(db);
-                                    let world =
-                                        match baml_db::CheckedWorld::check(&diagnostics, item.root)
-                                        {
-                                            Ok(world) => world,
-                                            Err(refused) => {
-                                                for diag in refused.errors() {
-                                                    if !reached_refused_errors.contains(diag) {
-                                                        reached_refused_errors.push(diag.clone());
-                                                    }
-                                                }
-                                                return Ok((
-                                                    ExitCode::Failure,
-                                                    TestReport::default(),
-                                                ));
-                                            }
-                                        };
-                                    world
-                                        .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
-                                        .map_err(|e| anyhow!("compilation failed: {e}"))?
-                                };
-                                let callables =
-                                    crate::pack_command::collect_native_callables(&linked);
-                                let driver_target = crate::pack_command::find_native_callable(
-                                    &callables,
-                                    &item.driver_fn_name,
-                                )?
-                                .ok_or_else(|| {
-                                    anyhow!(
-                                        "synthetic native test driver `{}` not found",
-                                        item.driver_fn_name
-                                    )
-                                })?;
-                                let program = Program::with_entry(
-                                    db,
-                                    item.root,
-                                    linked,
-                                    driver_target.entry(),
-                                    opt_level,
-                                );
-                                let exe = crate::pack_command::compile_temp_native_exe(
-                                    "baml-test-native-",
-                                    "baml_test_native",
-                                    &program,
-                                    &native_flags,
-                                    reporter,
-                                )?;
-                                reporter.spin(
-                                    if item.invocation.list {
-                                        "Discovering"
-                                    } else {
-                                        "Running"
-                                    },
-                                    "tests",
-                                );
-                                let exe_display = exe.path.display().to_string();
-                                let mut child = std::process::Command::new(&exe.path)
-                                    .env(
-                                        crate::run_command::LOG_ENV,
-                                        item.invocation.logs.as_env_str(),
-                                    )
-                                    .env("BAML_LOG_STREAM", "stderr")
-                                    .stdin(std::process::Stdio::null())
-                                    .stdout(std::process::Stdio::piped())
-                                    .stderr(std::process::Stdio::inherit())
-                                    .spawn()
-                                    .with_context(|| {
-                                        format!(
-                                            "failed to execute native test binary {exe_display}"
-                                        )
-                                    })?;
-                                let stdout = child.stdout.take().expect("piped test stdout");
-                                let mut reader = std::io::BufReader::new(stdout);
-                                let read_res = item.framing.read_payload_from(&mut reader);
-                                drop(reader);
-                                let child_status = child.wait().with_context(|| {
-                                    format!("failed waiting for test runner {exe_display}")
-                                })?;
-                                drop(exe);
-                                let framed = read_res.with_context(|| {
-                                    format!(
-                                        "failed to read output from native test binary {exe_display}"
-                                    )
-                                })?;
-                                let mut part = TestReport::default();
-                                let exit = match framed {
-                                    None => {
-                                        let reason = if child_status.success() {
-                                            "native test runner exited without emitting a test report"
-                                                .to_string()
-                                        } else {
-                                            format!(
-                                                "native test runner crashed or exited abnormally ({child_status}) without emitting a test report"
-                                            )
-                                        };
-                                        crate::reporter::print_error(&reason);
-                                        record_runner_crash(&mut part, reason);
-                                        ExitCode::Failure
-                                    }
-                                    Some(_) if !child_status.success() => {
-                                        let reason = format!(
-                                            "native test runner exited with status {child_status} after emitting output"
-                                        );
-                                        crate::reporter::print_error(&reason);
-                                        record_runner_crash(&mut part, reason);
-                                        ExitCode::Failure
-                                    }
-                                    Some(payload) if item.invocation.list => {
-                                        let tests =
-                                            parse_native_list_payload(&payload, &item.framing)?;
-                                        list_tests(tests, &mut part)
-                                    }
-                                    Some(payload) => {
-                                        let flat = parse_native_flat_report_payload(
-                                            &payload,
-                                            &item.framing,
-                                        )?;
-                                        let mut summary = TestSummary::default();
-                                        let command_failed =
-                                            consume_flat_report(flat, &mut part, &mut summary);
-                                        finalize_test_report(summary, command_failed, &mut part)
-                                    }
-                                };
-                                Ok((exit, part))
-                            })();
-                            match run_single {
-                                Ok(res) => res,
-                                Err(error) => {
-                                    crate::reporter::print_anyhow_error(&error);
-                                    (ExitCode::Failure, TestReport::default())
-                                }
-                            }
-                        } else {
-                            // Unified build/run failed (mutating `shared_db`), so
-                            // open a clean per-package session to isolate errors.
-                            let item = &batched[batch_idx];
-                            let mut part = TestReport::default();
-                            let ran =
-                                ProjectSession::open_package(&item.selected).and_then(|session| {
-                                    let mut errors = None;
-                                    let ran = self.execute_package(
-                                        session,
-                                        item.invocation.clone(),
-                                        reporter,
-                                        &mut part,
-                                        &mut errors,
-                                    );
-                                    if let Some(errs) = errors
-                                        && refused_rendered.is_none()
-                                    {
-                                        refused_rendered = Some(errs);
-                                    }
-                                    ran
-                                });
-                            let exit = match ran {
-                                Ok(ran) => ran,
-                                Err(error) => {
-                                    crate::reporter::print_anyhow_error(&error);
-                                    ExitCode::Failure
-                                }
-                            };
-                            (exit, part)
-                        };
-                        if exit != ExitCode::Success {
-                            if part.summary.is_none() {
-                                unfinished.push(format!("`{name}`"));
-                                if !listed {
-                                    part.summary = Some(TestSummary::could_not_run(&name));
-                                }
-                            }
-                            if status == ExitCode::Success {
-                                status = exit;
-                            }
-                        }
-                        for test in &mut part.tests {
-                            test.package.clone_from(&label);
-                        }
-                        report.merge(part);
-                        if immediate && exit != ExitCode::Success {
-                            if let Some(summary) = &mut report.summary
-                                && (pos + 1 < run_len || iter.peek().is_some())
-                            {
-                                summary.skipped_unknown = true;
-                            }
-                            break 'merge;
-                        }
-                    }
-                }
-                PkgResult::Isolated {
-                    selected,
-                    invocation,
-                } => {
-                    let immediate = invocation.fail_fast == FailFast::Immediate;
-                    listed |= invocation.list;
-                    let (name, label) = (selected.name.clone(), invocation.package.clone());
-                    let mut part = TestReport::default();
-                    let ran = ProjectSession::open_package(&selected).and_then(|session| {
-                        let mut errors = None;
-                        let ran = self.execute_package(
-                            session,
-                            *invocation,
-                            reporter,
-                            &mut part,
-                            &mut errors,
-                        );
-                        if let Some(errs) = errors
-                            && refused_rendered.is_none()
-                        {
-                            refused_rendered = Some(errs);
-                        }
-                        ran
-                    });
-                    let ran = match ran {
-                        Ok(ran) => ran,
-                        Err(error) => {
-                            crate::reporter::print_anyhow_error(&error);
-                            ExitCode::Failure
-                        }
-                    };
-                    if ran != ExitCode::Success {
-                        if part.summary.is_none() {
-                            unfinished.push(format!("`{name}`"));
-                            if !listed {
-                                part.summary = Some(TestSummary::could_not_run(&name));
-                            }
-                        }
-                        if status == ExitCode::Success {
-                            status = ran;
-                        }
-                    }
-                    for test in &mut part.tests {
-                        test.package.clone_from(&label);
-                    }
-                    report.merge(part);
-                    if immediate && ran != ExitCode::Success {
-                        if let Some(summary) = &mut report.summary
-                            && iter.peek().is_some()
-                        {
-                            summary.skipped_unknown = true;
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-
-        if report.tests.is_empty()
-            && report.summary.is_none()
-            && unfinished.is_empty()
-            && !empty.is_empty()
-        {
-            crate::reporter::print_error(format_args!(
-                "no .baml files found in {}",
-                empty.join(", ")
-            ));
-            return Ok(crate::ExitCode::Failure);
-        }
-
-        if !reached_refused_errors.is_empty()
-            && let Some((db, _)) = &shared_db
-        {
-            refused_rendered = Some(crate::check_command::render_project_diagnostics(
-                db,
-                &reached_refused_errors,
-            ));
-        }
-
-        if let Some(rendered) = refused_rendered {
-            eprintln!("{rendered}");
-        }
-        if let Some(summary) = &report.summary {
-            if unfinished.is_empty() || !summary.nothing_selected() {
-                print_summary(summary, reporter);
-            }
-        } else if listed && status == ExitCode::Success {
-            match report.tests.len() {
-                0 => reporter.finish("Finished", "no tests selected"),
-                count => reporter.status("Selected", format!("{count} test(s)")),
-            }
-        }
-        if !unfinished.is_empty() {
-            crate::reporter::print_error(format_args!(
-                "could not run the tests of {}; see the errors above",
-                unfinished.join(", ")
-            ));
-        }
-        Ok(status)
-    }
+    throwing.any(|diagnostic| {
+        diagnostic
+            .primary_span()
+            .is_none_or(|span| files.contains(&span.file_id))
+    })
 }
 
 const NATIVE_TEST_DRIVER_FN: &str = "__baml_native_test_driver__";
 const WORKSPACE_NATIVE_TEST_DRIVER_FN: &str = "__baml_workspace_test_driver__";
 
-#[derive(Debug, Clone)]
-struct NativeTestFraming {
-    begin_tag: String,
-    end_tag: String,
-    record_sep: String,
-    field_sep: String,
+/// `base`, with a number after it if it `is_taken`.
+fn free_name(base: &str, is_taken: impl Fn(&str) -> bool) -> String {
+    std::iter::once(base.to_owned())
+        .chain((1..).map(|number| format!("{base}{number}")))
+        .find(|name| !is_taken(name))
+        .expect("there are endless names")
 }
 
-impl NativeTestFraming {
-    fn fresh() -> Self {
-        let nonce = uuid::Uuid::new_v4().simple().to_string();
-        Self {
-            begin_tag: format!("__BAML_NT_BEGIN_{nonce}__"),
-            end_tag: format!("__BAML_NT_END_{nonce}__"),
-            record_sep: format!("__BAML_NT_REC_{nonce}__"),
-            field_sep: format!("__BAML_NT_FLD_{nonce}__"),
+/// Runs the tests of `tests`, which are [`State::Ready`], in one program. An error
+/// means that no test was started.
+fn run_together(db: &mut ProjectDatabase, tests: &[Tests], reporter: &Reporter) -> Result<Ran> {
+    let args = &tests[0].invocation.args;
+    // Tests write to stdout too, so what the CLI has to read is marked.
+    let mark = format!("__BAML_TESTS_{}__", uuid::Uuid::new_v4().simple());
+    let mut added = Vec::new();
+    let built = build_driver(db, tests, &mark, reporter, &mut added);
+    // The next program must not have the drivers of this one.
+    for driver in &added {
+        db.remove_file(driver);
+    }
+    let mut runnable = built?;
+
+    reporter.spin(
+        if args.list { "Discovering" } else { "Running" },
+        match (args.recipe, tests.len()) {
+            (Some(recipe), _) => format!("tests ({recipe})"),
+            (None, 1) => "tests".to_owned(),
+            (None, count) => format!("tests ({count} packages)"),
+        },
+    );
+    runnable
+        .command
+        .env(LOG_ENV, args.log.as_env_str())
+        .env("BAML_LOG_STREAM", "stderr")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    let mut launched = Launched::spawn(&mut runnable.command)?;
+    let stdout = launched.take_stdout().expect("it is piped");
+    let frames = read_frames(io::BufReader::new(stdout), &mark);
+    let ended = launched.wait();
+
+    // From here on a test may have run, so nothing is an error to try again after.
+    let (frames, ended) = match frames.and_then(|frames| Ok((frames, ended?))) {
+        Ok(ran) => ran,
+        Err(error) => {
+            let reason = format!("failed to read the output of the test runner: {error}");
+            return Ok(Ran::Until(vec![runner_crash(reason)]));
+        }
+    };
+    if let Some(signal) = ended.interrupted_by {
+        return Ok(Ran::Interrupted(signal));
+    }
+    let status = ended.status;
+    let is_complete = frames.len() == tests.len();
+    let mut results = Vec::new();
+    for (tests, frame) in tests.iter().zip(&frames) {
+        let ran = read_results(frame, &tests.invocation)
+            .unwrap_or_else(|error| runner_crash(format!("unreadable test report: {error}")));
+        let stops = tests.is_immediate() && ran.0 != ExitCode::Success;
+        results.push(ran);
+        if stops {
+            return Ok(Ran::Until(results));
         }
     }
-
-    fn read_payload_from<R: std::io::BufRead>(
-        &self,
-        reader: &mut R,
-    ) -> std::io::Result<Option<String>> {
-        let mut line_buf = Vec::new();
-        let mut captured = String::new();
-        // 0 = before begin marker, 1 = capturing inside markers, 2 = completed
-        let mut state = 0u8;
-
-        loop {
-            line_buf.clear();
-            let n = reader.read_until(b'\n', &mut line_buf)?;
-            if n == 0 {
-                break;
-            }
-            if state == 2 {
-                // Drain remaining stdout without retaining it so the child exits cleanly.
-                continue;
-            }
-            let line = String::from_utf8_lossy(&line_buf);
-            if state == 0 {
-                if let Some((_, after_begin)) = line.split_once(&self.begin_tag) {
-                    if let Some((payload, _)) = after_begin.split_once(&self.end_tag) {
-                        captured.push_str(payload);
-                        state = 2;
-                    } else {
-                        captured.push_str(after_begin);
-                        state = 1;
-                    }
-                }
-            } else if let Some((before_end, _)) = line.split_once(&self.end_tag) {
-                captured.push_str(before_end);
-                state = 2;
-            } else {
-                captured.push_str(&line);
-            }
+    if !status.success() {
+        // It ended in the tests of the package without results. With all results
+        // there, those of the last one can't be trusted.
+        if is_complete {
+            results.pop();
         }
-
-        if state == 2 {
-            Ok(Some(captured))
+        results.push(runner_crash(if is_complete {
+            format!("native test runner exited with status {status} after emitting output")
         } else {
-            Ok(None)
-        }
-    }
-
-    fn read_multi_payloads_from<R: std::io::BufRead>(
-        framings: &[Self],
-        reader: &mut R,
-    ) -> std::io::Result<Vec<Option<String>>> {
-        let mut results = vec![None; framings.len()];
-        let mut line_buf = Vec::new();
-        let mut captured = String::new();
-        let mut idx = 0usize;
-        let mut capturing = false;
-
-        loop {
-            line_buf.clear();
-            let n = reader.read_until(b'\n', &mut line_buf)?;
-            if n == 0 {
-                break;
-            }
-            if idx >= framings.len() {
-                // Drain remaining stdout so the child exits cleanly.
-                continue;
-            }
-            let line = String::from_utf8_lossy(&line_buf);
-            let mut rest = line.as_ref();
-            while idx < framings.len() && !rest.is_empty() {
-                if !capturing {
-                    if let Some((_, after_begin)) = rest.split_once(&framings[idx].begin_tag) {
-                        captured.clear();
-                        capturing = true;
-                        rest = after_begin;
-                    } else {
-                        break;
-                    }
-                } else if let Some((before_end, after_end)) =
-                    rest.split_once(&framings[idx].end_tag)
-                {
-                    captured.push_str(before_end);
-                    results[idx] = Some(std::mem::take(&mut captured));
-                    capturing = false;
-                    idx += 1;
-                    rest = after_end;
-                } else {
-                    captured.push_str(rest);
-                    break;
-                }
-            }
-        }
-
-        Ok(results)
-    }
-
-    #[cfg(test)]
-    fn extract_payload<'a>(&self, stdout: &'a str) -> Option<&'a str> {
-        let (_, after_begin) = stdout.split_once(&self.begin_tag)?;
-        let (payload, _) = after_begin.split_once(&self.end_tag)?;
-        Some(payload)
-    }
-}
-
-fn synthetic_test_driver_fn_name(sources: &[(PathBuf, String)]) -> String {
-    let mut suffix = 0usize;
-    loop {
-        let candidate = match suffix {
-            0 => NATIVE_TEST_DRIVER_FN.to_string(),
-            n => format!("{NATIVE_TEST_DRIVER_FN}{n}"),
-        };
-        if !sources.iter().any(|(_, text)| text.contains(&candidate)) {
-            return candidate;
-        }
-        suffix += 1;
-    }
-}
-
-fn record_runner_crash(report: &mut TestReport, reason: String) {
-    report.summary = Some(TestSummary {
-        outcome: "fail".to_string(),
-        passed: 0,
-        failed: 1,
-        tolerated: 0,
-        skipped: 0,
-        skipped_unknown: false,
-        total: 1,
-        messages: vec![reason],
-        command_failed: true,
-    });
-}
-
-fn synthetic_test_driver_path(root: &Path, occupied: &[PathBuf]) -> PathBuf {
-    let mut suffix = 0usize;
-    loop {
-        let filename = match suffix {
-            0 => "__baml_native_test_driver__.baml".to_string(),
-            n => format!("__baml_native_test_driver_{n}__.baml"),
-        };
-        let candidate = root.join(filename);
-        if !occupied.iter().any(|p| p == &candidate) {
-            return candidate;
-        }
-        suffix += 1;
-    }
-}
-
-/// Whether a package's own sources (or its non-stdlib dependencies) directly
-/// inspect `reflect.Package.root()`, `reflect.Package.current()`, or
-/// `testing.registry()` and therefore must run in an isolated single-package
-/// binary where the package itself is the program root and its synthetic driver
-/// is hidden via `SourceRoot::test_driver`.
-fn package_needs_isolated_native_runner(resolved: &ResolvedProject) -> bool {
-    resolved
-        .package
-        .files
-        .iter()
-        .chain(
-            resolved
-                .dependencies
-                .iter()
-                .flat_map(|dep| dep.files.iter()),
-        )
-        .any(|(_, text)| source_mentions_reflection_api(text))
-}
-
-fn source_mentions_reflection_api(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    let mut prev_prev: Option<&str> = None;
-    let mut prev: Option<&str> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-            continue;
-        }
-        if b == b'"' {
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i = (i + 2).min(bytes.len());
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            prev_prev = prev;
-            prev = None;
-            continue;
-        }
-        if b == b'#' {
-            let mut hashes = 0usize;
-            while i + hashes < bytes.len() && bytes[i + hashes] == b'#' {
-                hashes += 1;
-            }
-            if i + hashes < bytes.len() && bytes[i + hashes] == b'"' {
-                i += hashes + 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'"'
-                        && i + 1 + hashes <= bytes.len()
-                        && bytes[i + 1..i + 1 + hashes].iter().all(|&c| c == b'#')
-                    {
-                        i += 1 + hashes;
-                        break;
-                    }
-                    i += 1;
-                }
-                prev_prev = prev;
-                prev = None;
-                continue;
-            }
-        }
-        let tok = if b == b'.' {
-            i += 1;
-            "."
-        } else if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            &text[start..i]
-        } else {
-            i += 1;
-            ""
-        };
-        if prev == Some(".")
-            && matches!(
-                (prev_prev, tok),
-                (Some("Package"), "root" | "current") | (Some("testing"), "registry")
+            format!(
+                "native test runner crashed or exited abnormally ({status}) without emitting a test report"
             )
-        {
-            return true;
-        }
-        prev_prev = prev;
-        prev = if tok.is_empty() { None } else { Some(tok) };
+        }));
+    } else if !is_complete {
+        results.push(runner_crash(
+            "native test runner exited without emitting a test report".to_owned(),
+        ));
     }
-    false
+    Ok(Ran::Until(results))
 }
 
-fn unique_harness_dir(base: &Path, occupied: &[PathBuf]) -> PathBuf {
-    let mut suffix = 0usize;
-    loop {
-        let name = match suffix {
-            0 => "__baml_workspace_test_harness__".to_string(),
-            n => format!("__baml_workspace_test_harness_{n}__"),
+/// Builds the program that runs `tests`. The files it adds to `db` are `added`.
+fn build_driver(
+    db: &mut ProjectDatabase,
+    tests: &[Tests],
+    mark: &str,
+    reporter: &Reporter,
+    added: &mut Vec<PathBuf>,
+) -> Result<crate::launch::Runnable> {
+    let args = &tests[0].invocation.args;
+    let is_shared = tests.len() > 1;
+    let mut entries = Vec::new();
+    for (index, tests) in tests.iter().enumerate() {
+        let State::Ready { root, .. } = tests.state else {
+            unreachable!("only packages that compile are run")
         };
-        let candidate = base.join(name);
-        let canonical = baml_db::canonicalize_lossy(&candidate);
-        if !occupied
-            .iter()
-            .any(|p| baml_db::canonicalize_lossy(p) == canonical)
-        {
-            return candidate;
+        let driver = free_name(NATIVE_TEST_DRIVER_FN, |name| {
+            root.files(db)
+                .iter()
+                .any(|file| file.text(db).contains(name))
+        });
+        let source = render_driver(&driver, mark, &tests.invocation, is_shared);
+        let path = db.root_directory(root).join(format!("{driver}.baml"));
+        added.push(path.clone());
+        if is_shared {
+            db.add_or_update_file_in(root, &path, &source)?;
+        } else {
+            db.add_test_driver(root, &path, &source)?;
         }
-        suffix += 1;
+        entries.push(Entry {
+            root,
+            package: format!("__baml_ws_pkg_{index}"),
+            driver,
+            is_immediate: tests.is_immediate(),
+        });
+    }
+    let (root, driver) = if is_shared {
+        (
+            add_shared_driver(db, &entries, added)?,
+            WORKSPACE_NATIVE_TEST_DRIVER_FN,
+        )
+    } else {
+        (entries[0].root, entries[0].driver.as_str())
+    };
+
+    reporter.spin(
+        "Checking",
+        if is_shared {
+            format!("{} workspace packages", tests.len())
+        } else {
+            "BAML sources".to_owned()
+        },
+    );
+    let linked = {
+        let diagnostics = ProjectDiagnostics::collect(db);
+        CheckedWorld::check(&diagnostics, root)
+            .map_err(|refused| {
+                anyhow!(
+                    "the test driver doesn't compile:\n{}",
+                    render_project_diagnostics(db, refused.errors())
+                )
+            })?
+            .compile_linked_mir(OptLevel::Zero)
+            .map_err(|error| anyhow!("compilation failed: {error}"))?
+    };
+    let entry = resolve_one_native(&collect_native_callables(&linked), driver)?.entry();
+    let opt_level = match (args.opt, args.recipe) {
+        (Some(level), _) => level.to_mir_opt_level(),
+        (None, Some(_)) => crate::project_session::CLI_OPT_LEVEL,
+        // The fastest edit -> test loop.
+        (None, None) => OptLevel::Zero,
+    };
+    let program = Program::with_entry(db, root, linked, entry, opt_level);
+    let flags = &args.native_flags;
+    match args.recipe {
+        Some(Recipe::NodeWasm) => crate::wasm_build::compile_temp_wasm_runner(
+            "baml-test-node-wasm-",
+            "baml_test_node_wasm",
+            &program,
+            flags,
+            &crate::wasm_build::TempWasmRunOptions::default(),
+            reporter,
+        ),
+        Some(Recipe::CloudflareWorkers) => crate::recipe::compile_temp_cloudflare_workers_runner(
+            "baml-test-cf-worker-",
+            &program,
+            &[],
+            None,
+            false,
+            flags,
+            reporter,
+        ),
+        None => crate::pack_command::compile_temp_native_exe(
+            "baml-test-native-",
+            "baml_test_native",
+            &program,
+            flags,
+            reporter,
+        ),
     }
 }
 
-fn render_workspace_native_harness(entries: &[(&str, &str, bool)]) -> String {
+/// A package in a program that runs the tests of several.
+struct Entry {
+    root: SourceRoot,
+    /// What the program calls the package.
+    package: String,
+    driver: String,
+    /// Whether the first failure stops the program.
+    is_immediate: bool,
+}
+
+/// Adds a package that depends on all of `entries` and runs the driver of each.
+fn add_shared_driver(
+    db: &mut ProjectDatabase,
+    entries: &[Entry],
+    added: &mut Vec<PathBuf>,
+) -> Result<SourceRoot> {
+    // A folder that doesn't exist, so no other package has it.
+    let folder = db.root_directory(entries[0].root).join(format!(
+        "__baml_workspace_test_harness_{}__",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let root = db.add_source_root(SourceRootSpec::new(&folder, SourceRootKind::Workspace))?;
+    for entry in entries {
+        let dependency = Dependency {
+            name: Name::new(&entry.package),
+            root: entry.root,
+        };
+        db.add_dependency(root, dependency)?;
+    }
+    let path = folder.join(format!("{WORKSPACE_NATIVE_TEST_DRIVER_FN}.baml"));
+    added.push(path.clone());
+    db.add_test_driver(root, &path, &render_shared_driver(entries))?;
+    Ok(root)
+}
+
+/// Each package's results are written as soon as they are there, so a crash in the
+/// tests of a later one can't take them away.
+fn render_shared_driver(entries: &[Entry]) -> String {
     use std::fmt::Write as _;
 
     let mut body = String::new();
-    for (idx, &(edge_name, fn_name, stop_on_failure)) in entries.iter().enumerate() {
-        let _ = writeln!(body, "    let __r_{idx} = {edge_name}.{fn_name}();");
-        let _ = writeln!(body, "    __parts.push(__r_{idx}.0);");
-        if stop_on_failure {
-            let _ = writeln!(
-                body,
-                "    if (__r_{idx}.1) {{ return __parts.join(\"\\n\"); }}"
-            );
+    for (index, entry) in entries.iter().enumerate() {
+        let Entry {
+            package, driver, ..
+        } = entry;
+        let _ = writeln!(body, "    let __r_{index} = {package}.{driver}();");
+        let _ = writeln!(body, "    baml.io.println(__r_{index}.0);");
+        if entry.is_immediate {
+            let _ = writeln!(body, "    if (__r_{index}.1) {{ return \"\"; }}");
         }
     }
+    format!("function {WORKSPACE_NATIVE_TEST_DRIVER_FN}() -> string {{\n{body}    \"\"\n}}\n")
+}
+
+/// The function that runs or lists the tests of one package, and returns the
+/// results as JSON between two of `mark`. In a program with other packages, it
+/// also returns whether the tests failed.
+fn render_driver(name: &str, mark: &str, invocation: &TestInvocation, is_shared: bool) -> String {
+    let args = &invocation.args;
+    let literal = |text: &str| serde_json::to_string(text).expect("a string serializes");
+    let list = |items: &[String]| serde_json::to_string(items).expect("strings serialize");
+    let selectors = format!(
+        "{}, {}, {}, {}",
+        list(&invocation.profile_include),
+        list(&invocation.profile_exclude),
+        list(&args.include[invocation.profile_include.len()..]),
+        list(&args.exclude[invocation.profile_exclude.len()..]),
+    );
+    let (results, failed) = if args.list {
+        (format!("reg.list_filtered({selectors})"), "false")
+    } else {
+        let run = format!(
+            "reg.run_filtered({selectors}, {}, {}, {})",
+            resolved_max_concurrency(args.max_concurrency),
+            resolved_test_timeout_ms(args.test_timeout),
+            literal(args.fail_fast.unwrap_or(FailFast::Off).as_str()),
+        );
+        (run, "__results.outcome != \"pass\"")
+    };
+    let (registry, ty, value) = if is_shared {
+        (
+            "testing.registry(package = reflect.Package.current())",
+            "(string, bool)",
+            format!("(__frame, {failed})"),
+        )
+    } else {
+        ("testing.registry()", "string", "__frame".to_owned())
+    };
+    let mark = literal(mark);
     format!(
         "\
-function {WORKSPACE_NATIVE_TEST_DRIVER_FN}() -> string {{
-    let __parts: string[] = [];
-{body}    __parts.join(\"\\n\")
+function {name}() -> {ty} {{
+    let reg = {registry};
+    let __results = {results};
+    let __frame = {mark} + baml.json.stringify(__results) + {mark};
+    {value}
 }}
 "
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_native_test_driver(
-    driver_fn_name: &str,
-    framing: &NativeTestFraming,
-    invocation: &TestInvocation,
-    max_concurrency: i64,
-    test_timeout_ms: i64,
-    fail_fast: FailFast,
-) -> String {
-    render_native_test_driver_with_mode(
-        driver_fn_name,
-        framing,
-        invocation,
-        max_concurrency,
-        test_timeout_ms,
-        fail_fast,
-        false,
-        false,
-    )
+/// The JSON documents between two of `mark`, in order. Reads to the end, so that
+/// the program can write all it wants to.
+fn read_frames(mut output: impl BufRead, mark: &str) -> io::Result<Vec<String>> {
+    let mut frames = Vec::new();
+    let mut line = Vec::new();
+    while output.read_until(b'\n', &mut line)? > 0 {
+        let text = String::from_utf8_lossy(&line);
+        // What a test writes without a line end comes before the first mark.
+        let mut parts = text.split(mark).skip(1);
+        while let (Some(frame), Some(_)) = (parts.next(), parts.next()) {
+            frames.push(frame.to_owned());
+        }
+        line.clear();
+    }
+    Ok(frames)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_native_test_driver_with_mode(
-    driver_fn_name: &str,
-    framing: &NativeTestFraming,
-    invocation: &TestInvocation,
-    max_concurrency: i64,
-    test_timeout_ms: i64,
-    fail_fast: FailFast,
-    use_current_package: bool,
-    return_failed_flag: bool,
-) -> String {
-    use std::fmt::Write as _;
-
-    fn json_str(s: &str) -> String {
-        serde_json::to_string(s).expect("string serializes")
+fn read_results(frame: &str, invocation: &TestInvocation) -> Result<Results> {
+    fn read<T: DeserializeOwned>(frame: &str) -> Result<T> {
+        serde_json::from_str(frame).with_context(|| format!("`{frame}`"))
     }
-    fn json_strs(items: &[String]) -> String {
-        serde_json::to_string(items).expect("string slice serializes")
+    if invocation.args.list {
+        let tests = read::<Vec<String>>(frame)?.into_iter();
+        let report = TestReport {
+            tests: tests
+                .map(|id| TestResult {
+                    package: None,
+                    id,
+                    status: None,
+                    duration_ms: None,
+                })
+                .collect(),
+            summary: None,
+        };
+        return Ok((ExitCode::Success, report));
     }
-
-    let body = if invocation.list {
-        "\
-    let __names = reg.list_filtered(__p_inc, __p_exc, __c_inc, __c_exc);
-    for (let __name in __names) {
-        __out.push(`L${__fsep}${__name}`);
-    }\n"
-        .to_string()
-    } else {
-        let mut loops = String::new();
-        for (tag, names_field, ms_field) in [
-            ("P", "passed_names", "passed_ms"),
-            ("T", "tolerated_names", "tolerated_ms"),
-            ("F", "failed_names", "failed_ms"),
-        ] {
-            let _ = write!(
-                loops,
-                "\
-    let __i_{tag} = 0;
-    while (__i_{tag} < __flat.{names_field}.length()) {{
-        let __n = __flat.{names_field}[__i_{tag}];
-        let __ms = if (__i_{tag} < __flat.{ms_field}.length()) {{ `${{__flat.{ms_field}[__i_{tag}]}}` }} else {{ \"\" }};
-        __out.push(`{tag}${{__fsep}}${{__n}}${{__fsep}}${{__ms}}`);
-        __i_{tag} = __i_{tag} + 1;
-    }}\n"
-            );
-        }
-        format!(
-            "\
-    let __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, {});
-    __out.push(`S${{__fsep}}${{__flat.outcome}}${{__fsep}}${{__flat.passed}}${{__fsep}}${{__flat.failed}}${{__fsep}}${{__flat.tolerated}}${{__fsep}}${{__flat.total}}${{__fsep}}${{__flat.skipped_names_known}}`);
-{loops}    for (let __sk in __flat.skipped_names) {{
-        __out.push(`K${{__fsep}}${{__sk}}`);
-    }}
-    for (let __msg in __flat.messages) {{
-        __out.push(`M${{__fsep}}${{__msg}}`);
-    }}\n",
-            json_str(fail_fast.as_str()),
-        )
+    let mut report = TestReport::default();
+    let mut summary = TestSummary::default();
+    let failed = consume_flat_report(read(frame)?, &mut report, &mut summary);
+    summary.command_failed = failed;
+    let exit = match failed && !summary.nothing_selected() {
+        true => ExitCode::Failure,
+        false => ExitCode::Success,
     };
-
-    let reg_expr = if use_current_package {
-        "testing.registry(package = reflect.Package.current())"
-    } else {
-        "testing.registry()"
-    };
-    let ret_ty = if return_failed_flag {
-        "(string, bool)"
-    } else {
-        "string"
-    };
-    let ret_expr = if return_failed_flag {
-        if invocation.list {
-            "(__out.join(__rsep), false)"
-        } else {
-            "(__out.join(__rsep), __flat.outcome != \"pass\")"
-        }
-    } else {
-        "__out.join(__rsep)"
-    };
-
-    format!(
-        "\
-function {driver_fn_name}() -> {ret_ty} {{
-    let reg = {reg_expr};
-    let __p_inc: string[] = {};
-    let __p_exc: string[] = {};
-    let __c_inc: string[] = {};
-    let __c_exc: string[] = {};
-    let __fsep: string = {};
-    let __rsep: string = {};
-    let __out: string[] = [];
-    __out.push({});
-{body}    __out.push({});
-    {ret_expr}
-}}
-",
-        json_strs(&invocation.profile_include),
-        json_strs(&invocation.profile_exclude),
-        json_strs(&invocation.cli_include),
-        json_strs(&invocation.cli_exclude),
-        json_str(&framing.field_sep),
-        json_str(&framing.record_sep),
-        json_str(&framing.begin_tag),
-        json_str(&framing.end_tag),
-    )
+    report.summary = Some(summary);
+    Ok((exit, report))
 }
 
-fn parse_native_list_payload(
-    payload: &str,
-    framing: &NativeTestFraming,
-) -> Result<Vec<TestResult>> {
-    let mut results = Vec::new();
-    for record in payload.split(&framing.record_sep) {
-        if record.is_empty() {
-            continue;
-        }
-        let fields: Vec<&str> = record.split(&framing.field_sep).collect();
-        if fields.first().copied() != Some("L") || fields.len() < 2 {
-            anyhow::bail!("malformed native test list record");
-        }
-        results.push(TestResult {
-            package: None,
-            id: fields[1].to_string(),
-            status: None,
-            duration_ms: None,
-        });
-    }
-    Ok(results)
-}
-
-fn parse_native_flat_report_payload(
-    payload: &str,
-    framing: &NativeTestFraming,
-) -> Result<FlatReport> {
-    let mut outcome: Option<String> = None;
-    let mut passed = 0usize;
-    let mut failed = 0usize;
-    let mut tolerated = 0usize;
-    let mut total = 0usize;
-    let mut skipped_unknown = false;
-    let mut passed_names = Vec::new();
-    let mut failed_names = Vec::new();
-    let mut tolerated_names = Vec::new();
-    let mut skipped_names = Vec::new();
-    let mut passed_ms = Vec::new();
-    let mut failed_ms = Vec::new();
-    let mut tolerated_ms = Vec::new();
-    let mut messages = Vec::new();
-
-    for record in payload.split(&framing.record_sep) {
-        if record.is_empty() {
-            continue;
-        }
-        let fields: Vec<&str> = record.split(&framing.field_sep).collect();
-        match fields.first().copied() {
-            Some("S") if fields.len() >= 7 => {
-                outcome = Some(fields[1].to_string());
-                passed = fields[2].parse().context("invalid passed count")?;
-                failed = fields[3].parse().context("invalid failed count")?;
-                tolerated = fields[4].parse().context("invalid tolerated count")?;
-                total = fields[5].parse().context("invalid total count")?;
-                let skipped_known = fields[6] == "true";
-                skipped_unknown = !skipped_known;
-            }
-            Some("P" | "T" | "F") if fields.len() >= 3 => {
-                let (names, ms_list) = match fields[0] {
-                    "P" => (&mut passed_names, &mut passed_ms),
-                    "T" => (&mut tolerated_names, &mut tolerated_ms),
-                    "F" => (&mut failed_names, &mut failed_ms),
-                    _ => unreachable!(),
-                };
-                names.push(fields[1].to_string());
-                if let Ok(ms) = fields[2].parse::<i64>() {
-                    ms_list.push(ms);
-                }
-            }
-            Some("K") if fields.len() >= 2 => {
-                skipped_names.push(fields[1].to_string());
-            }
-            Some("M") if fields.len() >= 2 => {
-                messages.push(fields[1].to_string());
-            }
-            _ => anyhow::bail!("malformed native test report record"),
-        }
-    }
-
-    let outcome = outcome.ok_or_else(|| anyhow!("missing summary record in native test report"))?;
-    Ok(FlatReport {
-        outcome,
-        skipped_names,
-        skipped_unknown,
-        passed,
-        failed,
-        tolerated,
-        total,
-        passed_names,
-        failed_names,
-        tolerated_names,
-        passed_ms,
-        failed_ms,
-        tolerated_ms,
-        messages,
-    })
-}
-
-fn list_tests(tests: Vec<TestResult>, report: &mut TestReport) -> ExitCode {
-    report.tests = tests;
-    ExitCode::Success
+/// The results of a package whose tests were started and gave none.
+fn runner_crash(reason: String) -> Results {
+    crate::reporter::print_error(&reason);
+    let summary = TestSummary {
+        outcome: "fail".to_owned(),
+        failed: 1,
+        total: 1,
+        messages: vec![reason],
+        command_failed: true,
+        ..TestSummary::default()
+    };
+    let report = TestReport {
+        tests: Vec::new(),
+        summary: Some(summary),
+    };
+    (ExitCode::Failure, report)
 }
 
 fn resolved_max_concurrency(max_concurrency: Option<u32>) -> i64 {
@@ -2496,24 +1228,6 @@ fn resolved_test_timeout_ms(timeout: crate::optional_duration::OptionalDuration)
     timeout.0.map_or(0, |limit| {
         i64::try_from(limit.as_millis()).unwrap_or(i64::MAX).max(1)
     })
-}
-
-fn finalize_test_report(
-    mut summary: TestSummary,
-    command_failed: bool,
-    report: &mut TestReport,
-) -> ExitCode {
-    if summary.outcome.is_empty() {
-        summary.outcome = if command_failed { "fail" } else { "pass" }.to_owned();
-    }
-    summary.command_failed = command_failed;
-    let nothing_selected = summary.nothing_selected();
-    report.summary = Some(summary);
-    if command_failed && !nothing_selected {
-        ExitCode::Failure
-    } else {
-        ExitCode::Success
-    }
 }
 
 fn print_summary(summary: &TestSummary, reporter: &Reporter) {
@@ -2576,7 +1290,7 @@ fn consume_flat_report(
     summary.failed += flat.failed;
     summary.tolerated += flat.tolerated;
     summary.skipped += flat.skipped_names.len();
-    summary.skipped_unknown |= flat.skipped_unknown;
+    summary.skipped_unknown |= !flat.skipped_names_known;
     summary.total += flat.total;
     summary.outcome = flat.outcome;
 
@@ -2621,7 +1335,7 @@ fn pluralize(n: usize, singular: &str, plural: &str) -> String {
 pub(crate) struct FlatReport {
     pub(crate) outcome: String,
     pub(crate) skipped_names: Vec<String>,
-    pub(crate) skipped_unknown: bool,
+    pub(crate) skipped_names_known: bool,
     pub(crate) passed: usize,
     pub(crate) failed: usize,
     pub(crate) tolerated: usize,
@@ -2655,7 +1369,7 @@ mod tests {
         FlatReport {
             outcome: outcome.to_string(),
             skipped_names: Vec::new(),
-            skipped_unknown: false,
+            skipped_names_known: true,
             passed,
             failed,
             tolerated,
@@ -2724,12 +1438,13 @@ mod tests {
             "--log".to_string(),
             "info".to_string(),
         ];
-        let parsed = TestArgs::parse_profile_args("ci", &tokens)
-            .unwrap()
-            .unwrap();
-        assert_eq!(parsed.test.include, vec!["root::integration::*"]);
-        assert_eq!(parsed.test.exclude, vec!["*::flaky::*"]);
-        assert_eq!(parsed.logs, Some(LogFilter::Info));
+        let Commands::Test(parsed) = TestArgs::parse_profile_args("ci", &tokens).unwrap().command
+        else {
+            panic!("expected test command")
+        };
+        assert_eq!(parsed.include, vec!["root::integration::*"]);
+        assert_eq!(parsed.exclude, vec!["*::flaky::*"]);
+        assert_eq!(parsed.log, LogFilter::Info);
 
         let globals = TestArgs::parse_profile_args(
             "globals",
@@ -2740,7 +1455,6 @@ mod tests {
                 "concise".to_string(),
             ],
         )
-        .unwrap()
         .unwrap();
         assert_eq!(
             globals.output.color,
@@ -2749,14 +1463,6 @@ mod tests {
         assert_eq!(
             globals.output.diagnostic_format,
             Some(crate::output::DiagnosticFormatChoice::Concise)
-        );
-
-        let error = TestArgs::parse_profile_args("bad_features", &["--features=beta".to_string()])
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("cannot contain") && error.contains("--features"),
-            "{error}"
         );
 
         let error = TestArgs::parse_profile_args(
@@ -2774,6 +1480,72 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("cannot contain --profile"), "{error}");
+
+        for argument in [
+            "-pauth",
+            "--workspace",
+            "--no-profile",
+            "--project-dir=.",
+            "-h",
+        ] {
+            let error = TestArgs::parse_profile_args("bad", &[argument.to_string()])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("cannot contain"), "{argument}: {error}");
+        }
+    }
+
+    fn invocation(command_line: &[&str], profile: &[&str]) -> TestInvocation {
+        let command_line = ["baml", "test", "--profile", "ci"]
+            .iter()
+            .chain(command_line);
+        let cli = RuntimeCli::parse_from_smart(command_line.map(ToString::to_string).collect());
+        let Commands::Test(args) = cli.command else {
+            panic!("expected test command")
+        };
+        let manifest = format!("[test.profiles.ci]\nargs = {profile:?}\n");
+        args.resolve_invocation(Some(&manifest), std::path::Path::new("/project"))
+            .unwrap()
+    }
+
+    #[test]
+    fn every_option_of_a_profile_counts_unless_the_command_line_has_it() {
+        let profile = [
+            "--test-timeout",
+            "200ms",
+            "--max-concurrency",
+            "1",
+            "--fail-fast",
+            "--opt=1",
+            "--strict",
+            "-q",
+            "-i",
+            "a",
+        ];
+        let from_profile = invocation(&["-i", "b"], &profile);
+        assert_eq!(
+            resolved_test_timeout_ms(from_profile.args.test_timeout),
+            200
+        );
+        assert_eq!(from_profile.args.max_concurrency, Some(1));
+        assert_eq!(from_profile.args.fail_fast, Some(FailFast::Immediate));
+        assert_eq!(from_profile.args.opt, Some(TestOptLevel::O1));
+        assert!(from_profile.args.native_flags.rust.strict && from_profile.is_quiet);
+        assert_eq!(from_profile.profile_include, ["a"]);
+        assert_eq!(from_profile.args.include, ["a", "b"]);
+
+        let command_line = [
+            "--test-timeout=1s",
+            "--fail-fast=off",
+            "--strict",
+            "--opt",
+            "2",
+        ];
+        let overridden = invocation(&command_line, &profile);
+        assert_eq!(resolved_test_timeout_ms(overridden.args.test_timeout), 1000);
+        assert_eq!(overridden.args.max_concurrency, Some(1));
+        assert_eq!(overridden.args.fail_fast, Some(FailFast::Off));
+        assert_eq!(overridden.args.opt, Some(TestOptLevel::O2));
     }
 
     #[test]
@@ -2806,36 +1578,20 @@ args = ["--color", "never", "--log", "warn"]
             invocation.output.color,
             Some(crate::output::ColorChoice::Always)
         );
-        assert_eq!(invocation.logs, LogFilter::Debug);
+        assert_eq!(invocation.args.log, LogFilter::Debug);
     }
 
     #[test]
     fn native_test_driver_wires_filters_without_replace() {
-        let framing = NativeTestFraming::fresh();
-        let invocation = TestInvocation {
-            package: None,
-            recipe: None,
-            native_flags: crate::pack_command::NativeBuildFlags::default(),
-            opt: None,
-            list: false,
-            fail_fast: FailFast::Immediate,
-            profile_include: vec!["root::suite::*".to_string()],
-            profile_exclude: vec!["slow".to_string()],
-            cli_include: vec!["fast".to_string()],
-            cli_exclude: vec![],
-            output: crate::output::OutputArgs::default(),
-            logs: LogFilter::Info,
-        };
-
-        let src = render_native_test_driver(
-            NATIVE_TEST_DRIVER_FN,
-            &framing,
-            &invocation,
-            4,
-            30_000,
-            FailFast::Immediate,
+        let invocation = invocation(
+            &["--fail-fast", "-i", "fast"],
+            &["-i", "root::suite::*", "-x", "slow"],
         );
-        assert!(src.contains("\"root::suite::*\""), "{src}");
+        let src = render_driver(NATIVE_TEST_DRIVER_FN, "MARK", &invocation, false);
+        assert!(
+            src.contains(r#"(["root::suite::*"], ["slow"], ["fast"], [], "#),
+            "{src}"
+        );
         assert!(src.contains("\"immediate\""), "{src}");
         assert!(
             !src.contains("replace"),
@@ -2845,40 +1601,41 @@ args = ["--color", "never", "--log", "warn"]
 
     #[test]
     fn native_test_framing_parses_report_and_ignores_unstructured_stdout() {
-        let framing = NativeTestFraming::fresh();
-        let r = &framing.record_sep;
-        let f = &framing.field_sep;
-        let stdout = format!(
-            "unstructured print: {{\"hello\": \"world\"}}\n\
-             {}{r}S{f}fail{f}1{f}1{f}0{f}2{f}true{r}P{f}root::a{f}5{r}F{f}root::b{f}12{r}M{f}line1\n\"quoted\"\tline2{r}{}",
-            framing.begin_tag, framing.end_tag
+        let report = serde_json::json!({
+            "outcome": "fail", "passed": 1, "failed": 1, "tolerated": 0, "total": 2,
+            "passed_names": ["root::a"], "failed_names": ["root::b"], "tolerated_names": [],
+            "passed_ms": [5], "failed_ms": [12], "tolerated_ms": [],
+            "messages": ["line1\n\"quoted\"\tline2"],
+            "skipped_names": [], "skipped_names_known": true,
+        });
+        let stdout = format!("{{\"hello\": \"world\"}}\nno line endMARK{report}MARK\nmore\n");
+        let frames = read_frames(stdout.as_bytes(), "MARK").unwrap();
+        let [frame] = frames.as_slice() else {
+            panic!("one frame: {frames:?}")
+        };
+        let (exit, report) = read_results(frame, &invocation(&[], &[])).unwrap();
+        assert_eq!(exit, ExitCode::Failure);
+        let results: Vec<_> = report
+            .tests
+            .iter()
+            .map(|test| (test.id.as_str(), test.status, test.duration_ms))
+            .collect();
+        assert_eq!(
+            results,
+            [
+                ("root::a", Some(TestStatus::Pass), Some(5)),
+                ("root::b", Some(TestStatus::Fail), Some(12)),
+            ]
         );
-        let payload = framing.extract_payload(&stdout).expect("framed payload");
-        let flat = parse_native_flat_report_payload(payload, &framing).unwrap();
-        assert_eq!(flat.outcome, "fail");
-        assert_eq!(flat.passed, 1);
-        assert_eq!(flat.failed, 1);
-        assert_eq!(flat.total, 2);
-        assert_eq!(flat.passed_names, vec!["root::a"]);
-        assert_eq!(flat.passed_ms, vec![5]);
-        assert_eq!(flat.failed_names, vec!["root::b"]);
-        assert_eq!(flat.failed_ms, vec![12]);
-        assert_eq!(flat.messages, vec!["line1\n\"quoted\"\tline2"]);
+        let summary = report.summary.unwrap();
+        assert_eq!((summary.passed, summary.failed, summary.total), (1, 1, 2));
+        assert_eq!(summary.messages, ["line1\n\"quoted\"\tline2"]);
 
-        let mut cursor = std::io::Cursor::new(stdout.as_bytes());
-        let streamed = framing.read_payload_from(&mut cursor).unwrap().unwrap();
-        assert_eq!(streamed, payload);
-
-        assert!(framing.extract_payload("panicked before report").is_none());
-        let mut bad_cursor = std::io::Cursor::new(b"panicked before report\n".as_slice());
-        assert!(
-            framing
-                .read_payload_from(&mut bad_cursor)
-                .unwrap()
-                .is_none()
-        );
-        let mut crashed = TestReport::default();
-        record_runner_crash(&mut crashed, "runner crashed".to_string());
+        for crashed in ["panicked before report\n", "MARK{\"outcome\":\"pa"] {
+            assert!(read_frames(crashed.as_bytes(), "MARK").unwrap().is_empty());
+        }
+        let (exit, crashed) = runner_crash("runner crashed".to_string());
+        assert_eq!(exit, ExitCode::Failure);
         let summary = crashed.summary.expect("crash summary");
         assert_eq!(summary.outcome, "fail");
         assert_eq!(summary.failed, 1);
@@ -2887,54 +1644,39 @@ args = ["--color", "never", "--log", "warn"]
 
     #[test]
     fn synthetic_test_driver_fn_name_avoids_user_collisions() {
-        let clean = vec![(
-            PathBuf::from("main.baml"),
-            "function main() -> int { 1 }".into(),
-        )];
-        assert_eq!(synthetic_test_driver_fn_name(&clean), NATIVE_TEST_DRIVER_FN);
-
-        let colliding = vec![(
-            PathBuf::from("main.baml"),
-            "function __baml_native_test_driver__() -> int { 1 }\n\
-             function __baml_native_test_driver__1() -> int { 2 }"
-                .into(),
-        )];
+        let name = |source: &str| free_name(NATIVE_TEST_DRIVER_FN, |name| source.contains(name));
+        assert_eq!(name("function main() -> int { 1 }"), NATIVE_TEST_DRIVER_FN);
         assert_eq!(
-            synthetic_test_driver_fn_name(&colliding),
+            name(
+                "function __baml_native_test_driver__() -> int { 1 }\n\
+                 function __baml_native_test_driver__1() -> int { 2 }"
+            ),
             format!("{NATIVE_TEST_DRIVER_FN}2")
         );
     }
 
     #[test]
     fn native_test_multi_framing_parses_multiple_packages_and_early_stop() {
-        let f0 = NativeTestFraming::fresh();
-        let f1 = NativeTestFraming::fresh();
-        let f2 = NativeTestFraming::fresh();
-        let stream = format!(
-            "noise before\n{}payload_0\nline2{}between{}payload_1{}trailing\n",
-            f0.begin_tag, f0.end_tag, f1.begin_tag, f1.end_tag
-        );
-        let mut cursor = std::io::Cursor::new(stream.as_bytes());
-        let got = NativeTestFraming::read_multi_payloads_from(&[f0, f1, f2], &mut cursor).unwrap();
-        assert_eq!(
-            got,
-            vec![
-                Some("payload_0\nline2".to_string()),
-                Some("payload_1".to_string()),
-                None,
-            ]
-        );
+        let stream = "noise before\nMARK0MARK\nbetween\nxMARK1MARKtrailing\nMARKunfinished";
+        assert_eq!(read_frames(stream.as_bytes(), "MARK").unwrap(), ["0", "1"]);
     }
 
     #[test]
     fn workspace_native_harness_wires_packages_and_immediate_fail_fast() {
-        let src = render_workspace_native_harness(&[
-            ("__baml_ws_pkg_0", "__baml_native_test_driver__", true),
-            ("__baml_ws_pkg_1", "__baml_native_test_driver__", false),
+        let (_db, root) = crate::project_load::workspace_db(std::path::Path::new("/project"));
+        let entry = |package: &str, is_immediate| Entry {
+            root,
+            package: package.to_owned(),
+            driver: NATIVE_TEST_DRIVER_FN.to_owned(),
+            is_immediate,
+        };
+        let src = render_shared_driver(&[
+            entry("__baml_ws_pkg_0", true),
+            entry("__baml_ws_pkg_1", false),
         ]);
         assert!(src.contains("function __baml_workspace_test_driver__() -> string"));
         assert!(src.contains("__baml_ws_pkg_0.__baml_native_test_driver__()"));
-        assert!(src.contains("if (__r_0.1) { return __parts.join(\"\\n\"); }"));
+        assert!(src.contains("if (__r_0.1) { return \"\"; }"));
         assert!(src.contains("__baml_ws_pkg_1.__baml_native_test_driver__()"));
         assert!(!src.contains("if (__r_1.1)"));
     }
@@ -2969,5 +1711,15 @@ args = ["--color", "never", "--log", "warn"]
             "// Package.root()\nfunction f() -> int { 1 }"
         ));
         assert!(!source_mentions_reflection_api("let x = my_package.foo();"));
+        // A quote in a template string opens nothing, and its interpolations are code.
+        assert!(source_mentions_reflection_api(
+            "let q = `\"`; let p = reflect.Package.root();"
+        ));
+        assert!(source_mentions_reflection_api(
+            "let q = `${reflect.Package.root().name}`;"
+        ));
+        assert!(!source_mentions_reflection_api(
+            "let q = `reflect.Package.root()`;"
+        ));
     }
 }

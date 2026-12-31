@@ -114,10 +114,19 @@ pub struct PackageArg {
     pub package: Option<String>,
 }
 
+/// What to do about a dependency that can't be used, and about a broken
+/// manifest of a package that is in no workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Loading {
+    /// Refuse to go on.
+    Strict,
+    /// Go on without it, for commands that only look at the code.
+    Lenient,
+}
+
 #[derive(Clone)]
 pub(crate) struct Selected {
     root: PathBuf,
-    workspace: Option<PathBuf>,
     packages: Rc<Packages<'static>>,
 }
 
@@ -135,7 +144,6 @@ impl Selected {
         packages.load(root);
         Self {
             root: root.to_path_buf(),
-            workspace: None,
             packages: Rc::new(packages),
         }
     }
@@ -155,19 +163,21 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    pub(crate) fn find(from: Option<&Path>) -> Result<Option<Self>> {
-        Self::look(from, false)
-    }
-
-    fn look(from: Option<&Path>, lenient: bool) -> Result<Option<Self>> {
+    pub(crate) fn find(from: Option<&Path>, loading: Loading) -> Result<Option<Self>> {
         let (start, location) = locate(from)?;
         let scope = match (&location.workspace, &location.package) {
-            (Some(top), here) => Self::workspace(top.clone(), here.clone(), lenient)?,
-            (None, Some(root)) => Self {
-                workspace: None,
-                packages: vec![Selected::alone(root).sound()?],
-                here: Some(root.clone()),
-            },
+            (Some(top), here) => Self::workspace(top.clone(), here.clone(), loading)?,
+            (None, Some(root)) => {
+                let mut package = Selected::alone(root);
+                if loading == Loading::Strict || !project_source_root(root).is_dir() {
+                    package = package.sound()?;
+                }
+                Self {
+                    workspace: None,
+                    packages: vec![package],
+                    here: Some(root.clone()),
+                }
+            }
             (None, None) => return Ok(None),
         };
         if from.is_some() {
@@ -176,7 +186,14 @@ impl Scope {
         Ok(Some(scope))
     }
 
-    fn workspace(top: PathBuf, here: Option<PathBuf>, lenient: bool) -> Result<Self> {
+    pub(crate) fn open(from: Option<&Path>, loading: Loading) -> Result<Self> {
+        match Self::find(from, loading)? {
+            Some(scope) => Ok(scope),
+            None => Err(not_in_a_project(from)?),
+        }
+    }
+
+    fn workspace(top: PathBuf, here: Option<PathBuf>, loading: Loading) -> Result<Self> {
         let mut packages = Packages::new(&NativeFiles);
         let loaded = packages.load_workspace(&top);
         for warning in packages.unknown_workspace_fields(&top) {
@@ -186,7 +203,7 @@ impl Scope {
             crate::reporter::print_warning_once(warning);
         }
         let mut problems = loaded.problems;
-        if !lenient {
+        if loading == Loading::Strict {
             problems.extend(loaded.dependency_problems);
         }
         // Finding packages skips ignored files; a command run in an ignored
@@ -203,7 +220,6 @@ impl Scope {
         let packages = Rc::new(packages);
         let select = |root| Selected {
             root,
-            workspace: Some(top.clone()),
             packages: Rc::clone(&packages),
         };
         Ok(Self {
@@ -213,44 +229,14 @@ impl Scope {
         })
     }
 
-    pub(crate) fn open(from: Option<&Path>) -> Result<Self> {
-        if let Some(scope) = Self::find(from)? {
-            return Ok(scope);
-        }
-        Err(not_in_a_project(from)?)
-    }
-
-    pub(crate) fn open_lenient(from: Option<&Path>) -> Result<Self> {
-        let (start, location) = locate(from)?;
-        if location.workspace.is_none()
-            && let Some(root) = location.package.as_ref()
-        {
-            if from.is_some() {
-                refuse_unread_files(&start, &location)?;
-            }
-            let package = Selected::alone(root);
-            if !project_source_root(root).is_dir() {
-                return Err(Problems(package.problems.clone()).into());
-            }
-            return Ok(Self {
-                workspace: None,
-                packages: vec![package],
-                here: Some(root.clone()),
-            });
-        }
-        if let Some(scope) = Self::look(from, true)? {
-            return Ok(scope);
-        }
-        Err(not_in_a_project(from)?)
-    }
-
+    /// The package called `name`, which has to be in order.
     fn take(&mut self, name: &str) -> Result<Selected> {
         match self
             .packages
             .iter()
             .position(|package| package.name == name)
         {
-            Some(index) => Ok(self.packages.remove(index)),
+            Some(index) => self.packages.remove(index).sound(),
             None => crate::usage_bail!(
                 "there is no package called `{name}` here. {}",
                 self.available()
@@ -444,11 +430,6 @@ pub(crate) fn find_project_root_from(from: Option<&Path>) -> Result<Option<PathB
     Ok((packages.len() == 1).then(|| packages.remove(0)))
 }
 
-pub(crate) fn is_in_project(from: Option<&Path>) -> Result<bool> {
-    let (_, location) = locate(from)?;
-    Ok(location.package.is_some() || location.workspace.is_some())
-}
-
 pub(crate) fn baml_home(root: &Path) -> PathBuf {
     baml_db::project_resolution::find_baml_home(root).unwrap_or_else(|| root.to_path_buf())
 }
@@ -458,7 +439,7 @@ pub(crate) fn one_project_root(from: Option<&Path>, command: &str) -> Result<Opt
     if location.package.is_some() || location.workspace.is_none() {
         return find_project_root_from(from);
     }
-    let package = Scope::open(from)?.one(None, command)?;
+    let package = Scope::open(from, Loading::Strict)?.one(None, command)?;
     Ok(Some(package.root.clone()))
 }
 
@@ -473,7 +454,8 @@ pub(crate) struct ResolvedPackage {
     pub dep_edges: Vec<DepEdge>,
 }
 
-type SourceCache = HashMap<PathBuf, Arc<[(PathBuf, String)]>>;
+/// The sources read so far, by the resolved folder of their package.
+pub(crate) type SourceCache = HashMap<PathBuf, Arc<[(PathBuf, String)]>>;
 
 impl ResolvedPackage {
     fn read(
@@ -502,7 +484,6 @@ impl ResolvedPackage {
 #[derive(Clone, Default)]
 pub(crate) struct ResolvedProject {
     pub package: ResolvedPackage,
-    pub workspace: Option<PathBuf>,
     pub dependencies: Vec<ResolvedPackage>,
 }
 
@@ -517,11 +498,19 @@ impl ResolvedProject {
             ..Self::default()
         }
     }
+
+    /// Whether neither the package nor anything it uses has any code.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.dependencies
+            .iter()
+            .chain([&self.package])
+            .all(|package| package.files.is_empty())
+    }
 }
 
 struct Walk<'a, 'c> {
     packages: &'a Packages<'static>,
-    lenient: bool,
+    loading: Loading,
     done: Vec<ResolvedPackage>,
     stack: Vec<(PathBuf, &'a str)>,
     source_cache: &'c mut SourceCache,
@@ -537,7 +526,7 @@ impl<'a> Walk<'a, '_> {
             };
             match target {
                 Ok(target) => edges.push((dependency.key.clone(), target)),
-                Err(_) if self.lenient => {}
+                Err(_) if self.loading == Loading::Lenient => {}
                 Err(error) => return Err(error),
             }
         }
@@ -593,44 +582,24 @@ fn read_sources(root: &Path) -> Result<Vec<(PathBuf, String)>> {
         .collect()
 }
 
-pub(crate) fn resolve_package(package: &Selected) -> Result<ResolvedProject> {
-    // Unknown keys are advisory, not fatal: a typo (`[scriptz]`,
-    // `nmae = ...`) warns rather than silently no-ops, but a
-    // forward-compatible manifest still loads.
-    for warning in manifest::unknown_field_warnings(&package.manifest) {
-        crate::reporter::print_warning_once(warning);
-    }
-    let resolved = read_package(package, false)?;
-    for used in resolved.dependencies.iter().chain([&resolved.package]) {
-        if let Some(warning) = workspace::ignored_sources(&NativeFiles, &used.root) {
+/// Reads `selected` and everything it depends on into memory, except for what is
+/// in `source_cache` already.
+pub(crate) fn resolve_package(
+    selected: &Selected,
+    loading: Loading,
+    source_cache: &mut SourceCache,
+) -> Result<ResolvedProject> {
+    if loading == Loading::Strict {
+        // Unknown keys are advisory, not fatal: a typo (`[scriptz]`,
+        // `nmae = ...`) warns rather than silently no-ops, but a
+        // forward-compatible manifest still loads.
+        for warning in manifest::unknown_field_warnings(&selected.manifest) {
             crate::reporter::print_warning_once(warning);
         }
     }
-    Ok(resolved)
-}
-
-pub(crate) fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
-    let mut source_cache = SourceCache::new();
-    read_package_with_cache(selected, lenient, &mut source_cache)
-}
-
-pub(crate) fn read_packages_lenient(selected: &[Selected]) -> Result<Vec<ResolvedProject>> {
-    let mut source_cache = SourceCache::new();
-    let mut resolved = Vec::with_capacity(selected.len());
-    for pkg in selected {
-        resolved.push(read_package_with_cache(pkg, true, &mut source_cache)?);
-    }
-    Ok(resolved)
-}
-
-fn read_package_with_cache(
-    selected: &Selected,
-    lenient: bool,
-    source_cache: &mut SourceCache,
-) -> Result<ResolvedProject> {
     let mut walk = Walk {
         packages: &selected.packages,
-        lenient,
+        loading,
         done: Vec::new(),
         stack: vec![(canonicalize_lossy(&selected.root), &selected.name)],
         source_cache,
@@ -645,9 +614,15 @@ fn read_package_with_cache(
     for package in &mut packages {
         leave_to_inner_packages(&package.root, &mut package.files, &roots);
     }
+    if loading == Loading::Strict {
+        for package in &packages {
+            if let Some(warning) = workspace::ignored_sources(&NativeFiles, &package.root) {
+                crate::reporter::print_warning_once(warning);
+            }
+        }
+    }
     Ok(ResolvedProject {
         package: packages.pop().expect("the package itself is last"),
-        workspace: selected.workspace.clone(),
         dependencies: packages,
     })
 }
@@ -675,32 +650,6 @@ fn leave_to_inner_packages(root: &Path, files: &mut Arc<[(PathBuf, String)]>, ro
         .cloned()
         .collect::<Vec<_>>()
         .into();
-}
-
-pub(crate) fn resolve_leniently(
-    from: Option<&Path>,
-    name: Option<&str>,
-    command: &str,
-) -> Result<Option<ResolvedProject>> {
-    let (start, location) = locate(from)?;
-    let package = match (&location.workspace, &location.package, name) {
-        (None, Some(root), None) => {
-            if from.is_some() {
-                refuse_unread_files(&start, &location)?;
-            }
-            let package = Selected::alone(root);
-            if !project_source_root(root).is_dir() {
-                return Err(Problems(package.problems.clone()).into());
-            }
-            package
-        }
-        _ => match Scope::look(from, true)? {
-            Some(scope) => scope.one(name, command)?,
-            None if name.is_some() => return Err(not_in_a_project(from)?),
-            None => return Ok(None),
-        },
-    };
-    read_package(&package, true).map(Some)
 }
 
 pub(crate) fn workspace_db(root: &Path) -> (ProjectDatabase, SourceRoot) {
@@ -794,18 +743,29 @@ pub(crate) fn build_db_from_packages(
     Ok((db, workspaces))
 }
 
-pub(crate) fn one_project_dir(
-    from: Option<&Path>,
-    name: Option<&str>,
-    command: &str,
-) -> Result<Option<PathBuf>> {
-    if name.is_none() {
-        let (_, location) = locate(from)?;
-        if location.package.is_some() || location.workspace.is_none() {
-            return Ok(from.map(Path::to_path_buf));
+/// What `run` and `build` compile.
+pub(crate) enum Source {
+    File(PathBuf),
+    Package(Selected),
+}
+
+impl Source {
+    /// `file`, else the package `command` acts on (see [`Scope::one`]). `None` in
+    /// no project.
+    pub(crate) fn find(
+        file: Option<&Path>,
+        project_dir: Option<&Path>,
+        name: Option<&str>,
+        command: &str,
+    ) -> Result<Option<Self>> {
+        if let Some(file) = file {
+            return Ok(Some(Self::File(file.to_path_buf())));
         }
+        let Some(scope) = Scope::find(project_dir, Loading::Strict)? else {
+            return Ok(None);
+        };
+        scope.one(name, command).map(Self::Package).map(Some)
     }
-    Ok(Some(Scope::open(from)?.one(name, command)?.root.clone()))
 }
 
 #[cfg(test)]
@@ -1443,10 +1403,12 @@ mod workspace_tests {
         }
 
         fn many(&self, from: &str, names: &[&str], workspace: bool) -> Result<Vec<String>> {
-            let packages = Scope::open(Some(&self.root().join(from)))?.many(&PackagesArgs {
-                packages: names.iter().map(ToString::to_string).collect(),
-                workspace,
-            })?;
+            let packages = Scope::open(Some(&self.root().join(from)), Loading::Strict)?.many(
+                &PackagesArgs {
+                    packages: names.iter().map(ToString::to_string).collect(),
+                    workspace,
+                },
+            )?;
             Ok(packages
                 .iter()
                 .map(|package| package.name.clone())
@@ -1454,7 +1416,7 @@ mod workspace_tests {
         }
 
         fn one(&self, from: &str, name: Option<&str>, command: &str) -> Result<String> {
-            let scope = Scope::open(Some(&self.root().join(from)))?;
+            let scope = Scope::open(Some(&self.root().join(from)), Loading::Strict)?;
             Ok(scope.one(name, command)?.name.clone())
         }
     }
@@ -1497,7 +1459,7 @@ mod workspace_tests {
         std::os::unix::fs::symlink(project.root(), &top).unwrap();
         let load = |folder: &str| {
             let package = Selected::alone(&top.join(folder)).sound().unwrap();
-            resolve_package(&package)
+            resolve_package(&package, Loading::Strict, &mut SourceCache::new())
         };
         let packages = [
             load("apps/app").unwrap(),
@@ -1699,12 +1661,14 @@ mod workspace_tests {
     #[test]
     fn selected_packages_share_one_database() {
         let project = Project::workspace();
-        let packages: Vec<_> = Scope::open(Some(&project.root()))
+        let packages: Vec<_> = Scope::open(Some(&project.root()), Loading::Strict)
             .unwrap()
             .many(&PackagesArgs::default())
             .unwrap()
             .into_iter()
-            .map(|package| resolve_package(&package).unwrap())
+            .map(|package| {
+                resolve_package(&package, Loading::Strict, &mut SourceCache::new()).unwrap()
+            })
             .collect();
         let (db, roots) = build_db_from_packages(&packages).unwrap();
         let kinds: Vec<_> = roots.iter().map(|root| root.kind(&db)).collect();

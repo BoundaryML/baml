@@ -36,11 +36,6 @@ Arguments:
   [NAME]
           Symbol, namespace, package, or keyword. Omit to list project symbols
 
-Compiler options:
-  -F, --features <FEATURES>
-          Enable compiler features; repeatable or comma-separated [possible values: beta,
-          display_all_warnings]
-
 Package options:
   -p, --package <NAME>
           Act on this package of the workspace, by its `name`.

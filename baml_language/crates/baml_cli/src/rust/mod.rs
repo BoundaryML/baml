@@ -117,14 +117,6 @@ pub struct RustOptions {
 }
 
 impl RustOptions {
-    pub(crate) fn or(self, other: Self) -> Self {
-        Self {
-            strict: self.strict || other.strict,
-            locked: self.locked || other.locked,
-            offline: self.offline || other.offline,
-        }
-    }
-
     pub(crate) fn require(self, needed: &str, has_needed: bool) -> Result<()> {
         let given = [
             ("--strict", self.strict),

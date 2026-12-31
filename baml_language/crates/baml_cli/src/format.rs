@@ -325,7 +325,7 @@ fn discover_project_files(
     from: Option<&Path>,
     chosen: &PackagesArgs,
 ) -> Result<Option<Vec<PathBuf>>> {
-    let Some(scope) = Scope::find(from)? else {
+    let Some(scope) = Scope::find(from, crate::project_load::Loading::Strict)? else {
         if chosen.is_explicit() {
             return Err(not_in_a_project(from)?);
         }

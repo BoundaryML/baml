@@ -3,7 +3,6 @@
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     str::FromStr,
 };
 
@@ -14,6 +13,7 @@ use baml_mir_linker::LinkedMirProgram;
 use clap::ValueEnum;
 
 use crate::{
+    launch::Runnable,
     native_build::{NativeBuildProfile, Program, function_roots},
     pack_command::NativeBuildFlags,
     reporter::Reporter,
@@ -649,22 +649,23 @@ fn render_starter_wrangler_jsonc(worker_name: &str) -> String {
     )
 }
 
-pub(crate) struct TempWorkersRun {
-    _temp_dir: tempfile::TempDir,
-    pub(crate) runner_mjs: PathBuf,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_cloudflare_workers_runner(
     prefix: &str,
     program: &Program<'_>,
-    target_display_name: &str,
-    request_body: &serde_json::Value,
+    args: &[String],
     guest_argv: Option<&[String]>,
     output_format_json: bool,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
-) -> Result<TempWorkersRun> {
+) -> Result<Runnable> {
+    let Some(PackMode::Single { func, .. }) = &program.entry else {
+        anyhow::bail!("a worker runs one function");
+    };
+    let (package, function) = program.linked.func(*func);
+    let target_display_name =
+        &baml_wasm::format_func_display_name(&program.linked, *package, &function.key);
+    let request_body = parse_worker_cli_args(&program.linked, *func, args)?;
     let temp_dir = tempfile::Builder::new()
         .prefix(prefix)
         .tempdir()
@@ -699,7 +700,7 @@ pub(crate) fn compile_temp_cloudflare_workers_runner(
         )?;
     }
 
-    let body_json = serde_json::to_string(request_body).expect("json");
+    let body_json = serde_json::to_string(&request_body).expect("json");
     let body_json_str = serde_json::to_string(&body_json).expect("json string");
     let fn_json = serde_json::to_string(target_display_name).expect("json");
     let wasm_filename = built
@@ -935,59 +936,11 @@ if (response.status >= 400) {{
         ),
     )?;
 
-    Ok(TempWorkersRun {
-        _temp_dir: temp_dir,
-        runner_mjs,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_cloudflare_workers_recipe(
-    program: &Program<'_>,
-    target_display_name: &str,
-    target_func_id: baml_bcu::FuncId,
-    child_args: &[String],
-    guest_argv: &[String],
-    output_format_json: bool,
-    native_flags: &NativeBuildFlags,
-    reporter: &Reporter,
-) -> Result<crate::ExitCode> {
-    let request_body = parse_worker_cli_args(&program.linked, target_func_id, child_args)?;
-    let runner = compile_temp_cloudflare_workers_runner(
-        "baml-run-cf-worker-",
-        program,
-        target_display_name,
-        &request_body,
-        Some(guest_argv),
-        output_format_json,
-        native_flags,
-        reporter,
-    )?;
-
-    let status = Command::new("node")
-        .args(["--experimental-vm-modules", "--no-warnings"])
-        .arg(&runner.runner_mjs)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .with_context(|| {
-            format!(
-                "failed to execute `node --experimental-vm-modules {}` (ensure Node.js 22+ is installed on PATH)",
-                runner.runner_mjs.display()
-            )
-        })?;
-
-    drop(runner);
-    if status.success() {
-        return Ok(crate::ExitCode::Success);
-    }
-    match status.code() {
-        Some(1) => Ok(crate::ExitCode::Failure),
-        Some(2) => Ok(crate::ExitCode::Usage),
-        Some(code) => std::process::exit(code),
-        None => Ok(crate::ExitCode::Failure),
-    }
+    Ok(Runnable::node(
+        temp_dir,
+        &["--experimental-vm-modules", "--no-warnings"],
+        &runner_mjs,
+    ))
 }
 
 /// Converts the arguments after `baml run --recipe cloudflare-workers <target> --`

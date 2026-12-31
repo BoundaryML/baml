@@ -2344,14 +2344,7 @@ function get_public_key() -> (AccountRecord as PublicIdentity).Key {
     let output = run_baml_cli(
         built,
         tmp.path(),
-        &[
-            "run",
-            "get_public_key",
-            "--project-dir",
-            ".",
-            "--features",
-            "beta",
-        ],
+        &["run", "get_public_key", "--project-dir", "."],
     );
 
     assert!(
@@ -2433,11 +2426,7 @@ function read_item<T extends BoxLike>(box: T) -> T.Item {
 "#,
     );
 
-    let output = run_baml_cli(
-        built,
-        tmp.path(),
-        &["run", "--list", "--project-dir", ".", "--features", "beta"],
-    );
+    let output = run_baml_cli(built, tmp.path(), &["run", "--list", "--project-dir", "."]);
 
     assert!(
         output.status.success(),
@@ -2480,8 +2469,6 @@ function read_item<T extends BoxLike>(box: T) -> T.Item {
             "json",
             "--project-dir",
             ".",
-            "--features",
-            "beta",
         ],
     );
     assert!(
@@ -2561,6 +2548,67 @@ fn run_expr_without_baml_toml_picks_up_baml_src_context() {
         stdout.contains("42"),
         "Expected the result `42`, got:\n{stdout}"
     );
+}
+
+/// A name means the same in `-e` as in the project's code, also where the project
+/// has an item called like a package of the standard library.
+#[test]
+fn run_expr_resolves_names_like_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(
+        tmp.path(),
+        "class log {\n  x: int\n\n  function info(s: string) -> string {\n    \"project \" + s\n  }\n}\n",
+    );
+    let args = ["run", "-e", "log.info(\"x\")", "--project-dir", "."];
+    let output = run_baml_cli(&common::baml_cli(), tmp.path(), &args);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(stdout.trim(), "project x", "{stderr}");
+}
+
+/// Also when nothing in the expression is the name of one of its functions.
+#[test]
+fn run_expr_sees_dependencies_and_what_extends_builtin_types() {
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = tmp.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("baml.workspace.toml", "");
+    write("packages/lib/baml.toml", "[package]\nname = \"lib\"\n");
+    write(
+        "packages/lib/baml_src/main.baml",
+        "function one() -> int {\n  1\n}\n",
+    );
+    write(
+        "packages/app/baml.toml",
+        "[package]\nname = \"app\"\n\n[dependencies]\ntools = { path = \"../lib\" }\n",
+    );
+    write(
+        "packages/app/baml_src/main.baml",
+        "interface Twice {\n  function twice(self) -> int throws never\n}\n\nimplements Twice for int {\n  function twice(self) -> int throws never {\n    self * 2\n  }\n}\n",
+    );
+    for (expression, expected) in [("tools.one()", "1"), ("(4).twice()", "8"), ("1 + 2", "3")] {
+        let args = ["run", "-e", expression, "--project-dir", "packages/app"];
+        let output = run_baml_cli(&common::baml_cli(), tmp.path(), &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{expression}: {stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.trim(), expected, "{expression}: {stderr}");
+    }
+}
+
+#[test]
+fn run_expr_passes_arguments_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let args = ["run", "-e", "baml.sys.argv()", "--", "x", "--y"];
+    let output = run_baml_cli(&common::baml_cli(), tmp.path(), &args);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stdout.trim().ends_with(",\"x\",\"--y\"]"), "{stdout}");
 }
 
 #[test]
@@ -2964,4 +3012,51 @@ fn generate_without_baml_toml_reports_no_generators() {
         stderr.contains("[bridge"),
         "Expected a missing-generator hint, got: {stderr}",
     );
+}
+
+/// `baml run` reports itself like any other command, whatever the program exits
+/// with. The proxy stands in for the network: it only sees that something is
+/// sent.
+#[test]
+fn run_with_the_programs_own_exit_code_still_sends_telemetry() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(
+        tmp.path(),
+        "function main() -> void {\n  baml.sys.exit(7)\n}\n",
+    );
+    let home = tmp.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let output = Command::new(common::baml_cli())
+        .arg("run")
+        .current_dir(tmp.path())
+        // On Windows this removes `HTTPS_PROXY` too, so it comes first.
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("https_proxy")
+        .env_remove("DO_NOT_TRACK")
+        .env("BAML_HOME", &home)
+        .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+        .env(
+            "HTTPS_PROXY",
+            format!("http://{}", proxy.local_addr().unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while proxy.accept().is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the event was not sent"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
