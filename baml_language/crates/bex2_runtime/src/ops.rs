@@ -4132,36 +4132,56 @@ unsafe fn matches_enum_head(val: Value, head: TypeHead) -> bool {
     }
 }
 
+/// Compares a stored type argument with an expected one without normalizing:
+/// `Some(true)` when they are spelled the same, `Some(false)` for two different
+/// primitives, `None` when only `TypeContext::is_subtype` can tell.
 #[inline]
-fn is_primitive_sentinel(sentinels: &bex2_heap::Sentinels, ptr: ThinPtr<TypeObject>) -> bool {
-    ptr == sentinels.null_type
-        || ptr == sentinels.bool_type
-        || ptr == sentinels.int_type
-        || ptr == sentinels.float_type
-        || ptr == sentinels.string_type
-        || ptr == sentinels.uint8array_type
-        || ptr == sentinels.bigint_type
-        || ptr == sentinels.type_type
+fn type_arg_matches(actual: ThinPtr<TypeObject>, expected: &RealizedTy<TypeHead>) -> Option<bool> {
+    const fn is_primitive(ty: &RealizedTy<TypeHead>) -> bool {
+        matches!(
+            ty,
+            RealizedTy::Null
+                | RealizedTy::Bool
+                | RealizedTy::Int
+                | RealizedTy::Float
+                | RealizedTy::String
+                | RealizedTy::Uint8Array
+                | RealizedTy::Bigint
+                | RealizedTy::Type
+        )
+    }
+    let actual = unsafe { &actual.as_ref().ty };
+    if actual == expected {
+        Some(true)
+    } else if is_primitive(actual) && is_primitive(expected) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
-/// Fast O(1) comparison of a runtime `TypeObject` pointer against an expected
-/// `RealizedTy<TypeHead>` using permanent sentinel pointers.
-/// Returns `Some(true)` on exact pointer equality, `Some(false)` on pairwise-disjoint
-/// primitive mismatch, and `None` when canonical `TypeContext::is_subtype` is needed.
-#[inline]
-fn fast_type_ptr_matches_realized(
-    sentinels: &bex2_heap::Sentinels,
-    actual: ThinPtr<TypeObject>,
-    expected: &RealizedTy<TypeHead>,
-) -> Option<bool> {
-    let expected_ptr = sentinel_type_ptr_for_realized(sentinels, expected)?;
-    if actual == expected_ptr {
-        return Some(true);
+/// The `i`-th type argument of a class value (`Instance` or `RustInstance`).
+unsafe fn class_type_arg(val: Value, i: usize) -> Option<ThinPtr<TypeObject>> {
+    let raw = value_as_raw_ptr(val);
+    match unsafe { value_layout(val) }? {
+        ObjectLayout::Instance => {
+            let inst =
+                unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            if i >= usize::from(unsafe { *inst.as_ref().type_args() }) {
+                return None;
+            }
+            crate::reflect::type_val_to_ptr(unsafe {
+                (*instance_slots_ptr(raw).add(i)).get_relaxed()
+            })
+        }
+        ObjectLayout::RustInstance => {
+            let ri = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            unsafe { ri.as_ref() }.slots().get(i).copied()
+        }
+        _ => None,
     }
-    if is_primitive_sentinel(sentinels, actual) && is_primitive_sentinel(sentinels, expected_ptr) {
-        return Some(false);
-    }
-    None
 }
 
 pub(crate) unsafe fn is_type_realized(
@@ -4190,92 +4210,37 @@ pub(crate) unsafe fn is_type_realized(
             if !unsafe { matches_class_head(val, *head) } {
                 return false;
             }
-            let sentinels = w.sentinels();
-            let raw = value_as_raw_ptr(val);
-            match unsafe { value_layout(val) } {
-                Some(ObjectLayout::Instance) => {
-                    let inst = unsafe {
-                        ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                    };
-                    let ta_count = usize::from(unsafe { *inst.as_ref().type_args() });
-                    if ta_count == args.len() {
-                        let slots = unsafe { instance_slots_ptr(raw) };
-                        let mut all_eq = true;
-                        for (i, expected) in args.iter().enumerate() {
-                            let tv = unsafe { (*slots.add(i)).get_relaxed() };
-                            if unsafe { value_layout(tv) } != Some(ObjectLayout::Type) {
-                                all_eq = false;
-                                break;
-                            }
-                            let actual = unsafe {
-                                ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(
-                                    value_as_raw_ptr(tv).cast(),
-                                ))
-                            };
-                            match fast_type_ptr_matches_realized(sentinels, actual, expected) {
-                                Some(true) => {}
-                                Some(false) => return false,
-                                None => all_eq = false,
-                            }
-                        }
-                        if all_eq {
-                            return true;
-                        }
-                    }
+            let mut all_eq = true;
+            for (i, expected) in args.iter().enumerate() {
+                match unsafe { class_type_arg(val, i) }.and_then(|a| type_arg_matches(a, expected))
+                {
+                    Some(true) => {}
+                    Some(false) => return false,
+                    None => all_eq = false,
                 }
-                Some(ObjectLayout::RustInstance) => {
-                    let ri = unsafe {
-                        ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                    };
-                    let slots = unsafe { ri.as_ref() }.slots();
-                    if slots.len() == args.len() {
-                        let mut all_eq = true;
-                        for (&actual, expected) in slots.iter().zip(args.iter()) {
-                            match fast_type_ptr_matches_realized(sentinels, actual, expected) {
-                                Some(true) => {}
-                                Some(false) => return false,
-                                None => all_eq = false,
-                            }
-                        }
-                        if all_eq {
-                            return true;
-                        }
-                    }
-                }
-                _ => {}
             }
-            crate::reflect::value_fits_ty(w, val, ty)
+            all_eq || crate::reflect::value_fits_ty(w, val, ty)
         }
         RealizedTy::List(elem) => {
             if unsafe { value_layout(val) } != Some(ObjectLayout::Array) {
                 return false;
             }
             let arr = value_as_raw_ptr(val).cast::<ArrayObject>();
-            let actual = unsafe { (*arr).ty };
-            if let Some(ans) = fast_type_ptr_matches_realized(w.sentinels(), actual, elem) {
-                return ans;
-            }
-            crate::reflect::value_fits_ty(w, val, ty)
+            type_arg_matches(unsafe { (*arr).ty }, elem)
+                .unwrap_or_else(|| crate::reflect::value_fits_ty(w, val, ty))
         }
         RealizedTy::Map { key, value } => {
             if unsafe { value_layout(val) } != Some(ObjectLayout::Map) {
                 return false;
             }
             let map = value_as_raw_ptr(val).cast::<MapObject>();
-            let sentinels = w.sentinels();
-            let k_res = fast_type_ptr_matches_realized(sentinels, unsafe { (*map).key_ty }, key);
-            if k_res == Some(false) {
-                return false;
+            let k = type_arg_matches(unsafe { (*map).key_ty }, key);
+            let v = type_arg_matches(unsafe { (*map).value_ty }, value);
+            match (k, v) {
+                (Some(false), _) | (_, Some(false)) => false,
+                (Some(true), Some(true)) => true,
+                _ => crate::reflect::value_fits_ty(w, val, ty),
             }
-            let v_res =
-                fast_type_ptr_matches_realized(sentinels, unsafe { (*map).value_ty }, value);
-            if v_res == Some(false) {
-                return false;
-            }
-            if k_res == Some(true) && v_res == Some(true) {
-                return true;
-            }
-            crate::reflect::value_fits_ty(w, val, ty)
         }
         RealizedTy::Enum(head) => unsafe { matches_enum_head(val, *head) },
         RealizedTy::EnumVariant(head, variant_name) => {
@@ -4285,16 +4250,28 @@ pub(crate) unsafe fn is_type_realized(
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
             (unsafe { &*(*ev).name }) == variant_name.as_str()
         }
-        RealizedTy::Literal(baml_type::Literal::Float(expected_str), _) => val
-            .as_float()
-            .zip(expected_str.parse::<f64>().ok())
-            .is_some_and(|(actual, expected)| actual == expected),
+        RealizedTy::Literal(lit, _) => match lit {
+            baml_type::Literal::Int(n) => val.as_int() == Some(*n),
+            baml_type::Literal::Bool(b) => val.as_boolean() == Some(*b),
+            baml_type::Literal::Float(text) => val
+                .as_float()
+                .zip(text.parse::<f64>().ok())
+                .is_some_and(|(actual, expected)| actual == expected),
+            baml_type::Literal::String(s) => (unsafe { read_str(val) }) == Some(s.as_str()),
+            baml_type::Literal::Bigint(n) => {
+                (unsafe { value_layout(val) }) == Some(ObjectLayout::BigInt)
+                    && unsafe { bigint_to_num(val) } == *n
+            }
+        },
+        // A value's own type is never a union, so it fits one exactly when it
+        // fits a member.
+        RealizedTy::Union(members) => members
+            .iter()
+            .any(|m| unsafe { is_type_realized(w, val, m) }),
         RealizedTy::Interface(..)
         | RealizedTy::Tuple(_)
         | RealizedTy::Function { .. }
         | RealizedTy::Future(..)
-        | RealizedTy::Union(_)
-        | RealizedTy::Literal(..)
         | RealizedTy::TypeAlias(_) => crate::reflect::value_fits_ty(w, val, ty),
     }
 }
