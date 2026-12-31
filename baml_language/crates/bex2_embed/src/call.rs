@@ -108,7 +108,6 @@ pub struct Engine {
     id: u64,
     runtime: Arc<Runtime>,
     scheduler: Arc<Scheduler>,
-    sysops: HostSysops,
     shutdown_started: AtomicBool,
 }
 
@@ -158,18 +157,12 @@ impl Engine {
             id: NEXT_ENGINE_ID.fetch_add(1, Ordering::Relaxed),
             runtime,
             scheduler,
-            sysops: tables.sysops,
             shutdown_started: AtomicBool::new(false),
         }))
     }
 
     pub(crate) const fn id(&self) -> u64 {
         self.id
-    }
-
-    #[must_use]
-    pub const fn sysops(&self) -> &HostSysops {
-        &self.sysops
     }
 
     pub fn serve(&self) {
