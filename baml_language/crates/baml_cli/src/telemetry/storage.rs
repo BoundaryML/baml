@@ -21,7 +21,7 @@
 #![allow(clippy::print_stderr)] // The first-run notice is a deliberate stderr write.
 
 use std::{
-    io::IsTerminal,
+    io::{self, IsTerminal, Write as _},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
@@ -43,7 +43,8 @@ const CONFIG_FILE_NAME: &str = "telemetry.toml";
 const LEGACY_ID_FILE_NAME: &str = "telemetry_id";
 
 /// Persistent per-user telemetry state. Written as TOML to
-/// `<baml_home>/telemetry.toml`.
+/// `<baml_home>/telemetry.toml`. Every field may be missing: a file holding
+/// only `enabled = false` is an opt-out.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Config {
     /// Schema version. Older CLIs writing the same file must not silently
@@ -64,11 +65,25 @@ pub(crate) struct Config {
     /// Random 32-byte hex string identifying this machine's CLI installs.
     /// Generated on first run; stable across invocations. Sent with every
     /// event. Not tied to identity in any way.
+    #[serde(default)]
     pub anonymous_id: String,
 
     /// Random 16-byte hex string. **Never leaves the machine.** Used only
     /// as a prefix to any value we one-way hash (see [`Telemetry::one_way_hash`]).
+    #[serde(default)]
     pub salt: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            enabled: true,
+            notified_at: 0,
+            anonymous_id: String::new(),
+            salt: String::new(),
+        }
+    }
 }
 
 const fn default_schema_version() -> u32 {
@@ -117,10 +132,8 @@ impl Telemetry {
     }
 
     /// Load (and lazily create) the persistent config, migrating from the
-    /// legacy `telemetry_id` file if present. Never panics; on any I/O
-    /// failure we fall back to an in-memory config so downstream code
-    /// still has a working `anonymous_id` / `salt` for the duration of
-    /// this process.
+    /// legacy `telemetry_id` file if present. Never panics; a config that
+    /// cannot be read or created disables telemetry for this process.
     ///
     /// Prefer [`Telemetry::global`] outside of tests and the flush child —
     /// `load()` neither starts the rotation timer nor dedupes instances.
@@ -164,10 +177,17 @@ impl Telemetry {
     /// success so the caller can echo it (matches Next.js's
     /// `telemetry.setEnabled` return value).
     pub(crate) fn set_enabled(&self, enabled: bool) -> Option<PathBuf> {
-        let mut cfg = self.inner.config.lock().ok()?;
-        cfg.enabled = enabled;
-        write_config(&self.inner.config_path, &cfg).ok()?;
-        Some(self.inner.config_path.clone())
+        let path = &self.inner.config_path;
+        // An explicit choice also replaces a file that cannot be parsed.
+        let saved = update_config(path, &legacy_id_path(), |current| {
+            Ok(Config {
+                enabled,
+                ..current.unwrap_or_default()
+            })
+        })
+        .ok()?;
+        *self.inner.config.lock().ok()? = saved;
+        Some(path.clone())
     }
 
     pub(crate) fn anonymous_id(&self) -> String {
@@ -223,10 +243,20 @@ impl Telemetry {
         }
 
         print_first_run_notice();
+        self.mark_notified();
+    }
 
-        if let Ok(mut cfg) = self.inner.config.lock() {
-            cfg.notified_at = now_ms();
-            let _ = write_config(&self.inner.config_path, &cfg);
+    /// Stamp `notified_at` in the config as it is on disk now, so an opt-out
+    /// saved since this process loaded it is kept, and honored here too.
+    fn mark_notified(&self) {
+        let saved = update_config(&self.inner.config_path, &legacy_id_path(), |current| {
+            Ok(Config {
+                notified_at: now_ms(),
+                ..current?
+            })
+        });
+        if let (Ok(saved), Ok(mut cfg)) = (saved, self.inner.config.lock()) {
+            *cfg = saved;
         }
     }
 
@@ -375,56 +405,84 @@ fn legacy_id_path() -> PathBuf {
     baml_release::baml_home().join(LEGACY_ID_FILE_NAME)
 }
 
-/// Load `telemetry.toml`, migrating from the legacy `telemetry_id` file if
-/// present. On any parse or I/O failure we synthesize a fresh in-memory
-/// config so the CLI never crashes on a corrupted telemetry file.
+/// Load `telemetry.toml`, creating it (or the identity it lacks) if needed.
+/// A file that is there but cannot be read may hold an opt-out, so it is left
+/// alone and telemetry is off.
 ///
 /// Both file paths are parameters so tests can point them into a tempdir
 /// without touching `BAML_HOME`. Production callers pass
 /// `config_path()` / `legacy_id_path()`.
 fn load_or_init_config(path: &Path, legacy_path: &Path) -> Config {
-    if let Ok(contents) = std::fs::read_to_string(path) {
-        if let Ok(cfg) = toml::from_str::<Config>(&contents) {
-            return cfg;
+    let loaded = match read_config(path) {
+        Ok(Some(config))
+            if !config.enabled
+                || !(config.anonymous_id.is_empty() || config.salt.is_empty()) =>
+        {
+            Ok(config)
         }
-    }
-
-    // Fresh install (or unreadable/corrupt file). Try to migrate a legacy
-    // UUID; otherwise mint a new anonymous id.
-    let legacy = std::fs::read_to_string(legacy_path).ok();
-    let anonymous_id = legacy
-        .as_ref()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(random_hex_32);
-
-    let cfg = Config {
-        schema_version: SCHEMA_VERSION,
-        enabled: true,
-        // Deliberately 0: existing installs migrating from `telemetry_id`
-        // should still see the notice on their next invocation. This is
-        // exactly the transparency gap #4018 flagged.
-        notified_at: 0,
-        anonymous_id,
-        salt: random_hex_16(),
+        Ok(_) => update_config(path, legacy_path, |current| current),
+        Err(error) => Err(error),
     };
-
-    let _ = write_config(path, &cfg);
-
-    if legacy.is_some() {
-        let _ = std::fs::remove_file(legacy_path);
-    }
-
-    cfg
+    loaded.unwrap_or_else(|_| Config {
+        enabled: false,
+        ..Config::default()
+    })
 }
 
-fn write_config(path: &Path, config: &Config) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+/// The saved config, or `None` when there is no file. An empty file is an
+/// error: older CLIs truncate the file before they write it.
+fn read_config(path: &Path) -> io::Result<Option<Config>> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if contents.trim().is_empty() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    let serialized = toml::to_string_pretty(config)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(path, serialized)
+    toml::from_str(&contents)
+        .map(Some)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Apply `change` to the config on disk and save the result, minting whatever
+/// identity it lacks. Writers take turns, and readers see the old file or the
+/// new one, never part of one.
+fn update_config(
+    path: &Path,
+    legacy_path: &Path,
+    change: impl FnOnce(io::Result<Config>) -> io::Result<Config>,
+) -> io::Result<Config> {
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::File::create(path.with_extension("lock"))?;
+    lock.lock()?;
+
+    let mut config = change(read_config(path).map(Option::unwrap_or_default))?;
+    let mut adopted_legacy = false;
+    if config.anonymous_id.is_empty() {
+        let legacy = std::fs::read_to_string(legacy_path).unwrap_or_default();
+        adopted_legacy = !legacy.trim().is_empty();
+        config.anonymous_id = if adopted_legacy {
+            legacy.trim().to_owned()
+        } else {
+            random_hex_32()
+        };
+    }
+    if config.salt.is_empty() {
+        config.salt = random_hex_16();
+    }
+
+    let serialized = toml::to_string_pretty(&config).map_err(io::Error::other)?;
+    // Write through a symlink, such as one into a dotfiles repository.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut file = tempfile::NamedTempFile::new_in(target.parent().unwrap_or(dir))?;
+    file.write_all(serialized.as_bytes())?;
+    file.persist(&target)?;
+    if adopted_legacy {
+        let _ = std::fs::remove_file(legacy_path);
+    }
+    Ok(config)
 }
 
 // ── Env-var / helpers ────────────────────────────────────────────────────────
@@ -546,6 +604,102 @@ mod tests {
         );
         assert!(!legacy.exists(), "legacy file should be removed");
         assert!(path.exists(), "new telemetry.toml should exist");
+    }
+
+    /// A file holding only the opt-out is an opt-out, and is left as written.
+    #[test]
+    fn an_opt_out_without_an_identity_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE_NAME);
+        let legacy = dir.path().join(LEGACY_ID_FILE_NAME);
+        std::fs::write(&path, "enabled = false\n").unwrap();
+
+        assert!(!load_or_init_config(&path, &legacy).enabled);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "enabled = false\n"
+        );
+    }
+
+    /// Only what the file lacks is minted.
+    #[test]
+    fn a_missing_salt_does_not_replace_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE_NAME);
+        let legacy = dir.path().join(LEGACY_ID_FILE_NAME);
+        std::fs::write(&path, "anonymous_id = \"abc\"\nnotified_at = 7\n").unwrap();
+
+        let config = load_or_init_config(&path, &legacy);
+        assert_eq!(config.anonymous_id, "abc");
+        assert_eq!(config.notified_at, 7);
+        assert_eq!(config.salt.len(), 32);
+        assert_eq!(load_or_init_config(&path, &legacy).salt, config.salt);
+    }
+
+    /// A file that cannot be parsed may hold an opt-out: telemetry is off and
+    /// the file stays. An empty one is another CLI's write in progress.
+    #[test]
+    fn an_unreadable_config_disables_telemetry_and_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE_NAME);
+        let legacy = dir.path().join(LEGACY_ID_FILE_NAME);
+        for contents in ["", "enabled = false\nsalt = ", "enabled = \"no\"\n"] {
+            std::fs::write(&path, contents).unwrap();
+            assert!(
+                !load_or_init_config(&path, &legacy).enabled,
+                "{contents:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        }
+    }
+
+    /// Commands that start together agree on one identity, and none of them
+    /// undoes an opt-out.
+    #[test]
+    fn concurrent_commands_keep_the_identity_and_the_opt_out() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = &dir.path().join(CONFIG_FILE_NAME);
+            let legacy = &dir.path().join(LEGACY_ID_FILE_NAME);
+            let ids: Vec<String> = std::thread::scope(|scope| {
+                let commands: Vec<_> = (0..6)
+                    .map(|_| {
+                        scope.spawn(move || {
+                            let id = load_or_init_config(path, legacy).anonymous_id;
+                            update_config(path, legacy, |current| {
+                                Ok(Config {
+                                    enabled: false,
+                                    ..current?
+                                })
+                            })
+                            .unwrap();
+                            id
+                        })
+                    })
+                    .collect();
+                commands.into_iter().map(|c| c.join().unwrap()).collect()
+            });
+            let saved = load_or_init_config(path, legacy);
+            assert!(!saved.enabled);
+            assert_eq!(ids, vec![saved.anonymous_id; 6]);
+        }
+    }
+
+    /// An opt-out saved while the first-run notice is on screen survives it.
+    #[test]
+    fn the_notice_does_not_undo_an_opt_out() {
+        let _lock = env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = EnvGuard::set("BAML_HOME", dir.path().to_str().unwrap());
+
+        let showing_notice = Telemetry::load();
+        Telemetry::load().set_enabled(false).unwrap();
+        showing_notice.mark_notified();
+
+        assert!(!showing_notice.is_enabled());
+        let saved = read_config(&config_path()).unwrap().unwrap();
+        assert!(!saved.enabled);
+        assert_ne!(saved.notified_at, 0);
     }
 
     /// `set_enabled(false)` persists to disk. A subsequent `Telemetry::load`
