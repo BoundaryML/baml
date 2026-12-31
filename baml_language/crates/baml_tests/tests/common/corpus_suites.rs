@@ -630,6 +630,7 @@ macro_rules! for_each_corpus_suite {
                     "impl_matching/union_optional_template.baml",
                     "impl_matching/nested_unions.baml",
                     "impl_matching/recursive_alias_equality.baml",
+                    "impl_matching/enum_variant_union.baml",
                     "indirect_calls/indirect_call_optional_and_kwargs.baml",
                     "indirect_calls/indirect_call_many_type_args.baml",
                 ],

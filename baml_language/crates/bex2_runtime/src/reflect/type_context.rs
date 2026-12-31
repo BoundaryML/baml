@@ -1021,7 +1021,7 @@ fn can_pair_up(options: &[Vec<usize>], used: &[bool]) -> bool {
 }
 
 /// Alias-expanding, nominal-opaque [`TypeContext`] for non-re-entrant structural
-/// equivalence inside impl-rule matching (exact twin of `bex_vm::StructuralEquivCtx`).
+/// equivalence inside impl-rule matching.
 #[derive(Clone, Copy)]
 pub(crate) struct StructuralEquivCtx<'a>(pub(crate) RuntimeTypeContext<'a>);
 
@@ -1050,8 +1050,8 @@ impl TypeContext<TypeHead> for StructuralEquivCtx<'_> {
         false
     }
 
-    fn enum_variants(&self, _head: &TypeHead) -> Option<Vec<Name>> {
-        None
+    fn enum_variants(&self, head: &TypeHead) -> Option<Vec<Name>> {
+        self.0.enum_variants(head)
     }
 
     fn associated_type_bound(
