@@ -1723,91 +1723,62 @@ struct TypeImportContext<'a> {
     sdk_import_path: &'a str,
 }
 
-fn add_function_surface_imports(
+impl TypeImportContext<'_> {
+    fn add_package(&self, package: &BaseName, imports: &mut GoImports) {
+        let target = self.packages.get(package);
+        if target.go_name() != self.current_package {
+            imports.add_package(target.go_name(), &target.import_path(self.sdk_import_path));
+        }
+    }
+}
+
+/// Imports what spelling `ty` in Go needs. A union is spelled by the name of
+/// the type `owner` declares for it, so its members add nothing here.
+fn add_type_imports(
     ty: &GoTy,
-    surface_owner_package: &BaseName,
+    owner: &BaseName,
     context: &TypeImportContext<'_>,
     imports: &mut GoImports,
 ) {
     match ty {
-        GoTy::RecursiveAlias(name) => {
-            let target = context.packages.get(name.package());
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-        }
         GoTy::Bigint => imports.add_generator(GeneratorIdent::BigPackage, "math/big"),
         GoTy::Null | GoTy::Media(_) | GoTy::ReflectedType | GoTy::HostValue | GoTy::Prompt(_) => {
             imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
         }
-        GoTy::Future { value } => {
-            imports.add_bamllib();
-            add_function_surface_imports(value, surface_owner_package, context, imports);
+        GoTy::Literal(literal) => {
+            add_type_imports(&literal_surface(literal), owner, context, imports);
         }
-        GoTy::Literal(literal) => add_function_surface_imports(
-            &literal_surface(literal),
-            surface_owner_package,
-            context,
-            imports,
-        ),
-        GoTy::Enum(name)
-        | GoTy::EnumVariant(name, _)
-        | GoTy::Class(name, _)
-        | GoTy::Interface(name, _)
-        | GoTy::Opaque(name, _) => {
-            let target = context.packages.get(name.package());
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-            if let GoTy::Class(_, arguments)
-            | GoTy::Interface(_, arguments)
-            | GoTy::Opaque(_, arguments) = ty
-            {
-                for argument in arguments {
-                    add_function_surface_imports(argument, surface_owner_package, context, imports);
-                }
+        GoTy::RecursiveAlias(name) | GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
+            context.add_package(name.package(), imports);
+        }
+        GoTy::Class(name, arguments)
+        | GoTy::Interface(name, arguments)
+        | GoTy::Opaque(name, arguments) => {
+            context.add_package(name.package(), imports);
+            for argument in arguments {
+                add_type_imports(argument, owner, context, imports);
             }
         }
-        GoTy::List(inner) => {
+        GoTy::List(inner) | GoTy::Future { value: inner } => {
             imports.add_bamllib();
-            add_function_surface_imports(inner, surface_owner_package, context, imports);
+            add_type_imports(inner, owner, context, imports);
         }
-        GoTy::Optional(inner) => {
-            add_function_surface_imports(inner, surface_owner_package, context, imports);
-        }
-        GoTy::FunctionSpec { output } => {
+        GoTy::Optional(inner) => add_type_imports(inner, owner, context, imports),
+        GoTy::FunctionSpec { output: inner } | GoTy::Stream { value: inner } => {
             imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-            add_function_surface_imports(output, surface_owner_package, context, imports);
-        }
-        GoTy::Stream { value } => {
-            imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-            add_function_surface_imports(value, surface_owner_package, context, imports);
+            add_type_imports(inner, owner, context, imports);
         }
         GoTy::Map { key, value } => {
             imports.add_bamllib();
-            add_function_surface_imports(key, surface_owner_package, context, imports);
-            add_function_surface_imports(value, surface_owner_package, context, imports);
+            add_type_imports(key, owner, context, imports);
+            add_type_imports(value, owner, context, imports);
         }
-        GoTy::TypedUnion(_) => {
-            let target = context.packages.get(surface_owner_package);
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-        }
+        GoTy::TypedUnion(_) => context.add_package(owner, imports),
         GoTy::Tuple(key) => {
             imports.add_bamllib();
             if key.slots().len() == 2 {
                 for slot in key.slots() {
-                    add_function_surface_imports(slot, surface_owner_package, context, imports);
+                    add_type_imports(slot, owner, context, imports);
                 }
             }
         }
@@ -1815,7 +1786,7 @@ fn add_function_surface_imports(
             imports.add_generator(GeneratorIdent::ContextPackage, "context");
             imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
             for component in key.component_tys() {
-                add_function_surface_imports(component, surface_owner_package, context, imports);
+                add_type_imports(component, owner, context, imports);
             }
         }
         GoTy::String
@@ -1830,108 +1801,73 @@ fn add_function_surface_imports(
     }
 }
 
-fn add_projected_type_imports(
-    ty: &GoTy,
-    surface_owner_package: &BaseName,
-    context: &TypeImportContext<'_>,
-    imports: &mut GoImports,
-) {
-    match ty {
-        GoTy::Bigint => imports.add_generator(GeneratorIdent::BigPackage, "math/big"),
-        GoTy::Null | GoTy::Media(_) | GoTy::ReflectedType | GoTy::HostValue | GoTy::Prompt(_) => {
-            imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-        }
-        GoTy::Future { value } => {
-            imports.add_bamllib();
-            add_projected_type_imports(value, surface_owner_package, context, imports);
-        }
-        GoTy::Json => {}
-        GoTy::Literal(literal) => {
-            add_projected_type_imports(
-                &literal_surface(literal),
-                surface_owner_package,
-                context,
-                imports,
-            );
-        }
-        GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
-            let target = context.packages.get(name.package());
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-        }
-        GoTy::Class(name, arguments)
-        | GoTy::Interface(name, arguments)
-        | GoTy::Opaque(name, arguments) => {
-            let target = context.packages.get(name.package());
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-            for argument in arguments {
-                add_projected_type_imports(argument, surface_owner_package, context, imports);
-            }
-        }
-        GoTy::List(inner) => {
-            imports.add_bamllib();
-            add_projected_type_imports(inner, surface_owner_package, context, imports);
-        }
-        GoTy::Optional(inner) => {
-            add_projected_type_imports(inner, surface_owner_package, context, imports);
-        }
-        GoTy::FunctionSpec { output } => {
-            imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-            add_projected_type_imports(output, surface_owner_package, context, imports);
-        }
-        GoTy::Stream { value } => {
-            imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-            add_projected_type_imports(value, surface_owner_package, context, imports);
-        }
-        GoTy::Map { key, value } => {
-            imports.add_bamllib();
-            add_projected_type_imports(key, surface_owner_package, context, imports);
-            add_projected_type_imports(value, surface_owner_package, context, imports);
-        }
-        GoTy::TypedUnion(_) => {
-            let target = context.packages.get(surface_owner_package);
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-        }
-        GoTy::Tuple(key) => {
-            imports.add_bamllib();
-            if key.slots().len() == 2 {
-                for slot in key.slots() {
-                    add_projected_type_imports(slot, surface_owner_package, context, imports);
-                }
-            }
-        }
-        GoTy::DynamicUnion { .. } => {}
-        GoTy::RecursiveAlias(name) => {
-            let target = context.packages.get(name.package());
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-        }
-        GoTy::Function(key) => {
-            imports.add_generator(GeneratorIdent::ContextPackage, "context");
-            imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-            for component in key.component_tys() {
-                add_projected_type_imports(component, surface_owner_package, context, imports);
-            }
-        }
-        _ => {}
+#[cfg(test)]
+mod type_import_tests {
+    use baml_sdkgen_types::{CallableParam, CodegenFunctionParamMode};
+
+    use super::*;
+
+    fn models_invoice() -> Name {
+        Name::new(BaseName::new("models"), vec![], BaseName::new("Invoice"))
+    }
+
+    /// The import block for spelling a `ty` that `owner` declares inside the
+    /// `user` package.
+    fn imports(ty: &Ty, owner: &str) -> String {
+        let pool = SymbolPool::default();
+        let interfaces = BTreeSet::from([
+            models_invoice(),
+            Name::new(BaseName::new("shop"), vec![], BaseName::new("Cart")),
+        ]);
+        let packages =
+            GoPackages::for_pool_with_interfaces(&pool, &interfaces, DEFAULT_PACKAGE_NAME);
+        let context = TypeImportContext {
+            current_package: packages.get(&BaseName::new("user")).go_name(),
+            packages: &packages,
+            sdk_import_path: "example.com/sdk",
+        };
+        let projected = GoTypeProjection::new(&pool, usize::MAX).project(ty);
+        let mut imports = GoImports::default();
+        add_type_imports(&projected, &BaseName::new(owner), &context, &mut imports);
+        imports.render()
+    }
+
+    fn invoice_or_bigint() -> Ty {
+        Ty::Union(vec![Ty::Enum(models_invoice()), Ty::Bigint].into()).canonicalize()
+    }
+
+    #[test]
+    fn a_function_type_imports_context_the_runtime_and_its_components() {
+        let callback = Ty::Function {
+            params: vec![CallableParam {
+                name: None,
+                ty: Ty::Bigint,
+                mode: CodegenFunctionParamMode::Required,
+            }]
+            .into(),
+            ret: Box::new(Ty::Enum(models_invoice())),
+            throws: Box::new(Ty::Never),
+        };
+        let needed = "\t\"github.com/boundaryml/baml-go\"\n\t\"math/big\"\n\t\"context\"\n\tmodels \"example.com/sdk/packages/models\"\n";
+        assert_eq!(
+            imports(&callback, "user"),
+            format!("import (\n{needed})\n\n")
+        );
+        assert_eq!(
+            imports(&Ty::List(Box::new(callback)), "user"),
+            format!(
+                "import (\n\t_bamllib \"github.com/boundaryml/baml-go/bamllib\"\n{needed})\n\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_union_imports_the_package_that_declares_it_and_not_its_members() {
+        assert_eq!(imports(&invoice_or_bigint(), "user"), "");
+        assert_eq!(
+            imports(&invoice_or_bigint(), "shop"),
+            "import (\n\tshop \"example.com/sdk/packages/shop\"\n)\n\n"
+        );
     }
 }
 
@@ -3783,7 +3719,7 @@ impl ClassTypeRenderer<'_> {
             packages: self.packages,
             sdk_import_path: self.sdk_import_path,
         };
-        add_projected_type_imports(ty, owner.package(), &import_context, &mut self.imports);
+        add_type_imports(ty, owner.package(), &import_context, &mut self.imports);
         let effective = if optional {
             GoTy::Optional(Box::new(ty.clone()))
         } else {

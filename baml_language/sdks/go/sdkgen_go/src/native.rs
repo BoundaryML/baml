@@ -24,8 +24,8 @@ use baml_sdkgen_types::{ClassCrossing, Name, Symbol, SymbolPool, Ty, describe_na
 
 use crate::{
     BAML_GO_MODULE, BANNER, DynamicDocContext, GeneratedFunction, TypeImportContext, TypeVarScope,
-    add_function_surface_imports, docstring_with_generated_notes, dynamic_union_doc_notes,
-    function_go_type, function_return_go_type, function_returns_only_error, media_go_type,
+    add_type_imports, docstring_with_generated_notes, dynamic_union_doc_notes, function_go_type,
+    function_return_go_type, function_returns_only_error, media_go_type,
     names::{BamlFqn, GoNameKind, GoNames, GoPackageName, GoVisibility},
     packages::GoPackages,
     render_go_doc_comment, render_go_literal_value, render_projected_go_type,
@@ -894,13 +894,17 @@ impl<'a> NativeRenderer<'a> {
         self.imports.add_package(&GoPackageName::new(NATIVE), &path);
     }
 
-    pub(crate) fn go_type(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+    fn add_imports(&mut self, ty: &GoTy, owner: &BaseName) {
         let context = TypeImportContext {
             current_package: &self.current_go,
             packages: self.packages,
             sdk_import_path: self.sdk_import_path,
         };
-        add_function_surface_imports(ty, owner, &context, &mut self.imports);
+        add_type_imports(ty, owner, &context, &mut self.imports);
+    }
+
+    pub(crate) fn go_type(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+        self.add_imports(ty, owner);
         self.add_nested_imports(ty, owner);
         let scope = self.type_scope.clone();
         render_projected_go_type(ty, owner, &self.current_go, self.names, scope.scope())
@@ -910,23 +914,13 @@ impl<'a> NativeRenderer<'a> {
         match ty {
             GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
                 for member in key.members() {
-                    let context = TypeImportContext {
-                        current_package: &self.current_go,
-                        packages: self.packages,
-                        sdk_import_path: self.sdk_import_path,
-                    };
-                    add_function_surface_imports(member, owner, &context, &mut self.imports);
+                    self.add_imports(member, owner);
                     self.add_nested_imports(member, owner);
                 }
             }
             GoTy::Tuple(key) => {
                 for slot in key.slots() {
-                    let context = TypeImportContext {
-                        current_package: &self.current_go,
-                        packages: self.packages,
-                        sdk_import_path: self.sdk_import_path,
-                    };
-                    add_function_surface_imports(slot, owner, &context, &mut self.imports);
+                    self.add_imports(slot, owner);
                     self.add_nested_imports(slot, owner);
                 }
             }
@@ -937,12 +931,7 @@ impl<'a> NativeRenderer<'a> {
             }
             GoTy::Function(key) => {
                 for ty in key.component_tys() {
-                    let context = TypeImportContext {
-                        current_package: &self.current_go,
-                        packages: self.packages,
-                        sdk_import_path: self.sdk_import_path,
-                    };
-                    add_function_surface_imports(ty, owner, &context, &mut self.imports);
+                    self.add_imports(ty, owner);
                     self.add_nested_imports(ty, owner);
                 }
             }
@@ -950,7 +939,7 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    fn use_owner_package(&mut self, owner: &BaseName) {
+    pub(crate) fn use_owner_package(&mut self, owner: &BaseName) {
         let target = self.packages.get(owner);
         if target.go_name() != &self.current_go {
             self.imports
@@ -2832,17 +2821,7 @@ impl<'a> NativeRenderer<'a> {
         let return_types: Vec<String> = if only_error {
             Vec::new()
         } else {
-            let context = TypeImportContext {
-                current_package: &self.current_go,
-                packages: self.packages,
-                sdk_import_path: self.sdk_import_path,
-            };
-            add_function_surface_imports(
-                &self.projection.project(&function.return_type),
-                &root,
-                &context,
-                &mut self.imports,
-            );
+            self.add_imports(&self.projection.project(&function.return_type), &root);
             vec![function_return_go_type(
                 &function.return_type,
                 &root,
@@ -3041,17 +3020,7 @@ impl<'a> NativeRenderer<'a> {
 
     fn signature_type(&mut self, ty: &Ty, scope: TypeVarScope<'_>) -> String {
         let root = self.current_baml.clone();
-        let context = TypeImportContext {
-            current_package: &self.current_go,
-            packages: self.packages,
-            sdk_import_path: self.sdk_import_path,
-        };
-        add_function_surface_imports(
-            &self.projection.project(ty),
-            &root,
-            &context,
-            &mut self.imports,
-        );
+        self.add_imports(&self.projection.project(ty), &root);
         function_go_type(
             ty,
             &root,
@@ -3720,6 +3689,35 @@ mod tests {
                 .contains(r#"{Name: "identity", Params: []string{"erased"}, Returns: "erased", "#),
             "{manifest}"
         );
+    }
+
+    #[test]
+    fn a_callback_field_over_a_union_imports_what_its_type_spells() {
+        let holder = user("Holder");
+        let union = Ty::Union(vec![Ty::Int, Ty::String].into()).canonicalize();
+        let pool = SymbolPool::from([class(
+            &holder,
+            vec![(
+                "cb",
+                callable(vec![(None, union), (None, Ty::Bigint)], Ty::Bool, Ty::Never),
+            )],
+        )]);
+        let generated = native(&pool);
+        let functions = file(&generated, "native_functions.go");
+        assert!(
+            functions.contains(
+                "Cb(ctx context.Context) (func(context.Context, IntOrString, *big.Int, \
+                 ...baml_go.CallOption) (bool, error), error)"
+            ),
+            "{functions}"
+        );
+        for import in ["\"context\"", "\"math/big\"", "/baml_go\""] {
+            assert_eq!(
+                functions.matches(import).count(),
+                1,
+                "{import}\n{functions}"
+            );
+        }
     }
 
     #[test]

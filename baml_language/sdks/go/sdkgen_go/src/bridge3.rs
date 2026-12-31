@@ -184,11 +184,7 @@ impl NativeRenderer<'_> {
     }
 
     fn qual_class(&mut self, name: &Name) -> String {
-        let target = self.packages.get(name.package());
-        if target.go_name() != &self.current_go {
-            self.imports
-                .add_package(target.go_name(), &target.import_path(self.sdk_import_path));
-        }
+        self.use_owner_package(name.package());
         self.names
             .project(
                 &BamlFqn::symbol(name),
@@ -200,11 +196,7 @@ impl NativeRenderer<'_> {
     }
 
     fn qual_interface(&mut self, name: &Name) -> String {
-        let target = self.packages.get(name.package());
-        if target.go_name() != &self.current_go {
-            self.imports
-                .add_package(target.go_name(), &target.import_path(self.sdk_import_path));
-        }
+        self.use_owner_package(name.package());
         self.names
             .project(
                 &BamlFqn::symbol(name),
@@ -227,11 +219,7 @@ impl NativeRenderer<'_> {
     }
 
     fn qual_union(&mut self, owner: &BaseName, key: &GoUnionKey) -> String {
-        let target = self.packages.get(owner);
-        if target.go_name() != &self.current_go {
-            self.imports
-                .add_package(target.go_name(), &target.import_path(self.sdk_import_path));
-        }
+        self.use_owner_package(owner);
         self.names
             .union(owner, key)
             .type_name()
