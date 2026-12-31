@@ -1,12 +1,20 @@
 """Corner cases of the newer rules: await, copies, unnamed values, global, defer, throw.
-(program, accepted?, does the interpreter see it go wrong?) An accepted one must run clean."""
+(program, accepted?, does the interpreter see it go wrong?) An accepted one must run clean.
+NOT_RUN instead of the last one: the interpreter must say that it can't run this."""
 import sys
 from fuzz import *
+from interp import Unsupported
+NOT_RUN='not run'
 L='class L { mut l: int[]\n implements baml.Drop { function drop(last self) -> void throws never { print(self.l); } } }\n'
 C2='class C2 { mut a: int[] mut b: int[] }\nfunction get(c: C2) -> C2 lends { c } { lend c }\n'
 K='class K { mut run: () -> void }\n'
 ONCE='() -> |own xs| { archive(own xs); }'
 IX='function index(own q: int[]) -> int { 0 }\n'
+TWO='class A2 { mut p: int[] }\nclass B2 { p: int[] }\n'
+CALLS='function calls(f: () -> void) -> void { f(); f(); }\n'
+BOOM='function boom() -> int { throw "a"; }\n'
+COUNT='global M = Mutex.new(0);\nclass A { id: int\n implements baml.Drop { function drop(last self) -> void throws never { M.lock() += 1; } } }\nfunction use(own a: A, n: int) -> void { }\n'
+RAN=lambda n: f'own ran = 0;\n{{ borrow m = M.lock(); ran = m; }}\nif (ran == {n}) {{ drop xs; }}\nprint(xs);'
 G='function grow2(mut a: int[]) -> int { a.push(3); 1 }\n'
 P={
 'future in a class, copied':('class Box { job: Future<int> }\nscope { own j = spawn { 1 }; own b = Box { job: j }; own c = b.clone(); }',0),
@@ -228,12 +236,79 @@ P={
 'named closure for_each':('own show = (q: int) -> { print(q); };\nxs.for_each(show);',1),
 'named mut closure for_each':('borrow mut show = (q: int) -> |mut ys| { ys.push(q); };\nxs.for_each(show);',0,1),
 'loan of narrower closure':('function mk(own k: int[]) -> once () -> void lends { } { own f = () -> { print(1); }; lend f }\nborrow f = mk([1]);',1),
+# types are compared whole: every case of a union, every part of a function, everything inside a class or a list
+'one-time closures for a list of looks or an int':('function use(fs: (() -> void)[] | int) -> void { match (fs) { borrow a: (() -> void)[] => { borrow f = a[0]; f(); f(); }, _ => {} } }\nuse(['+ONCE+']);',0),
+'looks for a list of looks or an int':('function use(fs: (() -> void)[] | int) -> void { match (fs) { borrow a: (() -> void)[] => { borrow f = a[0]; f(); f(); }, _ => { drop xs; } } }\nuse([() -> { print(1); }]);\nprint(xs);',0),
+'the same, matched and called':('function use(fs: (() -> void)[] | int) -> void { match (fs) { borrow a: (() -> void)[] => { borrow f = a[0]; f(); f(); }, _ => { print(1); } } }\nuse([() -> { print(1); }]);\nprint(xs);',1),
+'a union with another closure, for change':('function swap(mut f: (once () -> void) | int, own ys: int[]) -> void { f = () -> |own ys| { archive(own ys); }; }\nown f: (() -> void) | int = () -> { print(1); };\nswap(mut f, own xs);',0),
+'the same union, for change':('function swap(mut f: (() -> void) | int) -> void { f = () -> { print(2); }; }\nown f: (() -> void) | int = () -> { print(1); };\nswap(mut f);',1),
+'a list for change as something else':('function s(mut a: unknown) -> void { a = 1; }\ns(mut xs);\nprint(xs[0]);',0),
+'bool for change':('function t(mut b: bool) -> void { b = false; }\nown d = true;\nt(mut d);\nprint(d);',1),
+'list of functions, one takes less':('own fs = [(g: once () -> void) -> { print(1); }, (g: () -> void) -> { g(); g(); }];\nborrow f = fs[1];\nf('+ONCE+');',0,1),
+'list of functions, what both take':('own fs = [(g: once () -> void) -> { print(1); }, (g: () -> void) -> { g(); g(); }];\nborrow f = fs[1];\nf(() -> { print(1); });',1),
+'either of two where one is asked for':(TWO+'function f(own a: A2) -> void { a.p.push(1); }\nown u: A2 | B2 = B2 { p: [1] };\nf(own u);',0,1),
+'one of two where either is asked for':(TWO+'function f(own a: A2 | B2) -> void { print(a.p); }\nown u = B2 { p: [1] };\nf(own u);',1),
+'a field with two types':('class C1 { p: () -> void }\nclass C3 { p: once () -> void }\nfunction f(u: C1 | C3) -> void { borrow g = u.p; g(); g(); }\nf(C3 { p: '+ONCE+' });',0,1),
+'anything where a function is asked for':(CALLS+'function f<T>(x: T) -> void { calls(x); }\nf('+ONCE+');',0,1),
+'type parameter in a union':(CALLS+'function pick<T>(own x: T | int) -> T { match (x) { own a: int => { throw "a"; }, own b => { return b; } } }\nown g = pick('+ONCE+');\ncalls(g);',0,1),
+'type parameter as first parameter':('function mk<T>(x: T, own f: (T, int) -> void) -> (T, int) -> void { f }\nown f = mk(() -> { print(1); }, (g: () -> void, n: int) -> { g(); g(); });\nf('+ONCE+', 1);',0,1),
+'the same, called with a look':('function mk<T>(x: T, own f: (T, int) -> void) -> (T, int) -> void { f }\nown f = mk(() -> { print(1); }, (g: () -> void, n: int) -> { g(); g(); });\nf(() -> { print(2); }, 1);',1),
+'class with a function over its type':('class H<T> { f: (T) -> void }\nfunction u(h: H<once () -> void>) -> void { own xs = [1]; borrow g = h.f; g('+ONCE+'); }\nown h = H { f: (g: () -> void) -> { g(); g(); } };\nu(h);',0,1),
+'list of two kinds of Mutex':('own m1: Mutex<() -> void> = Mutex.new(() -> { print(1); });\nown h = m1.clone();\nown l = [own m1, Mutex.new(() -> |own ys| { archive(own ys); })];\nl[0].lock() = '+ONCE+';\nborrow g = h.lock();\ng(); g();',0,1),
+'one-time closure through a channel':('own c: Channel<() -> void> = Channel.new();\nown t = c.sender();\nt.send('+ONCE+');',0),
+'method on one of two types':('class A2 { mut p: int[] }\nfunction f(u: int[] | A2) -> void { u.push(1); }\nf(xs);',0,1),
+'method on anything':('function f<T>(x: T) -> void { x.push(1); }\nf(xs);',0,1),
+'field of anything':(TWO+'function f<T>(own x: T) -> void { x.p.push(1); }\nf(B2 { p: [1] });',0,1),
+'element of a list or an int':('function f(fs: (once () -> void)[] | int) -> void { borrow g = fs[0]; g(); g(); }\nf(['+ONCE+']);',0,1),
+'await of a future or an int':('function f(own fs: Future<once () -> void> | int) -> void { own g = await fs; g(); g(); }',0),
+# a pattern with a type
+'case that is wider, for change':(TWO+'own a = A2 { p: [1] };\nmatch (a) { borrow mut c: A2 | B2 => { c = B2 { p: [1] }; }, _ => {} }\na.p.push(1);',0,1),
+'case that is wider, to look':(TWO+'own a = A2 { p: [1] };\nmatch (a) { borrow c: A2 | B2 => { print(c); }, _ => {} }\na.p.push(1);',1),
+'function that is wider, for change':('own f = () -> { print(1); };\nmatch (f) { borrow mut c: once () -> void => { c = '+ONCE+'; }, _ => {} }\nf(); f();',0,1),
+'type arguments left out of a pattern':('own z = Zip { first: ['+ONCE+'], second: [1], curr: 0 };\nown Zip { first } = z;\nborrow f = first[0];\nf(); f();',0,1),
+'match on a full type, taken':('own f: AnyFunction = () -> { print(1); };\nmatch (f) { borrow g: () -> void => { g(); archive(own xs); }, _ => {} }\nprint(xs);',0,1),
+'match on a full type, not taken':('own f: AnyFunction = '+ONCE+';\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => { archive(own ys); } }\nprint(ys);',0,1),
+'match on a full type, runs clean':('own f: AnyFunction = '+ONCE+';\nmatch (f) { borrow g: () -> void => { g(); g(); }, own g: once () -> void => { g(); } }',1),
+'match on a full type, parameters differ':('own f: AnyFunction = (q: int) -> { print(q); };\nmatch (f) { borrow g: (string) -> void => { print(1); }, _ => {} }',1,NOT_RUN),
+'match on a list of something else':('function f(own u: unknown) -> void { match (u) { own a: string[] => { print(1); }, _ => { throw "a"; } } }\n{ f([1]); archive(own xs); } catch { print(1); }\nprint(xs);',0),
+'match on a list, taken':('function f(own u: unknown) -> void { match (u) { own a: string[] => { print(1); }, _ => { throw "a"; } } }\n{ f(["b"]); archive(own xs); } catch { print(1); }\nprint(xs);',0,1),
+# cleanup that fails: the rest still runs
+'defer fails under a borrow':(BOOM+'own a = [1];\n{ borrow b = a; defer { boom(); } } catch { a.push(2); }\nprint(a);',1),
+'defer fails during an error':(BOOM+'{ { borrow mut b = xs; defer { boom(); } throw "z"; } catch { xs.push(1); boom(); } } catch { xs.push(2); }\nprint(xs);',1),
+'defer fails after a return':(BOOM+'function f(own a: int[]) -> int[] { defer { boom(); } return a; }\n{ own q = f([1]); print(q); } catch { drop xs; }\nprint(xs);',0,1),
+'defer fails after a break':(BOOM+'{ while (true) { defer { boom(); } break; } } catch { drop xs; }\nprint(xs);',0,1),
+'waiting cleanup fails, then the next one':(BOOM+'function f(a: int[]) -> int[] lends { a } { defer { boom(); } lend a }\n{ print(f(xs), f(ys)); } catch { xs.push(1); ys.push(1); }\nprint(xs, ys);',1),
+'index fails in a drop':('class V { l: int[] implements baml.Drop { function drop(last self) -> void throws never { print(self.l[5]); } } }\n{ borrow b = xs; own v = V { l: [1] }; } catch { xs.push(1); drop ys; }\nprint(ys);',0,1),
+# an error nobody awaited comes out, however the scope is left
+'task fails, scope left by return':('function f(own a: int[]) -> int[] { scope { spawn { throw "t"; }; return a; } }\n{ own q = f([1]); print(q); } catch { drop xs; }\nprint(xs);',0,1),
+'task fails, scope left by break':('{ while (true) { scope { spawn { throw "t"; }; break; } } } catch { drop xs; }\nprint(xs);',0,1),
+'task fails, scope left by continue':('{ while (true) { scope { spawn { throw "t"; }; continue; } } } catch { drop xs; }\nprint(xs);',0,1),
+'task fails, scope left by lend':('function f(a: int[]) -> int[] lends { a } { scope { spawn { throw "t"; }; if (true) { lend a } } lend a }\n{ borrow b = f(xs); print(b); } catch { xs.push(1); drop ys; }\nprint(ys);',0,1),
+'the same, runs clean':('function f(a: int[]) -> int[] lends { a } { scope { spawn { throw "t"; }; if (true) { lend a } } lend a }\n{ borrow b = f(xs); print(b); } catch { xs.push(1); }\nprint(xs);',1),
+# failures while running are errors, and what comes after them still runs
+'bad index is caught':('{ print(xs[9]); } catch { drop xs; }\nprint(xs);',0,1),
+'second lock is caught':('own q = Mutex.new(1);\n{ borrow a = q.lock(); borrow b = q.lock(); } catch { drop xs; }\nprint(xs);',0,1),
+'refused call is caught':('own f: SharedFunction = archive;\n{ f(xs); } catch { drop xs; }\nprint(xs);',0,1),
+'strings are added':('own s = "a" + "b";\ns += "c";\nif (s == "abc") { drop xs; }\nprint(xs);',0,1),
+# what was made for a call or an object goes away when the rest of it fails: the count says whether its `drop` ran
+'argument, then a later one fails':(COUNT+'{ use(A { id: 1 }, [1][9]); } catch { }\n'+RAN(1),0,1),
+'two arguments, then a later one fails':(COUNT+'function use2(own a: A, own b: A, n: int) -> void { }\n{ use2(A { id: 1 }, A { id: 2 }, [1][9]); } catch { }\n'+RAN(2),0,1),
+'field, then a later one fails':(COUNT+'class W { a: A n: int }\n{ own w = W { a: A { id: 1 }, n: [1][9] }; } catch { }\n'+RAN(1),0,1),
+'element, then a later one fails':(COUNT+'{ own l = [A { id: 1 }, A { id: [1][9] }]; } catch { }\n'+RAN(1),0,1),
+'argument, nothing fails':(COUNT+'use(A { id: 1 }, 2);\n'+RAN(1),0,1),
+# which kind a closure really is, when it gives its value to something it builds
+'closure keeps it in a list':('own f: AnyFunction = () -> |own xs| { own a = [xs]; };\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => {} }',1),
+'closure keeps it in an object':('class W { l: int[] }\nown f: AnyFunction = () -> |own xs| { own a = W { l: xs }; };\nmatch (f) { borrow g: () -> void => { g(); g(); }, _ => {} }',1),
+'type arguments left out of a pattern, two fit':('class H<T> { f: T }\nown u: H<() -> void> | H<once () -> void> = H { f: () -> |own xs| { drop xs; } };\nmatch (u) { own H { f } => { f(); f(); } }',0,1),
+'the same, called once':('class H<T> { f: T }\nown u: H<() -> void> | H<once () -> void> = H { f: () -> |own xs| { drop xs; } };\nmatch (u) { own H { f } => { f(); } }',1),
+'element removed by a later argument':('own k = [[1], [2]];\nprint(k[0], k.remove(0));',1),
 }
 bad_=0
 for k,(s,w,*wrong) in P.items():
     try: e=Checker(s,PP).check(GT)
     except Exception as x: e=[('CRASH',repr(x))]
-    b=bad(s) if w or wrong else None
-    g=(not e)==bool(w) and bool(b)==bool(wrong) and not (e and e[0][0]=='CRASH'); bad_+=not g
+    try: b=bad(s) if w or wrong else None
+    except Unsupported: b=NOT_RUN
+    g=(not e)==bool(w) and bool(b)==bool(wrong) and (b==NOT_RUN)==(wrong==[NOT_RUN]) and not (e and e[0][0]=='CRASH'); bad_+=not g
     print('ok  ' if g else 'FAIL',k,e[:2] if not g or not w else '',b or '')
 print(f'{len(P)} programs, {bad_} wrong'); sys.exit(bool(bad_))

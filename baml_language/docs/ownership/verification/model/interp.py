@@ -10,17 +10,22 @@ It raises Bad when something really goes wrong:
   frozen    a finished object's non-`mut` field changed
   once      a closure gave the same value away twice
 Real indexes and real branches are used, so it is exact where the checker is approximate.
-A bad index, a refused call or too many steps ends the program quietly, also inside a `{ } catch { }`.
-Only `throw` can be caught. Anything the interpreter can't run raises Unsupported, which nothing here catches.
+A bad index, a second lock in one task and a refused call are errors like any `throw`: cleanup runs, and a `catch` gets them.
+Too many steps, or a type that makes no sense, ends the program quietly.
+Anything the interpreter can't run raises Unsupported, which nothing here catches.
 """
-from syntax import N, parse, at, free
+from contextlib import contextmanager
+import operator
+from syntax import N, parse, at, free, subst
+
+OPS = {'+': operator.add, '-': operator.sub, '*': operator.mul, '<': operator.lt, '>': operator.gt, '<=': operator.le, '>=': operator.ge, '==': operator.eq, '!=': operator.ne}
 
 
 class Bad(Exception):
     def __init__(s, kind, line, msg): super().__init__(f'{kind} at line {line}: {msg}'); s.kind = kind
 
 
-class Stop(Exception): pass          # ordinary run-time failure (bad index, step limit)
+class Stop(Exception): pass          # wrong types, or the step limit
 
 
 class Unsupported(Exception): pass
@@ -44,7 +49,7 @@ class Arr:
 
 
 class Clo:
-    def __init__(s, ps, body, env, owned, once=False): s.ps, s.body, s.env, s.owned, s.home, s.mb = ps, body, env, owned, None, []
+    def __init__(s, ps, types, body, env, owned): s.ps, s.types, s.body, s.env, s.owned, s.home, s.mb = ps, types, body, env, owned, None, []
 
 
 class FnRef:                          # a declared function used as a value
@@ -195,29 +200,26 @@ class Interp:
 
     def cleanup(self, slot, via=None):
         """run the `drop` of what is in this slot, then of everything it owns"""
-        v = slot.v
+        v = slot.v; go = []
         if slot.dead: return
         if isinstance(v, Obj):
             f = self.cls[v.c].methods.get('drop')
             if f and f.drops:
                 if v.ended: raise Bad('2-drops', f.line, f'`{v.c}` was cleaned up twice')
-                v.ended = True; saved, scopes, temps = self.env, self.scopes, self.temps
-                self.stack.append(saved); self.scopes, self.temps = [], []; self.env = [{'self': B(slot, True, via)}]
-                try: self.block(f.body)
-                except Jump: pass
-                self.env, self.scopes, self.temps = saved, scopes, temps; self.stack.pop()
+                v.ended = True; go.append(lambda: self.inside([{'self': B(slot, True, via)}], lambda: self.block(f.body)))
         own = v.own if isinstance(v, (Obj, Arr)) else [b.slot for b in v.owned] if isinstance(v, Clo) else ()
         if isinstance(v, Obj) and v.c in self.cls:       # in the order the class declares them, not the order they were written
             at = {id(v.f[n]): i for i, n in enumerate(self.cls[v.c].fields) if n in v.f}; own = sorted(own, key=lambda s: at.get(id(s), len(at)))
-        for s in own: self.cleanup(s, via)
+        self.each(go + [lambda s=s: self.cleanup(s, via) for s in own])
 
     def kill(self, slot, why, clean=True):
         if slot.dead: return
-        if clean: self.cleanup(slot)
-        slot.dead = why
-        v = slot.v
-        own = v.own if isinstance(v, (Obj, Arr)) else [b.slot for b in v.owned] if isinstance(v, Clo) else ()
-        for s in own: self.kill(s, why, False)
+        def end():
+            slot.dead = why
+            v = slot.v
+            own = v.own if isinstance(v, (Obj, Arr)) else [b.slot for b in v.owned] if isinstance(v, Clo) else ()
+            for s in own: self.kill(s, why, False)
+        self.each([lambda: clean and self.cleanup(slot), end])
 
     # ---- names
     def look(self, n):
@@ -225,40 +227,79 @@ class Interp:
             if n in d: return d[n]
         return self.globals.get(n)
 
+    def each(self, todo, err=None):
+        """do all of it, also when a part fails. The newest error comes out, and the one it replaces is its `cause`"""
+        for go in todo:
+            try: go()
+            except Jump as j: err = self.replace(err, j)
+        if err: raise err
+
+    @contextmanager
+    def making(self):
+        """collects what was made for a call or an object. If the rest of it fails, that goes away, last one first"""
+        made = []
+        try: yield made
+        except Jump as j: self.each([lambda s=s: self.kill(s, 'was made for something that failed') for s in reversed(made)], j)
+
+    def replace(self, old, new):
+        """`new` comes out instead of `old`, which was on its way"""
+        if old and old.k == 'throw':
+            last = new
+            while last.cause: last = last.cause
+            last.cause = old
+        elif old: self.lost(old.r)
+        return new
+
+    def lost(self, r):
+        """a result that an error kept from its caller ends with the statement"""
+        if not isinstance(r, Ref): self.temps.append(Slot(r, 'a result nobody got'))
+        elif r.new: self.temps.append(r.new)
+
     def then(self, go, end):
         """go, and then end, also when go leaves early"""
-        try: r = go()
-        except Jump: end(); raise
-        end(); return r
+        out = []
+        try: self.each([lambda: out.append(go()), end])
+        except Jump:
+            for r in out: self.lost(r)
+            raise
+        return out[0]
+
+    def inside(self, env, go):
+        """go, with only these names"""
+        self.stack.append(self.env); keep = self.scopes, self.temps; self.env, self.scopes, self.temps = env, [], []
+        try: go()
+        finally: self.env = self.stack.pop(); self.scopes, self.temps = keep
 
     def end_env(self, line):
         d = self.env[-1]
-        for n, b in reversed(list(d.items())):          # one reverse order for names and defers
-            if isinstance(b, Defer): self.run_defer(b)
-            elif b.own:
-                if not b.slot.dead: self.end_owner(b, line, 'ended with its block')
-            elif b.hold: self.release(b.hold)
-            del d[n]
-        self.env.pop(); self.holds = [h for h in self.holds if h.live]
-        self.endtmp()
+        def end(n, b):
+            try:
+                if isinstance(b, Defer): self.inside([b.names], lambda: self.block(b.body))
+                elif b.own:
+                    if not b.slot.dead: self.end_owner(b, line, 'ended with its block')
+                elif b.hold: self.release(b.hold)
+            finally: del d[n]
+        def rest():
+            self.env.pop(); self.holds = [h for h in self.holds if h.live]
+            self.endtmp()
+        self.each([lambda n=n, b=b: end(n, b) for n, b in reversed(list(d.items()))] + [rest])          # one reverse order for names and defers
+
+    def end_envs(self, line, down=0, err=None):
+        """end the blocks above the first `down`"""
+        self.each([lambda: self.end_env(line)] * (len(self.env) - down), err)
 
     def release(self, h):
-        if h.new: s, h.new = h.new, None; self.cleanup(s, h); self.kill(s, 'ended with its name', False)
-        h.live = False; ps, h.park = h.park, []
-        self.close(ps)
+        s, h.new = h.new, None; ps, h.park = h.park, []
+        def end(): h.live = False
+        self.each([lambda: s and self.cleanup(s, h), lambda: s and self.kill(s, 'ended with its name', False), end, lambda: self.close(ps)])
 
     def close(self, ps):
         """the loan is over: run what the functions that made it left behind"""
-        for p in ps:
-            self.stack.append(self.env); self.env = p.envs; self.running.append((p, len(self.log)))
-            while self.env: self.end_env(0)
-            self.running.pop()
-            self.env = self.stack.pop(); self.parked.remove(p)
-
-    def run_defer(self, d):
-        self.stack.append(self.env); sc, self.scopes = self.scopes, []
-        self.env = [d.names]; self.block(d.body)
-        self.env = self.stack.pop(); self.scopes = sc
+        def end(p):
+            self.running.append((p, len(self.log)))
+            try: self.inside(p.envs, lambda: self.end_envs(0))
+            finally: self.running.pop(); self.parked.remove(p)
+        self.each([lambda p=p: end(p) for p in ps])
 
     def park(self, r):
         """the function ended in `loan`. Its names are done; its defers and values wait"""
@@ -289,20 +330,21 @@ class Interp:
 
     # ---- places -> (slot, via, frozen, mut)
     def settle(self, e):
-        """a place with an index in it, looked up now, so that what is in the `[ ]` runs only once"""
+        """a place whose indexes are worked out now, so that what is in the `[ ]` runs only once"""
         r = e
-        while r.k == 'field': r = r.e
-        p = r.k == 'index' and self.place(e)
-        return N('place', e.line, p=p, e=e.e) if p else e
+        while r.k in ('field', 'index'): r = r.e
+        if r is e or r.k != 'var' or not self.look(r.x): return e
+        if e.k == 'field': return N('field', e.line, e=self.settle(e.e), f=e.f)
+        return N('index', e.line, e=self.settle(e.e), i=N('int', e.line, v=self.val(e.i)))
 
     def at(self, v, i):
         if not isinstance(v, Arr): raise Stop
         if v.k is not None: i = v.k.index(i) if i in v.k else -1
-        if not isinstance(i, int) or not 0 <= i < len(v.e): raise Stop
+        if not isinstance(i, int): raise Stop
+        if not 0 <= i < len(v.e): raise Jump('throw', 'no such element')
         return v.e[i]
 
     def place(self, e):
-        if e.k == 'place': return e.p
         if e.k == 'var':
             b = self.look(e.x)
             return (b.slot, b.hold, bool(b.hold and b.hold.fz), b.mut) if b else None
@@ -341,16 +383,15 @@ class Interp:
         if k == 'var' and e.x in self.fns: return FnRef(self.fns[e.x])
         if k == 'bin' and 'null' in (e.l.k, e.r.k): return int((self.val(e.r if e.l.k == 'null' else e.l) is None) == (e.op == '=='))
         if k == 'bin':
-            a, b = self.val(e.l), self.val(e.r)
-            if not (isinstance(a, int) and isinstance(b, int)): raise Stop
-            return {'+': a + b, '-': a - b, '*': a * b, '<': int(a < b), '>': int(a > b), '<=': int(a <= b), '>=': int(a >= b), '==': int(a == b), '!=': int(a != b)}[e.op]
+            return self.apply(e.op, self.val(e.l), self.val(e.r), e.line)
         if k == 'array':
-            ks, out, new = getattr(e, 'keys', None), [], []
-            for i, (m, x) in enumerate(e.es):
-                if m != '...': out.append(self.newslot(self.val(x, True), '[]')); new.append(ks and ks[i]); continue
-                a = self.spread(x)
-                if not isinstance(a, Arr): raise Stop
-                out += [self.newslot(s, '[]') for s in a.e]; new += a.k or [None] * len(a.e)
+            ks, new = getattr(e, 'keys', None), []
+            with self.making() as out:
+                for i, (m, x) in enumerate(e.es):
+                    if m != '...': out.append(self.newslot(self.val(x, True), '[]')); new.append(ks and ks[i]); continue
+                    a = self.spread(x)
+                    if not isinstance(a, Arr): raise Stop
+                    out += [self.newslot(s, '[]') for s in a.e]; new += a.k or [None] * len(a.e)
             if ks:                                  # a later key wins
                 keep = {n: i for i, n in enumerate(new)}; out = [out[i] for i in keep.values()]; new = list(keep)
             return Arr(out, k=new if ks else None)
@@ -368,8 +409,13 @@ class Interp:
         r = self.ev(e)
         if isinstance(r, Ref):
             self.touch(r.slot, take and not isinstance(r.slot.v, (int, str)), r.via, e.line)
-            v = r.slot.v; self.close(r.park); return v
+            v = r.slot.v; return self.then(lambda: v, lambda: self.close(r.park))
         return r
+
+    def apply(self, op, a, b, line):
+        if a is None or b is None: raise Stop
+        if op not in OPS or type(a) not in (int, str) or type(a) is not type(b) or isinstance(a, str) and op in '-*': raise Unsupported(f'line {line}: `{op}` on these values')
+        r = OPS[op](a, b); return int(r) if isinstance(r, bool) else r
 
     def spread(self, x, named=()):
         """the pieces of x as values; it is used up if one of them is more than a number or a string"""
@@ -405,11 +451,14 @@ class Interp:
 
     def lit(self, e, borrow, mut):
         """(object, targets, parents, what waits)"""
-        fs, own, tg, par, pk = {}, [], [], [], []; ls = e.k == 'array'
+        with self.making() as own: return self.lit_(e, borrow, mut, own)
+
+    def lit_(self, e, borrow, mut, own):
+        fs, tg, par, pk = {}, [], [], []; ls = e.k == 'array'
         if not borrow and not ls and any(n == '...' for n, _, _ in e.fs):
             named = {n for n, _, _ in e.fs}
             for n, mk, x in e.fs:
-                for q, w in (self.spread(x, named) if n == '...' else {n: self.val(x, True)}).items(): fs[q] = self.newslot(w, q)
+                for q, w in (self.spread(x, named) if n == '...' else {n: self.val(x, True)}).items(): fs[q] = self.newslot(w, q); own.append(fs[q])
             return Obj(e.c, fs, tuple(fs.values())), [], [], []
         for n, mk, x in [(i, a, b) for i, (a, b) in enumerate(e.es)] if ls else e.fs:
             if mk == '...':
@@ -469,22 +518,24 @@ class Interp:
         if self.fuel < 0: raise Stop
         k = e.k
         if k == 'block':
-            self.env.append(Env()); r = None
-            try:
+            hs = []
+            def go():
+                r = None
                 for i, s in enumerate(e.ss):
                     if i == len(e.ss) - 1 and s.k == 'expr' and s.tail: r = self.tail(s.e)
                     else: self.stmt(s)
-            except Jump: self.end_env(e.end); raise
-            if isinstance(r, Ref):
+                if not isinstance(r, Ref): return r
                 pk = r.park; an = self.anc(r.via)
                 for b in self.env[-1].values():
                     if b.hold and b.hold.park and id(b.hold) in an: pk, b.hold.park = b.hold.park + pk, []
                 kept = None
                 for b in self.env[-1].values():             # the value itself leaves, so the outer name keeps it
                     if b.hold and b.hold.new is r.slot: kept, b.hold.new = b.hold.new, None
-                r = self.escape(r); r.new = kept; r.park = pk; h = self.hold(r.targets, [r.via], 'the block value')
-                self.end_env(e.end); h.live = False; return r
-            self.end_env(e.end); return r
+                r = self.escape(r); r.new = kept; r.park = pk; hs.append(self.hold(r.targets, [r.via], 'the block value'))
+                return r
+            r = self.inblock(e, go)
+            for h in hs: h.live = False
+            return r
         if k == 'call':
             b = self.look(e.f)
             if b: return self.call_clo(b, e)
@@ -511,7 +562,7 @@ class Interp:
         if p and e.k == 'var' and not self.look(e.x).own:
             b = self.look(e.x); return Ref(p[0], b.mut, [b.hold], b.hold.targets if b.hold else [])
         r = e
-        while p and r.k in ('field', 'index', 'place'): r = r.e
+        while p and r.k in ('field', 'index'): r = r.e
         if p and not self.look(r.x).own and not isinstance(p[0].v, (int, str)):       # a part of something borrowed is passed on as a borrow
             self.touch(p[0], False, p[1], e.line); b = self.look(r.x); return Ref(p[0], b.mut, [p[1]] if p[1] else [], [(p[0], b.mut)])
         if p or e.k not in ('call', 'method'): return self.val(e, True)
@@ -531,14 +582,24 @@ class Interp:
         return r
 
     def call(self, f, args, recv, line):
+        with self.making() as made: frame, tmp = self.frame(f, args, recv, line, made)
+        r = self.enter(f, frame)
+        if not isinstance(r, Ref): return self.then(lambda: r, lambda: self.each([lambda pk=pk: self.close(pk) for _, pk in tmp]))
+        for n, pk in tmp:
+            if any(n == q for _, q, _ in f.loans): r.park += pk
+            else: held = self.hold(r.targets, [r.via], 'the result'); self.close(pk); held.live = False
+        return r
+
+    def frame(self, f, args, recv, line, made):
+        """the parameters of a call, and what was passed straight in"""
         frame, items, ps = Env(), [], list(f.params)
         if recv is not None: items.append((ps.pop(0), '', recv))
         items += [(p, m, x) for p, (m, x) in zip(ps, args)]
         later, tmp = [], []                   # tmp: loans passed straight in, by parameter
         for (mode, n, t), mk, x in items:
             if mode == 'own' and isinstance(x, Ref):              # `own self` on an unnamed value
-                self.touch(x.slot, True, x.via, line); v = x.slot.v; x.slot.dead = 'was given away'; self.unhome(v, x.slot); frame[n] = B(self.newslot(v, n), True)
-            elif mode == 'own': frame[n] = B(self.newslot(self.val(x, True), n), True)
+                self.touch(x.slot, True, x.via, line); v = x.slot.v; x.slot.dead = 'was given away'; self.unhome(v, x.slot); frame[n] = B(self.newslot(v, n), True); made.append(frame[n].slot)
+            elif mode == 'own': frame[n] = B(self.newslot(self.val(x, True), n), True); made.append(frame[n].slot)
             elif isinstance(x, N) and self.place(x := self.settle(x)): later.append((mode, n, x))
             elif isinstance(x, N) and x.k != 'lambda':
                 s, h = self.borrow(x, mode == 'mut', n); frame[n] = B(s, False, h, mode == 'mut')
@@ -548,23 +609,19 @@ class Interp:
             if isinstance(x, Ref): tmp.append((n, x.park)); s, h = x.slot, self.hold([(x.slot, mode == 'mut')], x.via if isinstance(x.via, list) else [x.via], n)
             else: s, h = self.borrow(x, mode == 'mut', n)
             frame[n] = B(s, False, h, mode == 'mut')
-        r = self.enter(f, frame)
-        for n, pk in tmp:
-            if not isinstance(r, Ref): self.close(pk)
-            elif any(n == q for _, q, _ in f.loans): r.park += pk
-            else: held = self.hold(r.targets, [r.via], 'the result'); self.close(pk); held.live = False
-        return r
+        return frame, tmp
 
     def enter(self, f, frame):
         """run a function's body with these names; what it lends is parked"""
-        self.stack.append(self.env); self.env = [frame, Env()]; err = None
-        try: r = self.fbody(f.body.ss, f)
-        except Ret as x: r = self.park(x.r); self.env = self.stack.pop(); return r
-        except Jump as x: r, err = x.r, x if x.k == 'throw' else None
-        while self.env: self.end_env(f.body.end)
-        self.env = self.stack.pop()
-        if err: raise err
-        return r
+        self.stack.append(self.env); self.env = [frame, Env()]
+        def go():
+            try: return self.fbody(f.body.ss, f)
+            except Jump as x:
+                if x.k == 'throw': raise
+                return x.r
+        try: return self.then(go, lambda: self.end_envs(f.body.end))
+        except Ret as x: return self.park(x.r)
+        finally: self.env = self.stack.pop()
 
     def fbody(self, ss, f):
         for i, s in enumerate(ss):
@@ -579,7 +636,7 @@ class Interp:
             self.stmt(s, f)
 
     def inblock(self, b, go):
-        self.env.append(Env()); return self.then(go, lambda: self.end_env(b.end))
+        self.env.append(Env()); return self.then(go, lambda: self.end_env(b.end))         # a `lend` isn't a Jump: it leaves the names for park()
 
     def loan(self, e, f):
         need = f.ret_mut
@@ -604,9 +661,8 @@ class Interp:
 
     def method(self, e):
         pk = []; r = self.method_(e, pk)
-        if isinstance(r, Ref): r.park += pk
-        else: self.close(pk)
-        return r
+        if isinstance(r, Ref): r.park += pk; return r
+        return self.then(lambda: r, lambda: self.close(pk))
 
     def method_(self, e, pk):
         if e.r.k == 'var' and not self.look(e.r.x):
@@ -626,7 +682,7 @@ class Interp:
             m = self.val(e.args[0][1], True); self.touch(p[0], False, p[1], e.line, deep=False); return self.call_dynamic(p, m, e.line)
         if isinstance(v, Box) and n == 'lock':
             self.touch(p[0], False, p[1], e.line, deep=False)
-            if any(h.live and h.name == 'lock' and h.targets[0][0] is v.slot for h in self.holds): raise Stop   # defined panic
+            if any(h.live and h.name == 'lock' and h.targets[0][0] is v.slot for h in self.holds): raise Jump('throw', 'locked twice')
             h = self.hold([(v.slot, True)], [p[1]], 'lock'); return Ref(v.slot, True, [h])
         if isinstance(v, Obj) and n in self.cls[v.c].methods:
             if self.cls[v.c].methods[n].drops:        # a value nobody named already has its slot
@@ -655,12 +711,12 @@ class Interp:
         if n == 'push': v.e.append(self.newslot(args[0], '[]')); return None
         if n in ('remove', 'pop'):
             i = args[0] if args else len(v.e) - 1
-            if not 0 <= i < len(v.e): raise Stop
+            if not 0 <= i < len(v.e): raise Jump('throw', 'no such element')
             if v.k: v.k.pop(i)
             s = v.e.pop(i); s.dead = 'was removed'; self.unhome(s.v, s); return s.v
         if n == 'swap':
             i, j = args
-            if not (0 <= i < len(v.e) and 0 <= j < len(v.e)): raise Stop
+            if not (0 <= i < len(v.e) and 0 <= j < len(v.e)): raise Jump('throw', 'no such element')
             v.e[i], v.e[j] = v.e[j], v.e[i]; return None
         raise Unsupported(f'line {e.line}: `{n}`')
 
@@ -689,7 +745,7 @@ class Interp:
                     env[n] = B(self.newslot(self.val(x), n), False, None, False); continue
                 self.touch(p[0], False, p[1], e.line); tg.append((p[0], False)); par.append(p[1])
                 env.setdefault(n, B(b.slot, False, None, False))
-        c = Clo(ps, e.b, env, own); c.mb = [t for t, m in tg if m]
+        c = Clo(ps, [t for _, t in getattr(e, 'ps', [])], e.b, env, own); c.mb = [t for t, m in tg if m]
         return c, tg, [x for x in par if x]
 
     def run_clo(self, c, fr, hold):
@@ -700,7 +756,9 @@ class Interp:
             for i, s in enumerate(c.body.ss):
                 if i == len(c.body.ss) - 1 and s.k == 'expr' and s.tail: return self.val(s.e, True)
                 self.stmt(s)
-        def end(): self.end_env(c.body.end); self.env = self.stack.pop()
+        def end():
+            try: self.end_env(c.body.end)
+            finally: self.env = self.stack.pop()
         return self.then(go, end)
 
     def args(self, xs):
@@ -714,34 +772,56 @@ class Interp:
         return out
 
     def let_go(self, args):
-        for _, h in reversed(args):
-            if h: self.release(h)
+        self.each([lambda h=h: self.release(h) for _, h in reversed(args) if h])
 
     def kind(self, v):
         """which of the three kinds a function really is"""
         if isinstance(v, FnRef): return 'look'
-        mine = {n for n, b in v.env.items() if b.own}; hit = []
-        def go(x, tail=False):
+        mine = {n for n, b in v.env.items() if b.own and not isinstance(b.slot.v, (int, str))}; hit = []
+        def gives(x):
+            """`x` lands where something new owns it"""
+            if not isinstance(x, N): return
+            if x.k == 'var' and x.x in mine: hit.append(x)
+            for m, y in x.es if x.k == 'array' else [f[1:] for f in x.fs] if x.k == 'lit' else (): m == '...' or gives(y)
+        def go(x):
             if isinstance(x, (list, tuple)):
-                if len(x) == 2 and x[0] == 'own' and isinstance(x[1], N) and x[1].k == 'var' and x[1].x in mine: hit.append(1)
+                if len(x) == 2 and x[0] == 'own': gives(x[1])
                 for y in x: go(y)
             elif isinstance(x, N):
-                if x.k == 'drop' and x.x in mine or x.k in ('own', 'assign') and (x.e if x.k == 'own' else x.r).k == 'var' and (x.e if x.k == 'own' else x.r).x in mine: hit.append(1)
+                if x.k == 'drop' and x.x in mine: hit.append(x)
+                gives(x.e if x.k in ('own', 'return', 'throw') or x.k == 'expr' and x.tail else x.r if x.k == 'assign' else None)
                 for a, y in x.__dict__.items():
                     if a not in ('k', 'line'): go(y)
-        go(v.body); t = v.body.ss and v.body.ss[-1]
-        if hit or t and t.k == 'expr' and t.tail and t.e.k == 'var' and t.e.x in mine: return 'once'
+        go(v.body)
+        if hit: return 'once'
         return 'mut' if any(b.mut and not b.own for b in v.env.values()) else 'look'
 
     def like(self, t, v):
-        """does this value fit the parameter's type?"""
+        """is this value a `t`?"""
         if t[0] == 'union': return any(self.like(x, v) for x in t[1:])
-        if t[0] in ('int', 'string', 'arr'): return isinstance(v, {'int': int, 'string': str, 'arr': Arr}[t[0]]) and (t[0] != 'arr' or all(self.like(t[1], s.v) for s in v.e))
-        if t[0] in ('fn', 'Any'): return isinstance(v, (Clo, FnRef))
-        return isinstance(v, Obj) and v.c == t[0] if t[0] in self.cls else True
+        if t[0] == 'unknown': return True
+        if t[0] == 'Clone': return self.clones(v)
+        if t[0] in ('int', 'string'): return isinstance(v, int if t[0] == 'int' else str)
+        if t[0] == 'arr': return isinstance(v, Arr) and all(self.like(t[1], s.v) for s in v.e)
+        if t[0] in self.cls:
+            c = self.cls[t[0]]; m = dict(zip(c.tparams, t[1:]))
+            return isinstance(v, Obj) and v.c == t[0] and (not m or all(self.like(subst(c.fields[n][1], m), s.v) for n, s in v.f.items()))
+        if t[0] == 'Any': return isinstance(v, (Clo, FnRef)) and (t[1] == 'any' or self.lax or t[1] == self.kind(v))
+        if t[0] == 'fn': return isinstance(v, (Clo, FnRef)) and self.like_fn(t, v)
+        raise Unsupported(f'is this value a `{t[0]}`?')
 
-    def refuse(self, line, why):
-        raise Stop
+    def like_fn(self, t, v):
+        """the same for a function's full type: it may do less than the type says, never more"""
+        if isinstance(v, FnRef):
+            if v.f.loans is not None or any(m != 'look' for m, _, _ in v.f.params): return False
+            ps, ret = [p for _, _, p in v.f.params], v.f.ret
+        else: last = v.body.ss and v.body.ss[-1]; ps, ret = v.types, None if last and last.k == 'expr' and last.tail else ('void',)
+        order = ('look', 'mut', 'once')
+        if len(ps) != len(t[2]) or order.index(self.kind(v)) > order.index(t[1]): return False
+        if list(ps) != list(t[2]) or ret is None or 'void' not in (ret[0], t[3][0]) and ret != t[3]: raise Unsupported('do these two function types fit?')
+        return ret == t[3]
+
+    def refuse(self, line, why): raise Jump('throw', why)
 
     def dynamic(self, b, f, args, line):
         """each argument comes with a level; the function's own signature says which level each parameter needs"""
@@ -769,9 +849,9 @@ class Interp:
                 v = s.v; self.touch(s, True, h, line); s.dead = 'was given away' if not isinstance(v, (int, str)) else ''; self.unhome(v, s); frame[n] = B(self.newslot(v, n), True)
                 if h: h.new = None; h.live = False
             else: frame[n] = B(s, False, h or self.hold([(s, mode == 'mut')], [], n), mode == 'mut')
-        r = self.enter(f, frame)
+        def end(): self.each([lambda h=h: h.live and self.release(h) for h in keep])
+        r = self.then(lambda: self.enter(f, frame), end)
         if isinstance(r, Ref): v = r.slot.v; self.close(r.park); r = v
-        for h in keep: h.live and self.release(h)
         return r
 
     def call_dynamic(self, p, m, line):
@@ -801,7 +881,7 @@ class Interp:
         for x in c.env.values():
             if x.hold is None or not x.own: x.hold = b.hold
         for x in c.owned: self.alive(x.slot, e.line)
-        r = self.run_clo(c, fr, b.hold); self.let_go(args); return r
+        return self.then(lambda: self.run_clo(c, fr, b.hold), lambda: self.let_go(args))
 
     def spawn(self, e):
         c, tg, par = self.clo(e)
@@ -810,9 +890,9 @@ class Interp:
         def go():
             """[result, error nobody has seen]"""
             if not done:
-                try: done[:] = self.run_clo(c, dict(c.env), h), None
+                def end(): self.each([lambda b=b: self.kill(b.slot, 'ended with its task') for b in c.owned])
+                try: done[:] = self.then(lambda: self.run_clo(c, dict(c.env), h), end), None
                 except Jump as j: done[:] = None, j
-                for b in c.owned: self.kill(b.slot, 'ended with its task')
             return done
         if e.detached:                        # may run after everything here is gone
             self.detached = getattr(self, 'detached', []) + [go]
@@ -827,17 +907,18 @@ class Interp:
 
     def stmt(self, s, f=None):
         t, self.temps = self.temps, []; start, left = self.made, None
-        try: self.stmt_(s, f)
-        except Jump as j: left = j; self.abandon(start)
+        try:
+            try: self.stmt_(s, f)
+            except Jump as j: self.each([lambda: self.abandon(start)], j)
+        except Jump as j: left = j
         finally: new, self.temps = self.temps, t
-        for x in reversed(new): self.kill(x, 'ended with its statement')
-        if left: raise left
+        self.each([lambda x=x: self.kill(x, 'ended with its statement') for x in reversed(new)], left)
 
     def abandon(self, start):
         """a statement was left halfway: end the borrows it had made for itself. Those of a task end with its scope"""
-        for h in reversed(self.holds):
-            if h.live and h.n > start and h.name != 'a task': self.release(h)
-        self.close([p for p in reversed(self.parked) if p.n > start])
+        def end(h): h.live and self.release(h)
+        self.each([lambda h=h: end(h) for h in reversed(self.holds) if h.n > start and h.name != 'a task']
+                  + [lambda: self.close([p for p in reversed(self.parked) if p.n > start])])
 
     def stmt_(self, s, f=None):
         self.fuel -= 1
@@ -871,30 +952,29 @@ class Interp:
             else: raise Unsupported(f'line {line}: this pattern')
         elif k == 'drop':
             b = self.look(s.x)
-            if b.hold and not b.own: self.release(b.hold); b.slot = Slot(None, s.x); b.slot.dead = 'was dropped'; b.hold = None; self.endtmp()
+            if b.hold and not b.own:
+                h, b.hold = b.hold, None; b.slot = Slot(None, s.x); b.slot.dead = 'was dropped'
+                self.each([lambda: self.release(h), self.endtmp])
             else: self.alive(b.slot, line); self.end_owner(b, line, 'was dropped')
         elif k == 'assign':
-            v = self.val(s.r, True); l = s.l; q = self.place(l.e) if l.k == 'index' else None
-            if q:
-                i = self.val(l.i); l = N('index', line, e=N('place', line, p=q), i=N('int', line, v=i))
-                if isinstance(q[0].v, Arr) and q[0].v.k is not None and i not in q[0].v.k:         # a map makes room for a new key
-                    self.touch(q[0], True, q[1], line); q[0].v.k.append(i); q[0].v.e.append(self.newslot(None, '[]'))
+            v = self.val(s.r, True); l = self.settle(s.l); q = self.place(l.e) if l.k == 'index' else None
+            if q and isinstance(q[0].v, Arr) and q[0].v.k is not None and l.i.v not in q[0].v.k:         # a map makes room for a new key
+                self.touch(q[0], True, q[1], line); q[0].v.k.append(l.i.v); q[0].v.e.append(self.newslot(None, '[]'))
             p = self.place(l); pk = []
             if not p:
                 r = self.ev(l)
                 if not isinstance(r, Ref): raise Stop
                 pk = r.park; p = (r.slot, r.via[0] if isinstance(r.via, list) and r.via else r.via or None, r.fz, r.mut)
             sl = p[0]
-            if s.op != '=':
-                if not isinstance(sl.v, int) or not isinstance(v, int): raise Stop
-                v = sl.v + v if s.op == '+=' else sl.v - v
+            if s.op != '=': v = self.apply(s.op[0], sl.v, v, line)
             if sl.dead in ('was given away', 'was dropped') and s.l.k == 'var' and self.look(s.l.x).own:
                 self.look(s.l.x).slot = self.newslot(v, s.l.x); return
             self.touch(sl, True, p[1], line)
             if p[2]: raise Bad('frozen', line, 'a frozen field changed')
-            self.cleanup(sl, p[1])
-            for x in self.owned_slots(sl)[1:]: x.dead = 'was replaced'
-            self.unhome(sl.v, sl); sl.v = v; self.place_in(v, sl, line); self.close(pk); self.endtmp()
+            def store():
+                for x in self.owned_slots(sl)[1:]: x.dead = 'was replaced'
+                self.unhome(sl.v, sl); sl.v = v; self.place_in(v, sl, line)
+            self.each([lambda: self.cleanup(sl, p[1]), store, lambda: self.close(pk), self.endtmp])
         elif k == 'if': b = s.a if self.val(s.c) else s.b; self.block(b, f) if b else None
         elif k == 'while':
             while self.val(s.c):
@@ -917,18 +997,21 @@ class Interp:
             try: self.block(s.b, f)
             except Jump as j:
                 if j.k != 'throw': raise
-                self.done(j.r); self.block(s.c, f)
+                while j: self.done(j.r); j = j.cause
+                self.block(s.c, f)
         elif k == 'blockstmt': self.block(s.b, f)
         elif k == 'scope':
-            self.scopes.append([]); self.env.append(Env())
-            ts = self.scopes[-1]
-            try:
+            self.scopes.append([]); ts = self.scopes[-1]; depth = len(self.env); left = lent = None
+            def go():
                 for x in s.b.ss: self.stmt(x, f)
-            except Ret:
-                self.wait(ts); raise
-            except Jump: self.end_env(s.b.end); self.wait(ts); raise
-            self.end_env(s.b.end)                            # locals end first, tasks may still run
-            for err in self.wait(ts): raise err
+            try: self.inblock(s.b, go)                       # locals end first, tasks may still run
+            except Jump as j: left = j
+            except Ret as x: lent = x
+            err = next(iter(self.wait(ts)), None)
+            if err and not (left and left.k == 'throw'):      # an error that is already leaving stays the one that comes out
+                if lent: self.lost(lent.r)
+                self.end_envs(s.b.end, depth, self.replace(left, err))         # a lend had left its names
+            if left or lent: raise left or lent
         elif k == 'loan': raise Ret(self.loan(s.e, f))
         else: raise Unsupported(f'line {line}: `{k}`')
 
@@ -977,38 +1060,33 @@ class Interp:
         if not isinstance(v, Obj) or v.c != pat[1]: raise Stop
         for _, n in pat[2]:
             x = v.f[n].v; self.unhome(x, v.f[n]); v.f[n].dead = 'was taken out'; self.env[-1][n] = B(self.newslot(x, n), True)
-        for s in v.own: self.kill(s, 'ended when its object was taken apart')
+        self.each([lambda s=s: self.kill(s, 'ended when its object was taken apart') for s in v.own])
 
     def match_(self, s, f, go):
-        e = self.settle(s.e); self.env.append(Env()); r = None
-        try:
+        e = self.settle(s.e)
+        def arms(e):
             if not self.place(e):
                 r = self.ev(e); e = N('var', s.line, x='the matched value')
                 if isinstance(r, Ref): self.env[-1][e.x] = B(r.slot, False, self.hold(r.targets, r.via if isinstance(r.via, list) else [r.via], e.x, r.park), r.mut)
                 else: self.env[-1][e.x] = B(self.newslot(r, e.x), True)
             p = self.place(e); self.touch(p[0], False, p[1], s.line); v = p[0].v
             for pt, b in s.arms:
-                t = pt[3] if len(pt) > 2 else None
                 if len(pt) > 2 and pt[2][0] == 'arr' and not self.fits(pt[2], v): continue
-                if not (pt[0] == 'any' or pt[0] == 'null' and v is None or len(pt) > 2 and v is not None and (t is None or t[0] == 'Clone' and self.clones(v) or t[0] == 'Any' and isinstance(v, (Clo, FnRef)) and (t[1] == 'any' or self.lax or t[1] == self.kind(v)) or (v.c if isinstance(v, Obj) else 'arr' if isinstance(v, Arr) else 'int' if isinstance(v, int) else 'string') == t[0])): continue
-                self.env.append(Env())
-                try:
+                if not (pt[0] == 'any' or pt[0] == 'null' and v is None or len(pt) > 2 and v is not None and (pt[3] is None or self.like(pt[3], v))): continue
+                def arm():
                     if len(pt) > 2:
                         if pt[0] == 'own' and pt[2][0] in ('cls', 'arr'): self.take_apart(self.val(e, True), pt[2])
                         elif pt[0] == 'own': self.env[-1][pt[2][1]] = B(self.newslot(self.val(e, True), pt[2][1]), True)
                         else: self.stmt(N('borrow', b.line, m=pt[1], pat=pt[2], e=e))
-                    r = go(b)
-                except Jump: self.end_env(b.end); raise
-                self.end_env(b.end); break
-            else: raise Stop
-        except Jump: self.end_env(s.line); raise
-        self.end_env(s.line); return r
+                    return go(b)
+                return self.inblock(b, arm)
+            raise Stop
+        return self.inblock(N('block', s.line, end=s.line), lambda: arms(e))
 
     def block(self, b, f=None):
-        self.env.append(Env())
         def go():
             for s in b.ss: self.stmt(s, f)
-        self.then(go, lambda: self.end_env(b.end))         # a `lend` isn't a Jump: it leaves the names for park()
+        self.inblock(b, go)
 
     def for_(self, s, f):
         if s.pat[0] != 'var': raise Unsupported(f'line {s.line}: a loop over an iterator')
@@ -1030,12 +1108,13 @@ class Interp:
 
     def finish(self, line=0):
         """the caller's frame ends, then detached tasks run"""
-        while self.env: self.end_env(line)
+        try: self.end_envs(line)
+        except Jump: pass                               # nobody is left to catch it
         for go in getattr(self, 'detached', []): self.env = [Env()]; go()
 
 
-class Jump(Exception):              # break, continue, return
-    def __init__(s, k, r=None): s.k, s.r = k, r
+class Jump(Exception):              # break, continue, return, throw
+    def __init__(s, k, r=None): s.k, s.r, s.cause = k, r, None
 
 
 class Ret(Exception):
