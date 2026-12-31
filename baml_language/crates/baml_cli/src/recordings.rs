@@ -8,7 +8,7 @@
 
 use std::{
     io::{self, Read as _, Write},
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 
@@ -26,13 +26,13 @@ use serde_json::{Value, json};
 use crate::{
     ExitCode,
     cloud::CloudScope,
+    optional_duration::parse_duration,
     output::{
         Command, CommandContext, Outcome, OutputFormat, Report, Style,
         layout::{Align, Column, Table},
         run_command,
     },
-    optional_duration::parse_duration,
-    project_load::{find_project_root_from, one_project_root},
+    project_load::one_project_root,
 };
 
 #[derive(Debug, Subcommand)]
@@ -228,9 +228,7 @@ impl Command for Query<'_> {
             self.args.sql.clone()
         };
         let project_dir = cx.project_dir.as_deref();
-        // The cloud doesn't need to know which package it is.
-        let settings_root = folder_or(find_project_root_from(project_dir)?, project_dir)?;
-        let mut outcome = match self.cloud_session(&settings_root)? {
+        let mut outcome = match self.cloud_session(project_dir)? {
             Some(session) => {
                 if matches!(self.backend, Backend::Auto) {
                     crate::reporter::print_note(
@@ -247,10 +245,11 @@ impl Command for Query<'_> {
                 }
                 // Recordings are kept at the top of the workspace.
                 let root = one_project_root(project_dir, "baml local recordings query")?;
-                self.run_local(
-                    &crate::project_load::baml_home(&folder_or(root, project_dir)?),
-                    sql,
-                )
+                let folder = match root.or_else(|| project_dir.map(Path::to_path_buf)) {
+                    Some(folder) => folder,
+                    None => std::env::current_dir()?,
+                };
+                self.run_local(&crate::project_load::baml_home(&folder), sql)
             }
         }?;
         outcome.value.failed = outcome.status != ExitCode::Success;
@@ -276,7 +275,7 @@ struct CloudSession {
 
 impl Query<'_> {
     /// The cloud session this query runs against, or `None` for local.
-    fn cloud_session(&self, root: &Path) -> anyhow::Result<Option<CloudSession>> {
+    fn cloud_session(&self, project_dir: Option<&Path>) -> anyhow::Result<Option<CloudSession>> {
         let scope = match &self.backend {
             Backend::Local => return Ok(None),
             Backend::Cloud(scope) => Some(*scope),
@@ -290,7 +289,7 @@ impl Query<'_> {
             );
             return Ok(None);
         }
-        let settings = crate::cloud_config::Boundary::read(root)?;
+        let settings = crate::cloud_config::Boundary::discover(project_dir)?;
         let source = if api_key.is_some() {
             CredentialSource::ApiKey
         } else {
@@ -324,7 +323,7 @@ impl Query<'_> {
             }
             return Err(failed(Some(endpoint), source, bcs_api::Error::MissingCredentials).into());
         };
-        let default = baml_env::string_var("BOUNDARY_PROJECT")?.or(settings.project);
+        let default = settings.default_project()?.map(|(project, _)| project);
         let project = match scope {
             Some(scope) => scope.query_project(default)?,
             None => default,
@@ -561,15 +560,4 @@ impl Command for SchemaArgs {
         }
         Ok(Outcome::ok(SchemaReport { relations }))
     }
-}
-
-/// `root`, or outside any project the folder the command runs for.
-fn folder_or(root: Option<PathBuf>, project_dir: Option<&Path>) -> anyhow::Result<PathBuf> {
-    Ok(match root {
-        Some(root) => root,
-        None => match project_dir {
-            Some(dir) => dir.to_path_buf(),
-            None => std::env::current_dir()?,
-        },
-    })
 }

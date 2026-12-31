@@ -17,8 +17,8 @@ mod report;
 #[cfg(test)]
 pub(crate) use report::text_of;
 pub(crate) use report::{
-    Command, CommandContext, Outcome, OutputFormat, RawCommand, Report, Style, run_command,
-    run_raw, write,
+    Command, CommandContext, Outcome, OutputFormat, RawCommand, Report, Style, jsonl_unsupported,
+    run_command, run_raw, write,
 };
 
 #[derive(Args, Clone, Copy, Debug, Default, PartialEq, Eq)]

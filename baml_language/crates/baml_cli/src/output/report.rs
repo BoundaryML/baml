@@ -177,7 +177,9 @@ fn write_to<T: Report>(out: &mut impl Write, format: OutputFormat, value: &T) ->
     out.flush()
 }
 
-fn jsonl_unsupported() -> ExitCode {
+/// Refuses `--output-format jsonl` for a result that is not a sequence, before
+/// the command does anything.
+pub(crate) fn jsonl_unsupported() -> ExitCode {
     crate::reporter::print_error(
         "`--output-format jsonl` is only supported by `test` and `recordings query`; use `json`",
     );

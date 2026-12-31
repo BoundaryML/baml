@@ -5,14 +5,12 @@ use bcs_api::cloud::{
     members::{Invitation, Member, MemberStatus},
     organizations::Role,
 };
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Subcommand, ValueEnum};
 
-use super::{
-    Cloud, CloudCommand, CloudScope, Detail, Item, Listing, Row, id, optional, time, word,
-};
+use super::{Cloud, CloudScope, Detail, Item, Listing, Row, id, optional, time, word};
 use crate::{
     ExitCode,
-    output::{CommandContext, Outcome, Style, layout::Column},
+    output::{CommandContext, Style, layout::Column},
     reporter::Reporter,
 };
 
@@ -38,50 +36,65 @@ pub(crate) enum MembersCommands {
     #[command(
         after_long_help = "Examples:\n  List the members of the selected organization:\n    baml cloud members list\n\n  As JSON:\n    baml cloud members list --output-format json"
     )]
-    List(MembersListArgs),
+    List,
     /// Change a member's role.
     #[command(
         after_long_help = "Examples:\n  Make a member an administrator:\n    baml cloud members update alice@acme.com --role admin"
     )]
-    Update(MembersUpdateArgs),
+    Update {
+        /// The member, by email, user ID or membership ID.
+        user: String,
+
+        /// The member's new role.
+        #[arg(long, value_enum)]
+        role: RoleArg,
+    },
     /// Remove a member from the organization.
     #[command(
         after_long_help = "Examples:\n  Remove a member:\n    baml cloud members delete alice@acme.com\n\n  Remove a member and revoke the API keys they created:\n    baml cloud members delete alice@acme.com --revoke-keys"
     )]
-    Delete(MembersDeleteArgs),
+    Delete {
+        /// The member, by email, user ID or membership ID.
+        user: String,
+
+        /// Also revoke the API keys the member created.
+        #[arg(long)]
+        revoke_keys: bool,
+    },
 }
 
 impl MembersCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
-        match self {
-            Self::List(args) => super::run(args, cx, scope),
-            Self::Update(args) => super::run(args, cx, scope),
-            Self::Delete(args) => super::run(args, cx, scope),
-        }
+        super::run(cx, scope, |cloud| {
+            let organization = cloud.organization()?;
+            match self {
+                Self::List => {
+                    let members = cloud.client.list_members(&organization.id)?.members;
+                    cloud.show(&Listing(&members))
+                }
+                Self::Update { user, role } => {
+                    let member = find_member(cloud, &organization.id, user)?;
+                    let member = cloud.client.change_member_role(
+                        &organization.id,
+                        &member.id,
+                        (*role).into(),
+                    )?;
+                    cloud.show(&Detail(&member))
+                }
+                Self::Delete { user, revoke_keys } => {
+                    let member = find_member(cloud, &organization.id, user)?;
+                    cloud
+                        .client
+                        .remove_member(&organization.id, &member.id, *revoke_keys)?;
+                    Reporter::new().status(
+                        "Removed",
+                        format!("{} from {}", member.email, organization.name),
+                    );
+                    Ok(ExitCode::Success)
+                }
+            }
+        })
     }
-}
-
-#[derive(Args, Debug)]
-pub(crate) struct MembersListArgs {}
-
-#[derive(Args, Debug)]
-pub(crate) struct MembersUpdateArgs {
-    /// The member, by email, user ID or membership ID.
-    pub user: String,
-
-    /// The member's new role.
-    #[arg(long, value_enum)]
-    pub role: RoleArg,
-}
-
-#[derive(Args, Debug)]
-pub(crate) struct MembersDeleteArgs {
-    /// The member, by email, user ID or membership ID.
-    pub user: String,
-
-    /// Also revoke the API keys the member created.
-    #[arg(long)]
-    pub revoke_keys: bool,
 }
 
 impl Row for Member {
@@ -143,91 +156,60 @@ fn find_member(cloud: &Cloud<'_>, organization: &str, user: &str) -> Result<Memb
         .with_context(|| format!("the organization has no member `{user}`"))
 }
 
-impl CloudCommand for MembersListArgs {
-    type Output = Listing<Member>;
-
-    fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
-        let members = cloud.client.list_members(&cloud.organization()?.id)?;
-        Ok(Outcome::ok(Listing(members.members)))
-    }
-}
-
-impl CloudCommand for MembersUpdateArgs {
-    type Output = Detail<Member>;
-
-    fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
-        let organization = &cloud.organization()?.id;
-        let member = find_member(cloud, organization, &self.user)?;
-        let member = cloud
-            .client
-            .change_member_role(organization, &member.id, self.role.into())?;
-        Ok(Outcome::ok(Detail(member)))
-    }
-}
-
-impl CloudCommand for MembersDeleteArgs {
-    type Output = ();
-
-    fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<()>> {
-        let organization = cloud.organization()?;
-        let member = find_member(cloud, &organization.id, &self.user)?;
-        cloud
-            .client
-            .remove_member(&organization.id, &member.id, self.revoke_keys)?;
-        Reporter::new().status(
-            "Removed",
-            format!("{} from {}", member.email, organization.name),
-        );
-        Ok(Outcome::ok(()))
-    }
-}
-
 #[derive(Subcommand, Debug)]
 pub(crate) enum InvitationsCommands {
     /// List the organization's pending invitations.
     #[command(
         after_long_help = "Examples:\n  List pending invitations:\n    baml cloud invitations list"
     )]
-    List(InvitationsListArgs),
+    List,
     /// Invite someone to the organization by email.
     #[command(
         after_long_help = "Examples:\n  Invite a member:\n    baml cloud invitations create alice@acme.com\n\n  Invite an administrator:\n    baml cloud invitations create alice@acme.com --role admin"
     )]
-    Create(InvitationsCreateArgs),
+    Create {
+        /// Who to invite.
+        email: String,
+
+        /// The role the invitation grants.
+        #[arg(long, value_enum, default_value_t)]
+        role: RoleArg,
+    },
     /// Revoke a pending invitation.
     #[command(
         after_long_help = "Examples:\n  Revoke an invitation by the ID `baml cloud invitations list` shows:\n    baml cloud invitations delete inv_123"
     )]
-    Delete(InvitationsDeleteArgs),
+    Delete {
+        /// The invitation's ID.
+        id: String,
+    },
 }
 
 impl InvitationsCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
-        match self {
-            Self::List(args) => super::run(args, cx, scope),
-            Self::Create(args) => super::run(args, cx, scope),
-            Self::Delete(args) => super::run(args, cx, scope),
-        }
+        super::run(cx, scope, |cloud| {
+            let organization = &cloud.organization()?.id;
+            match self {
+                Self::List => {
+                    let invitations = cloud.client.list_members(organization)?.invitations;
+                    cloud.show(&Listing(&invitations))
+                }
+                Self::Create { email, role } => {
+                    let invitation =
+                        cloud
+                            .client
+                            .invite_member(organization, email, (*role).into())?;
+                    cloud.show(&Detail(&invitation))
+                }
+                Self::Delete { id } => {
+                    let invitation = cloud.client.revoke_invitation(organization, id)?;
+                    Reporter::new()
+                        .status("Revoked", format!("the invitation to {}", invitation.email));
+                    Ok(ExitCode::Success)
+                }
+            }
+        })
     }
-}
-
-#[derive(Args, Debug)]
-pub(crate) struct InvitationsListArgs {}
-
-#[derive(Args, Debug)]
-pub(crate) struct InvitationsCreateArgs {
-    /// Who to invite.
-    pub email: String,
-
-    /// The role the invitation grants.
-    #[arg(long, value_enum, default_value_t)]
-    pub role: RoleArg,
-}
-
-#[derive(Args, Debug)]
-pub(crate) struct InvitationsDeleteArgs {
-    /// The invitation's ID.
-    pub id: String,
 }
 
 impl Row for Invitation {
@@ -260,38 +242,5 @@ impl Item for Invitation {
             ("Expires", time(self.expires_at)),
             ("ID", id(style, &self.id)),
         ]
-    }
-}
-
-impl CloudCommand for InvitationsListArgs {
-    type Output = Listing<Invitation>;
-
-    fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
-        let members = cloud.client.list_members(&cloud.organization()?.id)?;
-        Ok(Outcome::ok(Listing(members.invitations)))
-    }
-}
-
-impl CloudCommand for InvitationsCreateArgs {
-    type Output = Detail<Invitation>;
-
-    fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
-        let invitation =
-            cloud
-                .client
-                .invite_member(&cloud.organization()?.id, &self.email, self.role.into())?;
-        Ok(Outcome::ok(Detail(invitation)))
-    }
-}
-
-impl CloudCommand for InvitationsDeleteArgs {
-    type Output = ();
-
-    fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<()>> {
-        let invitation = cloud
-            .client
-            .revoke_invitation(&cloud.organization()?.id, &self.id)?;
-        Reporter::new().status("Revoked", format!("the invitation to {}", invitation.email));
-        Ok(Outcome::ok(()))
     }
 }

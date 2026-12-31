@@ -7,14 +7,14 @@ use std::{
 
 use anyhow::Result;
 use bcs_api::cloud::billing::Usage;
-use clap::{Args, Subcommand};
+use clap::Subcommand;
 use serde::Serialize;
 
-use super::{Cloud, CloudCommand, CloudScope, bytes, time_ms};
+use super::{CloudScope, bytes, time_ms};
 use crate::{
     ExitCode,
     output::{
-        CommandContext, Outcome, Report, Style,
+        CommandContext, Report, Style,
         layout::{Column, Fields, Table},
     },
 };
@@ -25,22 +25,31 @@ pub(crate) enum UsageCommands {
     #[command(
         after_long_help = "Examples:\n  Show the last 30 days:\n    baml cloud usage get\n\n  Show the last week:\n    baml cloud usage get --days 7"
     )]
-    Get(UsageGetArgs),
+    Get {
+        /// How many days back from now to report.
+        #[arg(long, value_name = "N", default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..))]
+        days: u32,
+    },
 }
 
 impl UsageCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
-        match self {
-            Self::Get(args) => super::run(args, cx, scope),
-        }
+        let Self::Get { days } = self;
+        super::run(cx, scope, |cloud| {
+            let end = jiff::Timestamp::now().as_millisecond();
+            let usage =
+                cloud
+                    .client
+                    .usage(&cloud.organization()?.id, days_before(end, *days), end)?;
+            cloud.show(&UsageReport(usage))
+        })
     }
 }
 
-#[derive(Args, Debug)]
-pub(crate) struct UsageGetArgs {
-    /// How many days back from now to report.
-    #[arg(long, value_name = "N", default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..))]
-    pub days: u32,
+/// `days` before `end`, in Unix milliseconds; no further back than 1970.
+fn days_before(end: i64, days: u32) -> i64 {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    (end - i64::from(days) * DAY_MS).max(0)
 }
 
 /// An organization's usage over a period.
@@ -121,26 +130,6 @@ impl Report for UsageReport {
         .heading(style.accent("By day"))
         .write(out, style)
     }
-}
-
-impl CloudCommand for UsageGetArgs {
-    type Output = UsageReport;
-
-    fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
-        let end = jiff::Timestamp::now().as_millisecond();
-        let usage = cloud.client.usage(
-            &cloud.organization()?.id,
-            days_before(end, self.days),
-            end,
-        )?;
-        Ok(Outcome::ok(UsageReport(usage)))
-    }
-}
-
-/// `days` before `end`, in Unix milliseconds; no further back than 1970.
-fn days_before(end: i64, days: u32) -> i64 {
-    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-    (end - i64::from(days) * DAY_MS).max(0)
 }
 
 #[cfg(test)]

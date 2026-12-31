@@ -4,7 +4,6 @@
 use std::{
     borrow::Cow,
     io::{self, Write},
-    path::Path,
     time::Duration,
 };
 
@@ -15,6 +14,7 @@ use serde::Serialize;
 use crate::{
     ExitCode,
     cloud::CloudScope,
+    cloud_config::{Boundary, login_endpoint},
     output::{Command, CommandContext, Outcome, Report, Style, layout::Fields, run_command},
 };
 
@@ -47,7 +47,7 @@ impl AuthCommands {
     pub fn run_one<C: Command>(command: &C, cx: &CommandContext) -> Result<ExitCode> {
         run_command(command, cx).map_err(|error| match error.downcast::<bcs_api::Error>() {
             Ok(source) => bcs_api::diagnostics::Context {
-                endpoint: crate::cloud_config::login_endpoint(cx.project_dir.as_deref()).ok(),
+                endpoint: login_endpoint(cx.project_dir.as_deref()).ok(),
                 source: bcs_api::diagnostics::CredentialSource::Configured,
                 operation: bcs_api::diagnostics::Operation::Authentication,
             }
@@ -102,15 +102,14 @@ impl Command for LoginArgs {
     ///   the code expires, or [`LOGIN_TIMEOUT`] elapses.
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
         let reporter = crate::reporter::Reporter::new();
-        let project_dir = cx.project_dir.as_deref();
         // Check protected storage before asking the user to approve a login.
-        let endpoint = crate::cloud_config::login_endpoint(project_dir)?;
+        let endpoint = login_endpoint(cx.project_dir.as_deref())?;
         let existing = bcs_api::store(&endpoint).read()?;
         // Only skip the flow when the stored session can still produce a
         // token; a session that can't refresh falls through to a fresh
         // login instead of dead-ending against "already logged in".
         if let Some(email) = existing.map(|stored| stored.caller.email) {
-            match boundary_session(project_dir) {
+            match boundary_session(&endpoint) {
                 Ok(session) => {
                     reporter.status(
                         "Login",
@@ -133,7 +132,7 @@ impl Command for LoginArgs {
                 Err(error) => return Err(error.context("Could not check existing Boundary login")),
             }
         }
-        let email = device_login(self.no_open, project_dir)?;
+        let email = device_login(self.no_open, endpoint)?;
         reporter.finish("Login", format!("logged in as {email}"));
         Ok(Outcome::ok(()))
     }
@@ -144,10 +143,9 @@ impl Command for LoginArgs {
 ///
 /// Errors when authorization can't be started or the poll ends in denial,
 /// expiry, or timeout.
-fn device_login(no_open: bool, project_dir: Option<&Path>) -> Result<String> {
+fn device_login(no_open: bool, endpoint: bcs_api::Endpoint) -> Result<String> {
     use bcs_api::{Client, LoginPoll, StoredSession};
     let reporter = crate::reporter::Reporter::new();
-    let endpoint = crate::cloud_config::login_endpoint(project_dir)?;
     let store = bcs_api::store(&endpoint);
     let client = Client::new(endpoint)?;
     let device = client.start().context("Failed to start Boundary login")?;
@@ -195,11 +193,7 @@ impl Command for Status<'_> {
         use bcs_api::diagnostics::{
             Context as DiagnosticContext, CredentialSource, Operation, Outcome as Failure,
         };
-        let root = crate::project_load::find_project_root_from(cx.project_dir.as_deref())?;
-        let boundary = match root.as_deref() {
-            Some(root) => crate::cloud_config::Boundary::read(root)?,
-            None => crate::cloud_config::Boundary::default(),
-        };
+        let boundary = Boundary::discover(cx.project_dir.as_deref())?;
         let endpoint = boundary.endpoint()?;
         let diagnostic = |source| DiagnosticContext {
             endpoint: Some(endpoint.clone()),
@@ -211,10 +205,7 @@ impl Command for Status<'_> {
         let api_key = baml_env::string_var("BOUNDARY_API_KEY")?
             .filter(|key| key != bcs_api::credentials::LOCAL_API_KEY)
             .map(bcs_api::Secret::new);
-        let default = match baml_env::string_var("BOUNDARY_PROJECT")? {
-            Some(project) => Some((project, "BOUNDARY_PROJECT")),
-            None => boundary.project.map(|project| (project, "baml.toml")),
-        };
+        let default = boundary.default_project()?;
         let project = match (self.scope.qualified_project(), default, &self.scope.org) {
             (Err(conflict), _, _) => format!("Not selected ({conflict})"),
             (Ok(Some(project)), _, _) => format!("{project} (--project)"),
@@ -227,7 +218,7 @@ impl Command for Status<'_> {
             (Ok(None), _, Some(org)) => {
                 format!("Not selected (pick one in --org {org} with --project)")
             }
-            (Ok(None), _, None) if root.is_some() => "Not configured (baml.toml)".into(),
+            (Ok(None), _, None) if boundary.in_project => "Not configured (baml.toml)".into(),
             (Ok(None), _, None) => "Not selected (outside a BAML project)".into(),
         };
         let client = bcs_api::Client::new(endpoint.clone()).map_err(report_login)?;
@@ -320,7 +311,7 @@ impl Command for LogoutArgs {
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
         use bcs_api::Client;
         let reporter = crate::reporter::Reporter::new();
-        let endpoint = crate::cloud_config::login_endpoint(cx.project_dir.as_deref())?;
+        let endpoint = login_endpoint(cx.project_dir.as_deref())?;
         let store = bcs_api::store(&endpoint);
         let revocation = match store.read() {
             Ok(Some(stored)) => {
@@ -362,19 +353,18 @@ impl Command for TokenArgs {
     type Output = Token;
 
     fn run(&self, cx: &CommandContext) -> Result<Outcome<Token>> {
-        let session = boundary_session(cx.project_dir.as_deref())?;
+        let session = boundary_session(&login_endpoint(cx.project_dir.as_deref())?)?;
         Ok(Outcome::ok(Token(session.access_token.expose().to_owned())))
     }
 }
 
-fn boundary_session(project_dir: Option<&Path>) -> Result<bcs_api::Session> {
+fn boundary_session(endpoint: &bcs_api::Endpoint) -> Result<bcs_api::Session> {
     use bcs_api::{Client, StoredSession};
-    let endpoint = crate::cloud_config::login_endpoint(project_dir)?;
-    let store = bcs_api::store(&endpoint);
+    let store = bcs_api::store(endpoint);
     let stored = store
         .read()?
         .context("not logged in; run `baml cloud auth login`")?;
-    let session = Client::new(endpoint)?.refresh(&stored)?;
+    let session = Client::new(endpoint.clone())?.refresh(&stored)?;
     store.write(&StoredSession::from(&session))?;
     Ok(session)
 }
