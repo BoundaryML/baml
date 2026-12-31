@@ -1680,7 +1680,7 @@ pub(crate) mod support {
                     let then_desc = expr_desc_hir(*then_branch, body, prefix, local_type_names);
                     match else_branch {
                         Some(eb) => format!(
-                            "if global {pat} = {scrut} {then_desc} else {}",
+                            "if own {pat} = {scrut} {then_desc} else {}",
                             expr_desc_hir(*eb, body, prefix, local_type_names)
                         ),
                         None => format!("if own {pat} = {scrut} {then_desc}"),

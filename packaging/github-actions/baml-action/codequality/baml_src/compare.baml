@@ -1,10 +1,10 @@
-global BRANCH_STEP = 3n;
+const BRANCH_STEP = 3n;
 
-global DEPTH_STEP = 2n;
+const DEPTH_STEP = 2n;
 
 /// The smallest change in NPath worth a table row, on top of doubling or
 /// halving: NPath multiplies, so 1 to 2 paths is noise.
-global NPATH_STEP = 4n;
+const NPATH_STEP = 4n;
 
 class MetricChange {
     metric: Metric,
@@ -12,9 +12,9 @@ class MetricChange {
     after: bigint,
 
     function significant(self) -> bool {
-        own smaller = self.before.min(self.after);
-        own larger = self.before.max(self.after);
-        own step = larger - smaller;
+        let smaller = self.before.min(self.after);
+        let larger = self.before.max(self.after);
+        let step = larger - smaller;
         match (self.metric) {
             Metric.NPath => larger >= smaller * 2n && step >= NPATH_STEP,
             Metric.Nesting | Metric.Exits => step >= DEPTH_STEP,
@@ -45,7 +45,7 @@ class FunctionChange {
         FunctionChange {
             report: after,
             changes: ALL_METRICS.filter_map((m) -> {
-                own change = MetricChange { metric: m, before: before.value(m), after: after.value(m) };
+                let change = MetricChange { metric: m, before: before.value(m), after: after.value(m) };
                 if (change.before != change.after) {
                     change
                 } else {
@@ -68,7 +68,7 @@ class FunctionChange {
     }
 
     function largest_move(self) -> Ratio {
-        own moves = self.changes.map((c) -> {
+        let moves = self.changes.map((c) -> {
             if (self.worse()) {
                 c.growth()
             } else {
@@ -85,7 +85,7 @@ class FunctionChange {
 
     implements baml.ToString {
         function to_string(self) -> string {
-            own direction = if (self.worse()) {
+            let direction = if (self.worse()) {
                 "**Worse**"
             } else {
                 "**Better**"
@@ -97,7 +97,7 @@ class FunctionChange {
 
 function by_largest_move(changes: FunctionChange[]) -> FunctionChange[] {
     changes.sort_by((a, b) -> {
-        own by_move = b.largest_move().cmp(a.largest_move());
+        let by_move = b.largest_move().cmp(a.largest_move());
         match (by_move) {
             baml.ops.Ordering.Equal => a.report.key().cmp(b.report.key()),
             _ => by_move,
@@ -119,14 +119,14 @@ class Comparison {
     after: Summary,
 
     function new(base: Report, head: Report) -> Self {
-        own base_functions = base.functions_by_key();
-        own head_functions = head.functions_by_key();
-        own changed = head_functions.values()
+        let base_functions = base.functions_by_key();
+        let head_functions = head.functions_by_key();
+        let changed = head_functions.values()
             .iter()
             .filter_map((after) -> {
                 match (base_functions.get(after.key())) {
                     null => null,
-                    own before: FunctionReport => FunctionChange.between(before, after),
+                    let before: FunctionReport => FunctionChange.between(before, after),
                 }
             })
             .filter((c) -> {
@@ -153,7 +153,7 @@ class Comparison {
                 .sort_by((a, b) -> {
                     match (b.cognitive.cmp(a.cognitive)) {
                         baml.ops.Ordering.Equal => a.name.cmp(b.name),
-                        own by_cognitive => by_cognitive,
+                        let by_cognitive => by_cognitive,
                     }
                 }),
             removed: base_functions.keys()
@@ -183,9 +183,9 @@ class Comparison {
         if (!self.changed()) {
             return "**No function changed complexity.**";
         }
-        own worse = match (self.worse.length()) {
+        let worse = match (self.worse.length()) {
             0 => "**No function got worse**",
-            own n => `**${plural(n, "function")} got worse**`,
+            let n => `**${plural(n, "function")} got worse**`,
         };
         if (self.better) {
             return `${worse}, ${self.better.length()} got better.`;
@@ -194,7 +194,7 @@ class Comparison {
     }
 
     function arrivals(self) -> string? {
-        own parts = [
+        let parts = [
             if (self.added) {
                 `${self.added.length()} new`
             } else {

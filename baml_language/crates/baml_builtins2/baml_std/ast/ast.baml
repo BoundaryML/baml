@@ -1184,4 +1184,12 @@ class AssocType {
 /// Any declaration: what a macro returns a list of.
 ///
 /// A macro whose first parameter is an `ast.Item` goes on all of them.
-type Item = Function | Class | Enum | Interface | Implements | TypeAlias | Global | Test | AssocType;
+type Item = Function
+    | Class
+    | Enum
+    | Interface
+    | Implements
+    | TypeAlias
+    | Global
+    | Test
+    | AssocType;
