@@ -836,6 +836,11 @@ bex_task! {
     /// `true` iff `self.sp` currently points to a valid `SwitchFrame` (task is NOT on CPU).
     pub has_switch_frame: bool,
     pub is_root: bool,
+    /// Whether it initializes a package loaded at run time.
+    pub is_package_init: bool,
+    /// Set on a cancelled root task whose host no longer waits for it: it must not run
+    /// compiled code again, not even what is shielded from cancellation.
+    pub abandoned: bool,
     pub is_finalizer: bool,
     /// `true` for `run_finalizer_queue` and any descendant task spawned (transitively) inside a
     /// `baml.Cleanup` hook; prevents self-deadlock on `baml.sys.collect_garbage()`.
@@ -986,6 +991,23 @@ impl BexTask {
             let val = unsafe { (*parent).embedder_data() };
             self.set_embedder_data(val);
         }
+    }
+
+    /// Makes the task call the trampoline `entry` with its `boot_args` and
+    /// `boot_type_args`, which must not change afterwards.
+    pub(crate) fn set_boot(&mut self, entry: usize) {
+        fn address(values: &[Value]) -> usize {
+            if values.is_empty() {
+                0
+            } else {
+                values.as_ptr() as usize
+            }
+        }
+        self.boot_fn = entry;
+        self.boot_args_ptr = address(&self.boot_args);
+        self.boot_arg_count = self.boot_args.len();
+        self.boot_type_args_ptr = address(&self.boot_type_args);
+        self.boot_type_arg_count = self.boot_type_args.len();
     }
 
     /// Writes `val` as the result the suspended call returns when this task
