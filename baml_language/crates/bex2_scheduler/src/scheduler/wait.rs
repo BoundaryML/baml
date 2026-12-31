@@ -30,7 +30,6 @@ use crate::{
         extract_channel_from_raw, extract_delay_nanos, extract_permit_ticket,
         extract_rust_handle_arc,
     },
-    park::{TimerHandle, TimerTarget},
     sync::{ChannelRequest, ChannelStatus, WakeList, snapshot_array_len_and_storage},
     sync_primitives::AtomicU64 as TaskState,
     task::{
@@ -40,6 +39,7 @@ use crate::{
         PARK_OP_YIELD, RunItem, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE,
         pack_state_gen, unpack_state_gen,
     },
+    timers::{TimerHandle, TimerTarget},
 };
 
 impl BexScheduler {

@@ -31,11 +31,11 @@ use bex2_heap_types::{
     write_header,
 };
 use bex2_scheduler::{
-    DEFAULT_TASK_STACK_USABLE, DriverStatus, InitEntry, MAIN_STACK_USABLE, PackageInitId,
-    PackageInitOutcome, RootTaskId, RootTaskOutcome, Scheduler, StacklessConfig,
-    baml_rt_async_await, baml_rt_await_slow, baml_rt_collect_garbage, baml_rt_future_cancel,
-    baml_rt_shield_enter, baml_rt_shield_exit, baml_rt_sleep, baml_rt_spawn_closure_typed,
-    baml_rt_stack_suspend, baml_rt_yield,
+    DriverStatus, InitEntry, PackageInitId, PackageInitOutcome, RootTaskId, RootTaskOutcome,
+    Scheduler, StacklessConfig, baml_rt_async_await, baml_rt_await_slow, baml_rt_collect_garbage,
+    baml_rt_future_cancel, baml_rt_shield_enter, baml_rt_shield_exit, baml_rt_sleep,
+    baml_rt_spawn_closure_typed, baml_rt_stack_suspend, baml_rt_yield,
+    internals::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE},
     stackless::{active_worker, safepoint_or_overflow, safepoint_poll, set_resume_dispatch},
 };
 
@@ -1106,9 +1106,9 @@ fn recurse(depth: u64, in_child: bool) -> Option<i64> {
 
 #[test]
 fn stacks_grow_to_the_same_sizes_as_native_ones() {
-    let _guard = test_guard();
     const ROOT_FRAMES: u64 = MAIN_STACK_USABLE as u64 / FRAME as u64;
     const CHILD_FRAMES: u64 = DEFAULT_TASK_STACK_USABLE as u64 / FRAME as u64;
+    let _guard = test_guard();
     assert_eq!(recurse(ROOT_FRAMES - 1, false), Some(ROOT_FRAMES as i64));
     assert_eq!(recurse(ROOT_FRAMES, false), None);
     assert_eq!(recurse(CHILD_FRAMES - 1, true), Some(CHILD_FRAMES as i64));
@@ -1482,8 +1482,8 @@ unsafe extern "C" fn count_call(ctx: *mut c_void) {
 /// the first tick after its deadline.
 #[test]
 fn timer_armed_outside_the_driver_fires() {
-    let _guard = test_guard();
     static FIRED: AtomicU64 = AtomicU64::new(0);
+    let _guard = test_guard();
     FAKE_NOW.store(1_000, Ordering::SeqCst);
     set_monotonic_clock(fake_clock);
     let mut e = env();
@@ -1571,8 +1571,8 @@ fn endless_pump_returns_to_the_host_with_a_frozen_clock() {
 #[test]
 fn io_completions_run_in_the_order_reported() {
     use bex2_scheduler::{
-        IoPollerOps, IoWakeCallbackFn, NativeFutureTask, RunItem, baml_rt_nf_waker_clone,
-        register_io_poller_raw,
+        IoPollerOps, IoWakeCallbackFn, RunItem, baml_rt_nf_waker_clone,
+        internals::NativeFutureTask, register_io_poller_raw,
     };
 
     static READY: Mutex<Vec<usize>> = Mutex::new(Vec::new());

@@ -24,23 +24,27 @@ use bex2_heap_types::{
     write_header,
 };
 use bex2_scheduler::{
-    BexStackArenaPool, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
-    DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, ParkHost, RUNTIME_STACK_RESERVE, Scheduler,
-    SchedulerParkState, TRIM_BATCH, TaskIdInner, WaiterNode, WaiterTarget, atomic_key_id,
-    baml_rt_channel_deadline_ns, baml_rt_channel_new, baml_rt_channel_try_recv_fast,
-    baml_rt_channel_try_send_fast, baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq,
-    extract_atomic_key_ids, extract_delay_nanos, extract_rust_handle_arc, future_link_waiter,
-    future_read_settled, future_settle, future_status, future_unlink_waiter,
+    BexTask, BexTaskStack, CancelTokenInner, Scheduler, baml_rt_channel_deadline_ns,
+    baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
+    baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq, extract_rust_handle_arc,
+    future_status,
+    internals::{
+        BexStackArenaPool, CHANNEL_WAIT_OK, ChaseLevDeque, DEQUE_CAPACITY, IDLE_EMPTY,
+        MAX_POOLED_STACKS, ParkHost, RUNTIME_STACK_RESERVE, SchedulerParkState, TRIM_BATCH,
+        TaskIdInner, WaiterNode, WaiterTarget, atomic_key_id, extract_atomic_key_ids,
+        extract_delay_nanos, future_link_waiter, future_read_settled, future_settle,
+        future_unlink_waiter,
+    },
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler::{
-    CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_TIMED_OUT, ChannelInner, NATIVE_ASYNC_DONE,
-    NATIVE_ASYNC_WAIT, NativeAsyncOps, TelemetryHooks, baml_rt_channel_capacity,
+    NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, NativeAsyncOps, TelemetryHooks, baml_rt_channel_capacity,
     baml_rt_channel_close, baml_rt_channel_is_closed, baml_rt_channel_last_status,
     baml_rt_channel_len, baml_rt_channel_wait, baml_rt_future_cancel,
     baml_rt_semaphore_admit_permit, baml_rt_semaphore_new, baml_rt_semaphore_wait_permit,
-    baml_rt_task_id_hash, baml_rt_task_id_to_string, monotonic_now_ns, register_native_async_ops,
-    wake_task_from_io,
+    baml_rt_task_id_hash, baml_rt_task_id_to_string,
+    internals::{CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_TIMED_OUT, ChannelInner},
+    monotonic_now_ns, register_native_async_ops, wake_task_from_io,
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler_test_support::{
@@ -240,7 +244,7 @@ fn trim_returns_only_stacks_that_went_unused() {
 
     // All of them are still there.
     let arenas = pool.arena_count();
-    burst(arenas * bex2_scheduler::STACKS_PER_ARENA);
+    burst(arenas * bex2_scheduler::internals::STACKS_PER_ARENA);
     assert_eq!(pool.arena_count(), arenas);
 }
 
@@ -1073,7 +1077,7 @@ fn async_await_dekker_stress_never_loses_wakeup() {
 /// `NB-48`: Verifies multi-key `AdmissionTable` waiters never block unrelated free keys.
 #[test]
 fn nb48_atomic_lock_multi_key_nonblocking_and_canonical_nested_order() {
-    let table = bex2_scheduler::AdmissionTable::default();
+    let table = bex2_scheduler::internals::AdmissionTable::default();
     let task_a = 0x4000usize as *mut BexTask;
     let task_b = 0x4100usize as *mut BexTask;
     let task_c = 0x4200usize as *mut BexTask;
@@ -1114,7 +1118,7 @@ fn nb48_atomic_lock_multi_key_nonblocking_and_canonical_nested_order() {
 /// those that are free. `baml.sync.atomic` documents this.
 #[test]
 fn later_arrivals_can_overtake_a_waiter_for_several_keys() {
-    let table = bex2_scheduler::AdmissionTable::default();
+    let table = bex2_scheduler::internals::AdmissionTable::default();
     let task = |i: usize| std::ptr::without_provenance_mut::<BexTask>(i * 256);
     assert!(table.enter(task(1), 1, vec![1]).is_none());
     let both = table.enter(task(2), 1, vec![1, 2]).expect("key 1 is held");
@@ -1132,7 +1136,10 @@ fn later_arrivals_can_overtake_a_waiter_for_several_keys() {
 
 #[test]
 fn nb58_global_queue_preserves_fifo_and_conserves_items() {
-    use bex2_scheduler::{BexTaskSlab, GlobalQueue, RunItem};
+    use bex2_scheduler::{
+        RunItem,
+        internals::{BexTaskSlab, GlobalQueue},
+    };
 
     let slab = Arc::new(BexTaskSlab::new());
     let q = GlobalQueue::new();
@@ -1214,7 +1221,10 @@ fn nb58_global_queue_preserves_fifo_and_conserves_items() {
 fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
     use std::{ffi::c_void, sync::atomic::AtomicUsize};
 
-    use bex2_scheduler::{TimerHeap, TimerTarget, monotonic_now_ns};
+    use bex2_scheduler::{
+        internals::{TimerHeap, TimerTarget},
+        monotonic_now_ns,
+    };
 
     static FIRED: AtomicUsize = AtomicUsize::new(0);
     unsafe extern "C" fn cb(_ctx: *mut c_void) {
@@ -1282,7 +1292,10 @@ fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
 
 #[test]
 fn cancelling_no_timer_leaves_the_armed_ones() {
-    use bex2_scheduler::{TimerHandle, TimerTarget, Timers};
+    use bex2_scheduler::{
+        TimerHandle,
+        internals::{TimerTarget, Timers},
+    };
 
     unsafe extern "C" fn callback(_: *mut std::ffi::c_void) {}
     let timers = Timers::new(1);
@@ -1559,7 +1572,7 @@ fn cancelled_parent_spawn_loop_skips_task_and_stack_allocation() {
         let tok = bex2_scheduler::CancelTokenInner::new();
         let mut wakes = Vec::new();
         unsafe {
-            bex2_scheduler::CancelNode::attach_ext_token(
+            bex2_scheduler::internals::CancelNode::attach_ext_token(
                 &raw mut (*cur_task).cancel,
                 (*cur_task).generation(Ordering::Acquire),
                 &tok,
@@ -3853,7 +3866,7 @@ fn a_gate_decides_the_scheduler_of_timers_and_futures() {
 mod semaphores_release_before_the_future_settles {
     use std::{ffi::c_void, sync::OnceLock};
 
-    use bex2_scheduler::{Need, SemaphoreInner};
+    use bex2_scheduler::internals::{Need, SemaphoreInner};
 
     use super::*;
 
@@ -4046,7 +4059,7 @@ fn long_any_token_chain_drops_without_overflowing_the_stack() {
 /// also given it directly. The token must not pile up along the chain.
 #[test]
 fn a_token_is_held_once_along_a_spawn_chain() {
-    use bex2_scheduler::CancelNode;
+    use bex2_scheduler::internals::CancelNode;
 
     let node = |i: usize| {
         let node = Box::new(CancelNode::new(ptr::without_provenance_mut::<BexTask>(
@@ -4082,7 +4095,7 @@ fn a_token_is_held_once_along_a_spawn_chain() {
 /// tasks that finish at the same time.
 #[test]
 fn cancelling_a_finished_node_spares_its_children() {
-    use bex2_scheduler::CancelNode;
+    use bex2_scheduler::internals::CancelNode;
 
     let [parent, child] = [1, 2].map(|i| {
         let node = CancelNode::new(ptr::without_provenance_mut::<BexTask>(i * 16));
@@ -4141,8 +4154,10 @@ mod waits {
 
     use bex2_abi::TAG_OBJ_ARRAY;
     use bex2_scheduler::{
-        BexTaskRef, Need, SemaphoreInner, TASK_PARKED, Ticket, baml_rt_await_any,
-        baml_rt_await_slow, baml_rt_semaphore_wait_permit, baml_rt_sleep, future::value_as_future,
+        BexTaskRef, baml_rt_await_any, baml_rt_await_slow, baml_rt_semaphore_wait_permit,
+        baml_rt_sleep,
+        internals::{Need, SemaphoreInner, TASK_PARKED, Ticket},
+        value_as_future,
     };
 
     use super::*;

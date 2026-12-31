@@ -73,7 +73,7 @@ pub(crate) unsafe fn array_elements(array: Value) -> impl Iterator<Item = Value>
 /// Lists a node spreads its further children over, once it has
 /// [`CANCEL_INLINE_MAX`], so that children finishing on several workers do not
 /// contend for one lock.
-pub const CANCEL_SHARD_COUNT: usize = 8;
+pub(crate) const CANCEL_SHARD_COUNT: usize = 8;
 
 /// Children a node keeps in its own list, which needs no allocation.
 pub const CANCEL_INLINE_MAX: usize = 8;
@@ -937,7 +937,7 @@ impl AdmissionTable {
 }
 
 /// The payload of a `Permit`. Gives its slot back when it is collected.
-pub struct PermitDropGuard {
+pub(crate) struct PermitDropGuard {
     pub ticket: Arc<Ticket>,
     pub admissions: Arc<AdmissionTable>,
     pub wake_gate: Arc<SchedulerWakeGate>,

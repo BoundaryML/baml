@@ -13,10 +13,15 @@ use std::{
     },
 };
 
-use bex2_abi::{OSWorker, Runtime, value_layout};
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+use bex2_abi::value_layout;
+use bex2_abi::{OSWorker, Runtime};
 use bex2_heap::{StackMaps, read_string_str};
-use bex2_heap_types::{ClosureObject, ObjectLayout, SharedStr, Value};
+use bex2_heap_types::Value;
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+use bex2_heap_types::{ClosureObject, ObjectLayout, SharedStr};
 use bex2_scheduler::Scheduler;
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler_test_support::{
     alloc_rust_task_closure, task_await_future, task_sleep_ns, task_spawn_simple, task_yield,
 };
@@ -25,6 +30,7 @@ fn read_baml_string(val: Value) -> Option<String> {
     unsafe { read_string_str(val) }.map(str::to_owned)
 }
 
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn make_rust_task_closure(
     worker: &mut OSWorker,
     target: bex2_scheduler_test_support::RustTaskTrampolineFn,
@@ -33,6 +39,7 @@ fn make_rust_task_closure(
     alloc_rust_task_closure(worker, target, captures)
 }
 
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
     let clo_val = unsafe { *args };
     let clo = unsafe { clo_val.as_object().cast::<ClosureObject>().as_ref() };
@@ -40,6 +47,7 @@ unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
     unsafe { cell.as_ref() }.value.get_relaxed()
 }
 
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn alloc_flattenable_slice(worker: &mut OSWorker, prefix_len: usize, needle: &str) -> Value {
     let mut full = "X".repeat(prefix_len);
     let offset = full.len();

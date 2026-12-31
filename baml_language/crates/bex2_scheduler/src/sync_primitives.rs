@@ -2,11 +2,11 @@
 //! check the code that the scheduler runs.
 
 #[cfg(not(baml_loom))]
+pub(crate) use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence};
+#[cfg(not(any(baml_loom, stackless)))]
 pub(crate) use std::sync::{
     Condvar, Mutex as StdMutex,
-    atomic::{
-        AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
-    },
+    atomic::{AtomicU16, AtomicUsize},
 };
 use std::{
     cell::UnsafeCell,
@@ -159,9 +159,15 @@ impl<T> Drop for FastMutexGuard<'_, T> {
 /// [`Self::clear`] against the task state word when the task parks.
 pub struct WakeFlag(AtomicBool);
 
+impl Default for WakeFlag {
+    fn default() -> Self {
+        Self(AtomicBool::new(false))
+    }
+}
+
 impl WakeFlag {
     pub fn new() -> Self {
-        Self(AtomicBool::new(false))
+        Self::default()
     }
 
     #[inline]

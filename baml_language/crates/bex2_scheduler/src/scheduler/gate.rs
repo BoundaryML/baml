@@ -10,8 +10,8 @@ use bex2_abi::Runtime;
 
 use super::BexScheduler;
 use crate::{
-    park::TimerHandle,
     task::{BexTask, NativeFutureTask, RunItem},
+    timers::TimerHandle,
 };
 
 pub(super) struct LiveNativeFutures {
