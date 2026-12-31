@@ -6598,3 +6598,93 @@ fn a_map_gives_back_the_room_of_deleted_entries() {
     }
     assert_eq!(unsafe { map_len(w.get_root(r_map)) }, 10);
 }
+
+/// Whether the outer or the inner map is copied first.
+#[test]
+fn deep_copy_rehashes_map_keys_that_contain_identities() {
+    for flip in [false, true] {
+        let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 1 << 20);
+        let ty = w.sentinels().unknown_type;
+        let handle = w.alloc_rust_handle_cloneable(None, 1u64);
+        let r_handle = w.push_root(handle);
+        let inner = w.alloc_map_val(0, ty, ty);
+        let r_inner = w.push_root(inner);
+        let handle = w.get_root(r_handle);
+        unsafe { map_set(&mut w, inner, handle, Value::int(1)) };
+        let outer = w.alloc_map_val(0, ty, ty);
+        let r_outer = w.push_root(outer);
+        let inner = w.get_root(r_inner);
+        unsafe { map_set(&mut w, outer, inner, Value::int(2)) };
+        let (outer, inner) = (w.get_root(r_outer), w.get_root(r_inner));
+        let tup = if flip {
+            [(ty, outer), (ty, inner)]
+        } else {
+            [(ty, inner), (ty, outer)]
+        };
+        let tup = w.alloc_tuple_val(&tup);
+        let copy = unsafe { deep_copy(&mut w, tup) };
+        let r_copy = w.push_root(copy);
+        let slot = |w: &OSWorker, i: usize| unsafe {
+            (*tuple_data_ptr(value_as_raw_ptr(w.get_root(r_copy))).add(i)).value
+        };
+        let (outer_copy, inner_copy) = if flip {
+            (slot(&w, 0), slot(&w, 1))
+        } else {
+            (slot(&w, 1), slot(&w, 0))
+        };
+        assert_ne!(
+            value_raw_payload(inner_copy),
+            value_raw_payload(w.get_root(r_inner))
+        );
+        assert_eq!(
+            unsafe { map_get_or_null(&mut w, outer_copy, inner_copy) }.as_int(),
+            Some(2),
+            "flip={flip}"
+        );
+    }
+}
+
+#[test]
+fn deep_copy_keeps_contents_and_sharing_while_the_gc_moves_them() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
+    let ty = w.sentinels().unknown_type;
+    let array = w.alloc_array_val(0, ty);
+    let r_array = w.push_root(array);
+    for i in 0..5_000i64 {
+        let mark = w.root_mark();
+        let map = w.alloc_map_val(0, ty, ty);
+        let r_map = w.push_root(map);
+        for j in 0..(i % 12) {
+            let string =
+                w.alloc_string_val(&format!("a string value too long to be inline {i} {j}"));
+            let tup = w.alloc_tuple_val(&[(ty, Value::int(j)), (ty, string)]);
+            let map = w.get_root(r_map);
+            unsafe { map_set(&mut w, map, tup, tup) };
+        }
+        for _ in 0..2 {
+            let (array, map) = (w.get_root(r_array), w.get_root(r_map));
+            unsafe { array_push(&mut w, array, map) };
+        }
+        w.pop_roots_to(mark);
+    }
+    let before = w.heap().collections();
+    let array = w.get_root(r_array);
+    let copy = unsafe { deep_copy(&mut w, array) };
+    let r_copy = w.push_root(copy);
+    assert!(w.heap().collections() > before);
+    for i in 0..10_000i64 {
+        let (array, copy) = (w.get_root(r_array), w.get_root(r_copy));
+        let (original, copied) =
+            unsafe { (array_get(&mut w, array, i), array_get(&mut w, copy, i)) };
+        assert_ne!(value_raw_payload(original), value_raw_payload(copied));
+        if i % 2 == 1 {
+            let prev = unsafe { array_get(&mut w, copy, i - 1) };
+            assert_eq!(
+                value_raw_payload(prev),
+                value_raw_payload(copied),
+                "sharing kept"
+            );
+        }
+        assert!(unsafe { value_eq(&mut w, original, copied) }, "entry {i}");
+    }
+}

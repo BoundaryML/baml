@@ -2126,6 +2126,20 @@ impl MapTable {
         }
     }
 
+    /// Fills an empty table with `live`, whose keys are distinct. Gives how many.
+    unsafe fn fill_all(&self, w: &OSWorker, live: impl Iterator<Item = MapSnapshotEntry>) -> u32 {
+        let mut used = 0;
+        for entry in live {
+            unsafe {
+                let ControlFlow::Continue(bucket) =
+                    self.probe::<Infallible>(entry.2, |_, _| ControlFlow::Continue(()));
+                self.fill(w, used as usize, entry, bucket);
+            }
+            used += 1;
+        }
+        used
+    }
+
     /// Gives the value of `record` in the locked `map`, and puts `val` in its
     /// place unless `keep_existing`. Unlocks `map`.
     #[inline]
@@ -2607,14 +2621,7 @@ unsafe fn map_install_locked(
         let addr = |root| NonNull::new_unchecked(value_as_raw_ptr(w.get_root(root)).cast::<()>());
         let entries = ThinPtr::<MapEntriesObject>::from_addr(addr(r_entries));
         let index = r_index.map(|root| ThinPtr::<MapIndexObject>::from_addr(addr(root)));
-        let table = MapTable::new(entries, index, 0);
-        let mut used = 0;
-        for entry in live {
-            let ControlFlow::Continue(bucket) =
-                table.probe::<Infallible>(entry.2, |_, _| ControlFlow::Continue(()));
-            table.fill(w, used as usize, entry, bucket);
-            used += 1;
-        }
+        let used = MapTable::new(entries, index, 0).fill_all(w, live);
         publish_map_backing(w, map, entries, index);
         store_map_counts(map, used, used);
         unlock_map_bump_version(map);
@@ -5898,41 +5905,11 @@ impl DeepCopyVisited {
     }
 }
 
-enum DeepCopyFrame {
-    Array {
-        r_src: usize,
-        r_dst: usize,
-        idx: usize,
-    },
-    Map {
-        r_src: usize,
-        r_dst: usize,
-        pairs: Option<Vec<(usize, usize, u32)>>,
-        idx: usize,
-        r_pending_k: usize,
-        r_pending_v: usize,
-        pending_hash: u32,
-        has_pending: bool,
-    },
-    Instance {
-        r_src: usize,
-        r_dst: usize,
-        type_args: usize,
-        field_idx: usize,
-        field_count: usize,
-    },
-    Tuple {
-        r_src: usize,
-        r_dst: usize,
-        idx: usize,
-        len: usize,
-    },
-}
-
 struct DeepCopyState {
     visited: DeepCopyVisited,
-    worklist: Vec<DeepCopyFrame>,
-    /// Root slots of every newly created `MapObject` in pre-order (outer before inner).
+    /// Root slots of clones that still refer to the children of their source.
+    unscanned: Vec<usize>,
+    /// Root slots of every newly created `MapObject`.
     copied_maps: Vec<usize>,
     /// Root slots of cloned identity-hashed `RustInstance`s (new `identity_id` invalidates
     /// stored hashes only for map keys that can reach one of these objects).
@@ -5973,7 +5950,7 @@ pub unsafe fn deep_copy(w: &mut OSWorker, val: Value) -> Value {
     let mark = w.root_mark();
     let mut state = DeepCopyState {
         visited: DeepCopyVisited::new(w.heap().gc_epoch()),
-        worklist: Vec::new(),
+        unscanned: Vec::new(),
         copied_maps: Vec::new(),
         cloned_identity_roots: Vec::new(),
     };
@@ -5981,10 +5958,10 @@ pub unsafe fn deep_copy(w: &mut OSWorker, val: Value) -> Value {
     let r_res = w.push_root(root_cloned);
     unsafe { deep_copy_drain(w, &mut state) };
     if !state.cloned_identity_roots.is_empty() && !state.copied_maps.is_empty() {
-        // Rehash copied maps in reverse pre-order (inner before outer) now that all
-        // composite keys are populated, touching only keys that reach a cloned identity.
+        // All composite keys are populated now. A key is hashed from its contents, never
+        // from hashes stored in a nested map, so the order of the maps does not matter.
         let mut identities = ClonedIdentityIndex::default();
-        for &r_map in state.copied_maps.iter().rev() {
+        for &r_map in &state.copied_maps {
             let roots = &state.cloned_identity_roots;
             if !unsafe { deep_copy_rehash_map(w, r_map, roots, &mut identities) } {
                 w.pop_roots_to(mark);
@@ -5997,9 +5974,9 @@ pub unsafe fn deep_copy(w: &mut OSWorker, val: Value) -> Value {
     res
 }
 
-/// Shallow-clones `val` (allocating an empty container shell and pushing a
-/// [`DeepCopyFrame`] onto `state.worklist` for its children) or returns an existing
-/// visited clone / shared leaf immediately.
+/// Clones `val` alone, or returns its existing clone, or `val` itself if it is
+/// shared. The clone of a container refers to the children of `val` until
+/// [`deep_copy_drain`] replaces them.
 unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopyState) -> Value {
     let layout = unsafe { value_layout(val) };
     if matches!(
@@ -6021,41 +5998,20 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
     match layout {
         Some(ObjectLayout::Array) => {
             let r_src = w.push_root(val);
-            let obj = value_as_raw_ptr(val).cast::<ArrayObject>();
-            let (len, _) = unsafe { snapshot_array_len_and_storage(obj) };
-            let dst = w.alloc_array_val(len, unsafe { (*obj).ty });
+            let dst = unsafe { array_slice(w, val, 0, i64::MAX) };
             let r_dst = w.push_root(dst);
             state.visited.insert(w, r_src, r_dst);
-            state.worklist.push(DeepCopyFrame::Array {
-                r_src,
-                r_dst,
-                idx: 0,
-            });
-            w.get_root(r_dst)
+            state.unscanned.push(r_dst);
+            dst
         }
         Some(ObjectLayout::Map) => {
             let r_src = w.push_root(val);
-            let obj = value_as_raw_ptr(val).cast::<MapObject>();
-            let len =
-                unsafe { (&*(&raw const (*obj).len).cast::<AtomicU32>()).load(Ordering::Acquire) }
-                    as usize;
-            let dst = w.alloc_map_val(len, unsafe { (*obj).key_ty }, unsafe { (*obj).value_ty });
+            let dst = unsafe { map_clone_shallow(w, r_src) };
             let r_dst = w.push_root(dst);
             state.visited.insert(w, r_src, r_dst);
             state.copied_maps.push(r_dst);
-            let r_pending_k = w.push_root(Value::NULL);
-            let r_pending_v = w.push_root(Value::NULL);
-            state.worklist.push(DeepCopyFrame::Map {
-                r_src,
-                r_dst,
-                pairs: None,
-                idx: 0,
-                r_pending_k,
-                r_pending_v,
-                pending_hash: 0,
-                has_pending: false,
-            });
-            w.get_root(r_dst)
+            state.unscanned.push(r_dst);
+            dst
         }
         Some(ObjectLayout::Instance) => {
             let r_src = w.push_root(val);
@@ -6076,7 +6032,7 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
             let src_slots = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_src))) };
             let dst_slots = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_dst))) };
             let no_gc = w.no_gc();
-            for i in 0..type_args {
+            for i in 0..type_args + field_count {
                 unsafe {
                     w.heap().store_slot(
                         no_gc,
@@ -6085,16 +6041,8 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
                     );
                 }
             }
-            if field_count > 0 {
-                state.worklist.push(DeepCopyFrame::Instance {
-                    r_src,
-                    r_dst,
-                    type_args,
-                    field_idx: 0,
-                    field_count,
-                });
-            }
-            w.get_root(r_dst)
+            state.unscanned.push(r_dst);
+            dst
         }
         Some(ObjectLayout::Tuple) => {
             let r_src = w.push_root(val);
@@ -6105,21 +6053,14 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
             };
             let len = unsafe { *tup.as_ref().len() } as usize;
             let src_slots = unsafe { tuple_data_ptr(value_as_raw_ptr(val)) };
-            let placeholders: Vec<(ThinPtr<TypeObject>, Value)> = (0..len)
-                .map(|i| (unsafe { (*src_slots.add(i)).ty }, Value::NULL))
+            let elems: Vec<(ThinPtr<TypeObject>, Value)> = (0..len)
+                .map(|i| unsafe { ((*src_slots.add(i)).ty, (*src_slots.add(i)).value) })
                 .collect();
-            let dst = w.alloc_tuple_val(&placeholders);
+            let dst = w.alloc_tuple_val(&elems);
             let r_dst = w.push_root(dst);
             state.visited.insert(w, r_src, r_dst);
-            if len > 0 {
-                state.worklist.push(DeepCopyFrame::Tuple {
-                    r_src,
-                    r_dst,
-                    idx: 0,
-                    len,
-                });
-            }
-            w.get_root(r_dst)
+            state.unscanned.push(r_dst);
+            dst
         }
         Some(ObjectLayout::Bytes) => {
             let r_src = w.push_root(val);
@@ -6203,116 +6144,83 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
     }
 }
 
-/// Drains `state.worklist` iteratively in LIFO DFS order using O(1) Rust stack space.
+/// Clones the map at `r_src` with its entries as they are at one moment.
+unsafe fn map_clone_shallow(w: &mut OSWorker, r_src: usize) -> Value {
+    loop {
+        let src = value_as_raw_ptr(w.get_root(r_src)).cast::<MapObject>();
+        let len = unsafe { load_map_count(&raw const (*src).len) } as usize;
+        let dst = unsafe { w.alloc_map_val(len, (*src).key_ty, (*src).value_ty) };
+        let r_dst = w.push_root(dst);
+        // Waiting for a writer can collect, so `dst` is read again.
+        let entries = unsafe { snapshot_map_entries_rooted(w, r_src) };
+        let dst = w.get_root(r_dst);
+        w.pop_roots_to(r_dst);
+        let map = value_as_raw_ptr(dst).cast::<MapObject>();
+        let table = unsafe { MapTable::locked(map) };
+        // The map may have grown since its length was read.
+        if entries.len() <= table.cap {
+            unsafe {
+                let len = table.fill_all(w, entries.into_iter());
+                store_map_counts(map, len, len);
+            }
+            return dst;
+        }
+    }
+}
+
+/// Replaces the children of every unscanned clone with their clones, using
+/// O(1) Rust stack space. No other thread can reach the clones yet.
 unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
-    while !state.worklist.is_empty() {
-        let top_idx = state.worklist.len() - 1;
-        match &mut state.worklist[top_idx] {
-            DeepCopyFrame::Array { r_src, r_dst, idx } => {
-                let (r_src, r_dst, i) = (*r_src, *r_dst, *idx);
-                let cur_src = value_as_raw_ptr(w.get_root(r_src)).cast::<ArrayObject>();
-                let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_src) };
-                if i >= cur_len {
-                    state.worklist.pop();
-                    continue;
+    while let Some(r_dst) = state.unscanned.pop() {
+        let raw = value_as_raw_ptr(w.get_root(r_dst));
+        let layout = unsafe { value_layout(w.get_root(r_dst)) };
+        let children = unsafe {
+            match layout {
+                Some(ObjectLayout::Array) => {
+                    snapshot_array_len_and_storage(raw.cast::<ArrayObject>()).0
                 }
-                *idx = i + 1;
-                let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
-                let cloned_elem = unsafe { deep_copy_shallow(w, elem, state) };
-                unsafe { array_push(w, w.get_root(r_dst), cloned_elem) };
+                Some(ObjectLayout::Map) => (*raw.cast::<MapObject>()).used as usize * 2,
+                Some(ObjectLayout::Tuple) => {
+                    let tuple =
+                        ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()));
+                    *tuple.as_ref().len() as usize
+                }
+                _ => {
+                    let class =
+                        instance_class_ref(w.get_root(r_dst)).expect("an instance has a class");
+                    usize::from(*class.type_args()) + usize::from(*class.field_count())
+                }
             }
-            DeepCopyFrame::Map {
-                r_src,
-                r_dst,
-                pairs,
-                idx,
-                r_pending_k,
-                r_pending_v,
-                pending_hash,
-                has_pending,
-            } => {
-                let (r_src, r_dst, r_pk, r_pv) = (*r_src, *r_dst, *r_pending_k, *r_pending_v);
-                if pairs.is_none() {
-                    let raw_pairs = unsafe { snapshot_map_entries_rooted(w, r_src) };
-                    *pairs = Some(
-                        raw_pairs
-                            .into_iter()
-                            .map(|(k, v, h)| (w.push_root(k), w.push_root(v), h))
-                            .collect(),
-                    );
+        };
+        for i in 0..children {
+            // A clone can move whenever a child is cloned.
+            let slot = |w: &OSWorker| unsafe {
+                let raw = value_as_raw_ptr(w.get_root(r_dst));
+                match layout {
+                    Some(ObjectLayout::Array) => {
+                        let storage = (*raw.cast::<ArrayObject>()).ptr;
+                        array_storage_data_ptr(storage.addr().as_ptr().cast()).add(i)
+                    }
+                    Some(ObjectLayout::Map) => {
+                        let entries = (*raw.cast::<MapObject>()).entries;
+                        let record =
+                            map_entries_records_ptr(entries.addr().as_ptr().cast()).add(i / 2);
+                        if i % 2 == 0 {
+                            &raw const (*record).key
+                        } else {
+                            &raw const (*record).value
+                        }
+                    }
+                    Some(ObjectLayout::Tuple) => {
+                        (&raw const (*tuple_data_ptr(raw).add(i)).value).cast::<SharedValue>()
+                    }
+                    _ => instance_slots_ptr(raw).add(i),
                 }
-
-                if *has_pending {
-                    *has_pending = false;
-                    let h = *pending_hash;
-                    // The keys of `r_src` are distinct, and so are their copies.
-                    let is_key = |_: &OSWorker, _, _| Ok(false);
-                    let _ = unsafe { map_upsert_rooted(w, r_dst, r_pk, r_pv, h, false, is_key) };
-                    w.set_root(r_pk, Value::NULL);
-                    w.set_root(r_pv, Value::NULL);
-                    continue;
-                }
-
-                let Some((rk, rv, h)) = pairs.as_ref().and_then(|p| p.get(*idx).copied()) else {
-                    state.worklist.pop();
-                    continue;
-                };
-                *idx += 1;
-                *pending_hash = h;
-                *has_pending = true;
-
-                let ck = unsafe { deep_copy_shallow(w, w.get_root(rk), state) };
-                w.set_root(r_pk, ck);
-                let cv = unsafe { deep_copy_shallow(w, w.get_root(rv), state) };
-                w.set_root(r_pv, cv);
-            }
-            DeepCopyFrame::Instance {
-                r_src,
-                r_dst,
-                type_args,
-                field_idx,
-                field_count,
-            } => {
-                if *field_idx >= *field_count {
-                    state.worklist.pop();
-                    continue;
-                }
-                let (r_src, r_dst, type_args, i) = (*r_src, *r_dst, *type_args, *field_idx);
-                *field_idx = i + 1;
-                let field_val = unsafe {
-                    (*instance_slots_ptr(value_as_raw_ptr(w.get_root(r_src))).add(type_args + i))
-                        .get_relaxed()
-                };
-                let cloned_field = unsafe { deep_copy_shallow(w, field_val, state) };
-                let dst_slot = unsafe {
-                    &*instance_slots_ptr(value_as_raw_ptr(w.get_root(r_dst))).add(type_args + i)
-                };
-                w.heap().store_slot(w.no_gc(), dst_slot, cloned_field);
-            }
-            DeepCopyFrame::Tuple {
-                r_src,
-                r_dst,
-                idx,
-                len,
-            } => {
-                if *idx >= *len {
-                    state.worklist.pop();
-                    continue;
-                }
-                let (r_src, r_dst, i) = (*r_src, *r_dst, *idx);
-                *idx = i + 1;
-                let elem =
-                    unsafe { (*tuple_data_ptr(value_as_raw_ptr(w.get_root(r_src))).add(i)).value };
-                let cloned_elem = unsafe { deep_copy_shallow(w, elem, state) };
-                // Reload `slot_ty` freshly from the rooted source tuple AFTER cloning the
-                // element (`NB-08`) and write through the barriered `store_tuple_slot` (`NB-07`).
-                let fresh_slot_ty =
-                    unsafe { (*tuple_data_ptr(value_as_raw_ptr(w.get_root(r_src))).add(i)).ty };
-                let dst_slot =
-                    unsafe { &mut *tuple_data_ptr(value_as_raw_ptr(w.get_root(r_dst))).add(i) };
-                w.heap()
-                    .store_tuple_slot(w.no_gc(), dst_slot, fresh_slot_ty, cloned_elem);
+            };
+            let child = unsafe { (*slot(w)).get_relaxed() };
+            if child.is_object() {
+                let clone = unsafe { deep_copy_shallow(w, child, state) };
+                w.heap().store_slot(w.no_gc(), unsafe { &*slot(w) }, clone);
             }
         }
     }
