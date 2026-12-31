@@ -175,8 +175,7 @@ fn find_local_usages(
     let file = owner.file(db);
     let index = baml_compiler2_hir::file_semantic_index(db, file);
 
-    let body = baml_compiler2_hir::body::body(db, owner);
-    let Some(expr_body) = body.expr_body() else {
+    let Some(expr_body) = baml_compiler2_hir::body::body(db, owner) else {
         return Vec::new();
     };
     let Some(source_map) = baml_compiler2_hir::body::body_source_map(db, owner) else {
@@ -338,8 +337,7 @@ fn find_member_usages(
             ) else {
                 continue;
             };
-            let body = baml_compiler2_hir::body::body(db, owner);
-            let Some(expr_body) = body.expr_body() else {
+            let Some(expr_body) = baml_compiler2_hir::body::body(db, owner) else {
                 continue;
             };
             let Some(source_map) = baml_compiler2_hir::body::body_source_map(db, owner) else {

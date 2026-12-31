@@ -510,7 +510,7 @@ pub fn program_order(
 pub fn owns_no_slot<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
     is_required_interface_method(db, function)
         || matches!(
-            function_body(db, function).as_ref(),
+            function_body(db, function),
             FunctionBody::Builtin(kind) if kind.lowers_at_call_site()
         )
 }

@@ -178,7 +178,7 @@ pub fn function_signature_ty<'db>(
             },
         })
         .collect();
-    let builtin_kind = match function_body(db, function).as_ref() {
+    let builtin_kind = match function_body(db, function) {
         FunctionBody::Builtin(kind) => Some(*kind),
         FunctionBody::Expr(_) | FunctionBody::Missing => None,
     };

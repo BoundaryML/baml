@@ -284,8 +284,7 @@ fn member_position_at(
             continue;
         }
         seen.push(func_loc);
-        let body = baml_compiler2_hir::body::body(db, func_loc);
-        let Some(expr_body) = body.expr_body() else {
+        let Some(expr_body) = baml_compiler2_hir::body::body(db, func_loc) else {
             continue;
         };
         let Some(source_map) = baml_compiler2_hir::body::body_source_map(db, func_loc) else {
@@ -342,8 +341,7 @@ fn member_position_at(
     }
 
     let (func_loc, expr_id, _, segment_idx) = claim?;
-    let body = baml_compiler2_hir::body::body(db, func_loc);
-    let expr_body = body.expr_body()?;
+    let expr_body = baml_compiler2_hir::body::body(db, func_loc)?;
     let source_map = baml_compiler2_hir::body::body_source_map(db, func_loc)?;
     let inference = baml_compiler2_hir_ty::infer::infer_body(db, func_loc);
     let target = match &expr_body.exprs[expr_id] {
@@ -443,8 +441,7 @@ pub fn receiver_at_dot<'db>(
             continue;
         }
         seen.push(func_loc);
-        let body = baml_compiler2_hir::body::body(db, func_loc);
-        let Some(expr_body) = body.expr_body() else {
+        let Some(expr_body) = baml_compiler2_hir::body::body(db, func_loc) else {
             continue;
         };
         let Some(source_map) = baml_compiler2_hir::body::body_source_map(db, func_loc) else {
@@ -528,9 +525,8 @@ fn visit_bodies_at<'db>(
             continue;
         }
         seen.push(owner);
-        let body = baml_compiler2_hir::body::body(db, owner);
         let (Some(expr_body), Some(source_map)) = (
-            body.expr_body(),
+            baml_compiler2_hir::body::body(db, owner),
             baml_compiler2_hir::body::body_source_map(db, owner),
         ) else {
             continue;
@@ -710,10 +706,8 @@ pub fn call_at(
     let index = baml_compiler2_hir::file_semantic_index(db, file);
     let mut seen: Vec<baml_compiler2_hir::body::BodyOwnerId<'_>> = Vec::new();
     for scope_id in scope_candidates_at(db, file, index, open_paren) {
-        let Some((body, source_map, inference)) = body_at(db, index, scope_id, &mut seen) else {
-            continue;
-        };
-        let Some(expr_body) = body.expr_body() else {
+        let Some((expr_body, source_map, inference)) = body_at(db, index, scope_id, &mut seen)
+        else {
             continue;
         };
         for expr in expr_body.exprs.values() {
@@ -754,10 +748,8 @@ pub fn object_literal_at<'db>(
     let mut seen: Vec<baml_compiler2_hir::body::BodyOwnerId<'db>> = Vec::new();
     let mut best: Option<(ObjectLiteralPosition<'db>, TextRange)> = None;
     for scope_id in scope_candidates_at(db, file, index, offset) {
-        let Some((body, source_map, inference)) = body_at(db, index, scope_id, &mut seen) else {
-            continue;
-        };
-        let Some(expr_body) = body.expr_body() else {
+        let Some((expr_body, source_map, inference)) = body_at(db, index, scope_id, &mut seen)
+        else {
             continue;
         };
         for (expr_id, expr) in expr_body.exprs.iter() {
@@ -804,7 +796,7 @@ fn body_at<'db>(
     scope_id: FileScopeId,
     seen: &mut Vec<baml_compiler2_hir::body::BodyOwnerId<'db>>,
 ) -> Option<(
-    baml_compiler2_hir::body::OwnerBody<'db>,
+    &'db baml_compiler2_ast::ExprBody,
     &'db baml_compiler2_ast::AstSourceMap,
     &'db baml_compiler2_hir_ty::infer::InferenceResult<'db>,
 )> {
@@ -814,7 +806,7 @@ fn body_at<'db>(
         return None;
     }
     seen.push(owner);
-    let body = baml_compiler2_hir::body::body(db, owner);
+    let body = baml_compiler2_hir::body::body(db, owner)?;
     let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
     let inference = baml_compiler2_hir_ty::infer::infer_body(db, owner);
     Some((body, source_map, inference))
@@ -982,8 +974,7 @@ fn member_at<'db>(
     let owner = scope_body_owner(index, owner_scope)?;
 
     let inference = baml_compiler2_hir_ty::infer::infer_body(db, owner);
-    let body = baml_compiler2_hir::body::body(db, owner);
-    let expr_body = body.expr_body()?;
+    let expr_body = baml_compiler2_hir::body::body(db, owner)?;
     let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
 
     member_access_at(db, offset, token_text, expr_body, source_map, inference)
@@ -1072,8 +1063,9 @@ pub(crate) fn template_position_at(
         if !hit(item_data::function_source_map(db, *func).span) {
             continue;
         }
-        let body = baml_compiler2_hir::body::function_body(db, *func);
-        let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) = body.as_ref() else {
+        let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) =
+            baml_compiler2_hir::body::function_body(db, *func)
+        else {
             continue;
         };
         let Some(source_map) = baml_compiler2_hir::body::function_body_source_map(db, *func) else {
@@ -1095,8 +1087,9 @@ pub(crate) fn template_position_at(
     }
     let (func_loc, template_id, _) = innermost?;
 
-    let body = baml_compiler2_hir::body::function_body(db, func_loc);
-    let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) = body.as_ref() else {
+    let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) =
+        baml_compiler2_hir::body::function_body(db, func_loc)
+    else {
         return None;
     };
     let source_map = baml_compiler2_hir::body::function_body_source_map(db, func_loc)?;
@@ -1145,8 +1138,9 @@ pub(crate) fn template_driver_at(
         if !hit(item_data::function_source_map(db, *func).span) {
             continue;
         }
-        let body = baml_compiler2_hir::body::function_body(db, *func);
-        let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) = body.as_ref() else {
+        let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) =
+            baml_compiler2_hir::body::function_body(db, *func)
+        else {
             continue;
         };
         let Some(source_map) = baml_compiler2_hir::body::function_body_source_map(db, *func) else {
@@ -1254,8 +1248,9 @@ fn operator_target_at(
     let item_data::ScopeOwner::Function(func_loc) = owner else {
         return None;
     };
-    let body = baml_compiler2_hir::body::function_body(db, func_loc);
-    let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) = body.as_ref() else {
+    let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) =
+        baml_compiler2_hir::body::function_body(db, func_loc)
+    else {
         return None;
     };
     let source_map = baml_compiler2_hir::body::function_body_source_map(db, func_loc)?;

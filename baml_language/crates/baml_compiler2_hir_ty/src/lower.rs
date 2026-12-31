@@ -2776,7 +2776,7 @@ fn panics_in_bodyless_throws<'db>(
     bounds: &ParamBounds,
     throws: &LoweringTy,
 ) -> Option<Vec<String>> {
-    let body_is_judged = matches!(function_body(db, function).as_ref(), FunctionBody::Expr(_))
+    let body_is_judged = matches!(function_body(db, function), FunctionBody::Expr(_))
         && !matches!(method_owner(db, function), Some(MethodOwner::Interface(_)))
         && function_data(db, function).trust_me_bro.is_none();
     if body_is_judged {

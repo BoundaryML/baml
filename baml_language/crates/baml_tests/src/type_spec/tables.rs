@@ -875,8 +875,7 @@ function pa_probe() -> int {
             continue;
         };
         let result = infer_body(&db, owner);
-        let body = baml_compiler2_hir::body::body(&db, owner);
-        let Some(arena) = body.expr_body() else {
+        let Some(arena) = baml_compiler2_hir::body::body(&db, owner) else {
             continue;
         };
         for (pat_id, _) in arena.patterns.iter() {

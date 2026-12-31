@@ -2353,7 +2353,7 @@ mod item_layer {
     /// to.
     #[test]
     fn body_owner_queries_match_per_kind_queries() {
-        use baml_compiler2_hir::body::{BodyOwnerId, FunctionBody, OwnerBody};
+        use baml_compiler2_hir::body::{BodyOwnerId, FunctionBody};
 
         let mut db = ProjectDatabase::new();
         db.workspace(std::path::Path::new("."));
@@ -2372,18 +2372,10 @@ mod item_layer {
 
             let unified = baml_compiler2_hir::body::body(&db, owner);
             let direct = baml_compiler2_hir::body::function_body(&db, func_loc);
-            assert!(matches!(direct.as_ref(), FunctionBody::Expr(_)));
-            let OwnerBody::Function(unified_body) = &unified else {
-                panic!("function owner must dispatch to the function body query");
+            let FunctionBody::Expr(direct) = direct else {
+                panic!("the function has an expression body");
             };
-            assert_eq!(unified_body, &direct);
-            assert_eq!(
-                unified.expr_body(),
-                match direct.as_ref() {
-                    FunctionBody::Expr(body) => Some(body),
-                    _ => None,
-                }
-            );
+            assert_eq!(unified, Some(direct));
 
             assert_eq!(
                 baml_compiler2_hir::body::body_source_map(&db, owner),

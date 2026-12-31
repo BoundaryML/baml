@@ -1142,7 +1142,7 @@ pub(crate) mod support {
                 continue;
             };
 
-            let mut func_body_opt: Option<std::sync::Arc<FunctionBody>> = None;
+            let mut expr_body = None;
             let mut sig_display = String::new();
             if matches!(scope.kind, ScopeKind::Function) {
                 // The authoritative scope→item link (replaces the fragile
@@ -1151,7 +1151,7 @@ pub(crate) mod support {
                     scope.owner
                 {
                     let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
-                    func_body_opt = Some(baml_compiler2_hir::body::function_body(db, func_loc));
+                    expr_body = baml_compiler2_hir::body::body(db, func_loc.into());
                     let sig = baml_compiler2_hir_ty::lower::function_signature(db, func_loc);
 
                     let gp = &func_data.generic_params;
@@ -1221,14 +1221,6 @@ pub(crate) mod support {
             }
 
             writeln!(output, "{kind_str} {fqn}{sig_display} {{").ok();
-
-            let expr_body = func_body_opt.as_ref().and_then(|fb| {
-                if let FunctionBody::Expr(body) = fb.as_ref() {
-                    Some(body)
-                } else {
-                    None
-                }
-            });
 
             if let Some(body) = expr_body
                 && let Some(root) = body.root_expr
@@ -2213,7 +2205,7 @@ pub(crate) mod support {
                 .map(|id| type_ref_to_string(&func.type_refs, id, &prefix, &local_type_names))
                 .unwrap_or_else(|| "?".into());
             let func_body = baml_compiler2_hir::body::function_body(db, loc);
-            let body_kind = match func_body.as_ref() {
+            let body_kind = match func_body {
                 baml_compiler2_hir::body::FunctionBody::Expr(_) => "expr",
                 baml_compiler2_hir::body::FunctionBody::Builtin(_) => "builtin",
                 baml_compiler2_hir::body::FunctionBody::Missing => "missing",
@@ -2227,7 +2219,7 @@ pub(crate) mod support {
                 body_kind
             )
             .ok();
-            if let baml_compiler2_hir::body::FunctionBody::Expr(body) = func_body.as_ref() {
+            if let baml_compiler2_hir::body::FunctionBody::Expr(body) = func_body {
                 if let Some(root) = body.root_expr {
                     writeln!(output, " {{").ok();
                     writeln!(
@@ -2301,7 +2293,7 @@ pub(crate) mod support {
             })
             .unwrap_or_else(|| panic!("function `{function_name}` not found"));
         let func_body = baml_compiler2_hir::body::function_body(db, func_loc);
-        let body = match func_body.as_ref() {
+        let body = match func_body {
             FunctionBody::Expr(body) => body,
             _ => panic!("function `{function_name}` has no expression body"),
         };

@@ -650,8 +650,9 @@ fn lambda_scope_retypes_capture_from_function_parameter() {
                 == "main"
         })
         .expect("main function");
-    let main_body = baml_compiler2_hir::body::function_body(&db, main_loc);
-    let baml_compiler2_hir::body::FunctionBody::Expr(main_expr_body) = main_body.as_ref() else {
+    let baml_compiler2_hir::body::FunctionBody::Expr(main_expr_body) =
+        baml_compiler2_hir::body::function_body(&db, main_loc)
+    else {
         panic!("main expression body");
     };
     // The lambda's body is an expression in `main`'s own arena.

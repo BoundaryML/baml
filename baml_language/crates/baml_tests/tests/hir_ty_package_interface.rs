@@ -1329,8 +1329,9 @@ fn mounted_witnesses_members_defaults_and_symbolic_calls_type_check_source_less(
             db,
             baml_compiler2_hir::body::BodyOwnerId::Function(function),
         );
-        let body = baml_compiler2_hir::body::function_body(db, function);
-        let baml_compiler2_hir::body::FunctionBody::Expr(body) = body.as_ref() else {
+        let baml_compiler2_hir::body::FunctionBody::Expr(body) =
+            baml_compiler2_hir::body::function_body(db, function)
+        else {
             panic!("inspect has an expression body")
         };
         let root = body.root_expr.expect("inspect root expression");

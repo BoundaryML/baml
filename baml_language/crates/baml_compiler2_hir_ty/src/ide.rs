@@ -65,9 +65,7 @@ pub fn scope_body<'db>(
     scope_id: ScopeId<'db>,
 ) -> Option<ScopeBody<'db>> {
     let owner = owner_for_scope(db, scope_id)?;
-    let expr_body = baml_compiler2_hir::body::body(db, owner)
-        .expr_body()?
-        .clone();
+    let expr_body = baml_compiler2_hir::body::body(db, owner)?.clone();
     let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
     let index = baml_compiler2_hir::file_semantic_index(db, scope_id.file(db));
     let scope = &index.scopes[scope_id.file_scope_id(db).index() as usize];

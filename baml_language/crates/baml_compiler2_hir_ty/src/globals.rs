@@ -73,10 +73,7 @@ pub fn global_value_type(
     if let Some(declared) = crate::lower::let_declared_type(db, binding) {
         return Some(declared.clone());
     }
-    let body = baml_compiler2_hir::body::let_body(db, binding);
-    let baml_compiler2_hir::body::LetBody::Expr(body) = body.as_ref() else {
-        return None;
-    };
+    let body = baml_compiler2_hir::body::let_body(db, binding)?;
     let inference = infer_body(db, BodyOwnerId::Let(binding));
     let root_ty = inference.type_of_expr.get(&body.root_expr?)?;
     Some(root_ty.clone().widen_fresh())
@@ -146,7 +143,7 @@ fn init_refs<'db>(
                 refer(expr, global.file(db), InitTarget::Global(global));
             }
         }
-        if let Some(body) = baml_compiler2_hir::body::body(db, owner).expr_body() {
+        if let Some(body) = baml_compiler2_hir::body::body(db, owner) {
             for (expr, method) in syntax_callees(db, body, inference) {
                 refer(expr, method.file(db), InitTarget::Function(method));
             }

@@ -1035,8 +1035,9 @@ fn pattern_from_owner_body(
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'_>,
     stmt_id: baml_compiler2_ast::StmtId,
 ) -> Option<baml_compiler2_ast::PatId> {
-    let body = baml_compiler2_hir::body::function_body(db, func_loc);
-    let baml_compiler2_hir::body::FunctionBody::Expr(top_body) = body.as_ref() else {
+    let baml_compiler2_hir::body::FunctionBody::Expr(top_body) =
+        baml_compiler2_hir::body::function_body(db, func_loc)
+    else {
         return None;
     };
     crate::syntax::extract_pat_from_stmt(top_body, stmt_id)
@@ -1690,7 +1691,7 @@ fn describe_type_method_at(
     // inline-MIR body) is elided to the resolved signature.
     let full_body = if m.trust_me_bro.is_some()
         || matches!(
-            baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
+            baml_compiler2_hir::body::function_body(db, method_loc),
             baml_compiler2_hir::body::FunctionBody::Builtin(_)
         ) {
         let mut body = docstring_lines(m.docstring.as_deref());
