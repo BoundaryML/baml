@@ -1,6 +1,7 @@
 #![allow(clippy::print_stderr)]
 
 use std::{
+    borrow::Cow,
     collections::HashSet,
     io::{self, Write},
     path::PathBuf,
@@ -932,12 +933,225 @@ fn render_keyword_json(name: &str) -> serde_json::Value {
     }
 }
 
-// The full-output hint is computed before sections are rendered, so fixed
-// layout groups have explicit costs shared by the planner and renderer.
+/// The line that says what the symbol is.
 const ITEM_HEADER_COST: usize = 1;
+/// The blank line and the title of a section.
 const SECTION_HEADER_COST: usize = 2;
-const CONTAINER_SECTION_COST: usize = 3;
-const LIST_ENTRY_COST: usize = 1;
+
+/// One of the lists below the body.
+struct Section<'a> {
+    title: String,
+    rows: Vec<Row<'a>>,
+    /// Printed whatever the budget, as the header is: it says what the symbol is.
+    always: bool,
+}
+
+impl<'a> Section<'a> {
+    fn new(title: impl Into<String>, rows: impl Iterator<Item = Row<'a>>) -> Self {
+        Self {
+            title: title.into(),
+            rows: rows.collect(),
+            always: false,
+        }
+    }
+
+    fn cost(&self) -> usize {
+        SECTION_HEADER_COST + self.rows.iter().map(Row::cost).sum::<usize>()
+    }
+}
+
+/// What a section prints whole or not at all. Styling is not free, so a row is
+/// only turned into text once it is known to be printed.
+enum Row<'a> {
+    Symbol(&'a baml_ide::DepRef),
+    /// A one-line declaration, under the first line of its docs.
+    Declaration {
+        indent: &'static str,
+        doc: Option<&'a str>,
+        text: Cow<'a, str>,
+        /// `None` for one that a precompiled dependency has: it has no source
+        /// here.
+        place: Option<Place>,
+    },
+    Reference(&'a baml_ide::RefSite),
+}
+
+enum Place {
+    Line(SourceFile, TextSize),
+    Lines(SourceFile, TextRange),
+}
+
+impl<'a> Row<'a> {
+    fn method(indent: &'static str, method: &'a describe::MethodRef) -> Self {
+        Row::Declaration {
+            indent,
+            doc: method.docstring.as_deref(),
+            text: Cow::Borrowed(&method.signature),
+            place: method
+                .location
+                .as_ref()
+                .map(|at| Place::Lines(at.file, at.item_range)),
+        }
+    }
+
+    /// The number of lines it prints.
+    fn cost(&self) -> usize {
+        match self {
+            Row::Declaration { doc: Some(_), .. } => 2,
+            Row::Declaration { .. } | Row::Symbol(_) | Row::Reference(_) => 1,
+        }
+    }
+
+    fn write(&self, w: &mut impl std::io::Write, page: &Page<'_>) -> std::io::Result<()> {
+        let painter = page.painter;
+        match self {
+            Row::Symbol(symbol) => {
+                let place = page.place(&Place::Line(symbol.file, symbol.name_span.start()));
+                write_symbol_row(w, painter, "  ", symbol.kind, &symbol.name, &place)
+            }
+            Row::Declaration {
+                indent,
+                doc,
+                text,
+                place,
+            } => {
+                if let Some(doc) = doc {
+                    writeln!(w, "{indent}{}", painter.fragment(&format!("/// {doc}")))?;
+                }
+                write!(w, "{indent}{}", styled_declaration(painter, text))?;
+                match place {
+                    Some(place) => writeln!(w, "  {}", page.place(place)),
+                    None => writeln!(w),
+                }
+            }
+            Row::Reference(reference) => {
+                // Where macros were run, the colors are of the text that they made,
+                // and the line shown is the one that the user wrote.
+                let styled = (painter.enabled() && reference.file.expansion(page.db).is_none())
+                    .then(|| {
+                        page.highlighter
+                            .enclosing_line(reference.file, reference.range)
+                    })
+                    .filter(|line| !line.is_empty());
+                let line = styled.unwrap_or_else(|| reference.line_text.trim().to_string());
+                let place = page.location(reference.file, &reference.line_number.to_string());
+                writeln!(w, "  {place}  {line}")
+            }
+        }
+    }
+}
+
+/// What every row needs to be printed.
+struct Page<'a> {
+    db: &'a ProjectDatabase,
+    painter: &'a crate::paint::Painter,
+    highlighter: crate::paint::Highlighter<'a>,
+    project_root: &'a std::path::Path,
+}
+
+impl Page<'_> {
+    fn location(&self, file: SourceFile, lines: &str) -> String {
+        let path = self.db.file_location(file);
+        let shown = relative_path(path, self.project_root);
+        self.painter
+            .location(path, &shown.display().to_string(), lines)
+    }
+
+    fn place(&self, place: &Place) -> String {
+        match *place {
+            Place::Line(file, offset) => {
+                self.location(file, &written_line(self.db, file, offset).to_string())
+            }
+            Place::Lines(file, range) => {
+                let (start, end) = written_lines(self.db, file, range);
+                self.location(file, &format!("{start}-{end}"))
+            }
+        }
+    }
+}
+
+/// The sections of `desc` but its references, the most important first.
+fn sections(desc: &SymbolDescription) -> Vec<Section<'_>> {
+    let mut sections = Vec::new();
+    // A type's INHERENT methods: the ones an impl provides belong to that
+    // instantiation and target, so they sit under it (rustdoc's shape).
+    if let SymbolKind::ConcreteType {
+        instance_methods,
+        static_methods,
+        ..
+    } = &desc.kind
+    {
+        for (title, methods) in [
+            ("methods", instance_methods),
+            ("static_methods", static_methods),
+        ] {
+            let rows = methods.iter().map(|method| Row::method("  ", method));
+            sections.push(Section::new(title, rows));
+        }
+    }
+    sections.push(Section {
+        always: true,
+        ..Section::new(
+            "container",
+            desc.kind.container().map(Row::Symbol).into_iter(),
+        )
+    });
+    sections.push(Section::new(
+        "dependencies",
+        desc.dependencies.iter().map(Row::Symbol),
+    ));
+    let implementations = kind_implementations(&desc.kind);
+    sections.push(Section::new(
+        format!("implementations ({})", implementations.len()),
+        implementations.iter().flat_map(|imp| {
+            let plain = |indent, text, place| Row::Declaration {
+                indent,
+                doc: None,
+                text,
+                place,
+            };
+            let place = imp
+                .location
+                .as_ref()
+                .map(|at| Place::Line(at.file, at.span.start()));
+            let types = imp
+                .associated_types
+                .iter()
+                .map(|(name, ty)| format!("type {name} = {ty}"));
+            let links = imp
+                .field_links
+                .iter()
+                .map(|(iface_field, class_field)| format!("{iface_field} as {class_field}"));
+            std::iter::once(plain("  ", Cow::Borrowed(&*imp.display), place))
+                .chain(
+                    types
+                        .chain(links)
+                        .map(move |text| plain("    ", Cow::Owned(text), None)),
+                )
+                .chain(imp.methods.iter().map(|method| Row::method("    ", method)))
+        }),
+    ));
+    sections.retain(|section| !section.rows.is_empty());
+    sections
+}
+
+/// The smallest `--limit` that hides nothing, for a body of `body` lines. The
+/// body must fit; a row is printed when one line is left for it, even if it has
+/// two; titles are always printed.
+fn full_output_budget(body: usize, sections: &[Section<'_>]) -> usize {
+    let mut used = ITEM_HEADER_COST + body;
+    let mut needed = if body == 0 { 0 } else { used };
+    for section in sections {
+        used += SECTION_HEADER_COST;
+        for row in &section.rows {
+            if !section.always {
+                needed = needed.max(used + 1);
+            }
+            used += row.cost();
+        }
+    }
+    needed
+}
 
 pub fn write_description_with_options(
     w: &mut impl std::io::Write,
@@ -948,43 +1162,32 @@ pub fn write_description_with_options(
     project_root: &std::path::Path,
     options: DescribeOptions,
 ) -> std::io::Result<()> {
-    let file_path = db.file_location(desc.file);
-    let (start_line, end_line) = written_lines(db, desc.file, desc.item_range);
+    let page = Page {
+        db,
+        painter,
+        highlighter: crate::paint::Highlighter::new(db),
+        project_root,
+    };
 
-    let definition_kind = desc.kind.definition_kind();
-    let kind_str = definition_kind.as_str();
-    let rel_path = relative_path(file_path, project_root);
-    let colors = painter.enabled();
-    let hl = crate::paint::Highlighter::new(db);
-    let fqn_part = desc
-        .kind
-        .canonical_fqn()
-        .map(|f| format!("  ({})", painter.fqn(f, definition_kind)))
-        .unwrap_or_default();
-    let implements_part = desc
-        .kind
-        .implements()
-        .map(|head| {
-            format!(
-                "  ({})",
-                painter.fqn(&format!("implements {head}"), definition_kind)
-            )
-        })
-        .unwrap_or_default();
-    let name_display = painter.fqn(&desc.name, definition_kind);
-    let loc = painter.location(
-        file_path,
-        &rel_path.display().to_string(),
-        &format!("{start_line}-{end_line}"),
-    );
-
-    writeln!(
+    let kind = desc.kind.definition_kind();
+    write!(
         w,
-        "{} {name_display}{fqn_part}{implements_part}  {loc}",
-        painter.keyword(kind_str)
+        "{} {}",
+        painter.keyword(kind.as_str()),
+        painter.fqn(&desc.name, kind)
     )?;
-
-    let mut lines_used = ITEM_HEADER_COST;
+    if let Some(fqn) = desc.kind.canonical_fqn() {
+        write!(w, "  ({})", painter.fqn(fqn, kind))?;
+    }
+    if let Some(head) = desc.kind.implements() {
+        write!(
+            w,
+            "  ({})",
+            painter.fqn(&format!("implements {head}"), kind)
+        )?;
+    }
+    let place = Place::Lines(desc.file, desc.item_range);
+    writeln!(w, "  {}", page.place(&place))?;
 
     // ── Body ─────────────────────────────────────────────────────────────────
     // The body slice already includes any leading `///` doc-comments
@@ -993,16 +1196,11 @@ pub fn write_description_with_options(
     // through `slice_text`). Rendering `desc.docstring` separately
     // would just duplicate the same lines, so leave the docstring
     // surfacing to JSON consumers and let the body show it once.
-    let is_local = matches!(desc.kind, baml_ide::SymbolKind::Local { .. });
+    //
     // Interfaces render from the structured member surface (facet-layered),
-    // never from a raw source slice, so the highlighted-slice machinery is
-    // skipped for them.
+    // never from a raw source slice.
     let interface = match &desc.kind {
-        baml_ide::SymbolKind::Interface {
-            members,
-            implementations,
-            ..
-        } => Some((members.as_slice(), implementations.as_slice())),
+        SymbolKind::Interface { members, .. } => Some(interface_parts(desc, members)),
         _ => None,
     };
     let has_full_source = options.full_body
@@ -1024,8 +1222,8 @@ pub fn write_description_with_options(
     // body, or with `--body` the source of anything that has one.
     let source = if interface.is_some() {
         None
-    } else if colors {
-        Some(hl.declaration(desc.file, desc.item_range))
+    } else if painter.enabled() {
+        Some(page.highlighter.declaration(desc.file, desc.item_range))
     } else if has_full_source {
         let (tree, range) = declaration_source(db, desc.file, desc.item_range);
         Some(tree.text()[range].to_string())
@@ -1037,256 +1235,142 @@ pub fn write_description_with_options(
         Some(text) => trim_blank_edge_lines(text),
         None => desc.full_body.lines().collect(),
     };
-    let body_line_count = if let Some((members, _)) = interface {
-        interface_full_line_count(desc, members)
-    } else {
-        body_lines.len()
+    let body_line_count = match (&interface, &desc.kind) {
+        (Some(parts), _) => parts.iter().map(Part::cost).sum(),
+        (None, SymbolKind::Local { .. }) => 0,
+        (None, _) => body_lines.len(),
     };
-    let full_output_budget =
-        minimum_full_output_budget(desc, body_line_count, is_local, options.include_refs);
 
-    if let Some((members, implementations)) = interface {
-        writeln!(w)?;
-        let available_for_body = if options.full_body {
-            usize::MAX
-        } else {
-            budget.saturating_sub(lines_used)
-        };
-        lines_used += write_interface_body(
-            w,
-            painter,
-            desc,
-            members,
-            implementations,
-            available_for_body,
-            full_output_budget,
-        )?;
-    } else if !is_local {
-        // The separator blank line is deliberately not counted against the
-        // budget: the body's available-line computation predates the section
-        // budgeting below and is a documented guarantee (a fields-only class
-        // body must fit at budget 5).
-        writeln!(w)?;
-        let available_for_body = if options.full_body {
-            usize::MAX
-        } else {
-            budget.saturating_sub(lines_used)
-        };
-
-        lines_used += write_body(
-            w,
-            painter,
-            desc,
-            &body_lines,
-            available_for_body,
-            full_output_budget,
-        )?;
-    }
-
-    // Whatever budget the body didn't consume flows into the list sections
-    // below (methods, dependencies, references), in priority order. The
-    // budget is soft: section headers are always emitted (so the symbol's
-    // surface stays discoverable), entries are never split mid-unit, and
-    // anything elided is replaced by an explicit "… <n> more lines" marker.
-    let mut render_budget =
-        RenderBudget::new(budget.saturating_sub(lines_used), full_output_budget);
-
-    if let baml_ide::SymbolKind::ConcreteType {
-        instance_methods,
-        static_methods,
-        ..
-    } = &desc.kind
-    {
-        write_method_section(
-            w,
-            db,
-            painter,
-            project_root,
-            "methods",
-            instance_methods,
-            &mut render_budget,
-        )?;
-        write_method_section(
-            w,
-            db,
-            painter,
-            project_root,
-            "static_methods",
-            static_methods,
-            &mut render_budget,
-        )?;
-    }
-
-    if let Some(c) = desc.kind.container() {
-        writeln!(w)?;
-        writeln!(w, "container:")?;
-        let c_abs = db.file_location(c.file);
-        let c_path = relative_path(c_abs, project_root);
-        let c_line = written_line(db, c.file, c.name_span.start());
-        write_kind_row(
-            w,
-            painter,
-            c.kind,
-            &c.name,
-            c_abs,
-            &c_path.display().to_string(),
-            c_line,
-        )?;
-        render_budget.consume(CONTAINER_SECTION_COST);
-    }
-
-    if !desc.dependencies.is_empty() {
-        writeln!(w)?;
-        writeln!(w, "dependencies:")?;
-        render_budget.consume(SECTION_HEADER_COST);
-        let mut elided = 0usize;
-        for dep in &desc.dependencies {
-            if !render_budget.can_start_atomic() {
-                elided += 1;
-                continue;
-            }
-            let dep_abs = db.file_location(dep.file);
-            let dep_path = relative_path(dep_abs, project_root);
-            let dep_line = written_line(db, dep.file, dep.name_span.start());
-            write_kind_row(
-                w,
-                painter,
-                dep.kind,
-                &dep.name,
-                dep_abs,
-                &dep_path.display().to_string(),
-                dep_line,
-            )?;
-            render_budget.consume(LIST_ENTRY_COST);
-        }
-        write_elision_marker(w, elided, render_budget.full_output)?;
-    }
-
-    let implementations = kind_implementations(&desc.kind);
-    if !implementations.is_empty() {
-        writeln!(w)?;
-        writeln!(w, "implementations ({}):", implementations.len())?;
-        render_budget.consume(SECTION_HEADER_COST);
-        let mut elided = 0usize;
-        for imp in implementations {
-            if !render_budget.can_start_atomic() {
-                elided += impl_row_cost(imp);
-                continue;
-            }
-            let display = styled_declaration(painter, &imp.display);
-            match &imp.location {
-                Some(location) => {
-                    let imp_abs = db.file_location(location.file);
-                    let imp_path = relative_path(imp_abs, project_root);
-                    let imp_line = written_line(db, location.file, location.span.start());
-                    let loc = painter.location(
-                        imp_abs,
-                        &imp_path.display().to_string(),
-                        &imp_line.to_string(),
-                    );
-                    writeln!(w, "  {display}  {loc}")?;
-                }
-                None => writeln!(w, "  {display}")?,
-            }
-            render_budget.consume(LIST_ENTRY_COST);
-            let bindings =
-                imp.associated_types
-                    .iter()
-                    .map(|(name, ty)| format!("type {name} = {ty}"))
-                    .chain(imp.field_links.iter().map(|(iface_field, class_field)| {
-                        format!("{iface_field} as {class_field}")
-                    }));
-            for binding in bindings {
-                if !render_budget.can_start_atomic() {
-                    elided += LIST_ENTRY_COST;
-                    continue;
-                }
-                writeln!(w, "    {}", styled_declaration(painter, &binding))?;
-                render_budget.consume(LIST_ENTRY_COST);
-            }
-            for m in &imp.methods {
-                let unit_cost = method_line_cost(m);
-                if !render_budget.can_start_atomic() {
-                    elided += unit_cost;
-                    continue;
-                }
-                write_method_row(w, db, painter, project_root, "    ", m)?;
-                render_budget.consume(unit_cost);
-            }
-        }
-        write_elision_marker(w, elided, render_budget.full_output)?;
-    }
-
+    let mut sections = sections(desc);
+    let outranking: usize = sections.iter().map(Section::cost).sum();
+    // Lowest priority: references are the first thing to give way under a
+    // tight budget.
     if options.include_refs {
-        writeln!(w)?;
-        writeln!(w, "references ({}):", desc.references.len())?;
-        render_budget.consume(SECTION_HEADER_COST);
-        let mut elided = 0usize;
-        for r in &desc.references {
-            if !render_budget.can_start_atomic() {
-                elided += 1;
-                continue;
-            }
-            let ref_abs = db.file_location(r.file);
-            let ref_path = relative_path(ref_abs, project_root);
-            // Where macros were run, the colors are of the text that they made,
-            // and the line shown is the one that the user wrote.
-            let preview = if colors && r.file.expansion(db).is_none() {
-                let h = hl.enclosing_line(r.file, r.range);
-                if h.is_empty() {
-                    r.line_text.trim().to_string()
-                } else {
-                    h
-                }
-            } else {
-                r.line_text.trim().to_string()
-            };
-            let loc = painter.location(
-                ref_abs,
-                &ref_path.display().to_string(),
-                &r.line_number.to_string(),
-            );
-            writeln!(w, "  {loc}  {preview}")?;
-            render_budget.consume(LIST_ENTRY_COST);
-        }
-        write_elision_marker(w, elided, render_budget.full_output)?;
+        sections.push(Section::new(
+            format!("references ({})", desc.references.len()),
+            desc.references.iter().map(Row::Reference),
+        ));
+    }
+    let mut full_output = full_output_budget(body_line_count, &sections);
+    let has_bodies = |parts: &Vec<Part<'_>>| parts.iter().any(|part| part.body_cost() > 0);
+    if interface.as_ref().is_some_and(has_bodies) {
+        full_output = full_output.max(ITEM_HEADER_COST + body_line_count + outranking);
     }
 
+    // The blank line before the body is deliberately not counted against the
+    // budget: a fields-only class body must fit at budget 5.
+    let mut remaining = budget.saturating_sub(ITEM_HEADER_COST);
+    let available = if options.full_body {
+        usize::MAX
+    } else {
+        remaining
+    };
+    if body_line_count > 0 {
+        writeln!(w)?;
+        let (shown, cut) = match &interface {
+            Some(parts) => {
+                let shown = write_interface_body(w, painter, parts, available, outranking)?;
+                (shown, shown < body_line_count)
+            }
+            None => {
+                let shown = write_body(w, painter, desc, &body_lines, available)?;
+                (shown, available < body_line_count)
+            }
+        };
+        remaining = remaining.saturating_sub(shown);
+        if cut {
+            writeln!(w)?;
+            writeln!(
+                w,
+                "[INFO] showing {shown} of {body_line_count} lines; use `--limit {full_output}` for full output",
+            )?;
+            remaining = remaining.saturating_sub(2);
+        }
+    }
+
+    // Whatever budget the body didn't consume flows into the sections, in
+    // priority order. The budget is soft: titles are always printed (so the
+    // symbol's surface stays discoverable), rows are never split, and anything
+    // elided is replaced by an explicit "… <n> more lines" marker.
+    for section in &sections {
+        writeln!(w)?;
+        writeln!(w, "{}:", section.title)?;
+        remaining = remaining.saturating_sub(SECTION_HEADER_COST);
+        let mut elided = 0;
+        for row in &section.rows {
+            if remaining == 0 && !section.always {
+                elided += row.cost();
+                continue;
+            }
+            row.write(w, &page)?;
+            remaining = remaining.saturating_sub(row.cost());
+        }
+        if elided > 0 {
+            writeln!(
+                w,
+                "  \u{2026} {elided} more lines (re-run with a higher `--limit` to see more; use `--limit {full_output}` for full output)"
+            )?;
+        }
+    }
     Ok(())
 }
 
-fn interface_full_line_count(
-    desc: &SymbolDescription,
-    members: &[baml_ide::InterfaceMember],
-) -> usize {
-    let doc_lines = doc_line_count(desc.docstring.as_deref());
-    let facets: usize = members
-        .iter()
-        .map(|member| doc_line_count(member.docstring.as_deref()) + member_body_extra_lines(member))
-        .sum();
-    doc_lines + interface_skeleton_lines(desc, members) + facets
+/// A piece of an interface's body: its header, or one member. The declaration
+/// always shows; the docs and the body show when there is room.
+struct Part<'a> {
+    indent: &'static str,
+    doc: &'a str,
+    declaration: &'a str,
+    /// Replaces the declaration.
+    body: Option<&'a str>,
 }
 
-fn interface_skeleton_lines(
-    desc: &SymbolDescription,
-    members: &[baml_ide::InterfaceMember],
-) -> usize {
-    if members.is_empty() {
-        desc.shape.lines().count()
-    } else {
-        2 + members.len()
+impl Part<'_> {
+    fn doc_cost(&self) -> usize {
+        self.doc.lines().count()
+    }
+
+    fn declaration_cost(&self) -> usize {
+        self.declaration.lines().count()
+    }
+
+    /// What the body adds to the declaration.
+    fn body_cost(&self) -> usize {
+        self.body.map_or(0, |body| {
+            body.lines().count().saturating_sub(self.declaration_cost())
+        })
+    }
+
+    fn cost(&self) -> usize {
+        self.doc_cost() + self.declaration_cost() + self.body_cost()
     }
 }
 
-fn doc_line_count(docstring: Option<&str>) -> usize {
-    docstring.map_or(0, |doc| doc.lines().count())
-}
-
-fn member_body_extra_lines(member: &baml_ide::InterfaceMember) -> usize {
-    member
-        .body
-        .as_deref()
-        .map_or(0, |body| body.lines().count().saturating_sub(1))
+/// The declaration in parts: the header, the members in priority order
+/// (associated types, fields, required methods, defaulted methods), and the
+/// closing brace.
+fn interface_parts<'a>(
+    desc: &'a SymbolDescription,
+    members: &'a [baml_ide::InterfaceMember],
+) -> Vec<Part<'a>> {
+    let part = |doc: &'a Option<String>, declaration| Part {
+        indent: "",
+        doc: doc.as_deref().unwrap_or_default(),
+        declaration,
+        body: None,
+    };
+    if members.is_empty() {
+        return vec![part(&desc.docstring, &desc.shape)];
+    }
+    let header = desc.shape.lines().next().unwrap_or_default();
+    let mut parts = vec![part(&desc.docstring, header)];
+    parts.extend(members.iter().map(|member| Part {
+        indent: "    ",
+        body: member.body.as_deref(),
+        ..part(&member.docstring, &member.declaration)
+    }));
+    parts.push(part(&None, "}"));
+    parts
 }
 
 /// Style a one-line declaration that is not parseable on its own — a bare
@@ -1305,89 +1389,40 @@ fn styled_declaration(painter: &crate::paint::Painter, declaration: &str) -> Str
     }
 }
 
-/// The full cost of the sections that OUTRANK a defaulted body's disclosure —
-/// dependencies and implementations; not references, which stay the lowest
-/// priority overall (an interface is a top-level item, so it structurally has
-/// no container section). A body is an interface's least important facet
-/// (the ruling: signature, then docstring, then body), so the body layer
-/// admits only from budget these sections will not consume.
-fn interface_higher_section_cost(
-    desc: &SymbolDescription,
-    implementations: &[baml_ide::ImplRow],
-) -> usize {
-    let mut cost = 0;
-    if !desc.dependencies.is_empty() {
-        cost += SECTION_HEADER_COST + desc.dependencies.len() * LIST_ENTRY_COST;
-    }
-    if !implementations.is_empty() {
-        cost += SECTION_HEADER_COST + implementations.iter().map(impl_row_cost).sum::<usize>();
-    }
-    cost
-}
-
 /// Render an interface body with facet-layered budgeting.
 ///
 /// The member ENUMERATION — header, one declaration per member, closing
 /// brace — always renders in full: it is the interface's identity, and a
 /// complete listing is what lets the reader drill into a specific member
 /// instead of paging the whole thing. Docstrings are then admitted while
-/// budget remains — the item's own first, then the members' in declaration
-/// priority order (associated types, fields, required methods, defaulted
-/// methods) — and defaulted bodies last, replacing their `{ ... }`-marked
-/// declaration line. A facet is atomic: it renders whole or not at all (it
-/// may start on the last remaining line and run over, the same rule the
-/// list sections use), so a docstring is never cut mid-sentence.
+/// budget remains, in the order of the parts, and defaulted bodies last,
+/// replacing their `{ ... }`-marked declaration line. A docstring is atomic:
+/// it renders whole or not at all (it may start on the last remaining line and
+/// run over, the same rule the sections use), so it is never cut mid-sentence.
 ///
-/// Colored output classifies the assembled block as ONE fragment — the
-/// reconstruction is a valid interface declaration, where any single line
-/// in isolation is not, and the fragment highlighter refuses text that
-/// does not parse.
-///
-/// Returns the number of lines written (excluding the caller's separator
-/// blank line).
+/// Returns the number of lines written.
 fn write_interface_body(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
-    desc: &SymbolDescription,
-    members: &[baml_ide::InterfaceMember],
-    implementations: &[baml_ide::ImplRow],
+    parts: &[Part<'_>],
     available: usize,
-    full_output_budget: usize,
+    outranking: usize,
 ) -> std::io::Result<usize> {
-    let mut remaining = available.saturating_sub(interface_skeleton_lines(desc, members));
-    let admit = |cost: usize, remaining: &mut usize| -> bool {
-        if cost == 0 {
-            return true;
-        }
-        if *remaining == 0 {
-            return false;
-        }
-        *remaining = remaining.saturating_sub(cost);
-        true
-    };
-    let item_doc_admitted = admit(doc_line_count(desc.docstring.as_deref()), &mut remaining);
-    let docs_admitted: Vec<bool> = members
+    let skeleton: usize = parts.iter().map(Part::declaration_cost).sum();
+    let mut remaining = available.saturating_sub(skeleton);
+    let with_doc: Vec<bool> = parts
         .iter()
-        .map(|member| admit(doc_line_count(member.docstring.as_deref()), &mut remaining))
-        .collect();
-    // Bodies are the lowest disclosure layer: they admit only from budget the
-    // higher-ranked sections below the block will not consume, and only when
-    // they fit WHOLE — the `{ ... }`-marked declaration already shows, so an
-    // atomic-start overshoot would buy nothing a drill-in doesn't.
-    let mut body_budget =
-        remaining.saturating_sub(interface_higher_section_cost(desc, implementations));
-    let bodies_admitted: Vec<bool> = members
-        .iter()
-        .map(|member| {
-            let cost = member_body_extra_lines(member);
-            if cost <= body_budget {
-                body_budget -= cost;
-                true
-            } else {
-                false
-            }
+        .map(|part| {
+            let fits = remaining > 0;
+            remaining = remaining.saturating_sub(part.doc_cost());
+            fits
         })
         .collect();
+    // Bodies are the lowest disclosure layer: they admit only from budget the
+    // `outranking` sections below the block will not consume, and only when
+    // they fit WHOLE — the `{ ... }`-marked declaration already shows, so an
+    // atomic-start overshoot would buy nothing a drill-in doesn't.
+    let mut remaining = remaining.saturating_sub(outranking);
 
     // The fragment highlighter refuses text that does not parse, and every
     // line here is un-parseable in isolation — so the block is assembled
@@ -1397,77 +1432,43 @@ fn write_interface_body(
     // marker — is held out of the classified text (its bodyless signature is
     // valid interface syntax) and re-appended per line after styling, which
     // is safe because no styling run ever crosses a newline.
-    let mut lines: Vec<(String, bool)> = Vec::new();
-    fn push_doc(lines: &mut Vec<(String, bool)>, doc: &str, indent: &str) {
-        for line in doc.lines() {
-            let text = if line.is_empty() {
-                format!("{indent}///")
-            } else {
-                format!("{indent}/// {line}")
+    const MARKER: &str = " { ... }";
+    let mut lines: Vec<(String, &str)> = Vec::new();
+    for (part, with_doc) in parts.iter().zip(with_doc) {
+        let indent = part.indent;
+        if with_doc {
+            for line in part.doc.lines() {
+                let space = if line.is_empty() { "" } else { " " };
+                lines.push((format!("{indent}///{space}{line}"), ""));
+            }
+        }
+        if let Some(body) = part.body
+            && part.body_cost() <= remaining
+        {
+            remaining -= part.body_cost();
+            lines.extend(body.lines().map(|line| (line.to_string(), "")));
+            continue;
+        }
+        for line in part.declaration.lines() {
+            let (line, marker) = match line.strip_suffix(MARKER) {
+                Some(bare) if part.body.is_some() => (bare, MARKER),
+                _ => (line, ""),
             };
-            lines.push((text, false));
+            lines.push((format!("{indent}{line}"), marker));
         }
     }
 
-    if item_doc_admitted && let Some(doc) = desc.docstring.as_deref() {
-        push_doc(&mut lines, doc, "");
-    }
-
-    if members.is_empty() {
-        lines.extend(desc.shape.lines().map(|line| (line.to_string(), false)));
-    } else {
-        let header = desc.shape.lines().next().unwrap_or_default();
-        lines.push((header.to_string(), false));
-        for (i, member) in members.iter().enumerate() {
-            if docs_admitted[i]
-                && let Some(doc) = member.docstring.as_deref()
-            {
-                push_doc(&mut lines, doc, "    ");
-            }
-            if bodies_admitted[i]
-                && let Some(body) = member.body.as_deref()
-            {
-                lines.extend(body.lines().map(|line| (line.to_string(), false)));
-            } else if let Some(bare) = member.declaration.strip_suffix(" { ... }") {
-                lines.push((format!("    {bare}"), true));
-            } else {
-                lines.push((format!("    {}", member.declaration), false));
-            }
-        }
-        lines.push(("}".to_string(), false));
-    }
-
-    let classified = painter.fragment(
-        &lines
-            .iter()
-            .map(|(text, _)| text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
+    let text: Vec<&str> = lines.iter().map(|(text, _)| text.as_str()).collect();
+    let classified = painter.fragment(&text.join("\n"));
     debug_assert_eq!(
         classified.split('\n').count(),
         lines.len().max(1),
         "fragment styling preserves line structure"
     );
     for (styled, (_, marker)) in classified.split('\n').zip(&lines) {
-        if *marker {
-            writeln!(w, "{styled} {{ ... }}")?;
-        } else {
-            writeln!(w, "{styled}")?;
-        }
+        writeln!(w, "{styled}{marker}")?;
     }
-    let mut printed = lines.len();
-
-    let total = interface_full_line_count(desc, members);
-    if printed < total {
-        writeln!(w)?;
-        writeln!(
-            w,
-            "[INFO] showing {printed} of {total} lines; use `--limit {full_output_budget}` for full output",
-        )?;
-        printed += 2;
-    }
-    Ok(printed)
+    Ok(lines.len())
 }
 
 /// Print the body, or as much of it as `available` lines hold: a window on it,
@@ -1478,15 +1479,10 @@ fn write_body(
     desc: &SymbolDescription,
     lines: &[&str],
     available: usize,
-    full_output_budget: usize,
 ) -> std::io::Result<usize> {
-    if lines.len() <= available {
-        for line in lines {
-            writeln!(w, "{line}")?;
-        }
-        return Ok(lines.len());
-    }
-    let shown = if available >= 5 {
+    let shown = if lines.len() <= available {
+        lines.iter().map(ToString::to_string).collect()
+    } else if available >= 5 {
         truncate_body(lines, available)
     } else {
         let shape = elided_shape(painter, desc);
@@ -1495,14 +1491,7 @@ fn write_body(
     for line in &shown {
         writeln!(w, "{line}")?;
     }
-    writeln!(w)?;
-    writeln!(
-        w,
-        "[INFO] showing {} of {} lines; use `--limit {full_output_budget}` for full output",
-        shown.len(),
-        lines.len(),
-    )?;
-    Ok(shown.len() + 2)
+    Ok(shown.len())
 }
 
 fn trim_blank_edge_lines(text: &str) -> Vec<&str> {
@@ -1518,178 +1507,16 @@ fn trim_blank_edge_lines(text: &str) -> Vec<&str> {
     all[first..last].to_vec()
 }
 
-/// Tracks the minimum starting budget needed to render every guarded unit.
-///
-/// Soft overhead is always printed, even after the budget is exhausted, so it
-/// only advances `consumed`. A required block must fit in full. An atomic unit
-/// may start whenever one line remains, even when its full cost is larger.
-#[derive(Default)]
-struct BudgetRequirement {
-    consumed: usize,
-    minimum: usize,
-}
-
-struct RenderBudget {
-    remaining: usize,
-    full_output: usize,
-}
-
-impl RenderBudget {
-    fn new(remaining: usize, full_output: usize) -> Self {
-        Self {
-            remaining,
-            full_output,
-        }
-    }
-
-    fn consume(&mut self, cost: usize) {
-        self.remaining = self.remaining.saturating_sub(cost);
-    }
-
-    fn can_start_atomic(&self) -> bool {
-        self.remaining > 0
-    }
-}
-
-impl BudgetRequirement {
-    fn add_soft_overhead(&mut self, cost: usize) {
-        self.consumed = self.consumed.saturating_add(cost);
-    }
-
-    fn add_required(&mut self, cost: usize) {
-        self.add_soft_overhead(cost);
-        self.minimum = self.minimum.max(self.consumed);
-    }
-
-    fn add_atomic(&mut self, cost: usize) {
-        debug_assert!(cost > 0);
-        self.minimum = self.minimum.max(self.consumed.saturating_add(1));
-        self.add_soft_overhead(cost);
-    }
-}
-
-fn minimum_full_output_budget(
-    desc: &SymbolDescription,
-    body_line_count: usize,
-    is_local: bool,
-    include_refs: bool,
-) -> usize {
-    let mut required = BudgetRequirement::default();
-    let header = ITEM_HEADER_COST;
-
-    if is_local {
-        required.add_soft_overhead(header);
-    } else {
-        required.add_required(header.saturating_add(body_line_count));
-    }
-
-    if let baml_ide::SymbolKind::ConcreteType {
-        instance_methods,
-        static_methods,
-        ..
-    } = &desc.kind
-    {
-        add_method_budget(&mut required, instance_methods);
-        add_method_budget(&mut required, static_methods);
-    }
-
-    if desc.kind.container().is_some() {
-        required.add_soft_overhead(CONTAINER_SECTION_COST);
-    }
-
-    if !desc.dependencies.is_empty() {
-        required.add_soft_overhead(SECTION_HEADER_COST);
-        for _ in &desc.dependencies {
-            required.add_atomic(LIST_ENTRY_COST);
-        }
-    }
-
-    let implementations = kind_implementations(&desc.kind);
-    if !implementations.is_empty() {
-        required.add_soft_overhead(SECTION_HEADER_COST);
-        for imp in implementations {
-            required.add_atomic(LIST_ENTRY_COST);
-            for _ in 0..imp.associated_types.len() + imp.field_links.len() {
-                required.add_atomic(LIST_ENTRY_COST);
-            }
-            for method in &imp.methods {
-                required.add_atomic(method_line_cost(method));
-            }
-        }
-    }
-
-    if include_refs {
-        required.add_soft_overhead(SECTION_HEADER_COST);
-        for _ in &desc.references {
-            required.add_atomic(LIST_ENTRY_COST);
-        }
-    }
-
-    // Interface default method bodies admit only when `available` leaves enough
-    // budget after the interface skeleton, docs, and all higher-ranked sections
-    // (`dependencies` + `implementations`), so ensure the advertised `--limit`
-    // hint satisfies that admission check even when `--no-refs` omits references.
-    if let baml_ide::SymbolKind::Interface {
-        members,
-        implementations,
-        ..
-    } = &desc.kind
-        && members.iter().any(|m| member_body_extra_lines(m) > 0)
-    {
-        let iface_bodies_min = header
-            .saturating_add(body_line_count)
-            .saturating_add(interface_higher_section_cost(desc, implementations));
-        required.minimum = required.minimum.max(iface_bodies_min);
-    }
-
-    required.minimum
-}
-
-fn kind_implementations(kind: &baml_ide::SymbolKind) -> &[baml_ide::ImplRow] {
+fn kind_implementations(kind: &SymbolKind) -> &[baml_ide::ImplRow] {
     match kind {
-        baml_ide::SymbolKind::Interface {
+        SymbolKind::Interface {
             implementations, ..
         }
-        | baml_ide::SymbolKind::ConcreteType {
+        | SymbolKind::ConcreteType {
             implementations, ..
         } => implementations,
-        baml_ide::SymbolKind::Item { .. }
-        | baml_ide::SymbolKind::Member { .. }
-        | baml_ide::SymbolKind::Local { .. } => &[],
+        SymbolKind::Item { .. } | SymbolKind::Member { .. } | SymbolKind::Local { .. } => &[],
     }
-}
-
-fn add_method_budget(required: &mut BudgetRequirement, methods: &[describe::MethodRef]) {
-    if !methods.is_empty() {
-        required.add_soft_overhead(SECTION_HEADER_COST);
-        for method in methods {
-            required.add_atomic(method_line_cost(method));
-        }
-    }
-}
-
-fn method_line_cost(method: &describe::MethodRef) -> usize {
-    1 + usize::from(method.docstring.is_some())
-}
-
-fn impl_row_cost(imp: &describe::ImplRow) -> usize {
-    LIST_ENTRY_COST
-        + (imp.associated_types.len() + imp.field_links.len()) * LIST_ENTRY_COST
-        + imp.methods.iter().map(method_line_cost).sum::<usize>()
-}
-
-fn write_elision_marker(
-    w: &mut impl std::io::Write,
-    elided: usize,
-    full_output_budget: usize,
-) -> std::io::Result<()> {
-    if elided > 0 {
-        writeln!(
-            w,
-            "  \u{2026} {elided} more lines (re-run with a higher `--limit` to see more; use `--limit {full_output_budget}` for full output)"
-        )?;
-    }
-    Ok(())
 }
 
 /// The line of the file on which the code at `offset` was written, or the
@@ -1760,74 +1587,6 @@ pub(crate) fn definition_line_range(
     )
 }
 
-/// Render a `methods:` / `static_methods:` section — a type's INHERENT
-/// methods (impl-provided methods sit under their impl in the
-/// implementations section, rustdoc's shape).
-///
-/// Each method shows its first-line docstring (when present) followed by its
-/// canonical signature and full definition line range. The section consumes
-/// from the shared soft line `budget`: the header is always emitted, each
-/// method is an atomic unit (docstring + signature are never split, even if
-/// the last one runs slightly over), and methods that don't fit are summarized
-/// by an elision marker.
-fn write_method_section(
-    w: &mut impl std::io::Write,
-    db: &ProjectDatabase,
-    painter: &crate::paint::Painter,
-    project_root: &std::path::Path,
-    label: &str,
-    methods: &[describe::MethodRef],
-    budget: &mut RenderBudget,
-) -> std::io::Result<()> {
-    if methods.is_empty() {
-        return Ok(());
-    }
-    writeln!(w)?;
-    writeln!(w, "{label}:")?;
-    budget.consume(SECTION_HEADER_COST);
-    let mut elided_lines = 0usize;
-    for m in methods {
-        let unit_cost = method_line_cost(m);
-        if !budget.can_start_atomic() {
-            elided_lines += unit_cost;
-            continue;
-        }
-        write_method_row(w, db, painter, project_root, "  ", m)?;
-        budget.consume(unit_cost);
-    }
-    write_elision_marker(w, elided_lines, budget.full_output)?;
-    Ok(())
-}
-
-fn write_method_row(
-    w: &mut impl std::io::Write,
-    db: &ProjectDatabase,
-    painter: &crate::paint::Painter,
-    project_root: &std::path::Path,
-    indent: &str,
-    m: &describe::MethodRef,
-) -> std::io::Result<()> {
-    if let Some(doc) = &m.docstring {
-        let doc_line = painter.fragment(&format!("/// {doc}"));
-        writeln!(w, "{indent}{doc_line}")?;
-    }
-    let sig = styled_declaration(painter, &m.signature);
-    match &m.location {
-        Some(location) => {
-            let (start, end) = written_lines(db, location.file, location.item_range);
-            let m_abs = db.file_location(location.file);
-            let m_path = relative_path(m_abs, project_root);
-            let loc = painter.location(
-                m_abs,
-                &m_path.display().to_string(),
-                &format!("{start}-{end}"),
-            );
-            writeln!(w, "{indent}{sig}  {loc}")
-        }
-        None => writeln!(w, "{indent}{sig}"),
-    }
-}
-
 pub fn write_listing(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
@@ -1857,19 +1616,6 @@ fn write_symbol_row(
         painter.kind_label(kind, 16),
         painter.name_padded(name, kind, 32),
     )
-}
-
-fn write_kind_row(
-    w: &mut impl std::io::Write,
-    painter: &crate::paint::Painter,
-    kind: baml_ide::DefinitionKind,
-    name: &str,
-    abs_path: &std::path::Path,
-    rel_display: &str,
-    line: usize,
-) -> std::io::Result<()> {
-    let loc = painter.location(abs_path, rel_display, &line.to_string());
-    write_symbol_row(w, painter, "  ", kind, name, &loc)
 }
 
 fn listing_to_json(
@@ -1999,7 +1745,7 @@ fn description_to_json(
     // don't carry it), so consumers never branch on absence.
     let (instance_methods, static_methods): (&[baml_ide::MethodRef], &[baml_ide::MethodRef]) =
         match &desc.kind {
-            baml_ide::SymbolKind::ConcreteType {
+            SymbolKind::ConcreteType {
                 instance_methods,
                 static_methods,
                 ..
@@ -2007,7 +1753,7 @@ fn description_to_json(
             _ => (&[], &[]),
         };
     let interface_members: &[baml_ide::InterfaceMember] = match &desc.kind {
-        baml_ide::SymbolKind::Interface { members, .. } => members,
+        SymbolKind::Interface { members, .. } => members,
         _ => &[],
     };
     let implementations = kind_implementations(&desc.kind);
