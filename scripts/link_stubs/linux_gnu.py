@@ -30,6 +30,10 @@ CRT_DIR = Path(__file__).resolve().parent / "linux_gnu_crt"
 WORKSPACE = Path(__file__).resolve().parents[2] / "baml_language"
 RUNTIME_ARCHIVE = "libbex2_runtime.a"
 
+# Raises the floor of a local build, whose archives need the glibc of the machine
+# that compiled them. Releases never set it.
+FLOOR_ENV = "BAML_LINK_STUBS_GLIBC"
+
 Version = Tuple[int, ...]
 
 
@@ -291,6 +295,8 @@ def place_imports(
     code and unwinder that every link can use.
     """
     arch = ARCHES[target]
+    if os.environ.get(FLOOR_ENV):
+        arch = arch._replace(floor=max(arch.floor, parse_version(os.environ[FLOOR_ENV])))
     index = symbol_index(arch)
     shared = set(archives[RUNTIME_ARCHIVE].defined)
     for imports in support.values():
@@ -331,7 +337,8 @@ def place_imports(
             + "\n  ".join(problems)
             + "\nAdd each to SYMBOLS in scripts/link_stubs/linux_gnu.py if glibc "
             f"{version_name(arch.floor)[6:]} exports it; otherwise it needs code in "
-            "linux_gnu_crt/ or a different import."
+            "linux_gnu_crt/ or a different import. For a local build that only has to run "
+            f"on a newer glibc, set {FLOOR_ENV} to its version, such as 2.39."
         )
     return placed
 
