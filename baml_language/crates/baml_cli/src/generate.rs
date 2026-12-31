@@ -612,8 +612,7 @@ impl BridgeBuildArgs {
             generators,
             in_use,
         } = build;
-        let mut embedded_baml_toml = build_embedded_baml_toml(from)?;
-        let mut manifest: toml::Value = toml::from_str(&embedded_baml_toml)?;
+        let manifest: toml::Value = toml::from_str(&build_embedded_baml_toml(from)?)?;
         let mut telemetry: btel_settings::artifact::ArtifactTelemetry =
             manifest["__baml_codegen"]["telemetry"].clone().try_into()?;
         self.telemetry.apply(
@@ -627,15 +626,6 @@ impl BridgeBuildArgs {
 
         let pool = crate::sdk_pool::symbol_pool(db, package)?;
 
-        if self.telemetry.embed_telemetry {
-            manifest["__baml_codegen"]["telemetry"] = toml::Value::try_from(telemetry)?;
-            let original = std::fs::read_to_string(from.join("baml.toml"))?;
-            let owned = toml::Table::from_iter([(
-                "__baml_codegen".to_owned(),
-                manifest["__baml_codegen"].clone(),
-            )]);
-            embedded_baml_toml = format!("{original}\n{}", toml::to_string(&owned)?);
-        }
         let source_root = baml_db::project_source_root(from);
         let user_baml_files = source_files
             .iter()
@@ -734,10 +724,8 @@ impl BridgeBuildArgs {
                         .package_name
                         .as_deref()
                         .unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
-                    let generated = sdkgen_rust::to_source_code_for_backend(
+                    let generated = sdkgen_rust::to_source_code(
                         &pool,
-                        &[],
-                        Some(&embedded_baml_toml),
                         &sdkgen_rust::RustGenOptions {
                             naming_convention: generator.naming_convention,
                             client_mode: generator
@@ -745,11 +733,9 @@ impl BridgeBuildArgs {
                                 .expect("validated Rust bridge must have client_mode"),
                             package_name: crate_name.to_string(),
                             lib_name: crate_name.to_string(),
-                            runtime_dep: format!("\"={}\"", baml_version::CANONICAL_VERSION),
                             manifest_extra: None,
                             edition: "2024".to_string(),
                         },
-                        baml_sdkgen_types::Backend::Native,
                     );
                     report_skipped(reporter, "Rust", &generated.warnings, self.show_all_skips);
                     rust_renames = generated.renames;

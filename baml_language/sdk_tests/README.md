@@ -93,7 +93,7 @@ Each SDK is implemented in two parts: an FFI to provide core runtime bindings an
 
 `sdk_test_rust` provides coverage for
 
-  - `sdks/rust/bridge_rust`
+  - `sdks/rust/bridge_native`
   - `sdks/rust/sdkgen_rust`
 
 ## Directory structure

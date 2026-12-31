@@ -35,13 +35,7 @@ pub(crate) fn emit(
     if ctx.analysis.is_newtype_alias(name) {
         return newtype(name, alias, ctx);
     }
-    let native = ctx.analysis.backend == crate::Backend::Native;
-    let rhs = if native {
-        crate::bridge3::ref_ty(&alias.resolves_to, ctx)
-    } else {
-        translate_ty::translate(&alias.resolves_to, ctx)
-    }
-    .map_err(|u| {
+    let rhs = crate::bridge3::ref_ty(&alias.resolves_to, ctx).map_err(|u| {
         SkipWarning::new(
             name,
             format!(
@@ -57,13 +51,7 @@ pub(crate) fn emit(
 
 fn newtype(name: &Name, alias: &TypeAlias, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
     let ident = idents::ident(ctx.analysis.names.type_name(name));
-    let native = ctx.analysis.backend == crate::Backend::Native;
-    let body = if native {
-        crate::bridge3::ref_ty(&alias.resolves_to, ctx)
-    } else {
-        translate_ty::translate(&alias.resolves_to, ctx)
-    }
-    .map_err(|u| {
+    let body = crate::bridge3::ref_ty(&alias.resolves_to, ctx).map_err(|u| {
         SkipWarning::new(
             name,
             format!(
@@ -72,39 +60,11 @@ fn newtype(name: &Name, alias: &TypeAlias, ctx: &TyCtx<'_>) -> Result<TokenStrea
             ),
         )
     })?;
-    let fqn = name.to_string();
     let doc = format!(
         "BAML's recursive alias `{}`: a struct around its body, which Rust cannot alias.",
         name.name()
     );
-    let codecs = if ctx.analysis.backend == crate::Backend::Native {
-        crate::native::newtype_impls(name, &ident, &alias.resolves_to, ctx)
-    } else {
-        quote! {
-            impl crate::baml_bridge::baml_value::internal::__BamlValuePrivate for #ident {
-                fn to_baml(
-                    &self,
-                    encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
-                ) -> ::std::result::Result<
-                    crate::baml_bridge::wire::InboundValue,
-                    crate::baml_bridge::EncodeError,
-                > {
-                    crate::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml(&self.0, encoder)
-                }
-
-                fn from_baml(
-                    v: crate::baml_bridge::wire::BamlOutboundValue,
-                ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
-                    <#body as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::from_baml(v)
-                        .map(Self)
-                }
-
-                fn baml_ty() -> crate::baml_bridge::wire::BamlTy {
-                    crate::baml_bridge::baml_value::internal::type_alias_ty(#fqn)
-                }
-            }
-        }
-    };
+    let codecs = crate::native::newtype_impls(name, &ident, &alias.resolves_to, ctx);
     Ok(quote! {
         #[doc = #doc]
         #[derive(Debug, Clone, PartialEq)]

@@ -3,7 +3,7 @@ use std::{
     path::PathBuf,
 };
 
-pub use baml_sdkgen_types::{Backend, ClientMode, NamingConvention};
+pub use baml_sdkgen_types::{ClientMode, NamingConvention};
 use baml_sdkgen_types::{Symbol, SymbolPool};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -22,7 +22,6 @@ mod native_tests;
 mod projections;
 mod translate_ty;
 mod unions;
-mod wire_ty;
 
 pub struct RustGenOptions {
     pub naming_convention: NamingConvention,
@@ -30,7 +29,6 @@ pub struct RustGenOptions {
     pub client_mode: ClientMode,
     pub package_name: String,
     pub lib_name: String,
-    pub runtime_dep: String,
     pub manifest_extra: Option<String>,
     pub edition: String,
 }
@@ -65,23 +63,8 @@ pub fn is_valid_crate_name(name: &str) -> bool {
 
 pub use baml_sdkgen_types::SkipWarning;
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum FileContent {
-    Text(String),
-    Binary(Vec<u8>),
-}
-
-impl FileContent {
-    pub fn into_bytes(self) -> Vec<u8> {
-        match self {
-            FileContent::Text(s) => s.into_bytes(),
-            FileContent::Binary(b) => b,
-        }
-    }
-}
-
 pub struct Generated {
-    pub files: HashMap<PathBuf, FileContent>,
+    pub files: HashMap<PathBuf, String>,
     pub warnings: Vec<SkipWarning>,
     pub renames: Vec<Rename>,
 }
@@ -113,36 +96,19 @@ pub fn render_rust_file(header: &str, tokens: proc_macro2::TokenStream) -> Strin
     format!("{header}{}", prettyplease::unparse(&file))
 }
 
-pub fn to_source_code_for_backend(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: Option<&str>,
-    options: &RustGenOptions,
-    backend: Backend,
-) -> Generated {
-    let native_backend = backend == Backend::Native;
-    let mut view = projections::rust_view_for(pool, native_backend);
-    let interface_methods = if native_backend {
-        projections::add_interface_methods(&mut view, pool)
-    } else {
-        projections::InterfaceMethods::default()
-    };
+pub fn to_source_code(pool: &SymbolPool, options: &RustGenOptions) -> Generated {
+    let mut view = projections::rust_view(pool);
+    let interface_methods = projections::add_interface_methods(&mut view, pool);
     let pool = &view;
     let pool = effect_rename::rename_effect_params(pool);
     let pool = &host_types::lower_unrepresentable_literals(&pool);
 
-    let (mut analysis, mut warnings) = analyze::analyze_for(
-        pool,
-        options.naming_convention,
-        options.client_mode,
-        backend,
-    );
-    if native_backend {
-        analysis.native = native::Tables::new(&analysis, pool);
-        analysis.impl_library_names = interface_methods.library_names;
-        analysis.hidden_methods = interface_methods.hidden;
-        analysis.interface_traits = interface_methods.traits;
-    }
+    let (mut analysis, mut warnings) =
+        analyze::analyze_for(pool, options.naming_convention, options.client_mode);
+    analysis.native = native::Tables::new(&analysis, pool);
+    analysis.impl_library_names = interface_methods.library_names;
+    analysis.hidden_methods = interface_methods.hidden;
+    analysis.interface_traits = interface_methods.traits;
     let analysis = analysis;
     let union_registry = unions::collect(pool, &analysis);
 
@@ -215,11 +181,7 @@ pub fn to_source_code_for_backend(
                 if !analysis.is_emitted(name) {
                     continue;
                 }
-                let tokens = if native_backend {
-                    emit::enum_::emit_native(name, enum_, &analysis)
-                } else {
-                    emit::enum_::emit(name, enum_, &analysis.names)
-                };
+                let tokens = emit::enum_::emit(name, enum_, &analysis);
                 leaves
                     .entry(placement(&analysis))
                     .or_default()
@@ -329,109 +291,8 @@ pub fn to_source_code_for_backend(
         }
     }
 
-    let has_invocation_types = !native_backend
-        && analysis
-            .emitted
-            .iter()
-            .any(|name| name.to_string() == "baml.spawn.CancelToken")
-        && analysis
-            .emitted
-            .iter()
-            .any(|name| name.to_string() == "trace.Options");
-    let experimental_invoke = match options.client_mode {
-        ClientMode::Async => quote! {
-            /// Call a BAML function or method chosen at runtime, binding its type
-            /// parameters from `types`.
-            pub async fn invoke(target: Target, args: Arguments, types: TypeBindings, baml: impl ::std::convert::Into<crate::BamlOptions>) -> ::std::result::Result<Value, crate::baml_bridge::Error<Value>> {
-                crate::_runtime::ensure_init().map_err(crate::baml_bridge::Error::Sdk)?;
-                crate::baml_bridge::dynamic::invoke(target, args, types, ::std::convert::Into::<crate::BamlOptions>::into(baml).into()).await
-            }
-        },
-        ClientMode::Sync => quote! {
-            /// Call a BAML function or method chosen at runtime, binding its type
-            /// parameters from `types`.
-            pub fn invoke(target: Target, args: Arguments, types: TypeBindings, baml: impl ::std::convert::Into<crate::BamlOptions>) -> ::std::result::Result<Value, crate::baml_bridge::Error<Value>> {
-                crate::_runtime::ensure_init().map_err(crate::baml_bridge::Error::Sdk)?;
-                crate::baml_bridge::dynamic::invoke_sync(target, args, types, ::std::convert::Into::<crate::BamlOptions>::into(baml).into())
-            }
-        },
-    };
-    let invocation_root = if has_invocation_types {
-        quote! {
-            mod _invocation;
-            pub use _invocation::BamlOptions;
-            pub use vendor::trace;
-            /// Experimental APIs: these may change independently of the stable SDK.
-            pub mod experimental {
-                pub use crate::baml_bridge::dynamic::{Arguments, Input, Target, Type, TypeBindings, Value};
-                #experimental_invoke
-            }
-            pub mod invocation {
-                #[derive(Clone)]
-                pub struct Invocation(crate::baml_bridge::host_value::Invocation);
-                /// The invocation the running host callback was called in, captured so work it
-                /// spawns can inherit it; `None` outside a callback.
-                ///
-                /// # Errors
-                ///
-                /// The runtime refused to capture the callback's invocation (it shut down).
-                pub fn current() -> ::std::result::Result<::std::option::Option<Invocation>, crate::baml_bridge::SdkError> {
-                    crate::baml_bridge::host_value::Invocation::current().map(|current| current.map(Invocation))
-                }
-                impl Invocation {
-                    /// The invocation's effective cancel token.
-                    ///
-                    /// # Errors
-                    ///
-                    /// The token's handle could not be cloned (the runtime shut down).
-                    pub fn cancel(&self) -> ::std::result::Result<crate::baml::spawn::CancelToken, crate::baml_bridge::DecodeError> { self.0.cancel() }
-                    pub fn run<T>(&self, body: impl FnOnce() -> T) -> T { self.0.run(body) }
-                    pub fn scope<F: ::std::future::Future>(&self, future: F) -> impl ::std::future::Future<Output = F::Output> + use<F> { self.0.scope(future) }
-                }
-            }
-        }
-    } else {
-        quote! { pub type BamlOptions = crate::baml_bridge::invocation::InvocationOptions; }
-    };
-    if has_invocation_types {
-        let trace_leaf = vec!["vendor".to_string(), "trace".to_string()];
-        leaves.entry(trace_leaf).or_default().push(LeafItem {
-            rank: 0, source_file_path: String::new(), span_start: 0,
-            tokens: quote! {
-                #[derive(Debug, Clone)]
-                pub enum Selection { Options(Options), ReservedSpan(ReservedSpan) }
-                impl From<Options> for Selection { fn from(value: Options) -> Self { Self::Options(value) } }
-                impl From<ReservedSpan> for Selection { fn from(value: ReservedSpan) -> Self { Self::ReservedSpan(value) } }
-            },
-        });
-    }
     let mut files = HashMap::new();
-    if has_invocation_types {
-        files.insert(
-            PathBuf::from("src/_invocation.rs"),
-            FileContent::Text(include_str!("invocation_facade.rs").to_string()),
-        );
-    }
-
-    files.insert(
-        PathBuf::from("Cargo.toml"),
-        FileContent::Text(render_manifest_for(options, backend)),
-    );
-    if !native_backend {
-        files.insert(
-            PathBuf::from("src/_inlinedbaml.bin"),
-            FileContent::Binary(baml_bytecode.to_vec()),
-        );
-        files.insert(
-            PathBuf::from("src/_inlinedbaml.rs"),
-            FileContent::Text(render_inlinedbaml_module(embedded_baml_toml)),
-        );
-        files.insert(
-            PathBuf::from("src/_runtime.rs"),
-            FileContent::Text(render_runtime_module()),
-        );
-    }
-
+    files.insert(PathBuf::from("Cargo.toml"), render_manifest(options));
     for (path, mut items) in leaves {
         items.sort_by(|a, b| {
             (a.rank, &a.source_file_path, a.span_start).cmp(&(
@@ -451,7 +312,7 @@ pub fn to_source_code_for_backend(
             .collect();
         let item_tokens: Vec<TokenStream> = items.into_iter().map(|i| i.tokens).collect();
 
-        let (file_path, tokens) = if path.is_empty() && native_backend {
+        let (file_path, tokens) = if path.is_empty() {
             let native_root = native::root_items(&analysis);
             (
                 PathBuf::from("src/lib.rs"),
@@ -476,39 +337,6 @@ pub fn to_source_code_for_backend(
                     #(#item_tokens)*
                 },
             )
-        } else if path.is_empty() {
-            (
-                PathBuf::from("src/lib.rs"),
-                quote! {
-                    #![allow(
-                        non_camel_case_types,
-                        non_snake_case,
-                        clippy::bool_comparison,
-                        clippy::collapsible_match,
-                        clippy::doc_lazy_continuation,
-                        clippy::doc_overindented_list_items,
-                        clippy::let_and_return,
-                        clippy::needless_question_mark,
-                        clippy::result_large_err,
-                        clippy::type_complexity,
-                        clippy::wrong_self_convention
-                    )]
-
-                    mod _inlinedbaml;
-                    mod _runtime;
-
-                    pub use _runtime::init;
-                    /// The `baml_bridge` runtime this SDK calls into. Name the bridge types in
-                    /// this SDK's signatures (`Error`, `OptionalArg`, …) through this re-export,
-                    /// so they always match the bridge the SDK was built with.
-                    #[doc(inline)]
-                    pub use ::baml_bridge;
-                    #invocation_root
-
-                    #(#mod_decls)*
-                    #(#item_tokens)*
-                },
-            )
         } else {
             // Join with `/` explicitly rather than `PathBuf::push`, which uses
             // the host separator (`\` on Windows) and would make the generated
@@ -523,49 +351,40 @@ pub fn to_source_code_for_backend(
                 },
             )
         };
-        files.insert(
-            file_path,
-            FileContent::Text(render_rust_file(RUST_BANNER, tokens)),
-        );
+        files.insert(file_path, render_rust_file(RUST_BANNER, tokens));
     }
 
-    if native_backend {
-        files.insert(
-            PathBuf::from("src/_native.rs"),
-            FileContent::Text(native::render_native_module(&analysis, &options.lib_name)),
-        );
-        for (path, content) in embedded_runtime::files() {
-            files.insert(path, content);
-        }
-    }
+    files.insert(
+        PathBuf::from("src/_native.rs"),
+        native::render_native_module(&analysis, &options.lib_name),
+    );
+    files.extend(embedded_runtime::files());
 
     let mut renames = Vec::new();
-    if native_backend {
-        let mut roots: Vec<_> = pool
-            .iter()
-            .filter(|(name, symbol)| {
-                matches!(symbol, Symbol::Function(_))
-                    && name.is_local()
-                    && name.namespace().is_empty()
-                    && names::NATIVE_ROOT_VALUE_NAMES[1..].contains(&name.name().as_str())
-            })
-            .map(|(name, _)| name)
-            .collect();
-        roots.sort();
-        for name in roots {
-            let callable = names::CallableId::Function(name.clone());
-            if let Some(generated) = analysis
-                .names
-                .binding_if_any(&callable, names::Binding::Direct)
-                && generated != name.name().as_str()
-            {
-                renames.push(Rename {
-                    fqn: name.to_string(),
-                    original: name.name().to_string(),
-                    generated: generated.to_string(),
-                    reason: "the native SDK's crate root declares this name itself".to_string(),
-                });
-            }
+    let mut roots: Vec<_> = pool
+        .iter()
+        .filter(|(name, symbol)| {
+            matches!(symbol, Symbol::Function(_))
+                && name.is_local()
+                && name.namespace().is_empty()
+                && names::ROOT_VALUE_NAMES[1..].contains(&name.name().as_str())
+        })
+        .map(|(name, _)| name)
+        .collect();
+    roots.sort();
+    for name in roots {
+        let callable = names::CallableId::Function(name.clone());
+        if let Some(generated) = analysis
+            .names
+            .binding_if_any(&callable, names::Binding::Direct)
+            && generated != name.name().as_str()
+        {
+            renames.push(Rename {
+                fqn: name.to_string(),
+                original: name.name().to_string(),
+                generated: generated.to_string(),
+                reason: "the native SDK's crate root declares this name itself".to_string(),
+            });
         }
     }
 
@@ -583,63 +402,15 @@ struct LeafItem {
     tokens: TokenStream,
 }
 
-fn render_inlinedbaml_module(embedded_baml_toml: Option<&str>) -> String {
-    let embedded_baml_toml = match embedded_baml_toml {
-        Some(manifest) => quote!(::core::option::Option::Some(#manifest)),
-        None => quote!(::core::option::Option::None),
-    };
-    render_rust_file(
-        RUST_BANNER,
-        quote! {
-            pub(crate) static BYTECODE: &[u8] =
-                ::core::include_bytes!("_inlinedbaml.bin");
-            pub(crate) static EMBEDDED_BAML_TOML: ::core::option::Option<&str> =
-                #embedded_baml_toml;
-        },
-    )
-}
-
-fn render_runtime_module() -> String {
-    render_rust_file(
-        RUST_BANNER,
-        quote! {
-            static INIT: ::std::sync::OnceLock<
-                ::std::result::Result<(), crate::baml_bridge::SdkError>,
-            > = ::std::sync::OnceLock::new();
-
-            pub(crate) fn ensure_init() -> ::std::result::Result<(), crate::baml_bridge::SdkError> {
-                INIT.get_or_init(|| {
-                    crate::baml_bridge::runtime::initialize_from_bytecode_with_metadata(
-                        crate::_inlinedbaml::BYTECODE,
-                        crate::_inlinedbaml::EMBEDDED_BAML_TOML,
-                    )
-                })
-                .clone()
-            }
-
-            /// Eagerly initialize the BAML runtime this SDK calls into.
-            ///
-            /// Optional: every generated function initializes lazily on
-            /// first call. Call this at startup to surface initialization
-            /// failures early and at a predictable point.
-            pub fn init() -> ::std::result::Result<(), crate::baml_bridge::Error> {
-                ensure_init().map_err(crate::baml_bridge::Error::Sdk)
-            }
-        },
-    )
-}
-
-fn render_manifest_for(options: &RustGenOptions, backend: Backend) -> String {
+fn render_manifest(options: &RustGenOptions) -> String {
     let RustGenOptions {
         naming_convention: _,
         client_mode: _,
         package_name,
         lib_name,
-        runtime_dep: _,
         manifest_extra,
         edition,
     } = options;
-    let _ = backend;
     let mut manifest = format!(
         r#"# This file was generated by BAML: please do not edit it. Instead, edit the
 # BAML files and re-generate this code using: baml bridge build

@@ -152,8 +152,17 @@ impl From<OutputType> for Generator {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientMode, ClientModeSupport, Generator, NamingConvention, NamingSupport, OutputType,
+        Backend, ClientMode, ClientModeSupport, Generator, NamingConvention, NamingSupport,
+        OutputType,
     };
+
+    #[test]
+    fn backend_parses_from_the_manifest_values() {
+        assert!("bridge".parse::<Backend>().is_err());
+        assert_eq!("native".parse::<Backend>(), Ok(Backend::Native));
+        assert!("boundary".parse::<Backend>().is_err());
+        assert_eq!(Backend::default(), Backend::Native);
+    }
 
     #[test]
     fn every_output_type_has_add_defaults() {
