@@ -4,7 +4,7 @@
 //! `bex2_boundary/src/manifest.rs` for the format). The linker side is
 //! `native_shared.rs`.
 //!
-//! What is exported ([`plan_exports`]):
+//! What is exported:
 //! - the root package's free functions and the methods of its classes;
 //! - functions and methods of other packages, the standard library included
 //!   (`baml.spawn.CancelToken.new`), under their qualified names, as
@@ -15,11 +15,9 @@
 //!   larger), or a comma-separated list of qualified-name prefixes
 //!   (`baml.spawn,baml.time`).
 //!
-//! Left out, with the reason recorded (`not_exported` in `describe`): LLM
-//! functions and their synthetic helpers (`F@build_request`, `F@parse`,
-//! `F@render_prompt`, `F@spec`, `F@stream`), which the native runtime does
-//! not run yet; `rust function` declarations, for which the
-//! compiler makes no call entry (trampoline).
+//! Left out, with the reason recorded (`not_exported` in `describe`):
+//! `rust function` declarations, for which the compiler makes no call entry
+//! (trampoline).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -44,15 +42,9 @@ const PLAN_OUT_ENV: &str = "BAML_BOUNDARY_PLAN_OUT";
 /// is made and fired through these.
 pub(crate) const DEFAULT_OTHER_PACKAGES: &[&str] = &["baml.spawn.CancelToken"];
 
-/// Which functions of other packages are exported
-/// (`BAML_BOUNDARY_EXPORT_PACKAGES`).
 enum OtherPackages {
-    /// `none`: only the root package.
     None,
-    /// `all`: every public function of every linked package.
     All,
-    /// A comma-separated list of qualified-name prefixes
-    /// (`baml.spawn,baml.time`): the functions under them.
     Prefixes(Vec<String>),
 }
 
@@ -100,24 +92,13 @@ impl OtherPackages {
     }
 }
 
-/// What `baml pack --shared` exports.
 pub(crate) struct ExportPlan {
-    /// Export-table order: `(function, qualified name)`.
     pub funcs: Vec<(FuncId, String)>,
-    /// Type roots: the root package's types, then (when a signature can
-    /// carry them) `baml.errors.HostCallable`, the `baml.panics` classes and
-    /// `baml.host.Value`.
     pub types: Vec<TypeDefId>,
-    /// Per export: the `name` `describe` gives (`ns.f`, `Class.method` for
-    /// the root package; the qualified name for other packages).
     names: Vec<String>,
-    /// Per export: the qualified name of the class of a method.
     method_of: Vec<Option<String>>,
-    /// Per export: the `implements` block a method comes from, if any.
     impls: Vec<Option<ImplExport>>,
-    /// Root-package functions left out, with the reason.
     not_exported: Vec<(String, String)>,
-    /// Functions of other packages left out, by reason (counts).
     others_left_out: HashMap<&'static str, usize>,
     root_package: String,
     coverage: Json,
@@ -135,8 +116,6 @@ struct ImplExport {
     default: bool,
 }
 
-/// One export candidate: `(group, function, qualified name, describe name,
-/// class, implements)`.
 type Candidate = (
     u8,
     FuncId,
@@ -146,10 +125,6 @@ type Candidate = (
     Option<ImplExport>,
 );
 
-/// The reasons a function is left out.
-const WHY_LLM: &str = "an LLM function: the native runtime does not run LLM calls yet";
-const WHY_LLM_HELPER: &str =
-    "a synthetic helper of an LLM function: the native runtime does not run LLM calls yet";
 const WHY_RUST: &str =
     "a `rust function`: the native compiler makes no call entry (trampoline) for it";
 
@@ -162,7 +137,6 @@ fn local_path(ns: &[baml_db::Name], name: &str) -> String {
     }
 }
 
-/// `ns.Class` of a class in `pkg` (no package for the root package).
 fn type_path(linked: &LinkedMirProgram, tid: TypeDefId) -> String {
     let (pkg, td) = linked.type_def(tid);
     let local = local_path(&td.namespace, td.name.as_str());
@@ -191,8 +165,6 @@ fn impl_class(rule: &baml_bcu::mir::ImplRule) -> Option<TypeDefId> {
     }
 }
 
-/// The names of an `implements` rule's type parameters, from a method it
-/// provides (`T0`, `T1`.. when it provides none).
 fn impl_param_names(linked: &LinkedMirProgram, rule: &baml_bcu::mir::ImplRule) -> Vec<String> {
     let written = rule.methods.first().and_then(|(_, f)| {
         let sig = linked.func(*f).1.body.signature.as_ref()?;
@@ -206,9 +178,6 @@ fn impl_param_names(linked: &LinkedMirProgram, rule: &baml_bcu::mir::ImplRule) -
     written.unwrap_or_else(|| (0..rule.generic_arity).map(|i| format!("T{i}")).collect())
 }
 
-/// A type as BAML writes it, with `describe`'s qualified names (no package
-/// for the root package's types) and `names` for the frame's slots: for
-/// export names such as `<Crate<T> as Into<T>>.into`.
 fn type_text(linked: &LinkedMirProgram, t: &TyTemplate, names: &[String]) -> String {
     let all = |ts: &[TyTemplate], sep: &str| {
         ts.iter()
@@ -250,18 +219,10 @@ fn type_text(linked: &LinkedMirProgram, t: &TyTemplate, names: &[String]) -> Str
         ),
         TyTemplate::Union(ts) => all(ts, " | "),
         TyTemplate::Tuple(ts) => format!("({})", all(ts, ", ")),
-        // Literals, functions, futures, projections: not seen as an
-        // implementor or an interface argument in practice.
         _ => "_".to_string(),
     }
 }
 
-/// An implementation method's `describe` name, qualified name and class:
-/// `<Class as Interface>.method`, with the class's type parameters and the
-/// interface's arguments (`<Num as Into<string>>.into`). Names stay unique:
-/// a class's own `speak` is `Dog.speak`, its `Animal` one `<Dog as
-/// Animal>.speak`. Err: the name shown and why it is left out, for an
-/// implementor that is not a class with its own type parameters in order.
 #[allow(clippy::type_complexity)]
 fn impl_names(
     linked: &LinkedMirProgram,
@@ -297,7 +258,6 @@ fn is_private(s: &str) -> bool {
     s.split('.').any(|seg| seg.starts_with('_'))
 }
 
-/// One candidate export: `(describe name, qualified name, method_of)`.
 fn names_of(linked: &LinkedMirProgram, fid: FuncId) -> Option<(String, String, Option<String>)> {
     let (pkg, lf) = linked.func(fid);
     let root = *pkg == linked.root_package;
@@ -324,13 +284,179 @@ fn names_of(linked: &LinkedMirProgram, fid: FuncId) -> Option<(String, String, O
     }
 }
 
-/// Decides what the library exports (see the module doc).
-pub(crate) fn plan_exports(linked: &LinkedMirProgram) -> ExportPlan {
-    plan_exports_for_targets(linked, None, None)
+/// Returns true if `tid` is a `rust class` or a class whose fields transitively
+/// hold a `rust class` (such as `baml.http.Response` holding `ResponseBody`, or
+/// `baml.csv.Reader` holding `baml.fs.File`).
+fn class_holds_rust_handle(
+    linked: &LinkedMirProgram,
+    tid: TypeDefId,
+    seen: &mut HashSet<TypeDefId>,
+) -> bool {
+    if !seen.insert(tid) {
+        return false;
+    }
+    let LocalTypeDecl::Class(c) = &linked.type_def(tid).1.decl else {
+        return false;
+    };
+    if c.rust.is_some() {
+        return true;
+    }
+    fn template_holds_rust_handle(
+        linked: &LinkedMirProgram,
+        t: &TyTemplate,
+        seen: &mut HashSet<TypeDefId>,
+    ) -> bool {
+        match t {
+            TyTemplate::Class(id, args) => {
+                class_holds_rust_handle(linked, *id, seen)
+                    || args
+                        .iter()
+                        .any(|a| template_holds_rust_handle(linked, a, seen))
+            }
+            TyTemplate::List(i) => template_holds_rust_handle(linked, i, seen),
+            TyTemplate::Map { key, value } => {
+                template_holds_rust_handle(linked, key, seen)
+                    || template_holds_rust_handle(linked, value, seen)
+            }
+            TyTemplate::Tuple(ts) | TyTemplate::Union(ts) => ts
+                .iter()
+                .any(|x| template_holds_rust_handle(linked, x, seen)),
+            _ => false,
+        }
+    }
+    c.fields
+        .iter()
+        .any(|f| template_holds_rust_handle(linked, &f.template, seen))
 }
 
-/// Decides what the library exports, using an optional CLI `--export-packages`
-/// override before falling back to `BAML_BOUNDARY_EXPORT_PACKAGES`.
+/// Collects every non-root, non-`ai` handle-bearing class (a `rust class` or a
+/// class transitively holding one) reachable from exported root-package
+/// signatures (and transitively from those classes' own exported methods), so
+/// a host that receives e.g. a `baml.net.TcpStream` or `baml.fs.File` from a
+/// user function can always call its methods without extra pack flags.
+fn reachable_handle_classes(linked: &LinkedMirProgram, root_funcs: &[FuncId]) -> HashSet<String> {
+    let root = linked.root_package;
+    let mut visited_classes: HashSet<TypeDefId> = HashSet::new();
+    let mut handle_classes: HashSet<TypeDefId> = HashSet::new();
+    let mut queue: VecDeque<TypeDefId> = VecDeque::new();
+
+    fn visit_template(
+        linked: &LinkedMirProgram,
+        t: &TyTemplate,
+        root: PackageIdx,
+        visited_classes: &mut HashSet<TypeDefId>,
+        handle_classes: &mut HashSet<TypeDefId>,
+        queue: &mut VecDeque<TypeDefId>,
+    ) {
+        match t {
+            TyTemplate::Class(id, args) => {
+                for a in args {
+                    visit_template(linked, a, root, visited_classes, handle_classes, queue);
+                }
+                if visited_classes.insert(*id) {
+                    let (pkg, td) = linked.type_def(*id);
+                    if *pkg != root
+                        && !matches!(
+                            linked.package(*pkg).kind,
+                            PackageKind::Language(baml_db::LangPackage::Ai)
+                        )
+                        && class_holds_rust_handle(linked, *id, &mut HashSet::new())
+                        && handle_classes.insert(*id)
+                    {
+                        queue.push_back(*id);
+                    }
+                    if let LocalTypeDecl::Class(c) = &td.decl {
+                        for f in &c.fields {
+                            visit_template(
+                                linked,
+                                &f.template,
+                                root,
+                                visited_classes,
+                                handle_classes,
+                                queue,
+                            );
+                        }
+                    }
+                }
+            }
+            TyTemplate::List(i) => {
+                visit_template(linked, i, root, visited_classes, handle_classes, queue);
+            }
+            TyTemplate::Map { key, value } => {
+                visit_template(linked, key, root, visited_classes, handle_classes, queue);
+                visit_template(linked, value, root, visited_classes, handle_classes, queue);
+            }
+            TyTemplate::Tuple(ts) | TyTemplate::Union(ts) => {
+                for x in ts {
+                    visit_template(linked, x, root, visited_classes, handle_classes, queue);
+                }
+            }
+            TyTemplate::Function {
+                params,
+                ret,
+                throws,
+            } => {
+                for p in params {
+                    visit_template(linked, &p.ty, root, visited_classes, handle_classes, queue);
+                }
+                visit_template(linked, ret, root, visited_classes, handle_classes, queue);
+                visit_template(linked, throws, root, visited_classes, handle_classes, queue);
+            }
+            TyTemplate::Future(v, e) => {
+                visit_template(linked, v, root, visited_classes, handle_classes, queue);
+                visit_template(linked, e, root, visited_classes, handle_classes, queue);
+            }
+            _ => {}
+        }
+    }
+
+    let visit_func = |fid: FuncId,
+                      visited_classes: &mut HashSet<TypeDefId>,
+                      handle_classes: &mut HashSet<TypeDefId>,
+                      queue: &mut VecDeque<TypeDefId>| {
+        if let Some(sig) = &linked.func(fid).1.body.signature {
+            for t in sig
+                .param_types
+                .iter()
+                .chain([&sig.return_type, &sig.throws_type])
+            {
+                visit_template(linked, t, root, visited_classes, handle_classes, queue);
+            }
+        }
+    };
+
+    for &fid in root_funcs {
+        visit_func(fid, &mut visited_classes, &mut handle_classes, &mut queue);
+    }
+    while let Some(cid) = queue.pop_front() {
+        let methods: Vec<FuncId> = match &linked.type_def(cid).1.decl {
+            LocalTypeDecl::Class(c) => c.methods.iter().map(|(_, f)| *f).collect(),
+            _ => Vec::new(),
+        };
+        for fid in methods {
+            visit_func(fid, &mut visited_classes, &mut handle_classes, &mut queue);
+        }
+        for (_, rule) in &linked.impl_rules {
+            if impl_class(rule) == Some(cid) {
+                for (_, fid) in &rule.methods {
+                    visit_func(*fid, &mut visited_classes, &mut handle_classes, &mut queue);
+                }
+                if let LocalTypeDecl::Interface(decl) = &linked.type_def(rule.interface).1.decl {
+                    for m in &decl.methods {
+                        if let Some(fid) = m.default {
+                            visit_func(fid, &mut visited_classes, &mut handle_classes, &mut queue);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    handle_classes
+        .into_iter()
+        .map(|cid| type_path(linked, cid))
+        .collect()
+}
+
 pub(crate) fn plan_exports_with(
     linked: &LinkedMirProgram,
     export_packages: Option<&str>,
@@ -338,10 +464,6 @@ pub(crate) fn plan_exports_with(
     plan_exports_for_targets(linked, export_packages, None)
 }
 
-/// Decides what the library exports, optionally filtering root-package exports
-/// to an explicit list of selected targets (from positional `<TARGET>` or
-/// `--function`), while preserving the default root-package export set when
-/// `selected_root_funcs` is `None`.
 pub(crate) fn plan_exports_for_targets(
     linked: &LinkedMirProgram,
     export_packages: Option<&str>,
@@ -351,16 +473,27 @@ pub(crate) fn plan_exports_for_targets(
         selected_root_funcs.map(|fs| fs.iter().copied().collect());
     let select = OtherPackages::from_opt_or_env(export_packages);
     let export_others = !matches!(select, OtherPackages::None);
-    // LLM functions: those with a `<name>@spec` companion.
-    let mut llm: HashSet<(u32, String)> = HashSet::new();
-    for (pkg, lf) in &linked.funcs {
-        if let FuncKey::Free(wire) = &lf.key
-            && let Some(base) = wire.name().as_str().strip_suffix("@spec")
-        {
-            llm.insert((pkg.as_usize() as u32, local_path(wire.namespace(), base)));
-        }
-    }
     let root = linked.root_package;
+    let reachable_handles: HashSet<String> = if export_others {
+        let root_pkg = linked.package(root);
+        let root_fids: Vec<FuncId> = root_pkg
+            .func_range
+            .clone()
+            .map(FuncId::new)
+            .filter(|fid| {
+                selected_roots
+                    .as_ref()
+                    .is_none_or(|roots| roots.contains(fid))
+            })
+            .filter(|fid| matches!(linked.func(*fid).1.body.origin, FunctionOrigin::UserDefined))
+            .collect();
+        reachable_handle_classes(linked, &root_fids)
+    } else {
+        HashSet::new()
+    };
+    let other_selected = |selected_as: &str, method_of: Option<&str>| -> bool {
+        select.takes(selected_as) || method_of.is_some_and(|c| reachable_handles.contains(c))
+    };
     let mut packages: Vec<PackageIdx> = vec![root];
     if export_others {
         packages.extend(
@@ -382,7 +515,6 @@ pub(crate) fn plan_exports_for_targets(
     };
     let mut unimplemented = UnimplementedReach::new(linked);
     let mut ordered: Vec<Candidate> = Vec::new();
-    // The rule of every method an `implements` block provides.
     let impl_of: HashMap<FuncId, usize> = linked
         .impl_rules
         .iter()
@@ -405,9 +537,8 @@ pub(crate) fn plan_exports_for_targets(
                 continue;
             }
             let (_, lf) = linked.func(fid);
-            // The standard library's own functions carry `Builtin`.
             let callable = match lf.body.origin {
-                FunctionOrigin::UserDefined | FunctionOrigin::Companion => true,
+                FunctionOrigin::UserDefined => true,
                 FunctionOrigin::Builtin => !is_root,
                 _ => false,
             };
@@ -443,7 +574,6 @@ pub(crate) fn plan_exports_for_targets(
             let Some((name, qualified, method_of)) = names else {
                 continue;
             };
-            // Another package's implementation is selected by its class.
             let selected_as = match (&impl_export, &method_of) {
                 (Some(ie), Some(class_q)) => format!("{class_q}.{}", ie.method),
                 _ => qualified.clone(),
@@ -455,20 +585,9 @@ pub(crate) fn plan_exports_for_targets(
                     *plan.others_left_out.entry(why).or_default() += 1;
                 }
             };
-            if !is_root && (is_private(&selected_as) || !select.takes(&selected_as)) {
-                continue;
-            }
-            if qualified.contains('@') {
-                left_out(&mut plan, WHY_LLM_HELPER);
-                continue;
-            }
-            if let FuncKey::Free(wire) = &lf.key
-                && llm.contains(&(
-                    pkg_idx.as_usize() as u32,
-                    local_path(wire.namespace(), wire.name().as_str()),
-                ))
+            if !is_root
+                && (is_private(&selected_as) || !other_selected(&selected_as, method_of.as_deref()))
             {
-                left_out(&mut plan, WHY_LLM);
                 continue;
             }
             match &lf.body.kind {
@@ -517,15 +636,13 @@ pub(crate) fn plan_exports_for_targets(
             ordered.push((group, fid, qualified, name, method_of, impl_export));
         }
     }
-    // Default methods: the interface's body, once per implementing class
-    // that does not write its own.
+    // Default methods: the interface's body, once per explicitly implementing
+    // class that does not write its own (`linked.impl_rules` holds explicit
+    // `implements` blocks only — never BEP-104 `default implements` fallbacks).
     for (ri, (rpkg, rule)) in linked.impl_rules.iter().enumerate() {
         let LocalTypeDecl::Interface(decl) = &linked.type_def(rule.interface).1.decl else {
             continue;
         };
-        if decl.structural_default.is_some() {
-            continue;
-        }
         let is_root = *rpkg == root;
         if !is_root
             && (!export_others
@@ -561,7 +678,9 @@ pub(crate) fn plan_exports_for_targets(
             };
             let class_q = method_of.clone().unwrap_or_default();
             let selected_as = format!("{class_q}.{}", m.name);
-            if !is_root && (is_private(&selected_as) || !select.takes(&selected_as)) {
+            if !is_root
+                && (is_private(&selected_as) || !other_selected(&selected_as, method_of.as_deref()))
+            {
                 continue;
             }
             if !matches!(linked.func(fid).1.body.kind, MirFunctionKind::Bytecode(_)) {
@@ -604,7 +723,6 @@ pub(crate) fn plan_exports_for_targets(
     plan
 }
 
-/// The plan as JSON, for `BAML_BOUNDARY_PLAN_OUT` (tests and reports).
 fn plan_json(plan: &ExportPlan) -> Json {
     json!({
         "exported": plan.funcs.iter().map(|(_, q)| q).collect::<Vec<_>>(),
@@ -675,8 +793,6 @@ fn type_roots(linked: &LinkedMirProgram, funcs: &[(FuncId, String)]) -> Vec<Type
     types
 }
 
-/// Whether a value of `t` can carry a function, `unknown` or a host value
-/// (through containers and class fields).
 fn reaches_host_types(
     linked: &LinkedMirProgram,
     t: &TyTemplate,
@@ -718,10 +834,8 @@ fn reaches_host_types(
 struct Iteration {
     iterable: Option<TypeDefId>,
     iterator: Option<TypeDefId>,
-    /// `Iterable.iter` of `T[]` and of `map<K, V>`.
     list_iter: Option<FuncId>,
     map_iter: Option<FuncId>,
-    /// `Iterator.next` of `ArrayIterator<T>` and `MapIterator<K, V>`.
     array_next: Option<FuncId>,
     map_next: Option<FuncId>,
     /// `Map.keys`, `Map.values` and `Map.entries`: iterators over a map's
@@ -788,7 +902,7 @@ fn interface_targets(
     let LocalTypeDecl::Interface(decl) = &linked.type_def(iface).1.decl else {
         return None;
     };
-    if decl.structural_default.is_some() {
+    if decl.has_fallback_default() {
         return None;
     }
     let default = decl
@@ -849,8 +963,6 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
                 // Locals holding an iterator a list's or a map's `iter()`
                 // returned: `Some(true)` array, `Some(false)` map.
                 let mut iterators: HashMap<usize, bool> = HashMap::new();
-                // Locals holding an iterator `Map.keys` / `values` / `entries`
-                // returned, or its `iter()` (an iterator's own), to a fixpoint.
                 let mut projections: HashSet<usize> = HashSet::new();
                 loop {
                     let before = projections.len();
@@ -887,7 +999,6 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
                     }
                 }
                 for bb in &body.blocks {
-                    // `iter()` already resolved to the container's impl.
                     if let Some(Terminator::Call {
                         callee: Operand::Constant(Constant::Function(f)),
                         destination: Place::Local(dest),
@@ -934,7 +1045,6 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
                             ..
                         }) => {
                             let recv = args.get(*self_arg).and_then(local_of);
-                            // `iter` / `next` on a map projection: nothing that waits.
                             if (Some(iface.name) == it.iterable && method == "iter"
                                 || Some(iface.name) == it.iterator && method == "next")
                                 && recv.is_some_and(|r| projections.contains(&r))
@@ -982,8 +1092,6 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
                         _ => {}
                     }
                 }
-                // Defining a closure does not wait; calling one is a
-                // `CallValue`, counted above.
                 w
             }
         };
@@ -1196,12 +1304,42 @@ fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
             params,
             ret,
             throws,
-        } => json!({
-            "k": "fn",
-            "params": params.iter().map(|p| template_json(linked, &p.ty)).collect::<Vec<_>>(),
-            "ret": template_json(linked, ret),
-            "throws": template_json(linked, throws),
-        }),
+        } => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("k".to_string(), json!("fn"));
+            obj.insert(
+                "params".to_string(),
+                json!(
+                    params
+                        .iter()
+                        .map(|p| template_json(linked, &p.ty))
+                        .collect::<Vec<_>>()
+                ),
+            );
+            if params
+                .iter()
+                .any(|p| p.mode == baml_bcu::mir::FunctionParamMode::Optional)
+            {
+                obj.insert(
+                    "param_layout".to_string(),
+                    json!(
+                        params
+                            .iter()
+                            .map(|p| {
+                                if p.mode == baml_bcu::mir::FunctionParamMode::Optional {
+                                    json!(p.name.as_deref().unwrap_or(""))
+                                } else {
+                                    serde_json::Value::Null
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    ),
+                );
+            }
+            obj.insert("ret".to_string(), template_json(linked, ret));
+            obj.insert("throws".to_string(), template_json(linked, throws));
+            serde_json::Value::Object(obj)
+        }
         TyTemplate::Future(v, e) => json!({
             "k": "future",
             "of": template_json(linked, v),
@@ -1258,8 +1396,6 @@ fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
     }
 }
 
-/// An implementation's template with its own type parameters (`tp`, the
-/// implementation's frame) retagged `ip`, apart from the function's.
 fn impl_params(mut j: Json) -> Json {
     match &mut j {
         Json::Object(m) => {
@@ -1280,7 +1416,6 @@ fn impl_params(mut j: Json) -> Json {
     j
 }
 
-/// A recursive alias's body (a realized type) as template JSON.
 fn realized_json(linked: &LinkedMirProgram, t: &RealizedTy) -> Json {
     let all = |ts: &[RealizedTy]| {
         ts.iter()
@@ -1339,7 +1474,6 @@ fn realized_json(linked: &LinkedMirProgram, t: &RealizedTy) -> Json {
     }
 }
 
-/// Whether a signature or field type names a recursive alias.
 fn mentions_alias(t: &TyTemplate) -> bool {
     match t {
         TyTemplate::TypeAlias(_) => true,
@@ -1429,9 +1563,6 @@ fn impl_facts(linked: &LinkedMirProgram, j: &mut Json, fid: FuncId, ie: &ImplExp
             .map(ToString::to_string),
     );
     j["type_params"] = json!(names);
-    // Keep the implementation's bounds on the class's parameters and preserve
-    // the default method's own type-parameter bounds substituted into the
-    // generated default-method frame.
     let mut bounds: Vec<Vec<Json>> = rule
         .generic_param_bounds
         .iter()
@@ -1503,7 +1634,6 @@ fn impl_facts(linked: &LinkedMirProgram, j: &mut Json, fid: FuncId, ie: &ImplExp
     }
 }
 
-/// Substitutes `TyTemplate::TypeArgRef(i)` using `frame[i]` (bounded depth).
 fn subst_type_arg_refs(t: &TyTemplate, frame: &[TyTemplate]) -> TyTemplate {
     fn walk(t: &mut TyTemplate, frame: &[TyTemplate], depth: usize) {
         if depth > 64 {
@@ -1561,7 +1691,6 @@ fn subst_type_arg_refs(t: &TyTemplate, frame: &[TyTemplate]) -> TyTemplate {
     out
 }
 
-/// The manifest JSON for the export plan (see `bex2_boundary::manifest`).
 pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> String {
     let total = linked.funcs.len();
     let roots: Vec<FuncId> = plan.funcs.iter().map(|(f, _)| *f).collect();
@@ -1594,8 +1723,6 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
                     let tpl = |t: &TyTemplate| {
                         template_json(linked, &pin_projections(t, &sig.generic_param_bounds))
                     };
-                    // Each frame slot's interface bounds, so the library can
-                    // refuse a type argument that breaks one at instantiate.
                     let bounds: Vec<Vec<Json>> = sig
                         .generic_param_bounds
                         .iter()
@@ -1663,8 +1790,6 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
             })
         })
         .collect();
-    // Every recursive alias: its body over itself (`{"k": "alias"}` at the
-    // self-references).
     let aliases: Vec<Json> = linked
         .type_defs
         .iter()
@@ -1696,8 +1821,6 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
     .to_string()
 }
 
-/// Why a function of another package was left out: it reaches an
-/// unimplemented builtin.
 const WHY_IMPL_PATTERN: &str =
     "a method of an implementation for a type that is not a class with its own type parameters";
 const WHY_UNIMPLEMENTED: &str = "reaches a builtin the native runtime does not implement";
@@ -1708,9 +1831,7 @@ const WHY_UNIMPLEMENTED: &str = "reaches a builtin the native runtime does not i
 /// the target is not known, so such a function stays exported.
 struct UnimplementedReach<'l> {
     linked: &'l LinkedMirProgram,
-    /// Settled answers.
     memo: HashMap<u32, Option<String>>,
-    /// Functions on the current DFS path, with their depth on it.
     open: HashMap<u32, usize>,
     /// Functions this query finished without finding anything but whose
     /// answer leaned on an open function (a call cycle), with the lowest
@@ -1733,7 +1854,6 @@ impl<'l> UnimplementedReach<'l> {
         let (found, _) = self.walk(fid);
         let unsettled = std::mem::take(&mut self.unsettled);
         if found.is_none() {
-            // Everything the query visited reaches only what it reached.
             for raw in unsettled.into_keys() {
                 self.memo.insert(raw, None);
             }
@@ -1795,8 +1915,6 @@ impl<'l> UnimplementedReach<'l> {
             }
             _ => (None, usize::MAX),
         };
-        // A found builtin is certain, and so is "nothing" that leaned on
-        // no open function.
         let settled = found.is_some() || low == usize::MAX;
         if settled {
             self.memo.insert(raw, found.clone());
@@ -1828,37 +1946,67 @@ fn runs_natively(
     });
     match linked.package(pkg).kind {
         PackageKind::Ordinary => (true, "external crate"),
-        PackageKind::Language(lang) => match crate_name {
+        PackageKind::Language(lang) => match crate_name.or_else(|| lang.default_rust_crate()) {
             Some("baml_runtime") => (false, "rust \"baml_runtime\" (not in the native runtime)"),
             Some(_) => (true, "external crate"),
             None => {
-                let runtime_builtin = lang == baml_db::LangPackage::Reflect
-                    && match &lf.key {
+                let runtime_builtin = match lang {
+                    baml_db::LangPackage::Reflect => match &lf.key {
                         FuncKey::Method { class, name } => {
                             let td = &linked.type_def(*class).1;
-                            td.namespace.is_empty()
-                                && (matches!(
+                            (td.namespace.is_empty()
+                                && !matches!(
+                                    (td.name.as_str(), name.as_str()),
+                                    ("Class", "_new" | "_extends" | "builder")
+                                        | ("Enum", "new")
+                                        | ("Interface", "implementation")
+                                        | ("Package", "_with_types")
+                                )
+                                && matches!(
                                     td.name.as_str(),
                                     "Type"
                                         | "Class"
+                                        | "GenericClass"
                                         | "Enum"
+                                        | "EnumVariant"
                                         | "Union"
                                         | "Literal"
                                         | "Array"
                                         | "Map"
                                         | "Interface"
+                                        | "GenericInterface"
                                         | "Primitive"
                                         | "Function"
                                         | "Tuple"
-                                ) || (td.name.as_str() == "Package"
-                                    && !matches!(name.as_str(), "_compile" | "_finish")))
+                                        | "TypeAlias"
+                                        | "Package"
+                                ))
+                                || (td.namespace.len() == 1
+                                    && ((td.namespace[0].as_str() == "class"
+                                        && td.name.as_str() == "Field")
+                                        || (td.namespace[0].as_str() == "enum"
+                                            && td.name.as_str() == "Value")))
                         }
                         FuncKey::Free(ln) => {
                             ln.namespace().is_empty()
                                 && matches!(ln.name().as_str(), "signature" | "_render_cause")
                         }
                         _ => false,
-                    };
+                    },
+                    baml_db::LangPackage::Trace | baml_db::LangPackage::Ast => true,
+                    baml_db::LangPackage::Ai => match &lf.key {
+                        FuncKey::Free(ln) => {
+                            ln.namespace().len() == 1
+                                && ln.namespace()[0].as_str() == "internal"
+                                && matches!(
+                                    ln.name().as_str(),
+                                    "_sanitize_text" | "_sanitize_request_header"
+                                )
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
                 if runtime_builtin {
                     (true, "runtime builtin")
                 } else {
@@ -1869,8 +2017,6 @@ fn runs_natively(
     }
 }
 
-/// The standard library's coverage: every `rust function` of the language
-/// packages, by whether it runs natively ([`runs_natively`]).
 fn coverage(linked: &LinkedMirProgram) -> Json {
     let mut total = 0usize;
     let mut native = 0usize;
@@ -2210,7 +2356,6 @@ fn hash_default_subgraph(
         fnv1a_update(&mut hash, sym.as_bytes());
         fnv1a_update(&mut hash, b"\0");
     }
-    // Include any nested lambdas referenced by the default expression.
     let mut lambda_idx = 0;
     while lambda_idx < norm.lambdas.len() {
         let li = norm.lambdas[lambda_idx];

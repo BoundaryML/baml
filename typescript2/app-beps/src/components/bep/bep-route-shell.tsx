@@ -9,7 +9,8 @@ import {
   useSelectedLayoutSegments,
 } from "next/navigation";
 import Link from "next/link";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { useUser } from "@/components/providers/user-provider";
@@ -44,11 +45,6 @@ import {
   parseBepSegments,
   toNavSectionId,
 } from "@/lib/bep-routes";
-
-const CONVEX_SITE_URL = process.env.NEXT_PUBLIC_CONVEX_URL?.replace(
-  ".convex.cloud",
-  ".convex.site"
-) ?? "";
 
 function withQueryParam(path: string, key: string, value: string): string {
   const [base, hash] = path.split("#", 2);
@@ -133,7 +129,7 @@ const [copied, setCopied] = useState(false);
     api.beps.getByNumber,
     hasValidBepNumber ? { number: bepNumber } : "skip"
   );
-  const updateBep = useMutation(api.beps.update);
+  const updateBep = useBepMutation(api.beps.update);
 
   const latestVersion = bep?.versions?.length
     ? [...bep.versions].sort((a, b) => b.version - a.version)[0]
@@ -166,7 +162,6 @@ const [copied, setCopied] = useState(false);
       : "skip"
   );
 
-  // Calculate total comment count from per-page counts (avoids needing new query for nav)
   const totalCommentCount = useMemo(() => {
     if (!commentCounts) return 0;
     return Object.values(commentCounts).reduce((sum, count) => sum + count, 0);
@@ -444,8 +439,6 @@ const [copied, setCopied] = useState(false);
     navigateToSection(section);
   };
 
-  // Restore the sidebar's scroll offset when its container (re)mounts, so
-  // navigating doesn't visibly reset a long page list back to the top.
   const restoreNavScroll = useCallback(
     (el: HTMLDivElement | null) => {
       if (!el) return;
@@ -724,7 +717,6 @@ const [copied, setCopied] = useState(false);
         {
           id: MAIN_CONTENT_ID,
           title: "README",
-          // Keep README visible even when the document starts blank.
           hasContent: true,
         },
         ...(viewingVersion?.pagesSnapshot ?? []).map((p) => ({
@@ -738,7 +730,6 @@ const [copied, setCopied] = useState(false);
         {
           id: MAIN_CONTENT_ID,
           title: "README",
-          // Keep README visible even when the document starts blank.
           hasContent: true,
         },
         ...bep.pages.map((p) => ({
@@ -934,7 +925,6 @@ const [copied, setCopied] = useState(false);
 
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
           <aside className="lg:col-span-1">
-            {/* max-h + overflow so a long page list stays reachable while stuck */}
             <div
               ref={restoreNavScroll}
               onScroll={(e) =>
@@ -1007,7 +997,6 @@ const [copied, setCopied] = useState(false);
                 bepNumber={bep.number}
                 versions={bep.versions}
                 currentVersionId={currentVersionId}
-                convexSiteUrl={CONVEX_SITE_URL}
               />
             ) : (
               <div>

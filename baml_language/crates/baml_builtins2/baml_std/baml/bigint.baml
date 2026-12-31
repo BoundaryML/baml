@@ -19,13 +19,11 @@
 /// - `baml.panics.NegativeBitShift` — `a << -1n` or `a >> -1n`. The shift
 ///   count must be non-negative.
 /// - `baml.panics.AllocFailure` — an operand or result would need more than
-///   about 268M bits, `bigint`'s workspace cap. Raised by `a * b`, `a << n`,
-///   and `a.pow(n)` when the predicted result exceeds the cap, and by
-///   `bigint.parse(s)` when `s` carries more decimal digits than the cap
+///   about 268M bits, `bigint`'s workspace cap. Raised by `a + b` and `a - b`
+///   when the result exceeds the cap, by `a * b`, `a << n`, and `a.pow(n)`
+///   when the predicted result exceeds the cap, and by `bigint.parse(s)` when `s` carries more decimal digits than the cap
 ///   permits.
 class Bigint {
-    // ─── Magnitude ────────────────────────────────────────────────────────────
-
     /// Returns the absolute value of `self`.
     ///
     /// # Examples
@@ -41,24 +39,6 @@ class Bigint {
             self
         }
     }
-
-    // `min` / `max` / `clamp` are NOT declared here. They come from
-    // `baml.ops.Compare`, which `bigint` implements — one definition of
-    // "smaller" per type, so `(3n).max(x)` cannot mean something different from
-    // the `max` a `T extends baml.ops.Compare` bound reaches.
-    //
-    // Arguments must be `bigint`. The versions declared here used to document
-    // `(3n).min(3)` as widening an `int` argument, but nothing did: an `int` is
-    // not assignable to a `bigint` parameter on any call path, and no test
-    // covered it. Use `3n`, or convert explicitly.
-    //
-    // ```
-    // (3n).min(5n)           // 3n
-    // (-2n).max(0n)          // 0n
-    // (15n).clamp(0n, 10n)   // 10n
-    // ```
-
-    // ─── Math ─────────────────────────────────────────────────────────────────
 
     /// Returns the largest `r` such that `r * r <= self`: the integer square
     /// root of `self`.
@@ -119,8 +99,6 @@ class Bigint {
     /// ```
     rust "std_core" function ilog(self, base: bigint) -> bigint throws root.errors.InvalidArgument
 
-    // ─── Conversions ──────────────────────────────────────────────────────────
-
     /// Narrows `self` to a fixed-width `int`.
     ///
     /// # Throws
@@ -139,8 +117,6 @@ class Bigint {
     /// (10n).pow(30n).to_int()                 // throws
     /// ```
     rust "std_core" function to_int(self) -> int throws root.errors.InvalidArgument
-
-    // ─── Parsing ──────────────────────────────────────────────────────────────
 
     /// Parses `text` as a base ten signed integer.
     ///
@@ -217,7 +193,6 @@ class Bigint {
         r
     }
 
-    /// (internal) Number of bytes needed for one draw over `[lower, upper)`.
     rust "std_core" function _random_byte_count(lower: bigint, upper: bigint) -> int throws never
 
     /// (internal) Maps one draw onto `[lower, upper)`, returning `upper` when

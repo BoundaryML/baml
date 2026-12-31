@@ -30,7 +30,6 @@ use crate::{
 
 const NUMBER: KindSet = KindSet::new(&[TokenKind::Bigint, TokenKind::Integer, TokenKind::Float]);
 
-/// What begins a pattern besides a binding introducer.
 const PATTERN_START: KindSet =
     Ident::KINDS
         .union(StringToken::KINDS)
@@ -46,8 +45,6 @@ pub(crate) fn at_pattern_start(cur: Cursor<'_>) -> bool {
     cur.at_set(PATTERN_START) || at_binding_intro(cur)
 }
 
-/// A pattern: alternatives joined by `|`, each an atom. `Err` (reported)
-/// when nothing here begins one.
 pub(crate) fn pattern(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyPattern, Missing> {
     p.enter_nesting("a pattern")?;
     let first = atom(p, r);
@@ -56,9 +53,6 @@ pub(crate) fn pattern(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyPatt
     result
 }
 
-/// The pattern after a statement's `let`/`const`, which is already consumed:
-/// the binding shapes (`x`, `x: pattern`, `_`, `Class { … }`, `[…]`), then
-/// any `|` alternatives.
 pub(crate) fn pattern_after_introducer(
     p: &mut Parser<'_, '_>,
     r: Restrictions,
@@ -67,7 +61,6 @@ pub(crate) fn pattern_after_introducer(
     Ok(union_rest(p, first, r))
 }
 
-/// `first` and the `| atom` arms after it, if any.
 fn union_rest(p: &mut Parser<'_, '_>, first: AnyPattern, r: Restrictions) -> AnyPattern {
     let mut arms = Vec::new();
     while let Some(pipe) = p.cur.eat::<punct::Pipe>() {
@@ -87,13 +80,9 @@ fn union_rest(p: &mut Parser<'_, '_>, first: AnyPattern, r: Restrictions) -> Any
     AnyPattern::Union(p.alloc(mark, UnionPattern { first, arms }))
 }
 
-/// One alternative.
 fn atom(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyPattern, Missing> {
     let mark = p.cur.mark();
     if p.cur.at(TokenKind::LParen) {
-        // A `(` opens a parenthesized pattern, or a type: a function type
-        // when `->` follows the `)`, a modified type when `[`/`?` does, a
-        // projection when `as` is inside.
         if looks_like_qualified_projection(p.cur) || looks_like_function_type_paren(p.cur) {
             let ty = type_operand(p)?;
             return Ok(AnyPattern::Type(p.alloc(mark, TypePattern { ty })));
@@ -148,6 +137,7 @@ fn atom(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyPattern, Missing> 
             WildcardPattern {
                 introducer: None,
                 underscore,
+                ascription: None,
             },
         )));
     }
@@ -174,10 +164,6 @@ fn brace_allowed(cur: Cursor<'_>, open: usize, r: Restrictions) -> bool {
         || crate::lookahead::brace_literal_before_body(cur, open)
 }
 
-/// The shapes a binding introducer takes: `_`, `Class { … }`, `name`,
-/// `name: pattern`. `introducer` is the token when the pattern introduces
-/// the binding itself, `None` when the statement did (`let x = …`) — then an
-/// array pattern may follow too, since the statement's introducer covers it.
 fn introduced(
     p: &mut Parser<'_, '_>,
     introducer: Option<Token![LetIntroducer]>,
@@ -188,11 +174,16 @@ fn introduced(
         return atom(p, r);
     }
     if let Some(underscore) = p.cur.eat::<ctx::Underscore>() {
+        let ascription = p.cur.eat::<punct::Colon>().map(|colon| {
+            let pattern = pattern(p, r);
+            PatternAscription { colon, pattern }
+        });
         return Ok(AnyPattern::Wildcard(p.alloc(
             mark,
             WildcardPattern {
                 introducer,
                 underscore,
+                ascription,
             },
         )));
     }
@@ -227,8 +218,6 @@ fn introduced(
     )))
 }
 
-/// `Class<T> { field, field: pattern }` from the class path's first name. If
-/// no `{` follows the path after all, the path was a type pattern.
 fn destructure(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -268,8 +257,6 @@ fn destructure(
     ))
 }
 
-/// `a, ..rest]: T[]` after its `[`. Slots are patterns, so a binding is
-/// written `let a`.
 fn array_pattern(p: &mut Parser<'_, '_>, l: Token!["["]) -> Id<ArrayPattern> {
     let mut seen_rest = false;
     let elements = p.members(TokenKind::RBracket, KindSet::EMPTY, KindSet::EMPTY, |p| {
@@ -303,7 +290,7 @@ fn array_pattern(p: &mut Parser<'_, '_>, l: Token!["["]) -> Id<ArrayPattern> {
         p.alloc(
             Mark::of(colon),
             TypeAscription {
-                colon: Some(colon),
+                colon: Ok(colon),
                 ty,
             },
         )

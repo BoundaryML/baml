@@ -1,18 +1,22 @@
 {
-  "comments": {
-    "lineComment": "//",
-    "blockComment": ["{/*", "*/}"]
-  },
-  "brackets": [["{", "}"], ["[", "]"], ["(", ")"]],
   "autoClosingPairs": [
     ["{", "}"],
     ["[", "]"],
     ["(", ")"],
-    { "open": "\"", "close": "\"" },
-    ["#\"", "\"#"],
+    { "close": "\"", "open": "\"" },
     ["'", "'"],
-    ["{#", "#}"],
     ["{/*", "*/}"]
+  ],
+  "brackets": [["{", "}"], ["[", "]"], ["(", ")"]],
+  "comments": {
+    "blockComment": ["{/*", "*/}"],
+    "lineComment": "//"
+  },
+  "onEnterRules": [
+    {
+      "action": { "indent": "indentOutdent" },
+      "beforeText": "^\\s*(?:class|function|enum).*?:\\s*$"
+    }
   ],
   "surroundingPairs": [
     ["{", "}"],
@@ -20,15 +24,5 @@
     ["(", ")"],
     ["\"", "\""],
     ["'", "'"]
-  ],
-  "onEnterRules": [
-    {
-      "beforeText": "^\\s*(?:impl|class|function|enum|prompt).*?:\\s*$",
-      "action": { "indent": "indentOutdent" }
-    },
-    {
-      "beforeText": "#\"",
-      "action": { "indent": "indentOutdent" }
-    }
   ]
 }

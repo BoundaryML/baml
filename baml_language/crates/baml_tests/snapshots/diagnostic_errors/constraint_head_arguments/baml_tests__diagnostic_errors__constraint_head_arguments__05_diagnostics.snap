@@ -1,0 +1,100 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:26:30]
+ 26 │ class BoundOnClass<T extends Conv<int>> {
+    ·                              ────┬────
+    ·                                  ╰── expected `Named`, found `int`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:30:29]
+ 30 │ type BoundOnAlias<T extends Conv<int>> = T[]
+    ·                             ────┬────
+    ·                                 ╰── expected `Named`, found `int`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:32:38]
+ 32 │ interface BoundOnInterface<T extends Conv<int>> {
+    ·                                      ────┬────
+    ·                                          ╰── expected `Named`, found `int`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:36:38]
+ 36 │ function bound_on_function<T extends Conv<int>>(t: T) -> null { null }
+    ·                                      ────┬────
+    ·                                          ╰── expected `Named`, found `int`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:38:36]
+ 38 │ function nested_argument<T extends Conv<Box<int>>>(t: T) -> null { null }
+    ·                                    ───────┬──────
+    ·                                           ╰── expected `Named`, found `int`
+    ╰────
+
+  [type] E0001
+
+  × associated type binding `Item` = `int` does not implement bound `Named` declared by interface `Source`
+    ╭─[main.baml:40:27]
+ 40 │ function pinned<T extends Source<Item = int>>(t: T) -> null { null }
+    ·                           ──────────────────
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:42:34]
+ 42 │ function through_alias<T extends ConvAlias<int>>(t: T) -> null { null }
+    ·                                  ───────┬──────
+    ·                                         ╰── expected `Named`, found `int`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:44:37]
+ 44 │ interface RequiresArgument requires Conv<int> {
+    ·                                     ────┬────
+    ·                                         ╰── expected `Named`, found `int`
+    ╰────
+
+  [type] E0001
+
+  × associated type binding `Item` = `int` does not implement bound `Named` declared by interface `Source`
+    ╭─[main.baml:48:32]
+ 48 │ interface RequiresPin requires Source<Item = int> {
+    ·                                ──────────────────
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:53:26]
+ 53 │     type Bounded extends Conv<int>
+    ·                          ────┬────
+    ·                              ╰── expected `Named`, found `int`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[main.baml:54:22]
+ 54 │     type Defaulted = Box<int>
+    ·                      ────┬───
+    ·                          ╰── expected `Named`, found `int`
+    ╰────

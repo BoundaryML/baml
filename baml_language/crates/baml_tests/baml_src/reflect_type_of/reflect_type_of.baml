@@ -17,8 +17,8 @@
 // thoughts/antonio/s1-vm-bug-diagnosis.md). Inlined bodies now double as
 // the regression net for that fix.
 
-class User { name string }
-class Container<T> { value T }
+class User { name: string }
+class Container<T> { value: T }
 // Renamed from Color to RgbColor to avoid collision with json_to_from_string.Color,
 // which causes baml.json.decode<Color> to become ambiguous across namespaces.
 enum RgbColor { Red, Green, Blue }

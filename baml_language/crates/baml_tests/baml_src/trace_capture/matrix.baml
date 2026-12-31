@@ -283,9 +283,19 @@ function matrix_opaque() -> int {
     1
 }
 
-function matrix_llm(value: string) -> string {
-    client: "openai-chat/test"
-    prompt: `${value}`
+function matrix_llm_spec(value: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "matrix_llm",
+        target_function: matrix_llm,
+        args: { "value": value },
+        default_client: openai.ChatClient.new(model = "test"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${value}`,
+    }
+}
+
+function matrix_llm(value: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    matrix_llm_spec(value = value).call(client = client, on_event = on_event)
 }
 
 function matrix_llm_policy(

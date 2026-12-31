@@ -1,10 +1,7 @@
 import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
+import { requireServerSecret } from "./serverSecret";
 import { userStance } from "./schema";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// QUERIES
-// ─────────────────────────────────────────────────────────────────────────────
 
 export const getByBepVersion = query({
   args: {
@@ -19,7 +16,6 @@ export const getByBepVersion = query({
       )
       .collect();
 
-    // Enrich with user info
     return Promise.all(
       stances.map(async (stance) => {
         const user = await ctx.db.get(stance.userId);
@@ -43,7 +39,6 @@ export const getByBep = query({
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
       .collect();
 
-    // Enrich with user and version info
     return Promise.all(
       stances.map(async (stance) => {
         const [user, version] = await Promise.all([
@@ -110,20 +105,17 @@ export const getHistoricalStances = query({
     bepId: v.id("beps"),
   },
   handler: async (ctx, args) => {
-    // Get all versions for this BEP
     const versions = await ctx.db
       .query("bepVersions")
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
       .order("asc")
       .collect();
 
-    // Get all stances for this BEP
     const allStances = await ctx.db
       .query("userStances")
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
       .collect();
 
-    // Group stances by version
     const stancesByVersion = new Map<string, typeof allStances>();
     for (const stance of allStances) {
       const existing = stancesByVersion.get(stance.versionId) || [];
@@ -131,7 +123,6 @@ export const getHistoricalStances = query({
       stancesByVersion.set(stance.versionId, existing);
     }
 
-    // Build historical view
     return Promise.all(
       versions.map(async (version) => {
         const versionStances = stancesByVersion.get(version._id) || [];
@@ -158,12 +149,9 @@ export const getHistoricalStances = query({
   },
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// MUTATIONS
-// ─────────────────────────────────────────────────────────────────────────────
-
 export const setStance = mutation({
   args: {
+    secret: v.string(),
     bepId: v.id("beps"),
     versionId: v.id("bepVersions"),
     userId: v.id("users"),
@@ -171,9 +159,9 @@ export const setStance = mutation({
     comment: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const now = Date.now();
 
-    // Check if stance already exists for this user/version combination
     const existing = await ctx.db
       .query("userStances")
       .withIndex("by_version_user", (q) =>
@@ -182,7 +170,6 @@ export const setStance = mutation({
       .unique();
 
     if (existing) {
-      // Update existing stance
       await ctx.db.patch(existing._id, {
         stance: args.stance,
         comment: args.comment,
@@ -190,7 +177,6 @@ export const setStance = mutation({
       });
       return existing._id;
     } else {
-      // Create new stance
       return await ctx.db.insert("userStances", {
         bepId: args.bepId,
         versionId: args.versionId,
@@ -206,9 +192,11 @@ export const setStance = mutation({
 
 export const removeStance = mutation({
   args: {
+    secret: v.string(),
     stanceId: v.id("userStances"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     await ctx.db.delete(args.stanceId);
   },
 });

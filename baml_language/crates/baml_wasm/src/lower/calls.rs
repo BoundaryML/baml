@@ -1,6 +1,3 @@
-//! Terminators and calls: direct, tail, indirect, virtual, `reflect.call_any`,
-//! BEP-092, and unimplemented builtins.
-
 use baml_bcu::{
     FuncId as MirFuncId, LocalTypeDecl, TypeDefId,
     mir::{
@@ -26,7 +23,8 @@ use bex2_abi::{
     OS_WORKER_ASYNC_FAST_RESULT_OFFSET, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
     PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
     PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
-    RAW_FUNCTION_ENTRY_OFFSET, RtTrap, VALUE_SIZE,
+    RAW_FUNCTION_ENTRY_OFFSET, RtTrap, VALUE_SIZE, VIRTUAL_FRAME_ARGS_APPENDED_OFFSET,
+    VIRTUAL_FRAME_ARGS_COUNT_OFFSET, VIRTUAL_FRAME_ARGS_SIZE, VIRTUAL_FRAME_ARGS_SPILLED_OFFSET,
 };
 use bex2_heap_types::{ObjectLayout, TruncatedTypeTag};
 use wasm_encoder::{Instruction as I, ValType};
@@ -40,7 +38,6 @@ use super::{
 use crate::ir::{Callee, Effects, LocalId, Operand, Terminator, ValueLocal};
 
 impl<'a> FnCx<'_, 'a> {
-    /// Runs `f` with the current unwind target replaced by `u`.
     fn with_unwind<T>(&mut self, u: Option<Unwind>, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let saved = self.unwind;
         self.unwind = u;
@@ -306,7 +303,6 @@ impl<'a> FnCx<'_, 'a> {
             } => {
                 let eu = self.eff_unwind(*unwind)?;
                 self.with_unwind(eu, |s| {
-                    // Non-resumable fast paths for primitive-keyed map HeapCalls.
                     if args.len() >= 2
                         && is_prim_map_access(
                             s.static_operand_ty(&args[0]),
@@ -406,9 +402,7 @@ impl<'a> FnCx<'_, 'a> {
             .map(|(k, t)| {
                 let key = match k {
                     SwitchKey::Int(n) => *n,
-                    SwitchKey::Class(tid) => {
-                        typetag::CLASS_BASE + i64::from(self.m.reloc.type_def(*tid).raw())
-                    }
+                    SwitchKey::Class(tid) => typetag::CLASS_BASE + i64::from(tid.raw()),
                 };
                 (key, t.0)
             })
@@ -470,7 +464,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(())
     }
 
-    /// Classes for the virtual-call class-pointer fast path.
     fn nominal_cases(
         &self,
         iface: TypeDefId,
@@ -490,13 +483,7 @@ impl<'a> FnCx<'_, 'a> {
                 .methods
                 .iter()
                 .find(|m| m.name.as_str() == method)
-                .and_then(|m| {
-                    m.default.or_else(|| {
-                        idecl.structural_default.as_ref().and_then(|(_, ms)| {
-                            ms.iter().find(|(n, _)| n == &m.name).map(|(_, f)| *f)
-                        })
-                    })
-                }),
+                .and_then(|m| idecl.method_default(m)),
             _ => None,
         };
         let mut out: Vec<(TypeDefId, MirFuncId)> = Vec::new();
@@ -557,10 +544,6 @@ impl<'a> FnCx<'_, 'a> {
         out
     }
 
-    // ---- trampolines ----
-
-    /// Calls a trampoline (table index `fn_idx`) with an argument vector and
-    /// returns its result.
     fn call_trampoline_raw(
         &mut self,
         fn_idx: LocalId,
@@ -603,8 +586,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline_raw(fn_idx, argv, Operand::I32(len32(args.len())), ta, nta)
     }
 
-    /// A trampoline call whose type arguments are the callable's bound ones
-    /// (`bound`, when nonzero) or else `fallback`.
     fn call_trampoline_targs(
         &mut self,
         fn_idx: LocalId,
@@ -639,7 +620,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline(fn_idx, args, ta, nta)
     }
 
-    /// Calls a callable value: a closure, bound method, or raw function.
     pub(crate) fn lower_indirect_call(
         &mut self,
         callee: ValueLocal,
@@ -720,10 +700,6 @@ impl<'a> FnCx<'_, 'a> {
         (Operand::Local(ptr), n)
     }
 
-    /// Runs a prepare call (`CallAnyPrepare` or `CallValuePrepare`, whose
-    /// last argument is the `PreparedCallArgs` out slot appended here) and
-    /// calls the trampoline it returns with the argument and type-argument
-    /// slices it wrote.
     fn prepare_and_call_trampoline(&mut self, imp: RtImport, args: &[A]) -> R<ValueLocal> {
         let slot = self.scratch(u32_of(PREPARED_CALL_ARGS_SIZE));
         self.zero_frame(slot, u32_of(PREPARED_CALL_ARGS_SIZE));
@@ -743,8 +719,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline_raw(tramp, argv, argc, ta, nta)
     }
 
-    /// Calls a callable value whose arguments are remapped by `layout`
-    /// (named and optional parameters).
     pub(crate) fn lower_indirect_call_with_layout(
         &mut self,
         callee: ValueLocal,
@@ -771,7 +745,6 @@ impl<'a> FnCx<'_, 'a> {
         )
     }
 
-    /// `virtual_call_prepare` (named/optional `CallLayout`) and a trampoline call.
     #[allow(clippy::too_many_arguments)]
     fn virtual_call_with_layout(
         &mut self,
@@ -808,7 +781,6 @@ impl<'a> FnCx<'_, 'a> {
         )
     }
 
-    /// `virtual_resolve` and a trampoline call.
     fn virtual_resolve_and_invoke(
         &mut self,
         recv: ValueLocal,
@@ -822,7 +794,7 @@ impl<'a> FnCx<'_, 'a> {
         let mut max_frame = 0usize;
         if let LocalTypeDecl::Interface(idecl) = &program.type_def(iface).1.decl
             && let Some(m) = idecl.methods.get(midx as usize)
-            && (m.default.is_some() || idecl.structural_default.is_some())
+            && (m.default.is_some() || idecl.has_fallback_default())
         {
             max_frame = max_frame.max(1 + iface_args.len());
         }
@@ -833,23 +805,32 @@ impl<'a> FnCx<'_, 'a> {
         }
         // In open-world / scion builds, a later-grafted package may register a
         // generic `implements` rule for `iface` not statically visible here;
-        // reserve baseline capacity so `VirtualResolve` can always deliver its
-        // bound frame type arguments.
-        if self.m.is_scion() || self.m.reach.has_runtime_compile() {
+        // reserve baseline capacity for its bound frame type arguments. Those
+        // that do not fit come back in `VirtualFrameArgs::spilled`.
+        let open_world = self.m.is_scion() || self.m.reach.has_runtime_compile();
+        if open_world {
             max_frame = max_frame.max(16);
         }
         let ip = self.interface_ptr_operand(iface)?;
         let total = max_frame + type_args.len();
-        let (buf, cap, nf_addr) = if total == 0 {
+        let (buf, cap, frame_addr) = if total == 0 {
             (Operand::I32(0), 0, Operand::I32(0))
         } else if max_frame == 0 {
             let b = self.scratch(u32_of(type_args.len() * VALUE_SIZE));
             (Operand::FrameAddr(b), 0, Operand::I32(0))
         } else {
             let b = self.scratch(u32_of(total * VALUE_SIZE));
-            let nf = self.scratch(8);
-            self.zero_frame(nf, 8);
-            (Operand::FrameAddr(b), max_frame, Operand::FrameAddr(nf))
+            let frame = self.scratch(u32_of(VIRTUAL_FRAME_ARGS_SIZE));
+            self.zero_frame(frame, 8);
+            if open_world {
+                self.frame_addr(frame);
+                self.i64c(i64::from(len32(type_args.len())));
+                self.i(I::I64Store(mem(
+                    u32_of(VIRTUAL_FRAME_ARGS_APPENDED_OFFSET),
+                    3,
+                )));
+            }
+            (Operand::FrameAddr(b), max_frame, Operand::FrameAddr(frame))
         };
         let ia = self.val_slice(iface_args);
         let f = self.rt_check(
@@ -863,28 +844,44 @@ impl<'a> FnCx<'_, 'a> {
                 A::I32(Operand::I32(midx.cast_signed())),
                 A::P(buf),
                 A::P(Operand::I32(len32(cap))),
-                A::P(nf_addr),
+                A::P(frame_addr),
             ],
         )?[0];
         let Operand::FrameAddr(buf_off) = buf else {
             return self.call_trampoline(f, args, Operand::I32(0), Operand::I32(0));
         };
-        let nta = if max_frame == 0 {
+        let (ta, nta) = if max_frame == 0 {
             for (i, &t) in type_args.iter().enumerate() {
                 self.store_frame_val(buf_off + u32_of(i * VALUE_SIZE), t);
             }
-            Operand::I32(len32(type_args.len()))
+            (buf, Operand::I32(len32(type_args.len())))
         } else {
-            let Operand::FrameAddr(nf) = nf_addr else {
+            let Operand::FrameAddr(frame) = frame_addr else {
                 unreachable!("frame type args have a count slot")
             };
-            self.frame_addr(nf);
-            self.i(I::I32Load(mem(0, 2)));
+            // The fields are 8 bytes whose low half is the value.
+            self.frame_addr(frame);
+            self.i(I::I32Load(mem(u32_of(VIRTUAL_FRAME_ARGS_COUNT_OFFSET), 2)));
             let n = self.pop_i32();
-            if type_args.is_empty() {
+            let ta = if open_world {
+                self.frame_addr(frame);
+                self.i(I::I32Load(mem(
+                    u32_of(VIRTUAL_FRAME_ARGS_SPILLED_OFFSET),
+                    2,
+                )));
+                self.push_operand(buf);
+                self.get(n);
+                self.i32c(len32(cap));
+                self.i(I::I32GtU);
+                self.i(I::Select);
+                Operand::Local(self.pop_i32())
+            } else {
+                buf
+            };
+            let nta = if type_args.is_empty() {
                 Operand::Local(n)
             } else {
-                self.frame_addr(buf_off);
+                self.push_operand(ta);
                 self.get(n);
                 self.i32c(len32(VALUE_SIZE));
                 self.i(I::I32Mul);
@@ -897,12 +894,11 @@ impl<'a> FnCx<'_, 'a> {
                 self.i32c(len32(type_args.len()));
                 self.i(I::I32Add);
                 Operand::Local(self.pop_i32())
-            }
+            };
+            (ta, nta)
         };
-        self.call_trampoline(f, args, buf, nta)
+        self.call_trampoline(f, args, ta, nta)
     }
-
-    // ---- direct calls ----
 
     fn tail_ok(&self, callee: &CompiledFuncSpec, dest: &Place, target: MirBlockId) -> bool {
         let frame = TailCallFrame {
@@ -913,7 +909,6 @@ impl<'a> FnCx<'_, 'a> {
         is_tail_position_call(self.body, self.spec, callee, dest, target, frame)
     }
 
-    /// Type arguments padded to the callee's arity with `unknown`.
     fn padded_type_args(
         &mut self,
         callee: &CompiledFuncSpec,
@@ -945,8 +940,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(out)
     }
 
-    /// Emits a direct call to a compiled function with the given wasm
-    /// argument operands (after `fp`). Returns `None` for a tail call.
     fn emit_baml_call(
         &mut self,
         callee: &'a CompiledFuncSpec,
@@ -1023,7 +1016,6 @@ impl<'a> FnCx<'_, 'a> {
                 .lower_direct_call_values(fid, type_args, &vals, tail)?
                 .map(Val::Boxed));
         }
-        // Inline trivial single-op `baml.*` stdlib wrappers directly at the call site.
         if let Some(method) = classify_stdlib_inline_method(self.m.program, fid) {
             match (method, arg_ops) {
                 (StdlibInlineMethod::ArrayLength, [a]) => {
@@ -1164,7 +1156,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(&reach.funcs[cfid.as_usize()])
     }
 
-    /// A direct call with already-boxed arguments.
     pub(crate) fn lower_direct_call_values(
         &mut self,
         fid: MirFuncId,
@@ -1177,7 +1168,11 @@ impl<'a> FnCx<'_, 'a> {
         if self.m.is_foreign_func(fid)
             && !matches!(
                 self.m.reach.builtins.get(&fid),
-                Some(BuiltinCallee::NativeIntrinsic | BuiltinCallee::ReflectRenderCause)
+                Some(
+                    BuiltinCallee::NativeIntrinsic
+                        | BuiltinCallee::ReflectRenderCause
+                        | BuiltinCallee::LogEmit
+                )
             )
         {
             let fn_idx = self.foreign_func_entry_idx(fid);
@@ -1259,6 +1254,18 @@ impl<'a> FnCx<'_, 'a> {
                         self.resumable_op(RtImport::ValueToString, &[A::W, A::V(val)])
                             .map(Some)
                     }
+                    BuiltinCallee::LogEmit => {
+                        let ptr = if vals.is_empty() {
+                            Operand::I32(0)
+                        } else {
+                            self.val_slice(vals)
+                        };
+                        self.resumable_op(
+                            RtImport::LogEmit,
+                            &[A::W, A::P(ptr), A::P(Operand::I32(len32(vals.len())))],
+                        )
+                        .map(Some)
+                    }
                     BuiltinCallee::Rust(spec) => {
                         self.lower_bep092_call(spec, type_args, vals).map(Some)
                     }
@@ -1290,7 +1297,6 @@ impl<'a> FnCx<'_, 'a> {
         }
     }
 
-    /// `baml_rt_unimplemented_native_stdlib(name)`: raises an exception.
     pub(crate) fn unimplemented_native_stdlib(&mut self, name: &str) -> R<ValueLocal> {
         let a = self.raw_bytes_operand(name.as_bytes())?;
         self.rt_out_check(

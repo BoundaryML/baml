@@ -13,7 +13,7 @@ class ApcfIntOut {
 }
 
 class ApcfProj<T extends ApcfHasOut> {
-    v T.Out
+    v: T.Out
 }
 
 test "a class field typed by a projection on the class parameter" {

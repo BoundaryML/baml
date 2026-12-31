@@ -1,30 +1,40 @@
 // Attributes are a fixed vocabulary: a name the language does not define is
 // an error at the position it was written, never a pass-through annotation.
 
+@vendor.tag
 class Person {
-  name string @custom("field-extra")
-  @@vendor.tag
+  @custom("field-extra")
+  name: string
 }
 
+@custom("enum-extra")
 enum Color {
-  Red @custom("variant-extra")
-  @@custom("enum-extra")
+  @custom("variant-extra")
+  Red
 }
 
-// Nothing applies to an interface, its fields, or a function.
+// Nothing applies to an interface or its fields.
+@custom
 interface Shaped {
-  label: string @custom
-  @@custom
+  @custom
+  label: string
 }
 
-@@internal.uses(vm)
+// A type alias takes no attributes at all.
+@custom
+type Alias = string
+
+@internal.uses(vm)
 function helper(value: string) -> string {
   value
 }
 
 // A known attribute with the wrong argument shape stores nothing.
 class Malformed {
-  a string @description
-  b string @description(unquoted)
-  c string @skip("why")
+  @description
+  a: string
+  @description(unquoted)
+  b: string
+  @skip("why")
+  c: string
 }

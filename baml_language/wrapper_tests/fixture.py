@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""OS fixtures only. Tests, wrapper invocations and assertions live in BAML."""
 
 from dataclasses import dataclass
 from enum import Enum
@@ -176,7 +175,6 @@ class FixtureCommand(str, Enum):
 
 @dataclass
 class FixtureFiles:
-    """Own fixture files and OS resources; wrapper decisions stay in BAML tests."""
 
     root: Path
 
@@ -194,11 +192,7 @@ class FixtureFiles:
             return
         files = {
             "bin/baml-cli" + SUFFIX: source.read_bytes(),
-            "bin/baml-pack-host" + SUFFIX: b"pack host",
             "assets/baml-vscode.vsix": b"vsix",
-            "assets/playground/index.html": b"html",
-            "assets/playground/assets/index.js": b"js",
-            "assets/playground/assets/index.css": b"css",
         }
         if identity:
             files["bin/baml-cli.identity"] = identity.encode()
@@ -305,8 +299,6 @@ class FixtureFiles:
                 if not path.is_relative_to(server_root):
                     self.send_error(404)
                     return
-                # Simulate an editor saving configuration while an archive is
-                # downloading, after the wrapper has completed its preflight.
                 edit = path.with_name(path.name + ".edit")
                 if edit.is_file():
                     change = json.loads(edit.read_text())

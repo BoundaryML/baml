@@ -1,7 +1,3 @@
-// The adopt lab's code samples, shared by the page (which highlights them on the server) and the
-// lab (which shows them).
-
-// How each language's generated SDK is produced and called, following the SDK tests in sdk_tests/.
 export const LANGS: {
   call: string;
   file: string;
@@ -60,11 +56,6 @@ export const LANGS: {
   },
 ];
 
-// ---------- samples: the same route, shown with different kinds of BAML ----------
-
-// Each sample is one BAML file and the call to it from every language, in the shapes the SDK tests use
-// (sdk_tests/): Python and TypeScript keep the BAML names, Go goes PascalCase, Rust and Swift await the
-// async form, Java goes through Fns.
 export const SAMPLES: {
   baml: string;
   calls: Record<string, string>;
@@ -154,9 +145,9 @@ function classify_ticket(body: string) -> Label {
   },
   {
     baml: `class Invoice {
-  vendor string
-  total float
-  due_date string?
+  vendor: string
+  total: float
+  due_date: string?
 }
 
 function extract_invoice(text: string) -> Invoice {
@@ -188,13 +179,13 @@ function extract_invoice(text: string) -> Invoice {
   },
   {
     baml: `class Ticket {
-  id string
-  body string
+  id: string
+  body: string
 }
 
 class Page<T> {
-  items T[]
-  next_cursor string?
+  items: T[]
+  next_cursor: string?
 }
 
 function search_tickets(
@@ -227,7 +218,6 @@ function search_tickets(
   },
 ];
 
-// Shiki language ids for each language's samples.
 export const SHIKI: Record<string, string> = {
   'C++': 'cpp',
   Go: 'go',

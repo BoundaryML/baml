@@ -1,24 +1,13 @@
-//! Incrementality test scenarios.
-//!
-//! These tests verify that editing BAML files only recomputes the necessary
-//! queries, demonstrating Salsa's "early cutoff" optimization.
-//!
-//! NOTE: These scenarios were ported from the legacy HIR (baml_compiler_hir)
-//! to compiler2 HIR (baml_compiler2_hir) as part of the compiler2 migration.
-
 use baml_db::{SourceFile, baml_compiler2_hir};
 use salsa::Setter;
 
 use super::IncrementalTestDb;
 use crate::engine::TestDbExt;
 
-/// Query the semantic index for all files in a project (forces full HIR build).
 fn query_semantic_index(db: &baml_db::ProjectDatabase, file: SourceFile) {
     let _ = baml_compiler2_hir::file_semantic_index(db, file);
 }
 
-/// An empty package needs no dependency export work. Adding implementations
-/// afterward must still invalidate the empty coherence result.
 #[test]
 fn empty_package_check_avoids_dependency_interfaces_and_tracks_new_impls() {
     let mut test_db = IncrementalTestDb::new();
@@ -28,11 +17,7 @@ fn empty_package_check_avoids_dependency_interfaces_and_tracks_new_impls() {
 
     let diagnostics = test_db.assert_not_executed(
         |db| db.check_file(file),
-        &[
-            "package_resolution_context",
-            "package_interface",
-            "normalized_alias_map",
-        ],
+        &["package_interface", "normalized_alias_map"],
     );
     assert!(diagnostics.is_empty(), "{diagnostics:#?}");
 
@@ -43,8 +28,7 @@ implement Marker for Subject {}
 implement Marker for Subject {}
 "#
     .to_string());
-    let diagnostics =
-        test_db.assert_not_executed(|db| db.check_file(file), &["package_resolution_context"]);
+    let diagnostics = test_db.assert_not_executed(|db| db.check_file(file), &["package_interface"]);
     assert!(
         diagnostics.iter().any(|diagnostic| {
             diagnostic.id == baml_compiler_diagnostics::DiagnosticId::OverlappingImplements
@@ -53,10 +37,6 @@ implement Marker for Subject {}
     );
 }
 
-/// Test that editing a function body doesn't invalidate the item tree.
-///
-/// The ItemTree only contains function names, not bodies. So changing a
-/// function's prompt should NOT cause file_lowering to re-execute.
 #[test]
 fn editing_function_body_preserves_item_tree() {
     let mut test_db = IncrementalTestDb::new();
@@ -65,13 +45,11 @@ fn editing_function_body_preserves_item_tree() {
         "test.baml",
         r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##,
     );
 
-    // First run - all queries execute
     test_db.assert_executed(
         |db| {
             query_semantic_index(db, file);
@@ -79,27 +57,21 @@ function Greet(name: string) -> string {
         &[("parse_typed", 1)],
     );
 
-    // Modify only the prompt (body change)
     file.set_text(test_db.db_mut()).to(r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hi there ${name}!`
+    `Hi there ${name}!`
 }
 "##
     .to_string());
 
-    // After body change: lex must re-run
     test_db.assert_executed(
         |db| {
             query_semantic_index(db, file);
         },
-        &[
-            ("parse_typed", 1), // Must re-run: input text changed
-        ],
+        &[("parse_typed", 1)],
     );
 }
 
-/// Test that renaming a function invalidates the item tree.
 #[test]
 fn renaming_function_invalidates_item_tree() {
     let mut test_db = IncrementalTestDb::new();
@@ -108,13 +80,11 @@ fn renaming_function_invalidates_item_tree() {
         "test.baml",
         r##"
 function OldName(x: string) -> string {
-    client: GPT4
-    prompt: `test`
+    `test`
 }
 "##,
     );
 
-    // Query initially
     test_db.assert_executed(
         |db| {
             query_semantic_index(db, file);
@@ -122,16 +92,13 @@ function OldName(x: string) -> string {
         &[("parse_typed", 1)],
     );
 
-    // Rename the function
     file.set_text(test_db.db_mut()).to(r##"
 function NewName(x: string) -> string {
-    client: GPT4
-    prompt: `test`
+    `test`
 }
 "##
     .to_string());
 
-    // After rename: all queries must re-execute (name is part of ItemTree)
     test_db.assert_executed(
         |db| {
             query_semantic_index(db, file);
@@ -140,7 +107,6 @@ function NewName(x: string) -> string {
     );
 }
 
-/// Test that adding a new class invalidates the item tree (as expected).
 #[test]
 fn adding_class_invalidates_item_tree() {
     let mut test_db = IncrementalTestDb::new();
@@ -149,18 +115,17 @@ fn adding_class_invalidates_item_tree() {
         "test.baml",
         r#"
 class Person {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 class Address {
-    street string
-    city string
+    street: string
+    city: string
 }
 "#,
     );
 
-    // Query all items initially
     test_db.assert_executed(
         |db| {
             query_semantic_index(db, file);
@@ -168,25 +133,23 @@ class Address {
         &[("parse_typed", 1)],
     );
 
-    // Add a new class
     file.set_text(test_db.db_mut()).to(r#"
 class Person {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 class Address {
-    street string
-    city string
+    street: string
+    city: string
 }
 
 class NewClass {
-    value string
+    value: string
 }
 "#
     .to_string());
 
-    // After adding a class: must re-lex
     test_db.assert_executed(
         |db| {
             query_semantic_index(db, file);
@@ -195,7 +158,6 @@ class NewClass {
     );
 }
 
-/// Test that comment changes require re-lexing.
 #[test]
 fn comment_changes_recompute_item_tree() {
     let mut test_db = IncrementalTestDb::new();
@@ -204,12 +166,11 @@ fn comment_changes_recompute_item_tree() {
         "test.baml",
         r#"
 class MyClass {
-    field string
+    field: string
 }
 "#,
     );
 
-    // Query items initially
     test_db.assert_executed(
         |db| {
             query_semantic_index(db, file);
@@ -217,16 +178,14 @@ class MyClass {
         &[("parse_typed", 1)],
     );
 
-    // Add a comment
     file.set_text(test_db.db_mut()).to(r#"
 // This is a comment
 class MyClass {
-    field string
+    field: string
 }
 "#
     .to_string());
 
-    // After comment change: lex must re-run (different input)
     test_db.assert_executed(
         |db| {
             query_semantic_index(db, file);
@@ -235,7 +194,6 @@ class MyClass {
     );
 }
 
-/// Test multi-file incrementality - editing one file doesn't affect another.
 #[test]
 fn editing_one_file_doesnt_affect_other() {
     let mut test_db = IncrementalTestDb::new();
@@ -244,7 +202,7 @@ fn editing_one_file_doesnt_affect_other() {
         "file_a.baml",
         r#"
 class ClassA {
-    field string
+    field: string
 }
 "#,
     );
@@ -253,46 +211,37 @@ class ClassA {
         "file_b.baml",
         r#"
 class ClassB {
-    value int
+    value: int
 }
 "#,
     );
 
-    // Query both files initially.
     query_semantic_index(test_db.db(), file_a);
     query_semantic_index(test_db.db(), file_b);
 
-    // Modify only file_a
     file_a.set_text(test_db.db_mut()).to(r#"
 class ClassA {
-    field string
-    newField int
+    field: string
+    newField: int
 }
 "#
     .to_string());
 
-    // Query file_b - should be cached (file_b unchanged)
     test_db.assert_executed(
         |db| {
             query_semantic_index(db, file_b);
         },
-        &[
-            ("parse_typed", 0), // file_b unchanged
-        ],
+        &[("parse_typed", 0)],
     );
 
-    // Query file_a - must re-run (file_a text changed)
     test_db.assert_executed(
         |db| {
             query_semantic_index(db, file_a);
         },
-        &[
-            ("parse_typed", 1), // Must re-run: real file changed
-        ],
+        &[("parse_typed", 1)],
     );
 }
 
-/// Test that type inference is cached when nothing changes (compiler2 TIR).
 #[test]
 fn type_inference_cached_on_no_change() {
     let mut test_db = IncrementalTestDb::new();
@@ -301,20 +250,16 @@ fn type_inference_cached_on_no_change() {
         "test.baml",
         r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##,
     );
 
-    // First run
     test_db.assert_executed(|db| query_semantic_index(db, file), &[("parse_typed", 1)]);
 
-    // Second run without changes - should be fully cached
     test_db.assert_executed(|db| query_semantic_index(db, file), &[("parse_typed", 0)]);
 }
 
-/// Test that whitespace-only changes don't unnecessarily invalidate compilation.
 #[test]
 fn type_inference_cached_on_whitespace_change() {
     let mut test_db = IncrementalTestDb::new();
@@ -322,35 +267,24 @@ fn type_inference_cached_on_whitespace_change() {
     let file = test_db.db_mut().file(
         "test.baml",
         r##"function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }"##,
     );
 
-    // First run
     test_db.assert_executed(|db| query_semantic_index(db, file), &[("parse_typed", 1)]);
 
-    // Add whitespace (blank lines at end)
     file.set_text(test_db.db_mut())
         .to(r##"function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 
 
 "##
         .to_string());
 
-    // After whitespace change: the parse must re-run (input changed)
-    test_db.assert_executed(
-        |db| query_semantic_index(db, file),
-        &[
-            ("parse_typed", 1), // Must re-run
-        ],
-    );
+    test_db.assert_executed(|db| query_semantic_index(db, file), &[("parse_typed", 1)]);
 }
 
-/// Test that changing a function's signature DOES invalidate things.
 #[test]
 fn type_inference_invalidated_on_signature_change() {
     let mut test_db = IncrementalTestDb::new();
@@ -359,25 +293,20 @@ fn type_inference_invalidated_on_signature_change() {
         "test.baml",
         r##"
 function Greet(name: string) -> string {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##,
     );
 
-    // First run
     test_db.assert_executed(|db| query_semantic_index(db, file), &[("parse_typed", 1)]);
 
-    // Change the return type
     file.set_text(test_db.db_mut()).to(r##"
 function Greet(name: string) -> int {
-    client: GPT4
-    prompt: `Hello ${name}`
+    `Hello ${name}`
 }
 "##
     .to_string());
 
-    // Signature changes must invalidate queries
     test_db.assert_executed(|db| query_semantic_index(db, file), &[("parse_typed", 1)]);
 }
 
@@ -410,8 +339,6 @@ fn type_alias_loc<'db>(
         .unwrap_or_else(|| unreachable!("type alias `{name}` should exist"))
 }
 
-/// A whitespace-only edit must leave the semantic data byte-for-byte equal (so
-/// Salsa cuts off) while the source map still reports the *new* positions.
 #[test]
 fn whitespace_edit_preserves_item_data_but_moves_spans() {
     let mut test_db = IncrementalTestDb::new();
@@ -427,7 +354,6 @@ fn whitespace_edit_preserves_item_data_but_moves_spans() {
         )
     };
 
-    // Push the declaration down a line. Semantics identical, every span shifted.
     file.set_text(test_db.db_mut())
         .to("// a comment\ntype Ids = int[]\n".to_string());
 
@@ -450,8 +376,6 @@ fn whitespace_edit_preserves_item_data_but_moves_spans() {
     );
 }
 
-/// The converse: a real change to the aliased type must invalidate the semantic
-/// data, or we would be cutting off edits that actually matter.
 #[test]
 fn semantic_edit_changes_item_data() {
     let mut test_db = IncrementalTestDb::new();
@@ -534,23 +458,19 @@ fn class_fingerprint(
     )
 }
 
-/// The whole point of a per-item firewall: editing one item must leave every
-/// *other* item's data untouched, so nothing downstream of them re-runs.
 #[test]
 fn editing_one_class_preserves_the_others_data() {
     let mut test_db = IncrementalTestDb::new();
 
     let file = test_db.db_mut().file(
         "test.baml",
-        "class Person {\n  name string\n}\n\nclass Address {\n  city string\n}\n",
+        "class Person {\n  name: string\n}\n\nclass Address {\n  city: string\n}\n",
     );
 
     let untouched_before = class_fingerprint(test_db.db(), file, "Address");
 
-    // Add a field to `Person`. `Address` is not touched — but it moves, so every
-    // span in it shifts.
     file.set_text(test_db.db_mut()).to(
-        "class Person {\n  name string\n  age int\n}\n\nclass Address {\n  city string\n}\n"
+        "class Person {\n  name: string\n  age: int\n}\n\nclass Address {\n  city: string\n}\n"
             .to_string(),
     );
 
@@ -574,14 +494,14 @@ fn moving_an_attribute_preserves_class_data() {
 
     let file = test_db.db_mut().file(
         "test.baml",
-        "class Person {\n  name string @sap.Description(\"who\")\n}\n",
+        "class Person {\n  @sap.Description(text = \"who\")\n  name: string\n}\n",
     );
 
     let before = class_fingerprint(test_db.db(), file, "Person");
 
-    // Push the class down. The attribute's span moves with it.
     file.set_text(test_db.db_mut()).to(
-        "// a comment\nclass Person {\n  name string @sap.Description(\"who\")\n}\n".to_string(),
+        "// a comment\nclass Person {\n  @sap.Description(text = \"who\")\n  name: string\n}\n"
+            .to_string(),
     );
 
     let after = class_fingerprint(test_db.db(), file, "Person");
@@ -592,8 +512,6 @@ fn moving_an_attribute_preserves_class_data() {
     );
 }
 
-/// A function's signature data must not depend on its body — otherwise every
-/// keystroke inside a body invalidates every caller's view of the signature.
 #[test]
 fn editing_a_function_body_preserves_its_signature_data() {
     let mut test_db = IncrementalTestDb::new();
@@ -623,20 +541,33 @@ fn editing_a_function_body_preserves_its_signature_data() {
     assert_eq!(before.params.len(), 2);
 }
 
-/// A downstream consumer that reads spans out of the memoized signature, the
+/// A downstream consumer that reads spans out of the memoized source map, the
 /// way a signature-lowering pass anchors its diagnostics.
 #[salsa::tracked(returns(clone))]
 fn signature_param_type_spans<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Vec<text_size::TextRange> {
-    baml_compiler2_hir::signature::function_signature(db, function).params[0]
-        .ty
-        .spans()
+    use baml_compiler2_hir::{
+        item_data::{function_data, function_source_map},
+        type_ref::TypeRefKind,
+    };
+
+    let data = function_data(db, function);
+    let source_map = function_source_map(db, function);
+    let mut spans = Vec::new();
+    let mut pending = vec![data.params[0].type_ref.expect("written type")];
+    while let Some(id) = pending.pop() {
+        spans.push(source_map.type_refs.span(id));
+        if let TypeRefKind::Map { key, value } = &data.type_refs[id].kind {
+            pending.extend([*value, *key]);
+        }
+    }
+    spans
 }
 
-/// A signature's written types carry the nested spans that diagnostics anchor
-/// on. An edit that only moves them must not let the signature cut off, or a
+/// A signature's source map carries the nested spans that diagnostics anchor
+/// on. An edit that only moves them must not let the source map cut off, or a
 /// consumer reading those spans is never re-run and keeps the old positions.
 #[test]
 fn moving_a_function_refreshes_its_signature_type_spans() {
@@ -673,60 +604,25 @@ fn moving_a_function_refreshes_its_signature_type_spans() {
     );
 }
 
-// ── Item ↔ scope index ───────────────────────────────────────────────────────
-//
-// ~20 sites across TIR/MIR/LSP used to recover "the scope for this item" by
-// scanning for a scope whose `range` equalled the item's `span`. That made item
-// spans load-bearing *semantic identity*, which is what blocked moving them into
-// the source map. The builder now records the link directly.
-
-/// The index must agree with the span-equality scan it replaces, for every
-/// function in the file — otherwise migrating the call sites changes behavior.
 #[test]
 fn function_scope_index_agrees_with_the_span_join_it_replaces() {
     let mut test_db = IncrementalTestDb::new();
 
-    // Includes a declarative LLM function: those synthesize companion functions,
-    // and `scope_at_offset`'s own docs note companions "share the same span as
-    // their parent" — so the span-join was ambiguous exactly there. If the index
-    // and the scan disagree for any of these, migrating the call sites is a
-    // behavior change and needs to be handled deliberately.
     let file = test_db.db_mut().file(
         "test.baml",
         "function Add(x: int, y: int) -> int {\n  x + y\n}\n\n\
          function Sub(x: int, y: int) -> int {\n  x - y\n}\n\n\
-         class Holder {\n  n int\n\n  function get(self) -> int {\n    self.n\n  }\n}\n\n\
-         function Greet(name: string) -> string {\n  \
-         client: \"openai/gpt-4o-mini\"\n  prompt: `Hello ${name}`\n}\n",
+         class Holder {\n  n: int\n\n  function get(self) -> int {\n    self.n\n  }\n}\n",
     );
 
     let db = test_db.db();
     let index = baml_compiler2_hir::file_semantic_index(db, file);
-    // Guard against a vacuous test: the declarative `Greet` must actually have
-    // synthesized companions, or the ambiguous case is not being exercised.
     let functions = baml_compiler2_hir::item_data::file_functions(db, file);
-    let companions = functions
-        .iter()
-        .filter(|&&loc| {
-            !matches!(
-                baml_compiler2_hir::item_data::function_data(db, loc)
-                    .metadata
-                    .origin,
-                baml_compiler2_ast::FunctionOrigin::UserDefined
-            )
-        })
-        .count();
-    assert!(
-        companions > 0,
-        "fixture should synthesize companions; got {} functions, none synthetic",
-        functions.len()
-    );
 
     for &loc in functions {
         let func = baml_compiler2_hir::item_data::function_data(db, loc);
         let func_span = baml_compiler2_hir::item_data::function_source_map(db, loc).span;
 
-        // The scan being retired.
         let legacy = index
             .scope_ids
             .iter()
@@ -751,8 +647,6 @@ fn function_scope_index_agrees_with_the_span_join_it_replaces() {
     }
 }
 
-/// The point of the index: it is not derived from spans, so a whitespace edit
-/// leaves it alone.
 #[test]
 fn function_scope_survives_a_whitespace_edit() {
     let mut test_db = IncrementalTestDb::new();
@@ -784,7 +678,7 @@ fn function_scope_survives_a_whitespace_edit() {
     );
 }
 
-/// `scope_owner` is the inverse and must round-trip.
+/// `Scope::owner` is the inverse and must round-trip.
 #[test]
 fn scope_owner_round_trips() {
     let mut test_db = IncrementalTestDb::new();
@@ -798,18 +692,13 @@ fn scope_owner_round_trips() {
     let scope = baml_compiler2_hir::item_data::function_scope(db, loc).expect("scope");
 
     assert_eq!(
-        baml_compiler2_hir::item_data::scope_owner(db, scope),
+        baml_compiler2_hir::file_semantic_index(db, file).scopes
+            [scope.file_scope_id(db).index() as usize]
+            .owner,
         Some(baml_compiler2_hir::item_data::ScopeOwner::Function(loc)),
     );
 }
 
-// ── Method → owner index ─────────────────────────────────────────────────────
-
-/// `method_owner` must agree with the three scans it replaces (classes by
-/// `methods`, interfaces by `default_methods`, free impls by `methods`), for
-/// every function in a fixture covering all the ownership cases: a plain class
-/// method, an in-body `implements` method (owned by the *class*), an interface
-/// default method, an out-of-body impl method, and a top-level function.
 #[test]
 fn method_owner_index_agrees_with_the_scans_it_replaces() {
     let mut test_db = IncrementalTestDb::new();
@@ -825,7 +714,7 @@ interface Greeter {
 }
 
 class Person {
-    name string
+    name: string
 
     function rename(self, name: string) -> string throws never {
         name
@@ -839,7 +728,7 @@ class Person {
 }
 
 class Robot {
-    id string
+    id: string
 }
 
 // A simple `implements I for C` is merged onto the class during AST lowering
@@ -856,7 +745,7 @@ interface Valued<T> {
 }
 
 class Box<T> {
-    value T
+    value: T
 }
 
 implements<T> Valued<T> for Box<T> {
@@ -880,7 +769,6 @@ function free_standing(x: int) -> int throws never {
             .name
             .clone();
 
-        // The scans being retired.
         let by_class = baml_compiler2_hir::item_data::file_classes(db, file)
             .iter()
             .copied()
@@ -944,7 +832,6 @@ function free_standing(x: int) -> int throws never {
         }
     }
 
-    // Guard against a vacuous fixture: every ownership case must be present.
     assert!(cases.0 >= 1, "expected a plain class method");
     assert!(cases.1 >= 1, "expected an interface default method");
     assert!(
@@ -954,12 +841,11 @@ function free_standing(x: int) -> int throws never {
     assert!(cases.3 >= 1, "expected a top-level function");
 }
 
-/// The elaborated signature is the canonical callable view TIR consumes; its
-/// tracked, span-free form must survive whitespace *and* body edits untouched,
-/// and must still perform the elaboration (callback params with omitted throws
-/// get synthetic effect parameters).
+/// A signature's tracked, span-free form must survive whitespace *and* body
+/// edits untouched, the synthetic effect parameters of callback params with
+/// omitted throws included.
 #[test]
-fn elaborated_function_data_cuts_off_and_still_elaborates() {
+fn function_data_cuts_off_and_opens_callbacks() {
     let mut test_db = IncrementalTestDb::new();
 
     let file = test_db.db_mut().file(
@@ -970,11 +856,11 @@ fn elaborated_function_data_cuts_off_and_still_elaborates() {
     let before = {
         let db = test_db.db();
         let loc = function_loc(db, file, "Apply");
-        baml_compiler2_hir::item_data::elaborated_function_data(db, loc).clone()
+        baml_compiler2_hir::item_data::function_data(db, loc).clone()
     };
 
-    // The callback param `f` omits its throws — elaboration must have opened a
-    // synthetic effect parameter for it.
+    // The callback param `f` omits its throws: it opens to a synthetic effect
+    // parameter.
     assert_eq!(
         before.synthetic_effect_params.len(),
         1,
@@ -982,7 +868,6 @@ fn elaborated_function_data_cuts_off_and_still_elaborates() {
     );
     assert_eq!(before.params.len(), 2);
 
-    // Whitespace + body edit together: signature semantics unchanged.
     file.set_text(test_db.db_mut()).to(
         "// moved\nfunction Apply(x: int, f: (int) -> int) -> int throws never {\n  f(x) + 0\n}\n"
             .to_string(),
@@ -991,66 +876,21 @@ fn elaborated_function_data_cuts_off_and_still_elaborates() {
     let after = {
         let db = test_db.db();
         let loc = function_loc(db, file, "Apply");
-        baml_compiler2_hir::item_data::elaborated_function_data(db, loc).clone()
+        baml_compiler2_hir::item_data::function_data(db, loc).clone()
     };
 
     assert_eq!(
         before, after,
-        "whitespace/body edits must not change the elaborated signature"
+        "whitespace/body edits must not change the signature"
     );
 }
 
-/// `function_llm_meta` is a *projection*: it exposes only whether a function is an
-/// LLM function and its client, deliberately excluding the prompt template (which
-/// carries spans and changes constantly). Editing the prompt must therefore leave
-/// the projection equal, so consumers that only care about `is_llm`/client cut off
-/// even though the underlying `declarative_meta` changed.
-#[test]
-fn editing_a_function_prompt_preserves_its_llm_meta() {
-    let mut test_db = IncrementalTestDb::new();
-
-    let file = test_db.db_mut().file(
-        "test.baml",
-        "function Greet(name: string) -> string {\n  client: GPT4\n  prompt: `Hi ${name}`\n}\n",
-    );
-
-    let before = {
-        let db = test_db.db();
-        baml_compiler2_hir::item_data::function_llm_meta(db, function_loc(db, file, "Greet"))
-            .clone()
-    };
-
-    // Rewrite only the prompt — the client (the one fact the projection keeps) is
-    // untouched.
-    file.set_text(test_db.db_mut()).to(
-        "function Greet(name: string) -> string {\n  client: GPT4\n  prompt: `Hello there ${name}!`\n}\n"
-            .to_string(),
-    );
-
-    let after = {
-        let db = test_db.db();
-        baml_compiler2_hir::item_data::function_llm_meta(db, function_loc(db, file, "Greet"))
-            .clone()
-    };
-
-    assert!(before.is_some(), "`Greet` is an LLM function");
-    assert_eq!(
-        before, after,
-        "a prompt-only edit must not change is_llm/client — the projection exists to exclude the prompt"
-    );
-}
-
-// ── hir_ty inference firewall (S2/S3) ────────────────────────────────────────
-
-/// Run hir_ty inference for every body owner in `file`.
 fn query_hir_ty_inference(db: &baml_db::ProjectDatabase, file: SourceFile) {
     for owner in baml_compiler2_hir::body::file_body_owners(db, file) {
         let _ = baml_compiler2_hir_ty::infer::infer_body(db, owner);
     }
 }
 
-/// The tracked `infer_function_body` is cached: a repeat query with no
-/// edit executes nothing.
 #[test]
 fn hir_ty_inference_cached_on_repeat() {
     let mut test_db = IncrementalTestDb::new();
@@ -1073,8 +913,6 @@ fn hir_ty_inference_cached_on_repeat() {
     );
 }
 
-/// Editing one file's body leaves OTHER files' inference untouched
-/// (cross-file isolation: inference inputs are per-file).
 #[test]
 fn hir_ty_editing_one_file_preserves_other_files_inference() {
     let mut test_db = IncrementalTestDb::new();
@@ -1099,18 +937,12 @@ fn hir_ty_editing_one_file_preserves_other_files_inference() {
         .set_text(test_db.db_mut())
         .to("function beta() -> int throws never {\n    3\n}\n".to_string());
 
-    // Re-querying A alone recomputes nothing: its inputs are unchanged.
     test_db.assert_not_executed(
         |db| query_hir_ty_inference(db, file_a),
         &["infer_function_body"],
     );
 }
 
-/// THE firewall (S3): a body edit that leaves the callee's SIGNATURE
-/// unchanged (declared return, unchanged inferred effect) does not
-/// re-infer its callers - `function_signature`/`callable_throws`
-/// re-execute but produce EQUAL results, and Salsa's PartialEq-based change
-/// detection cuts the caller's `infer_function_body` off.
 #[test]
 fn hir_ty_body_edit_with_stable_signature_does_not_reinfer_callers() {
     let mut test_db = IncrementalTestDb::new();
@@ -1131,61 +963,15 @@ fn hir_ty_body_edit_with_stable_signature_does_not_reinfer_callers() {
         &[("infer_function_body", 2)],
     );
 
-    // Edit the callee's BODY only: its own inference changes (the literal
-    // types differ), but the signature - declared return, `never` effect -
-    // is identical.
     file_a
         .set_text(test_db.db_mut())
         .to("function callee() -> int throws never {\n    2\n}\n".to_string());
 
-    // Only the callee re-infers; the caller is cut off at the signature.
     test_db.assert_executed(
         |db| {
             query_hir_ty_inference(db, file_a);
             query_hir_ty_inference(db, file_b);
         },
         &[("infer_function_body", 1)],
-    );
-}
-
-/// Every function's effects in each of `files`.
-fn query_effects(db: &baml_db::ProjectDatabase, files: &[SourceFile]) {
-    for &file in files {
-        for &function in baml_compiler2_hir::item_data::file_functions(db, file) {
-            let _ = baml_compiler2_hir_ty::effects::function_effects(db, function);
-        }
-    }
-}
-
-/// Editing a function outside any cycle re-analyzes that function alone: the
-/// cycle `a`/`b` is not solved again, and `top`, which calls the edited
-/// function, keeps its analysis because the callee's did not change (effects
-/// are solved per function and per cycle, not per package). The edited
-/// function sits in a file of its own because an analysis reads its whole
-/// file's semantic index, so any edit re-analyzes every function of a file.
-#[test]
-fn editing_a_function_outside_a_cycle_does_not_resolve_the_cycle() {
-    let mut test_db = IncrementalTestDb::new();
-    let cycle = test_db.db_mut().file(
-        "cycle.baml",
-        r#"
-function a(n: int) -> int { if (n > 0) { b(n - 1) } else { 0 } }
-function b(n: int) -> int { baml.io.println("b"); a(n) }
-function top() -> int { a(1) + other() }
-"#,
-    );
-    let leaf = test_db
-        .db_mut()
-        .file("leaf.baml", "function other() -> int { 2 }\n");
-    let files = [cycle, leaf];
-
-    // The first run also analyzes the standard library functions called.
-    test_db.assert_executed(|db| query_effects(db, &files), &[("cycle_analysis", 1)]);
-
-    leaf.set_text(test_db.db_mut())
-        .to("function other() -> int { 3 }\n".to_string());
-    test_db.assert_executed(
-        |db| query_effects(db, &files),
-        &[("function_analysis", 1), ("cycle_analysis", 0)],
     );
 }

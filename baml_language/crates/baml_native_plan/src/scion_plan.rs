@@ -3,7 +3,7 @@
 //!
 //! Given a [`LinkedDynamicProgram`] (one newly compiled package linked against
 //! zero-body `PackageInterface` stubs) and each mounted package's dependency
-//! origin ([`ScionDepOrigin`]), this module:
+//! origin ([`DynamicPackageOrigin`]), this module:
 //!
 //! 1. Builds the exact [`ImageDependency`] chain (`Direct` / `Transitive` /
 //!    `Language`) so `bex2_runtime::graft::graft_scion` resolves every mounted
@@ -22,9 +22,12 @@
 use baml_base::LangPackage;
 use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalClassDecl, LocalEnumDecl, LocalInterfaceDecl, LocalTypeDecl,
-    LocalTypeDef, TypeDefId, mir::TyTemplate,
+    LocalTypeDef, TypeDefId,
+    mir::{FunctionOrigin, TyTemplate},
 };
-use baml_mir_linker::{LinkedDynamicProgram, LinkedMirProgram, PackageIdx, PackageKind};
+use baml_mir_linker::{
+    DynamicPackageOrigin, LinkedDynamicProgram, LinkedMirProgram, PackageIdx, PackageKind,
+};
 use bex2_abi::{
     ArenaDefinition, DataContents, DependencyItemKind, HostSymbol, ImageDependency,
     ImageDependencyId,
@@ -50,25 +53,9 @@ use crate::reach::{
     template_to_type_key,
 };
 
-/// How a mounted (non-root) package in a [`LinkedDynamicProgram`] is reached
-/// from the newly compiled scion's direct mounts at graft time.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScionDepOrigin {
-    /// Mounted directly on the new scion under edge name `edge`.
-    Direct { edge: String },
-    /// Reached transitively by walking edge `edge` out of an earlier mounted
-    /// package (`parent < self_index`).
-    Transitive { parent: usize, edge: String },
-    /// Built-in host language package (`baml`, `reflect`, `ai`, `assert`, ...).
-    Language(LangPackage),
-}
-
-/// Foreign-dependency resolution context for one dynamically compiled package.
 pub struct DynamicPackagePlan<'a> {
     pub program: &'a LinkedMirProgram,
-    /// Ordered [`ImageDependency`] table to store on [`bex2_abi::ArenaImage::dependencies`].
     pub dependencies: Vec<ImageDependency>,
-    /// Maps every non-root `PackageIdx` to its [`ImageDependencyId`] in `dependencies`.
     pub pkg_to_dep: FxHashMap<PackageIdx, ImageDependencyId>,
 }
 
@@ -83,7 +70,7 @@ impl<'a> DynamicPackagePlan<'a> {
     /// Panics if `origins.len()` does not match the number of mounted packages
     /// preceding `linked.program.root_package`, or if a `Transitive` parent index
     /// is out of order.
-    pub fn new(linked: &'a LinkedDynamicProgram, origins: &[ScionDepOrigin]) -> Self {
+    pub fn new(linked: &'a LinkedDynamicProgram, origins: &[DynamicPackageOrigin]) -> Self {
         let root_raw = linked.program.root_package.raw() as usize;
         assert_eq!(
             origins.len(),
@@ -101,21 +88,24 @@ impl<'a> DynamicPackagePlan<'a> {
                 u32::try_from(dependencies.len()).expect("dependency count fits u32"),
             );
             let dep = match origin {
-                ScionDepOrigin::Direct { edge } => ImageDependency::Direct {
+                DynamicPackageOrigin::Direct { edge } => ImageDependency::Direct {
                     package: 0,
                     edge: edge.clone(),
                 },
-                ScionDepOrigin::Transitive { parent, edge } => {
+                DynamicPackageOrigin::Transitive { parent, edge } => {
+                    let parent = parent.raw() as usize;
                     assert!(
-                        *parent < i,
+                        parent < i,
                         "transitive dependency parent {parent} must precede child {i}"
                     );
                     ImageDependency::Transitive {
-                        parent: origin_to_dep[*parent],
+                        parent: origin_to_dep[parent],
                         edge: edge.clone(),
                     }
                 }
-                ScionDepOrigin::Language(lang) => ImageDependency::Language(to_heap_lang(*lang)),
+                DynamicPackageOrigin::Language(lang) => {
+                    ImageDependency::Language(to_heap_lang(*lang))
+                }
             };
             dependencies.push(dep);
             origin_to_dep.push(dep_id);
@@ -159,8 +149,6 @@ impl<'a> DynamicPackagePlan<'a> {
             .unwrap_or_else(|| panic!("no ImageDependencyId for mounted package {pkg:?}"))
     }
 
-    /// Resolves a foreign nominal type (`Class`, `Enum`, `Interface`, or
-    /// `RecursiveTypeAlias`) to its [`HostSymbol::DependencyItem`].
     pub fn foreign_type_symbol<C>(
         &self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -186,8 +174,6 @@ impl<'a> DynamicPackagePlan<'a> {
         }
     }
 
-    /// Resolves a foreign nominal type's runtime `TypeTag` to a
-    /// [`HostSymbol::DependencyItem`].
     pub fn foreign_type_tag_symbol<C>(
         &self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -216,8 +202,6 @@ impl<'a> DynamicPackagePlan<'a> {
         }
     }
 
-    /// Resolves a foreign enum variant `(tid, variant_idx)` to a
-    /// [`HostSymbol::DependencyItem`].
     pub fn foreign_enum_variant_symbol<C>(
         &self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -315,6 +299,28 @@ impl<'a> DynamicPackagePlan<'a> {
                     member,
                 }
             }
+            FuncKey::DefaultImplMethod {
+                interface,
+                name: mname,
+            } => {
+                let (iface_pkg, td) = self.program.type_def(*interface);
+                let iface_dep = self.package_dep(*iface_pkg);
+                let ns = format_ns_joined(&td.namespace);
+                let namespace = arena.text(&ns);
+                let name = arena.text(td.name.as_str());
+                let member = Some(arena.text(mname.as_str()));
+                HostSymbol::DependencyItem {
+                    dep: iface_dep,
+                    kind: if entry {
+                        DependencyItemKind::DefaultImplMethodEntry
+                    } else {
+                        DependencyItemKind::DefaultImplMethod
+                    },
+                    namespace,
+                    name,
+                    member,
+                }
+            }
             FuncKey::ImplMethod {
                 impl_key,
                 name: mname,
@@ -371,7 +377,6 @@ impl<'a> DynamicPackagePlan<'a> {
         }
     }
 
-    /// Resolves a foreign global variable slot to a [`HostSymbol::DependencyItem`].
     pub fn foreign_global_symbol<C>(
         &self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -392,12 +397,11 @@ impl<'a> DynamicPackagePlan<'a> {
     }
 }
 
-/// All declarations and patch slots baked into an [`ArenaDefinition`] for one
-/// dynamically compiled scion package.
 pub struct BakedScionArena {
     pub root_package: Pointer<PackageObject>,
     pub own_globals: u32,
     pub own_package_id_slot: IdIn<section::Data>,
+    pub dep_package_id_slots: FxHashMap<PackageIdx, IdIn<section::Data>>,
     pub local_classes: FxHashMap<TypeDefId, Pointer<ClassObject>>,
     pub local_enums: FxHashMap<TypeDefId, Pointer<EnumObject>>,
     pub local_variants: FxHashMap<(TypeDefId, u32), Pointer<EnumVariantObject>>,
@@ -410,29 +414,18 @@ pub struct BakedScionArena {
     /// Per local interface that declares associated types or `requires`
     /// super-interfaces: `(iface_ptr, assoc_names, requires_type_ids)`.
     pub interface_meta: Vec<(Pointer<InterfaceObject>, Vec<String>, Vec<ImageTypeId>)>,
-    /// 1-to-1 with `reach.static_types`.
     pub types: Vec<Pointer<TypeObject>>,
-    /// 1-to-1 with `reach.static_types`: `ImageTypeId` of each `TypeKey`.
     pub type_desc_ids: Vec<ImageTypeId>,
     /// 1-to-1 with `reach.strings` for strings longer than `SmallStringObject::MAX_LEN`
     /// (`None` for short strings baked as `SmallStringObject` in `small_strings`).
     pub strings: Vec<Option<Pointer<StringObject>>>,
-    /// Maps `reach.strings` index (for strings `<= SmallStringObject::MAX_LEN`) to
-    /// its `SmallStringObject` in `read_only`.
     pub small_strings: FxHashMap<usize, IdIn<section::ReadOnly>>,
-    /// 1-to-1 with `reach.raw_bytes`.
     pub raw_bytes: Vec<IdIn<section::ReadOnly>>,
-    /// Lazily interned 8-byte pointer slots in `data` patched with `FixupValue::Address`.
     foreign_ptr_slots: FxHashMap<HostSymbol, IdIn<section::Data>>,
-    /// Lazily interned 8-byte `TypeTag` slots in `data` patched with `FixupValue::ForeignTag`.
     foreign_tag_slots: FxHashMap<HostSymbol, IdIn<section::Data>>,
-    /// Lazily interned 4-byte `u32` slots in `data` patched with `FixupValue::ForeignGlobal`.
     foreign_global_slots: FxHashMap<HostSymbol, IdIn<section::Data>>,
-    /// Lazily interned 8-byte `TypeTag` slots in `data` patched with `FixupValue::OwnTag`.
     own_tag_slots: FxHashMap<u32, IdIn<section::Data>>,
-    /// Lazily interned 4-byte `u32` slots in `data` patched with `FixupValue::OwnGlobal`.
     own_global_slots_data: FxHashMap<u32, IdIn<section::Data>>,
-    /// Lazily interned 4-byte `u32` slots in `data` patched with `FixupValue::OwnTypeIndex`.
     own_type_index_slots: FxHashMap<ImageTypeId, IdIn<section::Data>>,
 }
 
@@ -459,7 +452,6 @@ impl BakedScionArena {
         })
     }
 
-    /// Interns an 8-byte `data` slot patched at graft time with a foreign `TypeTag`.
     pub fn intern_foreign_tag<C>(
         &mut self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -474,7 +466,6 @@ impl BakedScionArena {
         })
     }
 
-    /// Interns a 4-byte `data` slot patched at graft time with a foreign `u32` global slot.
     pub fn intern_foreign_global<C>(
         &mut self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -504,7 +495,6 @@ impl BakedScionArena {
         })
     }
 
-    /// Interns a 4-byte `data` slot patched at graft time with an own `u32` global slot.
     pub fn intern_own_global<C>(
         &mut self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -559,7 +549,6 @@ pub fn bake_dynamic_package_arena<C>(
     let root_pkg_idx = plan.root_package();
     let root_pkg = program.package(root_pkg_idx);
 
-    // 1. Reserve `Place`s for the root `PackageObject` and every local declaration.
     let root_pkg_place: Place<PackageObject> = Place::new(arena);
     let root_pkg_ptr = root_pkg_place.pointer();
     arena.packages.push(root_pkg_ptr.allocation());
@@ -569,6 +558,18 @@ pub fn bake_dynamic_package_arena<C>(
         contents: DataContents::Bytes(vec![0u8; 4]),
         fixups: vec![(0, FixupValue::OwnPackageId)],
     });
+    let mut dep_entries: Vec<(PackageIdx, ImageDependencyId)> =
+        plan.pkg_to_dep.iter().map(|(&p, &d)| (p, d)).collect();
+    dep_entries.sort_unstable_by_key(|(p, _)| p.raw());
+    let mut dep_package_id_slots: FxHashMap<PackageIdx, IdIn<section::Data>> = FxHashMap::default();
+    for (pkg_idx, dep_id) in dep_entries {
+        let slot = arena.data.push(Definition {
+            align: 4,
+            contents: DataContents::Bytes(vec![0u8; 4]),
+            fixups: vec![(0, FixupValue::DependencyPackageId(dep_id.0))],
+        });
+        dep_package_id_slots.insert(pkg_idx, slot);
+    }
 
     let mut next_tag_offset = 0u32;
     let mut alloc_tag = || -> u32 {
@@ -628,7 +629,6 @@ pub fn bake_dynamic_package_arena<C>(
         }
     }
 
-    // Reserve local `RawFunctionObject`s for every local compiled function with a trampoline.
     let mut func_places: Vec<(
         FuncId,
         CompiledFuncId,
@@ -649,7 +649,6 @@ pub fn bake_dynamic_package_arena<C>(
         func_places.push((fid, cfid, sym, place));
     }
 
-    // Reserve local `RawFunctionObject`s for every local closure lambda with a trampoline.
     let mut lambda_places: Vec<(CompiledFuncId, Symbol<HostSymbol>, Place<RawFunctionObject>)> =
         Vec::new();
     let mut local_lambdas: FxHashMap<CompiledFuncId, Pointer<RawFunctionObject>> =
@@ -669,7 +668,6 @@ pub fn bake_dynamic_package_arena<C>(
         lambda_places.push((spec.id, sym, place));
     }
 
-    // Local global slot offsets (`0..own_globals`).
     let mut local_global_slots: FxHashMap<GlobalId, u32> = FxHashMap::default();
     let mut own_globals = 0u32;
     for raw_gid in root_pkg.global_range.clone() {
@@ -680,8 +678,6 @@ pub fn bake_dynamic_package_arena<C>(
             .expect("own global count fits u32");
     }
 
-    // Helper closures for `TypeDesc` construction using our reserved `Pointer`s
-    // and `plan.foreign_type_symbol`.
     let resolve_decl_head = |arena: &mut ArenaDefinition<C, HostSymbol>,
                              tid: TypeDefId|
      -> DeclarationSymbol<HostSymbol> {
@@ -736,7 +732,6 @@ pub fn bake_dynamic_package_arena<C>(
             intern_type_key(arena, &template_to_type_key(tmpl), &resolve_decl_head)
         };
 
-    // 2. Bake `TypeObject`s (1-to-1 with `reach.static_types`), `StringObject`s, and `raw_bytes`.
     let mut type_desc_ids = Vec::with_capacity(reach.static_types.len());
     let mut types = Vec::with_capacity(reach.static_types.len());
     for key in &*reach.static_types {
@@ -799,7 +794,6 @@ pub fn bake_dynamic_package_arena<C>(
         raw_bytes.push(id);
     }
 
-    // 3. Bake local `EnumVariantObject`s and `EnumObject`s.
     for (tid, v_idx, place) in variant_places {
         let (_, td) = program.type_def(tid);
         let LocalTypeDecl::Enum(en) = &td.decl else {
@@ -872,7 +866,6 @@ pub fn bake_dynamic_package_arena<C>(
         );
     }
 
-    // 4. Bake local `TypeAliasObject`s.
     for (tid, place) in alias_places {
         let (_, td) = program.type_def(tid);
         let LocalTypeDecl::RecursiveTypeAlias { definition } = &td.decl else {
@@ -893,7 +886,6 @@ pub fn bake_dynamic_package_arena<C>(
         );
     }
 
-    // 5. Bake local `RawFunctionObject`s.
     for (fid, cfid, sym, place) in func_places {
         let (_, lf) = program.func(fid);
         let spec = &reach.funcs[cfid.as_usize()];
@@ -920,6 +912,13 @@ pub fn bake_dynamic_package_arena<C>(
             }
             FuncKey::InterfaceDefault { interface, name } => (
                 FunctionIdentityRecipe::InterfaceDefaultMethod {
+                    interface: resolve_iface_ptr(arena, *interface),
+                    name: name.as_str().to_owned(),
+                },
+                None,
+            ),
+            FuncKey::DefaultImplMethod { interface, name } => (
+                FunctionIdentityRecipe::InterfaceDefaultImplMethod {
                     interface: resolve_iface_ptr(arena, *interface),
                     name: name.as_str().to_owned(),
                 },
@@ -1009,6 +1008,18 @@ pub fn bake_dynamic_package_arena<C>(
             }
         };
 
+        let tags = lf
+            .tags
+            .iter()
+            .filter_map(|entry| {
+                let tag_class = local_classes.get(&entry.tag_class).copied().map_or_else(
+                    || BakedPtr::Outside(plan.foreign_type_symbol(arena, entry.tag_class)),
+                    BakedPtr::Local,
+                );
+                let build = BakedPtr::Local(*local_functions.get(&entry.thunk)?);
+                Some(TagEntryRecipe { tag_class, build })
+            })
+            .collect();
         place.fill(
             RawFunctionObjectRecipe {
                 layout: CalleeLayout::EMPTY,
@@ -1020,14 +1031,15 @@ pub fn bake_dynamic_package_arena<C>(
                 type_args,
                 value_args,
                 signature,
+                tags,
                 capture_count: 0,
                 body_required_type_args: spec.body_required_type_args,
+                is_macro: lf.body.origin == FunctionOrigin::Macro,
             },
             arena,
         );
     }
 
-    // 5b. Bake local closure lambda `RawFunctionObject`s.
     for (cfid, sym, place) in lambda_places {
         let spec = &reach.funcs[cfid.as_usize()];
         let mir_fn = spec.key.resolve(program);
@@ -1077,14 +1089,15 @@ pub fn bake_dynamic_package_arena<C>(
                 type_args,
                 value_args,
                 signature: None,
+                tags: Vec::new(),
                 capture_count,
                 body_required_type_args: spec.body_required_type_args,
+                is_macro: false,
             },
             arena,
         );
     }
 
-    // 6. Bake local `ClassObject`s (including inherent methods + any hook adapters).
     for (tid, place) in class_places {
         let (_, td) = program.type_def(tid);
         let LocalTypeDecl::Class(cls) = &td.decl else {
@@ -1259,7 +1272,6 @@ pub fn bake_dynamic_package_arena<C>(
         }
     }
 
-    // 8. Bake local `InterfaceObject`s.
     let mut interface_meta: Vec<(Pointer<InterfaceObject>, Vec<String>, Vec<ImageTypeId>)> =
         Vec::new();
     for (tid, place) in iface_places {
@@ -1324,6 +1336,20 @@ pub fn bake_dynamic_package_arena<C>(
                     .and_then(|fid| resolve_func_ptr(arena, fid)),
             })
             .collect();
+        let (has_default_impl, default_impl_methods) = if iface.default_impl.is_some() {
+            let fns = iface
+                .methods
+                .iter()
+                .map(|m| {
+                    iface
+                        .default_impl_method(m)
+                        .and_then(|fid| resolve_func_ptr(arena, fid))
+                })
+                .collect();
+            (1u8, fns)
+        } else {
+            (0u8, Vec::new())
+        };
         let method_count = u32::try_from(methods.len()).expect("method count fits u32");
         place.fill_tailed(
             InterfaceObjectRecipe {
@@ -1339,14 +1365,15 @@ pub fn bake_dynamic_package_arena<C>(
                 static_rules,
                 dynamic_rules: (),
                 method_count,
-                structural_default: iface.structural_default.as_ref().map(|(s, _)| *s),
+                is_tuple_compare: u8::from(iface.tuple_compare_default.is_some()),
+                has_default_impl,
+                default_impl_methods,
                 methods,
             },
             arena,
         );
     }
 
-    // 9. Bake the root `PackageObject` (sorted declaration `ArenaMap`s + edges + surface).
     let dependencies: Vec<EdgeRecipe<HostSymbol>> = root_pkg
         .edges
         .iter()
@@ -1410,7 +1437,7 @@ pub fn bake_dynamic_package_arena<C>(
         .filter_map(|(&fid, &ptr)| {
             let lf = &program.func(fid).1;
             if let FuncKey::Free(wn) = &lf.key
-                && lf.body.origin != baml_bcu::mir::FunctionOrigin::Internal
+                && lf.body.origin.is_exported()
             {
                 Some((
                     (
@@ -1523,6 +1550,7 @@ pub fn bake_dynamic_package_arena<C>(
         root_package: root_pkg_ptr,
         own_globals,
         own_package_id_slot,
+        dep_package_id_slots,
         local_classes,
         local_enums,
         local_variants,
@@ -1625,8 +1653,10 @@ fn bake_class<C>(
                 type_args: Vec::new(),
                 value_args: Vec::new(),
                 signature: None,
+                tags: Vec::new(),
                 capture_count: 0,
                 body_required_type_args: 0,
+                is_macro: false,
             },
             arena,
         );
@@ -1871,6 +1901,7 @@ fn to_heap_lang(lang: LangPackage) -> HeapLangPackage {
         LangPackage::ClaudeCode => HeapLangPackage::ClaudeCode,
         LangPackage::Codex => HeapLangPackage::Codex,
         LangPackage::Sap => HeapLangPackage::Sap,
+        LangPackage::Ast => HeapLangPackage::Ast,
     }
 }
 
@@ -1903,7 +1934,6 @@ mod tests {
 
     #[test]
     fn bake_dynamic_package_with_foreign_dependency_and_lay_out() {
-        // Mounted `dep` package interface with one class `dep.sub.Item` and one function `dep.sub.make`.
         let mut dep_meta = testing::meta("dep");
         dep_meta
             .rows
@@ -1944,22 +1974,19 @@ mod tests {
                     return_type: baml_type::Ty::Int,
                     callable_throws: baml_type::Ty::Never,
                     builtin_kind: None,
-                    target: baml_bcu::ExternalCallTarget::Free {
-                        function: WireName::own(vec![Name::new("sub")], Name::new("make")),
-                    },
-                    linkability: baml_bcu::ExternalLinkability::Linkable,
-                    effects: baml_bcu::ExportedEffects::default(),
-                    is_llm: false,
                     is_language_internal: false,
+                    is_tagged_template_tag: false,
+                    inline: None,
                     origin: baml_bcu::mir::FunctionOrigin::UserDefined,
                 },
             );
 
-        // Newly compiled package `app` with a local class `Local`, global `G`, and free function `main`.
+        // Newly compiled package `app` with a local class `Local`, global `G`, and free function `main`,
+        // which imports `dep.sub.make`.
         let mut app_meta = testing::meta("app");
         testing::direct(&mut app_meta.dependencies, "dep", &dep_meta);
         let mut root_module = testing::module(&app_meta, &["main.baml"]);
-        testing::direct(&mut root_module.dependencies, "dep", &dep_meta);
+        let dep = testing::direct(&mut root_module.dependencies, "dep", &dep_meta);
         root_module.type_defs.push_local(testing::type_def(
             "Local",
             LocalTypeDecl::Class(testing::class_decl(vec![testing::class_field(
@@ -1981,6 +2008,8 @@ mod tests {
                 testing::body(vec![testing::tmp(RuntimeTy::Null)], vec![testing::ret(0)]),
             ),
         ));
+        let make = WireName::qualified(dep, vec![Name::new("sub")], Name::new("make"));
+        root_module.funcs.push_import(FuncKey::Free(make));
         let root_module = root_module
             .finish()
             .expect("test root module is deterministic");
@@ -2013,7 +2042,7 @@ mod tests {
         );
         let plan = DynamicPackagePlan::new(
             &linked,
-            &[ScionDepOrigin::Direct {
+            &[DynamicPackageOrigin::Direct {
                 edge: "dep".to_owned(),
             }],
         );
@@ -2028,9 +2057,12 @@ mod tests {
             &FxHashMap::default(),
         );
 
-        // Intern a foreign pointer slot for `dep.sub.Item` and `dep.sub.make`.
         let dep_item_tid = TypeDefId::new(0);
         let dep_make_fid = FuncId::new(0);
+        assert_eq!(
+            linked.program.func(dep_make_fid).1.key,
+            FuncKey::Free(WireName::own(vec![Name::new("sub")], Name::new("make")))
+        );
         let item_sym = plan.foreign_type_symbol(&mut arena, dep_item_tid);
         let make_sym = plan.foreign_func_symbol(&mut arena, dep_make_fid, true);
         let _item_slot = baked.intern_foreign_ptr(&mut arena, item_sym);

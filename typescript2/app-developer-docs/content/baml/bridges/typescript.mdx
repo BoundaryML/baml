@@ -1,6 +1,6 @@
 ---
 title: TypeScript bridge
-description: Generate a Node.js SDK, call BAML functions, and read streamed results.
+description: Generate a Node.js SDK and call BAML functions.
 breadcrumbs:
   - href: /baml
     label: BAML
@@ -54,18 +54,18 @@ Run it with `npx tsx app.ts`. It prints `42`.
 
 ## Call synchronously
 
-The Node.js generator also exports a `_sync` variant of each function. It blocks the JavaScript thread until the call finishes and returns the value directly:
+To generate blocking synchronous functions instead of async functions, set `client_mode = "sync"` on the TypeScript bridge in `baml.toml` (or pass `--client-mode sync` to `baml bridge add`) and rebuild with `baml bridge build`. Each function is still exported under its unsuffixed name, blocking the JavaScript thread until the call finishes:
 
 ```typescript
-import { return_number_sync } from "./baml_sdk/index.js"
+import { return_number } from "./baml_sdk/index.js"
 
-const value = return_number_sync(42)
+const value = return_number(42)
 console.log(value)
 ```
 
 Replace `app.ts` with this version and run `npx tsx app.ts` again. It also prints `42`.
 
-Use the `_sync` variant only in scripts and command-line tools where blocking is acceptable.
+Use `client_mode = "sync"` only in scripts and command-line tools where blocking is acceptable.
 
 ## Compatibility
 
@@ -89,27 +89,7 @@ export async function classify(input: string): Promise<Category> {
 
 ## Streaming
 
-For an LLM function, the generator also exports a `$stream` function. Read partial values with `next()` until it returns `ai.stream.Done`, then call `final()` for the complete result:
-
-```typescript
-import { ai, classify_message$stream } from "./baml_sdk/index.js"
-
-export async function streamCategory(input: string) {
-  const stream = await classify_message$stream(input)
-  while (true) {
-    const partial: unknown = await stream.next()
-    if (partial instanceof ai.stream.Done) break
-    console.log(partial)
-  }
-  return await stream.final()
-}
-```
-
-The blocking twins are `classify_message$stream_sync`, `stream.nextSync()` and `stream.finalSync()`.
-
-Canary’s generated stream type currently omits the `Done` sentinel from `next()`’s return type. The example narrows from `unknown` to check the runtime sentinel.
-
-A partial value can be `null`; it does not mean the stream has ended. Calls and stream reads can fail, so handle rejections at your application boundary.
+The generated SDK can't return an `ai.stream.Stream<T>` to TypeScript yet. `baml bridge build` prints a warning for any function that returns one, and the generated function throws when called. Read the stream inside BAML and return its final value.
 
 ## Transition rules
 

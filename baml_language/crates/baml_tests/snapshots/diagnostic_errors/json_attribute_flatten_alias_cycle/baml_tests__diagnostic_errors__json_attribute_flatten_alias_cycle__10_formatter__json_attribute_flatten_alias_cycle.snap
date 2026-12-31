@@ -10,5 +10,6 @@ type A = B;
 type B = A;
 
 class C {
-    x: A @baml.json.Flatten,
+    @baml.json.Flatten
+    x: A,
 }

@@ -7,7 +7,7 @@ interface Source {
 }
 
 class TextSource {
-  text string
+  text: string
 
   implements Source {
     type Item = string
@@ -19,7 +19,7 @@ class TextSource {
 }
 
 class CountSource {
-  n int
+  n: int
 
   implements Source {
     type Item = int

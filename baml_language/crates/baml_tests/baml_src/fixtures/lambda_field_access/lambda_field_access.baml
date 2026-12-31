@@ -3,12 +3,12 @@
 // and captured-variable path resolution in nested lambdas (Finding 3).
 
 class Inner {
-  value int
+  value: int
 }
 
 class Outer {
-  inner Inner
-  name string
+  inner: Inner
+  name: string
 }
 
 // Case 1: Lambda captures a class variable and accesses its field.

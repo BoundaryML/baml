@@ -19,24 +19,17 @@ use crate::{
     translate_ty::{self, TyCtx},
 };
 
-/// Emit the `pub type` item for an alias the analysis marked emitted.
-///
-/// A translation failure here means the analysis and the translator
-/// disagree on the supported subset — a generator bug; the caller
-/// escalates rather than skipping.
 pub(crate) fn emit(
     name: &Name,
     alias: &TypeAlias,
     ctx: &TyCtx<'_>,
 ) -> Result<TokenStream, SkipWarning> {
     let ident = idents::ident(ctx.analysis.names.type_name(name));
-    // The recursive stdlib `json` alias has no Rust `type` of its own
-    // expansion; its item names the bridge's JSON value instead.
     if translate_ty::is_canonical_json(name) {
         return Ok(quote! {
             /// An untyped JSON value: BAML's `json`, as `serde_json::Value`
             /// (see `baml_bridge::Json` for how numbers cross).
-            pub type #ident = ::baml_bridge::Json;
+            pub type #ident = crate::baml_bridge::Json;
         });
     }
     if ctx.analysis.is_newtype_alias(name) {
@@ -56,7 +49,6 @@ pub(crate) fn emit(
     })
 }
 
-/// The struct of a recursive alias whose body is not a union.
 fn newtype(name: &Name, alias: &TypeAlias, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
     let ident = idents::ident(ctx.analysis.names.type_name(name));
     let body = translate_ty::translate(&alias.resolves_to, ctx).map_err(|u| {
@@ -77,26 +69,26 @@ fn newtype(name: &Name, alias: &TypeAlias, ctx: &TyCtx<'_>) -> Result<TokenStrea
         crate::native::newtype_impls(name, &ident, &alias.resolves_to, ctx)
     } else {
         quote! {
-            impl ::baml_bridge::baml_value::internal::__BamlValuePrivate for #ident {
+            impl crate::baml_bridge::baml_value::internal::__BamlValuePrivate for #ident {
                 fn to_baml(
                     &self,
-                    encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                    encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
                 ) -> ::std::result::Result<
-                    ::baml_bridge::wire::InboundValue,
-                    ::baml_bridge::EncodeError,
+                    crate::baml_bridge::wire::InboundValue,
+                    crate::baml_bridge::EncodeError,
                 > {
-                    ::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml(&self.0, encoder)
+                    crate::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml(&self.0, encoder)
                 }
 
                 fn from_baml(
-                    v: ::baml_bridge::wire::BamlOutboundValue,
-                ) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
-                    <#body as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::from_baml(v)
+                    v: crate::baml_bridge::wire::BamlOutboundValue,
+                ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                    <#body as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::from_baml(v)
                         .map(Self)
                 }
 
-                fn baml_ty() -> ::baml_bridge::wire::BamlTy {
-                    ::baml_bridge::baml_value::internal::type_alias_ty(#fqn)
+                fn baml_ty() -> crate::baml_bridge::wire::BamlTy {
+                    crate::baml_bridge::baml_value::internal::type_alias_ty(#fqn)
                 }
             }
         }

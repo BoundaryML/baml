@@ -1,6 +1,3 @@
-// WHATWG URL parsing, normalization, host classification, relative resolution,
-// origin comparison, query manipulation, and file-path conversion.
-
 /// Why a URL operation failed.
 enum ErrorKind {
     RelativeWithoutBase,
@@ -215,6 +212,7 @@ function _parse_for_decode(input: string) -> Url throws root.json.DecodeError {
 }
 
 /// An immutable WHATWG-parsed URL.
+@sap.Description(text = "A URL, for example https://example.com/path")
 rust "std_url" class Url {
     function join(self, input: string) -> Url throws Error {
         _parse(input, self)
@@ -363,8 +361,6 @@ rust "std_url" class Url {
             }
         }
     }
-
-    @@sap.Description("A URL, for example https://example.com/path")
 }
 
 /// Parses `input` according to the WHATWG URL Standard, optionally resolving against `base`.

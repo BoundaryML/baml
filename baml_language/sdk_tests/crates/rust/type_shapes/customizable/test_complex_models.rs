@@ -10,11 +10,12 @@ use baml_sdk::complex_models::{
     AccountTier, ApprovedOrCreatedOrUpdated, AuditEvent, BoolOrIntOrString, CardPayment,
     CardPaymentOrWirePayment, ComplexProfile, ContactMethod, DraftOrPaidOrSent, GeoPoint, Invoice,
     InvoiceOrPostalAddressOrString, LineItem, PostalAddress, ProfileOwner, WirePayment,
-    round_trip_complex_profile_sync,
+    round_trip_complex_profile,
 };
 
-#[test]
-fn test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class() {
+#[tokio::test]
+async fn test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class()
+{
     let home = PostalAddress {
         line1: "1 Compiler Way".to_string(),
         line2: None,
@@ -125,7 +126,7 @@ fn test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_
     };
 
     assert_eq!(
-        round_trip_complex_profile_sync(profile.clone()).unwrap(),
+        round_trip_complex_profile(profile.clone()).await.unwrap(),
         profile
     );
 }

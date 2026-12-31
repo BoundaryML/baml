@@ -1,14 +1,6 @@
-// The BAML on /baml. Each sample is a program that compiles on its own, because each is loaded
-// into a live editor with its own project. Every one of them was compiled by the page's own
-// compiler, and the runnable ones were run, before this was committed: do the same after changing
-// one (open the page, press Run on each, and read the output).
-
 export interface Sample {
   code: string;
-  /** The file name shown above the editor. */
   file: string;
-  /** False for a sample that calls a model: it needs an API key, which the page doesn't have. */
-  runnable: boolean;
 }
 
 export const SAMPLES = {
@@ -44,7 +36,6 @@ function search_tickets(query: string) -> string[] {
 }
 `,
     file: 'agent.baml',
-    runnable: false,
   },
   errors: {
     code: `// handle is declared to throw nothing, and the compiler holds it
@@ -99,7 +90,6 @@ function main() -> string[] {
 }
 `,
     file: 'errors.baml',
-    runnable: true,
   },
   match: {
     code: `// A union is matched by type. Remove an arm and the compiler
@@ -141,7 +131,6 @@ function main() -> string[] {
 }
 `,
     file: 'match.baml',
-    runnable: true,
   },
   narrowing: {
     code: `class User {
@@ -163,7 +152,6 @@ function main() -> string {
 }
 `,
     file: 'types.baml',
-    runnable: true,
   },
   tests: {
     code: `test "a double charge is billing" {
@@ -205,7 +193,6 @@ function classify(ticket: string) -> Label {
 }
 `,
     file: 'tests.baml',
-    runnable: true,
   },
   threads: {
     code: `// Nothing here is marked async. spawn starts a green thread,
@@ -231,6 +218,5 @@ test "three shards add up" {
 }
 `,
     file: 'threads.baml',
-    runnable: true,
   },
 } satisfies Record<string, Sample>;

@@ -5,9 +5,6 @@ import type { Doc } from './_generated/dataModel';
 import { internalAction, internalQuery } from './_generated/server';
 import { internalMutation } from './triggers';
 
-// Discord REST API. Bot auth (`Authorization: Bot <token>`), v10.
-// Two calls: search the guild for the member by their Discord username, then
-// PUT the Sheep Council role onto that member.
 const DISCORD_BASE = 'https://discord.com/api/v10';
 
 function discordFetch(token: string, method: string, path: string) {
@@ -91,8 +88,6 @@ export const recordRoleError = internalMutation({
   },
 });
 
-// Give one submitter the Sheep Council role. Idempotent: no-ops if already
-// assigned, so the insert trigger and a manual backfill can both call it.
 export const assignRole = internalAction({
   args: { submissionId: v.id('councilSubmissions') },
   handler: async (ctx, { submissionId }) => {
@@ -103,7 +98,9 @@ export const assignRole = internalAction({
     const guildId = process.env.DISCORD_GUILD_ID;
     const roleId = process.env.DISCORD_SHEEP_COUNCIL_ROLE_ID;
     if (!guildId || !roleId) {
-      throw new Error('DISCORD_GUILD_ID / DISCORD_SHEEP_COUNCIL_ROLE_ID not set');
+      throw new Error(
+        'DISCORD_GUILD_ID / DISCORD_SHEEP_COUNCIL_ROLE_ID not set',
+      );
     }
 
     const sub: Doc<'councilSubmissions'> | null = await ctx.runQuery(
@@ -111,7 +108,7 @@ export const assignRole = internalAction({
       { submissionId },
     );
     if (!sub || sub.discordRoleSyncedAt) {
-      return; // gone, or already assigned
+      return;
     }
 
     try {
@@ -126,7 +123,6 @@ export const assignRole = internalAction({
         'PUT',
         `/guilds/${guildId}/members/${userId}/roles/${roleId}`,
       );
-      // 204 = added, 201/200 also OK; Discord returns 204 No Content on success.
       if (!res.ok) {
         throw new Error(
           `Discord add-role failed: ${res.status} ${await res.text()}`,
@@ -141,7 +137,7 @@ export const assignRole = internalAction({
         error: err instanceof Error ? err.message : String(err),
         submissionId,
       });
-      throw err; // surface in logs
+      throw err;
     }
   },
 });

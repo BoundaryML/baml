@@ -6,7 +6,7 @@
 //! - `_compile` walks the live `PackageObject` graph (stdlib language packages
 //!   and mounted/transitive packages) by pointer identity, collects each
 //!   package's precompiled `PackageInterface` bytes from `PackageObject::surface`,
-//!   and calls [`CompilerHooks::compile`] with a [`ScionCompileRequest`] to
+//!   and calls [`CompilerHooks::compile`] with a [`DynamicCompileRequest`] to
 //!   produce a relocatable [`Scion`] in a single pass.
 //! - `_finish` verifies mount pointer identity, calls
 //!   [`crate::graft::prepare_scion`] (allocating a [`bex2_heap_types::PackageArena`]
@@ -27,9 +27,9 @@ use std::{
 };
 
 use bex2_abi::{
-    OSWorker, ProgramDescriptor, ProgramInitFn, Scion, ScionCode, ScionCompileDiagnostic,
-    ScionCompileRequest, ScionCompileResponse, ScionDiagnosticSeverity, ScionMountedPackage,
-    rust_instance_to_value, value_as_raw_ptr, value_layout,
+    CompilerRequest, DiagnosticSeverity, DynamicCompileRequest, MacroRuns, MountedPackageNode,
+    OSWorker, ProgramDescriptor, ProgramInitFn, Scion, ScionCode, ScionCompileResponse,
+    UnitDiagnostic, rust_instance_to_value, value_as_raw_ptr, value_layout, write_out,
 };
 use bex2_heap_types::{
     Object, ObjectLayout, PackageKind, PackageObject, RustInstanceData, RustInstanceObject,
@@ -43,7 +43,7 @@ use crate::{
         baml_native_rt_set_async_fast_result, baml_native_rt_waker_clone,
         baml_native_rt_waker_drop, baml_native_rt_waker_wake,
     },
-    ops::{array_get, array_len, map_keys, map_values, read_str},
+    ops::{array_get, array_len, array_push, map_keys, map_values, read_str},
     reflect::{
         arg_at,
         package::{alloc_package_val, read_package_ptr},
@@ -51,11 +51,6 @@ use crate::{
     },
 };
 
-// ============================================================================
-// Reusable ID allocator (WASM safepoint site IDs) & function-table reuse
-// ============================================================================
-
-/// Reusable id range allocator for stackless WASM safepoint site IDs.
 #[derive(Debug, Default)]
 struct IdSpace {
     next: u32,
@@ -178,7 +173,6 @@ pub unsafe fn enable_for_host(
     Ok(())
 }
 
-/// Resets the WASM safepoint site ID allocator to start at `site_end.max(1)`.
 pub fn set_host_site_end(site_end: u32) {
     let mut s = lock(&SITE_IDS);
     s.generation = s.generation.wrapping_add(1);
@@ -287,8 +281,6 @@ impl Drop for WasmScionResource {
     }
 }
 
-/// Reserves WASM table slots and patches + registers the scion's encoded
-/// safepoint site table.
 fn reserve_wasm_scion_code(
     host: &Arc<dyn ModuleHost>,
     committed: &Arc<AtomicBool>,
@@ -400,11 +392,6 @@ fn reserve_wasm_scion_code(
     Ok((table_base, site_base, Box::new(res)))
 }
 
-// ============================================================================
-// Hooks & Diagnostics
-// ============================================================================
-
-/// Source range attached to a compiler diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileSpan {
     pub file: Option<String>,
@@ -412,7 +399,6 @@ pub struct CompileSpan {
     pub end: usize,
 }
 
-/// Styled byte range within a diagnostic headline, annotation label, or related info message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnosticHighlight {
     pub start: u32,
@@ -420,7 +406,6 @@ pub struct CompileDiagnosticHighlight {
     pub kind: String,
 }
 
-/// Primary or secondary source annotation on a [`CompileDiagnostic`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnosticAnnotation {
     pub span: CompileSpan,
@@ -429,7 +414,6 @@ pub struct CompileDiagnosticAnnotation {
     pub is_primary: bool,
 }
 
-/// Related source location attached to a [`CompileDiagnostic`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnosticRelatedInfo {
     pub span: CompileSpan,
@@ -438,7 +422,6 @@ pub struct CompileDiagnosticRelatedInfo {
     pub file_path: Option<String>,
 }
 
-/// One diagnostic of a compile (error, warning, or info).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnostic {
     pub code: String,
@@ -470,9 +453,9 @@ impl CompileDiagnostic {
     }
 }
 
-impl From<ScionCompileDiagnostic> for CompileDiagnostic {
-    fn from(d: ScionCompileDiagnostic) -> Self {
-        let map_highlight = |h: bex2_abi::ScionDiagnosticHighlight| CompileDiagnosticHighlight {
+impl From<UnitDiagnostic> for CompileDiagnostic {
+    fn from(d: UnitDiagnostic) -> Self {
+        let map_highlight = |h: bex2_abi::DiagnosticHighlight| CompileDiagnosticHighlight {
             start: h.start,
             end: h.end,
             kind: h.kind,
@@ -486,9 +469,9 @@ impl From<ScionCompileDiagnostic> for CompileDiagnostic {
             _ => None,
         };
         let severity = match d.severity {
-            ScionDiagnosticSeverity::Error => "error",
-            ScionDiagnosticSeverity::Warning => "warning",
-            ScionDiagnosticSeverity::Info => "info",
+            DiagnosticSeverity::Error => "error",
+            DiagnosticSeverity::Warning => "warning",
+            DiagnosticSeverity::Info => "info",
         };
         Self {
             code: d.code,
@@ -547,12 +530,11 @@ impl From<ScionCompileDiagnostic> for CompileDiagnostic {
 /// WebAssembly, prebuilt `libbaml_native_compiler.a` on Native).
 #[derive(Clone, Copy)]
 pub struct CompilerHooks {
-    pub compile: fn(&ScionCompileRequest) -> ScionCompileResponse,
+    pub compile: fn(&CompilerRequest) -> ScionCompileResponse,
 }
 
 static COMPILER: Mutex<Option<CompilerHooks>> = Mutex::new(None);
 
-/// Installs the dynamic scion compiler hook.
 pub fn set_compiler_hooks(hooks: CompilerHooks) {
     *lock(&COMPILER) = Some(hooks);
 }
@@ -564,13 +546,13 @@ pub use native_compiler_bridge::{NativeCompileFn, NativeFreeFn, baml_rt_register
 mod native_compiler_bridge {
     use std::sync::Mutex;
 
-    use bex2_abi::{ScionCompileDiagnostic, ScionCompileRequest, ScionCompileResponse};
+    use bex2_abi::{CompilerRequest, ScionCompileResponse, UnitDiagnostic};
 
     use super::{CompilerHooks, lock, set_compiler_hooks};
 
     /// C-ABI callback implemented by `libbaml_native_compiler.a`.
     ///
-    /// Receives a Borsh-encoded [`ScionCompileRequest`] at `(req_ptr, req_len)`
+    /// Receives a Borsh-encoded [`CompilerRequest`] at `(req_ptr, req_len)`
     /// and writes an owned Borsh-encoded [`ScionCompileResponse`] buffer pointer
     /// and length into `(*out_ptr, *out_len)`. Returns `0` on success.
     pub type NativeCompileFn = unsafe extern "C" fn(
@@ -580,7 +562,6 @@ mod native_compiler_bridge {
         out_len: *mut usize,
     ) -> i32;
 
-    /// C-ABI callback freeing a buffer returned by [`NativeCompileFn`].
     pub type NativeFreeFn = unsafe extern "C" fn(ptr: *mut u8, len: usize);
 
     #[derive(Clone, Copy)]
@@ -592,10 +573,10 @@ mod native_compiler_bridge {
     static NATIVE_FNS: Mutex<Option<NativeCompilerFns>> = Mutex::new(None);
 
     fn bridge_err(code: &str, message: impl Into<String>) -> ScionCompileResponse {
-        ScionCompileResponse::Err(vec![ScionCompileDiagnostic::error(code, message)])
+        ScionCompileResponse::Err(vec![UnitDiagnostic::error(code, message)])
     }
 
-    fn invoke_native_compiler(req: &ScionCompileRequest) -> ScionCompileResponse {
+    fn invoke_native_compiler(req: &CompilerRequest) -> ScionCompileResponse {
         let Some(fns) = *lock(&NATIVE_FNS) else {
             return bridge_err(
                 "E_NO_COMPILER",
@@ -660,12 +641,9 @@ mod native_compiler_bridge {
     }
 }
 
-/// Completion of [`ModuleHost::instantiate_scion`].
 pub type InstantiateDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
-/// Instantiates relocatable WASM scion modules against the running program.
 pub trait ModuleHost: Send + Sync {
-    /// Grows `__indirect_function_table` by `n` slots and returns the first new slot.
     fn grow_table(&self, n: u32) -> Result<u32, String>;
     /// Instantiates `wasm_bytes` with the four immutable base globals
     /// `(__baml_ro_base, __baml_data_base, __baml_table_base, __baml_site_base)`
@@ -682,12 +660,6 @@ pub trait ModuleHost: Send + Sync {
 }
 
 static MODULE_HOST: Mutex<Option<Arc<dyn ModuleHost>>> = Mutex::new(None);
-
-/// Installs the WASM module host (on wasm32, `wasm_host::WasmModuleHost` is
-/// installed automatically on first use).
-pub fn set_module_host(host: Arc<dyn ModuleHost>) {
-    *lock(&MODULE_HOST) = Some(host);
-}
 
 fn module_host() -> Option<Arc<dyn ModuleHost>> {
     let mut guard = lock(&MODULE_HOST);
@@ -720,14 +692,11 @@ mod host_platform {
     }
 }
 
-// ============================================================================
-// CompileArtifact payload
-// ============================================================================
-
-/// The payload of a `reflect.CompileArtifact`: the compiled [`Scion`] and the
-/// exact live `PackageObject` mount pins it was compiled against.
 struct Artifact {
     scion: Scion,
+    /// The macros to run before the package can be compiled: the name of the
+    /// program, which is `scion`, and its argument.
+    macro_step: Option<[String; 2]>,
     mounts: Vec<(String, ThinPtr<PackageObject>)>,
 }
 
@@ -745,6 +714,8 @@ impl ArtifactVTable {
         type_id: TypeId::of::<Option<Artifact>>,
         drop_fn: Self::drop_box,
         clone_fn: None,
+        eq_fn: None,
+        hash_fn: None,
         share_fn: None,
         traced: None,
         drops_user_code: false,
@@ -761,7 +732,7 @@ fn alloc_artifact(w: &mut OSWorker, artifact: Artifact) -> Value {
     unsafe { rust_instance_to_value(ri) }
 }
 
-fn take_artifact(val: Value) -> Option<Artifact> {
+fn artifact_of(val: Value) -> Option<NonNull<Option<Artifact>>> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::RustInstance) {
         return None;
     }
@@ -772,15 +743,14 @@ fn take_artifact(val: Value) -> Option<Artifact> {
     if (vtable.type_id)() != TypeId::of::<Option<Artifact>>() || payload.data().is_null() {
         return None;
     }
-    unsafe { (*payload.data().cast::<Option<Artifact>>()).take() }
+    NonNull::new(payload.data().cast())
 }
 
-// ============================================================================
-// Argument decoding
-// ============================================================================
+fn take_artifact(val: Value) -> Option<Artifact> {
+    // SAFETY: `val` is live, and nothing else uses its payload during the call.
+    unsafe { artifact_of(val)?.as_mut() }.take()
+}
 
-/// Reads `map<string, string>` into pairs; `None` (with a panic set) on a
-/// malformed map.
 fn read_string_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, String)>> {
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -807,7 +777,6 @@ fn read_string_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, String)>
     Some(out)
 }
 
-/// Reads `map<string, Package>` into pairs of `(alias, ThinPtr<PackageObject>)`.
 fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr<PackageObject>)>> {
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -854,32 +823,27 @@ fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr
     Some(out)
 }
 
-// ============================================================================
-// `_compile`
-// ============================================================================
-
-/// `reflect.Package._compile(files, packages) -> CompileArtifact throws
-/// reflect.errors.CompilationError`. Completes synchronously.
+/// `reflect.Package._compile(files, packages, answers) -> CompileArtifact
+/// throws reflect.errors.CompilationError`. Completes synchronously.
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile")]
 pub unsafe extern "C" fn reflect_package_compile(
     worker: *mut OSWorker,
     argv: *const Value,
 ) -> *mut c_void {
     let w = unsafe { &mut *worker };
-    let files_val = unsafe { arg_at(argv, 0) };
-    let packages_val = unsafe { arg_at(argv, 1) };
     let mark = w.root_mark();
-    let r_packages = w.push_root(packages_val);
-    let Some(files) = read_string_map(w, files_val) else {
-        w.pop_roots_to(mark);
-        return ptr::null_mut();
-    };
-    let packages_val = w.get_root(r_packages);
+    // Reading one can move the others.
+    let [files, packages, answers] = [0, 1, 2].map(|at| w.push_root(unsafe { arg_at(argv, at) }));
+    let input = read_string_map(w, w.get_root(files)).and_then(|files| {
+        let answers = read_string_map(w, w.get_root(answers))?;
+        let mounts = read_package_map(w, w.get_root(packages))?;
+        Some((files, MacroRuns { answers }, mounts))
+    });
     w.pop_roots_to(mark);
-    let Some(mounts) = read_package_map(w, packages_val) else {
+    let Some((files, macros, mounts)) = input else {
         return ptr::null_mut();
     };
-    match compile_job(w, files, mounts) {
+    match compile_job(w, files, mounts, macros) {
         Ok(artifact) => {
             let val = alloc_artifact(w, artifact);
             unsafe { baml_native_rt_set_async_fast_result(worker, &raw const val) }
@@ -896,8 +860,8 @@ fn pkg_ptr_id(pkg: ThinPtr<PackageObject>) -> u64 {
 }
 
 struct CompileCall {
-    compile: fn(&ScionCompileRequest) -> ScionCompileResponse,
-    request: *const ScionCompileRequest,
+    compile: fn(&CompilerRequest) -> ScionCompileResponse,
+    request: *const CompilerRequest,
     response: Option<ScionCompileResponse>,
 }
 
@@ -913,7 +877,7 @@ unsafe extern "C" fn run_compile_on_thread_stack(data: *mut c_void) {
                 .map(|s| (*s).to_owned())
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "runtime compiler panicked".to_owned());
-            let mut diag = bex2_abi::ScionCompileDiagnostic::error("E_RUNTIME_COMPILER_PANIC", msg);
+            let mut diag = bex2_abi::UnitDiagnostic::error("E_RUNTIME_COMPILER_PANIC", msg);
             diag.phase = Some("compile".to_owned());
             ScionCompileResponse::Err(vec![diag])
         }
@@ -925,6 +889,7 @@ fn compile_job(
     w: &mut OSWorker,
     files: Vec<(String, String)>,
     mounts: Vec<(String, ThinPtr<PackageObject>)>,
+    macros: MacroRuns,
 ) -> Result<Artifact, Vec<CompileDiagnostic>> {
     let unavailable = |what: &str| {
         vec![CompileDiagnostic::error(
@@ -935,8 +900,6 @@ fn compile_job(
     let hooks = (*lock(&COMPILER)).ok_or_else(|| unavailable("no compiler is installed"))?;
     let program = program_of(w).ok_or_else(|| unavailable("no program is registered"))?;
 
-    // Collect all live stdlib language packages + transitive closure of direct mounts
-    // by exact `PackageObject` pointer identity.
     let mut visited: HashSet<u64> = HashSet::new();
     let mut queue: VecDeque<ThinPtr<PackageObject>> = VecDeque::new();
     let enqueue = |pkg: ThinPtr<PackageObject>,
@@ -956,7 +919,7 @@ fn compile_job(
         enqueue(*pkg, &mut visited, &mut queue);
     }
 
-    let mut nodes: Vec<ScionMountedPackage> = Vec::new();
+    let mut nodes: Vec<MountedPackageNode> = Vec::new();
     while let Some(pkg_ptr) = queue.pop_front() {
         let pkg = unsafe { pkg_ptr.as_ref() };
         let id = pkg_ptr_id(pkg_ptr);
@@ -985,7 +948,7 @@ fn compile_job(
             }
         }
 
-        nodes.push(ScionMountedPackage {
+        nodes.push(MountedPackageNode {
             id,
             name,
             lang_name,
@@ -999,20 +962,45 @@ fn compile_job(
         .map(|(alias, pkg)| (alias.clone(), pkg_ptr_id(*pkg)))
         .collect();
 
-    let request = ScionCompileRequest {
+    let request = CompilerRequest::Compile(DynamicCompileRequest {
         package_name: "user".to_owned(),
         files,
         nodes,
         direct_mounts,
+        macros,
+    });
+    let (scion, macro_step) = match ask_compiler(w, hooks, &request) {
+        ScionCompileResponse::Ok(scion) => (*scion, None),
+        ScionCompileResponse::Macros(step) => (*step.package, Some([step.program, step.requests])),
+        ScionCompileResponse::Err(diags) => {
+            return Err(diags.into_iter().map(Into::into).collect());
+        }
+        ScionCompileResponse::Tree(_) => {
+            return Err(vec![CompileDiagnostic::error(
+                "E_COMPILER_DECODE",
+                "the compiler answered another question",
+            )]);
+        }
     };
+    Ok(Artifact {
+        scion,
+        macro_step,
+        mounts,
+    })
+}
 
+fn ask_compiler(
+    w: &mut OSWorker,
+    hooks: CompilerHooks,
+    request: &CompilerRequest,
+) -> ScionCompileResponse {
     // Compilation touches no GC heap values; enter `IN_NATIVE` so peer workers
     // can run STW GC freely, and switch onto the worker's 8 MiB thread/scheduler
-    // stack so deep compiler recursion cannot overflow the 256 KiB task stack.
+    // stack so deep compiler recursion cannot overflow the smaller task stack.
     let worker_ptr: *mut OSWorker = ptr::from_mut(w);
     let mut call = CompileCall {
         compile: hooks.compile,
-        request: &raw const request,
+        request: ptr::from_ref(request),
         response: None,
     };
     w.in_native(|| {
@@ -1027,21 +1015,69 @@ fn compile_job(
             );
         }
     });
-    match call
-        .response
+    call.response
         .expect("run_compile_on_thread_stack populates response")
-    {
-        ScionCompileResponse::Ok(scion) => Ok(Artifact {
-            scion: *scion,
-            mounts,
-        }),
-        ScionCompileResponse::Err(diags) => Err(diags.into_iter().map(Into::into).collect()),
-    }
 }
 
-// ============================================================================
-// `_finish`
-// ============================================================================
+/// `reflect.Package._macro_step(artifact) -> string[]? throws never`.
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_13__umacro_ustep")]
+pub unsafe extern "C" fn reflect_package_macro_step(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    // SAFETY: the argument is live, and nothing else uses its payload during the call.
+    let step = artifact_of(unsafe { arg_at(argv, 0) })
+        .and_then(|artifact| unsafe { artifact.as_ref() }.as_ref()?.macro_step.clone());
+    let value = step.map_or(Value::NULL, |step| {
+        let mark = w.root_mark();
+        let array = w.alloc_array_val(step.len(), w.sentinels().string_type);
+        let r_array = w.push_root(array);
+        for text in step {
+            let text = w.alloc_string_val(&text);
+            unsafe { array_push(w, w.get_root(r_array), text) };
+        }
+        let array = w.get_root(r_array);
+        w.pop_roots_to(mark);
+        array
+    });
+    unsafe { write_out(out, value) };
+}
+
+/// `ast._reply(message) -> string? throws never`. Completes synchronously.
+#[unsafe(export_name = "__baml_rust_F_3_ast_0_7__ureply")]
+pub unsafe extern "C" fn ast_reply(worker: *mut OSWorker, argv: *const Value) -> *mut c_void {
+    let w = unsafe { &mut *worker };
+    let message = unsafe { read_str(arg_at(argv, 0)) }
+        .unwrap_or_default()
+        .to_owned();
+    #[cfg(not(target_family = "wasm"))]
+    let mut reply = crate::macro_pipe::reply(&message);
+    #[cfg(target_family = "wasm")]
+    let mut reply = None;
+    // The compiler of this program answers only questions about code.
+    let question = message.strip_prefix("parse ").map(str::to_owned);
+    let hooks = *lock(&COMPILER);
+    if reply.is_none()
+        && let Some((question, hooks)) = question.zip(hooks)
+    {
+        match ask_compiler(w, hooks, &CompilerRequest::Tree(question)) {
+            ScionCompileResponse::Tree(answer) => reply = Some(answer),
+            // A web page can leave the compiler out.
+            ScionCompileResponse::Err(errors)
+                if errors
+                    .iter()
+                    .any(|error| error.code == "E_RUNTIME_COMPILER_UNAVAILABLE") => {}
+            _ => {
+                throw_user_panic(w, "ast: the compiler failed to read the code");
+                return ptr::null_mut();
+            }
+        }
+    }
+    let value = reply.map_or(Value::NULL, |reply| w.alloc_string_val(&reply));
+    unsafe { baml_native_rt_set_async_fast_result(worker, &raw const value) }
+}
 
 use init_driver::{InitCleanup, InitId, spawn_init, take_init_outcome};
 
@@ -1112,7 +1148,6 @@ struct FinishOp {
     package_id: u32,
 }
 
-/// `reflect.Package._finish(artifact, packages) -> Package throws unknown`.
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_8__ufinish")]
 pub unsafe extern "C" fn reflect_package_finish(
     worker: *mut OSWorker,
@@ -1494,9 +1529,7 @@ unsafe extern "C" fn finish_poll(
             Phase::Done => {
                 let pkg = op.package.expect("a finished load has a package");
                 let val = alloc_package_val(w, pkg);
-                if !out.is_null() {
-                    unsafe { *out = val };
-                }
+                unsafe { write_out(out, val) };
                 return NATIVE_ASYNC_DONE;
             }
         }
@@ -1706,10 +1739,6 @@ mod init_driver {
     }
 }
 
-// ============================================================================
-// Wasm module host
-// ============================================================================
-
 /// Operation ids of instantiations the runtime starts. They are at or above
 /// `0x8000_0000`, the range `baml_native_rt::host` routes to the foreign
 /// completion handler.
@@ -1718,8 +1747,6 @@ pub const FOREIGN_OP_BASE: u32 = 0x8000_0000;
 static PENDING: Mutex<Vec<(u32, InstantiateDone)>> = Mutex::new(Vec::new());
 static NEXT_OP: Mutex<u32> = Mutex::new(FOREIGN_OP_BASE);
 
-/// Registers a completion callback for an instantiation and returns its
-/// operation id; [`complete_foreign`] with that id runs it.
 pub fn start_foreign_op(done: InstantiateDone) -> u32 {
     let mut next = lock(&NEXT_OP);
     let op = *next;
@@ -1758,7 +1785,6 @@ pub unsafe fn complete_foreign(op: u32, status: u32, data: &[u8]) {
 
 #[cfg(target_family = "wasm")]
 pub mod wasm_host {
-    //! The [`ModuleHost`] of the wasm runtime.
 
     use super::{InstantiateDone, ModuleHost, start_foreign_op};
 
@@ -1781,7 +1807,6 @@ pub mod wasm_host {
         fn table_grow(delta: u32) -> i32;
     }
 
-    /// Instantiates relocatable WASM scions through the `baml_host` imports.
     pub struct WasmModuleHost;
 
     impl ModuleHost for WasmModuleHost {
@@ -1829,12 +1854,10 @@ mod identity_reclaim_tests {
         let b = space.alloc(2).unwrap();
         let c = space.alloc(4).unwrap();
         assert_eq!((a, b, c), (10, 13, 15));
-        // Release middle and tail; tail shrinks `next`, middle is reused cleanly.
         space.release(b, 2);
         space.release(c, 4);
         assert_eq!(space.next, 13);
         assert!(space.free.is_empty());
-        // Release head while keeping a later live range.
         let d = space.alloc(5).unwrap();
         assert_eq!(d, 13);
         space.release(a, 3);

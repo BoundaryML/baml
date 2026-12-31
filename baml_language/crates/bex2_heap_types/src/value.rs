@@ -21,7 +21,6 @@ pub struct Value {
     // payload: every byte of a value is then initialized, which reading it as
     // two words requires.
     payload: u64,
-    // Marks `Value` as `!Send + !Sync` with zero layout impact (still 16B, align 16).
     _not_send: PhantomData<*mut ()>,
 }
 const _: () = assert!(::core::mem::size_of::<Value>() == 16);
@@ -136,25 +135,21 @@ impl Value {
         self.header.type_tag == TruncatedTypeTag::OMITTED
     }
 
-    /// `None` if this is not a `bool`.
     #[inline]
     pub fn as_boolean(self) -> Option<bool> {
         (self.header.type_tag == TruncatedTypeTag::BOOL).then_some(self.payload != 0)
     }
 
-    /// `None` if this is not an `int`.
     #[inline]
     pub fn as_int(self) -> Option<i64> {
         (self.header.type_tag == TruncatedTypeTag::INT).then_some(self.payload.cast_signed())
     }
 
-    /// `None` if this is not a `float`.
     #[inline]
     pub fn as_float(self) -> Option<f64> {
         (self.header.type_tag == TruncatedTypeTag::FLOAT).then_some(f64::from_bits(self.payload))
     }
 
-    /// The object this value points at, or `None` if it is an immediate.
     #[inline]
     #[expect(unsafe_code)]
     pub fn as_ptr(self) -> Option<ThinPtr<Object>> {
@@ -184,8 +179,6 @@ impl Value {
         }
     }
 
-    /// The header word of a slot that a worker holds: only the
-    /// [`BUSY`](ValueHeaderFlags::BUSY) flag.
     pub(crate) const BUSY_WORD: u64 = {
         let mut header = [0; 8];
         header[::core::mem::offset_of!(ValueHeader, flags)] = ValueHeaderFlags::BUSY.bits();
@@ -205,7 +198,6 @@ impl Value {
         }
     }
 
-    /// The header word, then the payload word.
     #[inline]
     #[expect(unsafe_code)]
     pub const fn to_words(self) -> [u64; 2] {
@@ -263,13 +255,10 @@ const _: () = {
         let () = Check::<Value>::ASSERT_NOT_SEND;
         let () = Check::<Value>::ASSERT_NOT_SYNC;
     }
-    // Directly exercise ambiguity: `<Value>::IS_NOT_SEND` is unambiguous iff
-    // `Value: !Send` (otherwise both `NotSend` and `IsSend` match!).
     const _: bool = <Value>::IS_NOT_SEND;
     const _: bool = <Value>::IS_NOT_SYNC;
 };
 
-// Rust tests: the words of a value cannot be observed from BAML.
 #[cfg(test)]
 mod tests {
     use std::ptr::NonNull;
@@ -293,7 +282,6 @@ mod tests {
 
     #[test]
     fn every_byte_of_a_value_is_written_whatever_it_holds() {
-        // Under Miri each of these fails on a byte left uninitialized.
         assert_eq!(Value::null().to_words(), [0, 0]);
         assert_eq!(Value::boolean(true).to_words()[1], 1);
         assert_eq!(Value::int(-1).to_words()[1], u64::MAX);

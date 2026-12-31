@@ -7,7 +7,7 @@ on:
       - ".github/actions/setup-node2/**"
       - ".github/workflows/typescript2.yml"
   push:
-    branches: [main, canary]
+    branches: [main]
     paths:
       - "typescript2/**"
       - ".github/actions/setup-node2/**"
@@ -24,29 +24,38 @@ permissions:
   contents: read
 
 jobs:
+  beps-convex-guards:
+    name: BEPs Convex guards
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: ./.github/actions/setup-node2
+
+      - name: Check that public Convex functions need the server secret
+        run: |
+          node --test scripts/check-convex-guards.test.mjs
+          node scripts/check-convex-guards.mjs
+        working-directory: typescript2/app-beps
+
   biome:
     name: Biome
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@v1
+        uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node.js
         uses: ./.github/actions/setup-node2
 
-      - name: Run Biome on changed files
-        env:
-          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          base="${PR_BASE_SHA:-${MERGE_GROUP_BASE_SHA:-$PUSH_BEFORE_SHA}}"
-          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
-            base=HEAD^
-          fi
-          pnpm format:ci --since="$base" --reporter=github
+      - name: Run Biome
+        run: pnpm format:ci --reporter=github
         working-directory: typescript2

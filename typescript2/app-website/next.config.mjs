@@ -4,19 +4,11 @@ import path, { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withBaml } from '@boundaryml/baml-nextjs-plugin';
 
-/**
- * Define __dirname for ES modules
- */
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   eslint: { ignoreDuringBuilds: true },
-  // Trace root stays at __dirname (app-website/) — the only value that builds
-  // on Vercel. NFT drops some lazily-required Next runtime files from this
-  // monorepo, which 500s force-dynamic routes; rather than chase those files,
-  // pages that would be force-dynamic are kept STATIC and fetch their data
-  // client-side through an edge rewrite (see rewrites()).
   reactStrictMode: true,
   typescript: { ignoreBuildErrors: true },
   // The CLI deploy uploads from the monorepo root (baml/), one level above
@@ -68,7 +60,6 @@ const nextConfig = {
         destination: '/blog/teaching-agents-to-write-maintainable-code',
         permanent: true,
       },
-      // `/` is the Boundary homepage, and the old BAML landing links fold into it.
       {
         source: '/explore',
         destination: '/',
@@ -90,17 +81,10 @@ const nextConfig = {
         permanent: true,
       },
       {
-        source: '/playground',
-        destination: 'https://promptfiddle.com/',
-        permanent: false,
-      },
-      {
         source: '/chat',
         destination: 'https://dashboard.boundaryml.com/chat',
         permanent: true,
       },
-      // The short link for the AI Engineer Sydney 2026 question board. Temporary, so /ask can be
-      // pointed at the next event's board.
       {
         source: '/ask',
         destination: '/aiesyd26/ask',
@@ -116,15 +100,14 @@ const nextConfig = {
       {
         source: '/telemetry',
         destination:
-          'https://github.com/BoundaryML/baml/blob/canary/TELEMETRY.md',
+          'https://github.com/BoundaryML/baml/blob/main/TELEMETRY.md',
         permanent: false,
       },
       {
         source: '/jobs',
-        destination: 'https://github.com/BoundaryML/baml/tree/canary/jobs',
+        destination: 'https://github.com/BoundaryML/baml/tree/main/jobs',
         permanent: false,
       },
-      // Retired pages fold into their live successors.
       {
         source: '/thesis',
         destination: '/',
@@ -150,7 +133,6 @@ const nextConfig = {
         destination: '/',
         permanent: true,
       },
-      // /bamlcode and its problem pages, removed.
       {
         source: '/bamlcode/:path*',
         destination: '/',
@@ -236,35 +218,19 @@ const nextConfig = {
     webpackMemoryOptimizations: true,
     optimizeCss: false,
     mdxRs: false,
-    // Forward browser logs to the terminal for easier debugging
     browserDebugInfoInTerminal: true,
 
-    // cacheLife: true,
-    // cacheComponents: true,
-    // Activate new client-side router improvements
-    // clientSegmentCache: true, // will be renamed to cacheComponents in Next.js 16
-
-    // Explore route composition and segment overrides via DevTools
     devtoolSegmentExplorer: true,
-    // Enable new caching and pre-rendering behavior
 
     // Disabled: with this on, the deployed Next server runtime requires
     // next/dist/compiled/source-map dynamically, which Vercel's function
     // tracing does not bundle; every serverless function then crashes with
     // MODULE_NOT_FOUND (incl. /api/og). Re-enable only with a verified fix.
     enablePrerenderSourceMaps: false,
-    // Enable support for `global-not-found`, which allows you to more easily define a global 404 page.
     globalNotFound: true,
     scrollRestoration: true,
-    // turbopackPersistentCaching: true,
-    // useCache: true,
   },
-  transpilePackages: [
-    'unist-util-visit',
-    'mdast',
-    '@b/pkg-playground',
-    '@b/pkg-proto',
-  ],
+  transpilePackages: ['unist-util-visit', 'mdast'],
   serverExternalPackages: ['shiki', '@boundaryml/baml'],
 
   webpack: (config, { dev, webpack, nextRuntime }) => {
@@ -280,7 +246,6 @@ const nextConfig = {
       ],
     });
 
-    // Updated JSONL loader configuration
     config.module.rules.push({
       test: /\.jsonl$/,
       use: [
@@ -304,10 +269,10 @@ const nextConfig = {
       );
     }
 
-    // These experiments are for the WASM playground in the client/server
-    // bundles. Do NOT apply them to the Edge runtime — overriding Next's stock
-    // Edge experiments (notably `layers`) produces a middleware bundle that
-    // fails to initialize on Vercel Edge (MIDDLEWARE_INVOCATION_FAILED).
+    // These experiments are needed for @gloo-ai/baml-schema-wasm-web in the
+    // client/server bundles. Do NOT apply them to the Edge runtime — overriding
+    // Next's stock Edge experiments (notably `layers`) produces a middleware
+    // bundle that fails to initialize on Vercel Edge (MIDDLEWARE_INVOCATION_FAILED).
     if (nextRuntime !== 'edge') {
       config.experiments = {
         ...config.experiments,
@@ -330,16 +295,5 @@ const nextConfig = {
 };
 
 const configWithPlugins = withBaml()(nextConfig);
-
-// NOTE: This does not work, i'm not sure why:
-// Error 2025-08-13T17:56:39.953052Z ERROR posthog_cli: msg="Oops! While creating release\n\nCaused by:\n    Failed to create release: "
-// Error running PostHog sourcemap plugin: Command failed with code 1
-// https://vercel.com/baml/site/KoXbpd8GYmmEoyfRKPzCoPP4zTfP
-// PostHog build wrapper is parked; re-import withPostHogConfig from
-// '@posthog/nextjs-config' when re-enabling.
-// const configWithPosthog = withPostHogConfig(configWithPlugins, {
-//   envId: process.env.POSTHOG_ENV_ID, // Environment ID
-//   personalApiKey: process.env.POSTHOG_PERSONAL_API_KEY, // Personal API Key
-// });
 
 export default configWithPlugins;

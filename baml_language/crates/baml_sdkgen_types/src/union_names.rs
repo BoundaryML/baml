@@ -32,20 +32,14 @@ use sha2::{Digest, Sha256};
 
 use crate::{Freshness, Name, Symbol, SymbolPool, Ty, namespace_segments};
 
-/// Up to this many members, a union's name lists every component.
 pub const MAX_NAMED_MEMBERS: usize = 5;
-/// A longer union's name lists this many components, then `Or<N>More`.
 pub const NAMED_MEMBERS_OF_A_LONG_UNION: usize = 3;
-/// A string literal whose name would be longer than this is hashed.
 const MAX_LITERAL_NAME_LEN: usize = 30;
 
-/// A name or a component as words, each written as it starts a word in
-/// `PascalCase` (`["String", "To", "Int", "Map"]`, `["Int", "Neg", "1"]`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Words(pub Vec<String>);
 
 impl Words {
-    /// The words in `PascalCase`: the form Go and Rust give a type.
     pub fn pascal(&self) -> String {
         self.0.iter().map(|word| capitalize(word)).collect()
     }
@@ -65,36 +59,20 @@ impl std::fmt::Display for Words {
     }
 }
 
-/// One member of a flat union.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnionMember {
-    /// The member as written at its first occurrence (aliases at the top
-    /// level of the union already spliced; inside the member kept as
-    /// written).
     pub ty: Ty,
-    /// The member with every non-recursive alias expanded, nested unions
-    /// flattened and sorted, and literals normalized: two members are the
-    /// same member exactly when these are equal.
     pub canonical: Ty,
-    /// The member's component in this union's name (rule 3), told apart
-    /// from the other members' components (two components that print the
-    /// same in `PascalCase` collide).
     pub component: Words,
 }
 
-/// A union as rule 1 sees it: its flat members, sorted by component.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnionShape {
     pub members: Vec<UnionMember>,
-    /// Whether `null` was a member: the type is then an optional of the
-    /// union of the other members.
     pub nullable: bool,
 }
 
 impl UnionShape {
-    /// The identity of the union: equal for two unions exactly when they
-    /// are the same BAML type (whatever order and aliases they were written
-    /// with). `null` is not part of it.
     pub fn key(&self) -> String {
         self.members
             .iter()
@@ -106,14 +84,11 @@ impl UnionShape {
             .join("|")
     }
 
-    /// The name by rules 2 and 4, before a scope tells apart two unions
-    /// that get the same one ([`name_unions`]).
     pub fn name(&self) -> Words {
         let components: Vec<&Words> = self.members.iter().map(|m| &m.component).collect();
         join_components(&components)
     }
 
-    /// Every component in full, the order [`name_unions`] breaks ties by.
     pub fn full_name(&self) -> String {
         self.members
             .iter()
@@ -123,13 +98,7 @@ impl UnionShape {
     }
 }
 
-/// The names for the unions of one scope (a package or module), in the
-/// order given: the same union always gets the same name; two different
-/// unions that would get the same name are told apart by a numeric suffix
-/// (`2`, `3`, ...) on the later ones in the order of their full component
-/// lists (rule 4).
 pub fn name_unions(shapes: &[UnionShape]) -> Vec<Words> {
-    // Distinct unions, by key, in the order of their full component lists.
     let mut distinct: BTreeMap<String, &UnionShape> = BTreeMap::new();
     for shape in shapes {
         distinct.entry(shape.key()).or_insert(shape);
@@ -155,7 +124,6 @@ pub fn name_unions(shapes: &[UnionShape]) -> Vec<Words> {
         .collect()
 }
 
-/// Rules 1 to 3 over one symbol pool.
 pub struct UnionNamer<'p> {
     pool: &'p SymbolPool,
 }
@@ -165,20 +133,14 @@ impl<'p> UnionNamer<'p> {
         Self { pool }
     }
 
-    /// The symbol pool the names come from.
     pub fn pool(&self) -> &'p SymbolPool {
         self.pool
     }
 
-    /// Whether `name` is a recursive alias (one whose body reaches itself).
-    /// Its references are never expanded: such an alias is a type of its
-    /// own, named by the alias.
     pub fn is_recursive_alias(&self, name: &Name) -> bool {
         matches!(self.pool.get(name), Some(Symbol::TypeAlias(alias)) if alias.recursive)
     }
 
-    /// The flat union `ty` denotes (rule 1), with each member's component
-    /// (rule 3). A type that is not a union is a union of one member.
     pub fn shape(&self, ty: &Ty) -> UnionShape {
         let mut written = Vec::new();
         let mut nullable = false;
@@ -230,9 +192,6 @@ impl<'p> UnionNamer<'p> {
         order
     }
 
-    /// The component of one type on its own (rule 3), as it appears inside
-    /// another component or when the type is a union member with no other
-    /// member to be told apart from.
     pub fn component(&self, ty: &Ty) -> Words {
         component(&self.canonical(ty), 0, LiteralForm::First, self)
     }
@@ -275,8 +234,6 @@ impl<'p> UnionNamer<'p> {
         }
     }
 
-    /// `ty` with every non-recursive alias expanded, nested unions spliced,
-    /// deduplicated and sorted, and literals normalized.
     pub fn canonical(&self, ty: &Ty) -> Ty {
         match ty {
             Ty::Union(_) => {
@@ -306,52 +263,12 @@ impl<'p> UnionNamer<'p> {
                 _ => ty.clone(),
             },
             Ty::Literal(value, _) => Ty::Literal(value.clone(), Freshness::Regular),
-            Ty::List(inner) => Ty::List(Box::new(self.canonical(inner))),
-            Ty::Map { key, value } => Ty::Map {
-                key: Box::new(self.canonical(key)),
-                value: Box::new(self.canonical(value)),
-            },
-            Ty::Tuple(items) => Ty::Tuple(items.iter().map(|t| self.canonical(t)).collect()),
-            Ty::Class(name, args) => Ty::Class(
-                name.clone(),
-                args.iter().map(|t| self.canonical(t)).collect(),
-            ),
-            Ty::Interface(name, generics, assoc) => Ty::Interface(
-                name.clone(),
-                generics.iter().map(|t| self.canonical(t)).collect(),
-                assoc
-                    .iter()
-                    .map(|(k, t)| (k.clone(), self.canonical(t)))
-                    .collect(),
-            ),
-            Ty::Future(value, error) => Ty::Future(
-                Box::new(self.canonical(value)),
-                Box::new(self.canonical(error)),
-            ),
-            Ty::Function {
-                params,
-                ret,
-                throws,
-            } => Ty::Function {
-                params: params
-                    .iter()
-                    .map(|p| {
-                        let mut p = p.clone();
-                        p.ty = self.canonical(&p.ty);
-                        p
-                    })
-                    .collect(),
-                ret: Box::new(self.canonical(ret)),
-                throws: Box::new(self.canonical(throws)),
-            },
-            _ => ty.clone(),
+            // Carried as written: aliases inside it are not expanded.
+            Ty::AssociatedTypeProjection { .. } => ty.clone(),
+            _ => ty.map_children(&mut |child| self.canonical(child)),
         }
     }
 
-    /// The components of a union's members, told apart (rule 3): a literal
-    /// that collides moves to its next form (bare value, then with its
-    /// kind, then a hash); a nominal name that collides gets one more
-    /// namespace segment at a time; what still collides is numbered.
     fn components(&self, members: &[Ty]) -> Vec<Words> {
         let mut forms = vec![LiteralForm::First; members.len()];
         let mut depths = vec![0usize; members.len()];
@@ -361,7 +278,6 @@ impl<'p> UnionNamer<'p> {
                 .zip(forms.iter().zip(&depths))
                 .map(|(member, (form, depth))| component(member, *depth, *form, self))
                 .collect();
-            // Two components collide when they print the same.
             let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
             for (index, name) in names.iter().enumerate() {
                 by_name.entry(name.pascal()).or_default().push(index);
@@ -417,19 +333,14 @@ impl<'p> UnionNamer<'p> {
     }
 }
 
-/// Which spelling of a literal a component uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LiteralForm {
-    /// The literal's first valid form (for a non-literal, the only one).
     First,
-    /// With its kind (`String1`, `BoolTrue`).
     Kind,
-    /// A hash of the value (`String3f9a01c2`).
     Hash,
 }
 
 impl LiteralForm {
-    /// The next form for `ty` after this one, if it has one.
     fn next(self, ty: &Ty) -> Option<LiteralForm> {
         let Ty::Literal(value, _) = ty else {
             return None;
@@ -444,7 +355,6 @@ impl LiteralForm {
     }
 }
 
-/// How many namespace segments a component of `ty` can be qualified with.
 fn namespace_depth(ty: &Ty) -> usize {
     let mut depth = 0;
     crate::visit_type(ty, &mut |t| {
@@ -460,8 +370,6 @@ fn namespace_depth(ty: &Ty) -> usize {
     depth
 }
 
-/// A nominal name with its innermost `qualify` namespace segments, each
-/// segment as `PascalCase` words (`a_b` is `A`, `B`; `_` is no word).
 fn nominal(name: &Name, qualify: usize) -> Words {
     let segments = namespace_segments(name);
     let mut words = Words::default();
@@ -476,7 +384,6 @@ fn nominal(name: &Name, qualify: usize) -> Words {
     words
 }
 
-/// The component of a canonical type (rule 3).
 fn component(ty: &Ty, qualify: usize, form: LiteralForm, namer: &UnionNamer<'_>) -> Words {
     let part = |t: &Ty| component(t, qualify, LiteralForm::First, namer);
     let mut words = Words::default();
@@ -530,7 +437,6 @@ fn component(ty: &Ty, qualify: usize, form: LiteralForm, namer: &UnionNamer<'_>)
             words.push("Tuple");
         }
         Ty::Union(items) => {
-            // A canonical nested union: an optional, or a union of its own.
             let non_null: Vec<Ty> = items
                 .iter()
                 .filter(|t| !matches!(t, Ty::Null))
@@ -563,7 +469,6 @@ fn component(ty: &Ty, qualify: usize, form: LiteralForm, namer: &UnionNamer<'_>)
     words
 }
 
-/// Components joined by rule 2, capped by rule 4.
 fn join_components(components: &[&Words]) -> Words {
     let mut name = Words::default();
     let shown = if components.len() > MAX_NAMED_MEMBERS {
@@ -585,8 +490,6 @@ fn join_components(components: &[&Words]) -> Words {
     name
 }
 
-/// A literal's component in `form`, falling back to the next form when
-/// this one does not exist for the value.
 fn literal_words(value: &Literal, form: LiteralForm) -> Words {
     match form {
         LiteralForm::First => literal_bare_words(value)
@@ -597,8 +500,6 @@ fn literal_words(value: &Literal, form: LiteralForm) -> Words {
     }
 }
 
-/// The bare value as a name, when it is one: a string made of ASCII words
-/// that starts with a letter, or a bool. Numbers are never bare.
 fn literal_bare_words(value: &Literal) -> Option<Words> {
     match value {
         Literal::String(s) => {
@@ -614,8 +515,6 @@ fn literal_bare_words(value: &Literal) -> Option<Words> {
     }
 }
 
-/// The value with its kind: `String1`, `Int1`, `IntNeg1`, `BoolTrue`,
-/// `Float1Point5`, `Bigint5`; `None` when the value has no such spelling.
 fn literal_kind_words(value: &Literal) -> Option<Words> {
     let mut words = Words::default();
     match value {
@@ -680,8 +579,6 @@ fn literal_kind_words(value: &Literal) -> Option<Words> {
     Some(words)
 }
 
-/// The last resort: the kind and the first 8 hex digits of the SHA-256 of
-/// the value's text.
 fn literal_hash_words(value: &Literal) -> Words {
     let (kind, text) = match value {
         Literal::String(s) => ("String", s.clone()),
@@ -699,8 +596,6 @@ fn literal_hash_words(value: &Literal) -> Words {
     Words(vec![kind.to_owned(), hex])
 }
 
-/// A string literal's words: its ASCII letters and digits, split at every
-/// other character; `None` when it has none or the name would be too long.
 fn string_words(s: &str) -> Option<Words> {
     let words: Vec<String> = s
         .split(|c: char| !c.is_ascii_alphanumeric())

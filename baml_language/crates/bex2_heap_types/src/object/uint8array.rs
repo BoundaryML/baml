@@ -28,7 +28,6 @@ const _: () = assert!(::core::mem::align_of::<BytesObject>() == 16);
 const _: () = assert!(::core::mem::needs_drop::<BytesObject>());
 
 impl BytesObject {
-    /// Byte offset of the atomic backing-arc pointer field (`text`).
     pub const TEXT_OFFSET: usize = ::core::mem::offset_of!(Self, text);
 
     pub const fn empty() -> Self {
@@ -47,7 +46,6 @@ impl BytesObject {
         }
     }
 
-    /// Constructs a [`BytesObject`] taking ownership of `arc` with zero copying.
     pub fn from_arc(arc: ThinArc<[u8]>) -> Self {
         let len = arc.len();
         if len == 0 {
@@ -61,7 +59,6 @@ impl BytesObject {
         }
     }
 
-    /// Returns the object header (for acquiring/releasing `LOCKED`).
     #[inline]
     pub const fn header(&self) -> &ObjectHeader {
         &self.header
@@ -184,19 +181,16 @@ mod tests {
     #[expect(unsafe_code)]
     fn bytes_object_cow_and_deferred_retirement() {
         let obj = BytesObject::new(&[10, 20, 30, 40]);
-        // Unique before any lease is taken.
         obj.header().lock();
         // SAFETY: we hold `LOCKED`.
         assert!(unsafe { obj.is_unique_locked() });
         obj.as_atomic_slice()[1].store(25, Ordering::Release);
         obj.header().unlock();
 
-        // Take a zero-copy lease (`clone_arc`): bumps strong count to 2.
         let lease = obj.clone_arc().expect("non-empty bytes");
         assert_eq!(&*lease, &[10, 25, 30, 40]);
         assert_eq!(lease.strong_count(), 2);
 
-        // Writer now sees shared backing (`!is_unique_locked`) and must CoW.
         obj.header().lock();
         // SAFETY: we hold `LOCKED`.
         assert!(!unsafe { obj.is_unique_locked() });
@@ -205,11 +199,9 @@ mod tests {
         let retired = unsafe { obj.swap_arc_locked(new_arc) }.expect("old arc returned");
         obj.header().unlock();
 
-        // Lease still sees original immutable snapshot; strong count is 2 while `retired` is deferred.
         assert_eq!(&*lease, &[10, 25, 30, 40]);
         assert_eq!(lease.strong_count(), 2);
 
-        // Lock-free readers observe the new CoW buffer immediately.
         let observed: Vec<u8> = obj
             .as_atomic_slice()
             .iter()
@@ -217,7 +209,6 @@ mod tests {
             .collect();
         assert_eq!(observed, &[99, 25, 30, 40]);
 
-        // Simulating STW-deferred drop of `retired`: strong count drops to 1 (`lease` still valid).
         drop(retired);
         assert_eq!(lease.strong_count(), 1);
         assert_eq!(&*lease, &[10, 25, 30, 40]);

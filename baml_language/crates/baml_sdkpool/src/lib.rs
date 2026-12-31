@@ -3,7 +3,7 @@
 //! compiler query, needs no database, and reads no `.bcu` bodies.
 //!
 //! Every declaration, docstring, `ClassCrossing`, JSON tag attribute, default
-//! presence flag, LLM marker, function origin, interface table, and
+//! presence flag, function origin, interface table, and
 //! implementation row comes directly from `.bmeta` in deterministic row order.
 //!
 //! Interfaces reach the pool as tables ([`cg::Interface`]): their associated
@@ -30,15 +30,9 @@ use baml_type::{
     wire::{DepSlot, Dependencies, Locator},
 };
 
-/// One package of a program, as [`pool_from_bmeta`] reads it.
 pub struct PoolPackage<'a> {
     pub meta: &'a BcuMeta,
-    /// The language package this is, if it is one. The prelude slots of every
-    /// `.bmeta` for that language bind to it.
     pub language: Option<LangPackage>,
-    /// The package's edges: each name it reaches a package under, with that
-    /// package's index in the program. The `.bmeta` slots are bound through
-    /// them the way the linker binds them.
     pub edges: Vec<(Name, usize)>,
     /// The package's label as the compiler displays it from the root's
     /// viewpoint (`Viewpoint::display_label`, the linker's `display_name`):
@@ -47,7 +41,6 @@ pub struct PoolPackage<'a> {
     pub label: Name,
 }
 
-/// Why [`pool_from_bmeta`] could not read a program.
 #[derive(Debug, thiserror::Error)]
 pub enum PoolError {
     #[error("the root package {root} is not one of the {count} packages")]
@@ -69,14 +62,6 @@ pub enum PoolError {
     UnlabelledDependency { package: usize },
 }
 
-/// The symbol pool of the program `packages`, seen from `root`: the root's
-/// symbols are `Local`, every other package's are a dependency under its
-/// label.
-///
-/// # Errors
-///
-/// [`PoolError`] when `root` or an edge names no package, or when a type the
-/// pool reads names a `.bmeta` slot that binds to no package.
 pub fn pool_from_bmeta(packages: &[PoolPackage<'_>], root: usize) -> Result<SymbolPool, PoolError> {
     let program = Program::new(packages, root)?;
     let mut pool = SymbolPool::new();
@@ -87,15 +72,18 @@ pub fn pool_from_bmeta(packages: &[PoolPackage<'_>], root: usize) -> Result<Symb
     for index in 0..packages.len() {
         program.scope(index).contribute_implementations(&mut pool);
     }
+    let prelude_packages: HashSet<Package> = packages
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, pkg)| pkg.language.map(|_| program.labels[idx].clone()))
+        .collect();
+    prune_unreachable_prelude_internals(&mut pool, &prelude_packages);
     cg::resolve_method_access(&mut pool);
     Ok(pool)
 }
 
-/// The program with every `.bmeta` slot bound and every package labelled.
 struct Program<'p, 'a> {
     packages: &'p [PoolPackage<'a>],
-    /// The pool package of each package: `Local` for the root, else a
-    /// dependency under its label.
     labels: Vec<Package>,
     /// For each package, the package each slot of its `.bmeta` binds to
     /// (slot 0 is the package itself); `None` for a slot that binds to none,
@@ -224,9 +212,6 @@ fn bind_slots(
     bound
 }
 
-/// Check that every head in the `.bmeta` rows the pool reads (classes with
-/// their methods, enums, aliases and free functions; not interfaces) names a
-/// slot that binds to a package, so reading a row never meets an unbound one.
 fn check_heads(package: &Name, meta: &BcuMeta, slots: &[Option<usize>]) -> Result<(), PoolError> {
     let mut check = |head: &WireName| -> Result<WireName, PoolError> {
         let slot = head.slot().0 as usize;
@@ -254,8 +239,6 @@ fn check_heads(package: &Name, meta: &BcuMeta, slots: &[Option<usize>]) -> Resul
     Ok(())
 }
 
-/// Each package's pool package, seen from `root`: `Local` for the root
-/// itself, else a dependency under the label the compiler gave it.
 fn labels(packages: &[PoolPackage<'_>], root: usize) -> Result<Vec<Package>, PoolError> {
     packages
         .iter()
@@ -274,16 +257,12 @@ fn labels(packages: &[PoolPackage<'_>], root: usize) -> Result<Vec<Package>, Poo
         .collect()
 }
 
-/// A head's namespace path and name, dotted: `Name` at the top level,
-/// `ns.Name` in a namespace.
 fn dotted(head: &WireName) -> String {
     let mut path: Vec<&str> = head.namespace().iter().map(Name::as_str).collect();
     path.push(head.name().as_str());
     path.join(".")
 }
 
-/// The head a package's `.bmeta` names the well-known declaration `head` by,
-/// if its table reaches the declaring language package.
 fn well_known_head(package: &PoolPackage<'_>, head: WellKnownHead) -> Option<WireName> {
     let item = head.item();
     let slot = if package.language == Some(item.package()) {
@@ -303,7 +282,6 @@ fn well_known_head(package: &PoolPackage<'_>, head: WellKnownHead) -> Option<Wir
     ))
 }
 
-/// Deterministic row-order origin (source positions are omitted from `.bmeta`).
 fn row_origin(index: usize) -> cg::Origin {
     cg::Origin {
         source_file_path: String::new(),
@@ -311,8 +289,6 @@ fn row_origin(index: usize) -> cg::Origin {
     }
 }
 
-/// The type context deciding which types are the unit type, with one
-/// package's own aliases in view.
 struct UnitCtx {
     aliases: HashMap<WireName, Ty<WireName>>,
     well_known: [Option<WireName>; 2],
@@ -369,19 +345,15 @@ impl TypeContext<WireName> for UnitCtx {
     }
 }
 
-/// One package's contribution to the pool.
 struct Scope<'s, 'p, 'a> {
     program: &'s Program<'p, 'a>,
     index: usize,
     package: &'p PoolPackage<'a>,
     unit: UnitCtx,
     recursive: HashSet<WireName>,
-    /// The type parameters in scope while a row is converted: an
-    /// associated-type projection over one of them stays a projection.
     generics: RefCell<Vec<Name>>,
 }
 
-/// Type parameters brought into scope until it is dropped.
 struct InScope<'s> {
     generics: &'s RefCell<Vec<Name>>,
     len: usize,
@@ -398,7 +370,6 @@ impl Scope<'_, '_, '_> {
         &self.program.labels[self.index]
     }
 
-    /// Bring `params` into scope until the guard drops.
     fn in_scope<'n>(&self, params: impl IntoIterator<Item = &'n Name>) -> InScope<'_> {
         let len = self.generics.borrow().len();
         self.generics
@@ -426,8 +397,6 @@ impl Scope<'_, '_, '_> {
         row(&mut check).is_ok()
     }
 
-    /// An interface row as its table, without implementations: `None` when
-    /// it names an unbound slot.
     fn interface(&self, row: &ExportedType<WireName>, row_index: usize) -> Option<cg::Interface> {
         let ExportedType::Interface {
             qtn,
@@ -491,8 +460,6 @@ impl Scope<'_, '_, '_> {
         })
     }
 
-    /// Add this package's implementations to the tables of the interfaces
-    /// they implement.
     fn contribute_implementations(&self, pool: &mut SymbolPool) {
         for row in &self.package.meta.rows.impls {
             if !self.binds(|check| row.try_map_heads(&mut |head| check(head))) {
@@ -565,7 +532,6 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// A method row of an interface or an implementation as a function.
     fn exported_function(
         &self,
         row: &ExportedFunction<WireName>,
@@ -592,7 +558,6 @@ impl Scope<'_, '_, '_> {
                     docstring: None,
                     ty: self.convert(&param.ty),
                     default: param_default(param.mode),
-                    injected: false,
                 })
                 .collect(),
             return_type: self.convert(&row.return_type),
@@ -605,7 +570,6 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// An interface constraint (a bound, a projection's interface).
     fn bound(
         &self,
         interface: &Interface<WireName>,
@@ -660,11 +624,14 @@ impl Scope<'_, '_, '_> {
                                 .map(|param| param.name().clone())
                                 .collect(),
                             docstring: docstring.clone(),
-                            properties: body
-                                .fields()
-                                .iter()
-                                .map(|(name, ty, attrs)| self.property(name, ty, attrs))
-                                .collect(),
+                            properties: if matches!(crossing, baml_type::ClassCrossing::Opaque) {
+                                Vec::new()
+                            } else {
+                                body.fields()
+                                    .iter()
+                                    .map(|(name, ty, attrs)| self.property(name, ty, attrs))
+                                    .collect()
+                            },
                             crossing: *crossing,
                             json_omit_nulls: *json_omit_nulls,
                             static_methods,
@@ -725,8 +692,8 @@ impl Scope<'_, '_, '_> {
                 let current_index = row_index;
                 row_index += 1;
                 if row.is_language_internal
-                    || row.origin == FunctionOrigin::Internal
-                    || self.hidden(name, namespace)
+                    || matches!(row.origin, FunctionOrigin::Internal | FunctionOrigin::Macro)
+                    || self.hidden(namespace)
                     || row
                         .builtin_kind
                         .is_some_and(BuiltinKind::lowers_at_call_site)
@@ -740,7 +707,6 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// A class's methods a host may call, static and instance, in `.bmeta` row order.
     fn methods(
         &self,
         class: &WireName,
@@ -751,7 +717,7 @@ impl Scope<'_, '_, '_> {
         for (idx, row) in rows.iter().enumerate() {
             if row.is_language_internal
                 || row.origin == FunctionOrigin::AutoDerive
-                || self.hidden(&row.name, class.namespace())
+                || self.hidden(class.namespace())
                 || row
                     .builtin_kind
                     .is_some_and(BuiltinKind::lowers_at_call_site)
@@ -769,17 +735,11 @@ impl Scope<'_, '_, '_> {
         (static_methods, instance_methods)
     }
 
-    /// Whether a function or method is kept out of every SDK by its name and
-    /// namespace: a companion other than `@spec` / `@stream`, or anything in
-    /// `baml.sync`, which has no host surface.
-    fn hidden(&self, name: &Name, namespace: &[Name]) -> bool {
-        let companion_hidden = name
-            .as_str()
-            .split_once('@')
-            .is_some_and(|(_, suffix)| !matches!(suffix, "spec" | "stream"));
-        let in_sync = matches!(self.label(), Package::Dep(label) if label.as_str() == "baml")
-            && matches!(namespace, [ns] if ns.as_str() == "sync");
-        companion_hidden || in_sync
+    /// Whether a function or method is kept out of every SDK by its namespace:
+    /// anything in `baml.sync`, which has no host surface.
+    fn hidden(&self, namespace: &[Name]) -> bool {
+        matches!(self.label(), Package::Dep(label) if label.as_str() == "baml")
+            && matches!(namespace, [ns] if ns.as_str() == "sync")
     }
 
     fn function(
@@ -790,23 +750,14 @@ impl Scope<'_, '_, '_> {
         row_index: usize,
     ) -> cg::Function {
         let _scope = self.in_scope(row.generic_params.iter().map(ParamTy::name));
-        let injects_client = row.is_llm
-            || name.as_str().ends_with("@stream")
-            || name.as_str().ends_with("@build_request");
         let arguments = row
             .params
             .iter()
             .skip(usize::from(skip_self))
-            .filter(|param| {
-                !(injects_client && param.name.as_ref().is_some_and(|n| n.as_str() == "client"))
-            })
             .map(|param| {
                 let ty = self.convert(&param.ty);
                 let name = param.name.clone().unwrap_or_else(|| Name::new(""));
                 cg::FunctionArgument {
-                    injected: injects_client
-                        && name.as_str() == "on_event"
-                        && is_function_shaped(&ty),
                     name,
                     docstring: None,
                     ty,
@@ -851,8 +802,6 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// The package a head of this package's `.bmeta` names. Every head of a
-    /// row the pool reads was checked to bind ([`check_heads`]).
     fn target(&self, head: &WireName) -> usize {
         self.program.meta_slots[self.index]
             .get(head.slot().0 as usize)
@@ -861,7 +810,6 @@ impl Scope<'_, '_, '_> {
             .unwrap_or_else(|| unreachable!("{head:?} was checked to bind"))
     }
 
-    /// The pool key of a head.
     fn key(&self, head: &WireName) -> cg::Name {
         cg::Name::qualified(
             self.program.labels[self.target(head)].clone(),
@@ -870,8 +818,6 @@ impl Scope<'_, '_, '_> {
         )
     }
 
-    /// The media kind of a class head, when it is one of the `baml.media`
-    /// classes.
     fn media(&self, head: &WireName) -> Option<MediaKind> {
         let language = self.program.packages[self.target(head)].language?;
         let path: Vec<&str> = head
@@ -886,9 +832,6 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// A `.bmeta` type as generators read it. Non-generic alias references stay
-    /// nominal; generic type aliases expand eagerly; any type equivalent to the
-    /// unit type becomes `Null`; unions are canonical.
     fn convert(&self, ty: &Ty<WireName>) -> cg::Ty {
         let mut visiting = HashSet::new();
         let mut budget = MAX_ALIAS_EXPANSION_NODES;
@@ -944,53 +887,6 @@ impl Scope<'_, '_, '_> {
             Ty::Enum(head) => cg::Ty::Enum(self.key(head)),
             Ty::EnumVariant(head, variant) => cg::Ty::EnumVariant(self.key(head), variant.clone()),
             Ty::TypeAlias(head) => cg::Ty::TypeAlias(self.key(head)),
-            Ty::GenericTypeAlias(head, args) => {
-                let alias_key = self.key(head);
-                // Convert intermediate arguments with an independent per-arg
-                // budget so discarded intermediate trees do not double-charge
-                // the outer materialized output budget (only substituted
-                // occurrences in the resulting tree are charged against
-                // `budget`).
-                let converted_args: Vec<cg::Ty> = args
-                    .iter()
-                    .map(|arg| {
-                        let mut arg_budget = MAX_ALIAS_EXPANSION_NODES;
-                        self.leaf(arg, subst, visiting, &mut arg_budget)
-                            .canonicalize()
-                    })
-                    .collect();
-                if *budget == 0 || !visiting.insert(alias_key.clone()) {
-                    return cg::Ty::Unknown;
-                }
-                let target_idx = self.target(head);
-                let target_pkg = &self.program.packages[target_idx];
-                let result = if let Some(ExportedType::TypeAlias {
-                    generic_params,
-                    resolved,
-                    ..
-                }) = target_pkg
-                    .meta
-                    .rows
-                    .lookup_type(head.namespace(), head.name())
-                {
-                    let sub_map: HashMap<Name, cg::Ty> = generic_params
-                        .iter()
-                        .zip(converted_args)
-                        .map(|(param, arg)| (param.name().clone(), arg))
-                        .collect();
-                    let target_scope = self.program.scope(target_idx);
-                    // Preserve any outer type params still in scope when checking
-                    // whether a substituted projection's base is a valid TypeVar.
-                    let _outer = target_scope.in_scope(self.generics.borrow().iter());
-                    target_scope
-                        .leaf(resolved, Some(&sub_map), visiting, budget)
-                        .canonicalize()
-                } else {
-                    cg::Ty::Unknown
-                };
-                visiting.remove(&alias_key);
-                result
-            }
             Ty::List(inner) => cg::Ty::List(Box::new(self.leaf(inner, subst, visiting, budget))),
             Ty::Map { key, value, .. } => cg::Ty::Map {
                 key: Box::new(self.leaf(key, subst, visiting, budget)),
@@ -1076,8 +972,7 @@ impl Scope<'_, '_, '_> {
 }
 
 /// Hard node-count ceiling when materializing a [`cg::Ty`] through generic
-/// alias expansion. Matches `MAX_PLAIN_TY_NODES` in `baml_compiler2_hir_ty`
-/// to prevent exponential doubling chains from exhausting memory.
+/// alias expansion, so that exponential doubling chains cannot exhaust memory.
 const MAX_ALIAS_EXPANSION_NODES: usize = 16_384;
 
 fn ty_node_count(ty: &cg::Ty) -> usize {
@@ -1151,7 +1046,6 @@ fn is_unit_cg_members(members: &[cg::Ty]) -> bool {
         && members.iter().any(is_unit_cg)
 }
 
-/// Whether a method row is an instance method (its first parameter is `self`).
 fn is_instance_row(row: &ExportedFunction<WireName>) -> bool {
     row.params
         .first()
@@ -1159,8 +1053,6 @@ fn is_instance_row(row: &ExportedFunction<WireName>) -> bool {
         .is_some_and(|param| param.as_str() == "self")
 }
 
-/// Default representation derived from `.bmeta` (`has_default` only; exact
-/// default expressions are omitted from `.bmeta`).
 fn param_default(mode: FunctionParamMode) -> Option<cg::FunctionArgumentDefault> {
     match mode {
         FunctionParamMode::Optional => {
@@ -1170,7 +1062,6 @@ fn param_default(mode: FunctionParamMode) -> Option<cg::FunctionArgumentDefault>
     }
 }
 
-/// An interface's default method instantiated for one implementation.
 struct Instantiate<'a> {
     interface: &'a cg::Name,
     self_param: &'a Name,
@@ -1245,11 +1136,162 @@ fn enum_variant(name: &Name, attrs: Option<&ExportedEnumVariantAttrs>) -> cg::En
     }
 }
 
-/// Whether a type is function-shaped, directly or through a union arm.
-fn is_function_shaped(ty: &cg::Ty) -> bool {
-    match ty {
-        cg::Ty::Function { .. } => true,
-        cg::Ty::Union(members) => members.iter().any(is_function_shaped),
-        _ => false,
+fn is_prelude_internal(name: &cg::Name, prelude_packages: &HashSet<Package>) -> bool {
+    let ident = name.name().as_str();
+    prelude_packages.contains(name.key()) && ident.starts_with('_') && !ident.starts_with("__")
+}
+
+fn collect_ty_names(ty: &cg::Ty, out: &mut Vec<cg::Name>) {
+    cg::visit_type(ty, &mut |node| match node {
+        cg::Ty::Class(name, _)
+        | cg::Ty::Enum(name)
+        | cg::Ty::TypeAlias(name)
+        | cg::Ty::Interface(name, _, _)
+        | cg::Ty::EnumVariant(name, _) => out.push(name.clone()),
+        cg::Ty::AssociatedTypeProjection { interface, .. } => out.push(interface.name.clone()),
+        _ => {}
+    });
+}
+
+fn collect_fn_names(function: &cg::Function, out: &mut Vec<cg::Name>) {
+    for arg in &function.arguments {
+        collect_ty_names(&arg.ty, out);
+    }
+    collect_ty_names(&function.return_type, out);
+    if let Some(throws) = &function.throws {
+        collect_ty_names(throws, out);
+    }
+    for (_, watcher) in &function.watchers {
+        collect_ty_names(watcher, out);
+    }
+}
+
+/// Remove `_`-prefixed stdlib implementation helpers that no public symbol in
+/// the pool references (directly or transitively).
+///
+/// Pure-BAML stdlib modules define internal `_`-prefixed state classes and
+/// functions (for example `baml.json._SchemaAnalysis`, which holds
+/// `map<reflect.Type, int>`). Keeping unreachable stdlib internals in the SDK
+/// symbol pool leaks non-host-representable helper types into generated SDKs
+/// and fails host map-key validation. Any `_`-prefixed stdlib type that IS
+/// referenced by a public signature (such as `baml.http._ResponseBody` or
+/// `baml.stream._StreamValue`) remains reachable and is retained.
+fn prune_unreachable_prelude_internals(pool: &mut SymbolPool, prelude_packages: &HashSet<Package>) {
+    let mut reachable: HashSet<cg::Name> = pool
+        .keys()
+        .filter(|name| !is_prelude_internal(name, prelude_packages))
+        .cloned()
+        .collect();
+    let mut queue: Vec<cg::Name> = reachable.iter().cloned().collect();
+    let mut activated_impls: HashSet<(cg::Name, usize)> = HashSet::new();
+
+    loop {
+        while let Some(name) = queue.pop() {
+            let Some(symbol) = pool.get(&name) else {
+                continue;
+            };
+            let mut refs = Vec::new();
+            match symbol {
+                cg::Symbol::Function(function) => collect_fn_names(function, &mut refs),
+                cg::Symbol::Class(class) => {
+                    for prop in &class.properties {
+                        collect_ty_names(&prop.ty, &mut refs);
+                    }
+                    for method in class.static_methods.iter().chain(&class.instance_methods) {
+                        collect_fn_names(method, &mut refs);
+                    }
+                }
+                cg::Symbol::Enum(_) => {}
+                cg::Symbol::TypeAlias(alias) => collect_ty_names(&alias.resolves_to, &mut refs),
+                cg::Symbol::Interface(interface) => {
+                    for req in &interface.requires {
+                        refs.push(req.name.clone());
+                        for arg in &req.args {
+                            collect_ty_names(arg, &mut refs);
+                        }
+                    }
+                    for assoc in &interface.associated_types {
+                        if let Some(bound) = &assoc.bound {
+                            refs.push(bound.name.clone());
+                            for generic in &bound.generics {
+                                collect_ty_names(generic, &mut refs);
+                            }
+                            for (_, ty) in &bound.associated_types {
+                                collect_ty_names(ty, &mut refs);
+                            }
+                        }
+                        if let Some(default) = &assoc.default {
+                            collect_ty_names(default, &mut refs);
+                        }
+                    }
+                    for method in &interface.methods {
+                        collect_fn_names(&method.function, &mut refs);
+                    }
+                }
+            }
+            for target in refs {
+                if pool.contains_key(&target) && reachable.insert(target.clone()) {
+                    queue.push(target);
+                }
+            }
+        }
+
+        // Activate interface implementations whose `for_ty` only names
+        // already-reachable symbols. This avoids keeping an internal helper
+        // class alive solely because it implements a public interface (e.g.
+        // `baml.ops.Display`), while still tracing implementations for
+        // reachable types.
+        let mut newly_found = Vec::new();
+        for (iface_name, symbol) in pool.iter() {
+            if !reachable.contains(iface_name) {
+                continue;
+            }
+            let cg::Symbol::Interface(interface) = symbol else {
+                continue;
+            };
+            for (idx, imp) in interface.implementations.iter().enumerate() {
+                if activated_impls.contains(&(iface_name.clone(), idx)) {
+                    continue;
+                }
+                let mut for_names = Vec::new();
+                collect_ty_names(&imp.for_ty, &mut for_names);
+                if for_names
+                    .iter()
+                    .all(|n| !is_prelude_internal(n, prelude_packages) || reachable.contains(n))
+                {
+                    activated_impls.insert((iface_name.clone(), idx));
+                    for arg in &imp.interface_args {
+                        collect_ty_names(arg, &mut newly_found);
+                    }
+                    for (_, ty) in &imp.associated_types {
+                        collect_ty_names(ty, &mut newly_found);
+                    }
+                    for method in &imp.methods {
+                        collect_fn_names(&method.function, &mut newly_found);
+                    }
+                }
+            }
+        }
+        for target in newly_found {
+            if pool.contains_key(&target) && reachable.insert(target.clone()) {
+                queue.push(target);
+            }
+        }
+        if queue.is_empty() {
+            break;
+        }
+    }
+
+    pool.retain(|name, _| reachable.contains(name));
+    for symbol in pool.values_mut() {
+        if let cg::Symbol::Interface(interface) = symbol {
+            interface.implementations.retain(|imp| {
+                let mut for_names = Vec::new();
+                collect_ty_names(&imp.for_ty, &mut for_names);
+                for_names
+                    .iter()
+                    .all(|n| !is_prelude_internal(n, prelude_packages) || reachable.contains(n))
+            });
+        }
     }
 }

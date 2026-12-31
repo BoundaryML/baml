@@ -1,14 +1,8 @@
 /* eslint-disable @next/next/no-img-element */
 
-// The shared link-preview card, in the site's dark brand: the Boundary logo and
-// a Lexend headline beside a brand painting. `avatars` adds host avatars under
-// the headline (/podcast), and `photo` replaces the painting (/who-are-we).
-// Rendered to PNG via `next/og`.
-
 import { LOGO_ASPECT } from './og-assets';
 
 export const OG_SIZE = { height: 630, width: 1200 };
-// The logo's height. The gate logo is wide (649 by 111), so this keeps it about 260px across.
 const LOGO_HEIGHT = 44;
 export const OG_CONTENT_TYPE = 'image/png';
 
@@ -18,21 +12,13 @@ const BODY = '#ABABA6';
 const MUTED = '#828280';
 
 export interface OgCardProps {
-  /** Headline, set in Lexend. */
   title: string;
-  /** Optional supporting line. Use only for a real fact, not flavor. */
   description?: string;
-  /** Bottom line, e.g. "boundaryml.com" or "Author · boundaryml.com". */
   footer: string;
-  /** White Boundary logo as a data URI. */
   logo: string;
-  /** Painting beside the text, as a data URI. */
   painting: string;
-  /** Pre-computed headline size so long titles stay on the card. */
   titleFontSize: number;
-  /** Host avatars with handles, shown under the headline (/podcast). */
   avatars?: { src: string; handle: string }[];
-  /** A photo that replaces the painting (/who-are-we). */
   photo?: string;
 }
 

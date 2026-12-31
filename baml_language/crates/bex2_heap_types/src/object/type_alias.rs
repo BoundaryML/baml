@@ -15,7 +15,6 @@ pub struct TypeAliasObject {
     pub(crate) header: ObjectHeader,
     pub type_tag: TypeTag,
     pub name: SharedStr,
-    /// The owning package, or `None` if anonymous.
     pub package: Option<ThinPtr<PackageObject>>,
     /// `None` if empty (root namespace).
     pub namespace_path: Option<SharedStr>,

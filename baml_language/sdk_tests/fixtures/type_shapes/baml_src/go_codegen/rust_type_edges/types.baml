@@ -1,10 +1,10 @@
 // User code exercises a class whose state Rust holds through a constructible
 // standard-library class that owns native state.
 class ResponseEnvelope {
-  response baml.http.Response
-  optional_response baml.http.Response?
-  responses baml.http.Response[]
-  responses_by_name map<string, baml.http.Response>
+  response: baml.http.Response
+  optional_response: baml.http.Response?
+  responses: baml.http.Response[]
+  responses_by_name: map<string, baml.http.Response>
 }
 
 function make_opaque_response(body: string) -> baml.http.Response {

@@ -8,7 +8,7 @@ interface Source {
 }
 
 class TextSource {
-  text string
+  text: string
 
   implements Source {
     type Item = string
@@ -20,7 +20,7 @@ class TextSource {
 }
 
 class CountSource {
-  count int
+  count: int
 
   implements Source {
     type Item = int
@@ -33,7 +33,7 @@ class CountSource {
 
 /// A generic implementor: `Wrap<U>`'s item is `U[]`.
 class Wrap<U> {
-  items U[]
+  items: U[]
 
   implements Source {
     type Item = U[]
@@ -47,7 +47,7 @@ class Wrap<U> {
 /// Implements no interface: a bound it breaks is refused when the call is
 /// instantiated.
 class Plain {
-  text string
+  text: string
 }
 
 /// Reads the source's item, whatever its type.

@@ -12,14 +12,14 @@ type StringList = string[]
 type RecList = int | RecList[]
 
 class AliasContainer {
-  list_field StringList
+  list_field: StringList
   // 18b §4 → 18c: this field used to break pydantic's schema build
   // because the recursive `typing.TypeAlias` was emitted before the
   // class and pydantic recursed forever resolving the alias. The
   // codegen now emits recursive aliases via
   // `typing_extensions.TypeAliasType`, which pydantic resolves through
   // its definitions / `$ref` machinery instead of inlining.
-  rec_field RecList
+  rec_field: RecList
 }
 
 function round_trip_string_list(s: StringList) -> StringList {
@@ -39,7 +39,7 @@ function round_trip_alias_container(c: AliasContainer) -> AliasContainer {
 // (OptionalBox<RecList>), since optional<Box<T>> is not viable for
 // incomplete T.
 class MaybeRec {
-  v RecList?
+  v: RecList?
 }
 
 function round_trip_maybe_rec(m: MaybeRec) -> MaybeRec {

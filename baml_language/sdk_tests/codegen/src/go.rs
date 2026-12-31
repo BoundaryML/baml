@@ -19,14 +19,7 @@ use sdk_test_harness_runner::fixtures;
 
 use crate::{CodegenCtx, Overlay, load_fixture, write_codegen_output};
 
-const RUNTIME_GO_SUM: &str = include_str!("../../../sdks/go/baml_go/go.sum");
 const NATIVE_RUNTIME_GO_SUM: &str = include_str!("../../../sdks/go/baml_go/bamllib/go.sum");
-
-/// The full fixture is also generated with `backend = "native"` into
-/// `generated/native_sdk/`, inside the same Go module, so the fixture's
-/// `go test ./...` and its `native_vet` test compile it. No library is
-/// needed for that; it proves the native output builds for every fixture.
-const NATIVE_PACKAGE: &str = "native_sdk";
 
 fn ty_string() -> Ty {
     Ty::String
@@ -83,16 +76,20 @@ pub fn run_all(ctx: &CodegenCtx) {
 
     for fixture in fixtures {
         let loaded = load_fixture(&ctx.fixtures_root, fixture);
-        let output = sdkgen_go::to_source_code_with_bytecode(
+        let output = sdkgen_go::try_to_source_code(
             &loaded.pool,
-            &loaded.baml_bytecode,
-            NamingConvention::Language,
-            "baml.local/sdk/baml_sdk",
-        );
+            &sdkgen_go::GoGenOptions {
+                naming_convention: NamingConvention::Language,
+                sdk_import_path: "baml.local/sdk/baml_sdk",
+                package_name: sdkgen_go::DEFAULT_PACKAGE_NAME,
+                max_typed_union_arity: sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY,
+            },
+            Some(fixture),
+        )
+        .unwrap_or_else(|error| panic!("fixture `{fixture}`: {error}"));
         stage_output(&ctx.crate_dir, fixture, output);
-        stage_native_sdk(&ctx.crate_dir, fixture, &loaded.pool, &loaded.baml_bytecode);
         if *fixture == RENAMED_FIXTURE {
-            stage_renamed_sdk(&ctx.crate_dir, &loaded.pool, &loaded.baml_bytecode);
+            stage_renamed_sdk(&ctx.crate_dir, &loaded.pool, fixture);
         }
     }
     stage_package_edges(&ctx.crate_dir);
@@ -105,17 +102,17 @@ pub fn run_all(ctx: &CodegenCtx) {
 const RENAMED_FIXTURE: &str = "docstrings_etc";
 const RENAMED_PACKAGE: &str = "docs_sdk";
 
-fn stage_renamed_sdk(crate_dir: &Path, pool: &SymbolPool, baml_bytecode: &[u8]) {
+fn stage_renamed_sdk(crate_dir: &Path, pool: &SymbolPool, fixture: &str) {
     let sdk_import_path = format!("baml.local/sdk/{RENAMED_PACKAGE}");
-    let output = sdkgen_go::try_to_source_code_with_bytecode_and_options(
+    let output = sdkgen_go::try_to_source_code(
         pool,
-        baml_bytecode,
         &sdkgen_go::GoGenOptions {
             naming_convention: NamingConvention::Language,
             sdk_import_path: &sdk_import_path,
             package_name: RENAMED_PACKAGE,
-            max_typed_union_arity: sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY,
+            max_typed_union_arity: sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY,
         },
+        Some(fixture),
     )
     .unwrap_or_else(|error| panic!("fixture `{RENAMED_FIXTURE}`: {error}"));
     write_codegen_output(
@@ -125,32 +122,6 @@ fn stage_renamed_sdk(crate_dir: &Path, pool: &SymbolPool, baml_bytecode: &[u8]) 
             .join(RENAMED_PACKAGE),
         output.files,
         RENAMED_FIXTURE,
-    );
-}
-
-fn stage_native_sdk(crate_dir: &Path, fixture: &str, pool: &SymbolPool, baml_bytecode: &[u8]) {
-    let sdk_import_path = format!("baml.local/sdk/{NATIVE_PACKAGE}");
-    let output = sdkgen_go::try_to_source_code_with_backend(
-        pool,
-        baml_bytecode,
-        None,
-        &sdkgen_go::GoGenOptions {
-            naming_convention: NamingConvention::Language,
-            sdk_import_path: &sdk_import_path,
-            package_name: NATIVE_PACKAGE,
-            max_typed_union_arity: sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY,
-        },
-        sdkgen_go::Backend::Native,
-        None,
-    )
-    .unwrap_or_else(|error| panic!("fixture `{fixture}` (native): {error}"));
-    write_codegen_output(
-        &crate_dir
-            .join(fixture)
-            .join("generated")
-            .join(NATIVE_PACKAGE),
-        output.files,
-        fixture,
     );
 }
 
@@ -183,9 +154,9 @@ fn stage_output(crate_dir: &Path, fixture: &str, output: sdkgen_go::Generated) {
     overlay.copy_tree(&customizable, "");
     overlay.file(
         "go.mod",
-        "module baml.local/sdk\n\ngo 1.25.0\n\nrequire (\n\tgithub.com/boundaryml/baml-go v0.0.0\n\tgithub.com/boundaryml/baml-go/bamllib v0.0.0\n)\n\nrequire (\n\tgithub.com/ebitengine/purego v0.11.3 // indirect\n\tgoogle.golang.org/protobuf v1.36.6 // indirect\n)\n\nreplace github.com/boundaryml/baml-go => ../../../../../sdks/go/baml_go\n\nreplace github.com/boundaryml/baml-go/bamllib => ../../../../../sdks/go/baml_go/bamllib\n",
+        "module baml.local/sdk\n\ngo 1.26.0\n\nrequire github.com/ebitengine/purego v0.11.3\n",
     );
-    overlay.file("go.sum", format!("{RUNTIME_GO_SUM}{NATIVE_RUNTIME_GO_SUM}"));
+    overlay.file("go.sum", NATIVE_RUNTIME_GO_SUM);
     overlay.install();
 }
 
@@ -320,7 +291,6 @@ fn stage_package_edges(crate_dir: &Path) {
                 generic_params: vec![],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: ty_class(context.clone(), vec![]),
@@ -343,14 +313,12 @@ fn stage_package_edges(crate_dir: &Path) {
                 docstring: None,
                 arguments: vec![
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("models"),
                         docstring: None,
                         ty: ty_string(),
                         default: None,
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("value"),
                         docstring: None,
                         ty: ty_class(models.clone(), vec![]),
@@ -373,7 +341,6 @@ fn stage_package_edges(crate_dir: &Path) {
                 generic_params: vec![],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: ty_class(envelope.clone(), vec![]),
@@ -395,7 +362,6 @@ fn stage_package_edges(crate_dir: &Path) {
                 generic_params: vec![],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: ty_class(enum_holder.clone(), vec![]),
@@ -420,7 +386,6 @@ fn stage_package_edges(crate_dir: &Path) {
                 docstring: None,
                 arguments: vec![
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("callback"),
                         docstring: None,
                         ty: ty_callable(
@@ -433,7 +398,6 @@ fn stage_package_edges(crate_dir: &Path) {
                         default: None,
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("value"),
                         docstring: None,
                         ty: ty_union(vec![ty_string(), ty_class(models.clone(), vec![])]),
@@ -496,7 +460,6 @@ fn stage_package_edges(crate_dir: &Path) {
                 generic_params: vec![],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("sessions"),
                     docstring: None,
                     ty: Ty::List(Box::new(ty_class(session.clone(), vec![]))),
@@ -520,12 +483,17 @@ fn stage_package_edges(crate_dir: &Path) {
             baml_sdkgen_types::ClassCrossing::Stream,
         ),
     ]);
-    let output = sdkgen_go::to_source_code_with_bytecode(
+    let output = sdkgen_go::try_to_source_code(
         &pool,
-        &[],
-        NamingConvention::Language,
-        "baml.local/sdk/baml_sdk",
-    );
+        &sdkgen_go::GoGenOptions {
+            naming_convention: NamingConvention::Language,
+            sdk_import_path: "baml.local/sdk/baml_sdk",
+            package_name: sdkgen_go::DEFAULT_PACKAGE_NAME,
+            max_typed_union_arity: sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY,
+        },
+        None,
+    )
+    .unwrap_or_else(|error| panic!("fixture `package_edges`: {error}"));
     stage_output(crate_dir, "package_edges", output);
 }
 
@@ -537,14 +505,12 @@ fn synthetic_defaulted_extract(
 ) -> (Name, Symbol) {
     let mut arguments = vec![
         FunctionArgument {
-            injected: false,
             name: BaseName::new("text"),
             docstring: None,
             ty: ty_string(),
             default: None,
         },
         FunctionArgument {
-            injected: false,
             name: BaseName::new("tone"),
             docstring: None,
             ty: ty_string(),
@@ -555,7 +521,6 @@ fn synthetic_defaulted_extract(
     ];
     if include_on_event {
         arguments.push(FunctionArgument {
-            injected: true,
             name: BaseName::new("on_event"),
             docstring: None,
             ty: ty_union(vec![ty_callable(vec![ty_string()], Ty::Null), Ty::Null]),
@@ -758,14 +723,18 @@ fn stage_native_edges(crate_dir: &Path) {
         gives_lists,
         takes_lists,
     ]);
-    let output = sdkgen_go::to_source_code_with_bytecode(
+    let output = sdkgen_go::try_to_source_code(
         &pool,
-        &[],
-        NamingConvention::Language,
-        "baml.local/sdk/baml_sdk",
-    );
+        &sdkgen_go::GoGenOptions {
+            naming_convention: NamingConvention::Language,
+            sdk_import_path: "baml.local/sdk/baml_sdk",
+            package_name: sdkgen_go::DEFAULT_PACKAGE_NAME,
+            max_typed_union_arity: sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY,
+        },
+        None,
+    )
+    .unwrap_or_else(|error| panic!("fixture `{NATIVE_EDGES}`: {error}"));
     stage_output(crate_dir, NATIVE_EDGES, output);
-    stage_native_sdk(crate_dir, NATIVE_EDGES, &pool, &[]);
 }
 
 const NATIVE_EDGES: &str = "native_edges";
@@ -778,7 +747,6 @@ fn synthetic_method(name: &str, arguments: Vec<(&str, Ty, bool)>, return_type: T
         arguments: arguments
             .into_iter()
             .map(|(name, ty, defaulted)| FunctionArgument {
-                injected: false,
                 name: BaseName::new(name),
                 docstring: None,
                 ty,
@@ -837,7 +805,6 @@ fn round_trip_function(name: Name, ty: Ty) -> (Name, Symbol) {
         generic_params: vec![],
         docstring: None,
         arguments: vec![FunctionArgument {
-            injected: false,
             name: BaseName::new("value"),
             docstring: None,
             ty: ty.clone(),

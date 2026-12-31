@@ -21,6 +21,8 @@ use text_size::TextRange;
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
+    items::at_macro_attribute,
+    lookahead::at_implements_head,
     sink::Sink,
 };
 
@@ -32,9 +34,10 @@ use crate::{
 pub(crate) struct Parser<'t, 'a> {
     pub cur: Cursor<'t>,
     pub out: Sink<'a>,
-    /// How many expressions, types, patterns and blocks are open: the
-    /// grammar recurses once per level, and [`MAX_NESTING`] bounds it.
     pub depth: u32,
+    /// Whether this is the inside of a `quote { … }`, where a name that starts
+    /// with `$` is a splice.
+    pub in_quote: bool,
 }
 
 /// The deepest nesting of expressions (a prefix operator's or an `await`'s
@@ -54,17 +57,20 @@ pub(crate) trait Parse: NodeMarker + Sized
 where
     Arenas: HasArena<Self>,
 {
-    /// The tokens that identified the node, consumed by the caller.
     type Head;
     fn parse(p: &mut Parser<'_, '_>, head: Self::Head) -> Id<Self>;
 }
 
 impl<'t, 'a> Parser<'t, 'a> {
     pub(crate) fn new(cur: Cursor<'t>, out: Sink<'a>) -> Self {
-        Self { cur, out, depth: 0 }
+        Self {
+            cur,
+            out,
+            depth: 0,
+            in_quote: false,
+        }
     }
 
-    /// Allocate `node` spanning `mark` to the last consumed token.
     pub(crate) fn alloc<T: NodeMarker>(&mut self, mark: Mark, node: T) -> Id<T>
     where
         Arenas: HasArena<T>,
@@ -73,8 +79,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         self.out.alloc(node, span)
     }
 
-    /// Allocate `node` spanning `mark` to `end`, for a wrapper decided after
-    /// its children were parsed (`end` is the [`Cursor::end`] recorded then).
     pub(crate) fn alloc_to<T: NodeMarker>(&mut self, mark: Mark, end: TokenIdx, node: T) -> Id<T>
     where
         Arenas: HasArena<T>,
@@ -83,20 +87,40 @@ impl<'t, 'a> Parser<'t, 'a> {
         self.out.alloc(node, span)
     }
 
-    /// A `Name` from the current token if its kind is in `set` (a subset of
-    /// the name tokens): the position decides which names it accepts.
     pub(crate) fn eat_name(&mut self, set: KindSet) -> Option<Id<Name>> {
         let token = self.cur.eat_set::<NameToken>(set)?;
         Some(self.name(token))
     }
 
-    /// The `Name` node of a consumed name token: exactly that token, however
-    /// much has been read since.
     pub(crate) fn name(&mut self, token: Token![NameToken]) -> Id<Name> {
+        let text = self.cur.text_of(token.idx);
+        if text.contains('$') && !self.is_splice(text) {
+            let range = self.cur.token_range(token.idx);
+            self.error(
+                format!("`{text}` is not a valid name: a name cannot contain `$`"),
+                range,
+            );
+        }
+        self.name_node(token)
+    }
+
+    /// Whether `text` is the `$name` of a value that a quote gets.
+    fn is_splice(&self, text: &str) -> bool {
+        self.in_quote && text.starts_with('$')
+    }
+
+    /// The `$` name at the cursor, in a position that gives it a meaning.
+    pub(crate) fn eat_dollar_name(&mut self) -> Option<Id<Name>> {
+        let token = self
+            .cur
+            .eat_set::<NameToken>(KindSet::single(TokenKind::Word))?;
+        Some(self.name_node(token))
+    }
+
+    fn name_node(&mut self, token: Token![NameToken]) -> Id<Name> {
         self.alloc_to(Mark::of(token), TokenIdx(token.idx.0 + 1), Name { token })
     }
 
-    /// A `Name` from `set`, or a reported [`Missing`] named `expected`.
     pub(crate) fn expect_name(
         &mut self,
         set: KindSet,
@@ -105,13 +129,10 @@ impl<'t, 'a> Parser<'t, 'a> {
         self.eat_name(set).ok_or_else(|| self.missing(expected))
     }
 
-    /// Where the node `id` starts: the mark for a wrapper built around it
-    /// after it was parsed (a binary expression around its left operand).
     pub(crate) fn mark_of(&self, id: AnyNodeId) -> Mark {
         Mark::at(self.out.span(id).start())
     }
 
-    /// [`Parser::mark_of`] for a union whose every alternative is a node.
     pub(crate) fn mark_of_any(&self, node: &impl AnyNode) -> Mark {
         let id = node
             .any_node_id()
@@ -119,9 +140,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         self.mark_of(id)
     }
 
-    // ----- diagnostics at the cursor ------------------------------------------------
-
-    /// "Expected `expected`, found <the current token>".
     pub(crate) fn unexpected_error(&self, expected: impl Into<String>) -> ParseError {
         let range = self.cur.error_range();
         match self.cur.kind(0) {
@@ -137,7 +155,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         }
     }
 
-    /// Report "expected …, found …" at the current token and continue.
     pub(crate) fn unexpected(&mut self, expected: impl Into<String>) {
         let error = self.unexpected_error(expected);
         self.out.report(error);
@@ -155,34 +172,20 @@ impl<'t, 'a> Parser<'t, 'a> {
         self.error(message, range);
     }
 
-    pub(crate) fn removed(&mut self, message: impl Into<String>, range: TextRange) {
-        self.out.report(ParseError::RemovedFeature {
-            message: message.into(),
-            range,
-        });
-    }
-
-    // ----- missing ---------------------------------------------------------------------
-
-    /// The token, or a reported [`Missing`] named by the token's own spelling.
     pub(crate) fn expect<K: TokenType>(&mut self) -> Result<Token<K>, Missing> {
         self.cur
             .eat::<K>()
             .ok_or_else(|| self.missing(found_name(K::KIND)))
     }
 
-    /// One of a set of tokens, or a reported [`Missing`] named by `expected`.
     pub(crate) fn expect_in<S: TokenSet>(&mut self, expected: &str) -> Result<Token<S>, Missing> {
         self.cur.eat_in::<S>().ok_or_else(|| self.missing(expected))
     }
 
-    /// The token, or a reported [`Missing`] named by `expected` rather than
-    /// by the token's spelling ("'=>' after pattern").
     pub(crate) fn expect_as<K: TokenType>(&mut self, expected: &str) -> Result<Token<K>, Missing> {
         self.cur.eat::<K>().ok_or_else(|| self.missing(expected))
     }
 
-    /// Report that `expected` is not here; the [`Missing`] for the position.
     pub(crate) fn missing(&mut self, expected: impl Into<String>) -> Missing {
         let error = self.unexpected_error(expected);
         self.out.missing(error)
@@ -203,9 +206,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         }
     }
 
-    /// [`Parser::enter_nesting`] for a construct that is one item of a list
-    /// (a statement, a `for` step): past the limit the skipped group is a
-    /// `Bogus` with the report, which takes the item's place.
     pub(crate) fn enter_nesting_in_list(&mut self, what: &str) -> Result<(), Id<Bogus>> {
         match self.nesting_exceeded(what) {
             Some(error) => {
@@ -217,8 +217,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         }
     }
 
-    /// The error for a construct one level past [`MAX_NESTING`], or `None`
-    /// with the level entered.
     fn nesting_exceeded(&mut self, what: &str) -> Option<ParseError> {
         if self.depth >= MAX_NESTING {
             return Some(ParseError::InvalidSyntax {
@@ -234,7 +232,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         self.depth -= 1;
     }
 
-    /// A [`Missing`] explained by `message` rather than by "expected X".
     pub(crate) fn missing_because(
         &mut self,
         message: impl Into<String>,
@@ -246,9 +243,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         })
     }
 
-    // ----- bogus -----------------------------------------------------------------------
-
-    /// The current token as a `Bogus`, reported as unexpected.
     pub(crate) fn bogus_one(&mut self, expected: impl Into<String>) -> Id<Bogus> {
         let error = self.unexpected_error(expected);
         let mark = self.cur.mark();
@@ -257,20 +251,15 @@ impl<'t, 'a> Parser<'t, 'a> {
         self.out.bogus(tokens, error)
     }
 
-    /// The tokens consumed since `mark` as a `Bogus`, with their report.
     pub(crate) fn bogus_since(&mut self, mark: Mark, error: ParseError) -> Id<Bogus> {
         let tokens = self.cur.range_from(mark);
         self.out.bogus(tokens, error)
     }
 
-    /// `tokens`, already consumed, as a `Bogus` with their report — for a run
-    /// decided on after more was read past it.
     pub(crate) fn bogus_tokens(&mut self, tokens: TokenRange, error: ParseError) -> Id<Bogus> {
         debug_assert!(tokens.end() <= self.cur.end(), "`tokens` were consumed");
         self.out.bogus(tokens, error)
     }
-
-    // ----- speculation -----------------------------------------------------------------
 
     /// Parse with `f`, deciding afterwards: the nodes it allocated are kept on
     /// `Ok` and discarded on `Err`. The tokens it consumed stay consumed either
@@ -283,22 +272,24 @@ impl<'t, 'a> Parser<'t, 'a> {
     ) -> Result<T, E> {
         let cur = self.cur;
         let depth = self.depth;
+        let in_quote = self.in_quote;
         let (cur, result) = self.out.speculate(
             |out| {
-                let mut child = Parser { cur, out, depth };
+                let mut child = Parser {
+                    cur,
+                    out,
+                    depth,
+                    in_quote,
+                };
                 let result = f(&mut child);
                 (child.cur, result)
             },
             |(_, result)| result.is_ok(),
         );
-        // What the child read stays read: a speculation decides the nodes,
-        // never the input.
         self.cur = cur;
         result
     }
 
-    /// Parse with `f` for its tokens and diagnostics only: the nodes it
-    /// allocated are discarded.
     pub(crate) fn discard(&mut self, f: impl FnOnce(&mut Parser<'t, '_>)) {
         let _discarded: Result<(), ()> = self.attempt(|p| {
             f(p);
@@ -312,8 +303,14 @@ impl<'t, 'a> Parser<'t, 'a> {
     pub(crate) fn probe<R>(&mut self, f: impl FnOnce(&mut Parser<'t, '_>) -> R) -> R {
         let cur = self.cur;
         let depth = self.depth;
+        let in_quote = self.in_quote;
         let (cur, result) = self.out.probe(|out| {
-            let mut child = Parser { cur, out, depth };
+            let mut child = Parser {
+                cur,
+                out,
+                depth,
+                in_quote,
+            };
             let result = f(&mut child);
             (child.cur, result)
         });
@@ -321,12 +318,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         result
     }
 
-    // ----- lists -----------------------------------------------------------------------
-
-    /// `first (sep item)*`, `first` already parsed: a separator continues the
-    /// list while `item` produces something (`None`, after its own diagnostic,
-    /// ends it — the separator stays as a trailing one). A list that must not
-    /// be empty.
     pub(crate) fn sep1_list<T, S: TokenType>(
         &mut self,
         first: T,
@@ -359,9 +350,6 @@ impl<'t, 'a> Parser<'t, 'a> {
         self.out.alloc_list1(first, rest.collect())
     }
 
-    /// `item (sep item)*` up to `close`, a trailing separator allowed. An item
-    /// that cannot start (`None`, after its own diagnostic) is skipped up to
-    /// the next separator or `close`.
     pub(crate) fn sep_list<T, S: TokenType>(
         &mut self,
         close: TokenKind,
@@ -402,7 +390,8 @@ impl<'t, 'a> Parser<'t, 'a> {
     /// follows; after the report one token is skipped unless a member can
     /// begin at it (`resume`). A member that cannot start (`None`, after its
     /// own diagnostic) skips one token the same way. A token in `boundary`
-    /// (a statement keyword) ends the body early: its closer was forgotten.
+    /// (a statement keyword) or the `#[` of a macro ends the body early: its
+    /// closer was forgotten.
     pub(crate) fn members<T>(
         &mut self,
         close: TokenKind,
@@ -410,8 +399,11 @@ impl<'t, 'a> Parser<'t, 'a> {
         resume: KindSet,
         mut member: impl FnMut(&mut Self) -> Option<(T, Option<&'static str>)>,
     ) -> Vec<T> {
+        let at_boundary = |cur: Cursor<'_>| {
+            cur.at_set(boundary) || at_implements_head(cur) || at_macro_attribute(cur)
+        };
         let mut items = Vec::new();
-        while !self.cur.at(close) && !self.cur.at_end() && !self.cur.at_set(boundary) {
+        while !self.cur.at(close) && !self.cur.at_end() && !at_boundary(self.cur) {
             let before = self.cur.pos();
             match member(self) {
                 Some((item, None)) => {
@@ -420,13 +412,13 @@ impl<'t, 'a> Parser<'t, 'a> {
                 }
                 Some((item, Some(missing_sep))) => {
                     items.push(item);
-                    if self.cur.at(close) || self.cur.at_end() || self.cur.at_set(boundary) {
+                    if self.cur.at(close) || self.cur.at_end() || at_boundary(self.cur) {
                         break;
                     }
                     self.unexpected(missing_sep);
                 }
                 None => {
-                    if self.cur.at(close) || self.cur.at_end() || self.cur.at_set(boundary) {
+                    if self.cur.at(close) || self.cur.at_end() || at_boundary(self.cur) {
                         break;
                     }
                 }
@@ -443,13 +435,6 @@ impl<'t, 'a> Parser<'t, 'a> {
     }
 }
 
-/// The name of a token kind in "expected …, found …" diagnostics.
-///
-/// The wording is the rowan parser's token names, kept so the diagnostics
-/// stay byte-identical across the parser cutover (the parity oracle compares
-/// them): keywords by spelling, punctuation quoted, every kind of name
-/// "identifier", a string by its opening quote. Revisited with the diagnostic
-/// rework.
 pub(crate) fn found_name(kind: TokenKind) -> String {
     use TokenKind as K;
     let fixed = match kind {
@@ -460,10 +445,11 @@ pub(crate) fn found_name(kind: TokenKind) -> String {
         K::Float => "float",
         K::Bigint => "bigint",
         K::String | K::UnclosedString => "'\"'",
-        K::LegacyHashString | K::UnclosedHashString | K::Hash => "'#'",
+        K::Hash => "'#'",
         K::BacktickStart | K::BacktickEnd => "'`'",
         K::DollarLBrace => "'$'",
         K::Error => "error",
+        K::Throws | K::Implements => kind.describe(),
         kind if kind.is_contextual_keyword() => "identifier",
         kind if kind.is_punct() => return format!("'{}'", kind.describe()),
         kind => kind.describe(),

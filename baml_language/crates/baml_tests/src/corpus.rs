@@ -26,8 +26,8 @@
 //! re-ran the compiler pipeline per project *and* per phase, each in its own
 //! process with no shared Salsa cache — ~23 CPU-minutes, almost all of it
 //! redundant stdlib recompilation. This pass pays for the pipeline once and
-//! reads every phase out of the same database; emit shares the `OptLevel::Two`
-//! MIR memos with the MIR snapshots.
+//! reads every phase out of the same database, and the MIR snapshots out of the
+//! one optimized program, the code a build compiles.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -38,12 +38,11 @@ use std::{
 use baml_base::SourceFile;
 use baml_compiler2_hir::item_data::{file_functions, function_source_map};
 use baml_compiler2_mir::{
-    BcuResolver, InlineCallee, OptLevel, func_id_for_function, lower_package,
-    pretty::display_function,
+    BcuLookup, FuncId, InlineCallee, MirFunction, OptLevel, Subject, pretty::display_function,
+    verify_linked,
 };
-use baml_db::ProjectDatabase;
-use bex_vm::debug::{BytecodeFormat, display_program};
-use bex_vm_types::Function;
+use baml_db::{LinkedNames, ProjectDatabase};
+use baml_mir_linker::LinkedMirProgram;
 
 use crate::engine::TestDbExt;
 
@@ -52,12 +51,10 @@ const SNAPSHOT_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/snapshots/baml
 #[path = "corpus_snapshot_policy.rs"]
 mod snapshot_policy;
 
-fn baml_src_dir() -> PathBuf {
+pub(crate) fn baml_src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src")
 }
 
-/// Read every `*.baml` file under `baml_src/`, returning `(relative_path,
-/// content)` pairs sorted by path so the compiled project is deterministic.
 fn read_corpus_files() -> Vec<(String, String)> {
     let root = baml_src_dir();
     let mut files = Vec::new();
@@ -66,12 +63,10 @@ fn read_corpus_files() -> Vec<(String, String)> {
     files
 }
 
-fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+pub(crate) fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
     for entry in std::fs::read_dir(dir).expect("read_dir baml_src") {
         let path = entry.expect("dir entry").path();
         if path.is_dir() {
-            // Skip hidden dirs (e.g. a stray `.baml/cache` a CLI run may have
-            // left behind); the corpus is only the checked-in `.baml` sources.
             if path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -86,7 +81,6 @@ fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) 
                 .expect("strip baml_src prefix")
                 .to_string_lossy()
                 .replace('\\', "/");
-            // Normalize line endings so snapshots match across platforms.
             let content = std::fs::read_to_string(&path)
                 .expect("read .baml file")
                 .replace("\r\n", "\n");
@@ -132,7 +126,6 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
     for (phase, examples) in [
         ("hir", snapshot_policy::HIR),
         ("mir", snapshot_policy::MIR),
-        ("bytecode", snapshot_policy::BYTECODE),
         ("formatter", snapshot_policy::FORMATTER),
     ] {
         let mut destinations = std::collections::BTreeSet::new();
@@ -156,7 +149,7 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
                 "{phase}: duplicate snapshot destination for {}",
                 example.path
             );
-            if phase == "mir" || phase == "bytecode" {
+            if phase == "mir" {
                 assert!(
                     !example.functions.is_empty(),
                     "{phase}: select specific functions"
@@ -172,14 +165,20 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
     }
 }
 
-/// MIR for selected functions in source order. Everything else is still
-/// lowered by full-corpus bytecode emission, but does not get a textual dump.
-fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], out: &mut String) {
-    let root = file.source_root(db);
-    let module = lower_package(db, root, OptLevel::Two)
-        .as_ref()
-        .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
-    let resolver = BcuResolver::new(db, root, module).expect("resolver binds");
+/// Optimized MIR for selected functions in source order. Everything else is
+/// still compiled with the whole corpus, but does not get a textual dump.
+fn render_selected_mir<'db>(
+    db: &'db ProjectDatabase,
+    program: &LinkedMirProgram,
+    linked: &LinkedNames<'_, 'db>,
+    file: SourceFile,
+    names: &[&str],
+    out: &mut String,
+) {
+    let package = linked
+        .package_of(file.source_root(db))
+        .expect("the corpus is in its program");
+    let lookup = linked.in_package(package);
     let mut functions = file_functions(db, file).to_vec();
     functions.sort_by_key(|loc| function_source_map(db, *loc).span.start());
     let mut found = std::collections::BTreeSet::new();
@@ -188,17 +187,14 @@ fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], o
         let name = &file.text(db)[name_span];
         if names.contains(&name) {
             found.insert(name.to_owned());
-            let func_id = func_id_for_function(db, root, func_loc)
+            let func_id = linked
+                .func_id(func_loc)
                 .unwrap_or_else(|| panic!("MIR snapshot function {name} has no FuncId"));
-            let mir = &module
-                .funcs
-                .get_local(func_id)
-                .expect("local function exists")
-                .body;
+            let mir = &program.func(func_id).1.body;
             writeln!(
                 out,
                 "{}",
-                display_function(&resolver, &InlineCallee::Func(func_id), mir)
+                display_function(&lookup, &InlineCallee::Func(func_id), mir)
             )
             .unwrap();
         }
@@ -210,6 +206,42 @@ fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], o
             file.path(db)
         );
     }
+}
+
+/// What the MIR verifier says of each function of `program` it rejects. A
+/// package's functions are verified as they are lowered; this is the check of
+/// what the linker and its optimizer made of them.
+fn rejected_functions(program: &LinkedMirProgram, linked: &LinkedNames<'_, '_>) -> Vec<String> {
+    fn verify_tree<'db>(
+        lookup: &impl BcuLookup<'db>,
+        callee: &InlineCallee,
+        function: &MirFunction,
+        rejected: &mut Vec<String>,
+    ) {
+        let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            verify_linked(lookup, Subject::Function { callee, function });
+        }));
+        if let Err(panic) = verified {
+            let broken = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("panicked");
+            rejected.push(broken.to_owned());
+        }
+        for (index, lambda) in function.lambdas.iter().enumerate() {
+            verify_tree(lookup, &callee.child(index, lambda), lambda, rejected);
+        }
+    }
+    let mut rejected = Vec::new();
+    for package in &program.packages {
+        let lookup = linked.in_package(package.idx);
+        for id in package.func_range.clone().map(FuncId::new) {
+            let function = &program.func(id).1.body;
+            verify_tree(&lookup, &InlineCallee::Func(id), function, &mut rejected);
+        }
+    }
+    rejected
 }
 
 #[test]
@@ -236,7 +268,6 @@ fn snapshot_inventory_matches_policy() {
     for (phase, examples) in [
         ("hir", snapshot_policy::HIR),
         ("mir", snapshot_policy::MIR),
-        ("bytecode", snapshot_policy::BYTECODE),
         ("fmt", snapshot_policy::FORMATTER),
     ] {
         for example in examples {
@@ -259,7 +290,6 @@ fn snapshot_inventory_matches_policy() {
     collect(root, &mut files);
     let actual: std::collections::BTreeSet<_> = files
         .into_iter()
-        // Diagnostics remain exhaustive and are generated for nonempty groups.
         .filter(|path| {
             !path
                 .file_name()
@@ -290,14 +320,11 @@ fn corpus_snapshots() {
         source_files.push((rel.clone(), sf));
     }
 
-    // ---- Diagnostics: distributed per namespace + the zero-error invariant ----
     let diagnostics = baml_db::collect_compiler2_diagnostics(&db);
 
     let all_files = baml_compiler2_hir::compiler2_all_files(&db);
     let (sources, file_paths) = crate::utils::sources_to_render(&db, &all_files);
 
-    // Diagnostic spans must tightly cover the offending construct, never the
-    // leading/trailing whitespace around it.
     crate::utils::assert_diagnostic_spans_exclude_trivia("baml_src", &diagnostics, &sources);
 
     let config = RenderConfig::test();
@@ -353,8 +380,6 @@ fn corpus_snapshots() {
     }
 
     for ((dir, name), mut diags) in by_dir {
-        // Order by (file, offset) — intrinsic source keys, so the snapshot
-        // never churns on the order the collector happened to produce.
         diags.sort_by_key(|diag| {
             let path = diag
                 .file_id()
@@ -372,7 +397,6 @@ fn corpus_snapshots() {
         snap(&dir, &name, &output);
     }
 
-    // ---- Representative HIR and MIR only; still use the shared database ----
     let selected_file = |path: &str| {
         source_files
             .iter()
@@ -387,69 +411,40 @@ fn corpus_snapshots() {
         );
         snap(&source_dir(example.path), "hir", &out);
     }
+
+    // Linking and optimizing the full corpus must succeed too.
+    let program = baml_db::CheckedWorld::collect(&db, package)
+        .expect("the world checks")
+        .compile_linked_mir(OptLevel::Two)
+        .expect("MIR linking should succeed for an error-free corpus");
+    let linked = LinkedNames::new(&db, package, &program).expect("the program's names bind");
+    let rejected = rejected_functions(&program, &linked);
+    assert!(
+        rejected.is_empty(),
+        "the verifier rejects {} functions of the optimized program:\n{}",
+        rejected.len(),
+        rejected.join("\n")
+    );
     for example in snapshot_policy::MIR {
         let mut out = String::from("=== MIR2 ===\n");
         render_selected_mir(
             &db,
+            &program,
+            &linked,
             selected_file(example.path),
             example.functions,
             &mut out,
         );
         snap(&source_dir(example.path), "mir", &out);
     }
-
-    // ---- Bytecode: one emit, snapshotted per namespace ----
-    // `OptLevel::Two` matches what the deleted per-project codegen tests used
-    // (the CLI's level), and O2 lets emit reuse the MIR memos the snapshots
-    // above populated.
-    let program = baml_db::CheckedWorld::collect(&db, package)
-        .expect("the world checks")
-        .compile(baml_compiler2_emit::OptLevel::Two)
-        .expect("bytecode emit should succeed for an error-free corpus");
-
-    // Emit mints tag-only type heads (the pointer half exists only once a heap
-    // does), so a signature rendered off the raw program would show
-    // `<unresolved type #tag>`. Display heap-resident functions instead: the
-    // bound pool resolves every head, matching what the runtime shows.
-    let heap = crate::engine::bound_pool(&program);
-
-    // Exact emitted names prevent a growing runtime namespace from silently
-    // inflating its golden. Missing functions fail instead of emitting nothing.
-    let by_name: BTreeMap<_, _> =
-        crate::engine::named_and_interface_body_functions(&program).collect();
-    for example in snapshot_policy::BYTECODE {
-        let mut functions: Vec<(String, &Function)> = Vec::new();
-        for name in example.functions {
-            let idx = *by_name
-                .get(*name)
-                .unwrap_or_else(|| panic!("bytecode snapshot function missing: {name}"));
-            let func = crate::engine::bound_function(&heap, idx)
-                .unwrap_or_else(|| panic!("bytecode snapshot entry is not a function: {name}"));
-            assert_eq!(
-                func.source_file.replace('\\', "/"),
-                example.path,
-                "wrong source for {name}"
-            );
-            functions.push((name.strip_prefix("user.").unwrap_or(name).to_string(), func));
-        }
-        functions.sort_by(|(a, _), (b, _)| a.cmp(b));
-        snap(
-            &source_dir(example.path),
-            "bytecode",
-            &display_program(&functions, BytecodeFormat::Textual),
-        );
-    }
 }
 
-/// Formatter coverage for the corpus: selected files get an output snapshot;
-/// every corpus file must format successfully and idempotently.
 #[test]
 fn corpus_formatter() {
     let files = read_corpus_files();
     validate_snapshot_policy(&files);
     let options = baml_fmt::FormatOptions::default();
 
-    // Collect every violation so one run reports the full set.
     let mut violations: Vec<String> = Vec::new();
 
     for (rel, content) in &files {
@@ -483,7 +478,6 @@ fn corpus_formatter() {
             snap(&source_dir(rel), &format!("{stem}.fmt"), &first);
         }
 
-        // Format a second time — the output must be identical (idempotency).
         match baml_fmt::format(&first, &options) {
             Ok(second) if first != second => violations.push(format!(
                 "formatter is not idempotent for {rel}: second pass differs"

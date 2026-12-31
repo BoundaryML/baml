@@ -3,12 +3,12 @@
 // the raw unsubstituted type from the generic class definition.
 
 class Box<T> {
-  value T
+  value: T
 }
 
 class User {
-  name string
-  age int
+  name: string
+  age: int
 }
 
 // box.value should be typed as User (not Unknown/type-var),

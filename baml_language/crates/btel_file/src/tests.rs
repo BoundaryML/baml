@@ -77,7 +77,6 @@ fn local_publisher_finishes_encoding_before_disk_drain() {
     let id = btel_types::new_recording_id();
     let (entered, started) = mpsc::channel();
     let (release, released) = mpsc::channel();
-    // Finishing seals the pending window as the terminal file.
     let expected_bytes = {
         let output = RefCell::new(Vec::new());
         let mut publisher = RecordingPublisher::new(id, RecordingConfig::default(), |f| {
@@ -231,7 +230,6 @@ fn full_queue_waits_for_capacity_and_unblocks_on_writer_failure() {
         });
         attempted.recv_timeout(Duration::from_secs(5)).unwrap();
         let early = completion.recv_timeout(Duration::from_millis(50));
-        // Always unblock the worker before asserting, including on a regression.
         release.send(()).unwrap();
         assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
         let admission = completion.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -249,8 +247,6 @@ fn full_queue_waits_for_capacity_and_unblocks_on_writer_failure() {
     }
 }
 
-/// A sender's error stops the publisher, which fails the recording unless it
-/// was already disabled: so `on_failure` runs before a blocked send returns.
 #[test]
 fn writer_failure_is_reported_before_a_blocked_send_returns() {
     let root = tempfile::tempdir().unwrap();
@@ -274,7 +270,6 @@ fn writer_failure_is_reported_before_a_blocked_send_returns() {
             Err(LocalDeliveryError("injected disk failure".into()))
         },
         move |_| {
-            // Long enough for a send released early to return.
             std::thread::sleep(Duration::from_millis(200));
             reported.send(returned.load(Ordering::SeqCst)).unwrap();
         },
@@ -292,7 +287,6 @@ fn writer_failure_is_reported_before_a_blocked_send_returns() {
         flag.store(true, Ordering::SeqCst);
         result
     });
-    // Let the third send block on the full queue, then fail the writer.
     std::thread::sleep(Duration::from_millis(50));
     release.send(()).unwrap();
     let returned_before_report = report.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -311,7 +305,6 @@ fn disk_failure_and_duplicate_sequence_are_observable() {
     let mut sink = LocalDelivery::create(root.path(), id, LocalDeliveryConfig::default()).unwrap();
     let sender = sink.take_handle();
     let original = files(id, 1).pop().unwrap();
-    // Interfere after successful setup, so failure occurs asynchronously.
     fs::remove_dir(sink.directory()).unwrap();
     fs::write(sink.directory(), b"not a directory").unwrap();
     sender.send(original).unwrap();
@@ -505,7 +498,6 @@ fn cas_is_shared_across_recordings_and_atomic_under_concurrent_writers() {
     );
 }
 
-/// A list of three strings, two of them large enough for blobs of their own.
 fn cut_snapshot(pool: &btel_snapshot::SnapshotPool) -> btel_snapshot::Snapshot {
     use btel_snapshot::SnapshotValue;
     let mut b = pool.try_acquire().unwrap();
@@ -542,7 +534,6 @@ fn every_blob_of_a_capture_is_written_and_stored_ones_are_kept() {
         3,
         "two strings and the list that names them"
     );
-    // One child is stored already, as another capture would have left it.
     let (stored, bytes) = &expected[0];
     fs::create_dir_all(stored.parent().unwrap()).unwrap();
     fs::write(stored, bytes).unwrap();
@@ -574,8 +565,6 @@ fn a_writer_does_not_check_again_for_blobs_it_placed() {
     let mut writer = crate::cas::CasWriter::new(root.path().to_owned());
     writer.write(&value).unwrap();
     let bytes = fs::read(&child).unwrap();
-    // Removing a blob behind a running writer is outside its contract: the
-    // writer trusts what it placed and does not look again.
     fs::remove_file(&child).unwrap();
     writer.write(&value).unwrap();
     assert!(!child.exists());

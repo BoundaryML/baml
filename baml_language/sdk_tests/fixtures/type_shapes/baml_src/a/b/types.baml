@@ -4,5 +4,5 @@
 // (different leaf entirely).
 
 class Thing {
-  v int
+  v: int
 }

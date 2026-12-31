@@ -10,7 +10,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from baml_bridge import BamlCancelledError
+from baml_sdk.baml import BamlCancelledError
 from baml_sdk.baml.spawn import CancelToken
 from baml_sdk import host_callable_tests as baml
 
@@ -72,7 +72,7 @@ def test_closure_call_async_can_be_reused_after_creation_loop_closes_python_only
 # SDK_PARITY_LINT(skip): Python closure async entry argument and error semantics
 @pytest.mark.asyncio
 async def test_closure_call_async_preserves_binding_and_exception_identity_python_only():
-    build = baml.make_pair_builder_sync(10)
+    build = await baml.make_pair_builder(10)
     assert await build(delta=2, label="Ada") == baml.Person(
         name="Ada", age=12
     )
@@ -123,7 +123,7 @@ async def test_closure_call_async_cancels_its_retained_callback_python_only():
 # SDK_PARITY_LINT(skip): Python callback cancellation under an explicit controller
 @pytest.mark.asyncio
 async def test_repeated_abort_does_not_interrupt_async_callback_cleanup_python_only():
-    controller = CancelToken.new_sync()
+    controller = await CancelToken.new()
     entered, cleaning, release, exited = (asyncio.Event() for _ in range(4))
 
     async def callback(value):
@@ -140,9 +140,9 @@ async def test_repeated_abort_does_not_interrupt_async_callback_cleanup_python_o
     )
     try:
         await asyncio.wait_for(entered.wait(), 3)
-        controller.cancel_sync()
+        await controller.cancel()
         await asyncio.wait_for(cleaning.wait(), 3)
-        controller.cancel_sync()
+        await controller.cancel()
         await asyncio.sleep(0)
         assert not exited.is_set()
         release.set()
@@ -154,28 +154,6 @@ async def test_repeated_abort_does_not_interrupt_async_callback_cleanup_python_o
         call.cancel()
         await asyncio.gather(call, return_exceptions=True)
 
-
-# SDK_PARITY_LINT(skip): Python cancellation on a bridge-owned callback loop
-def test_sync_entry_cancellation_reaches_async_callback_on_worker_loop_python_only():
-    controller = CancelToken.new_sync()
-    entered, exited = threading.Event(), threading.Event()
-
-    async def callback(value):
-        entered.set()
-        try:
-            await asyncio.get_running_loop().create_future()
-        finally:
-            exited.set()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        call = pool.submit(baml.call_int_callback_sync, callback, 1, _baml={"cancel": controller})
-        try:
-            assert entered.wait(3)
-        finally:
-            controller.cancel_sync()
-        with pytest.raises(BamlCancelledError):
-            call.result(timeout=3)
-        assert exited.wait(3)
 
 
 # SDK_PARITY_LINT(skip): Python callback suppression of cancellation and late results

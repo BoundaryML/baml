@@ -854,8 +854,9 @@
 185:7-15     "AppError"         source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 185:16-17    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 185:18-22    "code"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-185:23-26    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-185:27-28    "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
+185:22-23    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+185:24-27    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+185:28-29    "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 187:1-9      "function"         source.baml meta.function.baml keyword.declaration.function.baml
 187:10-21    "risky_error"      source.baml meta.function.baml entity.name.function.baml
 187:21-22    "("                source.baml meta.function.baml meta.parameters.baml punctuation.definition.parameters.begin.baml
@@ -1146,17 +1147,19 @@
 253:7-20     "PatternBucket"    source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 253:21-22    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 254:5-11     "values"           source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-254:12-15    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-254:15-16    "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-254:16-17    "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+254:11-12    ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+254:13-16    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+254:16-17    "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+254:17-18    "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
 255:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 257:1-6      "class"            source.baml meta.class.baml keyword.declaration.class.baml
 257:7-20     "PatternMatrix"    source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 257:21-22    "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 258:5-9      "rows"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-258:10-13    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
-258:13-14    "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-258:14-15    "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-258:15-16    "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
-258:16-17    "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+258:9-10     ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+258:11-14    "int"              source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+258:14-15    "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+258:15-16    "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+258:16-17    "["                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
+258:17-18    "]"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
 259:1-2      "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml

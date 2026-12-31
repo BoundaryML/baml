@@ -5,7 +5,7 @@
 // are an ordinary heap value, and changing them is visible to every reader.
 
 class Settings {
-    retries int
+    retries: int
 }
 
 const LIMIT = 3;

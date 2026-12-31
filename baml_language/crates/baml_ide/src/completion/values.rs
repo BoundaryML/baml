@@ -1,10 +1,3 @@
-//! Expression position: the names and keywords that can start a value.
-//!
-//! The names come from [`baml_compiler2_hir::resolve::names_in_scope_at`],
-//! the enumeration counterpart of the resolver — so what is offered is what
-//! would resolve, shadowing included, and nothing here re-walks a scope
-//! chain.
-
 use baml_base::SourceFile;
 use baml_compiler2_hir::resolve::{ScopeName, ScopeNameKind, names_in_scope_at};
 use text_size::TextSize;
@@ -12,11 +5,6 @@ use text_size::TextSize;
 use super::completions::Completions;
 use crate::symbols;
 
-/// Keywords that can begin an expression or a statement inside a body.
-///
-/// The list is the language's, not a guess: each of these opens a form the
-/// grammar accepts here. Declaration keywords (`class`, `function`, …) are
-/// an item-position matter and are not offered inside a body.
 const EXPRESSION_KEYWORDS: &[&str] = &[
     "let", "const", "if", "else", "match", "for", "while", "return", "throw", "catch", "spawn",
     "await", "defer", "break", "continue", "true", "false", "null",
@@ -28,7 +16,7 @@ pub(crate) fn complete(
     offset: TextSize,
     out: &mut Completions<'_>,
 ) {
-    complete_names(db, file, offset, out, |_| true);
+    complete_names(db, names_in_scope_at(db, file, offset), out);
 
     for keyword in EXPRESSION_KEYWORDS {
         out.add_keyword(keyword);
@@ -50,21 +38,18 @@ pub(crate) fn complete(
     }
 }
 
-pub(crate) fn complete_names<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    offset: TextSize,
+/// Offer each of `names` that completion does not hide.
+pub(super) fn complete_names(
+    db: &dyn baml_compiler2_hir::Db,
+    names: Vec<ScopeName<'_>>,
     out: &mut Completions<'_>,
-    mut keep: impl FnMut(&ScopeName<'db>) -> bool,
 ) {
-    for entry in names_in_scope_at(db, file, offset) {
+    for entry in names {
         if let ScopeNameKind::Item(def) = &entry.kind
             && !symbols::offered_in_completion(db, &entry.name, *def)
         {
             continue;
         }
-        if keep(&entry) {
-            out.add_scope_name(&entry);
-        }
+        out.add_scope_name(&entry);
     }
 }

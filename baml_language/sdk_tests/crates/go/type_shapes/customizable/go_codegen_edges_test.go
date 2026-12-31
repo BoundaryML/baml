@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"baml.local/sdk/baml_sdk"
-	"github.com/boundaryml/baml-go"
+	"baml.local/sdk/baml_sdk/baml_go"
 )
 
 // These assignments are intentionally compile-only. They pin the exact public

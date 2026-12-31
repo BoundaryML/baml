@@ -3,7 +3,8 @@
 3:7-14       "MyError"          source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 3:15-16      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 4:3-10       "message"          source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-4:11-17      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+4:10-11      ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+4:12-18      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 5:1-2        "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 7:1-31       "// Function with throws clause" source.baml comment.line.double-slash.baml
 8:1-9        "function"         source.baml meta.function.baml keyword.declaration.function.baml

@@ -1,6 +1,6 @@
 class RecordingHasher {
-    bytes uint8array
-    writes int
+    bytes: uint8array
+    writes: int
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array) -> void throws never {
@@ -15,7 +15,7 @@ class RecordingHasher {
 }
 
 class ManualHash {
-    value string
+    value: string
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -97,14 +97,14 @@ interface HashableItem requires baml.ops.Equals {}
 interface HashableChild requires HashableItem {}
 
 class HashableNumber {
-    value int
+    value: int
 
     implements HashableItem {}
     implements HashableChild {}
 }
 
 class AbstractHashField {
-    item HashableChild
+    item: HashableChild
 }
 
 test "Hash requirements remain visible through abstract fields" {
@@ -116,8 +116,8 @@ test "Hash requirements remain visible through abstract fields" {
 }
 
 class AllocatingHasher {
-    delegate baml.hash.DefaultHasher
-    scratch int[]
+    delegate: baml.hash.DefaultHasher
+    scratch: int[]
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array) -> void throws never {
@@ -180,7 +180,7 @@ test "hasher callback panics propagate and leave the caller usable" {
 }
 
 class OptionalHash {
-    value int
+    value: int
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -194,8 +194,8 @@ class OptionalHash {
 }
 
 class OptionalWriter {
-    delegate baml.hash.DefaultHasher
-    observed int
+    delegate: baml.hash.DefaultHasher
+    observed: int
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array, marker: int = 17) -> void throws never {

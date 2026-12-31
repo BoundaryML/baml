@@ -9,7 +9,7 @@
 // This project pins the user-facing TIR/MIR shape of that auto-threading.
 // If the substitution machinery regresses, the snapshots here will move.
 
-class Person { name string }
+class Person { name: string }
 
 function reflect_type<T>() -> reflect.Type {
     reflect.Type.of<T>()

@@ -41,6 +41,7 @@ use baml_base::{LangItem, Name};
 use baml_base::{LangPackage, LangRoots, SourceRoot};
 use borsh::{BorshDeserialize, BorshSerialize};
 
+#[cfg(feature = "salsa")]
 use crate::{BuiltinTypeName, PrimitiveType};
 
 /// The wire's package key: which package a type is defined in, relative to the
@@ -50,22 +51,13 @@ use crate::{BuiltinTypeName, PrimitiveType};
 /// artifact's dependency edge gives it (e.g. `baml`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum Package {
-    /// The artifact's own root.
     Local,
-    /// A dependency, by the artifact's edge name for it.
     Dep(Name),
 }
 
-/// The interned `Name` of the default self-spelling, materialized once so
-/// [`QualifiedTypeName::package`] can hand out a `&Name` for `Local`.
 static USER_PACKAGE_NAME: Name = Name::new_inline(RESERVED_USER_PACKAGE);
 
 impl Package {
-    /// The wire codec from a spelling: the default self-spelling
-    /// [`RESERVED_USER_PACKAGE`] encodes as [`Package::Local`], any other
-    /// spelling as [`Package::Dep`]. Only the emit boundary (a root's closure
-    /// spelling → its wire key) and wire-side reparses of a rendered name go
-    /// through here; the compiler's own heads never carry a spelling.
     pub fn from_name(name: Name) -> Self {
         if name.as_str() == RESERVED_USER_PACKAGE {
             Package::Local
@@ -74,7 +66,6 @@ impl Package {
         }
     }
 
-    /// The package's spelling (`Local` spells as the default self name).
     pub fn as_name(&self) -> &Name {
         match self {
             Package::Local => &USER_PACKAGE_NAME,
@@ -102,8 +93,6 @@ impl Ord for Package {
 }
 
 impl Package {
-    /// Tiebreaker for two packages that spell the same. Never observable on
-    /// its own: the spelling always dominates.
     fn variant_rank(&self) -> u8 {
         match self {
             Package::Local => 0,
@@ -118,19 +107,10 @@ impl PartialOrd for Package {
     }
 }
 
-/// A qualified type name: a declaration's package (by key `P`), namespace
-/// path, and short name.
-///
-/// Used in `Ty::Class`, `Ty::Enum`, `Ty::Interface`, and `Ty::TypeAlias` to
-/// unambiguously identify a declaration. See the module docs for the two
-/// package keys.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
 pub struct QualifiedTypeName<P = Package> {
-    /// The package this type is defined in, by key.
     pkg: P,
-    /// The namespace this type is defined in (e.g. `["llm"]`).
     namespace: Vec<Name>,
-    /// The short/local name of the type (e.g. `"Foo"`).
     name: Name,
 }
 
@@ -139,17 +119,9 @@ pub struct QualifiedTypeName<P = Package> {
 #[cfg(feature = "salsa")]
 pub type DeclName = QualifiedTypeName<SourceRoot>;
 
-/// Default head type parameter for compiler-facing type families (`Ty`,
-/// `LoweringTy`, `InferTy`, `TypeContext`, `ResolvedAliases`).
-///
-/// With the default `salsa` feature enabled, this is [`DeclName`]
-/// (`QualifiedTypeName<SourceRoot>`). Without `salsa` (e.g. pure wire
-/// consumers like `baml_bcu`), it falls back to [`TypeName`](crate::TypeName).
 #[cfg(feature = "salsa")]
 pub type DefaultCompilerHead = DeclName;
 
-/// Default head type parameter for compiler-facing type families when built
-/// without the `salsa` feature.
 #[cfg(not(feature = "salsa"))]
 pub type DefaultCompilerHead = crate::TypeName;
 
@@ -168,19 +140,16 @@ pub type WireName = QualifiedTypeName<crate::wire::DepSlot>;
 pub type PathName = QualifiedTypeName<crate::wire::EdgePath>;
 
 impl WireName {
-    /// A declaration of the exporting package itself.
     pub fn own(namespace: Vec<Name>, name: Name) -> Self {
         Self::qualified(crate::wire::DepSlot::SELF, namespace, name)
     }
 
-    /// The dependency-table slot of the declaring package.
     pub fn slot(&self) -> crate::wire::DepSlot {
         self.pkg
     }
 }
 
 impl<P> QualifiedTypeName<P> {
-    /// A qualified name under package key `pkg`.
     pub fn qualified(pkg: P, namespace: Vec<Name>, name: Name) -> Self {
         Self {
             pkg,
@@ -189,7 +158,6 @@ impl<P> QualifiedTypeName<P> {
         }
     }
 
-    /// The package key.
     pub fn key(&self) -> &P {
         &self.pkg
     }
@@ -202,9 +170,6 @@ impl<P> QualifiedTypeName<P> {
         &self.name
     }
 
-    /// The same declaration under a different package key: the boundary
-    /// operation that converts a head (root → slot, path or spelling; slot
-    /// or path → root).
     pub fn map_key<Q>(&self, f: impl FnOnce(&P) -> Q) -> QualifiedTypeName<Q>
     where
         Name: Clone,
@@ -216,20 +181,7 @@ impl<P> QualifiedTypeName<P> {
         }
     }
 
-    /// [`map_key`](Self::map_key) for a fallible conversion.
-    pub fn try_map_key<Q, E>(
-        &self,
-        f: impl FnOnce(&P) -> Result<Q, E>,
-    ) -> Result<QualifiedTypeName<Q>, E> {
-        Ok(QualifiedTypeName {
-            pkg: f(&self.pkg)?,
-            namespace: self.namespace.clone(),
-            name: self.name.clone(),
-        })
-    }
-
-    /// The `[...namespace, name]` path inside the package, as borrowed
-    /// strings — the builtin registries are keyed this way.
+    #[cfg(feature = "salsa")]
     fn path_in_package(&self) -> Vec<&str> {
         self.namespace
             .iter()
@@ -238,8 +190,6 @@ impl<P> QualifiedTypeName<P> {
             .collect()
     }
 
-    /// Whether this names `name` at the root namespace of `pkg`'s declaring
-    /// package — the shape every builtin-recognition predicate shares.
     #[cfg(feature = "salsa")]
     fn is_root_item(&self, name: &str) -> bool {
         self.namespace.is_empty() && self.name.as_str() == name
@@ -248,14 +198,10 @@ impl<P> QualifiedTypeName<P> {
 
 #[cfg(feature = "salsa")]
 impl DeclName {
-    /// A declaration in `root`'s package.
     pub fn in_root(root: SourceRoot, namespace: Vec<Name>, name: Name) -> Self {
         Self::qualified(root, namespace, name)
     }
 
-    /// The compile-time head of a language item: its path in the root
-    /// `lang` installs its package at. `None` when that package is not
-    /// installed (a database without the standard library).
     pub fn of_lang_item(lang: LangRoots, item: LangItem) -> Option<Self> {
         Some(Self::in_root(
             lang.get(item.package())?,
@@ -264,34 +210,24 @@ impl DeclName {
         ))
     }
 
-    /// The declaring package.
     pub fn root(&self) -> SourceRoot {
         self.pkg
     }
 
-    /// Whether this is `name` at the root namespace of the installed language
-    /// package `package` (`baml.Int`, `reflect.AnyClass`, …). `false` when
-    /// that package is not installed.
     pub fn is_lang_root_type(&self, lang: LangRoots, package: LangPackage, name: &str) -> bool {
         lang.is(package, self.pkg) && self.is_root_item(name)
     }
 
-    /// Whether this is the `baml.panics.Panic` marker interface.
     pub fn is_panic_interface(&self, lang: LangRoots) -> bool {
         Self::of_lang_item(lang, baml_base::PANIC_INTERFACE).as_ref() == Some(self)
     }
 
-    /// The primitive a builtin companion class stands for
-    /// (`baml.Int` → `int`), if this is one.
     pub fn builtin_primitive(&self, lang: LangRoots) -> Option<PrimitiveType> {
         lang.is(LangPackage::Baml, self.pkg)
             .then(|| PrimitiveType::from_builtin_class_path(&self.path_in_package()))
             .flatten()
     }
 
-    /// The lowercase alias of a builtin companion class (`baml.String` →
-    /// `string`, `baml.media.Image` → `image`, `baml.json.json` → `json`), if
-    /// this is one. See [`TypeName::builtin_alias`](QualifiedTypeName::builtin_alias).
     pub fn builtin_alias(&self, lang: LangRoots) -> Option<&'static str> {
         lang.is(LangPackage::Baml, self.pkg)
             .then(|| {
@@ -303,7 +239,6 @@ impl DeclName {
 }
 
 impl QualifiedTypeName<Package> {
-    /// A wire name from a package spelling (see [`Package::from_name`]).
     pub fn new(pkg: Name, namespace: Vec<Name>, name: Name) -> Self {
         Self {
             pkg: Package::from_name(pkg),
@@ -312,8 +247,6 @@ impl QualifiedTypeName<Package> {
         }
     }
 
-    /// The wire name of a language item (`baml.media.Image`): a host spells
-    /// a language package by its manifest name.
     pub fn of_lang_item(item: LangItem) -> Self {
         Self::new(
             Name::new(item.package().manifest_name()),
@@ -322,13 +255,10 @@ impl QualifiedTypeName<Package> {
         )
     }
 
-    /// A type at the root namespace of the artifact's own package — a bare
-    /// class/enum name.
     pub fn local(name: Name) -> Self {
         Self::qualified(Package::Local, Vec::new(), name)
     }
 
-    /// The package spelling (`Local` spells as [`RESERVED_USER_PACKAGE`]).
     pub fn package(&self) -> &Name {
         self.pkg.as_name()
     }
@@ -341,12 +271,13 @@ impl QualifiedTypeName<Package> {
         matches!(self.pkg, Package::Local)
     }
 
-    /// The user-facing display name (legacy `TypeName::display_name`): the
-    /// artifact's own package is elided, dependency packages are kept. A
-    /// `baml.media` class shows as the keyword that names it (`image`).
     pub fn display_name(&self) -> Name {
         if let Some(alias) = crate::compiler_aliases::by_type_name(self)
-            && matches!(alias.target, crate::compiler_aliases::AliasTarget::Media(_))
+            && matches!(
+                alias.target,
+                crate::compiler_aliases::AliasTarget::Media(_)
+                    | crate::compiler_aliases::AliasTarget::Set
+            )
         {
             return Name::new(alias.display_name());
         }
@@ -363,10 +294,6 @@ impl QualifiedTypeName<Package> {
         }
     }
 
-    /// Parse a dotted path into a qualified name: the first segment is the
-    /// package, the last is the short name, and any middle segments form the
-    /// namespace (`"baml.json.json"` → pkg `baml`, ns `["json"]`, name `json`).
-    /// A single bare segment is treated as a type of the artifact's own package.
     pub fn from_dotted_path(path: &str) -> Self {
         let segments: Vec<&str> = path.split('.').collect();
         let name = Name::new(*segments.last().expect("path must be non-empty"));
@@ -383,10 +310,6 @@ impl QualifiedTypeName<Package> {
         }
     }
 
-    /// The dotted path `package.namespace.name` (no `<generic_params>` suffix).
-    /// When `user_facing`, the artifact's own package is elided — the single
-    /// structural source of the "no `user.` in names" rule. The canonical
-    /// form (`user_facing = false`) keeps the package for dumps/identity.
     pub fn render_dotted(&self, user_facing: bool) -> String {
         let namespace = self
             .namespace
@@ -402,30 +325,6 @@ impl QualifiedTypeName<Package> {
             (false, true) => format!("{}.{}", pkg, self.name),
             (false, false) => format!("{}.{namespace}.{}", pkg, self.name),
         }
-    }
-
-    /// Return the primitive represented by a builtin companion class.
-    pub fn builtin_primitive(&self) -> Option<PrimitiveType> {
-        if self.package().as_str() != "baml" {
-            return None;
-        }
-        PrimitiveType::from_builtin_class_path(&self.path_in_package())
-    }
-
-    /// If this names a builtin `baml` companion class that has a lowercase
-    /// primitive/keyword alias, return that alias: `baml.String` → `string`,
-    /// `baml.media.Image` → `image`, `baml.json.json` → `json`. Returns `None`
-    /// for any other type (including user types and non-aliased `baml` types
-    /// such as `baml.json.JsonObject`).
-    ///
-    /// This is the single collapse rule used by the describe/hover canonical
-    /// type printer and delegates to [`BuiltinTypeName`]'s registry.
-    pub fn builtin_alias(&self) -> Option<&'static str> {
-        if self.package().as_str() != "baml" {
-            return None;
-        }
-        BuiltinTypeName::from_builtin_definition_path(&self.path_in_package())
-            .map(BuiltinTypeName::alias)
     }
 }
 
@@ -447,9 +346,6 @@ pub const RESERVED_USER_PACKAGE: &str = "user";
 /// rather than re-deriving this prefix check.
 pub const SYNTHETIC_EFFECT_PARAM_PREFIX: &str = "__effect_param_";
 
-/// Whether `name` is a synthesized effect-polymorphism type parameter
-/// (`__effect_param_N`). The single source of truth for this check — TIR, MIR,
-/// and the LSP all call here instead of re-implementing the prefix match.
 pub fn is_synthetic_effect_param(name: &Name) -> bool {
     name.as_str()
         .strip_prefix(SYNTHETIC_EFFECT_PARAM_PREFIX)
@@ -466,7 +362,7 @@ impl fmt::Display for QualifiedTypeName<Package> {
 mod alias_tests {
     use baml_base::Name;
 
-    use crate::{PrimitiveType, QualifiedTypeName};
+    use crate::PrimitiveType;
 
     #[test]
     fn primitive_alias_class_path_roundtrips() {
@@ -477,7 +373,6 @@ mod alias_tests {
                 Some(p),
                 "round-trip failed for {p:?} via {path:?}"
             );
-            // The alias matches the Display spelling.
             assert_eq!(p.alias(), p.to_string());
         }
     }
@@ -489,48 +384,5 @@ mod alias_tests {
             PrimitiveType::from_builtin_class_path(&["media", "Nope"]),
             None
         );
-    }
-
-    fn baml_qtn(namespace: &[&str], name: &str) -> QualifiedTypeName {
-        QualifiedTypeName::new(
-            Name::new("baml"),
-            namespace.iter().copied().map(Name::new).collect(),
-            Name::new(name),
-        )
-    }
-
-    #[test]
-    fn builtin_alias_collapses_primitive_classes() {
-        assert_eq!(baml_qtn(&[], "String").builtin_alias(), Some("string"));
-        assert_eq!(baml_qtn(&[], "Int").builtin_alias(), Some("int"));
-        assert_eq!(baml_qtn(&["media"], "Image").builtin_alias(), Some("image"));
-        assert_eq!(baml_qtn(&["media"], "Pdf").builtin_alias(), Some("pdf"));
-    }
-
-    #[test]
-    fn builtin_primitive_recognizes_companion_classes() {
-        assert_eq!(
-            baml_qtn(&[], "String").builtin_primitive(),
-            Some(PrimitiveType::String)
-        );
-        assert_eq!(baml_qtn(&["media"], "Image").builtin_primitive(), None);
-        assert_eq!(baml_qtn(&["json"], "json").builtin_primitive(), None);
-    }
-
-    #[test]
-    fn builtin_alias_handles_json_special_case() {
-        // `json` is the `baml.json.json` type alias, not a `PrimitiveType`.
-        assert_eq!(baml_qtn(&["json"], "json").builtin_alias(), Some("json"));
-        // A non-aliased `baml.json` type collapses to nothing.
-        assert_eq!(baml_qtn(&["json"], "JsonObject").builtin_alias(), None);
-    }
-
-    #[test]
-    fn builtin_alias_ignores_user_and_unaliased_types() {
-        // User-package `String` is never collapsed.
-        let user = QualifiedTypeName::new(Name::new("user"), vec![], Name::new("String"));
-        assert_eq!(user.builtin_alias(), None);
-        // A `baml` class without a primitive alias is not collapsed.
-        assert_eq!(baml_qtn(&[], "SomethingElse").builtin_alias(), None);
     }
 }

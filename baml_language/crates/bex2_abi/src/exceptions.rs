@@ -26,8 +26,6 @@ use crate::{
     worker::OSWorker,
 };
 
-/// Process-global PC-to-symbol fallback resolver (e.g. `dladdr` outside signal
-/// context) for non-BAML frames when populating `baml.errors.StackTrace`.
 pub type SymbolResolverFn = fn(usize) -> Option<String>;
 
 static SYMBOL_RESOLVER: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
@@ -43,15 +41,10 @@ struct FnSymbolTable {
 static FN_SYMBOL_TABLE: AtomicPtr<FnSymbolTable> = AtomicPtr::new(ptr::null_mut());
 static FN_SYMBOL_REG_LOCK: Mutex<()> = Mutex::new(());
 
-/// One resolved source frame (`file`, 1-based `line`, `function_name`) inside a
-/// Borsh debug-info payload emitted by `baml_cranelift` or `baml_wasm`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct DebugFrameEntry {
-    /// Index into `strings` for the source file path (`""` if unknown).
     pub file: u32,
-    /// 1-based source line number (`0` if unknown).
     pub line: u32,
-    /// Index into `strings` for the dotted display function name.
     pub function_name: u32,
 }
 
@@ -63,8 +56,6 @@ pub struct DebugFrameChain {
     pub len: u32,
 }
 
-/// One machine-code offset range `[start_off .. end_off)` within a compiled
-/// Cranelift function mapped to a [`DebugFrameChain`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PcRangeDebug {
     pub start_off: u32,
@@ -72,16 +63,13 @@ pub struct PcRangeDebug {
     pub chain_idx: u32,
 }
 
-/// Per-function PC-offset debug map, parallel to `__baml_fn_symtab`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct NativeFnDebug {
-    /// Fallback chain (`u32::MAX` if none) when a PC has no specific `MachSrcLoc`.
     pub default_chain: u32,
     /// Sorted, non-overlapping `[start_off, end_off)` ranges relative to function `start_pc`.
     pub ranges: Vec<PcRangeDebug>,
 }
 
-/// Borsh payload emitted in `.rodata.__baml_debug_info` by `baml_cranelift`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct NativeDebugInfo {
     pub strings: Vec<String>,
@@ -90,7 +78,6 @@ pub struct NativeDebugInfo {
     pub funcs: Vec<NativeFnDebug>,
 }
 
-/// Borsh payload emitted in `.rodata.__baml_debug_info` by `baml_wasm`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct WasmDebugInfo {
     pub strings: Vec<String>,
@@ -119,8 +106,6 @@ struct RegisteredWasmDebug {
 static NATIVE_DEBUG_MODULES: Mutex<Vec<RegisteredNativeDebug>> = Mutex::new(Vec::new());
 static WASM_DEBUG_MODULES: Mutex<Vec<RegisteredWasmDebug>> = Mutex::new(Vec::new());
 
-/// Registers per-PC source-location & inline-scope debug metadata emitted by
-/// `baml_cranelift` alongside `__baml_fn_symtab`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn register_native_debug_info(entries: &[CompiledFnSymbol], debug_bytes: &[u8]) {
     if entries.is_empty() || debug_bytes.is_empty() {
@@ -162,13 +147,9 @@ pub fn register_native_debug_info(entries: &[CompiledFnSymbol], debug_bytes: &[u
     });
 }
 
-/// No-op on `wasm32`: stackless Wasm modules register debug metadata via
-/// [`register_wasm_debug_info`].
 #[cfg(target_arch = "wasm32")]
 pub fn register_native_debug_info(_entries: &[CompiledFnSymbol], _debug_bytes: &[u8]) {}
 
-/// Registers per-site source-location & inline-scope debug metadata emitted by
-/// `baml_wasm` for a module's `site_base .. site_base + site_chains.len()`.
 pub fn register_wasm_debug_info(site_base: u32, debug_bytes: &[u8]) {
     if site_base == 0 || debug_bytes.is_empty() {
         return;
@@ -206,9 +187,6 @@ fn expand_debug_chain(
     };
     for entry in slice {
         let file = strings.get(entry.file as usize).map_or("", String::as_str);
-        // Match VM `capture_user_stack_trace`: omit `<builtin>/...` stdlib frames
-        // so BAML-authored builtins (e.g. `baml.sys.panic`) stay indistinguishable
-        // from Rust-authored builtins.
         if file.starts_with("<builtin>/") {
             continue;
         }
@@ -301,8 +279,6 @@ pub fn resolve_native_return_pcs(
     frames
 }
 
-/// Resolves a single native return PC (e.g., a spawn site) into its innermost
-/// BAML function name (including stdlib functions such as `baml.future.all_settled`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_native_pc_function_name(pc: usize) -> Option<String> {
     if pc == 0 {
@@ -366,8 +342,6 @@ fn lookup_wasm_debug_frames(site_id: u32, out: &mut Vec<(String, i64, String)>) 
     }
 }
 
-/// Resolves an innermost-first list of stackless Wasm global site IDs into
-/// outermost-first `(file, line, function_name)` frames, omitting `<builtin>/...`.
 pub fn resolve_wasm_site_ids(
     site_ids: &[u32],
     omit_empty_file: bool,
@@ -382,8 +356,6 @@ pub fn resolve_wasm_site_ids(
     frames
 }
 
-/// Resolves a single stackless Wasm global site ID (e.g., a spawn site) into its
-/// innermost BAML function name (including stdlib functions).
 pub fn resolve_wasm_site_function_name(site_id: u32) -> Option<String> {
     if site_id == 0 {
         return None;
@@ -506,12 +478,6 @@ pub fn lookup_compiled_fn_symbol(pc: usize) -> Option<(&'static [u8], usize)> {
     Some((name, offset))
 }
 
-/// Installs a process-wide PC symbol fallback resolver, unconditionally
-/// overriding any previously registered resolver.
-pub fn register_symbol_resolver(resolver: SymbolResolverFn) {
-    SYMBOL_RESOLVER.store(resolver as *mut (), Ordering::Release);
-}
-
 /// Installs a default process-wide PC symbol fallback resolver only when the
 /// host has not already registered one (never overrides host-configured naming
 /// or redaction policies).
@@ -527,15 +493,11 @@ pub fn register_default_symbol_resolver(resolver: SymbolResolverFn) {
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn resolve_symbol(pc: usize) -> Option<String> {
-    // 1. Prefer the lock-free compiled BAML symbol table (works on macOS,
-    //    Linux gnu/musl including stripped binaries, and Windows).
     let lookup_pc = pc.saturating_sub(1);
     if let Some((name_bytes, offset)) = lookup_compiled_fn_symbol(lookup_pc) {
         let name = String::from_utf8_lossy(name_bytes);
         return Some(format!("{name} + 0x{offset:x}"));
     }
-    // 2. Fallback to optional runtime symbol resolver (e.g. `dladdr` on Unix)
-    //    for non-BAML frames.
     let raw = SYMBOL_RESOLVER.load(Ordering::Acquire);
     if raw.is_null() {
         return None;
@@ -610,7 +572,6 @@ pub unsafe fn collect_compiled_return_pcs(
     pcs
 }
 
-/// Typed runtime panic variants matching the 15 `baml.panics.*` stdlib classes.
 #[derive(Debug, Clone, Copy)]
 pub enum RtPanic<'a> {
     DivisionByZero {
@@ -650,7 +611,6 @@ pub enum RtPanic<'a> {
     Todo(&'a str),
 }
 
-/// Typed runtime error variants matching `baml.errors.*` and `baml.json.*` classes.
 #[derive(Debug, Clone, Copy)]
 pub enum RtError<'a> {
     InvalidArgument(&'a str),
@@ -693,8 +653,6 @@ impl RtTrap {
     }
 }
 
-/// Reads field slot `field_idx` of a `ClassObject` instance if it is an `InstanceObject`
-/// with at least `field_idx + 1` fields.
 #[inline]
 unsafe fn read_instance_field(val: Value, field_idx: usize) -> Option<Value> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::Instance) {
@@ -712,8 +670,6 @@ unsafe fn read_instance_field(val: Value, field_idx: usize) -> Option<Value> {
 }
 
 impl OSWorker {
-    /// Allocates an instance of `cls` and writes `fields` into its slots with
-    /// full GC rooting and write barriers.
     pub fn alloc_instance_with_fields(
         &mut self,
         cls: ThinPtr<ClassObject>,
@@ -743,7 +699,6 @@ impl OSWorker {
         inst
     }
 
-    /// Allocates an instance of `kind` with one value per field.
     pub fn alloc_well_known_with_fields(
         &mut self,
         kind: WellKnownClass,
@@ -753,7 +708,6 @@ impl OSWorker {
         self.alloc_instance_with_fields(cls, fields)
     }
 
-    /// Allocates string (or null) field values and constructs a [`WellKnownClass`] instance.
     fn alloc_well_known_strs(&mut self, kind: WellKnownClass, fields: &[Option<&str>]) -> Value {
         let mark = self.root_mark();
         let mut rooted = [0usize; 3];
@@ -774,7 +728,6 @@ impl OSWorker {
         inst
     }
 
-    /// Allocates a typed `baml.panics.*` [`Value`] (with `IS_PANIC` set by `ClassKind::PANIC`).
     pub fn alloc_panic(&mut self, panic: RtPanic<'_>) -> Value {
         match panic {
             RtPanic::DivisionByZero { dividend } => {
@@ -837,7 +790,6 @@ impl OSWorker {
         }
     }
 
-    /// Allocates a typed `baml.errors.*` or `baml.json.*` [`Value`].
     pub fn alloc_error(&mut self, err: RtError<'_>) -> Value {
         match err {
             RtError::InvalidArgument(msg) => {
@@ -861,8 +813,6 @@ impl OSWorker {
         }
     }
 
-    /// Allocates a `baml.errors.StackTrace { frames: StackFrame[] }` from resolved
-    /// outermost-first `(file, line, function_name)` tuples with full GC rooting.
     pub fn alloc_stack_trace_val(&mut self, captured_frames: &[(String, i64, String)]) -> Value {
         let mark = self.root_mark();
         let frames = if captured_frames.is_empty() {
@@ -912,10 +862,6 @@ impl OSWorker {
         st
     }
 
-    /// Allocates `baml.errors.Context { error, stack_trace: StackTrace { frames }, cause }`,
-    /// capturing live compiled BAML stack frames (with source file, line, and
-    /// expanded inline frames) from `self.header.anchor_head` on native targets
-    /// and from the stackless shadow-frame chain on wasm32.
     pub fn build_error_context(&mut self, error: Value, cause: Value) -> Value {
         // Walk the live frame chain BEFORE allocating any GC objects so no
         // collection can occur while reading raw frame pointers.
@@ -968,7 +914,6 @@ impl OSWorker {
         ctx
     }
 
-    /// Allocates `(panic_instance, Context)` using `cause` as the context's `cause` link.
     pub fn build_panic_with_cause(&mut self, panic: RtPanic<'_>, cause: Value) -> (Value, Value) {
         let mark = self.root_mark();
         let r_cause = self.push_root(cause);
@@ -981,16 +926,6 @@ impl OSWorker {
         (live_exc, ctx)
     }
 
-    /// Allocates `(panic_instance, Context)` chained onto the current `handling_ctx`.
-    pub fn build_panic_with_context(&mut self, panic: RtPanic<'_>) -> (Value, Value) {
-        let cause = self.ext.handling_ctx;
-        self.build_panic_with_cause(panic, cause)
-    }
-
-    /// Raises an arbitrary BAML value as a new exception, eagerly attaching a
-    /// `baml.errors.Context` (retargeting any pending `preserve_error_context`
-    /// transfer recorded for this value inside the active handler, or otherwise
-    /// chaining `cause = self.ext.handling_ctx`).
     pub fn raise_exception(&mut self, value: Value) {
         let handling = self.ext.handling_ctx;
         let retarget_src = if !self.ext.transfer_ctx.is_null()
@@ -1026,23 +961,25 @@ impl OSWorker {
         self.set_exception_with_context(live_val, ctx);
     }
 
-    /// Rethrows `value` with its existing `context` (synthesizing a fresh
-    /// `Context` only if `context` is unexpectedly null).
+    /// Rethrows `value` with its existing `context` when `context` still describes
+    /// `value` (matching BEP-042: a reassigned catch binding is a new throw).
     pub fn rethrow_exception(&mut self, value: Value, context: Value) {
         if !context.is_null() {
-            self.set_exception_with_context(value, context);
-        } else {
-            self.raise_exception(value);
+            let matches_ctx = unsafe { read_instance_field(context, 0) }
+                .is_none_or(|ctx_err| ctx_err.to_words() == value.to_words());
+            if matches_ctx {
+                self.set_exception_with_context(value, context);
+                return;
+            }
         }
+        self.raise_exception(value);
     }
 
-    /// Allocates a typed `baml.panics.*` instance and raises it with context.
     pub fn throw_panic(&mut self, panic: RtPanic<'_>) {
         let exc = self.alloc_panic(panic);
         self.raise_exception(exc);
     }
 
-    /// Allocates a typed `baml.errors.*` or `baml.json.*` instance and raises it with context.
     pub fn throw_error(&mut self, err: RtError<'_>) {
         let exc = self.alloc_error(err);
         self.raise_exception(exc);

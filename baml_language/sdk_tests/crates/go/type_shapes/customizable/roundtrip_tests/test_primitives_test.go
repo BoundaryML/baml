@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"baml.local/sdk/baml_sdk"
-	"github.com/boundaryml/baml-go"
+	"baml.local/sdk/baml_sdk/baml_go"
 )
 
 func Test_return_int(t *testing.T) {

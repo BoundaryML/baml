@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use bex2_embed::{
     heap::{OSWorker, RtPanic, Value, Worker},
-    hostfn::{AsyncStart, OpPoll, OpState, OpWaker, alloc_async_closure, closure_capture},
+    hostfn::{
+        AsyncStart, OpPoll, OpState, OpWaker, alloc_async_closure_with_params, closure_capture,
+    },
 };
 use bex2_scheduler::{BexTask, RustAsyncStartOutcome, Scheduler};
 
@@ -32,16 +34,11 @@ use crate::{
     scan,
 };
 
-/// Status of a host reply: the function returned (bytes = one self-describing value).
 pub const REPLY_RETURNED: u32 = 0;
-/// Status of a host reply: the function threw (bytes = one self-describing value).
 pub const REPLY_THREW: u32 = 1;
-/// Status of a host reply: a host error (`baml.errors.HostCallable` record).
 pub const REPLY_HOST_ERROR: u32 = 2;
-/// Status of a host reply: the host function panicked.
 pub const REPLY_PANIC: u32 = 3;
 
-/// Why a host call ended its call (see [`HostSink::refuse_call`]).
 #[derive(Clone, Debug, Default)]
 pub struct Violation {
     pub message: String,
@@ -50,7 +47,6 @@ pub struct Violation {
     pub language: Option<String>,
 }
 
-/// Where host calls go: implemented by the library.
 pub trait HostSink: Send + Sync {
     fn post_host_call(&self, call: u64, host_fn: u64, args: Vec<u8>, slot: Arc<ReplySlot>) -> u64;
 
@@ -59,8 +55,6 @@ pub trait HostSink: Send + Sync {
     }
 }
 
-/// One waiting host call: what the host answers, and what the library needs
-/// to account for an answer nobody reads.
 pub struct ReplySlot {
     state: Mutex<SlotState>,
     program: Arc<Program>,
@@ -85,7 +79,6 @@ struct Answer {
 }
 
 impl ReplySlot {
-    /// Delivers the host's answer and wakes the waiting task from any thread.
     pub fn answer(&self, status: u32, bytes: Vec<u8>) -> bool {
         let found = scan::reply(&self.program, &self.fn_ty, status, &bytes);
         let pinned = self.handles.pin(&found.handles);
@@ -155,7 +148,6 @@ impl ReplySlot {
     }
 }
 
-/// What the closure body needs, installed by the library at init.
 pub struct HostRegistry {
     pub program: Arc<Program>,
     pub handles: Arc<HandleTable>,
@@ -191,7 +183,6 @@ impl HostRegistry {
     }
 }
 
-/// Makes a two-phase zero-Rust-frame async closure for host function `host_fn`.
 pub fn new_host_closure(
     cx: &mut Cx,
     call: u64,
@@ -218,10 +209,14 @@ pub fn new_host_closure(
         notice,
     ];
     let mut w = cx.embed_worker();
-    Ok(alloc_async_closure(&mut w, host_fn_start, &caps))
+    Ok(alloc_async_closure_with_params(
+        &mut w,
+        host_fn_start,
+        &caps,
+        &fn_ty.param_layout,
+    ))
 }
 
-/// Tags the task running on `cx` as running code for `call`.
 pub fn tag_running_call(cx: &mut Cx, call: u64) {
     let mut w = cx.embed_worker();
     let _ = w.set_embedder_word(call);
@@ -255,7 +250,6 @@ fn raise_violation(reg: &HostRegistry, w: &mut Worker<'_>, call: u64, why: Viola
     });
 }
 
-/// Pending host call state polled on `OSWorker.scheduler_sp`.
 struct HostOpState {
     reg: Arc<HostRegistry>,
     slot: Arc<ReplySlot>,
@@ -393,7 +387,6 @@ fn decode_host_answer(
     }
 }
 
-/// Start phase of a host-function closure (`AsyncStartFn`).
 unsafe extern "C" fn host_fn_start(
     worker: *mut OSWorker,
     args: *const Value,
@@ -529,7 +522,6 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
         .post_host_call(call, host_fn, bytes, Arc::clone(&slot))
         == 0
     {
-        // Library is shutting down: drop the op cleanly without awaiting.
         unsafe { bex2_runtime::native_abi::baml_native_rt_async_drop(op.into_raw()) };
         raise_cancelled(w);
         return AsyncStart::Threw;
@@ -538,7 +530,6 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
     AsyncStart::Pending(op)
 }
 
-/// The host exception's class and language from a refused host error's message.
 fn host_error_fields(msg: &str) -> (Option<String>, Option<String>) {
     let Some(rest) = msg.split("the host raised an error (").nth(1) else {
         return (None, None);

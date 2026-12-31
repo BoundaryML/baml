@@ -1,10 +1,3 @@
-//! Compiles a BAML program to machine code, for every `--native` command.
-//!
-//! `LinkedMirProgram` goes through `baml_cranelift::compile`, and is linked with
-//! the prebuilt runtime and standard library. If the program can reach a Rust
-//! function of a package, [`rust`] compiles that package's Rust at the same
-//! time. Otherwise no Rust tool runs.
-
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
@@ -14,6 +7,7 @@ use baml_db::{
     baml_compiler2_hir::package::{program_order, world_roots},
 };
 use baml_mir_linker::LinkedMirProgram;
+use baml_native_plan::reach::{ReachableSet, analyze_closed, analyze_program};
 
 use crate::{
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
@@ -21,16 +15,12 @@ use crate::{
     rust::{self, RustOptions, RustPackage},
 };
 
-/// How much to optimize the user's Rust.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeBuildProfile {
-    /// For `baml run` and `baml test`, where a fast build matters more.
     Dev,
-    /// For `baml build`.
     Release,
 }
 
-/// How to build a program.
 pub(crate) struct NativeBuildConfig<'a> {
     pub target_triple: &'a str,
     pub profile: NativeBuildProfile,
@@ -38,6 +28,12 @@ pub(crate) struct NativeBuildConfig<'a> {
     pub runtime_lib: Option<&'a Path>,
     pub std_lib_dir: Option<&'a Path>,
     pub rust: RustOptions,
+    /// Whether this is a program that runs macros, whose own folder the user does
+    /// not know.
+    pub for_macros: bool,
+    /// Whether the tools and libraries that environment variables name (`BAML_CC`,
+    /// `BAML_RUNTIME_LIB`) are for another target.
+    pub ignore_env: bool,
     pub reporter: &'a Reporter,
 }
 
@@ -59,14 +55,7 @@ pub(crate) fn optimize_for_roots(
     if opt == baml_bcu::mir::OptLevel::Zero {
         return;
     }
-    let reach = baml_native_plan::reach::analyze_with(
-        linked,
-        roots,
-        baml_native_plan::reach::ReachOptions {
-            runtime_compile_natives: true,
-            open_world: false,
-        },
-    );
+    let reach = analyze_closed(linked, roots);
     if reach.has_runtime_compile() {
         baml_mir_linker::optimize_with_active(linked, opt, baml_env::hotswap_enabled(), None);
         return;
@@ -76,8 +65,6 @@ pub(crate) fn optimize_for_roots(
     baml_mir_linker::optimize_with_active(linked, opt, baml_env::hotswap_enabled(), Some(&active));
 }
 
-/// Checks that every item of the root package can be compiled to machine
-/// code. Does not touch the disk.
 pub(crate) fn check_native_readonly(linked: &LinkedMirProgram) -> Result<()> {
     let roots = CompileRoots::root_package(linked);
     let options = CompileOptions {
@@ -92,8 +79,6 @@ pub(crate) fn check_native_readonly(linked: &LinkedMirProgram) -> Result<()> {
     Ok(())
 }
 
-/// Compiles `linked` to an executable or a shared library at `output_path`, and
-/// returns its size in bytes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_native_artifact(
     db: &ProjectDatabase,
@@ -112,15 +97,20 @@ pub(crate) fn build_native_artifact(
         emit_disassembly: false,
     };
     let target = TargetTriple(config.target_triple.to_string());
+    let reach = analyze_program(linked, roots);
     let compile = || {
-        baml_cranelift::compile(linked, roots, pack_mode, &target, &options)
+        baml_cranelift::compile_reachable(linked, roots, &reach, pack_mode, &target, &options)
             .map_err(|error| anyhow!("compilation failed: {error}"))
     };
 
-    let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
+    let runtime_lib = native_link::resolve_runtime_lib(
+        config.runtime_lib,
+        config.target_triple,
+        config.ignore_env,
+    )?;
     let home = rust::home_of(db, root);
-    let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, roots)?;
-    let (object, extras) = if packages.is_empty() {
+    let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, &reach)?;
+    let (object, mut extras) = if packages.is_empty() {
         config
             .reporter
             .spin("Compiling", format!("BAML ({})", config.target_triple));
@@ -144,17 +134,20 @@ pub(crate) fn build_native_artifact(
         });
         (object?, extras?)
     };
+    extras.ignore_env = config.ignore_env;
 
     let mut std_libs = native_link::resolve_std_libs(
         object.needed_rust_crates.iter().map(String::as_str),
         config.std_lib_dir,
         &runtime_lib,
         config.target_triple,
+        config.ignore_env,
     )?;
     if object.reaches_runtime_compile {
         std_libs.push(native_link::resolve_native_compiler_lib(
             &runtime_lib,
             config.target_triple,
+            config.ignore_env,
         )?);
     }
     let artifact = match output_kind {
@@ -205,13 +198,14 @@ pub(crate) fn build_native_boundary_shared_library(
         config.runtime_lib,
         config.target_triple,
     )?;
+    let reach = analyze_program(linked, roots);
     let compile = || {
-        baml_cranelift::compile(linked, roots, None, &target, &options)
+        baml_cranelift::compile_reachable(linked, roots, &reach, None, &target, &options)
             .map_err(|error| anyhow!("compilation failed: {error}"))
     };
 
     let home = rust::home_of(db, root);
-    let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, roots)?;
+    let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, &reach)?;
     let (object, mut extras) = if packages.is_empty() {
         config
             .reporter
@@ -263,17 +257,20 @@ pub(crate) fn build_native_boundary_shared_library(
             });
     std::fs::write(&manifest_path, &manifest_obj)?;
     extras.objects.push(manifest_path);
+    extras.ignore_env = config.ignore_env;
 
     let mut std_libs = native_link::resolve_std_libs(
         object.needed_rust_crates.iter().map(String::as_str),
         config.std_lib_dir,
         &boundary_lib,
         config.target_triple,
+        config.ignore_env,
     )?;
     if object.reaches_runtime_compile {
         std_libs.push(native_link::resolve_native_compiler_lib(
             &boundary_lib,
             config.target_triple,
+            config.ignore_env,
         )?);
     }
 
@@ -296,7 +293,8 @@ pub(crate) fn build_native_boundary_shared_library(
 }
 
 /// Compiles `linked` to a linked `wasm32-unknown-unknown` WebAssembly module at
-/// `output_wasm`, and returns its size in bytes.
+/// `output_wasm`, and returns whether it needs the sidecar `compiler.wasm`, to
+/// compile packages at run time.
 ///
 /// Mirrors [`build_native_artifact`]: when the program can reach Rust functions
 /// of one or more packages, [`rust::build`] compiles them for
@@ -314,7 +312,7 @@ pub(crate) fn build_wasm_linked_module(
     output_wasm: &Path,
     config: &NativeBuildConfig<'_>,
     run_wasm_opt: bool,
-) -> Result<u64> {
+) -> Result<bool> {
     let wasm_opts = baml_wasm::CompileOptions {
         opt_level: config.opt_level,
         profile: baml_wasm::RuntimeProfile::Release,
@@ -323,24 +321,15 @@ pub(crate) fn build_wasm_linked_module(
         export_functions: false,
     };
     let wasm_target = native_link::WASM_TARGET_TRIPLE;
-    let can_compile = baml_wasm::reaches_runtime_compile(linked, roots);
+    let reach = analyze_program(linked, roots);
     let compile = || {
-        if can_compile {
-            baml_wasm::compile_object_with_image(linked, roots, pack_mode, &wasm_opts, Vec::new())
-        } else {
-            baml_wasm::compile_object(linked, roots, pack_mode, &wasm_opts)
-        }
-        .map_err(|error| anyhow!("wasm compilation failed: {error}"))
+        baml_wasm::compile_object_reachable(linked, roots, &reach, pack_mode, &wasm_opts)
+            .map_err(|error| anyhow!("wasm compilation failed: {error}"))
     };
 
     let runtime_lib = native_link::resolve_wasm_runtime_lib(config.runtime_lib)?;
     let home = rust::home_of(db, root);
-    let needed_rust: Vec<_> = baml_wasm::reachable_user_rust_crates(linked, roots, can_compile)
-        .into_iter()
-        .map(|needed| needed.package)
-        .collect();
-    let ReachableRust { packages, all } =
-        sync_rust_packages(db, root, &home, linked, &needed_rust)?;
+    let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, &reach)?;
     let (wasm_obj, extras) = if packages.is_empty() {
         config
             .reporter
@@ -383,49 +372,30 @@ pub(crate) fn build_wasm_linked_module(
         output_wasm,
         config.profile == NativeBuildProfile::Release,
         run_wasm_opt,
-        can_compile,
+        wasm_obj.reaches_runtime_compile,
         &wasm_obj.rust_fn_symbols,
     )?;
 
-    Ok(std::fs::metadata(output_wasm).map_or(0, |metadata| metadata.len()))
+    Ok(wasm_obj.reaches_runtime_compile)
 }
 
-/// The packages whose Rust functions the program can reach, with their crates
-/// written to disk.
 #[derive(Default)]
 struct ReachableRust {
-    /// The packages whose Rust functions the program can reach.
     packages: Vec<RustPackage>,
-    /// Also those that only the Rust of the others uses.
     all: Vec<RustPackage>,
 }
 
-/// The Rust that the program needs, with its crates written to disk.
 fn reachable_rust(
     db: &ProjectDatabase,
     root: SourceRoot,
     home: &rust::Home,
     linked: &LinkedMirProgram,
-    roots: &CompileRoots,
+    reach: &ReachableSet,
 ) -> Result<ReachableRust> {
-    let needed: Vec<_> = baml_cranelift::reachable_user_rust_crates(linked, roots)
-        .into_iter()
-        .map(|needed| needed.package)
-        .collect();
-    sync_rust_packages(db, root, home, linked, &needed)
-}
-
-fn sync_rust_packages(
-    db: &ProjectDatabase,
-    root: SourceRoot,
-    home: &rust::Home,
-    linked: &LinkedMirProgram,
-    needed: &[baml_mir_linker::PackageIdx],
-) -> Result<ReachableRust> {
+    let needed: Vec<_> = reach.user_rust_packages().collect();
     if needed.is_empty() {
         return Ok(ReachableRust::default());
     }
-    // The linked program has the packages in this order.
     let in_program: Vec<SourceRoot> = world_roots(db, root)
         .iter()
         .copied()
@@ -445,7 +415,6 @@ fn sync_rust_packages(
             }
         }
     }
-    // Their Rust can use the Rust of a package that BAML does not call.
     let all = rust::sync_all(db, &sources, home)?;
     Ok(ReachableRust { packages, all })
 }
@@ -498,7 +467,7 @@ function main() -> int throws unknown {
             preemption_polls: true,
             export_functions: false,
         };
-        baml_wasm::compile_object_with_image(&linked, &roots, None, &opts, Vec::new())
+        baml_wasm::compile_object(&linked, &roots, None, &opts)
             .expect("wasm open-world compile must succeed after optimize_for_roots");
     }
 

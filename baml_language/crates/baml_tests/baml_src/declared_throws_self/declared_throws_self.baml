@@ -3,7 +3,7 @@
 // method's own throw sites.
 
 class DtsOops {
-    code int
+    code: int
 
     function raise(self) -> int throws Self {
         throw self

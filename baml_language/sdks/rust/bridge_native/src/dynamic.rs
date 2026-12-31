@@ -12,14 +12,13 @@ use std::convert::Infallible;
 
 use num_bigint::BigInt;
 
-use crate::{
+use super::{
     DecodeError, Map, Reader, Writer,
     codec::{EncodeDynamic, FromDynamic},
     tag,
     value::{Value, decode_dynamic, encode_dynamic},
 };
 
-/// Reads the tag; `false` (nothing consumed beyond it) when it is not `want`.
 #[inline]
 fn tagged(r: &mut Reader<'_>, want: u8) -> Result<bool, DecodeError> {
     Ok(r.u8()? == want)
@@ -131,7 +130,6 @@ impl FromDynamic for Vec<u8> {
     }
 }
 
-/// `null` (a void callback's result).
 impl EncodeDynamic for () {
     #[inline]
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
@@ -146,8 +144,6 @@ impl FromDynamic for () {
     }
 }
 
-/// No value is ever one: a thrown value read as `Infallible` is never of
-/// that type (it stays `Error::Runtime`).
 impl FromDynamic for Infallible {
     #[inline]
     fn from_dynamic(_r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
@@ -167,7 +163,8 @@ impl<T: EncodeDynamic> EncodeDynamic for Option<T> {
 impl<T: FromDynamic> FromDynamic for Option<T> {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         let start = r.position();
-        if r.u8()? == tag::NULL {
+        let b = r.u8()?;
+        if b == tag::NULL || b == tag::OMITTED {
             return Ok(Some(None));
         }
         r.seek(start);

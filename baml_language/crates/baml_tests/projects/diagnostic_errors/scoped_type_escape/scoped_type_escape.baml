@@ -5,7 +5,7 @@
 // inferred `throws` clause or a `catch` outside the block would publish is
 // refused at the throw.
 
-class Boom<T> { payload T }
+class Boom<T> { payload: T }
 
 function risky<T>(v: T, fail: bool) -> int throws Boom<T> {
     if (fail) { throw Boom<T> { payload: v } }
@@ -206,7 +206,7 @@ function block_value_is_a_map_literal(t: reflect.Type) -> unknown {
     escaped
 }
 
-class Cell<T> { value T }
+class Cell<T> { value: T }
 
 function outer_list_through_a_class_literal(t: reflect.Type) -> unknown {
     let xs = []
@@ -254,5 +254,16 @@ function lambda_partial_clause_too_narrow(t: reflect.Type) -> int throws unknown
         let type T = t;
         throw as_t<T>(1)
     }
+    f()
+}
+
+// A `return` whose value is still open there, and solves to the binding only
+// when the block closes, is judged with the other values of the lambda.
+function lambda_return_solved_late(t: reflect.Type) -> unknown {
+    let f = () -> {
+        let type T = t;
+        let xs: T[] = [];
+        return ident(xs)
+    };
     f()
 }

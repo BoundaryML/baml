@@ -1,10 +1,3 @@
-// Internal helpers behind `ai.wire.resolve_media`: the url/base64 resolution
-// itself. MIME-type inference is `baml.media.<Kind>.infer_mime_type`. Nothing
-// here is part of the public ai surface.
-
-/// (internal) The content `media` holds, as base64, without fetching; `""`
-/// when it holds none. A URL reference's loaded content counts only when the
-/// provider wants bytes (`fetch_url`): otherwise the URL is what is sent.
 function _held_base64(media: baml.media.Media, fetch_url: bool) -> string {
     if (media._url != null && !fetch_url) {
         return "";
@@ -115,8 +108,6 @@ function _resolve_media_content(
     };
 }
 
-/// (internal) Preview-only counterpart to `_resolve_media_content`. Ordinary URLs
-/// remain references rather than being passed to `baml.http.fetch`.
 function _resolve_media_preview_content(
     url: string?,
     inline: string,
@@ -155,8 +146,6 @@ function _resolve_media_preview_content(
     };
 }
 
-/// (internal) What `media` is to a model, by its MIME type: `"image"`,
-/// `"audio"`, `"video"` or `"pdf"`, else `""`.
 function modality(media: baml.media.Media) -> string throws never {
     let mime = media.effective_mime_type().to_lower_case();
     if (mime == "application/pdf") {

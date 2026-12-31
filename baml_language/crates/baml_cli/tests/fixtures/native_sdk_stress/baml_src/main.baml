@@ -10,24 +10,24 @@ type OAB = AB?
 type OU = (int | string)? | bool
 
 class Holder {
-  a AB | bool
-  b ABN | bool
-  c (int | string)? | bool
-  d OAB[]
-  e map<string, ABN>
+  a: AB | bool
+  b: ABN | bool
+  c: (int | string)? | bool
+  d: OAB[]
+  e: map<string, ABN>
 }
 
 // A field named `constructor` breaks TypeScript classes on both back ends
 // (a known limit of the TypeScript generator), so it is left out here.
 class Named {
-  toString string?
-  hasOwnProperty int?
-  valueOf string
+  toString: string?
+  hasOwnProperty: int?
+  valueOf: string
 }
 
 class Secret {
-  name string
-  _token string
+  name: string
+  _token: string
 }
 
 enum Color {
@@ -62,7 +62,7 @@ function refused_tuples(x: (int, string) | (string, int)) -> int { 1 }
 // The same unions reached from an argument through a class field, an
 // optional, a wider union, a list and a map.
 class HoldsLists {
-  v string[] | int[]
+  v: string[] | int[]
 }
 function refused_field(x: HoldsLists) -> int { 1 }
 function refused_optional(x: (map<string, int> | map<string, string>)?) -> int { 1 }
@@ -90,7 +90,7 @@ function returns_tuples(b: bool) -> (int, int) | (string, string) {
 // Generic functions and methods: called through baml_lib_instantiate.
 function generic_ident<T>(x: T) -> T { x }
 class GBox<T> {
-  value T
+  value: T
   function get(self) -> T { self.value }
   function with_other<U>(self, other: U) -> GBox<U> { GBox<U> { value: other } }
   function make<V>(v: V) -> GBox<V> { GBox<V> { value: v } }

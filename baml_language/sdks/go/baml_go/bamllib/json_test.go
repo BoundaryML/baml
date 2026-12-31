@@ -2,11 +2,12 @@ package bamllib
 
 import (
 	"math"
+	"strings"
 	"testing"
+
+	baml_go "github.com/boundaryml/baml-go"
 )
 
-// A `json` value refuses NaN and infinities with today's Go back end's
-// message, at any depth; finite values are written as Any writes them.
 func TestJSONRefusesNonFiniteFloats(t *testing.T) {
 	cases := []struct {
 		v    any
@@ -64,7 +65,6 @@ func TestJSONPreservesNilCollectionsAsNull(t *testing.T) {
 }
 
 func TestCycleAndDeepDAGStopImmediately(t *testing.T) {
-	// Branching slice cycle: x[0] = x; x[1] = x.
 	x := make([]any, 2)
 	x[0] = x
 	x[1] = x
@@ -77,6 +77,18 @@ func TestCycleAndDeepDAGStopImmediately(t *testing.T) {
 	w.Any(nil, x, 0)
 	if w.Err() == nil {
 		t.Fatal("Any accepted cyclic slice")
+	}
+}
+
+func TestJSONRejectsMediaValues(t *testing.T) {
+	img, err := baml_go.NewImageFromUrl("https://example.com/a.png", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w Writer
+	w.JSON(nil, map[string]any{"img": img}, 0)
+	if w.Err() == nil || !strings.Contains(w.Err().Error(), "generated BAML values are not JSON") {
+		t.Fatalf("JSON(media) error = %v; want generated BAML values rejection", w.Err())
 	}
 	// Non-cyclic branching DAG deeper than MaxDepth must also terminate fast.
 	var dag any = int64(1)

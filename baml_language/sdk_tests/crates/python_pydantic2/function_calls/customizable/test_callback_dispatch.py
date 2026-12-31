@@ -93,7 +93,7 @@ async def test_cancelled_waiter_does_not_end_host_execution():
     from baml_sdk.baml.spawn import CancelToken
 
     for late_error in (False, True):
-        ctx = CancelToken.new_sync()
+        ctx = await CancelToken.new()
         entered = asyncio.Event()
         release = asyncio.Event()
         exited = asyncio.Event()
@@ -116,7 +116,7 @@ async def test_cancelled_waiter_does_not_end_host_execution():
         pending = asyncio.create_task(baml.call_int_callback(callback, 6, _baml={"cancel": ctx}))
         try:
             await asyncio.wait_for(entered.wait(), 3)
-            ctx.cancel_sync()
+            await ctx.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(pending, 3)
             assert not exited.is_set()

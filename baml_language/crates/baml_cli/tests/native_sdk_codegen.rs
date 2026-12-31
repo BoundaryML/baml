@@ -1,17 +1,3 @@
-//! The Rust generator's native back end (`backend = "native"`) on a stress
-//! project: `baml generate` through the real CLI, then `cargo check` of the
-//! generated crate against `sdks/rust/bridge_native`, with warnings denied,
-//! with every feature and with none.
-//!
-//! The project holds what broke or could break generated code: parameter
-//! names like the generator's own (`w`, `r`, `__w`, `__baml_call_options`),
-//! Rust keywords, root functions named like the native crate root's own
-//! items (`library_path`, `init_with_path`, ...), deep and recursive classes,
-//! a boxed alias field, every kind of union (literals, classes, lists,
-//! optional, nested, behind an alias, in fields), defaults, throws,
-//! callbacks, function values, handle classes, methods, host values, and the
-//! things the native back end skips (a union with a `json` arm), and
-//! `json` and generics in every position.
 #![cfg(unix)]
 #![allow(clippy::missing_panics_doc)]
 
@@ -29,7 +15,7 @@ name = "native_stress"
 [bridge.rust]
 language = "rust"
 naming_convention = "preserve-case"
-backend = "native"
+client_mode = "async"
 destination = "sdk"
 "#;
 
@@ -58,26 +44,26 @@ function doc_fn(x: int) -> int { x }
         r#"
 class Empty {}
 class SelfRef {
-  value int
-  next SelfRef?
-  kids SelfRef[]
-  by_name map<string, SelfRef>
+  value: int
+  next: SelfRef?
+  kids: SelfRef[]
+  by_name: map<string, SelfRef>
 }
 class Keywords {
-  type string
-  move bool
-  loop float
-  ref string
-  crate int
-  async string
-  dyn int
+  type: string
+  move: bool
+  loop: float
+  ref: string
+  crate: int
+  async: string
+  dyn: int
 }
 class Boom {
-  code int
-  msg string
+  code: int
+  msg: string
 }
 class Oops {
-  why string
+  why: string
 }
 enum One {
   Only
@@ -86,25 +72,25 @@ enum Color {
   Red
   Green
 }
-class L1 { a int  next L2 }
-class L2 { a int  next L3 }
-class L3 { a int  next L4 }
-class L4 { a int  next L5 }
-class L5 { a int  next L6 }
-class L6 { a int  next L7 }
-class L7 { a int  lit "seven" }
+class L1 { a: int  next: L2 }
+class L2 { a: int  next: L3 }
+class L3 { a: int  next: L4 }
+class L4 { a: int  next: L5 }
+class L5 { a: int  next: L6 }
+class L6 { a: int  next: L7 }
+class L7 { a: int  lit: "seven" }
 class Link {
-  value int
-  next MaybeLink
+  value: int
+  next: MaybeLink
 }
 type MaybeLink = Link?
 class Circle {
-  kind "circle"
-  r float
+  kind: "circle"
+  r: float
 }
 class Square {
-  kind "square"
-  side float
+  kind: "square"
+  side: float
 }
 function echo_empty(e: Empty) -> Empty { e }
 function echo_self_ref(s: SelfRef) -> SelfRef { s }
@@ -121,13 +107,13 @@ function variant_param(c: Color.Red) -> Color.Red { c }
         r#"
 type AB = A | B
 type Num = int
-class A { a int }
-class B { b string }
-class C { c bool }
+class A { a: int }
+class B { b: string }
+class C { c: bool }
 class Holder {
-  x AB | int
-  ou (A | B)?
-  lu (int | string)[]
+  x: AB | int
+  ou: (A | B)?
+  lu: (int | string)[]
 }
 function u_lit(x: "a" | "b" | "c") -> "a" | "b" | "c" { x }
 function u_cls(x: A | B) -> A | B { x }
@@ -166,8 +152,8 @@ function map_nested(m: map<string, map<string, int[]>>) -> map<string, map<strin
 function echo_unknown(x: unknown) -> unknown { x }
 function unknown_list(x: unknown[]) -> map<string, unknown> { {} }
 class WithUnknown {
-  u unknown
-  ou unknown?
+  u: unknown
+  ou: unknown?
 }
 function echo_with_unknown(x: WithUnknown) -> WithUnknown { x }
 function throws_boom(code: int) -> int throws Boom { throw Boom { code: code, msg: "kaboom" } }
@@ -183,23 +169,23 @@ function throws_list(x: int) -> int throws int[] { throw [1, 2] }
         "skipped.baml",
         r#"
 class WithMethod {
-  v int
+  v: int
   function get(self) -> int { self.v }
   function make(v: int) -> WithMethod { WithMethod { v: v } }
 }
 class Generic<T> {
-  v T
+  v: T
 }
 function generic_id<T>(x: T) -> T { x }
 function generic_arg(g: Generic<int>) -> int { 1 }
 function takes_json(j: json) -> json { j }
 type JsonAlias = json
 class JsonHolder {
-  payload json
-  list json[]
-  mapping map<string, json>
-  nullable json?
-  aliased JsonAlias
+  payload: json
+  list: json[]
+  mapping: map<string, json>
+  nullable: json?
+  aliased: JsonAlias
 }
 function json_positions(h: JsonHolder, o: json?, l: json[], m: map<string, json>) -> JsonHolder { h }
 function json_callback(f: (json) -> json, j: json) -> json { f(j) }
@@ -208,10 +194,6 @@ function takes_fn(f: (x: int) -> int) -> int { f(1) }
 "#,
     ),
     (
-        // Every Rust keyword, prelude and builtin name, and every name the
-        // generated bodies use (closure parameters, locals, helpers, crate
-        // root items), that BAML accepts, as a parameter name and as a field
-        // name, over every kind of codec.
         "sweep.baml",
         r#"
 enum SweepE {
@@ -222,130 +204,130 @@ enum SweepE {
   Self
 }
 class Sweep {
-  as int
-  async string
-  const Boom
-  crate int | string
-  dyn int?
-  extern int[]
-  false map<string, int>
-  fn (int | string)?
-  gen SweepE
-  impl int
-  loop string
-  mod Boom
-  move int | string
-  mut int?
-  pub int[]
-  ref map<string, int>
-  self (int | string)?
-  Self SweepE
-  static int
-  struct string
-  super Boom
-  trait int | string
-  true int?
-  type int[]
-  unsafe map<string, int>
-  use (int | string)?
-  where SweepE
-  abstract int
-  become string
-  box Boom
-  do int | string
-  final int?
-  macro int[]
-  override map<string, int>
-  priv (int | string)?
-  try SweepE
-  typeof int
-  unsized string
-  virtual Boom
-  yield int | string
-  union int?
-  raw int[]
-  Some map<string, int>
-  None (int | string)?
-  Ok SweepE
-  Err int
-  Option string
-  Result Boom
-  Vec int | string
-  String int?
-  Box int[]
-  Default map<string, int>
-  Clone (int | string)?
-  Copy SweepE
-  Send int
-  Sync string
-  Drop Boom
-  Fn int | string
-  FnMut int?
-  FnOnce int[]
-  Iterator map<string, int>
-  IntoIterator (int | string)?
-  ToString SweepE
-  Into int
-  From string
-  AsRef Boom
-  str int | string
-  u8 int?
-  u32 int[]
-  u64 map<string, int>
-  i64 (int | string)?
-  f64 SweepE
-  bool int
-  usize string
-  char Boom
-  core int | string
-  std int?
-  alloc int[]
-  w map<string, int>
-  r (int | string)?
-  _w SweepE
-  _r int
-  __item string
-  __value Boom
-  __key int | string
-  __some int?
-  __set int[]
-  __n map<string, int>
-  __items (int | string)?
-  __map SweepE
-  __index int
-  __start string
-  __read Boom
-  __v int | string
-  __id int?
-  __all int[]
-  __inner map<string, int>
-  __lit (int | string)?
-  __baml_arg_0 SweepE
-  __baml_arg int
-  __baml_arg__0 string
-  baml Boom
-  error int | string
-  index int?
-  value int[]
-  item map<string, int>
-  some (int | string)?
-  set SweepE
-  options int
-  control string
-  __timeout Boom
-  __BamlThrownUnion int | string
-  __BamlUnion int?
-  encode int[]
-  decode map<string, int>
-  library (int | string)?
-  init SweepE
-  init_with_path int
-  library_path string
-  library_handle Boom
-  _native int | string
-  lib int?
-  main int[]
-  x map<string, int>
+  as: int
+  async: string
+  const: Boom
+  crate: int | string
+  dyn: int?
+  extern: int[]
+  false: map<string, int>
+  fn: (int | string)?
+  gen: SweepE
+  impl: int
+  loop: string
+  mod: Boom
+  move: int | string
+  mut: int?
+  pub: int[]
+  ref: map<string, int>
+  self: (int | string)?
+  Self: SweepE
+  static: int
+  struct: string
+  super: Boom
+  trait: int | string
+  true: int?
+  type: int[]
+  unsafe: map<string, int>
+  use: (int | string)?
+  where: SweepE
+  abstract: int
+  become: string
+  box: Boom
+  do: int | string
+  final: int?
+  macro: int[]
+  override: map<string, int>
+  priv: (int | string)?
+  try: SweepE
+  typeof: int
+  unsized: string
+  virtual: Boom
+  yield: int | string
+  union: int?
+  raw: int[]
+  Some: map<string, int>
+  None: (int | string)?
+  Ok: SweepE
+  Err: int
+  Option: string
+  Result: Boom
+  Vec: int | string
+  String: int?
+  Box: int[]
+  Default: map<string, int>
+  Clone: (int | string)?
+  Copy: SweepE
+  Send: int
+  Sync: string
+  Drop: Boom
+  Fn: int | string
+  FnMut: int?
+  FnOnce: int[]
+  Iterator: map<string, int>
+  IntoIterator: (int | string)?
+  ToString: SweepE
+  Into: int
+  From: string
+  AsRef: Boom
+  str: int | string
+  u8: int?
+  u32: int[]
+  u64: map<string, int>
+  i64: (int | string)?
+  f64: SweepE
+  bool: int
+  usize: string
+  char: Boom
+  core: int | string
+  std: int?
+  alloc: int[]
+  w: map<string, int>
+  r: (int | string)?
+  _w: SweepE
+  _r: int
+  __item: string
+  __value: Boom
+  __key: int | string
+  __some: int?
+  __set: int[]
+  __n: map<string, int>
+  __items: (int | string)?
+  __map: SweepE
+  __index: int
+  __start: string
+  __read: Boom
+  __v: int | string
+  __id: int?
+  __all: int[]
+  __inner: map<string, int>
+  __lit: (int | string)?
+  __baml_arg_0: SweepE
+  __baml_arg: int
+  __baml_arg__0: string
+  baml: Boom
+  error: int | string
+  index: int?
+  value: int[]
+  item: map<string, int>
+  some: (int | string)?
+  set: SweepE
+  options: int
+  control: string
+  __timeout: Boom
+  __BamlThrownUnion: int | string
+  __BamlUnion: int?
+  encode: int[]
+  decode: map<string, int>
+  library: (int | string)?
+  init: SweepE
+  init_with_path: int
+  library_path: string
+  library_handle: Boom
+  _native: int | string
+  lib: int?
+  main: int[]
+  x: map<string, int>
 }
 function sweep_params(
   as: int,
@@ -476,12 +458,10 @@ function sweep_class(x: Sweep) -> Sweep { x }
 "#,
     ),
     (
-        // Unions whose value alone does not say the member (two lists, two
-        // maps, two tuples of one length): the SDK names the member.
         "union_skip.baml",
         r#"
 class HoldsLists {
-  v int[] | string[]
+  v: int[] | string[]
 }
 function us_list(x: int[] | string[]) -> int { 1 }
 function us_map(x: map<string, int> | map<string, string>) -> int { 1 }
@@ -497,22 +477,19 @@ function keep_ret_class() -> HoldsLists { HoldsLists { v: [1] } }
 "#,
     ),
     (
-        // A recursive class with an optional union field (the union is
-        // boxed), in every position, also through two classes; and a
-        // nullable alias inside an alias union used as a union member.
         "boxed_and_nested_null.baml",
         r#"
-class Node3 { v (int | Node3)? }
-class Node3b { v Node3b | int | null }
-class T3 { o (T3 | string)? }
-class R3 { v R3? | string }
+class Node3 { v: (int | Node3)? }
+class Node3b { v: Node3b | int | null }
+class T3 { o: (T3 | string)? }
+class R3 { v: R3? | string }
 class P3 {
-  q (int | Q3)?
-  l (int | P3)[]
-  m map<string, (P3 | string)?>
-  t ((P3 | bool)?, int)
+  q: (int | Q3)?
+  l: (int | P3)[]
+  m: map<string, (P3 | string)?>
+  t: ((P3 | bool)?, int)
 }
-class Q3 { p (P3 | bool)? }
+class Q3 { p: (P3 | bool)? }
 function nc3_node(x: Node3) -> Node3 { x }
 function nc3_node_b(x: Node3b) -> Node3b { x }
 function nc3_t(x: T3) -> T3 { x }
@@ -520,13 +497,13 @@ function nc3_r(x: R3) -> R3 { x }
 function nc3_p(x: P3) -> P3 { x }
 function nc3_q(x: Q3) -> Q3 throws Q3 { x }
 
-class C4 { a int }
+class C4 { a: int }
 enum E4 { X  Y }
 type N4 = int?
 type M4 = N4 | C4
 type S4 = string?
 type MS4 = S4 | E4
-class F4 { v M4 | string  w MS4 | bool }
+class F4 { v: M4 | string  w: MS4 | bool }
 function nc4_ret(k: int) -> M4 | bool { true }
 function nc4_arg(x: M4 | bool) -> M4 | bool { x }
 function nc4_opt(x: M4? | bool) -> M4? | bool { x }
@@ -545,14 +522,14 @@ type IS = int | string
 type OIS = (int | string)?
 type ISN = int | string | null
 class OptU {
-  v OIS | bool
+  v: OIS | bool
 }
 class NestedFields {
-  a IS? | bool
-  b (int | string)? | bool
-  c OIS | AB
-  d (OIS | bool)[]
-  e map<string, ISN | bool>
+  a: IS? | bool
+  b: (int | string)? | bool
+  c: OIS | AB
+  d: (OIS | bool)[]
+  e: map<string, ISN | bool>
 }
 function n01(x: IS | bool) -> IS | bool { x }
 function n02(x: IS? | bool) -> IS? | bool { x }
@@ -572,18 +549,16 @@ function nap_for(d: baml.time.Duration) -> int { 1 }
 "#,
     ),
     (
-        // Callbacks of every family, function values, handle classes with
-        // methods, host values, host errors.
         "calls.baml",
         r#"
 class Tally {
-  n int
+  n: int
   function zero() -> Tally { Tally { n: 0 } }
   function add(self, k: int) -> Tally { Tally { n: self.n + k } }
   function each(self, f: (int) -> int) -> int { f(self.n) }
 }
 class Opaque3 {
-  _secret int
+  _secret: int
   function peek(self) -> int { self._secret }
 }
 function cb_int(f: (int) -> int, x: int) -> int { f(x) }
@@ -605,7 +580,7 @@ function w(r: (int) -> int, w: int) -> int { r(w) }
         "alpha/items.baml",
         r#"
 class Item {
-  id int
+  id: int
 }
 function make_item(id: int) -> Item { Item { id: id } }
 "#,
@@ -614,8 +589,8 @@ function make_item(id: int) -> Item { Item { id: id } }
         "beta/items.baml",
         r#"
 class Item {
-  name string
-  alpha root.alpha.Item
+  name: string
+  alpha: root.alpha.Item
 }
 function either(x: root.alpha.Item | Item) -> root.alpha.Item | Item { x }
 "#,
@@ -640,9 +615,6 @@ fn workspace_root() -> PathBuf {
         .unwrap()
 }
 
-/// Runs `cargo <args>` in the generated crate; offline first (the
-/// workspace lockfile is copied in, so every dependency is already
-/// cached), online if the cache misses something.
 fn cargo(krate: &Path, target: &Path, args: &[&str]) -> std::process::Output {
     let run = |offline: bool| {
         let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
@@ -669,16 +641,14 @@ fn cargo(krate: &Path, target: &Path, args: &[&str]) -> std::process::Output {
 const PRIMITIVE_NAMES: &[(&str, &str)] = &[(
     "main.baml",
     r#"
-class u32 { x int }
-class str { s string }
-class u64 { y int }
+class u32 { x: int }
+class str { s: string }
+class u64 { y: int }
 function lit(x: "a" | "b", c: u32, s: str) -> "a" | "b" { x }
 function pick(x: int | string) -> int | string { x }
 "#,
 )];
 
-/// Writes a project, generates its native SDK, points the SDK at the
-/// checkout's runtime, and returns the crate directory and the generate log.
 fn generate_native(name: &str, sources: &[(&str, &str)]) -> (PathBuf, String) {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("native_sdk_codegen")
@@ -711,23 +681,10 @@ fn generate_native(name: &str, sources: &[(&str, &str)]) -> (PathBuf, String) {
     let krate = dir.join("sdk").join("baml_sdk");
     let manifest = krate.join("Cargo.toml");
     let text = fs::read_to_string(&manifest).unwrap();
-    let runtime = workspace_root().join("sdks/rust/bridge_native");
-    let patched = text
-        .lines()
-        .map(|line| {
-            if line.starts_with("baml_bridge = { package = \"baml_native\"") {
-                format!(
-                    "baml_bridge = {{ package = \"baml_native\", path = \"{}\" }}",
-                    runtime.display()
-                )
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_ne!(text, patched, "no baml_native dependency in:\n{text}");
-    fs::write(&manifest, patched).unwrap();
+    assert!(
+        !text.contains("baml_native") && !text.contains("baml_bridge"),
+        "generated native SDK must not depend on an external BAML runtime crate:\n{text}"
+    );
     fs::copy(
         workspace_root().join("Cargo.lock"),
         krate.join("Cargo.lock"),
@@ -753,16 +710,13 @@ fn cargo_check(krate: &Path, features: &[&[&str]]) {
 #[test]
 fn native_sdk_of_a_stress_project_compiles_without_warnings() {
     let (krate, log) = generate_native("stress", SOURCES);
-    // The native back end says why it leaves things out.
     let skipped = "a union with a `json` member";
     assert!(log.contains(skipped), "no `{skipped}` skip warning:\n{log}");
-    // ...and which names it spelled differently than the bridge back end.
     assert!(
         log.contains("`library_path` → `library_path_`"),
         "no rename note:\n{log}"
     );
     let lib = fs::read_to_string(krate.join("src/lib.rs")).unwrap();
-    // `json` crosses in every position.
     for f in [
         "takes_json",
         "json_positions",
@@ -771,12 +725,14 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
         "generic_arg",
     ] {
         assert!(
-            lib.contains(&format!("pub fn {f}_sync")),
+            lib.contains(&format!("pub async fn {f}")),
             "`{f}` was not generated:\n{log}"
         );
+        assert!(
+            !lib.contains(&format!("pub fn {f}_sync")),
+            "`{f}_sync` must not be generated:\n{log}"
+        );
     }
-    // The root names the native crate root declares itself are taken by
-    // its own items, so the BAML functions are renamed around them.
     for root in ["library_path", "library_handle", "init_with_path", "init"] {
         assert!(
             !lib.contains(&format!("pub async fn {root}(")),
@@ -784,7 +740,6 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
         );
     }
 
-    // Every nesting of alias, optional and union is generated (none skipped).
     for f in [
         "n01",
         "n02",
@@ -837,11 +792,14 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
         "make_opaque",
         "echo_hv",
     ] {
-        // A function with a callback is generic over the closure.
         assert!(
-            lib.contains(&format!("pub fn {f}_sync("))
-                || lib.contains(&format!("pub fn {f}_sync<")),
+            lib.contains(&format!("pub async fn {f}("))
+                || lib.contains(&format!("pub async fn {f}<")),
             "`{f}` was not generated:\n{log}"
+        );
+        assert!(
+            !lib.contains(&format!("pub fn {f}_sync")),
+            "`{f}_sync` must not be generated:\n{log}"
         );
     }
     cargo_check(&krate, &[&["--all-features"], &[]]);

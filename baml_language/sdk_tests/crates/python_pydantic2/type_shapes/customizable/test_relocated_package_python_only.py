@@ -19,39 +19,39 @@ from pathlib import Path
 # the root-only `trace`/`experimental` shortcuts.
 _EXERCISE = textwrap.dedent(
     """
+    import asyncio
     import importlib
     import sys
 
-    from baml_bridge import get_type_map
+    async def _main():
+        name = sys.argv[1]
+        sdk = importlib.import_module(name)
+        enums = importlib.import_module(name + ".enums")
+        class_refs = importlib.import_module(name + ".class_refs")
 
-    name = sys.argv[1]
-    sdk = importlib.import_module(name)
-    enums = importlib.import_module(name + ".enums")
-    class_refs = importlib.import_module(name + ".class_refs")
+        # Forward lookup: returned classes and enums are built by the relocated SDK.
+        outer = await class_refs.make_outer(value=5)
+        assert type(outer) is class_refs.Outer, type(outer)
+        assert type(outer.inner) is class_refs.Inner, type(outer.inner)
+        assert await enums.pick_sentiment(b=False) is enums.Sentiment.Negative
 
-    # Forward lookup: returned classes and enums are built through the type map.
-    outer = class_refs.make_outer_sync(value=5)
-    assert type(outer) is class_refs.Outer, type(outer)
-    assert type(outer.inner) is class_refs.Inner, type(outer.inner)
-    assert enums.pick_sentiment_sync(b=False) is enums.Sentiment.Negative
+        # Reverse lookup: a generated class passed in resolves to its BAML type.
+        value = enums.Enums(
+            bare_enum=enums.Sentiment.Negative,
+            variant_as_type=enums.Sentiment.Positive,
+        )
+        echoed = await enums.round_trip_enums(e=value)
+        assert type(echoed) is enums.Enums and echoed == value, echoed
+        assert await class_refs.round_trip_outer(o=outer) == outer
 
-    # Reverse lookup: a generated class passed in resolves to its BAML name.
-    value = enums.Enums(
-        bare_enum=enums.Sentiment.Negative,
-        variant_as_type=enums.Sentiment.Positive,
-    )
-    assert get_type_map().py_type_to_baml_type(enums.Enums) == "user.enums.Enums"
-    echoed = enums.round_trip_enums_sync(e=value)
-    assert type(echoed) is enums.Enums and echoed == value, echoed
-    assert class_refs.round_trip_outer_sync(o=outer) == outer
+        # Root-only shortcuts.
+        assert sdk.trace is importlib.import_module(name + ".vendor.trace")
+        assert sdk.experimental is importlib.import_module(name + ".experimental")
 
-    # Root-only shortcuts.
-    assert sdk.trace is importlib.import_module(name + ".vendor.trace")
-    assert sdk.experimental is importlib.import_module(name + ".experimental")
-    assert callable(sdk.trace.instrument)
+        assert "baml_sdk" not in sys.modules, "the relocated SDK imported baml_sdk"
+        print("ok")
 
-    assert "baml_sdk" not in sys.modules, "the relocated SDK imported baml_sdk"
-    print("ok")
+    asyncio.run(_main())
     """
 )
 

@@ -25,13 +25,13 @@ Dog = ns.Dog
 Into = ns.Into
 Num = ns.Num
 Robot = ns.Robot
-tcp_open_sync = ns.tcp_open_sync
+tcp_open = ns.tcp_open
 
 
 # SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
-def test_interface_methods_plain_method():
+async def test_interface_methods_plain_method():
     cat = Cat(name="tom")
-    got = cat.speak_sync()
+    got = await cat.speak()
     assert got == "meow tom"
 
 
@@ -41,30 +41,30 @@ async def test_interface_methods_plain_method_async():
 
 
 # SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
-def test_interface_methods_default_method():
+async def test_interface_methods_default_method():
     # `greet` is `Animal`'s default; `Cat` does not write it.
-    assert Cat(name="tom").greet_sync("ann") == "hello ann, meow tom"
+    assert await Cat(name="tom").greet("ann") == "hello ann, meow tom"
     # `Cyborg` writes its own `greet`.
-    assert Cyborg(id=7).greet_sync("ann") == "cyborg greets ann"
+    assert await Cyborg(id=7).greet("ann") == "cyborg greets ann"
 
 
 # SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
-def test_interface_methods_own_method_keeps_the_plain_name():
+async def test_interface_methods_own_method_keeps_the_plain_name():
     dog = Dog(name="rex")
-    assert dog.speak_sync() == "own rex"
+    assert await dog.speak() == "own rex"
     view = dog.upcast(Animal)
-    assert view.speak_sync() == "woof rex"
-    assert view.greet_sync("ann") == "hello ann, woof rex"
+    assert await view.speak() == "woof rex"
+    assert await view.greet("ann") == "hello ann, woof rex"
 
 
 # SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
-def test_interface_methods_two_interfaces_clash():
+async def test_interface_methods_two_interfaces_clash():
     cyborg = Cyborg(id=7)
     # BAML rejects `cyborg.speak()`: no plain method.
     assert not hasattr(cyborg, "speak")
     assert not hasattr(cyborg, "speak_sync")
-    assert cyborg.upcast(Animal).speak_sync() == "animal 7"
-    assert cyborg.upcast(Robot).speak_sync() == "beep 7"
+    assert await cyborg.upcast(Animal).speak() == "animal 7"
+    assert await cyborg.upcast(Robot).speak() == "beep 7"
 
 
 # SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
@@ -73,13 +73,13 @@ async def test_interface_methods_view_async():
 
 
 # SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
-def test_interface_methods_generic_interface_at_two_arguments():
+async def test_interface_methods_generic_interface_at_two_arguments():
     num = Num(n=4)
     assert not hasattr(num, "into")
-    assert num.upcast(Into["string"]).into_sync() == "n=4"
-    assert num.upcast(Into["int"]).into_sync() == 40
+    assert await num.upcast(Into["string"]).into() == "n=4"
+    assert await num.upcast(Into["int"]).into() == 40
     # A Python type names the argument too.
-    assert num.upcast(Into[int]).into_sync() == 40
+    assert await num.upcast(Into[int]).into() == 40
 
 
 # SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
@@ -91,13 +91,13 @@ def test_interface_methods_upcast_refuses_another_interface():
 
 
 # SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
-def test_interface_methods_view_static_type():
+async def test_interface_methods_view_static_type():
     view = Dog(name="rex").upcast(Animal)
-    assert_type(view.speak_sync(), str)
+    assert_type(await view.speak(), str)
 
 
 # SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
-def test_interface_methods_tcp_stream_read_write():
+async def test_interface_methods_tcp_stream_read_write():
     # `read` comes from `TcpStream`'s `baml.io.Read` block, `write` is the
     # default of `baml.io.Write`.
     server = socket.socket()
@@ -116,9 +116,9 @@ def test_interface_methods_tcp_stream_read_write():
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     try:
-        stream = tcp_open_sync(f"127.0.0.1:{port}")
-        assert stream.write_sync("ping") == 4
-        assert stream.read_sync(16) == b"pong"
+        stream = await tcp_open(f"127.0.0.1:{port}")
+        assert await stream.write("ping") == 4
+        assert await stream.read(16) == b"pong"
     finally:
         thread.join(timeout=10)
         server.close()

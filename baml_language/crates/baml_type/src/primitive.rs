@@ -1,5 +1,3 @@
-//! The scalar/leaf primitive types of the BAML type system.
-
 use std::fmt;
 
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -28,9 +26,6 @@ impl PrimitiveType {
         PrimitiveType::Uint8Array,
     ];
 
-    /// Map primitives with builtin companion classes to their class path in the `baml` package.
-    ///
-    /// `uint8array` has its class in `baml_builtins2/baml_std/baml/uint8array.baml`.
     pub fn builtin_class_path(&self) -> &'static [baml_base::Name] {
         crate::compiler_aliases::by_target(crate::compiler_aliases::AliasTarget::Primitive(*self))
             .definition
@@ -48,25 +43,11 @@ impl PrimitiveType {
         }
     }
 
-    /// The lowercase primitive/keyword spelling for this type (`string`, `int`,
-    /// `image`, …). Single source of truth — the [`fmt::Display`] impl delegates
-    /// here.
     pub fn alias(&self) -> &'static str {
         crate::compiler_aliases::by_target(crate::compiler_aliases::AliasTarget::Primitive(*self))
             .display_name()
     }
 
-    /// Resolve a lowercase source spelling to its semantic primitive.
-    pub fn from_alias(alias: &str) -> Option<Self> {
-        match crate::compiler_aliases::by_spelling(alias)?.target {
-            crate::compiler_aliases::AliasTarget::Primitive(primitive) => Some(primitive),
-            _ => None,
-        }
-    }
-
-    /// Inverse of [`builtin_class_path`](Self::builtin_class_path): map a class
-    /// path (relative to the `baml` package, e.g. `["media", "Image"]`) back to
-    /// the primitive it is the companion class for.
     pub fn from_builtin_class_path(path: &[&str]) -> Option<Self> {
         match crate::compiler_aliases::by_definition_path(baml_base::LangPackage::Baml, path)?
             .target
@@ -83,15 +64,9 @@ impl fmt::Display for PrimitiveType {
     }
 }
 
-/// A built-in source-level type name.
-///
-/// Primitive values have companion classes in the `baml` package. `json` is a
-/// stdlib type alias, while `void`, `never`, and `unknown` are compiler
-/// intrinsics with no addressable definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuiltinTypeName {
     Primitive(PrimitiveType),
-    /// `image`, `audio`, `video`, `pdf`: the `baml.media` classes.
     Media(crate::MediaKind),
     Json,
     Void,
@@ -100,9 +75,6 @@ pub enum BuiltinTypeName {
 }
 
 impl BuiltinTypeName {
-    /// Every builtin source-level type name — the enumeration counterpart of
-    /// [`from_alias`](Self::from_alias), so what completion offers is what
-    /// the resolver accepts.
     pub fn all() -> impl Iterator<Item = Self> {
         PrimitiveType::ALL
             .into_iter()
@@ -178,17 +150,6 @@ impl fmt::Display for BuiltinTypeName {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn primitive_aliases_roundtrip() {
-        for primitive in PrimitiveType::ALL {
-            assert_eq!(
-                PrimitiveType::from_alias(primitive.alias()),
-                Some(primitive)
-            );
-        }
-        assert_eq!(PrimitiveType::from_alias("void"), None);
-    }
 
     #[test]
     fn builtin_type_names_distinguish_definitions_from_intrinsics() {

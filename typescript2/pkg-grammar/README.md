@@ -61,8 +61,8 @@ the JSON and `language-configuration.json` into the app-vscode-ext mirror.
 
 ## Consumers
 
-- **app-promptfiddle** / **pkg-editor** import the JSON directly
-  (`import('@b/pkg-grammar/baml.tmLanguage.json')`) — no local copy.
+- **app-website** / **app-developer-docs** import `@b/pkg-grammar` directly
+  (`@b/pkg-grammar/baml.tmLanguage.json` or `@b/pkg-grammar`) — no local copy.
 - **app-vscode-ext** keeps committed mirrors (`syntaxes/baml.tmLanguage.json`,
   `language-configuration.json`) because VS Code loads them from the physical
   files named in `contributes` and the extension ships bundled (no
@@ -71,7 +71,7 @@ the JSON and `language-configuration.json` into the app-vscode-ext mirror.
 - **[BoundaryML/textMate-baml](https://github.com/BoundaryML/textMate-baml)**
   is an external mirror assembled by `scripts/assemble-mirror.mjs` from the
   templates in `mirror/` and pushed by the `sync-grammar-mirror` workflow on
-  every grammar change on `canary`. It is never edited by hand. Every content
+  every grammar change on `main`. It is never edited by hand. Every content
   change gets a patch version and a `v<version>` git tag. It serves several
   consumers at once:
   - **npm**: the mirror's own publish workflow releases it as

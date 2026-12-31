@@ -18,18 +18,16 @@ use bex2_heap_types::{ClosureObject, ObjectLayout, Value};
 use bex2_runtime::native_abi::baml_native_rt_async_start;
 use bex2_scheduler::{
     BexTask, NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW, NATIVE_ASYNC_WAIT, RustAsyncStartOutcome,
-    Scheduler, SchedulerWakeGate, alloc_rust_async_closure,
+    Scheduler, SchedulerWakeGate, alloc_rust_async_closure, alloc_rust_async_closure_with_params,
 };
 
 use crate::heap::Worker;
 
-/// An in-flight async host operation owned by the running [`BexTask`].
 #[repr(transparent)]
 #[derive(Debug)]
 pub struct Op(pub(crate) *mut c_void);
 
 impl Op {
-    /// Raw `NativeAsyncOp` pointer consumed by the naked async closure trampoline.
     #[inline]
     #[must_use]
     pub fn into_raw(self) -> *mut c_void {
@@ -37,18 +35,13 @@ impl Op {
     }
 }
 
-/// Result of a two-phase async closure's synchronous `start` phase.
 pub enum AsyncStart {
-    /// Completed synchronously; `*out` holds the return value.
     Ready,
-    /// Completed synchronously with an exception raised on the worker.
     Threw,
-    /// Suspended awaiting `Op` on the scheduler stack (`rust_depth == 0`).
     Pending(Op),
 }
 
 impl AsyncStart {
-    /// Converts to the C-ABI outcome returned by [`bex2_scheduler::RustAsyncStartFn`].
     #[inline]
     #[must_use]
     pub fn into_outcome(self) -> RustAsyncStartOutcome {
@@ -70,10 +63,19 @@ pub type AsyncStartFn = unsafe extern "C" fn(
     out: *mut Value,
 ) -> RustAsyncStartOutcome;
 
-/// Allocates a `ClosureObject` backed by a two-phase [`AsyncStartFn`] and user
-/// `captures` (readable inside `start` via [`closure_capture`]).
 pub fn alloc_async_closure(w: &mut Worker<'_>, start: AsyncStartFn, captures: &[Value]) -> Value {
     alloc_rust_async_closure(w.raw_mut(), start, captures)
+}
+
+/// Allocates a `ClosureObject` backed by a two-phase [`AsyncStartFn`] with
+/// explicit `param_layout` (`None` = positional, `Some(name)` = optional kwarg).
+pub fn alloc_async_closure_with_params(
+    w: &mut Worker<'_>,
+    start: AsyncStartFn,
+    captures: &[Value],
+    param_layout: &[Option<String>],
+) -> Value {
+    alloc_rust_async_closure_with_params(w.raw_mut(), start, captures, param_layout)
 }
 
 /// Reads user capture `index` (0-based, after the internal entry slot) of a
@@ -92,14 +94,10 @@ pub fn closure_capture(closure: Value, index: usize) -> Option<Value> {
     Some(cell.value.get_relaxed())
 }
 
-/// Poll outcome returned by [`OpState::poll`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpPoll {
-    /// Operation finished; `*out` holds the result `Value`.
     Done,
-    /// Operation raised an exception on `w`.
     Threw,
-    /// Still waiting for the host to complete and call [`OpWaker::wake`].
     Wait,
 }
 
@@ -130,7 +128,6 @@ unsafe impl Send for OpWaker {}
 unsafe impl Sync for OpWaker {}
 
 impl OpWaker {
-    /// Wakes the task awaiting this operation.
     pub fn wake(&self) {
         if let Some(gate) = &self.gate
             && !self.task.is_null()
@@ -174,12 +171,6 @@ unsafe extern "C" fn drop_boxed_op_state(fut_ptr: *mut c_void) {
 }
 
 impl Worker<'_> {
-    /// Creates an [`Op`] owned by the currently running task and its paired
-    /// cross-thread [`OpWaker`].
-    ///
-    /// Returns `(op, waker)`. If the task is cancelled while waiting, the
-    /// scheduler drops `state` without calling `poll` again and delivers the
-    /// cancellation exception to the task.
     pub fn start_op(&mut self, state: Box<dyn OpState>) -> (Op, OpWaker) {
         let os = self.raw_mut();
         let gate = Scheduler::from_worker(os).map(Scheduler::wake_gate);

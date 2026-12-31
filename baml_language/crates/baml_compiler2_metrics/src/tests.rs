@@ -1,10 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use baml_base::SourceRootKind;
-use baml_db::{ProjectDatabase, SourceRootSpec};
+use baml_db::{Expansion, ExpansionPart, PartOrigin, ProjectDatabase, Setter as _, SourceRootSpec};
 use num_bigint::BigUint;
+use text_size::TextRange;
 
-use crate::{FunctionMetrics, ProjectMetrics, project_metrics};
+use crate::{FunctionMetrics, ProjectMetrics, project_metrics, written_declaration};
 
 fn project(source: &str) -> ProjectMetrics {
     let mut db = ProjectDatabase::new();
@@ -29,7 +33,6 @@ fn function<'a>(metrics: &'a ProjectMetrics, name: &str) -> &'a FunctionMetrics 
         .unwrap_or_else(|| panic!("no function {name}"))
 }
 
-/// `(cyclomatic, cognitive, nesting)` of the one function named `f`.
 fn scores(source: &str) -> (u32, u32, u32) {
     let metrics = project(source);
     let f = function(&metrics, "f");
@@ -45,9 +48,6 @@ fn straight_line() {
     assert_eq!(scores("function f(a: int) -> int { a + 1 }"), (1, 0, 0));
 }
 
-/// The `sumOfPrimes` example from the Sonar cognitive complexity white paper
-/// (cyclomatic 4, cognitive 7). BAML has no labeled `continue`, and the spec
-/// only scores jumps to a label, so the plain `continue` here leaves 6.
 #[test]
 fn nested_loops_increment_by_depth() {
     let source = r#"
@@ -74,8 +74,6 @@ fn else_if_chain_is_flat() {
     assert_eq!(scores(source), (3, 3, 1));
 }
 
-/// The `getWords` example from the white paper: a `match` costs one
-/// cognitive point however many arms it has.
 #[test]
 fn match_counts_once() {
     let source = r#"
@@ -140,8 +138,6 @@ function f(xs: string[], flag: bool) -> string {
     assert_eq!(scores(source), (3, 3, 1));
 }
 
-/// Sonar's rule: every function in a recursion cycle, direct or mutual,
-/// earns one cognitive increment.
 #[test]
 fn recursion_is_counted() {
     let source = r#"
@@ -256,8 +252,6 @@ function f() -> int {
     assert_eq!(function(&project(source), "f").lines, 4);
 }
 
-/// A blank line inside a template's text is not a line of code, as a blank
-/// line between statements is not.
 #[test]
 fn template_blank_lines_are_not_code() {
     let source = r#"
@@ -292,6 +286,65 @@ testset "more" {
     assert_eq!((file.lines, file.tests, file.test_lines), (3, 2, 8));
 }
 
+/// A macro gave `f` another start and body, and added `made`.
+#[test]
+fn sizes_are_those_of_the_written_code() {
+    let written = "/// Doc.\n#[m]\nfunction f() -> int {\n    1\n}\n";
+    let parts = [
+        ("function ", Some("function")),
+        ("made() -> int {\n    2\n}\n/// Doc.\nfunction ", None),
+        ("f() -> int ", Some("f()")),
+        ("{\n    1 +\n    2 +\n    3\n}", None),
+        ("\n", Some("\n}\n")),
+    ];
+    let attribute = TextRange::new(9.into(), 13.into());
+    let mut text = String::new();
+    let mut expansion = Expansion {
+        written: written.to_string(),
+        parts: vec![],
+        failures: vec![],
+        has_unrun: false,
+    };
+    let offset = |at: usize| u32::try_from(at).unwrap().into();
+    for (part, from) in parts {
+        expansion.parts.push(ExpansionPart {
+            start: offset(text.len()),
+            origin: match from {
+                Some("\n}\n") => PartOrigin::Written(offset(written.len() - 1)),
+                Some(from) => PartOrigin::Written(offset(written.find(from).unwrap())),
+                None => PartOrigin::Macro(attribute),
+            },
+        });
+        text.push_str(part);
+    }
+
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let root = db
+        .add_source_root(SourceRootSpec::new(
+            PathBuf::from("/metrics-test"),
+            SourceRootKind::Workspace,
+        ))
+        .unwrap();
+    let file = db
+        .add_or_update_file_in(root, Path::new("/metrics-test/main.baml"), &text)
+        .unwrap();
+    file.set_expansion(&mut db).to(Some(Arc::new(expansion)));
+
+    let metrics = project_metrics(&db, &[file]);
+    let (f, made) = (function(&metrics, "f"), function(&metrics, "made"));
+    assert_eq!((f.lines, made.lines), (3, 1));
+    assert_eq!(&written[f.span], "function f() -> int {\n    1\n}");
+    assert_eq!(made.span, attribute);
+    assert_eq!(metrics.files[0].lines, 4);
+
+    let with_docs = text.find("/// Doc.").unwrap();
+    let range = TextRange::new(offset(with_docs), offset(text.len() - 1));
+    let place = written_declaration(&db, file, range).unwrap();
+    assert_eq!(&written[place.source], written.trim_end());
+    assert_eq!(place.own, f.span);
+}
+
 #[test]
 fn methods_are_qualified() {
     let source = r#"
@@ -302,24 +355,17 @@ class A {
     assert!(project(source).functions.iter().any(|f| f.name == "A.m"));
 }
 
-/// An LLM function is measured by its prompt alone: the runner code its
-/// `@spec` body wraps the prompt in, and the injected `client` / `on_event`
-/// parameters, are not the author's. Calls in the prompt are its fan-out.
 #[test]
-fn llm_function_measures_prompt() {
+fn template_blocks_are_measured() {
     let source = r#"
-const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
-
 function shout(x: string) -> string { x }
 
 function Plain(x: string) -> string {
-    client: GPT4
-    prompt: `Say ${x}`
+    `Say ${x}`
 }
 
 function Branchy(xs: string[], flag: bool) -> string {
-    client: GPT4
-    prompt: `
+    `
         ${if (flag)} yes ${else} no ${endif}
         ${for (let x in xs)} ${shout(x)} ${endfor}
     `
@@ -335,30 +381,23 @@ function Branchy(xs: string[], flag: bool) -> string {
         (2, 3, 3)
     );
     assert_eq!(branchy.npath, 4u32.into());
-    assert_eq!(branchy.fan_out, 1);
+    assert_eq!(branchy.fan_out, 2);
     assert_eq!(function(&metrics, "shout").fan_in, 1);
 }
 
-/// Calls inside a lambda in a prompt count, as they do in a function body.
 #[test]
-fn prompt_lambda_calls_count() {
+fn template_lambda_calls_count() {
     let source = r#"
-const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
-
 function shout(x: string) -> string { x }
 
 function Mapped(xs: string[]) -> string {
-    client: GPT4
-    prompt: `${xs.map((x) -> { shout(x) }).join(", ")}`
+    `${xs.map((x) -> { shout(x) }).join(", ")}`
 }
 "#;
     let metrics = project(source);
     assert_eq!(function(&metrics, "shout").fan_in, 1);
 }
 
-/// A virtual call reaches every implementation (class hierarchy analysis), so
-/// a tree evaluated through an interface is recursive and its implementations
-/// have callers.
 #[test]
 fn virtual_calls_link_to_implementations() {
     let source = r#"
@@ -386,7 +425,6 @@ class Pair {
 function run(n: Node) -> int { n.eval() }
 "#;
     let metrics = project(source);
-    // The recursion point is the only cognitive increment in either.
     assert_eq!(function(&metrics, "Pair.eval").cognitive, 1);
     assert_eq!(function(&metrics, "Leaf.eval").cognitive, 0);
     assert_eq!(

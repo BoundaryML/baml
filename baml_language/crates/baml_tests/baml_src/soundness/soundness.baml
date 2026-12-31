@@ -14,7 +14,7 @@
 
 // Used by cross_block_field_mutation.
 class SoundBox {
-    v int
+    v: int
 }
 
 function sound_id(x: int) -> int { x }

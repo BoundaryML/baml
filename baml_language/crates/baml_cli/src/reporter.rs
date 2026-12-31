@@ -1,12 +1,3 @@
-//! Cargo-style status reporter.
-//!
-//! Provides a [`Reporter`] that emits cargo-shaped status lines
-//! (`   Compiling 552 files`). `console::style` auto-strips ANSI when
-//! stderr is not a TTY, so piped output stays plain.
-//!
-//! Verb formatting matches cargo: 12-char right-aligned, bold green for
-//! normal phases.
-
 // Status reporting is intrinsically `print*!` to stderr — that's the
 // whole job of this module. The workspace clippy ban exists to flag
 // stray dev-prints elsewhere, not the deliberate non-TTY fallbacks
@@ -25,7 +16,6 @@ use std::{
 use console::{Color, Style};
 use indicatif::HumanDuration;
 
-/// BAML purple for bold status verbs and section headers.
 const VERB_COLOR: Color = Color::TrueColor(0xA8, 0x55, 0xF7);
 
 static QUIET: AtomicBool = AtomicBool::new(false);
@@ -38,7 +28,6 @@ pub(crate) fn quiet() -> bool {
     QUIET.load(Ordering::Relaxed)
 }
 
-/// Print a plain status line on stderr, unless `-q` was given.
 #[allow(clippy::print_stderr)]
 pub(crate) fn print_note(message: impl std::fmt::Display) {
     if !quiet() {
@@ -46,8 +35,6 @@ pub(crate) fn print_note(message: impl std::fmt::Display) {
     }
 }
 
-/// [`print_warning`], unless the same warning was printed before. For what is
-/// found again each time a package is loaded.
 pub(crate) fn print_warning_once(message: impl std::fmt::Display) {
     static PRINTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let message = message.to_string();
@@ -68,53 +55,71 @@ pub(crate) fn secondary_style() -> Style {
     Style::new().dim()
 }
 
-/// Clap help-text styling re-exported from `baml_exec`. Lives there so
-/// the packed-binary host — which can't depend on `baml_cli` — gets the
-/// same brand-purple look as `baml run`, `baml pack`, etc. Everything
-/// in this crate that wants the styled `--help` palette pulls it from
-/// here for the shorter import path.
-pub use baml_exec::CLAP_STYLING;
+pub const CLAP_STYLING: clap::builder::styling::Styles = {
+    use clap::builder::styling::{AnsiColor, Color, Effects, RgbColor, Style, Styles};
+    const ACCENT: Color = Color::Rgb(RgbColor(0xA8, 0x55, 0xF7));
+    const PLACEHOLDER: Color = Color::Ansi(AnsiColor::Magenta);
+    Styles::styled()
+        .header(Style::new().fg_color(Some(ACCENT)).effects(Effects::BOLD))
+        .usage(Style::new().fg_color(Some(ACCENT)).effects(Effects::BOLD))
+        .literal(Style::new().effects(Effects::BOLD))
+        .placeholder(Style::new().fg_color(Some(PLACEHOLDER)))
+        .error(
+            Style::new()
+                .fg_color(Some(Color::Ansi(AnsiColor::Red)))
+                .effects(Effects::BOLD),
+        )
+        .valid(
+            Style::new()
+                .fg_color(Some(Color::Ansi(AnsiColor::Green)))
+                .effects(Effects::BOLD),
+        )
+        .invalid(
+            Style::new()
+                .fg_color(Some(Color::Ansi(AnsiColor::Yellow)))
+                .effects(Effects::BOLD),
+        )
+};
 
-/// Cargo-style status reporter.
 pub struct Reporter {
     started: Instant,
+    quiet: bool,
 }
 
 impl Reporter {
-    /// Construct a reporter.
     pub fn new() -> Self {
         Self {
             started: Instant::now(),
+            quiet: false,
         }
     }
 
-    /// Print a one-shot status line that stays in the scrollback —
-    /// cargo's `   Compiling foo v0.1.0` shape.
+    pub fn quiet() -> Self {
+        Self {
+            started: Instant::now(),
+            quiet: true,
+        }
+    }
+
     pub fn status(&self, verb: &str, msg: impl AsRef<str>) {
-        if QUIET.load(Ordering::Relaxed) {
+        if self.quiet || QUIET.load(Ordering::Relaxed) {
             return;
         }
         let line = format_status(verb, msg.as_ref());
         eprintln!("{line}");
     }
 
-    /// Mark a new phase with a persistent cargo-style line.
     pub fn spin(&self, verb: &str, msg: impl AsRef<str>) {
-        if QUIET.load(Ordering::Relaxed) || !crate::output::progress() {
+        if self.quiet || QUIET.load(Ordering::Relaxed) || !crate::output::progress() {
             return;
         }
         eprintln!("{}", format_status(verb, msg.as_ref()));
     }
 
-    /// Print a final cargo-style "Finished" line with elapsed wall-clock time.
     pub fn finish(&self, verb: &str, msg: impl AsRef<str>) {
-        if QUIET.load(Ordering::Relaxed) {
+        if self.quiet || QUIET.load(Ordering::Relaxed) {
             return;
         }
-        // `{:#}` is `HumanDuration`'s alternate form — the compact
-        // `5s` / `2m` / `1h` shape, matching cargo's `Finished` line.
-        // The default `{}` form spells out `5 seconds`, which is too
-        // wordy for a one-line status.
         let elapsed = HumanDuration(self.started.elapsed());
         let line = format!("{} in {elapsed:#}", format_status(verb, msg.as_ref()));
         eprintln!("{line}");
@@ -127,53 +132,45 @@ impl Default for Reporter {
     }
 }
 
-/// Format a single status line as cargo does it: 12-char right-aligned
-/// bold BAML-purple verb, then a space, then the
-/// payload. Padding is computed on the *unstyled* verb so ANSI escape
-/// bytes don't blow up column counts. `console::Style` strips the escape
-/// when stderr isn't a TTY, so piped output stays plain.
 fn format_status(verb: &str, msg: &str) -> String {
     let padded = format!("{verb:>12}");
     let styled = accent_style().apply_to(padded);
     format!("{styled} {msg}")
 }
 
-/// Re-exports of the shared `error:` / `warning:` printers (defined in
-/// `baml_exec::diag_print`). Lives in this module so callers across
-/// `baml_cli` keep importing `crate::reporter::print_error` etc., while
-/// the pack host — which can't depend on `baml_cli` — pulls the same
-/// functions from `baml_exec` directly.
-pub use baml_exec::{print_error, print_warning};
+fn error_prefix() -> impl std::fmt::Display {
+    Style::new().red().bold().apply_to("error")
+}
 
-/// Print actionable Boundary diagnostics once, retaining their typed transport source.
+fn warning_prefix() -> impl std::fmt::Display {
+    Style::new().yellow().bold().apply_to("warning")
+}
+
+pub fn print_error(msg: impl std::fmt::Display) {
+    eprintln!("{}: {msg}", error_prefix());
+}
+
+pub fn print_warning(msg: impl std::fmt::Display) {
+    eprintln!("{}: {msg}", warning_prefix());
+}
+
 pub fn print_anyhow_error(error: &anyhow::Error) {
     if let Some(reported) = error.downcast_ref::<bcs_api::diagnostics::ReportedError>() {
         print_error(&reported.diagnostic);
-    } else if let Some(bex_engine::EngineError::CloudAuthorization(diagnostic)) =
-        error.downcast_ref::<bex_engine::EngineError>()
-    {
-        print_error(diagnostic);
     } else {
-        baml_exec::print_anyhow_error(error);
+        eprintln!("{}: {error}", error_prefix());
+        let causes: Vec<_> = error.chain().skip(1).collect();
+        if !causes.is_empty() {
+            eprintln!();
+            eprintln!("caused by:");
+            for (i, cause) in causes.iter().enumerate() {
+                eprintln!("    {i}: {cause}");
+            }
+        }
     }
 }
 
 impl Reporter {
-    /// Print an error through this reporter.
-    pub fn error(&self, msg: impl std::fmt::Display) {
-        print_error(msg);
-    }
-
-    /// Print a fatal error and hand back the terminal exit code, so
-    /// command handlers can `return Ok(reporter.fatal(...))` instead of
-    /// printing through `eprintln!` and constructing the code by hand.
-    #[must_use]
-    pub fn fatal(&self, msg: impl std::fmt::Display) -> crate::ExitCode {
-        self.error(msg);
-        crate::ExitCode::Failure
-    }
-
-    /// Print a warning. Mirrors the formatting of [`print_warning`].
     pub fn warning(&self, msg: impl std::fmt::Display) {
         let line = format!(
             "{}: {msg}",
@@ -187,19 +184,14 @@ impl Reporter {
 mod tests {
     use super::*;
 
-    /// Status lines pad to cargo's 12-char column, putting the verb
-    /// flush against where cargo prints `Compiling`. Counting on unstyled
-    /// text keeps ANSI codes from breaking the alignment.
     #[test]
     fn format_status_pads_verb_to_column_12() {
         let line = format_status("Compiling", "foo");
-        // Strip ANSI to inspect the underlying spacing.
         let stripped = console::strip_ansi_codes(&line);
         assert!(
             stripped.starts_with("   Compiling foo"),
             "got: {stripped:?}"
         );
-        // Sanity: longer verb shifts the leading padding.
         let line = format_status("Loading", "bar");
         let stripped = console::strip_ansi_codes(&line);
         assert!(

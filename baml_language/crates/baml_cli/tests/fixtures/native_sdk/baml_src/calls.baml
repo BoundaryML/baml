@@ -110,7 +110,7 @@ function tokens_twice(t: baml.spawn.CancelToken) -> baml.spawn.CancelToken[] thr
 }
 
 class Counter {
-  n int
+  n: int
 
   function zero() -> Counter {
     Counter { n: 0 }

@@ -17,7 +17,10 @@ use std::{
 };
 
 use baml_base::{FileId, SourceRoot};
-use baml_db::baml_compiler_diagnostics::{Diagnostic, Severity};
+use baml_db::{
+    ProjectDatabase,
+    baml_compiler_diagnostics::{Diagnostic, Severity},
+};
 use lsp_types::Url;
 
 use crate::{
@@ -26,7 +29,9 @@ use crate::{
     position_codec::{PositionCodec, PositionEncoding},
     roots::RootsView,
     snapshot::Snapshot,
-    state::{CandidateFile, DiagnosticCandidate, GlobalState, ReferencedFile, SessionKey},
+    state::{
+        CandidateFile, DiagnosticCandidate, GlobalState, ReferencedFile, SessionKey, SourceRevision,
+    },
 };
 
 /// Check every file of `root` and bundle the results with the texts a
@@ -40,7 +45,16 @@ pub fn collect_root_candidate(
     snap: &Snapshot,
     root: SourceRoot,
 ) -> Result<DiagnosticCandidate, LspError> {
-    let db = snap.db();
+    Ok(collect_candidate(snap.db(), snap.revision(), root))
+}
+
+/// [`collect_root_candidate`] on the database `db`, which has the texts of
+/// `revision`.
+pub(crate) fn collect_candidate(
+    db: &ProjectDatabase,
+    revision: SourceRevision,
+    root: SourceRoot,
+) -> DiagnosticCandidate {
     let files = db.root_files(root);
     let per_file = baml_db::check_files_parallel(db, &files);
 
@@ -56,8 +70,6 @@ pub fn collect_root_candidate(
                 .primary_span()
                 .and_then(|span| index_by_id.get(&span.file_id).copied())
                 .unwrap_or(checked);
-            // Re-attributed diagnostics can be produced by more than one
-            // file's check; the same one is published once.
             if target != checked && buckets[target].contains(&diagnostic) {
                 continue;
             }
@@ -76,7 +88,6 @@ pub fn collect_root_candidate(
         }
     }
 
-    // Texts of files outside the root that any span points into.
     let mut referenced: HashMap<FileId, ReferencedFile> = HashMap::new();
     for diagnostic in buckets.iter().flatten() {
         let spans = diagnostic
@@ -99,7 +110,7 @@ pub fn collect_root_candidate(
                 ReferencedFile {
                     file_id: span.file_id,
                     path: path.clone(),
-                    text: Arc::from(file.text(db).as_str()),
+                    text: Arc::from(file.written_text(db)),
                 },
             );
         }
@@ -111,19 +122,18 @@ pub fn collect_root_candidate(
         .map(|(file, diagnostics)| CandidateFile {
             file_id: file.file_id(db),
             path: db.file_location(*file).to_path_buf(),
-            text: Arc::from(file.text(db).as_str()),
+            text: Arc::from(file.written_text(db)),
             diagnostics,
         })
         .collect();
-    Ok(DiagnosticCandidate {
+    DiagnosticCandidate {
         root,
-        revision: snap.revision(),
+        revision,
         files,
         referenced: referenced.into_values().collect(),
-    })
+    }
 }
 
-/// One publish-ready document in one encoding.
 #[derive(Debug, Clone)]
 pub struct PublishableDocument {
     pub path: PathBuf,
@@ -270,7 +280,6 @@ pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidat
         Some(root_state) => root_state
             .fence
             .admit(candidate.revision, root_state.last_mutated),
-        // The root was removed while the candidate computed.
         None => false,
     };
     if !admitted {
@@ -349,8 +358,6 @@ pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidat
     publish_cleared(state, &vanished);
 }
 
-/// One empty publication per path to every initialized session, so markers
-/// for files that left the database (removed root, deleted file) clear.
 pub fn publish_cleared(state: &GlobalState, paths: &[PathBuf]) {
     for path in paths {
         let Some(uri) = publication_uri(state, path) else {
@@ -362,8 +369,6 @@ pub fn publish_cleared(state: &GlobalState, paths: &[PathBuf]) {
     }
 }
 
-/// Show what is wrong with the layout on the manifests concerned, in every
-/// initialized session, and clear the manifests that are fine now.
 pub fn publish_problems(state: &mut GlobalState) {
     state.drop_dead_folders();
     let mut messages: BTreeMap<PathBuf, BTreeSet<(bool, String)>> = BTreeMap::new();
@@ -394,7 +399,6 @@ pub fn publish_problems(state: &mut GlobalState) {
         let diagnostics: Vec<lsp_types::Diagnostic> = messages
             .into_iter()
             .map(|(is_warning, message)| lsp_types::Diagnostic {
-                // The whole first line.
                 range: lsp_types::Range::new(
                     lsp_types::Position::new(0, 0),
                     lsp_types::Position::new(1, 0),
@@ -446,71 +450,6 @@ fn send_publish(
             }
         }
         Err(error) => tracing::error!(%error, "publishDiagnostics params did not serialize"),
-    }
-}
-
-/// Flatten diagnostics into the playground's one-line messages, in input order.
-/// Hosts may sort the result before projecting into their wire types.
-pub fn playground_diagnostics(
-    documents: &[PublishableDocument],
-) -> impl Iterator<Item = (&'static str, String)> + '_ {
-    documents.iter().flat_map(|document| {
-        let filename = document
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        document.diagnostics.iter().map(move |diagnostic| {
-            let severity = match diagnostic.severity {
-                Some(lsp_types::DiagnosticSeverity::ERROR) => "error",
-                Some(lsp_types::DiagnosticSeverity::WARNING) => "warning",
-                _ => "info",
-            };
-            (
-                severity,
-                format!(
-                    "{filename}:{}: {}",
-                    diagnostic.range.start.line + 1,
-                    diagnostic.message
-                ),
-            )
-        })
-    })
-}
-
-#[cfg(test)]
-mod playground_tests {
-    use super::*;
-    #[test]
-    fn messages_preserve_document_order_and_one_based_lines() {
-        let documents = [
-            PublishableDocument {
-                path: PathBuf::from("z/file.baml"),
-                diagnostics: vec![lsp_types::Diagnostic {
-                    range: lsp_types::Range::new(
-                        lsp_types::Position::new(4, 2),
-                        lsp_types::Position::new(4, 3),
-                    ),
-                    severity: Some(lsp_types::DiagnosticSeverity::WARNING),
-                    message: "last".into(),
-                    ..Default::default()
-                }],
-            },
-            PublishableDocument {
-                path: PathBuf::from("a.baml"),
-                diagnostics: vec![lsp_types::Diagnostic {
-                    message: "first".into(),
-                    ..Default::default()
-                }],
-            },
-        ];
-        assert_eq!(
-            playground_diagnostics(&documents).collect::<Vec<_>>(),
-            vec![
-                ("warning", "file.baml:5: last".into()),
-                ("info", "a.baml:1: first".into())
-            ]
-        );
     }
 }
 

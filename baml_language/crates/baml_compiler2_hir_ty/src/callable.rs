@@ -1,26 +1,55 @@
-//! Cross-function throws propagation (S12): `callable_throws` is the
-//! on-demand salsa query the design settles on - declared `throws` wins;
-//! an omitted clause runs the callee's body inference and takes its
-//! effect channel. Mutual recursion iterates to fixpoint from `never`
-//! (`cycle_initial`), replacing TIR's eager package-wide pre-pass. The
-//! crate's first tracked query - the S3 incremental work generalizes the
-//! pattern to `infer_body` itself.
+//! Callables: what a function or method throws ([`callable_throws`]), and the
+//! one surface that answers every question about a callable whether it is a
+//! source item or a row of a package served from its interface.
 
 use std::borrow::Cow;
 
 use baml_base::Name;
-pub use baml_bcu::{ExternalCallTarget, ExternalLinkability};
-use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
-use baml_type::{DeclName, ParamTy};
+use baml_compiler2_hir::{
+    body::{BodyOwnerId, FunctionBody, function_body},
+    contributions::Definition,
+    item_data::{MethodOwner, function_data, method_owner},
+    loc::{DeclRef, FunctionLoc},
+    package::{is_served_from_interface, lang_roots, package_items},
+};
+use baml_type::{DeclName, FunctionParamMode, FunctionParamTy, ParamTy};
 
-use crate::extern_loc::{
-    ExternFunctionLoc, ExternRowAddr, FunctionRef, extern_function_row, extern_owner_generics,
-    extern_signature_ty,
+use crate::{
+    extern_loc::{
+        FunctionRef, extern_function_named, extern_function_row, extern_owner_generics,
+        extern_signature_ty,
+    },
+    lower::{
+        DeclaredThrows, declared_throws, function_generic_bounds, function_generic_frame,
+        function_signature, signature_is_interface_contract,
+    },
 };
 
-/// A function's effect: plain (ground - inference never leaks variables,
-/// finalize defaults unconstrained effects to `never`). Wrapped for the
-/// memoized query result (`baml_type` has no salsa dependency).
+/// The stable, source-location-free identity of a callable exported across a
+/// package boundary. These names are exactly the material MIR needs to build
+/// its linked item reference; consumers must never fabricate a `FunctionLoc`
+/// for a source-less package.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ExternalCallTarget {
+    /// A free function, named as an item: its package, namespace, and name.
+    Free { function: DeclName },
+    /// A class-inherent method: the owning class as a head, and the method.
+    Method { class: DeclName, name: Name },
+    /// An interface method: the interface as a head, and the method.
+    Interface { interface: DeclName, method: Name },
+}
+
+impl ExternalCallTarget {
+    /// The item it is declared under: a free function itself, else its owner.
+    pub(crate) fn item(&self) -> &DeclName {
+        match self {
+            Self::Free { function } => function,
+            Self::Method { class, .. } => class,
+            Self::Interface { interface, .. } => interface,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallableThrows(pub baml_type::Ty);
 
@@ -29,107 +58,92 @@ fn callable_throws_cycle_initial<'db>(
     _id: salsa::Id,
     _function: FunctionLoc<'db>,
 ) -> CallableThrows {
-    // The fixpoint seed: a recursive call contributes nothing until an
-    // iteration proves otherwise.
     CallableThrows(baml_type::Ty::Never)
 }
 
+fn callable_throws_settle<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    cycle: &salsa::Cycle<'_>,
+    last: &CallableThrows,
+    throws: CallableThrows,
+    _function: FunctionLoc<'db>,
+) -> CallableThrows {
+    CallableThrows(settle_throws(cycle, &last.0, throws.0))
+}
+
+/// What a recursive function throws after one more iteration of the
+/// signature/throws/inference fixpoint. A function that wraps what its own
+/// call threw (`f() catch (e) { _ => throw [e] }`) throws ever larger types,
+/// which only `unknown` bounds.
+pub(crate) fn settle_throws(
+    cycle: &salsa::Cycle<'_>,
+    last: &baml_type::Ty,
+    throws: baml_type::Ty,
+) -> baml_type::Ty {
+    /// Short of the 200 iterations salsa allows a fixpoint.
+    const MAX_ITERATIONS: u32 = 150;
+    const MAX_NODES: u64 = 1 << 14;
+    if matches!(last, baml_type::Ty::Unknown)
+        || cycle.iteration() >= MAX_ITERATIONS
+        || crate::alias::node_count(throws.as_lowering_ty()) > MAX_NODES
+    {
+        return baml_type::Ty::Unknown;
+    }
+    throws
+}
+
 /// What `function` throws: the declared clause when written, else the
-/// union its body's effect channel infers.
-#[salsa::tracked(returns(clone), cycle_initial = callable_throws_cycle_initial)]
+/// union its body and its parameter defaults infer (a default runs in the
+/// callee). Mutual recursion iterates to fixpoint from `never`.
+#[salsa::tracked(
+    returns(clone),
+    cycle_initial = callable_throws_cycle_initial,
+    cycle_fn = callable_throws_settle
+)]
 pub fn callable_throws<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
 ) -> CallableThrows {
-    // A seeded value from a previous compile short-circuits body inference
-    // for a clean function. `by_file(db)` is a tracked read of the
-    // `SeededCallableThrows` input, so a later seed invalidates this memo;
-    // the lookup is skipped when no seeds were injected.
-    // A seed's heads are located by edge path from the seeded function's own
-    // root. A seed whose path leaves that root's edges is not this compile's
-    // fact and is inferred honestly below.
-    if let Some(seeds) = db.seeded_callable_throws() {
-        let by_file = seeds.by_file(db);
-        if !by_file.is_empty() {
-            let file = function.file(db);
-            if let Some(ty) = by_file
-                .get(&file)
-                .and_then(|by_id| by_id.get(&function.id(db).as_u32()))
-            {
-                let root = baml_compiler2_hir::file_package::file_package(db, file).root;
-                if let Ok(ty) = ty.try_map_heads::<_, (), _>(&mut |name| {
-                    baml_compiler2_hir::package::resolve_located(db, root, name).ok_or(())
-                }) {
-                    return CallableThrows(ty);
-                }
-            }
-        }
-    }
     // An interface method's contract is what its signature declares, never
     // what a default body does: that body is an implementation kept alongside
     // the interface, and no implementor is bound by it. Deferring to the one
     // signature road also keeps this out of the fixpoint - `function_signature`
     // does not call back here for an interface contract (same predicate).
-    if crate::lower::signature_is_interface_contract(db, function) {
-        return CallableThrows(
-            crate::lower::function_signature(db, function)
+    if signature_is_interface_contract(db, function) {
+        return CallableThrows(function_signature(db, function).throws.clone());
+    }
+    CallableThrows(match declared_throws(db, function) {
+        DeclaredThrows::Closed(declared) => declared.clone(),
+        // The body run's finalize unions any named members with the
+        // inferred set.
+        DeclaredThrows::Partial { .. } | DeclaredThrows::Omitted => {
+            crate::infer::infer_body(db, BodyOwnerId::Function(function))
                 .throws
-                .clone(),
-        );
-    }
-    // A CLOSED clause is the function's effect as written. A partial or
-    // omitted one keeps inferring: the body run's finalize unions any named
-    // members with the inferred set.
-    if let crate::lower::DeclaredThrows::Closed(declared) =
-        crate::lower::declared_throws(db, function)
-    {
-        return CallableThrows(declared.clone());
-    }
-    let result = crate::infer::infer_body(
-        db,
-        baml_compiler2_hir::body::BodyOwnerId::Function(function),
-    );
-    CallableThrows(result.throws.clone())
+                .clone()
+        }
+    })
 }
 
-/// Declaration-site resolved signature of a function or method, as the
-/// tooling surface consumes it: plain types, OWN generic parameters only
-/// (the effective error type is [`callable_throws`]' - total, whatever its
-/// provenance).
-///
-/// A view over [`crate::lower::function_signature`] (the one signature
-/// road), so `Self`, projections, and bounds resolve exactly as the type
-/// provider sees them - for class methods, interface default methods, and
-/// free-impl methods alike (`owner_self_ty` / `owner_impl_target` bind
-/// `Self` in every owner position).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionSignatureTy {
     /// Every parameter, `self` included; a defaulted parameter is
-    /// [`baml_type::FunctionParamMode::Optional`].
-    pub params: Vec<baml_type::FunctionParamTy>,
-    /// The declared return type; `Ty::Error` when unwritten.
+    /// [`FunctionParamMode::Optional`].
+    pub params: Vec<FunctionParamTy>,
     pub return_type: baml_type::Ty,
-    /// The function's OWN generic parameters: its frame minus the enclosing
-    /// type's prefix (class frame, `[Self, iface params..]` for an
-    /// interface, or the impl block's frame).
-    pub generic_params: Vec<baml_type::ParamTy>,
-    /// `Some` for builtin-bodied functions.
+    pub generic_params: Vec<ParamTy>,
     pub builtin_kind: Option<baml_compiler2_ast::BuiltinKind>,
 }
 
-/// The enclosing type's generic-frame prefix length for a method's frame;
-/// 0 for a free function.
-fn enclosing_param_count<'db>(
+/// The first slot of `function`'s generic `frame` that is its own. The frame
+/// is `owner ++ declared ++ synthetic effect`, so the owner's length is what
+/// the function's own two groups leave.
+fn own_start<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
+    frame: &[ParamTy],
 ) -> usize {
-    use baml_compiler2_hir::item_data::MethodOwner;
-    match baml_compiler2_hir::item_data::method_owner(db, function) {
-        Some(MethodOwner::Class(class)) => crate::lower::class_generic_frame(db, class).len(),
-        Some(MethodOwner::Interface(iface)) => crate::lower::interface_frame(db, iface).len(),
-        Some(MethodOwner::Impl(imp)) => crate::lower::impl_frame(db, imp).len(),
-        None => 0,
-    }
+    let own = function_data(db, function);
+    frame.len() - own.generic_params.len() - own.synthetic_effect_params.len()
 }
 
 fn function_signature_ty_cycle_initial<'db>(
@@ -139,8 +153,7 @@ fn function_signature_ty_cycle_initial<'db>(
 ) -> FunctionSignatureTy {
     // A projection of `function_signature`, so it sits inside the same
     // signature/throws/inference fixpoint (an omitted throws clause runs
-    // body inference, which resolves callees through this view): the same
-    // degenerate seed as `function_signature_cycle_initial`; iteration
+    // body inference, which resolves callees through this view); iteration
     // converges with the signature it projects.
     FunctionSignatureTy {
         params: Vec::new(),
@@ -155,44 +168,32 @@ pub fn function_signature_ty<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
 ) -> FunctionSignatureTy {
-    let sig = crate::lower::function_signature(db, function);
-    let enclosing = enclosing_param_count(db, function);
+    let sig = function_signature(db, function);
     let params = sig
         .params
         .iter()
-        .map(|param| baml_type::FunctionParamTy {
+        .map(|param| FunctionParamTy {
             name: Some(param.name.clone()),
             ty: param.ty.clone(),
             mode: if param.has_default {
-                baml_type::FunctionParamMode::Optional
+                FunctionParamMode::Optional
             } else {
-                baml_type::FunctionParamMode::Required
+                FunctionParamMode::Required
             },
         })
         .collect();
-    let builtin_kind = match baml_compiler2_hir::body::function_body(db, function).as_ref() {
-        baml_compiler2_hir::body::FunctionBody::Builtin(kind) => Some(*kind),
-        baml_compiler2_hir::body::FunctionBody::Expr(_)
-        | baml_compiler2_hir::body::FunctionBody::Missing => None,
+    let builtin_kind = match function_body(db, function) {
+        FunctionBody::Builtin(kind) => Some(*kind),
+        FunctionBody::Expr(_) | FunctionBody::Missing => None,
     };
-    let return_type = sig.ret.clone();
     FunctionSignatureTy {
         params,
-        return_type,
-        generic_params: sig.generic_params[enclosing.min(sig.generic_params.len())..].to_vec(),
+        return_type: sig.ret.clone(),
+        generic_params: sig.generic_params[own_start(db, function, &sig.generic_params)..].to_vec(),
         builtin_kind,
     }
 }
 
-// ── The one callable surface over provenance ─────────────────────────────────
-//
-// Every question a consumer asks of a callable is answered here for BOTH
-// lanes of [`FunctionRef`] by one function with one return type — a source
-// item through its salsa queries, an exported row through
-// [`crate::extern_loc`]'s — so no consumer keeps a twin helper per lane.
-
-/// The declaration-site resolved signature: own generics, every parameter
-/// (`self` included), the declared return type.
 pub fn callable_signature<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
@@ -203,28 +204,16 @@ pub fn callable_signature<'db>(
     }
 }
 
-/// The effective error type: the signature's total `throws` for a source
-/// item (written when closed, body-inferred when open — the same value
-/// `function_signature` pairs with the parameters), the exported
-/// `callable_throws` for a row.
 pub fn callable_throws_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
 ) -> &'db baml_type::Ty {
     match callable {
-        DeclRef::Source(function) => &crate::lower::function_signature(db, function).throws,
+        DeclRef::Source(function) => &function_signature(db, function).throws,
         DeclRef::External(function) => &extern_function_row(db, function).callable_throws,
     }
 }
 
-/// Whether the callable declares a `self` receiver — an instance method
-/// rather than a static one. The receiver is an ordinary first parameter
-/// named `self` (there is no separate receiver slot), so this is the whole
-/// test, in both lanes. This is the SUGAR question only — whether
-/// `a.m(..)` may stand for `I.m(a, ..)`; a static is not a member of an
-/// instance. Whether an erased `Self` can be dispatched is
-/// [`callable_self_dispatch`], which treats the receiver as the parameter
-/// it is.
 pub fn callable_takes_self(db: &dyn baml_compiler2_hir::Db, callable: FunctionRef<'_>) -> bool {
     callable_signature(db, callable)
         .params
@@ -233,120 +222,63 @@ pub fn callable_takes_self(db: &dyn baml_compiler2_hir::Db, callable: FunctionRe
         .is_some_and(|name| name.as_str() == "self")
 }
 
-/// The function a language package declares at `namespace.name`, whichever
-/// lane serves the package: the declaration when the package's source is
-/// present, its exported row when it is served from its interface. `None`
-/// when the package is not installed or declares no such function.
 pub fn lang_function<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     package: baml_base::LangPackage,
     namespace: &[&str],
     name: &str,
 ) -> Option<FunctionRef<'db>> {
-    use baml_compiler2_hir::contributions::Definition;
-
-    let root = baml_compiler2_hir::package::lang_roots(db).get(package)?;
+    let root = lang_roots(db).get(package)?;
     let namespace: Vec<Name> = namespace.iter().copied().map(Name::new).collect();
     let name = Name::new(name);
-    if baml_compiler2_hir::package::is_served_from_interface(db, root) {
-        return crate::extern_loc::extern_function_named(db, root, &namespace, &name)
-            .map(DeclRef::External);
+    if is_served_from_interface(db, root) {
+        return extern_function_named(db, root, &namespace, &name).map(DeclRef::External);
     }
-    match baml_compiler2_hir::package::package_items(db, root).lookup_value(&namespace, &name)? {
-        Definition::Function(function) => Some(DeclRef::Source(function)),
-        Definition::Class(_)
-        | Definition::Enum(_)
-        | Definition::Interface(_)
-        | Definition::TypeAlias(_)
-        | Definition::Let(_) => None,
-    }
+    let Definition::Function(function) = package_items(db, root).lookup_value(&namespace, &name)?
+    else {
+        return None;
+    };
+    Some(DeclRef::Source(function))
 }
 
-/// The class-inherent method `class.method` a language package declares at
-/// its root, whichever lane serves the package (see [`lang_function`]).
 pub fn lang_class_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     package: baml_base::LangPackage,
     class: &str,
     method: &str,
 ) -> Option<FunctionRef<'db>> {
-    let root = baml_compiler2_hir::package::lang_roots(db).get(package)?;
-    let method = Name::new(method);
-    if baml_compiler2_hir::package::is_served_from_interface(db, root) {
-        let head = baml_type::DeclName::in_root(root, Vec::new(), Name::new(class));
-        return crate::extern_loc::extern_class_method(db, &head, &method).map(DeclRef::External);
-    }
-    let baml_compiler2_hir::contributions::Definition::Class(class) =
-        baml_compiler2_hir::package::package_items(db, root).lookup_type(&[], &Name::new(class))?
-    else {
-        return None;
-    };
-    baml_compiler2_hir::item_data::class_data(db, class)
-        .methods
-        .iter()
-        .copied()
-        .find(|&candidate| {
-            baml_compiler2_hir::item_data::function_data(db, candidate).name == method
-        })
-        .map(DeclRef::Source)
+    let class = crate::layout::lang_class(db, package, &[], class)?;
+    crate::method_resolution::class_method(db, class, &Name::new(method))
 }
 
-/// The callable's own short name, for diagnostics and display.
 pub fn callable_display_name<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
 ) -> &'db Name {
     match callable {
-        DeclRef::Source(function) => {
-            &baml_compiler2_hir::item_data::function_data(db, function).name
-        }
+        DeclRef::Source(function) => &function_data(db, function).name,
         DeclRef::External(function) => &extern_function_row(db, function).name,
     }
 }
 
-/// Call-site-suppliable generics with their bounds: the callable's OWN
-/// parameters minus the synthetic callback-effect parameters, which are
-/// inference-only and never participate in written arity.
 pub fn callable_user_generic_params(
     db: &dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'_>,
 ) -> Vec<(ParamTy, Vec<baml_type::Interface>)> {
-    let own: Vec<(ParamTy, Vec<baml_type::Interface>)> = match callable {
-        DeclRef::Source(function) => {
-            let bounds = crate::lower::function_generic_bounds(db, function);
-            function_signature_ty(db, function)
-                .generic_params
-                .iter()
-                .map(|param| {
-                    (
-                        param.clone(),
-                        bounds.get(param).cloned().unwrap_or_default(),
-                    )
-                })
-                .collect()
-        }
-        DeclRef::External(function) => {
-            let row = extern_function_row(db, function);
-            row.generic_params
-                .iter()
-                .cloned()
-                .zip(row.generic_param_bounds.iter().cloned())
-                .collect()
-        }
-    };
-    own.into_iter()
+    let frame = callable_generic_frame(db, callable);
+    frame
+        .params
+        .iter()
+        .zip(frame.bounds.iter())
+        .skip(frame.own_start)
         .filter(|(param, _)| !baml_type::is_synthetic_effect_param(param.name()))
+        .map(|(param, bounds)| (param.clone(), bounds.clone()))
         .collect()
 }
 
-/// A callable's full generic frame: the owner's prefix, then its own
-/// parameters, with the declared bound conjunction of every slot. Borrowed
-/// from the declaration's own storage whenever one side of the frame is
-/// empty and the other is held whole there; built only for a concatenation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallableFrame<'db> {
     pub params: Cow<'db, [ParamTy]>,
-    /// Per frame slot, that parameter's declared bounds (empty when none).
     pub bounds: Cow<'db, [Vec<baml_type::Interface>]>,
     /// The first slot the CALL SITE supplies (turbofish or inferred). Slots
     /// before it belong to the receiver: `Self` legitimately binds an
@@ -359,7 +291,7 @@ pub struct CallableFrame<'db> {
 ///
 /// `own_start` is the OWNER frame's length in both lanes: everything after
 /// it is the callable's own — its declared parameters, then the synthetic
-/// effect parameters elaborated onto the signature — which is also exactly
+/// effect parameters of its callbacks — which is also exactly
 /// what an exported row lists as its `generic_params`.
 pub fn callable_generic_frame<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -367,18 +299,13 @@ pub fn callable_generic_frame<'db>(
 ) -> CallableFrame<'db> {
     match callable {
         DeclRef::Source(function) => {
-            let params = crate::lower::function_generic_frame(db, function);
+            let params = function_generic_frame(db, function);
             let bounds = crate::package_interface::plain_bounds(
                 &params,
-                &crate::lower::function_generic_bounds(db, function),
+                &function_generic_bounds(db, function),
             );
-            // The frame is `owner ++ declared ++ synthetic effect`, so the
-            // owner's length is what the callable's own two groups leave.
-            let own = baml_compiler2_hir::item_data::elaborated_function_data(db, function);
-            let own = own.user_generic_params.len() + own.synthetic_effect_params.len();
-            debug_assert!(own <= params.len());
             CallableFrame {
-                own_start: params.len() - own,
+                own_start: own_start(db, function, &params),
                 params: Cow::Owned(params),
                 bounds: Cow::Owned(bounds),
             }
@@ -395,8 +322,6 @@ pub fn callable_generic_frame<'db>(
     }
 }
 
-/// `owner ++ own`, borrowing whichever side is the whole frame; a copy is
-/// made only when both contribute.
 fn concat_frame<'db, T: Clone>(owner: Cow<'db, [T]>, own: &'db [T]) -> Cow<'db, [T]> {
     match (owner.is_empty(), own.is_empty()) {
         (_, true) => owner,
@@ -409,9 +334,19 @@ fn concat_frame<'db, T: Clone>(owner: Cow<'db, [T]>, own: &'db [T]) -> Cow<'db, 
     }
 }
 
-/// The callable as a value of function type, instantiated at `instantiation`
-/// (one type per frame slot): parameters, return type, and effective throws
-/// with every frame variable substituted.
+/// The callable as a value of function type, over its own frame.
+pub fn callable_ty<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    callable: FunctionRef<'db>,
+) -> baml_type::Ty {
+    let signature = callable_signature(db, callable);
+    baml_type::Ty::Function {
+        params: signature.params.clone().into(),
+        ret: Box::new(signature.return_type.clone()),
+        throws: Box::new(callable_throws_of(db, callable).clone()),
+    }
+}
+
 pub fn instantiate_callable_signature<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
@@ -443,9 +378,10 @@ pub fn instantiate_callable_signature<'db>(
 /// receiver treated as what it is: a parameter named `self` whose type is
 /// `Self`. A method is object-safe when exactly one REQUIRED parameter is
 /// typed bare `Self`, wherever it is declared, and `Self` occurs nowhere
-/// else — not in a second parameter, not nested in any parameter, not
-/// nested inside an invariant constructor in the return/throws type (a bare
-/// top-level `-> Self` collapses covariantly and stays legal). The
+/// else — not in a second parameter, not nested in any parameter, not in
+/// the bound of a generic parameter, not nested inside an invariant
+/// constructor in the return/throws type (a bare top-level `-> Self`
+/// collapses covariantly and stays legal). The
 /// parameter must be required because a call may omit a defaulted one, and
 /// an omitted argument carries no value to derive `Self` from. `Self.Assoc`
 /// projections are exempt: the existential's pins make them one concrete
@@ -459,17 +395,8 @@ pub fn instantiate_callable_signature<'db>(
 /// those two are the only positions tested permissively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelfDispatch {
-    /// Object-safe: the one required bare-`Self` parameter is at this
-    /// declared index, and an erased `Self` is dispatched from that
-    /// argument's runtime type. Arguments are pushed in declared order, so
-    /// the index is also the value slot the VM reads (`VirtualCall.self_arg`).
     OnParam(usize),
-    /// No parameter is typed `Self` (and `Self` occurs nowhere the rule
-    /// forbids): there is no value to consult, so a caller must name a
-    /// concrete `Self`.
     NoSelfParam,
-    /// `Self` occurs where the rule forbids it: an erased `Self` names no
-    /// single implementation for the call.
     Breaks(crate::diagnostics::SelfCallPosition),
 }
 
@@ -484,43 +411,32 @@ pub fn callable_self_dispatch(
     let signature = callable_signature(db, callable);
     // `top_ok` is the covariance switch: with it set, a bare top-level
     // `Self` is permitted and only NESTED occurrences are flagged. Only
-    // the dispatch parameter and the outward-flowing types earn it.
+    // the outward-flowing types earn it.
     let self_occurs = |ty: &baml_type::Ty, top_ok: bool| {
-        crate::method_resolution::self_occurs(&baml_type::interned::Ty::from_plain(ty), top_ok)
+        self_occurs(&baml_type::interned::Ty::from_plain(ty), top_ok)
     };
-    let bare_self = |ty: &baml_type::Ty| {
+    let dispatch_param = signature.params.iter().position(|param| {
         matches!(
-            baml_type::interned::Ty::from_plain(ty).kind(),
-            baml_type::interned::InferTy::TypeVar(param)
-                if param.index() == 0 && param.as_str() == "Self"
+            &param.ty,
+            baml_type::Ty::TypeVar(var) if var.index() == 0 && var.as_str() == "Self"
         )
-    };
-    let mut dispatch_params = signature
-        .params
-        .iter()
-        .enumerate()
-        .filter(|(_, param)| bare_self(&param.ty))
-        .map(|(index, _)| index);
-    let first = dispatch_params.next();
-    let second = dispatch_params.next();
+    });
     // Every parameter but the one dispatch source must be free of `Self`
-    // ENTIRELY, unions included — one runtime value answers the question
-    // "which implementor?", and a second mention is a second answer.
-    let other_param_mentions_self = signature
+    // ENTIRELY, a second bare one and unions included — one runtime value
+    // answers the question "which implementor?", and a second mention is a
+    // second answer.
+    if signature
         .params
         .iter()
         .enumerate()
-        .any(|(index, param)| Some(index) != first && self_occurs(&param.ty, false));
-    if second.is_some() || other_param_mentions_self {
+        .any(|(index, param)| Some(index) != dispatch_param && self_occurs(&param.ty, false))
+    {
         return SelfDispatch::Breaks(SelfCallPosition::Parameter);
     }
     // A call may omit a defaulted parameter, and an omitted argument is no
     // value to read `Self` off — the dispatch source must be required.
-    if let Some(index) = first
-        && matches!(
-            signature.params[index].mode,
-            baml_type::FunctionParamMode::Optional
-        )
+    if dispatch_param
+        .is_some_and(|index| signature.params[index].mode == FunctionParamMode::Optional)
     {
         return SelfDispatch::Breaks(SelfCallPosition::OptionalParameter);
     }
@@ -529,65 +445,60 @@ pub fn callable_self_dispatch(
     {
         return SelfDispatch::Breaks(SelfCallPosition::NestedInReturn);
     }
-    first.map_or(SelfDispatch::NoSelfParam, SelfDispatch::OnParam)
+    // An argument that meets `Same<I>` for the existential need not meet the
+    // `Same<int>` the dispatched implementation relies on.
+    if callable_generic_frame(db, callable)
+        .bounds
+        .iter()
+        .flatten()
+        .any(|bound| self_occurs(&bound.to_ty(), false))
+    {
+        return SelfDispatch::Breaks(SelfCallPosition::GenericBound);
+    }
+    dispatch_param.map_or(SelfDispatch::NoSelfParam, SelfDispatch::OnParam)
 }
 
-/// Whether the one-`Self` rule forbids dispatching this callable on an
-/// erased `Self` — [`SelfDispatch::Breaks`]. A method with no `Self`
-/// parameter does not break the rule; it merely has nothing to dispatch on.
-pub fn callable_breaks_one_self(
-    db: &dyn baml_compiler2_hir::Db,
-    callable: FunctionRef<'_>,
-) -> bool {
-    matches!(
-        callable_self_dispatch(db, callable),
-        SelfDispatch::Breaks(_)
-    )
+/// Whether frame slot 0 (`Self`) occurs illegally: any occurrence in a
+/// non-top position, or a top occurrence when `top_ok` is false.
+/// Projection bases are exempt, and unions are covariant-transparent.
+fn self_occurs(ty: &baml_type::interned::Ty, top_ok: bool) -> bool {
+    use baml_type::interned::InferTy;
+    match ty.kind() {
+        InferTy::TypeVar(param) if param.index() == 0 && param.as_str() == "Self" => !top_ok,
+        InferTy::AssociatedTypeProjection { .. } => false,
+        kind => {
+            let top_ok = top_ok && matches!(kind, InferTy::Union(_));
+            let mut found = false;
+            baml_type::interned::for_each_child(kind, |child| {
+                found = found || self_occurs(child, top_ok);
+            });
+            found
+        }
+    }
 }
 
-/// The head of the declaration that owns a callable: the class for a class
-/// method, the interface for an interface method, the IMPLEMENTED interface
-/// for an impl-provided method; `None` for a free function (and for an
-/// impl whose header did not resolve).
 pub fn callable_owner_type(
     db: &dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'_>,
 ) -> Option<DeclName> {
-    use baml_compiler2_hir::item_data::MethodOwner;
     match callable {
-        DeclRef::Source(function) => {
-            match baml_compiler2_hir::item_data::method_owner(db, function)? {
-                MethodOwner::Class(class) => Some(crate::lower::class_qualified_name(db, class)),
-                MethodOwner::Interface(interface) => {
-                    Some(crate::lower::interface_qualified_name(db, interface))
-                }
-                MethodOwner::Impl(block) => Some(
-                    crate::impls::impl_facts(db, block)
-                        .resolved()?
-                        .interface
-                        .name
-                        .clone(),
-                ),
+        DeclRef::Source(function) => match method_owner(db, function)? {
+            MethodOwner::Class(class) => Some(crate::lower::class_qualified_name(db, class)),
+            MethodOwner::Interface(interface) => {
+                Some(crate::lower::interface_qualified_name(db, interface))
             }
-        }
-        DeclRef::External(function) => match function.addr(db) {
-            ExternRowAddr::Declared(ExternalCallTarget::Free { .. }) => None,
-            ExternRowAddr::Declared(ExternalCallTarget::Method { class, .. }) => {
-                Some(class.clone())
-            }
-            ExternRowAddr::Declared(ExternalCallTarget::Interface { interface, .. }) => {
-                Some(interface.clone())
-            }
-            ExternRowAddr::ImplProvided { identity, .. } => Some(identity.interface.clone()),
+            MethodOwner::Impl(block) => Some(
+                crate::impls::impl_facts(db, block)
+                    .resolved()?
+                    .interface
+                    .name
+                    .clone(),
+            ),
         },
-    }
-}
-
-// Every `ExternFunctionLoc` is a `FunctionRef::External`; the conversion
-// exists so a consumer holding a row identity can ask the shared surface
-// without naming the variant.
-impl<'db> From<ExternFunctionLoc<'db>> for FunctionRef<'db> {
-    fn from(function: ExternFunctionLoc<'db>) -> Self {
-        DeclRef::External(function)
+        DeclRef::External(function) => match function.slot(db) {
+            ExternalCallTarget::Free { .. } => None,
+            ExternalCallTarget::Method { class, .. } => Some(class),
+            ExternalCallTarget::Interface { interface, .. } => Some(interface),
+        },
     }
 }

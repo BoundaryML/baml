@@ -16,9 +16,6 @@ use baml_sdkgen_types::{
 
 use crate::routing::{LeafPath, raw_route_segments, sanitize_python_module_segment};
 
-/// Module-level names every generated leaf may bind besides its own
-/// symbols. Every callable name, authored or derived, is allocated around
-/// them, so a BAML function can never clobber one (or be clobbered).
 pub(crate) const LEAF_HELPER_NAMES: &[&str] = &[
     "_BamlOptions",
     "_BamlPyHandle",
@@ -34,42 +31,26 @@ pub(crate) const LEAF_HELPER_NAMES: &[&str] = &[
     "enum",
 ];
 
-/// One async or sync Python binding for a concrete BAML callable. The plain
-/// name is the async binding; its blocking twin carries a `_sync` suffix.
+/// One Python binding for a concrete BAML callable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum BindingRole {
     Direct,
-    DirectSync,
 }
 
 impl BindingRole {
-    pub(crate) const fn is_async(self) -> bool {
-        matches!(self, Self::Direct)
-    }
-
-    pub(crate) const fn registry_key(self) -> &'static str {
-        match self {
-            Self::Direct => "direct",
-            Self::DirectSync => "direct_sync",
-        }
-    }
-
     fn candidate(self, direct_name: &str) -> String {
         match self {
             Self::Direct => direct_name.to_string(),
-            Self::DirectSync => format!("{direct_name}_sync"),
         }
     }
 
     fn report_label(self) -> &'static str {
         match self {
             Self::Direct => "direct binding",
-            Self::DirectSync => "sync binding",
         }
     }
 }
 
-/// Why a public BAML identifier needed a different Python spelling.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IdentifierRenameReason {
     PythonKeyword,
@@ -91,7 +72,6 @@ impl std::fmt::Display for IdentifierRenameReason {
     }
 }
 
-/// One logical, user-visible host rename.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct IdentifierRename {
     pub kind: String,
@@ -112,28 +92,13 @@ pub(crate) struct PythonNames {
     param_names: HashMap<(String, String), String>,
     generic_names: HashMap<(String, String), String>,
     renames: Vec<IdentifierRename>,
-    /// How each declared class crosses the boundary.
     class_crossings: HashMap<Name, ClassCrossing>,
-    /// The native back end: its generated code also binds the names in
-    /// [`NATIVE_HELPER_NAMES`], and the root exports `init_native`.
     native: bool,
-    /// Per free function whose signature reads `T.Item`, its signature once
-    /// per implementation (the `.pyi` overloads). Read from the pool before
-    /// its projections are erased.
     projection_instances: HashMap<Name, Vec<baml_sdkgen_types::ProjectionInstance>>,
-    /// Per class, the methods of its interface implementations (native back
-    /// end only), for its views.
     interface_methods: HashMap<Name, Vec<baml_sdkgen_types::ExportedMethod>>,
-    /// Per `(class, interface_text)`, the distinct Python class name of the
-    /// generated view class (`_CAsAnimal`, `_CAsAAnimal`, ...).
     view_names: HashMap<(Name, String), String>,
 }
 
-/// Names the native back end's generated code binds in a leaf (module
-/// aliases and the omitted-argument sentinel). Parameters and leaf symbols
-/// are allocated around them, so a BAML name can never shadow one.
-/// The runtime and codec modules the native back end adds to the package
-/// root, reserved there as symbol and namespace names.
 pub(crate) const NATIVE_MODULE_NAMES: &[&str] = &["_baml_codecs", "_baml_native"];
 
 pub(crate) const NATIVE_HELPER_NAMES: &[&str] =
@@ -145,8 +110,6 @@ struct Entry {
     raw: String,
     kind: String,
     fqn: String,
-    /// The casing `naming_convention = "language"` gives this binding;
-    /// `None` keeps the BAML spelling under either convention.
     case: Option<Case>,
     /// Why a spelling is unavailable to this binding, judged on the spelling
     /// after casing (a `modelDump` field would shadow pydantic's `model_dump`).
@@ -162,9 +125,6 @@ fn framework_protected_member(spelling: &str) -> Option<IdentifierRenameReason> 
     is_pydantic_protected(spelling).then_some(IdentifierRenameReason::FrameworkProtected)
 }
 
-/// The members `baml_bridge.BamlOpaque` defines for itself: its slots and
-/// helpers, and any dunder or name-mangled spelling. A method of an opaque
-/// class named like one would shadow it.
 fn opaque_wrapper_member(spelling: &str) -> Option<IdentifierRenameReason> {
     (spelling.starts_with("__")
         || matches!(
@@ -174,7 +134,6 @@ fn opaque_wrapper_member(spelling: &str) -> Option<IdentifierRenameReason> {
     .then_some(IdentifierRenameReason::FrameworkProtected)
 }
 
-/// The members `_baml_rt.View` defines for itself (`_baml_target` and dunders).
 fn view_wrapper_member(spelling: &str) -> Option<IdentifierRenameReason> {
     (spelling.starts_with("__") || spelling == "_baml_target")
         .then_some(IdentifierRenameReason::FrameworkProtected)
@@ -185,8 +144,6 @@ fn host_control_param(spelling: &str) -> Option<IdentifierRenameReason> {
 }
 
 impl PythonNames {
-    /// The names of every binding, for the native back end when `native`
-    /// (more reserved names; the default back end's names are unchanged).
     pub(crate) fn build_for(
         pool: &SymbolPool,
         convention: NamingConvention,
@@ -234,7 +191,6 @@ impl PythonNames {
         names
     }
 
-    /// How the class `name` crosses the boundary, if the program declares it.
     pub(crate) fn crossing(&self, name: &Name) -> Option<ClassCrossing> {
         self.class_crossings.get(name).copied()
     }
@@ -318,8 +274,6 @@ impl PythonNames {
             })
     }
 
-    /// The `.pyi` overloads of the free function `key`, when its signature
-    /// reads `T.Item`; empty otherwise.
     pub(crate) fn projection_instances(
         &self,
         key: &Name,
@@ -346,13 +300,10 @@ impl PythonNames {
             .collect();
     }
 
-    /// The methods of `class`'s interface implementations, empty unless
-    /// the native back end set them.
     pub(crate) fn interface_methods(&self, class: &Name) -> &[baml_sdkgen_types::ExportedMethod] {
         self.interface_methods.get(class).map_or(&[], Vec::as_slice)
     }
 
-    /// The allocated Python class name for `class`'s view of `interface_text`.
     pub(crate) fn view_name(&self, class: &Name, interface_text: &str) -> String {
         self.view_names
             .get(&(class.clone(), interface_text.to_string()))
@@ -428,7 +379,6 @@ impl PythonNames {
                 reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
                 reserved.push("__init__");
                 if parent.is_empty() {
-                    // The root also binds the modules and the loader.
                     reserved.extend(NATIVE_MODULE_NAMES.iter().copied());
                     reserved.push("init_native");
                 }
@@ -476,8 +426,6 @@ impl PythonNames {
                 })
                 .collect();
 
-            // Module-level names a generated leaf binds besides its symbols:
-            // imports, the factory alias, and the callable-namespace temps.
             let mut reserved = LEAF_HELPER_NAMES.to_vec();
             if leaf.segments.is_empty() {
                 reserved.extend(["BamlOptions", "trace", "experimental"]);
@@ -485,9 +433,6 @@ impl PythonNames {
             if self.native {
                 reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
                 if leaf.segments.is_empty() {
-                    // The root binds these modules as attributes: a symbol of
-                    // that name would replace the module (`from . import
-                    // _baml_codecs` would then give the function).
                     reserved.push("init_native");
                     reserved.extend(NATIVE_MODULE_NAMES.iter().copied());
                 }
@@ -538,8 +483,6 @@ impl PythonNames {
                 }
             }
 
-            // Allocate distinct view class names for each class's interface
-            // implementations against every other binding in the leaf.
             for (name, symbol) in &symbols {
                 if !matches!(symbol, Symbol::Class(_)) {
                     continue;
@@ -634,8 +577,6 @@ impl PythonNames {
     }
 
     fn allocate_class_members(&mut self, owner: &Name, class: &baml_sdkgen_types::Class) {
-        // A class of fields is a `pydantic.BaseModel`; an opaque class is a
-        // fieldless `BamlOpaque`, whose declared fields are never emitted.
         let (fields, member_protected, base_reserved): (_, fn(&str) -> _, &[&str]) =
             match class.crossing {
                 ClassCrossing::Opaque => (&[][..], opaque_wrapper_member, &[]),
@@ -651,8 +592,6 @@ impl PythonNames {
                 ),
             };
         let mut reserved: Vec<&str> = base_reserved.to_vec();
-        // Native classes with interface views emit `def upcast(self, interface):`
-        // on the class body, so reserve `upcast` before allocating authored members.
         if self.native && !self.interface_methods(owner).is_empty() {
             reserved.push("upcast");
         }
@@ -878,8 +817,6 @@ impl PythonNames {
         }
     }
 
-    /// Report a binding whose spelling differs from the one its naming
-    /// convention asks for. Casing the convention applies is not a rename.
     fn record(&mut self, entry: Entry, generated: String, reason: Option<IdentifierRenameReason>) {
         let conventional = match entry.case {
             Some(case) => self.spell(&entry.raw, case),
@@ -925,9 +862,6 @@ pub(crate) fn returned_param_names(names: impl Iterator<Item = String>) -> HashM
     .collect()
 }
 
-/// Candidate private view class name from the class's Python name and the
-/// qualified interface text (including namespace segments and type arguments),
-/// e.g. `_CyborgAsAnimal`, `_NumAsIntoString`, `_CAsAAnimal`.
 fn view_name_candidate(class_py_name: &str, interface_text: &str) -> String {
     let suffix: String = interface_text
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -944,7 +878,7 @@ fn view_name_candidate(class_py_name: &str, interface_text: &str) -> String {
 
 fn secondary_roles(function: &baml_sdkgen_types::Function) -> Vec<BindingRole> {
     let _ = function;
-    vec![BindingRole::DirectSync]
+    Vec::new()
 }
 
 fn allocate(
@@ -970,7 +904,6 @@ fn allocate(
                 reason = Some(protected.clone());
                 candidate.push('_');
             }
-            // Legal authored spellings win over names that only project onto them.
             let authored = protected.is_none() && candidate == entry.raw;
             (candidate, reason, authored)
         })

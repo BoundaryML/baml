@@ -6,7 +6,7 @@
 // S17 renders E0062 with the `null` witness); TIR accepts it silently
 // and lets null bind to a non-nullable `T` at runtime.
 class Holder<T> {
-    items T[]
+    items: T[]
 }
 
 function bad_pop<T>(h: Holder<T>) -> T {

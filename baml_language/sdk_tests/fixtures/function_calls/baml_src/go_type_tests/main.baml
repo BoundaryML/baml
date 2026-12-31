@@ -1,12 +1,12 @@
 class TypeBox {
-  direct reflect.Type
-  optional reflect.Type?
-  list reflect.Type[]
-  mapping map<string, reflect.Type>
+  direct: reflect.Type
+  optional: reflect.Type?
+  list: reflect.Type[]
+  mapping: map<string, reflect.Type>
 }
 
 class ReflectedClass {
-  value string
+  value: string
 }
 
 enum ReflectedEnum {

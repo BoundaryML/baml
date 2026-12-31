@@ -22,7 +22,7 @@ interface Into<T> {
 // An own method and one interface give `speak`: the plain name is the own
 // method, the `Animal` one only through the view.
 class Dog {
-  name string
+  name: string
 
   function speak(self) -> string {
     "own " + self.name
@@ -37,7 +37,7 @@ class Dog {
 
 // Two interfaces give `speak`: no plain method, each view works.
 class Cyborg {
-  id int
+  id: int
 
   implements Animal {
     function speak(self) -> string {
@@ -58,7 +58,7 @@ class Cyborg {
 
 // One generic interface implemented twice on one class.
 class Num {
-  n int
+  n: int
 
   implements Into<string> {
     function into(self) -> string {
@@ -75,7 +75,7 @@ class Num {
 
 // A generic implementor.
 class Crate<T> {
-  item T
+  item: T
 
   implements Into<T> {
     function into(self) -> T {
@@ -92,7 +92,7 @@ class Crate<T> {
 
 // An iterator Go drives with `Next()`.
 class Countdown {
-  left int
+  left: int
 
   implements baml.iter.Iterable {
     type Item = int;

@@ -13,7 +13,7 @@ Web page: https://boundaryml.com/baml
 - The traces go to a SQLite file on your machine, or to Boundary Cloud if you use it, and you query them with SQL.
 - You don't have to rewrite your application. BAML generates a typed SDK, so Python, TypeScript, Go, and other languages call BAML functions like their own.
 
-On the web page, each BAML sample is a live editor backed by the real compiler and virtual machine, built as WebAssembly and running in the browser tab.
+Each sample below is a self-contained BAML file. To type-check or run one locally, paste it into a project and run `baml check`, `baml run main`, or `baml test`.
 
 ## Why a language
 

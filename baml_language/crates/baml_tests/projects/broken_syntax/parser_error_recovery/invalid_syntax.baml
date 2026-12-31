@@ -1,5 +1,5 @@
 class 123Invalid {  // Invalid class name
-  field string
+  field: string
 }
 
 enum Status {
@@ -8,5 +8,5 @@ enum Status {
 }
 
 function Foo() -> {  // Missing return type
-  client: GPT4
+  1
 }

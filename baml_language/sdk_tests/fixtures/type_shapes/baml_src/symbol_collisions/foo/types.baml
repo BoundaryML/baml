@@ -1,8 +1,8 @@
 // `Bar` #1 of 3 — see ../README.md.
 
 class Bar {
-  label string
-  count int
+  label: string
+  count: int
 }
 
 function make_foo_bar(label: string, count: int) -> Bar {

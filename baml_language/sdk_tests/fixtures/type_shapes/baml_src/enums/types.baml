@@ -12,8 +12,8 @@ enum Sentiment {
 }
 
 class Enums {
-  bare_enum Sentiment
-  variant_as_type Sentiment.Positive
+  bare_enum: Sentiment
+  variant_as_type: Sentiment.Positive
 }
 
 function pick_sentiment(b: bool) -> Sentiment {

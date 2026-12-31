@@ -1,6 +1,6 @@
 // B-627 — `ai.Prompt` readable accessors.
 //
-// `ai.Prompt` (returned by `<Fn>@render_prompt` and the `prompt` tag) is a
+// `ai.Prompt` (returned by `ai.FunctionSpec.prompt()` and the `prompt` tag) is a
 // `rust class`. Before B-627 it had no way to read the rendered
 // prompt from BAML — `.text()`/`.messages()` didn't exist and `to_string`
 // leaked the Rust `Debug` of the opaque handle. These tests pin the new

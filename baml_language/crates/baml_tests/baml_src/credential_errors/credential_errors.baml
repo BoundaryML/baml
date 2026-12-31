@@ -3,13 +3,23 @@
 // each case asserts what an error must NOT contain. Offline: a case that sends
 // a request sends it to a local mock server.
 
-function CredentialSpec() -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `Say pong. ${ctx.output_format()}`
+function CredentialSpec_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CredentialSpec",
+        target_function: CredentialSpec,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Say pong. ${ctx.output_format()}`,
+    }
+}
+
+function CredentialSpec(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CredentialSpec_spec().call(client = client, on_event = on_event)
 }
 
 function credential_input() -> ai.ModelTurnInput {
-    let spec = CredentialSpec@spec();
+    let spec = CredentialSpec_spec();
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),

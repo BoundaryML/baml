@@ -1,6 +1,6 @@
 package sdk_test
 
-import baml_go "github.com/boundaryml/baml-go"
+import baml_go "baml.local/sdk/baml_sdk/baml_go"
 
 import (
 	"context"

@@ -1,5 +1,5 @@
 class Gear {
-    teeth int
+    teeth: int
 }
 
 // From `gadgets`: `Gear` is bare, the root namespace's `Widget` is `root.Widget`.

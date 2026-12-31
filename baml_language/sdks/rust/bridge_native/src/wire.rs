@@ -10,14 +10,13 @@ use std::sync::Arc;
 
 use num_bigint::{BigInt, Sign};
 
-use crate::{
+use super::{
     error::{DecodeError, EncodeError},
     function::Handle,
     host::Sent,
     library::Linked,
 };
 
-/// Tags of the self-describing form.
 pub mod tag {
     pub const NULL: u8 = 0;
     pub const BOOL: u8 = 1;
@@ -37,9 +36,11 @@ pub mod tag {
     pub const HOST_FN: u8 = 15;
     pub const MEMBER: u8 = 16;
     pub const HOST_VALUE: u8 = 17;
+    pub const TYPE: u8 = 18;
+    pub const TYPED_TUPLE: u8 = 19;
+    pub const OMITTED: u8 = 20;
 }
 
-/// Inline capacity of [`EncodeBuf`] before spilling to a heap `Vec<u8>`.
 pub(crate) const INLINE_CAP: usize = 256;
 
 /// Stack-first byte buffer for wire encoding.
@@ -247,15 +248,11 @@ pub struct Writer<'a> {
     buf: &'a mut EncodeBuf,
     linked: &'a Arc<Linked>,
     error: Option<EncodeError>,
-    /// What the bytes hand over to the library (host values, host
-    /// functions, pinned handles).
     pub(crate) sent: Sent,
-    /// Nesting depth of the value being written (classes and dynamic
-    /// values count; see [`Writer::enter`]).
     depth: usize,
     /// Library image and generation cached for any host values or callbacks
     /// registered while writing these bytes.
-    generation: Option<crate::host::Generation>,
+    generation: Option<super::host::Generation>,
 }
 
 /// Rolls back any host value tokens, host functions, or pins registered in this
@@ -271,7 +268,6 @@ impl Drop for Writer<'_> {
     }
 }
 
-/// The deepest value the library reads (`bex2_boundary/README.md`).
 pub(crate) const MAX_DEPTH: usize = 256;
 
 impl<'a> Writer<'a> {
@@ -288,7 +284,7 @@ impl<'a> Writer<'a> {
     }
 
     /// Which library image and generation these bytes are being written for.
-    pub(crate) fn generation(&mut self) -> crate::host::Generation {
+    pub(crate) fn generation(&mut self) -> super::host::Generation {
         *self
             .generation
             .get_or_insert_with(|| self.linked.generation())
@@ -310,7 +306,6 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Leaves the level [`enter`](Self::enter) entered.
     #[inline]
     pub fn leave(&mut self) {
         self.depth = self.depth.saturating_sub(1);
@@ -324,7 +319,6 @@ impl<'a> Writer<'a> {
         });
     }
 
-    /// Records that the value cannot be sent, with the reason.
     pub fn refuse(&mut self, reason: String) {
         self.fail(EncodeError::TypeMismatch { reason });
     }
@@ -340,7 +334,6 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// The first error seen so far, taken (used to name the argument).
     #[doc(hidden)]
     pub fn take_error(&mut self) -> Option<EncodeError> {
         self.error.take()
@@ -364,12 +357,10 @@ impl<'a> Writer<'a> {
         self.buf.len()
     }
 
-    /// The byte at `at`, if written.
     pub(crate) fn byte_at(&self, at: usize) -> Option<u8> {
         self.buf.get(at).copied()
     }
 
-    /// Replaces `remove` bytes at `at` with `bytes`.
     pub(crate) fn splice(&mut self, at: usize, remove: usize, bytes: &[u8]) {
         self.buf.splice(at, remove, bytes);
     }
@@ -402,7 +393,7 @@ impl<'a> Writer<'a> {
 
     /// A host function: kind 1 and the id of the closure, registered for
     /// these bytes.
-    pub fn host_fn<Args, Ret, Marker, C: crate::host::HostCallback<Args, Ret, Marker>>(
+    pub fn host_fn<Args, Ret, Marker, C: super::host::HostCallback<Args, Ret, Marker>>(
         &mut self,
         callback: C,
     ) {
@@ -410,12 +401,12 @@ impl<'a> Writer<'a> {
     }
 
     /// A function value sent back (kind 0 and its handle).
-    pub fn function<A, R, E>(&mut self, function: &crate::BamlFunction<A, R, E>) {
+    pub fn function<A, R, E>(&mut self, function: &super::BamlFunction<A, R, E>) {
         function.encode(self);
     }
 
     /// A `baml.host.Value` (tag 17 and its token).
-    pub fn host_value(&mut self, value: &crate::HostValue) {
+    pub fn host_value(&mut self, value: &super::HostValue) {
         value.send(self);
     }
 
@@ -424,7 +415,6 @@ impl<'a> Writer<'a> {
         self.buf.extend_from_slice(&v.to_bits().to_le_bytes());
     }
 
-    /// A length or element count.
     #[inline]
     pub fn count(&mut self, n: usize) {
         match u32::try_from(n) {
@@ -447,8 +437,6 @@ impl<'a> Writer<'a> {
         self.buf.extend_from_slice(b);
     }
 
-    /// Writes a length-prefixed slice of `i64` values with a single upfront
-    /// capacity reservation.
     #[inline]
     pub fn i64_slice(&mut self, values: &[i64]) {
         if values.len().checked_mul(8).is_none() {
@@ -460,8 +448,6 @@ impl<'a> Writer<'a> {
         self.buf.extend_chunks(values, |&v| v.to_le_bytes());
     }
 
-    /// Writes a length-prefixed slice of `f64` values with a single upfront
-    /// capacity reservation.
     #[inline]
     pub fn f64_slice(&mut self, values: &[f64]) {
         if values.len().checked_mul(8).is_none() {
@@ -474,8 +460,6 @@ impl<'a> Writer<'a> {
             .extend_chunks(values, |&v| v.to_bits().to_le_bytes());
     }
 
-    /// Writes a length-prefixed slice of `bool` values with a single upfront
-    /// capacity reservation.
     #[inline]
     pub fn bool_slice(&mut self, values: &[bool]) {
         self.count(values.len());
@@ -492,13 +476,11 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// The presence byte of a passed argument.
     #[inline]
     pub fn present(&mut self) {
         self.buf.push(1);
     }
 
-    /// The presence byte of an omitted argument (the function uses its default).
     #[inline]
     pub fn absent(&mut self) {
         self.buf.push(0);
@@ -544,13 +526,11 @@ pub struct Reader<'a> {
     linked: &'a Arc<Linked>,
     /// The declared type of the value being read, where generated code
     /// cannot know the library's member order (a thrown value).
-    declared: Option<&'a crate::value::DescribedTy>,
+    declared: Option<&'a super::value::DescribedTy>,
     /// Handles already read from these bytes by another reader (a thrown
     /// value is read twice): one owner per encoded handle occurrence
     /// (keyed by wire byte offset and handle id), shared between passes.
     handles: Option<&'a std::cell::RefCell<std::collections::HashMap<(usize, u64), Handle>>>,
-    /// A presence byte the bytes do not hold, read as present once at this
-    /// position ([`Reader::present_next`]).
     present_at: Option<usize>,
     present_armed: bool,
 }
@@ -579,7 +559,6 @@ impl<'a> Reader<'a> {
         self.present_armed = true;
     }
 
-    /// Shares the handles read with every reader given the same table.
     pub(crate) fn with_handles(
         mut self,
         handles: &'a std::cell::RefCell<std::collections::HashMap<(usize, u64), Handle>>,
@@ -588,7 +567,7 @@ impl<'a> Reader<'a> {
         self
     }
 
-    pub(crate) fn with_declared(mut self, ty: Option<&'a crate::value::DescribedTy>) -> Self {
+    pub(crate) fn with_declared(mut self, ty: Option<&'a super::value::DescribedTy>) -> Self {
         self.declared = ty;
         self
     }
@@ -613,14 +592,14 @@ impl<'a> Reader<'a> {
             return Ok(None);
         };
         let mut reached = Vec::new();
-        crate::check::mentions(member, &mut reached);
+        super::check::mentions(member, &mut reached);
         if let Some(reason) = self.linked.reached_type_error(reached) {
             return Err(DecodeError::TypeMismatch { reason });
         }
         Ok(arms.iter().enumerate().find_map(|(k, shapes)| {
             shapes.iter().enumerate().find_map(|(j, shape)| {
-                let ty = crate::check::parse_ty(shape)?;
-                crate::check::same(member, &ty, self.linked)
+                let ty = super::check::parse_ty(shape)?;
+                super::check::same(member, &ty, self.linked)
                     .then(|| (k, u32::try_from(j).unwrap_or(u32::MAX)))
             })
         }))
@@ -634,18 +613,18 @@ impl<'a> Reader<'a> {
         &mut self,
         index: u32,
         path: &str,
-    ) -> Result<Option<crate::Value>, DecodeError> {
+    ) -> Result<Option<super::Value>, DecodeError> {
         let Some(member) = self.member_at(index, path) else {
             return Ok(None);
         };
-        crate::value::decode_typed(self, member).map(Some)
+        super::value::decode_typed(self, member).map(Some)
     }
 
     /// The declared union member `index` at `path` (see [`member_arm`]).
     ///
     /// [`member_arm`]: Self::member_arm
-    fn member_at(&self, index: u32, path: &str) -> Option<&'a crate::value::DescribedTy> {
-        use crate::value::DescribedTy as D;
+    fn member_at(&self, index: u32, path: &str) -> Option<&'a super::value::DescribedTy> {
+        use super::value::DescribedTy as D;
         fn strip(ty: &D) -> &D {
             match ty {
                 D::Optional(inner) => inner.as_ref(),
@@ -673,7 +652,6 @@ impl<'a> Reader<'a> {
         members.get(index as usize)
     }
 
-    /// Fails when bytes are left over.
     pub fn finish(&self) -> Result<(), DecodeError> {
         let left = self.buf.len() - self.pos;
         if left == 0 {
@@ -744,7 +722,6 @@ impl<'a> Reader<'a> {
         Ok(u64::from_le_bytes(self.array()?))
     }
 
-    /// A handle the library issued (released when the last owner drops it).
     pub fn handle(&mut self) -> Result<Handle, DecodeError> {
         let pos = self.pos;
         let id = self.u64()?;
@@ -767,16 +744,14 @@ impl<'a> Reader<'a> {
     }
 
     /// A `baml.host.Value` (tag 17 and its token).
-    pub fn host_value(&mut self) -> Result<crate::HostValue, DecodeError> {
-        <crate::HostValue as crate::codec::Decode>::decode(self)
+    pub fn host_value(&mut self) -> Result<super::HostValue, DecodeError> {
+        <super::HostValue as super::codec::Decode>::decode(self)
     }
 
-    /// The qualified name of the library's type `id`.
     pub fn type_name(&self, id: u32) -> Option<&'a str> {
         self.linked.described(id).map(|d| d.qualified.as_str())
     }
 
-    /// An element count.
     #[inline]
     pub fn count(&mut self) -> Result<usize, DecodeError> {
         Ok(self.u32()? as usize)
@@ -800,8 +775,6 @@ impl<'a> Reader<'a> {
         Ok(self.byte_slice()?.to_vec())
     }
 
-    /// Reads a length-prefixed list of `i64` values with a single upfront
-    /// bounds check and contiguous little-endian conversion.
     #[inline]
     pub fn i64_vec(&mut self) -> Result<Vec<i64>, DecodeError> {
         let n = self.count()?;
@@ -815,8 +788,6 @@ impl<'a> Reader<'a> {
             .collect())
     }
 
-    /// Reads a length-prefixed list of `f64` values with a single upfront
-    /// bounds check and contiguous little-endian conversion.
     #[inline]
     pub fn f64_vec(&mut self) -> Result<Vec<f64>, DecodeError> {
         let n = self.count()?;
@@ -830,8 +801,6 @@ impl<'a> Reader<'a> {
             .collect())
     }
 
-    /// Reads a length-prefixed list of `bool` values with a single upfront
-    /// bounds check and bulk byte validation before allocating.
     #[inline]
     pub fn bool_vec(&mut self) -> Result<Vec<bool>, DecodeError> {
         let n = self.count()?;
@@ -858,7 +827,6 @@ impl<'a> Reader<'a> {
         Ok(BigInt::from_bytes_le(sign, magnitude))
     }
 
-    /// The SDK type number of a library type id, if the SDK knows the type.
     #[inline]
     pub fn sdk_type(&self, id: u32) -> Option<usize> {
         self.linked.sdk_type(id)
@@ -880,7 +848,6 @@ impl<'a> Reader<'a> {
         Arc::clone(self.linked)
     }
 
-    /// The position, to come back to (used to read a thrown value twice).
     #[inline]
     pub fn position(&self) -> usize {
         self.pos

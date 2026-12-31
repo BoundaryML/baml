@@ -1,11 +1,10 @@
-import { CancelToken } from "./baml_sdk/baml/spawn/index.js";
+import { CancelToken  } from "./baml_sdk/baml/spawn/index.js";
 /** TypeScript-only callback dispatch.
  * Node sync entries reject host callbacks. Promises use application-owned
  * AbortSignals; these assertions do not promise bridge-driven cancellation.
  * Native-blocking cases require an external process deadline.
  */
-import "./baml_sdk/index.js";
-import { BamlAbortError } from "@boundaryml/baml-bridge";
+import { BamlAbortError  } from "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 import * as baml from "./baml_sdk/host_callable_tests/index.js";
 import { isTestRuntime } from "./test_runtime.js";
@@ -32,51 +31,7 @@ if (isTestRuntime("node")) {
 // environment assertions belong to the Node suite only.
 describe.runIf(isTestRuntime("node"))(
   "callback_dispatch_typescript_only",
-  () => {
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_entry_rejects_sync_callback_typescript_only", () => {
-      const calls: number[] = [];
-      const callback = (value: number) => {
-        calls.push(value);
-        return value + 1;
-      };
-      expect(() => baml.call_int_callback_sync(callback, 6)).toThrow(
-        /host callable.*async/i,
-      );
-      expect(calls).toEqual([]);
-    });
-
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_entry_rejects_promise_callback_typescript_only", () => {
-      const calls: number[] = [];
-      const callback = async (value: number) => {
-        await nextTurn();
-        calls.push(value);
-        return value + 1;
-      };
-      expect(() =>
-        baml.call_int_callback_sync(
-          callback as unknown as (value: number) => number,
-          6,
-        ),
-      ).toThrow(/host callable.*async/i);
-      expect(calls).toEqual([]);
-    });
-
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_entry_rejects_before_dispatch_typescript_only", () => {
-      const caller = threadId;
-      let ran = false;
-      expect(() =>
-        baml.call_int_callback_sync((value) => {
-          ran = true;
-          expect(threadId).toBe(caller);
-          return value;
-        }, 7),
-      ).toThrow(/host callable.*async/i);
-      expect(ran).toBe(false); // Rejected before dispatch on Node.
-    });
-
+  async () => {
     // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_callback_of_async_entry_runs_on_originating_loop_thread_typescript_only", async () => {
       const caller = threadId;
@@ -107,57 +62,6 @@ describe.runIf(isTestRuntime("node"))(
         ),
       ).toBe(7);
       expect(await response).toBe(7);
-    });
-
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_entry_rejects_sync_callback_between_event_loop_turns_typescript_only", async () => {
-      await nextTurn();
-      let ran = false;
-      expect(() =>
-        baml.call_int_callback_sync((value) => {
-          ran = true;
-          return value;
-        }, 7),
-      ).toThrow(/host callable.*async/i);
-      expect(ran).toBe(false);
-      await nextTurn();
-    });
-
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_entry_rejects_promise_callback_between_event_loop_turns_typescript_only", async () => {
-      await nextTurn();
-      let ran = false;
-      const callback = async (value: number) => {
-        ran = true;
-        await nextTurn();
-        return value;
-      };
-      expect(() =>
-        baml.call_int_callback_sync(
-          callback as unknown as (value: number) => number,
-          7,
-        ),
-      ).toThrow(/host callable.*async/i);
-      expect(ran).toBe(false);
-      await nextTurn();
-    });
-
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_entry_rejection_preserves_application_context_typescript_only", () => {
-      const request = new AsyncLocalStorage<string>();
-      let ran = false;
-      const callback = request.run("at definition", () => (value: number) => {
-        ran = true;
-        expect(request.getStore()).toBe("at call");
-        return value;
-      });
-      request.run("at call", () => {
-        expect(() => baml.call_int_callback_sync(callback, 7)).toThrow(
-          /host callable.*async/i,
-        );
-        expect(request.getStore()).toBe("at call");
-      });
-      expect(ran).toBe(false); // Context inheritance is tested on the async path below.
     });
 
     // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
@@ -276,27 +180,6 @@ describe.runIf(isTestRuntime("node"))(
     });
 
     // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
-    it("sync_entry_rejection_does_not_start_promise_callback_typescript_only", () => {
-      const request = new AsyncLocalStorage<string>();
-      let ran = false;
-      const callback = async (value: number) => {
-        ran = true;
-        await nextTurn();
-        return value;
-      };
-      request.run("caller", () => {
-        expect(() =>
-          baml.call_int_callback_sync(
-            callback as unknown as (value: number) => number,
-            7,
-          ),
-        ).toThrow(/host callable.*async/i);
-        expect(request.getStore()).toBe("caller");
-      });
-      expect(ran).toBe(false); // Node does not drive a bridge-owned JS event loop.
-    });
-
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("repeated_dispatches_each_start_with_entry_async_local_storage_typescript_only", async () => {
       const request = new AsyncLocalStorage<string>();
       const callback = async (value: number) => {
@@ -319,7 +202,7 @@ describe.runIf(isTestRuntime("node"))(
     // SDK_PARITY_LINT(skip): Node AsyncResource destruction and AsyncLocalStorage
     it("cancelled_waiter_keeps_host_resource_until_promise_exit_typescript_only", async () => {
       const request = new AsyncLocalStorage<string>();
-      const ctx = CancelToken.new_sync();
+      const ctx = await CancelToken.new();
       const resources = new Set<number>();
       const destroyed = new Set<number>();
       const hook = createHook({
@@ -347,10 +230,11 @@ describe.runIf(isTestRuntime("node"))(
       const pending = request.run("original", () => baml.call_int_callback(
         callback, 6, { $baml: { cancel: ctx } },
       ));
+      pending.catch(() => {});
       try {
         await entered;
         expect(resources.has(resourceId)).toBe(true);
-        ctx.cancel_sync();
+        await ctx.cancel();
         await expect(pending).rejects.toBeInstanceOf(BamlAbortError);
         await nextTurn();
         expect(cleanedUp).toBe(false);

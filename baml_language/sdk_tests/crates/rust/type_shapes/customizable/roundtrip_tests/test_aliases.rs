@@ -1,35 +1,37 @@
 //! Roundtrip coverage for `baml_sdk::aliases` — type aliases (incl. recursive).
 
 use baml_sdk::aliases::{
-    AliasContainer, RecList, round_trip_alias_container_sync, round_trip_rec_list_sync,
-    round_trip_string_list_sync,
+    AliasContainer, RecList, round_trip_alias_container, round_trip_rec_list,
+    round_trip_string_list,
 };
 
-#[test]
-fn test_aliases_round_trip_string_list() {
+#[tokio::test]
+async fn test_aliases_round_trip_string_list() {
     assert_eq!(
-        round_trip_string_list_sync(vec!["a".to_string(), "b".to_string()]).unwrap(),
+        round_trip_string_list(vec!["a".to_string(), "b".to_string()])
+            .await
+            .unwrap(),
         vec!["a".to_string(), "b".to_string()]
     );
 }
 
-#[test]
-fn test_aliases_round_trip_rec_list() {
+#[tokio::test]
+async fn test_aliases_round_trip_rec_list() {
     // RecList = int | RecList[]: the alias names its union's enum,
     // `IntOrRecListList`, which breaks the cycle.
     assert_eq!(
-        round_trip_rec_list_sync(RecList::Int(1)).unwrap(),
+        round_trip_rec_list(RecList::Int(1)).await.unwrap(),
         RecList::Int(1)
     );
     let r = RecList::RecListList(vec![
         RecList::Int(1),
         RecList::RecListList(vec![RecList::Int(2), RecList::Int(3)]),
     ]);
-    assert_eq!(round_trip_rec_list_sync(r.clone()).unwrap(), r);
+    assert_eq!(round_trip_rec_list(r.clone()).await.unwrap(), r);
 }
 
-#[test]
-fn test_aliases_round_trip_alias_container() {
+#[tokio::test]
+async fn test_aliases_round_trip_alias_container() {
     let c = AliasContainer {
         list_field: vec!["x".to_string()],
         rec_field: RecList::RecListList(vec![
@@ -37,5 +39,5 @@ fn test_aliases_round_trip_alias_container() {
             RecList::RecListList(vec![RecList::Int(2)]),
         ]),
     };
-    assert_eq!(round_trip_alias_container_sync(c.clone()).unwrap(), c);
+    assert_eq!(round_trip_alias_container(c.clone()).await.unwrap(), c);
 }

@@ -4,7 +4,7 @@ function source_1() -> string {
     `
         function main() -> bool {
             let pkg = reflect.Package.compile({ "items.baml": \`
-                class Item { value string }
+                class Item { value: string }
                 function Items() -> Item[] { [Item { value: "bound" }] }
             \` })
             let item_ct = pkg.get_class("root.Item")
@@ -128,9 +128,22 @@ function source_4() -> string {
             }
         }
 
+        function DynamicOutput_spec<T>() -> ai.FunctionSpec<T> {
+            ai.FunctionSpec<T> {
+                spec_name: "DynamicOutput",
+                target_function: DynamicOutput<T>,
+                args: {},
+                default_client: DefaultClient,
+                toolbox: ai.tools.Toolbox.new([]),
+                prompt_template: (output_format: ai.OutputFormat) -> {
+                    let ctx = ai.internal.SpecCtx { _output_format: output_format };
+                    ai.internal.assemble_llm_prompt([ctx.output_format()], [])
+                },
+            }
+        }
+
         function DynamicOutput<T>() -> T {
-            client: DefaultClient
-            prompt: \`\${ctx.output_format()}\`
+            DynamicOutput_spec<T>().call()
         }
 
         function main() -> string {
@@ -144,7 +157,7 @@ function source_4() -> string {
 
             let run = ai.Agent.new(
                 client = ProbeClient { reply: \`{"name":"Pixel"}\`, requests: [] },
-            ).run(DynamicOutput@spec<Out>())
+            ).run(DynamicOutput_spec<Out>())
 
             let direct_name = reflect.Class.get_field<string>(direct, "name")
             let agent_name = reflect.Class.get_field<string>(run.value, "name")
@@ -191,22 +204,33 @@ function source_5() -> string {
             }
         }
 
+        function DynamicOutput_spec<T>() -> ai.FunctionSpec<T> {
+            ai.FunctionSpec<T> {
+                spec_name: "DynamicOutput",
+                target_function: DynamicOutput<T>,
+                args: {},
+                default_client: DefaultClient,
+                toolbox: ai.tools.Toolbox.new([]),
+                prompt_template: (output_format: ai.OutputFormat) -> {
+                    let ctx = ai.internal.SpecCtx { _output_format: output_format };
+                    ai.internal.assemble_llm_prompt([ctx.output_format()], [])
+                },
+            }
+        }
+
         function DynamicOutput<T>() -> T {
-            client: DefaultClient
-            prompt: \`\${ctx.output_format()}\`
+            DynamicOutput_spec<T>().call()
         }
 
         function main() -> string {
             let minted_class = reflect.Class.new("MintedRecord", {
-                "minted_field": string.type().meta(
-                    docstring = "Minted runner field docs",
-                ),
+                "minted_field": string.type(),
             }).as_type()
             let type MintedRecord = minted_class;
             let class_client = ProbeClient { reply: \`{"minted_field":"ok"}\`, requests: [] }
             let _ = ai.Agent.new(
                 client = class_client,
-            ).run(DynamicOutput@spec<MintedRecord>())
+            ).run(DynamicOutput_spec<MintedRecord>())
 
             let minted_enum = reflect.Enum.new(
                 "MintedChoice",
@@ -216,7 +240,7 @@ function source_5() -> string {
             let enum_client = ProbeClient { reply: \`"RUNNING"\`, requests: [] }
             let _ = ai.Agent.new(
                 client = enum_client,
-            ).run(DynamicOutput@spec<MintedChoice>())
+            ).run(DynamicOutput_spec<MintedChoice>())
 
             let alpha = reflect.Class.new("AlphaShape", {
                 "alpha_only": string.type(),
@@ -229,17 +253,17 @@ function source_5() -> string {
             let union_client = ProbeClient { reply: \`{"alpha_only":"ok"}\`, requests: [] }
             let _ = ai.Agent.new(
                 client = union_client,
-            ).run(DynamicOutput@spec<MintedUnion>())
+            ).run(DynamicOutput_spec<MintedUnion>())
 
             let package = reflect.Package.compile({ "compiled.baml": \`
-                class CompiledRecord { compiled_field string }
+                class CompiledRecord { compiled_field: string }
             \` })
             let compiled = package.get_class("root.CompiledRecord").as_type()
             let type CompiledRecord = compiled;
             let compiled_client = ProbeClient { reply: \`{"compiled_field":"ok"}\`, requests: [] }
             let _ = ai.Agent.new(
                 client = compiled_client,
-            ).run(DynamicOutput@spec<CompiledRecord>())
+            ).run(DynamicOutput_spec<CompiledRecord>())
 
             let class_prompt = class_client.requests.at(0) ?? throw "missing class request"
             let enum_prompt = enum_client.requests.at(0) ?? throw "missing enum request"
@@ -410,7 +434,7 @@ function source_9() -> string {
 
         function main() -> string {
             let pkg = reflect.Package.compile({ "items.baml": \`
-                class Item { value string }
+                class Item { value: string }
             \` })
             let item_type = pkg.get_class("root.Item").as_type()
             let type Item = item_type;
@@ -445,7 +469,7 @@ function source_10() -> string {
 
         function main() -> string {
             let pkg = reflect.Package.compile({ "items.baml": \`
-                class Item { value string }
+                class Item { value: string }
             \` })
             let runtime_item = pkg.get_class("root.Item").as_type()
             // Binding it merges \`user.Item\` into this frame's overlay, which is
@@ -479,10 +503,10 @@ function source_11() -> string {
 
         function main() -> string {
             let first = reflect.Package.compile({ "a.baml": \`
-                class Item { value string }
+                class Item { value: string }
             \` })
             let second = reflect.Package.compile({ "b.baml": \`
-                class Item { value string }
+                class Item { value: string }
             \` })
             let first_item = first.get_class("root.Item").as_type()
             let second_item = second.get_class("root.Item").as_type()
@@ -569,16 +593,29 @@ function source_14() -> string {
             base_url = "http://localhost:1234",
         );
 
+        function Render_spec<T>() -> ai.FunctionSpec<T> {
+            ai.FunctionSpec<T> {
+                spec_name: "Render",
+                target_function: Render<T>,
+                args: {},
+                default_client: TestClient,
+                toolbox: ai.tools.Toolbox.new([]),
+                prompt_template: (output_format: ai.OutputFormat) -> {
+                    let ctx = ai.internal.SpecCtx { _output_format: output_format };
+                    ai.internal.assemble_llm_prompt([ctx.output_format()], [])
+                },
+            }
+        }
+
         function Render<T>() -> T {
-            client: TestClient
-            prompt: \`\${ctx.output_format()}\`
+            Render_spec<T>().call()
         }
 
         function main() -> string {
             // \`next\` makes \`Item\` recursive, which forces the LLM schema to
             // hoist it under a *name* rather than inline its shape.
             let pkg = reflect.Package.compile({ "items.baml": \`
-                class Item { value string, next Item? }
+                class Item { value: string, next: Item? }
                 function Items() -> Item[] { [Item { value: "bound", next: null }] }
             \` })
             let item_type = pkg.get_class("root.Item").as_type()
@@ -594,7 +631,7 @@ function source_14() -> string {
             // \`~~\` and not \`|\`: \`to_baml()\` and the LLM schema both spell a
             // union with \`|\`, so a \`|\` join could split *inside* a surface and
             // leave the assertions below silently comparing the wrong text.
-            let schema = Render@render_prompt<Item[]>()
+            let schema = Render_spec<Item[]>().prompt()
             \`\${item_type.to_string()}~~\${item_type.to_baml()}~~\${schema}~~\${diagnostic}\`
         }
     `
@@ -604,11 +641,11 @@ function source_15() -> string {
     `
         function main() -> string {
             let first = reflect.Package.compile({ "a.baml": \`
-                class Item { value string }
+                class Item { value: string }
                 function Make() -> Item { Item { value: "a" } }
             \` })
             let second = reflect.Package.compile({ "b.baml": \`
-                class Item { value string }
+                class Item { value: string }
             \` })
             let type First = first.get_class("root.Item");
             let type Second = second.get_class("root.Item");
@@ -630,24 +667,37 @@ function source_16() -> string {
             base_url = "http://localhost:1234",
         );
 
+        function Render_spec<T>() -> ai.FunctionSpec<T> {
+            ai.FunctionSpec<T> {
+                spec_name: "Render",
+                target_function: Render<T>,
+                args: {},
+                default_client: TestClient,
+                toolbox: ai.tools.Toolbox.new([]),
+                prompt_template: (output_format: ai.OutputFormat) -> {
+                    let ctx = ai.internal.SpecCtx { _output_format: output_format };
+                    ai.internal.assemble_llm_prompt([ctx.output_format()], [])
+                },
+            }
+        }
+
         function Render<T>() -> T {
-            client: TestClient
-            prompt: \`\${ctx.output_format()}\`
+            Render_spec<T>().call()
         }
 
         function main() -> string {
             // \`next\` makes each \`Item\` recursive, which forces the schema to
             // hoist it under a name rather than inline its shape.
             let first = reflect.Package.compile({ "a.baml": \`
-                class Item { alpha string, next Item? }
+                class Item { alpha: string, next: Item? }
             \` })
             let second = reflect.Package.compile({ "b.baml": \`
-                class Item { beta int, next Item? }
+                class Item { beta: int, next: Item? }
             \` })
             let type First = first.get_class("root.Item");
             let type Second = second.get_class("root.Item");
 
-            \`\${Render@render_prompt<First[]>()}~\${Render@render_prompt<Second[]>()}\`
+            \`\${Render_spec<First[]>().prompt()}~\${Render_spec<Second[]>().prompt()}\`
         }
     `
 }
@@ -677,7 +727,6 @@ test "agent_runner_renders_reflected_output_schemas_on_the_wire" {
     let prompts = root.mixed_phase1_support.string_result(result).split("~~");
     assert.equal(prompts.length(), 4);
     assert.contains(prompts[0], "minted_field");
-    assert.contains(prompts[0], "Minted runner field docs");
     assert.contains(prompts[1], "PENDING");
     assert.contains(prompts[1], "RUNNING");
     assert.contains(prompts[2], "alpha_only");
@@ -732,7 +781,7 @@ test "a_package_declarations_identity_never_reaches_rendered_output" {
     let parts = rendered.split("~~");
     assert.equal(parts.length(), 4);
     assert.equal(parts[0], "Item");
-    assert.equal(parts[1], "class Item {\n  value string\n  next Item?\n}");
+    assert.equal(parts[1], "class Item {\n  value: string\n  next: Item?\n}");
     assert.contains(parts[2], "Item");
     assert.contains(parts[2], "value");
     assert.contains(parts[3], "Item")

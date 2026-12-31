@@ -6,7 +6,7 @@
 // map literal whose opening brace would have been mis-consumed by the
 // broken parser.
 
-class B { x int }
+class B { x: int }
 
 function spawn_name_then_struct_body_parses_correctly_fn() -> int {
     let nm = "task";

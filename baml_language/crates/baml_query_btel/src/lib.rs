@@ -33,17 +33,13 @@ use btel_core::reader::{
 pub use ingest::{RefreshMetrics, RefreshOptions};
 pub use query::{Budgets, Outcome, QueryRequest, QueryResult, Status};
 use rusqlite::Connection;
-/// A bound SQL parameter value for `QueryRequest::params`.
 pub use rusqlite::types::Value as SqlParam;
 pub use store::StoreOptions;
 
 #[derive(Debug)]
 pub enum Error {
-    /// The user's SQL cannot be translated or prepared.
     Sql(sql::SqlError),
-    /// A query budget was exceeded.
     Budget(String),
-    /// Another process held the writer lock for the whole wait.
     LockTimeout(Duration),
     Io(String),
     Unsupported(String),
@@ -82,14 +78,12 @@ pub struct IndexOptions {
     pub values: functions::ValueLimits,
 }
 
-/// One project's recordings and their derived index.
 pub struct Index {
     conn: Connection,
     layout: SourceLayout,
     slot: functions::ContextSlot,
     options: IndexOptions,
     views_ready: bool,
-    /// No recordings directory: queries run against an empty in-memory index.
     source_missing: bool,
 }
 
@@ -131,10 +125,6 @@ impl Index {
         &self.layout
     }
 
-    pub fn source_missing(&self) -> bool {
-        self.source_missing
-    }
-
     /// Reconcile newly completed files. Holds the process-safe writer lock
     /// for the duration; waits up to `RefreshOptions::lock_timeout`.
     pub fn refresh(&mut self) -> Result<RefreshMetrics, Error> {
@@ -166,7 +156,6 @@ impl Index {
         Ok(())
     }
 
-    /// Run one read-only query in a fixed snapshot of the index.
     pub fn query(&mut self, request: &QueryRequest) -> Result<QueryResult, Error> {
         self.ensure_views()?;
         let context = functions::QueryContext::new(
@@ -182,7 +171,6 @@ impl Index {
         Ok(result)
     }
 
-    /// Refresh, then query. The typical fresh-process path.
     pub fn refresh_and_query(&mut self, request: &QueryRequest) -> Result<QueryResult, Error> {
         let metrics = self.refresh()?;
         let mut result = self.query(request)?;
@@ -190,14 +178,12 @@ impl Index {
         Ok(result)
     }
 
-    /// Direct access for tests and diagnostics; bypasses translation.
     #[doc(hidden)]
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
 }
 
-/// Whether the value functions are shared-safe to hand to another thread.
 const _: fn() = || {
     fn send<T: Send>() {}
     send::<Arc<functions::QueryContext>>();

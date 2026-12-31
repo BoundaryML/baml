@@ -5,13 +5,13 @@
 // set. The Go tests are in ../go/nested_functions_test.go.
 
 class Scaler {
-  factor int
-  scale (x: int) -> int throws never
+  factor: int
+  scale: (x: int) -> int throws never
 }
 
 class Hooks {
-  name string
-  on_event ((message: string) -> null throws never)?
+  name: string
+  on_event: ((message: string) -> null throws never)?
 }
 
 function make_scaler(factor: int) -> Scaler {

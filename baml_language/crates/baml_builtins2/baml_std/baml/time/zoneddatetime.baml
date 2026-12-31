@@ -13,12 +13,12 @@
 ///
 /// Every component accessor below reads through `to_plain`, and so shares one
 /// failure set: it throws `baml.time.UnknownTimezoneError` for an IANA
-/// identifier the host does not know, throws `baml.errors.InvalidArgument` if
-/// the local reading is outside the ±9999 year range, and panics with
-/// `baml.panics.HostUnavailable` if the host has no timezone database at all.
+/// identifier BAML does not know, and throws `baml.errors.InvalidArgument` if
+/// the local reading is outside the ±9999 year range.
+@sap.Description(
+    text = "An RFC 3339 timestamp with its UTC offset, optionally followed by an IANA timezone in brackets, for example 2026-03-18T13:04:27-07:00[America/Los_Angeles]",
+)
 class ZonedDateTime {
-    /// (internal) Nanoseconds since the Unix epoch — an inlined `Instant`, and
-    /// the absolute time this value denotes.
     _nanoseconds: bigint,
     /// (internal) The fixed offset in nanoseconds, if the timezone is a fixed
     /// offset. Invariant: exactly one of `_offset_ns` / `_iana` is non-null.
@@ -33,13 +33,12 @@ class ZonedDateTime {
     ///
     /// # Throws
     ///
-    /// - `baml.errors.Io` if the host has a timezone database but cannot tell
-    ///   which zone it is configured for.
+    /// - `baml.errors.Io` if the host cannot tell which timezone it is configured
+    ///   for.
     ///
     /// # Panics
     ///
-    /// - `baml.panics.HostUnavailable` if the host provides no clock, or no
-    ///   timezone database at all.
+    /// - `baml.panics.HostUnavailable` if the host provides no clock.
     function now() -> ZonedDateTime throws root.errors.Io {
         ZonedDateTime.from_instant(Instant.now(), system_timezone())
     }
@@ -123,17 +122,11 @@ class ZonedDateTime {
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if a component is out of range.
-    /// - `baml.time.UnknownTimezoneError` if `timezone` is a string the host's
-    ///   timezone database does not know.
+    /// - `baml.time.UnknownTimezoneError` if `timezone` is a string that is not
+    ///   in BAML's timezone data.
     /// - `baml.time.AmbiguousTimeError` if `disambiguation` is `"reject"` and
     ///   the reading falls in a DST gap or overlap.
-    /// - `baml.errors.Io` if the host's timezone database fails to resolve the
-    ///   reading.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.HostUnavailable` if the host has no timezone database at
-    ///   all.
+    /// - `baml.errors.Io` if the timezone data fails to resolve the reading.
     function from_components(
         timezone: TimeZoneOffset | string,
         year: int,
@@ -192,21 +185,16 @@ class ZonedDateTime {
         /// (`2026-03-18T13:04:27-07:00[America/Los_Angeles]`); plain RFC 3339
         /// when it is a fixed offset, with `Z` for the zero offset.
         ///
-        /// Rendering an IANA-zoned value resolves the identifier against the
-        /// host's timezone database, so this is the only `to_string` in
+        /// Rendering an IANA-zoned value resolves the identifier against
+        /// BAML's timezone data, so this is the only `to_string` in
         /// `baml.time` that can fail for a reason other than the year range.
         ///
         /// # Panics
         ///
         /// - `baml.panics.UserPanic` if the value cannot be formatted: the year
-        ///   is outside ±9999, or the timezone is an IANA identifier the host
+        ///   is outside ±9999, or the timezone is an IANA identifier BAML
         ///   does not know. Use `to_json` where either needs to be handled
         ///   rather than propagated.
-        /// - `baml.panics.HostUnavailable` if the timezone is an IANA
-        ///   identifier and the host has no timezone database at all. This one
-        ///   is not re-labelled as a `UserPanic`: host unavailability travels
-        ///   the panic channel, which a wildcard `catch` arm re-throws rather
-        ///   than swallowing.
         function to_string(self) -> string throws never {
             _format_zoned(
                 self._nanoseconds,
@@ -263,7 +251,6 @@ class ZonedDateTime {
             null => TimeZoneOffset {
                 _nanoseconds: self._offset_ns ?? 0,
             },
-            // `?? ""` is unreachable: the null arm above already matched.
             let iana => iana ?? "",
         }
     }
@@ -271,7 +258,7 @@ class ZonedDateTime {
     /// The concrete `TimeZoneOffset` in effect at this moment.
     ///
     /// A fixed offset is returned as-is. An IANA identifier is resolved against
-    /// the host's timezone database at `self`'s absolute time, so the answer is
+    /// BAML's timezone data at `self`'s absolute time, so the answer is
     /// DST-aware and specific to this moment — the same value's offset six
     /// months later may differ.
     ///
@@ -279,17 +266,11 @@ class ZonedDateTime {
     ///
     /// - `baml.time.UnknownTimezoneError` if the timezone is an unknown IANA
     ///   identifier.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.HostUnavailable` if timezone data is unavailable.
     function timezone_offset(self) -> TimeZoneOffset throws UnknownTimezoneError {
         match (self._iana) {
             null => TimeZoneOffset {
                 _nanoseconds: self._offset_ns ?? 0,
             },
-            // The `?? ""` / `?? 0` fallbacks are unreachable: the null arms
-            // already matched.
             let iana => match (_tz_offset_at(iana ?? "", self._nanoseconds)) {
                 null => throw UnknownTimezoneError {
                     timezone: iana ?? "",
@@ -307,7 +288,7 @@ class ZonedDateTime {
     /// components.
     ///
     /// Resolving the reading needs the offset in effect at this moment, so this
-    /// consults the host's timezone database whenever the timezone is an IANA
+    /// consults BAML's timezone data whenever the timezone is an IANA
     /// identifier.
     ///
     /// Lossy: converting back with `to_zoned` recovers `self` only when the
@@ -317,12 +298,7 @@ class ZonedDateTime {
     /// # Throws
     ///
     /// - `baml.time.UnknownTimezoneError` if the timezone is an IANA identifier
-    ///   the host does not know.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.HostUnavailable` if the timezone is an IANA identifier
-    ///   and the host has no timezone database.
+    ///   BAML does not know.
     function to_plain(self) -> PlainDateTime throws UnknownTimezoneError {
         PlainDateTime {
             _nanoseconds: self._nanoseconds + self.timezone_offset()._nanoseconds,
@@ -404,14 +380,9 @@ class ZonedDateTime {
         /// # Throws
         ///
         /// - `baml.json.SerializationError` if the year is outside ±9999, or
-        ///   the timezone is an IANA identifier the host does not know. Both
+        ///   the timezone is an IANA identifier BAML does not know. Both
         ///   panic in `to_string`: a serializer is called with a caller
         ///   standing by to react, so it gets the error channel.
-        ///
-        /// # Panics
-        ///
-        /// - `baml.panics.HostUnavailable` if the timezone is an IANA
-        ///   identifier and the host has no timezone database.
         function to_json(self) -> root.json.json throws root.json.SerializationError {
             _format_zoned(
                 self._nanoseconds,
@@ -435,10 +406,6 @@ class ZonedDateTime {
             }
         }
     }
-
-    @@sap.Description(
-        "An RFC 3339 timestamp with its UTC offset, optionally followed by an IANA timezone in brackets, for example 2026-03-18T13:04:27-07:00[America/Los_Angeles]",
-    )
 }
 
 /// (internal) Formats an absolute time as RFC 3339 at the given offset,

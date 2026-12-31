@@ -15,12 +15,12 @@
 /// `baml.time.ZonedDateTime.from_components`.
 type Disambiguation = "compatible" | "earlier" | "later" | "reject";
 
-/// Thrown when an IANA timezone identifier cannot be resolved against the
-/// host's timezone database.
+/// Thrown when an IANA timezone identifier is not in the timezone data that
+/// BAML ships with.
 ///
-/// A property of the identifier, not of the host: a host with no timezone
-/// database at all panics with `baml.panics.HostUnavailable` instead, since no
-/// choice of identifier would have worked.
+/// That data is the same on every machine and target, whatever the operating
+/// system has installed. When a government changes its rules, programs follow
+/// the new ones only once they are built with a BAML release that has them.
 class UnknownTimezoneError {
     /// The identifier that could not be resolved, exactly as it was supplied.
     timezone: string,
@@ -47,8 +47,6 @@ class AmbiguousTimeError {
 /// prefer an identifier for anything scheduled ahead, and an offset for a
 /// timestamp already stamped by someone else.
 class TimeZoneOffset {
-    /// (internal) The offset east of UTC in nanoseconds. Invariant: within ±24
-    /// hours inclusive.
     _nanoseconds: int,
 
     /// The UTC (zero) offset.
@@ -95,7 +93,8 @@ class TimeZoneOffset {
     /// Resolves an IANA timezone identifier (e.g. `"America/Los_Angeles"`) to
     /// its concrete offset at the absolute time `at`, daylight saving included.
     ///
-    /// Resolution uses the host's timezone database. The answer is a snapshot
+    /// Resolution uses the timezone data that BAML ships with, not the
+    /// system's, so new rules need a new BAML release. The answer is a snapshot
     /// of the offset that zone had at `at`, and must not be reused for a
     /// different moment.
     ///
@@ -108,16 +107,11 @@ class TimeZoneOffset {
     /// # Throws
     ///
     /// - `baml.time.UnknownTimezoneError` if the timezone is invalid.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.HostUnavailable` if timezone data is unavailable.
     function from_timezone(timezone: string, at: Instant) -> TimeZoneOffset
         throws UnknownTimezoneError
     {
         match (_tz_offset_at(timezone, at._nanoseconds)) {
             null => throw UnknownTimezoneError { timezone: timezone },
-            // `?? 0` is unreachable: the null arm above already matched.
             let offset => TimeZoneOffset {
                 _nanoseconds: offset ?? 0,
             },
@@ -133,15 +127,14 @@ class TimeZoneOffset {
     ///
     /// # Throws
     ///
-    /// - `baml.time.UnknownTimezoneError` if the host names a system timezone
-    ///   its own timezone database then fails to resolve.
-    /// - `baml.errors.Io` if the host has a timezone database but cannot tell
-    ///   which zone it is configured for.
+    /// - `baml.errors.Io` if the host cannot tell which timezone it is configured
+    ///   for, or if that timezone is not in BAML's timezone data.
+    /// - `baml.time.UnknownTimezoneError` is part of the signature because
+    ///   `from_timezone` can throw it.
     ///
     /// # Panics
     ///
-    /// - `baml.panics.HostUnavailable` if the host provides no clock, or no
-    ///   timezone database at all.
+    /// - `baml.panics.HostUnavailable` if the host provides no clock.
     function local() -> TimeZoneOffset throws UnknownTimezoneError | root.errors.Io {
         TimeZoneOffset.from_timezone(system_timezone(), Instant.now())
     }
@@ -209,42 +202,29 @@ class TimeZoneOffset {
 ///
 /// # Throws
 ///
-/// - `baml.errors.Io` if the host has a timezone database but cannot tell which
-///   zone it is configured for — an unset or unrecognized system setting, which
-///   a caller can reasonably fall back from (say, to UTC).
-///
-/// # Panics
-///
-/// - `baml.panics.HostUnavailable` if the host provides no timezone database at
-///   all. Nothing the caller could have done differently, so it takes the panic
-///   channel rather than the error one.
-//baml:effects Clock
+/// - `baml.errors.Io` if the host cannot tell which timezone it is configured
+///   for, or names one that is not in BAML's timezone data. A caller can
+///   reasonably fall back from this (say, to UTC).
 //rust:async
 rust "std_time" function system_timezone() -> string throws root.errors.Io
 
 /// (internal) Resolves an IANA identifier to its offset (in nanoseconds) at the
-/// absolute time `at_ns` (nanoseconds since the Unix epoch), using the host's
-/// timezone database.
+/// absolute time `at_ns` (nanoseconds since the Unix epoch), using
+/// BAML's own timezone data.
 ///
 /// # Parameters
 ///
 /// - `timezone`: an IANA identifier.
-/// - `at_ns`: the absolute time to resolve at. The native host saturates values
-///   beyond what it can represent rather than failing — a zone's offset is
+/// - `at_ns`: the absolute time to resolve at. Values beyond the supported range
+///   saturate rather than failing — a zone's offset is
 ///   constant past the last transition in its database, so the saturated answer
 ///   is the correct one.
 ///
 /// # Returns
 ///
 /// The offset east of UTC in nanoseconds, or `null` if the identifier is
-/// unknown to the host (callers turn that into
+/// unknown (callers turn that into
 /// `baml.time.UnknownTimezoneError`).
-///
-/// # Panics
-///
-/// - `baml.panics.HostUnavailable` if timezone data is unavailable. `throws
-///   never` still holds: this is the panic channel, not the error one.
-//baml:effects Clock
 //rust:async
 rust "std_time" function _tz_offset_at(timezone: string, at_ns: bigint) -> int? throws never
 
@@ -265,18 +245,13 @@ rust "std_time" function _tz_offset_at(timezone: string, at_ns: bigint) -> int? 
 /// # Returns
 ///
 /// The resolved absolute time as nanoseconds since the Unix epoch, or `null` if
-/// the identifier is unknown to the host's timezone database (callers turn that
+/// the identifier is not in BAML's timezone data (callers turn that
 /// into `baml.time.UnknownTimezoneError`).
 ///
 /// # Throws
 ///
-/// - `baml.errors.Io` if the reading is outside the year range the host can
-///   represent, or the host's timezone database fails to resolve it.
-///
-/// # Panics
-///
-/// - `baml.panics.HostUnavailable` if timezone data is unavailable.
-//baml:effects Clock
+/// - `baml.errors.Io` if the reading is outside the supported year range, or the
+///   timezone data fails to resolve it.
 //rust:async
 rust "std_time" function _tz_to_instant(
     timezone: string,

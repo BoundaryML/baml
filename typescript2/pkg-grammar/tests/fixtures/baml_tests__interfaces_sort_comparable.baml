@@ -78,7 +78,7 @@ test "comparable_float_nan_total_order" {
 // matching `throws never` (an omitted `throws` is inferred, not `never`, and
 // fails conformance E0120).
 class ComparableScore {
-    points int
+    points: int
     implements baml.Comparable {
         type CompareError = never
         function compare(self, other: Self) -> int throws never {
@@ -95,11 +95,11 @@ test "comparable_user_class_default_cmperror_is_never" {
 
 // Fallible comparator: binds `type CompareError = ComparableCompareError` and throws.
 class ComparableCompareError {
-    message string
+    message: string
 }
 
 class ComparableFlaky {
-    value int?
+    value: int?
     implements baml.Comparable {
         type CompareError = ComparableCompareError
 
@@ -218,8 +218,8 @@ test "sort_floats_nan_sorts_last" {
 // User class with an infallible (`never`) CompareError sorts by its compare —
 // stably, in place, returning self.
 class SortableItem {
-    rank int
-    label string
+    rank: int
+    label: string
     implements baml.Comparable {
         type CompareError = never
         function compare(self, other: Self) -> int throws never {
@@ -339,7 +339,7 @@ test "sort_generic_propagation" {
 // namespaced complement to the flat-package Rust test
 // (`sort_user_class_with_out_of_body_comparable_impl`).
 class OutOfBodyScore {
-    points int
+    points: int
 }
 
 implements baml.Comparable for OutOfBodyScore {

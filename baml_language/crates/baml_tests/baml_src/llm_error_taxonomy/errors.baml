@@ -2,13 +2,31 @@ class Answer {
     count: int,
 }
 
-function Extract() -> Answer {
-    client: "openai/gpt-4o-mini"
-    prompt: `Return a count. ${ctx.output_format()}`
+function Extract_spec() -> ai.FunctionSpec<Answer> {
+    ai.FunctionSpec<Answer> {
+        spec_name: "Extract",
+        target_function: Extract,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Return a count. ${ctx.output_format()}`,
+    }
+}
+
+function Extract(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Answer {
+    Extract_spec().call(client = client, on_event = on_event)
+}
+
+function Extract_parse(json: string) -> Answer {
+    sap.parse<Answer>(json)
+}
+
+function Extract_render_prompt() -> ai.Prompt {
+    Extract_spec().prompt()
 }
 
 function input() -> ai.ModelTurnInput {
-    let spec = Extract@spec();
+    let spec = Extract_spec();
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),
@@ -32,7 +50,7 @@ function stream_schema_failure(drain_partials: bool) -> bool {
         mock: root.llm_mock.MockSseServer,
     ) -> {
         let cl = openai.ResponsesClient.new(api_key = "test", base_url = mock.base_url());
-        let stream = ai.stream.from_spec(Extract@spec(), client = cl);
+        let stream = ai.stream.from_spec(Extract_spec(), client = cl);
         let result = {
             if (drain_partials) {
                 while (!(stream.next() is ai.stream.Done)) {}

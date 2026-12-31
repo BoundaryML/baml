@@ -4,39 +4,39 @@
 // make_sink (the BAML build alone).
 
 class Address {
-  street string
-  zip int
+  street: string
+  zip: int
 }
 
 class Person {
-  name string
-  age int
-  tags string[]
-  address Address
-  nick string?
+  name: string
+  age: int
+  tags: string[]
+  address: Address
+  nick: string?
 }
 
 class Wide {
-  a1 int
-  a2 int
-  a3 int
-  a4 int
-  a5 int
-  b1 float
-  b2 float
-  b3 float
-  b4 float
-  b5 float
-  c1 bool
-  c2 bool
-  c3 bool
-  c4 bool
-  c5 bool
-  d1 string
-  d2 string
-  d3 string
-  d4 string
-  d5 string
+  a1: int
+  a2: int
+  a3: int
+  a4: int
+  a5: int
+  b1: float
+  b2: float
+  b3: float
+  b4: float
+  b5: float
+  c1: bool
+  c2: bool
+  c3: bool
+  c4: bool
+  c5: bool
+  d1: string
+  d2: string
+  d3: string
+  d4: string
+  d5: string
 }
 
 enum AccountTier {
@@ -46,75 +46,75 @@ enum AccountTier {
 }
 
 class GeoPoint {
-  lat float
-  lng float
+  lat: float
+  lng: float
 }
 
 class PostalAddress {
-  line1 string
-  line2 string?
-  city string
-  region string
-  postal_code string
-  location GeoPoint?
+  line1: string
+  line2: string?
+  city: string
+  region: string
+  postal_code: string
+  location: GeoPoint?
 }
 
 class ContactMethod {
-  label string
-  value string
-  verified bool
+  label: string
+  value: string
+  verified: bool
 }
 
 class ProfileOwner {
-  name string
-  primary_contact ContactMethod
-  backup_contacts ContactMethod[]
+  name: string
+  primary_contact: ContactMethod
+  backup_contacts: ContactMethod[]
 }
 
 class CardPayment {
-  brand string
-  last4 string
-  billing_address PostalAddress
+  brand: string
+  last4: string
+  billing_address: PostalAddress
 }
 
 class WirePayment {
-  bank_name string
-  routing_code string
-  reference string?
+  bank_name: string
+  routing_code: string
+  reference: string?
 }
 
 class LineItem {
-  sku string
-  quantity int
-  unit_price float
-  tags string[]
-  attributes map<string, string>
+  sku: string
+  quantity: int
+  unit_price: float
+  tags: string[]
+  attributes: map<string, string>
 }
 
 class Invoice {
-  id string
-  status "draft" | "sent" | "paid"
-  items LineItem[]
-  payment CardPayment | WirePayment | null
-  notes string?
+  id: string
+  status: "draft" | "sent" | "paid"
+  items: LineItem[]
+  payment: CardPayment | WirePayment | null
+  notes: string?
 }
 
 class AuditEvent {
-  actor string
-  action "created" | "updated" | "approved"
-  context map<string, string>
+  actor: string
+  action: "created" | "updated" | "approved"
+  context: map<string, string>
 }
 
 class ComplexProfile {
-  id string
-  tier AccountTier
-  owner ProfileOwner
-  addresses PostalAddress[]
-  invoices Invoice[]
-  audit_trail AuditEvent[]
-  metadata map<string, string>
-  featured Invoice | PostalAddress | string | null
-  flags (int | string | bool)[]
+  id: string
+  tier: AccountTier
+  owner: ProfileOwner
+  addresses: PostalAddress[]
+  invoices: Invoice[]
+  audit_trail: AuditEvent[]
+  metadata: map<string, string>
+  featured: Invoice | PostalAddress | string | null
+  flags: (int | string | bool)[]
 }
 
 function echo_int(x: int) -> int throws never { x }

@@ -1,6 +1,3 @@
-//! Deterministic reachability analysis, nested lambda flattening, and static
-//! literal/type/hook discovery for a [`LinkedMirProgram`].
-
 use std::{
     borrow::Borrow,
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -16,15 +13,15 @@ use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalFunc, LocalInterfaceDecl, LocalTypeDecl, TypeDefId,
     WellKnownType, mangle_rust_free_fn, mangle_rust_method,
     mir::{
-        AggregateKind, AllocHeapOp, BinOp, CellId, Constant, FuncUse, GlobalUse, InlineHeapOp,
-        IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind, MirVisitor,
-        Operand, OperandKind, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue,
-        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        AggregateKind, CallHeapOp, CellId, Constant, FallibleHeapOp, FuncUse, FunctionOrigin,
+        GlobalUse, IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind,
+        MirVisitor, Operand, Place, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue, StatementKind,
+        SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
 };
 pub use baml_bcu::{RustCallAbi, ScalarAbi};
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
-use baml_type::{Literal, StructuralInterface};
+use baml_type::Literal;
 use bex2_abi::WellKnownClass;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -36,8 +33,6 @@ use crate::{
 type Flow = ControlFlow<Infallible>;
 const CONTINUE: Flow = ControlFlow::Continue(());
 
-/// Dense identifier for every compiled function (top-level MIR bytecode
-/// function or flattened nested lambda) in the output object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CompiledFuncId(pub u32);
 
@@ -52,20 +47,19 @@ impl CompiledFuncId {
     }
 }
 
-/// Canonical, discovery-order-independent identity of a compiled MIR function.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CompiledFuncKey {
-    /// A top-level module function in `program.funcs`.
     TopLevel(FuncId),
-    /// A nested lambda inside `root` addressed by its index chain `path`.
-    Lambda { root: FuncId, path: Vec<usize> },
+    Lambda {
+        root: FuncId,
+        path: Vec<usize>,
+    },
     /// The child that the linker gave a Rust function, so that the function can
     /// be used as a value. It is called like a top-level function.
     RustValue(FuncId),
 }
 
 impl CompiledFuncKey {
-    /// The MIR function this key names.
     pub fn resolve<'p>(&self, program: &'p LinkedMirProgram) -> &'p MirFunction {
         match self {
             Self::TopLevel(fid) => &program.func(*fid).1.body,
@@ -83,7 +77,6 @@ impl CompiledFuncKey {
     }
 }
 
-/// The id of the top-level function `fid` in the sorted `keys`.
 fn top_level_id(keys: &[CompiledFuncKey], fid: FuncId) -> Option<CompiledFuncId> {
     keys.binary_search(&CompiledFuncKey::TopLevel(fid))
         .ok()
@@ -104,7 +97,6 @@ pub enum CallValAbi {
 }
 
 impl CallValAbi {
-    /// The unboxed scalar this ABI passes, if any.
     pub const fn scalar(self) -> Option<ScalarAbi> {
         match self {
             Self::Boxed => None,
@@ -115,7 +107,6 @@ impl CallValAbi {
     }
 }
 
-/// The runtime `Value` header tag of a boxed scalar.
 pub const fn scalar_tag(scalar: ScalarAbi) -> bex2_heap_types::TruncatedTypeTag {
     match scalar {
         ScalarAbi::Int => bex2_heap_types::TruncatedTypeTag::INT,
@@ -124,7 +115,6 @@ pub const fn scalar_tag(scalar: ScalarAbi) -> bex2_heap_types::TruncatedTypeTag 
     }
 }
 
-/// Resolved metadata for a single compiled function.
 #[derive(Debug, Clone)]
 pub struct CompiledFuncSpec {
     pub id: CompiledFuncId,
@@ -172,7 +162,6 @@ impl CompiledFuncSpec {
         int_slots <= 6 && float_slots <= 8
     }
 
-    /// Look up the [`MirFunctionBody`] for this spec (always `Bytecode`).
     pub fn mir_body<'a>(&self, program: &'a LinkedMirProgram) -> &'a MirFunctionBody {
         bytecode_body(self.key.resolve(program))
     }
@@ -193,7 +182,6 @@ pub fn type_param_names(func: &MirFunction) -> &[String] {
         .map_or(&[][..], |s| s.type_param_names.as_slice())
 }
 
-/// A runtime hook a class or enum provides, in symbol declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookKind {
     FromJson,
@@ -214,7 +202,6 @@ impl HookKind {
         Self::Cleanup,
     ];
 
-    /// The hook's entry in its class's static method table.
     pub const fn method(self) -> &'static str {
         match self {
             Self::FromJson => bex2_abi::CLASS_HOOK_FROM_JSON,
@@ -226,16 +213,13 @@ impl HookKind {
         }
     }
 
-    /// The hook's name in its adapter symbol.
     pub fn name(self) -> &'static str {
         &self.method()["$hook.".len()..]
     }
 }
 
-/// The hooks of one class or enum, indexed by [`HookKind`].
 pub type Hooks<T> = [Option<T>; HookKind::ALL.len()];
 
-/// Canonical deduplicated key for a static [`bex2_heap_types::TypeObject`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TypeKey {
     Null,
@@ -283,7 +267,6 @@ pub enum TypeKey {
 
 macro_rules! named_types {
     ($($variant:ident = [$($ns:literal),*] $name:literal,)*) => {
-        /// A `baml.*` declaration reach and lowering find by namespace and name.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum NamedType { $($variant),* }
 
@@ -335,7 +318,6 @@ pub const BINARY_OPS: [(NamedType, &str); 10] = [
     (NamedType::ShiftRight, "shr"),
 ];
 
-/// `baml.hash.DefaultHasher` methods the structural hash helpers call.
 pub const HASHER_FNS: [&str; 3] = ["new", "_write", "_finish"];
 const HASHER_NEW: usize = 0;
 const HASHER_FINISH: usize = 2;
@@ -347,7 +329,6 @@ const JSON_ERRORS: [WellKnownType; 3] = [
 ];
 
 const WELL_KNOWN_COUNT: usize = WellKnownType::OrderingEnum as usize + 1;
-// `WellKnownType` lists the `WellKnownClass`es first, with the same discriminants.
 const _: () = assert!(WellKnownClass::COUNT == WellKnownType::OrderingEnum as usize);
 const _: () = assert!(
     WellKnownClass::DefaultHasher.index() == WellKnownType::DefaultHasher as usize
@@ -355,14 +336,11 @@ const _: () = assert!(
         && WellKnownClass::JsonParseError.index() == WellKnownType::JsonParseError as usize
 );
 
-/// Marks [`LangDecls`] as everything the linked program declares.
 #[derive(Debug)]
 pub enum Declared {}
-/// Marks [`LangDecls`] as the declarations the reachable program uses.
 #[derive(Debug)]
 pub enum Reachable {}
 
-/// The `baml.*` declarations reach seeds and lowering refers to by identity.
 #[derive(Debug)]
 pub struct LangDecls<S> {
     well_known: [Option<TypeDefId>; WELL_KNOWN_COUNT],
@@ -384,7 +362,6 @@ impl<S> LangDecls<S> {
         self.named[ty as usize]
     }
 
-    /// The `DefaultHasher` methods, in [`HASHER_FNS`] order.
     pub fn hasher_fns(&self) -> [Option<FuncId>; HASHER_FNS.len()] {
         self.hasher_fns
     }
@@ -440,8 +417,6 @@ impl LangDecls<Declared> {
     }
 }
 
-/// Builtin symbol name passed to `baml_rt_unimplemented_native_stdlib` for
-/// unimplemented non-BEP-092 builtins (the runtime adds the prefix).
 fn unimplemented_symbol(lf: &LocalFunc) -> &str {
     match &lf.body.kind {
         MirFunctionKind::Builtin {
@@ -456,26 +431,26 @@ fn unimplemented_symbol(lf: &LocalFunc) -> &str {
 /// (and OS networking/crypto libs). Pure-compute binaries link none of these.
 const ASYNC_IO_STD_CRATES: &[&str] = &["std_fs", "std_http", "std_net", "std_process", "std_ws"];
 
-/// The crate name of a `rust function` or `rust class` that names none.
 const DEFAULT_CRATE: &str = "default";
 
-/// Top-level `reflect` classes whose methods the runtime implements.
 const REFLECT_NATIVE_CLASSES: &[&str] = &[
     "Type",
     "Class",
+    "GenericClass",
     "Enum",
+    "EnumVariant",
     "Union",
     "Literal",
     "Array",
     "Map",
     "Interface",
+    "GenericInterface",
     "Primitive",
     "Function",
     "Tuple",
     "TypeAlias",
 ];
 
-/// Further `reflect` declarations the runtime constructs, by namespace.
 const REFLECT_RUNTIME_TYPES: &[(&[&str], &[&str])] = &[
     (&[], REFLECT_NATIVE_CLASSES),
     (
@@ -494,6 +469,7 @@ const REFLECT_RUNTIME_TYPES: &[(&[&str], &[&str])] = &[
     (&["class"], &["Field", "Kind"]),
     (&["enum"], &["Value"]),
     (&["function"], &["Parameter"]),
+    (&["primitive"], &["Kind"]),
     (
         &["errors"],
         &[
@@ -515,7 +491,6 @@ fn lang_packages(
         .filter(move |p| p.kind == PackageKind::Language(lang))
 }
 
-/// Every type def of the language package `lang`, with its namespace and name.
 fn lang_type_defs(
     program: &LinkedMirProgram,
     lang: LangPackage,
@@ -529,36 +504,41 @@ fn lang_type_defs(
         })
 }
 
-/// Effective `rust "<crate>"` name for a `rust function`, inheriting from an
-/// enclosing `rust "<crate>" class` when omitted on the method itself.
+fn default_rust_crate(kind: PackageKind) -> Option<&'static str> {
+    match kind {
+        PackageKind::Ordinary => Some(DEFAULT_CRATE),
+        PackageKind::Language(lang) => lang.default_rust_crate(),
+    }
+}
+
 fn effective_rust_crate<'a>(
     program: &'a LinkedMirProgram,
+    kind: PackageKind,
     lf: &'a LocalFunc,
     rust_meta: &'a baml_bcu::RustFnMeta,
 ) -> Option<&'a str> {
-    rust_meta.crate_name.as_deref().or_else(|| {
-        if let FuncKey::Method { class, .. } = &lf.key
-            && let LocalTypeDecl::Class(cls) = &program.type_def(*class).1.decl
-        {
-            cls.rust.as_ref().and_then(|r| r.crate_name.as_deref())
-        } else {
-            None
-        }
-    })
+    rust_meta
+        .crate_name
+        .as_deref()
+        .or_else(|| {
+            if let FuncKey::Method { class, .. } = &lf.key
+                && let LocalTypeDecl::Class(cls) = &program.type_def(*class).1.decl
+            {
+                cls.rust.as_ref().and_then(|r| r.crate_name.as_deref())
+            } else {
+                None
+            }
+        })
+        .or_else(|| default_rust_crate(kind))
 }
 
-/// How a builtin function dispatches in native AOT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bep092Dispatch<'a> {
-    /// Handled by runtime intrinsics or unimplemented language-package builtins.
     NotBep092,
-    /// Lowered directly by Cranelift as a native intrinsic (`reflect.call_any`).
     NativeIntrinsic,
-    /// `reflect._render_cause`, lowered directly to resumable `baml_rt_value_to_string_start`.
     ReflectRenderCause,
-    /// BEP-092 C-ABI symbol exported directly by `bex2_runtime`.
+    LogEmit,
     RuntimeBuiltin,
-    /// BEP-092 C-ABI symbol exported by a separate `lib<crate>.a` archive.
     ExternalCrate(&'a str),
 }
 
@@ -570,8 +550,21 @@ fn classify_builtin(
     let (pkg_idx, lf) = program.func(fid);
     let kind = program.package(*pkg_idx).kind;
     let is_reflect = kind == PackageKind::Language(LangPackage::Reflect);
+    let is_trace = kind == PackageKind::Language(LangPackage::Trace);
+    let is_ai_internal_sanitize = kind == PackageKind::Language(LangPackage::Ai)
+        && matches!(&lf.key, FuncKey::Free(ln)
+            if ln.namespace().len() == 1
+                && ln.namespace()[0].as_str() == "internal"
+                && matches!(ln.name().as_str(), "_sanitize_text" | "_sanitize_request_header"));
+    let is_ast = kind == PackageKind::Language(LangPackage::Ast);
     let reflect_free = |names: &[&str]| {
         is_reflect
+            && matches!(&lf.key, FuncKey::Free(ln)
+                if ln.namespace().is_empty() && names.contains(&ln.name().as_str()))
+    };
+    let is_log = kind == PackageKind::Language(LangPackage::Log);
+    let log_free = |names: &[&str]| {
+        is_log
             && matches!(&lf.key, FuncKey::Free(ln)
                 if ln.namespace().is_empty() && names.contains(&ln.name().as_str()))
     };
@@ -580,7 +573,7 @@ fn classify_builtin(
     };
     let crate_name = rust
         .as_ref()
-        .map(|meta| effective_rust_crate(program, lf, meta));
+        .map(|meta| effective_rust_crate(program, kind, lf, meta));
     match (kind, crate_name) {
         _ if reflect_free(&["call_any"]) && crate_name.flatten().is_none() => {
             Bep092Dispatch::NativeIntrinsic
@@ -588,22 +581,29 @@ fn classify_builtin(
         _ if reflect_free(&["_render_cause"]) && crate_name.flatten().is_none() => {
             Bep092Dispatch::ReflectRenderCause
         }
+        _ if log_free(&["_emit"]) && crate_name.flatten().is_none() => Bep092Dispatch::LogEmit,
         (_, None) | (PackageKind::Language(_), Some(Some("baml_runtime"))) => {
             Bep092Dispatch::NotBep092
         }
-        (PackageKind::Ordinary, Some(name)) => {
-            Bep092Dispatch::ExternalCrate(name.unwrap_or(DEFAULT_CRATE))
-        }
-        (PackageKind::Language(_), Some(Some(name))) => Bep092Dispatch::ExternalCrate(name),
+        (_, Some(Some(name))) => Bep092Dispatch::ExternalCrate(name),
+        _ if is_trace || is_ast || is_ai_internal_sanitize => Bep092Dispatch::RuntimeBuiltin,
         _ if reflect_free(&["signature"]) => Bep092Dispatch::RuntimeBuiltin,
         _ if is_reflect
             && matches!(&lf.key, FuncKey::Method { class, name } if {
                 let td = &program.type_def(*class).1;
                 (td.namespace.is_empty()
+                    && !matches!(
+                        (td.name.as_str(), name.as_str()),
+                        ("Class", "_new" | "_extends" | "builder")
+                            | ("Enum", "new")
+                            | ("Interface", "implementation")
+                            | ("Package", "_with_types")
+                    )
                     && (REFLECT_NATIVE_CLASSES.contains(&td.name.as_str())
+                        || td.name.as_str() == "Signature"
                         || (td.name.as_str() == "Package"
                             && (options.runtime_compile_natives
-                                || !matches!(name.as_str(), "_compile" | "_finish")))))
+                                || !matches!(name.as_str(), "_compile" | "_finish" | "_macro_step")))))
                     || (td.namespace.len() == 1
                         && ((td.namespace[0].as_str() == "class" && td.name.as_str() == "Field")
                             || (td.namespace[0].as_str() == "enum" && td.name.as_str() == "Value")))
@@ -615,7 +615,6 @@ fn classify_builtin(
     }
 }
 
-/// Resolved metadata for a reachable BEP-092 `rust function`.
 #[derive(Debug, Clone)]
 pub struct Bep092RustFnSpec {
     pub fid: FuncId,
@@ -623,24 +622,16 @@ pub struct Bep092RustFnSpec {
     pub abi: RustCallAbi,
 }
 
-/// How a call to a reachable builtin function lowers.
 #[derive(Debug)]
 pub enum BuiltinCallee {
-    /// `reflect.call_any`, lowered natively by `lower_reflect_call_any`.
     NativeIntrinsic,
-    /// `reflect._render_cause`, lowered natively to resumable `baml_rt_value_to_string_start`.
     ReflectRenderCause,
-    /// A BEP-092 `rust function` with a C symbol.
+    LogEmit,
     Rust(Bep092RustFnSpec),
-    /// A BEP-092 `rust function` whose key has no C symbol (an impl or
-    /// interface default method); calls are a typed compile error (`NB-71`).
     UnmappedRust,
-    /// Not implemented natively: calls raise through
-    /// `baml_rt_unimplemented_native_stdlib` with this symbol.
     Unimplemented(String),
 }
 
-/// A sorted, deduplicated table with a position lookup.
 #[derive(Debug)]
 pub struct Interned<T> {
     items: Vec<T>,
@@ -654,7 +645,6 @@ impl<T: Clone + Eq + Hash> Interned<T> {
         Self { items, positions }
     }
 
-    /// The position of `key`, which reach registered for whatever asks for it.
     pub fn index<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> usize
     where
         T: Borrow<Q>,
@@ -678,49 +668,28 @@ impl<T> Deref for Interned<T> {
     }
 }
 
-/// Complete deterministic reachability result consumed by `.rodata` emission,
-/// trampoline generation, and parallel Cranelift codegen.
 #[derive(Debug)]
 pub struct ReachableSet {
-    /// All reachable bytecode functions (top-level + flattened lambdas), sorted
-    /// deterministically by [`CompiledFuncKey`].
     pub funcs: Vec<CompiledFuncSpec>,
-    /// Every reachable builtin function, by `FuncId`.
     pub builtins: BTreeMap<FuncId, BuiltinCallee>,
-    /// `true` iff any reachable BEP-092 `rust function` is `//rust:async`.
     pub needs_native_async: bool,
 
-    /// Reachable functions that need a uniform C-ABI `TrampolineFn` wrapper.
     pub trampoline_funcs: Vec<CompiledFuncId>,
-    /// Reachable top-level functions referenced as first-class values
-    /// (`Constant::Function` / `Constant::GenericFunction`), needing static
-    /// `RawFunctionObject` descriptors.
     pub raw_func_values: Vec<FuncId>,
 
-    /// Sorted reachable nominal type definitions (`Class`, `Enum`, `Interface`).
     pub types: Vec<TypeDefId>,
-    /// The reachable `baml.*` declarations lowering refers to by identity.
     pub lang: LangDecls<Reachable>,
-    /// Sorted set of stdlib BEP-092 `rust "<crate>"` crate names referenced by
-    /// reachable stdlib `rust function`s.
     pub needed_rust_crates: BTreeSet<String>,
-    /// Sorted list of all reachable BEP-092 `rust "<crate>"` targets (stdlib and user).
     pub needed_rust_crate_targets: Vec<crate::NeededRustCrate>,
-    /// Compiled runtime hooks per reachable class or enum.
     pub class_hooks: FxHashMap<TypeDefId, Hooks<CompiledFuncId>>,
-    /// Indices into `program.impl_rules` per reachable interface.
     pub interface_rules: BTreeMap<TypeDefId, BTreeSet<usize>>,
 
-    /// Package `$init` functions to run in exact `program.init_order`.
     pub init_funcs: Vec<FuncId>,
 
     /// Static string literals (`SmallStringObject` in `.rodata` for `<= 29`
     /// bytes, `StringObject` via `StaticProgramMetadata::strings` otherwise).
     pub strings: Interned<String>,
-    /// Raw byte blobs in `.rodata` (runtime panic messages and
-    /// `Rvalue::Uint8Array` literals).
     pub raw_bytes: Interned<Vec<u8>>,
-    /// Static [`bex2_heap_types::TypeObject`] keys.
     pub static_types: Interned<TypeKey>,
 }
 
@@ -732,8 +701,6 @@ impl ReachableSet {
             .map(CompiledFuncId::new)
     }
 
-    /// What a value that refers to `fid` points to. For anything but a Rust
-    /// function, direct calls go there too.
     pub fn compiled_func_id(&self, fid: FuncId) -> Option<CompiledFuncId> {
         self.func_id(&CompiledFuncKey::TopLevel(fid))
             .or_else(|| self.func_id(&CompiledFuncKey::RustValue(fid)))
@@ -746,7 +713,6 @@ impl ReachableSet {
         })
     }
 
-    /// Reachable BEP-092 `rust function`s with a C symbol, by `FuncId`.
     pub fn rust_fns(&self) -> impl Iterator<Item = &Bep092RustFnSpec> {
         self.builtins.values().filter_map(|b| match b {
             BuiltinCallee::Rust(spec) => Some(spec),
@@ -754,17 +720,12 @@ impl ReachableSet {
         })
     }
 
-    /// `true` iff any reachable stdlib `rust "<crate>"` function requires an async I/O stdlib crate.
     pub fn needs_io_runtime(&self) -> bool {
         self.needed_rust_crates
             .iter()
             .any(|c| ASYNC_IO_STD_CRATES.contains(&c.as_str()))
     }
 
-    /// Builds a dense `FuncId`-indexed mask (`len == total_funcs`) marking every
-    /// top-level function referenced anywhere in this reachable closure (compiled
-    /// bytecode functions, lambda roots, Rust value wrappers, builtins, `$init`
-    /// functions, raw function values, and structural hasher helpers).
     pub fn active_func_mask(&self, total_funcs: usize) -> Vec<bool> {
         let mut mask = vec![false; total_funcs];
         let mut mark = |fid: FuncId| {
@@ -796,39 +757,65 @@ impl ReachableSet {
     }
 }
 
-/// Options controlling [`analyze_with`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReachOptions {
     /// Keep every impl rule declared by packages in `program.init_order`,
     /// regardless of whether the target type or interface was referenced inside
     /// the new package (required for dynamically loaded packages).
     pub open_world: bool,
-    /// Resolve `reflect.Package._compile` and `reflect.Package._finish` to
-    /// runtime builtins instead of unimplemented stubs.
     pub runtime_compile_natives: bool,
 }
 
-/// Linker symbol name of `reflect.Package._compile`.
 pub const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
 
-/// Whether code reachable from `roots` calls `reflect.Package.compile`.
-pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
-    let reach = analyze_with(
+/// The closure of `program` that has to be in the binary for `roots`, whichever
+/// back end builds it. The machine code and the Rust crates that are linked to it
+/// both come from this one result, so that neither refers to what the other left
+/// out.
+///
+/// A program that reaches `reflect.Package.compile` also keeps what only the code
+/// that it compiles later can use: the language packages, and every method and
+/// interface implementation of the packages that code can depend on.
+pub fn analyze_program(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
+    let reach = analyze_closed(program, roots);
+    if !reach.has_runtime_compile() {
+        return reach;
+    }
+    analyze_with(
+        program,
+        &seed_language_roots(program, roots),
+        ReachOptions {
+            open_world: true,
+            runtime_compile_natives: true,
+        },
+    )
+}
+
+/// The closure of `program` from `roots`, without what only code that it compiles
+/// at run time can use.
+pub fn analyze_closed(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
+    analyze_with(
         program,
         roots,
         ReachOptions {
-            runtime_compile_natives: true,
             open_world: false,
+            runtime_compile_natives: true,
         },
-    );
-    reach.has_runtime_compile()
+    )
 }
 
 impl ReachableSet {
-    /// Whether this reachable set includes `reflect.Package._compile`.
     pub fn has_runtime_compile(&self) -> bool {
         self.rust_fns()
             .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+    }
+
+    /// The user and dependency packages whose Rust the binary needs.
+    pub fn user_rust_packages(&self) -> impl Iterator<Item = PackageIdx> {
+        self.needed_rust_crate_targets
+            .iter()
+            .filter(|target| !target.is_stdlib)
+            .map(|target| target.package)
     }
 }
 
@@ -837,7 +824,7 @@ impl ReachableSet {
 /// binary that reaches `reflect.Package.compile` exposes live stdlib objects
 /// (`PackageObject`, `ClassObject`, `RawFunctionObject`, etc.) to grafted
 /// scions without re-compiling stdlib at runtime.
-pub fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
+fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
     let mut r = roots.clone();
     for pkg in &program.packages {
         if matches!(pkg.kind, PackageKind::Language(_)) {
@@ -864,13 +851,10 @@ pub fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> 
     r
 }
 
-/// Computes the deterministic reachable closure of `program` from `roots`.
 pub fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
     analyze_with(program, roots, ReachOptions::default())
 }
 
-/// Computes the deterministic reachable closure of `program` from `roots`
-/// using explicit [`ReachOptions`].
 pub fn analyze_with(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -882,13 +866,10 @@ pub fn analyze_with(
     // Always include `Unknown` so structural fallback rules and untyped containers have a descriptor.
     state.register_type_key(&TypeKey::Unknown);
 
-    // Unconditionally enqueue all 19 core panic, error, and catch-context classes
-    // whenever `LangPackage::Baml` is present in the linked program.
     for &wk in WellKnownClass::CORE_PANIC_AND_ERROR {
         state.enqueue_types(state.lang.class(wk));
     }
 
-    // 1. Seed from explicit compile roots.
     for &fid in &roots.funcs {
         state.func_value(fid);
     }
@@ -897,7 +878,6 @@ pub fn analyze_with(
         state.globals.push(gid);
     }
 
-    // 2. Seed all `$init` functions in `program.init_order`.
     let mut init_funcs = Vec::new();
     for &pkg_idx in &program.init_order {
         if let Some(init_fn) = program.package(pkg_idx).init_func {
@@ -928,6 +908,10 @@ pub fn analyze_with(
                             state.enqueue_func(fid);
                             state.mark_needs_trampoline_top(fid);
                         }
+                        if let Some(fid) = iface.default_impl_method(m) {
+                            state.enqueue_func(fid);
+                            state.mark_needs_trampoline_top(fid);
+                        }
                     }
                 }
             }
@@ -942,30 +926,18 @@ pub fn analyze_with(
                             state.enqueue_func(fid);
                             state.mark_needs_trampoline_top(fid);
                         }
+                        if let Some(fid) = iface.default_impl_method(m) {
+                            state.enqueue_func(fid);
+                            state.mark_needs_trampoline_top(fid);
+                        }
                     }
                 }
             }
         }
     }
 
-    // 3. Fixed-point reachability traversal.
     state.run_worklist();
 
-    // 3b. If any package had its exports seeded for reflection (`reflect.Package.root()`
-    //     or `reflect.Package.current()`), include its `test_init` (if any) in `init_funcs`
-    //     so `$tests` globals are populated before `testing.registry()` / `Package.globals()`.
-    for &pkg_idx in &program.init_order {
-        if state.seeded_packages.contains(&pkg_idx)
-            && let Some(test_init) = program.package(pkg_idx).test_init
-            && !init_funcs.contains(&test_init)
-        {
-            init_funcs.push(test_init);
-            state.enqueue_func(test_init);
-        }
-    }
-    state.run_worklist();
-
-    // 4. Finalize deterministic sorted tables.
     state.finish(init_funcs)
 }
 
@@ -991,7 +963,6 @@ pub fn encode_call_layout(layout: &baml_type::CallLayout) -> Vec<u8> {
     out
 }
 
-/// Converts a [`TyTemplate`] into its canonical [`TypeKey`].
 pub fn template_to_type_key(ty: &TyTemplate) -> TypeKey {
     let rec = template_to_type_key;
     let entries = |entries: &[(baml_base::Name, TyTemplate)]| {
@@ -1066,8 +1037,6 @@ pub fn template_to_type_key(ty: &TyTemplate) -> TypeKey {
     }
 }
 
-/// Converts a [`RuntimeTy`] into its canonical [`TypeKey`]; type variables
-/// become `Unknown`.
 pub fn runtime_ty_to_type_key(ty: &RuntimeTy) -> TypeKey {
     template_to_type_key(&runtime_to_template(ty, &|_| None))
 }
@@ -1106,9 +1075,6 @@ pub fn interface_req_ty_to_type_key(
     template_to_type_key(&template)
 }
 
-/// Converts a [`RuntimeTy`] into a [`TyTemplate`]. `leaf` decides each type
-/// variable and associated-type projection; where it returns `None`, a type
-/// variable becomes `Unknown` and a projection stays structural.
 fn runtime_to_template(
     ty: &RuntimeTy,
     leaf: &impl Fn(&RuntimeTy) -> Option<TyTemplate>,
@@ -1217,30 +1183,36 @@ pub fn dest_list_elem_template(
     }))
 }
 
-/// The list element templates of `body`'s array-building assignments, which
-/// lowering reads from their destinations.
 fn array_dest_elems<'b>(
     body: &'b MirFunctionBody,
     type_param_names: &'b [String],
 ) -> impl Iterator<Item = TyTemplate> + 'b {
-    body.blocks
+    let literals = body
+        .blocks
         .iter()
         .flat_map(|bb| &bb.statements)
-        .filter_map(move |stmt| match &stmt.kind {
+        .filter_map(|stmt| match &stmt.kind {
             StatementKind::Assign {
                 destination,
                 value:
                     Rvalue::Aggregate {
                         kind: AggregateKind::Array,
                         ..
-                    }
-                    | Rvalue::Heap {
-                        op: InlineHeapOp::Alloc(AllocHeapOp::ArrayFilled),
-                        ..
                     },
-            } => dest_list_elem_template(body, destination, type_param_names),
+            } => Some(destination),
             _ => None,
-        })
+        });
+    let filled = body.blocks.iter().filter_map(|bb| match &bb.terminator {
+        Some(Terminator::HeapCall {
+            op: CallHeapOp::Fallible(FallibleHeapOp::ArrayFilled),
+            destination,
+            ..
+        }) => Some(destination),
+        _ => None,
+    });
+    literals
+        .chain(filled)
+        .filter_map(move |dest| dest_list_elem_template(body, dest, type_param_names))
 }
 
 /// Canonicalizes union members: nested unions and optionals are flattened in
@@ -1277,32 +1249,45 @@ fn normalize_union_keys(members: Vec<TypeKey>) -> TypeKey {
     }
 }
 
-/// Identifies whether `iface_id` is one of the structural hook interfaces
-/// (`FromJson`, `ToJson`, `Equals`, `ToString`).
-pub fn structural_interface_kind(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinHookInterface {
+    FromJson,
+    ToJson,
+    Equals,
+    ToString,
+}
+
+impl BuiltinHookInterface {
+    pub const fn hook_methods(self) -> &'static [&'static str] {
+        match self {
+            Self::FromJson => &["from_json"],
+            Self::ToJson => &["to_json"],
+            Self::Equals => &["eq", "hash"],
+            Self::ToString => &["to_string"],
+        }
+    }
+}
+
+pub fn builtin_hook_interface(
     program: &LinkedMirProgram,
     iface_id: TypeDefId,
-) -> Option<StructuralInterface> {
+) -> Option<BuiltinHookInterface> {
     let (pkg_idx, td) = program.type_def(iface_id);
-    let LocalTypeDecl::Interface(decl) = &td.decl else {
+    if !matches!(td.decl, LocalTypeDecl::Interface(_)) {
         return None;
-    };
-    if let Some((kind, _)) = &decl.structural_default {
-        return Some(*kind);
     }
     if program.package(*pkg_idx).kind != PackageKind::Language(LangPackage::Baml) {
         return None;
     }
-    match td.name.as_str() {
-        "FromJson" => Some(StructuralInterface::FromJson),
-        "ToJson" => Some(StructuralInterface::ToJson),
-        "Equals" => Some(StructuralInterface::Equals),
-        "ToString" => Some(StructuralInterface::ToString),
+    match (td.namespace.as_slice(), td.name.as_str()) {
+        ([], "FromJson") => Some(BuiltinHookInterface::FromJson),
+        ([], "ToJson") => Some(BuiltinHookInterface::ToJson),
+        ([], "ToString") => Some(BuiltinHookInterface::ToString),
+        ([ns], "Equals") if ns.as_str() == "ops" => Some(BuiltinHookInterface::Equals),
         _ => None,
     }
 }
 
-/// A deduplicating work queue: an item is queued the first time it is pushed.
 struct Worklist<T> {
     seen: BTreeSet<T>,
     queue: VecDeque<T>,
@@ -1329,8 +1314,6 @@ impl<T: Ord + Clone> Worklist<T> {
     }
 }
 
-/// O(1) lookup index over `LinkedMirProgram::impl_rules`, avoiding O(T * R)
-/// linear rescans across every visited type, interface, and package.
 struct ImplRuleIndex {
     interfaces: FxHashMap<TypeDefId, Vec<usize>>,
     implementors: FxHashMap<TypeDefId, Vec<usize>>,
@@ -1369,6 +1352,7 @@ impl ImplRuleIndex {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
     options: ReachOptions,
@@ -1381,7 +1365,11 @@ struct ReachState<'a> {
     needs_native_async: bool,
     seeded_panics: bool,
     seeded_reflect_types: bool,
+    seeded_trace_types: bool,
     seeded_packages: FxHashSet<PackageIdx>,
+    /// Code can be compiled at run time, and can use the macros of the packages
+    /// in `seeded_packages`.
+    seeds_macros: bool,
     needed_rust_crates: BTreeSet<String>,
     needed_rust_crate_targets: BTreeSet<crate::NeededRustCrate>,
     seeded_rust_crates: FxHashSet<(PackageIdx, &'a str)>,
@@ -1413,7 +1401,9 @@ impl<'a> ReachState<'a> {
             needs_native_async: false,
             seeded_panics: false,
             seeded_reflect_types: false,
+            seeded_trace_types: false,
             seeded_packages: FxHashSet::default(),
+            seeds_macros: false,
             needed_rust_crates: BTreeSet::new(),
             needed_rust_crate_targets: BTreeSet::new(),
             seeded_rust_crates: FxHashSet::default(),
@@ -1445,6 +1435,7 @@ impl<'a> ReachState<'a> {
             }
             Bep092Dispatch::NativeIntrinsic => BuiltinCallee::NativeIntrinsic,
             Bep092Dispatch::ReflectRenderCause => BuiltinCallee::ReflectRenderCause,
+            Bep092Dispatch::LogEmit => BuiltinCallee::LogEmit,
             Bep092Dispatch::RuntimeBuiltin | Bep092Dispatch::ExternalCrate(_) => {
                 resolve_bep092_rust_fn_spec(program, fid)
                     .map_or(BuiltinCallee::UnmappedRust, BuiltinCallee::Rust)
@@ -1456,9 +1447,9 @@ impl<'a> ReachState<'a> {
                 self.register_raw_bytes(unimplemented_symbol(lf).as_bytes());
                 return;
             }
-            Bep092Dispatch::NativeIntrinsic | Bep092Dispatch::ReflectRenderCause => {
-                // Only a `rust function` declaration's signature is
-                // registered; a `builtin function` one's is not.
+            Bep092Dispatch::NativeIntrinsic
+            | Bep092Dispatch::ReflectRenderCause
+            | Bep092Dispatch::LogEmit => {
                 if rust.is_some() {
                     self.visit_signature(&lf.body);
                 }
@@ -1501,19 +1492,26 @@ impl<'a> ReachState<'a> {
             }
         } else if program.package(*pkg_idx).kind == PackageKind::Language(LangPackage::Reflect) {
             self.seed_reflect_types();
-            if let FuncKey::Method { class, name } = &lf.key
-                && name.as_str() == "root"
-            {
+            if let FuncKey::Method { class, name } = &lf.key {
                 let td = &program.type_def(*class).1;
                 if td.namespace.is_empty() && td.name.as_str() == "Package" {
-                    self.seed_package_exports(program.root_package);
+                    match name.as_str() {
+                        "root" => self.seed_package_exports(program.root_package),
+                        "_compile" => {
+                            self.seeds_macros = true;
+                            for pkg_idx in self.seeded_packages.clone() {
+                                self.seed_macros(pkg_idx);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
+        } else if program.package(*pkg_idx).kind == PackageKind::Language(LangPackage::Trace) {
+            self.seed_trace_types();
         }
     }
 
-    /// Enqueues `fid` as a first-class function value, which needs a
-    /// trampoline and a static `RawFunctionObject`.
     fn func_value(&mut self, fid: FuncId) {
         self.enqueue_func(fid);
         if let MirFunctionKind::Builtin { rust, .. } = &self.program.func(fid).1.body.kind {
@@ -1523,10 +1521,21 @@ impl<'a> ReachState<'a> {
             let key = CompiledFuncKey::RustValue(fid);
             self.funcs.push(key.clone());
             self.needs_trampoline(key);
+            self.function_tags(fid);
         } else {
             self.mark_needs_trampoline_top(fid);
         }
         self.raw_func_values.insert(fid);
+    }
+
+    /// Reaches the tags of `fid`, whose function object is part of the static
+    /// metadata: their classes, and their builder thunks as function values.
+    fn function_tags(&mut self, fid: FuncId) {
+        // A thunk has no tags of its own, so this recurses once at most.
+        for tag in &self.program.func(fid).1.tags {
+            self.types.push(tag.tag_class);
+            self.func_value(tag.thunk);
+        }
     }
 
     fn seed_panics_for_native(&mut self) {
@@ -1559,9 +1568,33 @@ impl<'a> ReachState<'a> {
         }
     }
 
+    fn seed_trace_types(&mut self) {
+        if std::mem::replace(&mut self.seeded_trace_types, true) {
+            return;
+        }
+        for (tid, _, _) in lang_type_defs(self.program, LangPackage::Trace) {
+            self.types.push(tid);
+        }
+    }
+
+    fn seed_macros(&mut self, pkg_idx: PackageIdx) {
+        let program = self.program;
+        for fid in program.package(pkg_idx).func_range.clone().map(FuncId::new) {
+            let body = &program.func(fid).1.body;
+            if body.origin == FunctionOrigin::Macro
+                && matches!(body.kind, MirFunctionKind::Bytecode(_))
+            {
+                self.func_value(fid);
+            }
+        }
+    }
+
     fn seed_package_exports(&mut self, pkg_idx: PackageIdx) {
         if !self.seeded_packages.insert(pkg_idx) {
             return;
+        }
+        if self.seeds_macros {
+            self.seed_macros(pkg_idx);
         }
         self.seed_reflect_types();
         let program = self.program;
@@ -1582,12 +1615,13 @@ impl<'a> ReachState<'a> {
             }
             match &lf.key {
                 FuncKey::Free(_)
-                    if !matches!(lf.body.origin, baml_bcu::mir::FunctionOrigin::Internal) =>
+                    if lf.body.origin.is_exported() && lf.body.origin != FunctionOrigin::Macro =>
                 {
                     self.func_value(fid);
                 }
                 FuncKey::Method { .. }
                 | FuncKey::InterfaceDefault { .. }
+                | FuncKey::DefaultImplMethod { .. }
                 | FuncKey::ImplMethod { .. }
                     if self.options.open_world =>
                 {
@@ -1639,7 +1673,11 @@ impl<'a> ReachState<'a> {
             for tid in pkg.type_def_range.clone().map(TypeDefId::new) {
                 if let LocalTypeDecl::Class(cls) = &program.type_def(tid).1.decl
                     && let Some(rust_cls) = &cls.rust
-                    && rust_cls.crate_name.as_deref().unwrap_or(DEFAULT_CRATE) == crate_name
+                    && rust_cls
+                        .crate_name
+                        .as_deref()
+                        .or_else(|| default_rust_crate(pkg.kind))
+                        == Some(crate_name)
                 {
                     self.types.push(tid);
                 }
@@ -1648,7 +1686,7 @@ impl<'a> ReachState<'a> {
         for fid in pkg.func_range.clone().map(FuncId::new) {
             let lf = &program.func(fid).1;
             if let MirFunctionKind::Builtin { rust: Some(rm), .. } = &lf.body.kind
-                && effective_rust_crate(program, lf, rm).unwrap_or(DEFAULT_CRATE) == crate_name
+                && effective_rust_crate(program, pkg.kind, lf, rm) == Some(crate_name)
             {
                 self.visit_signature(&lf.body);
                 if let FuncKey::Method { class, .. } = &lf.key {
@@ -1706,7 +1744,6 @@ impl<'a> ReachState<'a> {
         }
     }
 
-    /// Registers the parameter, return and throw types of `func`'s signature.
     fn visit_signature(&mut self, func: &MirFunction) {
         if let Some(RuntimeSignature {
             param_types,
@@ -1734,6 +1771,8 @@ impl<'a> ReachState<'a> {
             MirFunctionKind::Bytecode(_)
         ) {
             self.needs_trampoline(CompiledFuncKey::TopLevel(fid));
+            // Dynamic dispatch can make a function value of it too.
+            self.function_tags(fid);
         }
     }
 
@@ -1749,8 +1788,6 @@ impl<'a> ReachState<'a> {
         }
     }
 
-    /// Registers `key` and, recursively, its components, enqueueing every
-    /// nominal type it names.
     fn register_type_key(&mut self, key: &TypeKey) {
         if !self.static_types.insert(key.clone()) {
             return;
@@ -1899,9 +1936,6 @@ impl<'a> ReachState<'a> {
                 return;
             }
         }
-        // Impl rules apply once their interface and nominal implementor, if
-        // any, are both reachable. Consult the O(1) index for rules mentioning
-        // `tid` as interface or nominal implementor.
         for &idx in self.impl_rules.for_interface(tid) {
             let (_, rule) = &program.impl_rules[idx];
             let implementor = match &rule.for_ty_pattern {
@@ -1934,15 +1968,18 @@ impl<'a> ReachState<'a> {
         let LocalTypeDecl::Interface(iface) = &self.program.type_def(iface_id).1.decl else {
             return;
         };
-        if let Some(m) = iface.methods.iter().find(|m| m.name.as_str() == method)
-            && let Some(fid) = iface.method_default(m)
-        {
-            self.enqueue_func(fid);
-            self.mark_needs_trampoline_top(fid);
+        if let Some(m) = iface.methods.iter().find(|m| m.name.as_str() == method) {
+            if let Some(fid) = iface.method_default(m) {
+                self.enqueue_func(fid);
+                self.mark_needs_trampoline_top(fid);
+            }
+            if let Some(fid) = iface.default_impl_method(m) {
+                self.enqueue_func(fid);
+                self.mark_needs_trampoline_top(fid);
+            }
         }
     }
 
-    /// Records virtual calls of `methods` through the `baml.*` interface `ty`.
     fn call_named_iface(&mut self, ty: NamedType, methods: &[&str]) {
         if let Some(tid) = self.lang.named(ty) {
             for method in methods {
@@ -1951,8 +1988,6 @@ impl<'a> ReachState<'a> {
         }
     }
 
-    /// The hasher calls of a structural hash: through `Hasher`, with a fresh
-    /// `DefaultHasher`.
     fn use_default_hasher(&mut self, hasher_fns: &[usize]) {
         self.enqueue_types(self.lang.well_known(WellKnownType::DefaultHasher));
         for &i in hasher_fns {
@@ -1990,7 +2025,7 @@ impl<'a> ReachState<'a> {
         // structural behavior.
         for &rule_idx in self.impl_rules.for_implementor(tid) {
             let (_, rule) = &program.impl_rules[rule_idx];
-            let Some(kind) = structural_interface_kind(program, rule.interface) else {
+            let Some(kind) = builtin_hook_interface(program, rule.interface) else {
                 continue;
             };
             let applies_unconditionally = rule.interface_args.is_empty()
@@ -2002,7 +2037,7 @@ impl<'a> ReachState<'a> {
                     ),
                     _ => false,
                 };
-            for &(method_name, _) in kind.native_methods() {
+            for &method_name in kind.hook_methods() {
                 let Some(&(_, fid)) = rule.methods.iter().find(|(n, _)| n.as_str() == method_name)
                 else {
                     continue;
@@ -2012,19 +2047,19 @@ impl<'a> ReachState<'a> {
                     // `FromJson` impls in `CLASS_HOOK_FROM_JSON`: `json.rs`'s
                     // `decode_class` already decodes fields structurally with
                     // full `child_type_args` (`NB-46`).
-                    (StructuralInterface::FromJson, _)
+                    (BuiltinHookInterface::FromJson, _)
                         if program.func(fid).1.body.origin.is_auto_derived() =>
                     {
                         continue;
                     }
-                    (StructuralInterface::FromJson, _) => HookKind::FromJson,
-                    (StructuralInterface::ToJson, _) => HookKind::ToJson,
-                    (StructuralInterface::Equals, "eq") => HookKind::Eq,
-                    (StructuralInterface::Equals, "hash") => {
+                    (BuiltinHookInterface::FromJson, _) => HookKind::FromJson,
+                    (BuiltinHookInterface::ToJson, _) => HookKind::ToJson,
+                    (BuiltinHookInterface::Equals, "eq") => HookKind::Eq,
+                    (BuiltinHookInterface::Equals, "hash") => {
                         self.use_default_hasher(&[HASHER_NEW, HASHER_FINISH]);
                         HookKind::Hash
                     }
-                    (StructuralInterface::ToString, _) => HookKind::ToString,
+                    (BuiltinHookInterface::ToString, _) => HookKind::ToString,
                     _ => continue,
                 };
                 // `FromJson` is static (there is no `self` instance carrying
@@ -2092,7 +2127,6 @@ impl<'a> ReachState<'a> {
         }
     }
 
-    /// Registers the declarations the lowering of a heap op loads or names.
     fn visit_heap_op(&mut self, lowering: Lowering) {
         let (args, hint) = match lowering {
             Lowering::Rt { args, hint, .. } => (args, hint),
@@ -2328,10 +2362,8 @@ impl<'a> ReachState<'a> {
     }
 }
 
-/// Registers everything a compiled body, or an impl rule, refers to.
 struct Refs<'s, 'a> {
     st: &'s mut ReachState<'a>,
-    /// The root and lambda path of the walked body; `None` for an impl rule.
     func: Option<(FuncId, &'s [usize])>,
 }
 
@@ -2386,8 +2418,6 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
         CONTINUE
     }
 
-    /// A body registers an interface's type arguments only where it calls
-    /// through the interface.
     fn visit_template_interface(&mut self, iface: &'m TyTemplateInterface) -> Flow {
         self.st.types.push(iface.name);
         CONTINUE
@@ -2406,7 +2436,6 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
             Constant::String(s) => {
                 self.st.strings.insert(s.clone());
             }
-            // Lowering reads a bigint that does not fit `i64` from its LE bytes.
             Constant::Bigint(n) if i64::try_from(n).is_err() => {
                 self.st.register_raw_bytes(&n.to_signed_bytes_le());
             }
@@ -2438,8 +2467,8 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
             | Rvalue::MakeVirtualFunction { iface, method, .. } => self.call_iface(iface, method),
             Rvalue::LoadType { template, .. } => return self.visit_template(template),
             Rvalue::Uint8Array(bytes) => self.st.register_raw_bytes(bytes),
-            Rvalue::CurrentPackage => {
-                let pkg_idx = self.st.program.func(self.func().0).0;
+            Rvalue::PackageConst(slot) => {
+                let pkg_idx = PackageIdx::new(slot.0);
                 self.st.seed_package_exports(pkg_idx);
             }
             Rvalue::Heap { op, .. } => self.st.visit_heap_op(op.lowering()),
@@ -2449,7 +2478,6 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
     }
 
     fn visit_terminator(&mut self, term: &'m Terminator) -> Flow {
-        // A direct callee is called, not used as a function value.
         if let (
             Some(fid),
             Terminator::Call {
@@ -2489,8 +2517,6 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
                 self.st.enqueue_types(self.st.lang.named(NamedType::Plan));
             }
             Terminator::HeapCall { op, .. } => self.st.visit_heap_op(op.lowering()),
-            // `arm_names` are debug labels: only the key of an executable arm
-            // makes its class reachable.
             Terminator::Switch {
                 discriminant, arms, ..
             } => {
@@ -2517,8 +2543,6 @@ impl Refs<'_, '_> {
     }
 }
 
-/// `(type_arity, required_incoming_type_args, body_required_type_args)` of a
-/// body, from the frame slots its signature, `BindType`s and templates use.
 fn type_slots(func: &MirFunction, body: &MirFunctionBody) -> (usize, usize, u16) {
     struct SlotRefs(Vec<usize>);
     impl<'m> MirVisitor<'m> for SlotRefs {
@@ -2565,9 +2589,6 @@ fn type_slots(func: &MirFunction, body: &MirFunctionBody) -> (usize, usize, u16)
     (type_arity, required_incoming, body_required)
 }
 
-/// Strictly matches a scalar `(TyTemplate, RuntimeTy)` pair to an unboxed
-/// call-boundary ABI; all unions, optionals, literals, generics, and heap
-/// types stay `CallValAbi::Boxed`.
 fn strict_scalar_call_abi(tmpl: &TyTemplate, local_ty: &RuntimeTy) -> CallValAbi {
     match (tmpl, local_ty) {
         (TyTemplate::Int, RuntimeTy::Int) => CallValAbi::Int,
@@ -2577,9 +2598,6 @@ fn strict_scalar_call_abi(tmpl: &TyTemplate, local_ty: &RuntimeTy) -> CallValAbi
     }
 }
 
-/// Computes conservative initial `(param_abis, ret_abi)` for a single bytecode
-/// function. Any defaulted, potentially-omitted, non-scalar, or class-hook
-/// parameter stays `CallValAbi::Boxed`. Parameter `i` lives in `locals[1 + i]`.
 fn initial_call_abi(
     func: &MirFunction,
     body: &MirFunctionBody,
@@ -2618,7 +2636,6 @@ fn initial_call_abi(
     (param_abis, ret_abi)
 }
 
-/// Finds whether a body can throw by itself, collecting its direct callees.
 struct LocalThrows<'r> {
     keys: &'r [CompiledFuncKey],
     builtins: &'r BTreeMap<FuncId, BuiltinCallee>,
@@ -2626,16 +2643,6 @@ struct LocalThrows<'r> {
 }
 
 impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
-    /// A dropped place is not read.
-    fn visit_place(&mut self, place: &'m Place, use_: PlaceUse) -> ControlFlow<()> {
-        if use_ == PlaceUse::Drop {
-            ControlFlow::Continue(())
-        } else {
-            self.super_place(place, use_)
-        }
-    }
-
-    /// An index can be out of bounds.
     fn visit_local(&mut self, _local: &Local, use_: LocalUse) -> ControlFlow<()> {
         if use_ == LocalUse::Index {
             ControlFlow::Break(())
@@ -2645,14 +2652,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
     }
 
     fn visit_statement_kind(&mut self, kind: &'m StatementKind) -> ControlFlow<()> {
-        if matches!(
-            kind,
-            StatementKind::VirtualFieldStore { .. }
-                | StatementKind::Intrinsic {
-                    op: IntrinsicOp::Log(_),
-                    ..
-                }
-        ) {
+        if matches!(kind, StatementKind::VirtualFieldStore { .. }) {
             return ControlFlow::Break(());
         }
         self.super_statement_kind(kind)
@@ -2665,15 +2665,9 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
             | Rvalue::SatisfiesBound { .. }
             | Rvalue::MakeVirtualBoundMethod { .. }
             | Rvalue::MakeVirtualFunction { .. }
-            | Rvalue::CurrentPackage => true,
+            | Rvalue::PackageConst(_) => true,
             Rvalue::Heap { op, .. } => op.may_throw(),
-            Rvalue::BinaryOp { op, kind, .. } => matches!(
-                (kind, op),
-                (
-                    OperandKind::Int | OperandKind::Bigint,
-                    BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr,
-                )
-            ),
+            Rvalue::BinaryOp { op, kind, .. } => op.can_trap(*kind),
             _ => false,
         };
         if throws {
@@ -2755,7 +2749,6 @@ fn compute_can_throw(
         }
     }
 }
-/// Renders a human-readable display name for a [`FuncKey`] inside `program`.
 pub fn format_func_display_name(
     program: &LinkedMirProgram,
     pkg_idx: baml_mir_linker::PackageIdx,
@@ -2776,6 +2769,10 @@ pub fn format_func_display_name(
         | FuncKey::InterfaceDefault {
             interface: owner,
             name,
+        }
+        | FuncKey::DefaultImplMethod {
+            interface: owner,
+            name,
         } => format!("{}.{name}", program.type_def(*owner).1.name),
         FuncKey::ImplMethod { impl_key, name, .. } => {
             let (_, td) = program.type_def(impl_key.interface);
@@ -2786,7 +2783,6 @@ pub fn format_func_display_name(
             format!("{pkg_name}.$global_init.{}", lg.name)
         }
         FuncKey::PackageInit => format!("{pkg_name}.$init"),
-        FuncKey::TestInit => format!("{pkg_name}.$test_init"),
         FuncKey::TagThunk {
             owner,
             member,
@@ -2798,24 +2794,23 @@ pub fn format_func_display_name(
                 None => format!("{owner_name}.$tag_{index}"),
             }
         }
+        FuncKey::FunctionTagThunk { function, index } => format!(
+            "{}.$tag_{index}",
+            format_func_display_name(program, pkg_idx, function)
+        ),
     }
 }
 
 /// Returns `true` iff [`format_func_display_name`] already prefixes the
-/// returned display name with `{pkg_name}.` (synthetic package/global/test
+/// returned display name with `{pkg_name}.` (synthetic package/global
 /// initializer keys). User functions in a namespace whose leading segment
 /// happens to equal `pkg_name` (e.g. `namespace app { function foo() }` inside
 /// package `app`) return `false` so their package prefix is preserved.
 #[inline]
 pub const fn func_display_name_includes_pkg(key: &FuncKey) -> bool {
-    matches!(
-        key,
-        FuncKey::GlobalInit(_) | FuncKey::PackageInit | FuncKey::TestInit
-    )
+    matches!(key, FuncKey::GlobalInit(_) | FuncKey::PackageInit)
 }
 
-/// Formats the human-readable package-qualified BAML function name
-/// (e.g. `app::apple`, `app::$init`, `app::app::foo`, `baml_mir_linker::MirLinker::link`).
 pub fn format_baml_fn_qualified_name(
     pkg_name: &str,
     display_name: &str,
@@ -2881,8 +2876,6 @@ pub fn format_baml_fn_symbol(
     }
 }
 
-/// Resolves the BEP-092 C symbol name and calling convention of a `rust
-/// function` with a C symbol; `None` when its key has no C symbol.
 fn resolve_bep092_rust_fn_spec(
     program: &LinkedMirProgram,
     fid: FuncId,
@@ -2943,10 +2936,7 @@ mod tests {
     use baml_bcu::{
         BcuMeta, LocalClassDecl, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalTypeDef,
         PackageInterface,
-        mir::{
-            BasicBlock, BlockId, BuiltinKind, FunctionOrigin, LocalDecl, RuntimeSignature,
-            RustFnMeta,
-        },
+        mir::{BasicBlock, BlockId, BuiltinKind, LocalDecl, RuntimeSignature, RustFnMeta},
     };
     use baml_mir_linker::{LinkedPackage, PackageIdx};
     use baml_type::{CallLayout, ClassCrossing, WireName, wire::Digest};
@@ -2995,8 +2985,6 @@ mod tests {
             locals: vec![LocalDecl {
                 name: None,
                 ty: local_ty,
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -3012,6 +3000,7 @@ mod tests {
                 None,
                 FunctionOrigin::UserDefined,
             ),
+            tags: Vec::new(),
         }
     }
 
@@ -3036,6 +3025,7 @@ mod tests {
                 signature,
                 origin,
             ),
+            tags: Vec::new(),
         }
     }
 
@@ -3061,10 +3051,7 @@ mod tests {
             name: Name::new(name),
             decl: LocalTypeDecl::Class(LocalClassDecl {
                 fields: Vec::new(),
-                description: None,
-                alias: None,
                 docstring: None,
-                stream_done: false,
                 redact: false,
                 is_panic: false,
                 declared_crossing: ClassCrossing::Fields,
@@ -3095,20 +3082,19 @@ mod tests {
             rust_digest: Default::default(),
             claimed_version: None,
             meta_digest: Digest::default(),
-            module_digest: Digest::default(),
             meta: BcuMeta {
                 claimed: ClaimedIdentity::default(),
                 compiler_version: String::new(),
                 dependencies: baml_type::wire::Dependencies::default(),
                 rows: PackageInterface::default(),
+                inline_mir: baml_bcu::InlineMirSection::default(),
+                quote_files: Vec::new(),
             },
             file_range: 0..0,
             type_def_range,
             global_range: 0..0,
             func_range,
-            global_init_order: Vec::new(),
             init_func: None,
-            test_init: None,
         }
     }
 
@@ -3127,13 +3113,12 @@ mod tests {
             funcs,
             impl_rules: Vec::new(),
             well_known_types: Vec::new(),
+            has_stub_packages: false,
         }
     }
 
     #[test]
     fn normalize_union_keys_flattens_optional_of_union_and_nested_unions() {
-        // `(int | string)?` represented as `Optional(Union([Int, String]))` must
-        // flatten to `Union([Int, String, Null])` (never nested `Union([Union(..), Null])`).
         let opt_union =
             normalize_union_keys(vec![TypeKey::Optional(Box::new(TypeKey::Union(vec![
                 TypeKey::Int,
@@ -3144,14 +3129,12 @@ mod tests {
             TypeKey::Union(vec![TypeKey::Int, TypeKey::String, TypeKey::Null])
         );
 
-        // `(int | string) | null` produces the exact same canonical key.
         let union_with_null = normalize_union_keys(vec![
             TypeKey::Union(vec![TypeKey::Int, TypeKey::String]),
             TypeKey::Null,
         ]);
         assert_eq!(union_with_null, opt_union);
 
-        // Deeply nested `((int | string)? | (bool | int)?) | string` flattens and deduplicates.
         let nested = normalize_union_keys(vec![
             TypeKey::Optional(Box::new(TypeKey::Union(vec![
                 TypeKey::Int,
@@ -3172,7 +3155,6 @@ mod tests {
             ])
         );
 
-        // Single non-null member with null stays `Optional(T)`.
         let single_opt = normalize_union_keys(vec![TypeKey::Optional(Box::new(
             TypeKey::Optional(Box::new(TypeKey::Int)),
         ))]);
@@ -3218,7 +3200,6 @@ mod tests {
                             2,
                             Some("reflect.call_any"),
                             rust_meta,
-                            // A return type nothing else in the program names.
                             Some(RuntimeSignature {
                                 return_type: TyTemplate::Bigint,
                                 display_return_type: String::new(),
@@ -3231,8 +3212,6 @@ mod tests {
             )
         };
 
-        // `reflect.call_any` declared as `rust function` (MirFunctionKind::Builtin { rust: Some(..) })
-        // and with `rust: None` metadata is never unimplemented.
         let call_any = FuncId::new(1);
         for rust_meta in [
             Some(RustFnMeta {
@@ -3269,24 +3248,80 @@ mod tests {
     }
 
     #[test]
+    fn macros_are_kept_only_for_code_that_is_compiled_at_run_time() {
+        let user = PackageIdx::new(0);
+        let reflect = PackageIdx::new(1);
+        let package_method = |name: &str| {
+            let rust = Some(RustFnMeta {
+                crate_name: None,
+                directives: RustDirectives::default(),
+            });
+            let signature = Some(test_int_sig(&[]));
+            let mut func =
+                test_builtin_func(name, 0, None, rust, signature, FunctionOrigin::Builtin);
+            func.key = FuncKey::Method {
+                class: TypeDefId::new(0),
+                name: Name::new(name),
+            };
+            (reflect, func)
+        };
+        let calls = |name: &str, callee: u32| {
+            let func = test_caller_func(name, FuncId::new(callee), RuntimeTy::Int);
+            (user, func)
+        };
+        let mut made = calls("made", 3);
+        made.1.body.origin = FunctionOrigin::Macro;
+        let program = test_program(
+            vec![
+                test_pkg(0, "user", PackageKind::Ordinary, 0..0, 0..3),
+                test_pkg(
+                    1,
+                    "reflect",
+                    PackageKind::Language(LangPackage::Reflect),
+                    0..1,
+                    3..5,
+                ),
+            ],
+            vec![(reflect, test_empty_class("Package"))],
+            vec![
+                calls("lists", 3),
+                calls("compiles", 4),
+                made,
+                package_method("root"),
+                package_method("_compile"),
+            ],
+        );
+        let has_macro = |funcs: &[u32], runtime_compile_natives: bool| {
+            let roots = CompileRoots {
+                funcs: funcs.iter().copied().map(FuncId::new).collect(),
+                ..CompileRoots::default()
+            };
+            let options = ReachOptions {
+                open_world: false,
+                runtime_compile_natives,
+            };
+            let reach = analyze_with(&program, &roots, options);
+            reach.raw_func_values.contains(&FuncId::new(2))
+        };
+        assert!(has_macro(&[0, 1], true));
+        assert!(has_macro(&[1, 0], true));
+        assert!(!has_macro(&[0, 1], false));
+    }
+
+    #[test]
     fn user_rust_crate_targets_guard_io_runtime_and_seed_local_types() {
-        // User package declaring a `rust "std_fs"` function (same name as a stdlib IO
-        // crate!) plus an unreferenced local Class and Enum.
         let local_enum = LocalTypeDef {
             namespace: Vec::new(),
             name: Name::new("LocalStatus"),
             decl: LocalTypeDecl::Enum(LocalEnumDecl {
                 variants: vec![LocalEnumVariant {
                     name: Name::new("Ok"),
-                    description: None,
                     alias: None,
                     docstring: None,
                     skip: false,
                     json_rename: None,
                     tags: Vec::new(),
                 }],
-                description: None,
-                alias: None,
                 docstring: None,
                 tags: Vec::new(),
             }),
@@ -3320,8 +3355,6 @@ mod tests {
             ],
         );
 
-        // Compile only `entry` (not `roots.types`) to prove `seed_rust_crate_types`
-        // seeds both `LocalModel` and `LocalStatus`.
         let roots = CompileRoots {
             funcs: vec![FuncId::new(0)],
             types: Vec::new(),
@@ -3386,7 +3419,6 @@ mod tests {
             format_baml_fn_symbol(5, "", "app", "app", false),
             "__baml_fn_5__app__app"
         );
-        // Relative namespace matching package name must keep package prefix.
         assert_eq!(
             format_baml_fn_symbol(6, "", "app", "app.foo", false),
             "__baml_fn_6__app__app__foo"
@@ -3432,6 +3464,156 @@ mod tests {
         assert_eq!(
             reach.active_func_mask(program.funcs.len()),
             vec![true, true, false]
+        );
+    }
+
+    #[test]
+    fn single_crate_lang_package_defaults_bare_rust_items_to_std_crate() {
+        let mut parse_cache = test_empty_class("_ParseCache");
+        if let LocalTypeDecl::Class(cls) = &mut parse_cache.decl {
+            cls.rust = Some(baml_bcu::RustClassMeta { crate_name: None });
+        }
+
+        let bare_rust = || {
+            Some(RustFnMeta {
+                crate_name: None,
+                directives: RustDirectives::NONE,
+            })
+        };
+        let mut method_fn = test_builtin_func(
+            "_parse_final",
+            1,
+            Some("sap._ParseCache._parse_final"),
+            bare_rust(),
+            Some(test_int_sig(&[])),
+            FunctionOrigin::Builtin,
+        );
+        method_fn.key = FuncKey::Method {
+            class: TypeDefId::new(0),
+            name: Name::new("_parse_final"),
+        };
+
+        let program = test_program(
+            vec![
+                test_pkg(0, "app", PackageKind::Ordinary, 0..0, 0..1),
+                test_pkg(
+                    1,
+                    "sap",
+                    PackageKind::Language(LangPackage::Sap),
+                    0..1,
+                    1..4,
+                ),
+                test_pkg(
+                    2,
+                    "baml",
+                    PackageKind::Language(LangPackage::Baml),
+                    1..1,
+                    4..5,
+                ),
+                test_pkg(
+                    3,
+                    "trace",
+                    PackageKind::Language(LangPackage::Trace),
+                    1..1,
+                    5..6,
+                ),
+            ],
+            vec![(PackageIdx::new(1), parse_cache)],
+            vec![
+                (
+                    PackageIdx::new(0),
+                    test_caller_func("main", FuncId::new(1), RuntimeTy::Int),
+                ),
+                (
+                    PackageIdx::new(1),
+                    test_builtin_func(
+                        "coerce",
+                        0,
+                        Some("sap.coerce"),
+                        bare_rust(),
+                        Some(test_int_sig(&[])),
+                        FunctionOrigin::Builtin,
+                    ),
+                ),
+                (PackageIdx::new(1), method_fn),
+                (
+                    PackageIdx::new(1),
+                    test_builtin_func(
+                        "_rt_only",
+                        0,
+                        Some("sap._rt_only"),
+                        Some(RustFnMeta {
+                            crate_name: Some(Name::new("baml_runtime")),
+                            directives: RustDirectives::NONE,
+                        }),
+                        Some(test_int_sig(&[])),
+                        FunctionOrigin::Builtin,
+                    ),
+                ),
+                (
+                    PackageIdx::new(2),
+                    test_builtin_func(
+                        "untagged",
+                        0,
+                        Some("baml.untagged"),
+                        bare_rust(),
+                        Some(test_int_sig(&[])),
+                        FunctionOrigin::Builtin,
+                    ),
+                ),
+                (
+                    PackageIdx::new(3),
+                    test_builtin_func(
+                        "current_span_id",
+                        0,
+                        Some("trace.current_span_id"),
+                        bare_rust(),
+                        Some(test_int_sig(&[])),
+                        FunctionOrigin::Builtin,
+                    ),
+                ),
+            ],
+        );
+
+        assert_eq!(
+            classify_builtin(&program, FuncId::new(1), ReachOptions::default()),
+            Bep092Dispatch::ExternalCrate("std_sap")
+        );
+        assert_eq!(
+            classify_builtin(&program, FuncId::new(2), ReachOptions::default()),
+            Bep092Dispatch::ExternalCrate("std_sap")
+        );
+        assert_eq!(
+            classify_builtin(&program, FuncId::new(3), ReachOptions::default()),
+            Bep092Dispatch::NotBep092
+        );
+        assert_eq!(
+            classify_builtin(&program, FuncId::new(4), ReachOptions::default()),
+            Bep092Dispatch::NotBep092
+        );
+        assert_eq!(
+            classify_builtin(&program, FuncId::new(5), ReachOptions::default()),
+            Bep092Dispatch::RuntimeBuiltin
+        );
+
+        let roots = CompileRoots {
+            funcs: vec![FuncId::new(0)],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        let reach = analyze(&program, &roots);
+        assert!(reach.needed_rust_crates.contains("std_sap"));
+        assert_eq!(
+            reach.needed_rust_crate_targets,
+            vec![crate::NeededRustCrate {
+                is_stdlib: true,
+                package: PackageIdx(1),
+                crate_name: "std_sap".to_string(),
+            }]
+        );
+        assert!(
+            reach.types.contains(&TypeDefId::new(0)),
+            "calling a bare `rust function` in `sap` must seed `sap._ParseCache`"
         );
     }
 }

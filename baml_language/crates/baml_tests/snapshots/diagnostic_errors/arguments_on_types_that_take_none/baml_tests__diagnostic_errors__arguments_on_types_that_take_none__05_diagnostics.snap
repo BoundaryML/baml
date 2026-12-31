@@ -1,0 +1,115 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × type `Color` expects 0 type argument(s), got 1
+    ╭─[main.baml:17:18]
+ 17 │ type EnumAlias = Color<int>
+    ·                  ──────────
+    ╰────
+
+  [type] E0001
+
+  × type `Color` expects 0 type argument(s), got 1
+    ╭─[main.baml:20:12]
+ 20 │     color: Color<int>
+    ·            ──────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:21:12]
+ 21 │     plain: Plain<Item = int>
+    ·            ─────────────────
+    ╰────
+
+  [type] E0001
+
+  × type `T` expects 0 type argument(s), got 1
+    ╭─[main.baml:22:12]
+ 22 │     value: T<int>
+    ·            ──────
+    ╰────
+
+  [type] E0001
+
+  × type `Color` expects 0 type argument(s), got 1
+    ╭─[main.baml:25:27]
+ 25 │ function enum_argument(c: Color<int>) -> null { null }
+    ·                           ──────────
+    ╰────
+
+  [type] E0001
+
+  × type `Color` expects 0 type argument(s), got 2
+    ╭─[main.baml:27:28]
+ 27 │ function enum_arguments(c: Color<int, string>[]) -> null { null }
+    ·                            ──────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:29:22]
+ 29 │ function enum_pin(c: Color<Item = int>) -> null { null }
+    ·                      ─────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:31:23]
+ 31 │ function class_pin(p: Plain<Item = int>) -> null { null }
+    ·                       ─────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:33:31]
+ 33 │ function generic_class_pin(b: Box<int, Item = int>) -> null { null }
+    ·                               ────────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:35:24]
+ 35 │ function nested(b: Box<Plain<Item = int>>) -> null { null }
+    ·                        ─────────────────
+    ╰────
+
+  [type] E0001
+
+  × type `T` expects 0 type argument(s), got 1
+    ╭─[main.baml:37:35]
+ 37 │ function parameter_argument<T>(t: T<int>) -> null { null }
+    ·                                   ──────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:39:30]
+ 39 │ function parameter_pin<T>(t: T<Item = int>) -> null { null }
+    ·                              ─────────────
+    ╰────
+
+  [type] E0001
+
+  × type `Color` expects 0 type argument(s), got 1
+    ╭─[main.baml:42:12]
+ 42 │     let c: Color<int> = Color.Red
+    ·            ──────────
+    ╰────
+
+  [type] E0001
+
+  × type `T` expects 0 type argument(s), got 1
+    ╭─[main.baml:43:15]
+ 43 │     let same: T<int> = t
+    ·               ──────
+    ╰────

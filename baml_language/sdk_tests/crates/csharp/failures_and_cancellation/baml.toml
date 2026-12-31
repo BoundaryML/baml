@@ -1,7 +1,0 @@
-[package]
-name = "csharp_failures_and_cancellation"
-
-[bridge.csharp]
-language = "csharp"
-destination = "."
-naming_convention = "language"

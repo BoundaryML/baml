@@ -244,23 +244,6 @@ source: crates/baml_tests/src/generated_tests.rs
     ·          ─────────────
     ╰────
 
-  [type] E0001
-
-  × cannot interpolate a value of type `null`; to run the expression without rendering it, end it with `;`
-    ╭─[interpolation.baml:49:13]
- 49 │   prompt: `${ nothing() }Answer: ${question}`
-    ·             ─────────────
-    ╰────
-
-  [type] E0001
-
-  × mismatched types
-    ╭─[interpolation.baml:60:30]
- 60 │   prompt: `${ if (verbose) { "Explain in detail. " } }Answer: ${question}`
-    ·                              ──────────┬──────────
-    ·                                        ╰── an `if` without `else` evaluates to `null`, so its branch cannot produce `"Explain in detail. "`; add an `else` branch, or end this with `;` to discard the value
-    ╰────
-
   [type] E0029
 
   × missing value

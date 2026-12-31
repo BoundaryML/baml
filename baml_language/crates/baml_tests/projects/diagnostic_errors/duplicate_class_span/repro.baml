@@ -1,9 +1,9 @@
 class A {
-  field string
+  field: string
 }
 
 class A {
-  field string
+  field: string
 }
 
 type A = int

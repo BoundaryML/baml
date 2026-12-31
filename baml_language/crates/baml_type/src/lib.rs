@@ -23,16 +23,10 @@
 //!      ↑              ↑
 //!      `ConcreteRealizedTy`
 //! ```
-//!
-//! `CodegenTy` reaches `RuntimeTy` through [`CodegenTy::to_runtime`], which gives
-//! an associated-type projection as `unknown`.
 
 use std::fmt;
 
-// Re-export core baml_base types so downstream crates can depend on baml_type
-// instead of baml_base directly.
-pub use baml_base::qualified_name;
-pub use baml_base::{ConcreteMediaKind, Literal, MediaKind, Name, Span};
+pub use baml_base::{ConcreteMediaKind, Literal, MediaKind, Name, Span, qualified_name};
 use borsh::{BorshDeserialize, BorshSerialize};
 
 pub mod accepts_null;
@@ -43,7 +37,7 @@ mod crossing;
 #[cfg(feature = "salsa")]
 pub mod decl_cycles;
 mod declaration_name;
-mod defs;
+pub mod dynamic_compile;
 mod family;
 mod head;
 pub mod int;
@@ -59,23 +53,18 @@ mod primitive;
 mod realized_ty;
 pub mod refs;
 mod runtime_ty;
-pub mod simplify_sap;
-mod structural_interface;
 pub mod template;
 #[cfg(all(test, feature = "salsa"))]
 pub(crate) mod test_roots;
-pub mod throw_facts;
 pub mod type_kind;
 pub mod typetag;
 #[cfg(feature = "salsa")]
 pub mod unify;
 pub mod user_facing;
 pub mod wire;
-mod wire_head;
 pub use call_layout::{CallLayout, LayoutMismatch};
 pub use crossing::{BoundaryClass, ClassCrossing};
 pub use declaration_name::DeclarationName;
-pub use defs::*;
 pub use family::*;
 pub use head::{Head, TaggedTypeName};
 pub use int::IntShiftError;
@@ -84,9 +73,7 @@ pub use param::*;
 pub use primitive::*;
 pub use refs::{Boxed, CloneRef, ReadRef, RefLike, SameRepr};
 pub use runtime_ty::*;
-pub use structural_interface::StructuralInterface;
 pub use template::SubstituteError;
-pub use wire_head::{WireHead, WireTy};
 
 /// Upper bound on the bit-length of a `bigint` value we are willing to
 /// materialize at runtime. ~268 million bits ≈ 80 million decimal digits ≈ 32
@@ -94,10 +81,8 @@ pub use wire_head::{WireHead, WireTy};
 /// `baml.panics.AllocFailure` instead of either succeeding (and starving the
 /// rest of the runtime) or aborting the process outright.
 ///
-/// Shared by the VM's allocation guard (`bex_vm::package_baml::bigint`),
-/// the FFI decoder's pre-allocation cap
-/// (`bridge_ctypes::value_decode::MAX_BIGINT_HEX_LEN`), and TIR's
-/// constant-folding refusal threshold.
+/// Shared by the runtime's allocation guard and TIR's constant-folding
+/// refusal threshold.
 pub const MAX_BIGINT_BITS: u64 = 1 << 28;
 
 /// Permissive upper bound on the number of base-ten digits a `bigint` may
@@ -111,8 +96,6 @@ pub const MAX_BIGINT_BITS: u64 = 1 << 28;
 #[allow(clippy::cast_possible_truncation)] // MAX_BIGINT_BITS is 2^28; fits in usize on 32/64-bit
 pub const MAX_BIGINT_DECIMAL_DIGITS: usize = (MAX_BIGINT_BITS / 3 + 2) as usize;
 
-/// The wire's qualified name: a declaration by the spelling an artifact gives
-/// its package ([`Package`]). The compiler's counterpart is `DeclName`.
 pub type TypeName = QualifiedTypeName<Package>;
 
 /// Freshness flag for literal types.
@@ -133,7 +116,6 @@ pub enum Freshness {
     Regular,
 }
 
-/// Whether a [`FunctionParamTy`] is required or optional (has a default value).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize,
 )]
@@ -142,19 +124,11 @@ pub enum FunctionParamMode {
     Optional,
 }
 
-/// What kind of builtin a function is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum BuiltinKind {
-    /// VM instruction — fast, synchronous, no I/O.
     Vm,
-    /// I/O operation — may be async, may fail with I/O errors.
     Io,
-    /// Compiler intrinsic — lowered to `StatementKind::Intrinsic` in MIR,
-    /// not compiled as a callable function.
     Intrinsic,
-    /// `baml.spawn.__spawn` — lowered to a `Terminator::Spawn` suspend point,
-    /// not a normal call. The single argument is the `baml.spawn.Plan<T, E>`
-    /// to run; the result is the new task's `Future<T, E>`.
     Spawn,
 }
 
@@ -170,11 +144,6 @@ impl BuiltinKind {
     }
 }
 
-/// Flatten, deduplicate, and collapse a vec of widened types into a single `Ty`.
-///
-/// After `widen_fresh()` has run on each union member, multiple members may
-/// have widened to the same primitive (e.g. `[Literal(1,Fresh), Literal(2,Fresh)]`
-/// both become `Int`), which [`flat_union`] then spells once.
 fn dedup_and_collapse<N: Clone + PartialEq>(types: Vec<Ty<N>>) -> Ty<N> {
     flat_union(
         types,
@@ -227,7 +196,6 @@ pub fn flat_union<T: PartialEq>(
     }
 }
 
-/// Does `pred` hold for `ty` or any type nested inside it?
 pub fn contains_ty_where<N: Clone>(ty: &Ty<N>, pred: &dyn Fn(&Ty<N>) -> bool) -> bool {
     if pred(ty) {
         return true;
@@ -237,19 +205,56 @@ pub fn contains_ty_where<N: Clone>(ty: &Ty<N>, pred: &dyn Fn(&Ty<N>) -> bool) ->
     found
 }
 
-/// Does `ty` carry the error-recovery sentinel `Ty::Error` anywhere in its
-/// structure?
 pub fn contains_error<N: Clone>(ty: &Ty<N>) -> bool {
     contains_ty_where(ty, &|t| matches!(t, Ty::Error))
 }
 
+/// The one table behind [`Ty::is_concrete`] and
+/// [`InferTy::is_concrete`](crate::InferTy::is_concrete). Both are `ty_family!`
+/// members with the same variant names, so `$member` is the enum's name and
+/// `$abstract` adds the member's own variants, none of which is concrete.
+/// Exhaustive on purpose: a new variant must be classified here.
+macro_rules! family_is_concrete {
+    ($ty:expr, $member:ident $(, $abstract:pat)*) => {
+        match $ty {
+            $member::Int
+            | $member::Bigint
+            | $member::Float
+            | $member::String
+            | $member::Bool
+            | $member::Null
+            | $member::Uint8Array
+            | $member::Class(..)
+            | $member::Enum(..)
+            | $member::List(..)
+            | $member::Map { .. }
+            | $member::Tuple(..)
+            | $member::Function { .. }
+            | $member::Future(..)
+            | $member::Type
+            | $member::Resource
+            | $member::PromptAst => true,
+            $member::Union(..)
+            | $member::Interface(..)
+            | $member::Unknown
+            | $member::Literal(..)
+            | $member::EnumVariant(..)
+            | $member::Never
+            | $member::TypeVar(..)
+            | $member::AssociatedTypeProjection { .. }
+            | $member::TypeAlias(..)
+            | $member::Error
+            $(| $abstract)* => false,
+        }
+    };
+}
+pub(crate) use family_is_concrete;
+
 impl<N: Clone + PartialEq> Ty<N> {
-    /// The bottom type with default attributes.
     pub fn never() -> Self {
         Ty::Never
     }
 
-    /// The error-recovery sentinel with default attributes.
     pub fn error() -> Self {
         Ty::Error
     }
@@ -309,7 +314,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Future(..)
             | Ty::Function { .. }
             | Ty::TypeAlias(..)
-            | Ty::GenericTypeAlias(..)
             | Ty::Unknown
             | Ty::Error => false,
         }
@@ -340,45 +344,12 @@ impl<N: Clone + PartialEq> Ty<N> {
     /// `Never`/`TypeVar`/a
     /// projection). This asks the broader "is it a run-time concrete type" the taxonomy
     /// defines — used to gate an interface-bounded type-parameter argument (an
-    /// interface bound admits only a single run-time type, so dispatch is well-defined).
-    ///
-    /// Exhaustive (no wildcard) so a new `Ty<N>` variant must be classified here.
+    /// interface bound admits only a single run-time type, so dispatch is well-defined),
+    /// and to decide which types a blanket `implement<T> I for T` covers.
     pub fn is_concrete(&self) -> bool {
-        match self {
-            Ty::Int
-            | Ty::Bigint
-            | Ty::Float
-            | Ty::String
-            | Ty::Bool
-            | Ty::Null
-            | Ty::Uint8Array
-            | Ty::Class(..)
-            | Ty::Enum(..)
-            | Ty::List(..)
-            | Ty::Map { .. }
-            | Ty::Tuple(..)
-            | Ty::Function { .. }
-            | Ty::Future(..)
-            | Ty::Type
-            | Ty::Resource
-            | Ty::PromptAst => true,
-            Ty::Union(..)
-            | Ty::Interface(..)
-            | Ty::Unknown
-            | Ty::Literal(..)
-            | Ty::EnumVariant(..)
-            | Ty::Never
-            | Ty::TypeVar(..)
-            | Ty::AssociatedTypeProjection { .. }
-            | Ty::TypeAlias(..)
-            | Ty::GenericTypeAlias(..)
-            | Ty::Error => false,
-        }
+        family_is_concrete!(self, Ty)
     }
 
-    // --- Primitive constructors ---
-
-    /// Construct a primitive type with the given attributes.
     pub fn from_primitive(primitive: PrimitiveType) -> Self {
         match primitive {
             PrimitiveType::Int => Ty::Int,
@@ -391,43 +362,30 @@ impl<N: Clone + PartialEq> Ty<N> {
         }
     }
 
-    /// `int` with default attributes.
     pub fn int() -> Self {
         Ty::Int
     }
 
-    /// `float` with default attributes.
     pub fn float() -> Self {
         Ty::Float
     }
 
-    /// `string` with default attributes.
     pub fn string() -> Self {
         Ty::String
     }
 
-    /// `bool` with default attributes.
     pub fn bool() -> Self {
         Ty::Bool
     }
 
-    /// `null` with default attributes.
     pub fn null() -> Self {
         Ty::Null
     }
 
-    /// `uint8array` with default attributes.
     pub fn uint8array() -> Self {
         Ty::Uint8Array
     }
 
-    // --- Compound constructors ---
-
-    /// `T?` (optional) — sugar for `T | null`.
-    ///
-    /// `?` is not its own type: it lowers to a union that includes `null`.
-    /// The result is flattened and idempotent — `(A | B)?` becomes a flat
-    /// `A | B | null`, `T??` stays `T?`, and `null?` is just `null`.
     pub fn optional(inner: Ty<N>) -> Self {
         match inner {
             Ty::Union(members) => {
@@ -444,22 +402,14 @@ impl<N: Clone + PartialEq> Ty<N> {
         }
     }
 
-    /// True if this is exactly the `null` type.
     pub fn is_null(&self) -> bool {
         matches!(self, Ty::Null)
     }
 
-    /// True if this is a union that includes `null` — i.e. an optional type
-    /// after `?` lowering. This is the canonical "is this nullable" predicate;
-    /// it replaces matching on the old `Ty::Optional` variant.
     pub fn is_nullable_union(&self) -> bool {
         matches!(self, Ty::Union(members) if members.iter().any(Ty::is_null))
     }
 
-    /// Remove `null` from a nullable union, collapsing the result: `T | null`
-    /// → `T`, `A | B | null` → `A | B`, a non-nullable type → unchanged. The
-    /// inverse direction of [`Ty::optional`]; used where the non-null payload
-    /// of an optional is needed (e.g. union-member metadata).
     pub fn strip_null(&self) -> Ty<N> {
         match self {
             Ty::Union(members) => {
@@ -475,13 +425,6 @@ impl<N: Clone + PartialEq> Ty<N> {
         }
     }
 
-    /// Widen fresh literal types to their base primitive.
-    ///
-    /// Called at mutable binding sites (`let` without annotation).
-    /// Regular (non-fresh) literals pass through unchanged.
-    ///
-    /// Recurses into `Union`, `List`, `Map`, and `Optional` so that compound
-    /// types like `(1 | 2 | 3)[]` widen to `int[]` at unannotated bindings.
     #[must_use]
     pub fn widen_fresh(self) -> Ty<N> {
         match self {
@@ -506,17 +449,14 @@ impl<N: Clone + PartialEq> Ty<N> {
         }
     }
 
-    /// `T[]` (list) with default attributes.
     pub fn list(inner: Ty<N>) -> Self {
         Ty::List(Box::new(inner))
     }
 
-    /// `A | B | ...` (union) with default attributes.
     pub fn union(members: impl IntoIterator<Item = Ty<N>>) -> Self {
         Ty::Union(members.into_iter().collect())
     }
 
-    /// `unknown` with default attributes.
     pub fn unknown() -> Self {
         Ty::Unknown
     }
@@ -525,11 +465,6 @@ impl<N: Clone + PartialEq> Ty<N> {
         Ty::TypeVar(ParamTy::new(0, Name::new(name)))
     }
 
-    /// View this type as an [`Interface<N>`] constraint when it is an interface
-    /// existential ([`Ty::Interface`]); `None` for any other type. Attributes
-    /// are dropped — the constraint is identity data (name, generic arguments,
-    /// associated-type bindings), not SAP metadata. The inverse of
-    /// [`Interface::to_ty`].
     pub fn as_interface(&self) -> Option<Interface<N>> {
         match self {
             Ty::Interface(name, generics, associated_types) => Some(Interface::new(
@@ -541,84 +476,60 @@ impl<N: Clone + PartialEq> Ty<N> {
         }
     }
 
-    // --- Opaque leaf-type constructors ---
-
-    /// Opaque resource handle type (file, socket, HTTP response body).
-    /// Renders as `ai.Resource`.
     pub fn resource() -> Self {
         Ty::Resource
     }
 
-    /// Opaque structured prompt tree type for LLM calls.
-    /// Renders as `ai.Prompt`.
     pub fn prompt_ast() -> Self {
         Ty::PromptAst
     }
 
-    /// Meta-type — a runtime value that wraps a `Ty<N>`. Renders as
-    /// `reflect.Type`.
     pub fn type_type() -> Self {
         Ty::Type
     }
 }
 
-// The lowering-stage constructors type-expression lowering builds with.
-// Hand-mirrored from the `Ty` set above until the `ty_family!` macro learns
-// to generate per-member constructors (the D3 interned-member work makes
-// that worthwhile for three members; two is not yet a pattern).
 impl<N: Clone> LoweringTy<N> {
-    /// `int` with default attributes.
     pub fn int() -> Self {
         LoweringTy::Int
     }
 
-    /// `float` with default attributes.
     pub fn float() -> Self {
         LoweringTy::Float
     }
 
-    /// `string` with default attributes.
     pub fn string() -> Self {
         LoweringTy::String
     }
 
-    /// `bool` with default attributes.
     pub fn bool() -> Self {
         LoweringTy::Bool
     }
 
-    /// `null` with default attributes.
     pub fn null() -> Self {
         LoweringTy::Null
     }
 
-    /// `never` with default attributes.
     pub fn never() -> Self {
         LoweringTy::Never
     }
 
-    /// The error-recovery sentinel with default attributes.
     pub fn error() -> Self {
         LoweringTy::Error
     }
 
-    /// The `_` inference hole with default attributes.
     pub fn infer() -> Self {
         LoweringTy::Infer
     }
 
-    /// `T[]` (list) with default attributes.
     pub fn list(inner: LoweringTy<N>) -> Self {
         LoweringTy::List(Box::new(inner))
     }
 
-    /// `A | B | ...` (union) with default attributes.
     pub fn union(members: impl IntoIterator<Item = LoweringTy<N>>) -> Self {
         LoweringTy::Union(members.into_iter().collect())
     }
 
-    /// `T?` — sugar for `T | null`, flattened and idempotent; mirrors
-    /// [`Ty::optional`].
     pub fn optional(inner: LoweringTy<N>) -> Self {
         match inner {
             LoweringTy::Union(members) => {
@@ -635,16 +546,10 @@ impl<N: Clone> LoweringTy<N> {
         }
     }
 
-    /// True if this is exactly the `null` type.
     pub fn is_null(&self) -> bool {
         matches!(self, LoweringTy::Null)
     }
 
-    /// Deep node predicate: does any node in this tree satisfy `pred`?
-    ///
-    /// The plain members carry no intern-time flags, so containment
-    /// questions walk. A hand-written traversal until the `ty_family!`
-    /// macro generates per-member child visitors.
     pub fn any_node(&self, pred: &mut impl FnMut(&LoweringTy<N>) -> bool) -> bool {
         if pred(self) {
             return true;
@@ -655,9 +560,7 @@ impl<N: Clone> LoweringTy<N> {
             LoweringTy::Union(members) | LoweringTy::Tuple(members) => {
                 members.iter().any(|member| member.any_node(pred))
             }
-            LoweringTy::Class(_, args) | LoweringTy::GenericTypeAlias(_, args) => {
-                args.iter().any(|arg| arg.any_node(pred))
-            }
+            LoweringTy::Class(_, args) => args.iter().any(|arg| arg.any_node(pred)),
             LoweringTy::Interface(_, args, pins) => {
                 args.iter().any(|arg| arg.any_node(pred))
                     || pins.iter().any(|(_, ty)| ty.any_node(pred))
@@ -705,12 +608,10 @@ impl<N: Clone> LoweringTy<N> {
         }
     }
 
-    /// Whether any node is the `_` inference hole.
     pub fn contains_hole(&self) -> bool {
         self.any_node(&mut |node| matches!(node, LoweringTy::Infer))
     }
 
-    /// Whether any node is the `Error` sentinel.
     pub fn contains_error(&self) -> bool {
         self.any_node(&mut |node| matches!(node, LoweringTy::Error))
     }
@@ -752,8 +653,6 @@ pub fn render_tuple(elements: &[String]) -> String {
     }
 }
 
-// ── Strategy-based rendering ─────────────────────────────────────────────────
-
 /// A head that can name itself without outside help — what [`Display`](fmt::Display)
 /// on a [`Ty`] needs, since a formatter carries no context to look anything up in.
 ///
@@ -767,7 +666,6 @@ pub fn render_tuple(elements: &[String]) -> String {
 /// `display_name`, *not* the fully-qualified canonical ([`CanonicalTyRender`]) form.
 /// The two renderings differ on purpose and are not interchangeable.
 pub trait HeadDisplay {
-    /// This head's compact display name.
     fn head_display_name(&self) -> String;
 }
 
@@ -803,35 +701,24 @@ impl HeadDisplay for crate::DeclarationName {
 /// [`qtn`](TyRenderStrategy::qtn) — so the structure below stays a single
 /// implementation rather than gaining a runtime twin.
 pub trait TyRenderStrategy<N = DefaultCompilerHead> {
-    /// Render a head's dotted path (package/namespace/name) *without*
-    /// any `<...>` suffix; the renderer appends any type args separately.
     fn qtn(&self, qtn: &N) -> String;
 
-    /// Render a type-variable name (`T`, or a synthetic effect param).
     fn type_var(&self, name: &Name) -> String;
 }
 
 impl Ty<TypeName> {
-    /// `Class(name)` with default attributes at the artifact's own root, no
-    /// type args.
     pub fn class(name: &str) -> Self {
         Ty::Class(TypeName::local(name.into()), Box::new([]))
     }
 }
 
 impl Ty<TypeName> {
-    /// User-facing rendering of a wire type: identical to the canonical render
-    /// ([`CanonicalTyRender`] with `user_facing = false`) except the artifact's own package is elided
-    /// and synthetic effect params show as `callback`. A compiler type
-    /// (`DeclName`-headed) has no viewpoint-free rendering; it renders
-    /// through a viewpoint-taking [`TyRenderStrategy`].
     pub fn render_user_facing(&self) -> String {
         self.render_with(&CanonicalTyRender { user_facing: true })
     }
 }
 
 impl<N: Clone> LoweringTy<N> {
-    /// Render with parentheses if needed for postfix (`[]`/`?`) context.
     fn render_as_postfix_base(&self, s: &dyn TyRenderStrategy<N>) -> String {
         let inner = self.render_with(s);
         if self.needs_postfix_parens() {
@@ -841,7 +728,6 @@ impl<N: Clone> LoweringTy<N> {
         }
     }
 
-    /// Render with parentheses if needed in a function-return position.
     fn render_as_function_result(&self, s: &dyn TyRenderStrategy<N>) -> String {
         let inner = self.render_with(s);
         if self.needs_function_result_parens() {
@@ -851,13 +737,9 @@ impl<N: Clone> LoweringTy<N> {
         }
     }
 
-    /// The single structural renderer. Walks the type, delegating every
-    /// package-, type-var-, and presentation-policy decision to `s`. All type
-    /// rendering — canonical dumps, user-facing diagnostics, LSP hover —
-    /// funnels through here so the structure is described in exactly one place.
     pub fn render_with(&self, s: &dyn TyRenderStrategy<N>) -> String {
         match self {
-            LoweringTy::Class(qn, type_args) | LoweringTy::GenericTypeAlias(qn, type_args) => {
+            LoweringTy::Class(qn, type_args) => {
                 let mut out = s.qtn(qn);
                 if !type_args.is_empty() {
                     let args: Vec<_> = type_args.iter().map(|a| a.render_with(s)).collect();
@@ -965,7 +847,6 @@ impl<N: Clone> LoweringTy<N> {
             LoweringTy::Resource => "ai.Resource".to_string(),
             LoweringTy::PromptAst => "ai.Prompt".to_string(),
             LoweringTy::Error => "!error".to_string(),
-            // The written inference hole renders as written.
             LoweringTy::Infer => "_".to_string(),
             // Like the opaque leaves above: the WRITABLE spelling. Bare
             // `Future` resolves nowhere — the class lives in `baml.future`.
@@ -981,10 +862,6 @@ impl<N: Clone> LoweringTy<N> {
 }
 
 impl<N: Clone> Ty<N> {
-    /// The single structural renderer (see [`LoweringTy::render_with`]): a
-    /// finalized type is a hole-free `LoweringTy`, so the walk lives on the
-    /// widest plain member (where the `_` arm is representable) and this
-    /// borrows through the zero-cost upcast.
     pub fn render_with(&self, s: &dyn TyRenderStrategy<N>) -> String {
         self.as_lowering_ty().render_with(s)
     }
@@ -996,12 +873,6 @@ impl<N: Clone + HeadDisplay> fmt::Display for Ty<N> {
     }
 }
 
-/// The built-in strategy for canonical and user-facing rendering. When
-/// `user_facing`, the reserved implicit `user` package is elided and synthetic
-/// effect params show as `callback`; otherwise everything renders verbatim (for
-/// dumps and identity). Both keep `(evolving)` annotations and `<_>`
-/// placeholders. Dumps use `user_facing = false`;
-/// [`Ty::render_user_facing`] uses `true`.
 pub struct CanonicalTyRender {
     pub user_facing: bool,
 }
@@ -1012,9 +883,6 @@ impl TyRenderStrategy<TypeName> for CanonicalTyRender {
     }
 
     fn type_var(&self, name: &Name) -> String {
-        // A synthetic effect parameter (`__effect_param_N`) is an implementation
-        // detail of effect-polymorphic callbacks; show it as `callback` in
-        // user-facing output.
         if self.user_facing && is_synthetic_effect_param(name) {
             "callback".to_string()
         } else {
@@ -1024,20 +892,12 @@ impl TyRenderStrategy<TypeName> for CanonicalTyRender {
 }
 
 impl<N: Clone> Interface<N> {
-    /// Iterate every [`Ty`] the constraint carries: its generic arguments
-    /// followed by the type of each associated-type binding (the names are not
-    /// yielded). Lets generic `Ty`-walkers descend into a constraint without
-    /// re-deriving its shape.
     pub fn tys(&self) -> impl Iterator<Item = &Ty<N>> {
         self.generics
             .iter()
             .chain(self.associated_types.iter().map(|(_, ty)| ty))
     }
 
-    /// Rebuild the constraint with every carried [`Ty`] (generics and
-    /// associated-type bindings) mapped through `f`. The name and the binding
-    /// names are preserved. The structure-preserving companion to [`tys`](Self::tys),
-    /// for substitution/erasure/normalization passes.
     pub fn map_tys(&self, mut f: impl FnMut(&Ty<N>) -> Ty<N>) -> Interface<N> {
         // Route through `new` so the sort invariant is self-enforcing. `f` maps
         // only the binding *types*, never the names, so on an already-sorted
@@ -1081,7 +941,7 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 Literal::Bool(b) => write!(f, "{b}"),
             },
             LoweringTy::Bigint => write!(f, "bigint"),
-            LoweringTy::Class(tn, args) | LoweringTy::GenericTypeAlias(tn, args) => {
+            LoweringTy::Class(tn, args) => {
                 write!(f, "{}", tn.head_display_name())?;
                 if !args.is_empty() {
                     write!(f, "<")?;
@@ -1133,10 +993,6 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 write!(f, "{}", render_tuple(&parts))
             }
             LoweringTy::Union(types) => {
-                // `?` is sugar that exists only in source/lowering; after that a
-                // nullable type is a plain union and renders as `T | null`.
-                // Function members are parenthesized so a nullable callback reads
-                // as `((..) -> ..) | null`, not a function with `throws .. | null`.
                 let parts: Vec<std::string::String> = types
                     .iter()
                     .map(|ty| {
@@ -1179,8 +1035,6 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
             LoweringTy::Error => write!(f, "<error>"),
             LoweringTy::Infer => write!(f, "_"),
 
-            // Opaque leaf types: render identically to `render_with` so the two
-            // renderers never diverge.
             LoweringTy::Type => write!(f, "reflect.Type"),
             LoweringTy::Resource => write!(f, "ai.Resource"),
             LoweringTy::PromptAst => write!(f, "ai.Prompt"),
@@ -1192,7 +1046,6 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
 mod tests {
     use super::*;
 
-    // Shorthand helpers for tests.
     fn ty_int() -> Ty<TypeName> {
         Ty::Int
     }
@@ -1229,7 +1082,6 @@ mod tests {
         let qtn = |n: &str| QualifiedTypeName::local(Name::new(n));
         let boxed = |t: Ty<TypeName>| Box::new(t);
 
-        // Concrete user-facing types — valid implementors.
         let valid = [
             ty_int(),
             Ty::class("Foo"),
@@ -1254,15 +1106,11 @@ mod tests {
             assert!(ty.is_valid_impl_subject(), "{ty:?} should be implementable");
         }
 
-        // Singletons, existentials, opaque/native/compiler-only — not implementors.
         let invalid = [
             Ty::<TypeName>::Literal(Literal::Int(1), Freshness::Regular),
             Ty::EnumVariant(qtn("Color"), Name::new("Red")),
             Ty::Interface(qtn("I"), Box::new([]), Box::new([])),
             Ty::union([ty_int(), ty_string()]),
-            // `Future` is dispatchable at runtime (a heap future carries its `<T, E>`);
-            // written impls on it are simply not implemented yet — see
-            // `is_valid_impl_subject`.
             Ty::Future(boxed(ty_int()), boxed(Ty::<TypeName>::null())),
             Ty::Function {
                 params: Box::new([]),
@@ -1287,10 +1135,6 @@ mod tests {
         let qtn = |n: &str| QualifiedTypeName::local(Name::new(n));
         let boxed = |t: Ty<TypeName>| Box::new(t);
 
-        // Concrete: a single run-time representation dispatch can key on. Note the
-        // differences from `is_valid_impl_subject` — `Function`/`Future`
-        // are concrete types even though they are not written-impl targets (for
-        // `Future`, only because that is unimplemented).
         let concrete = [
             ty_int(),
             Ty::Bigint,
@@ -1300,6 +1144,7 @@ mod tests {
             Ty::<TypeName>::null(),
             Ty::class("Foo"),
             Ty::Enum(qtn("Color")),
+            Ty::Tuple(Box::new([ty_int(), ty_string()])),
             Ty::list(ty_int()),
             Ty::Map {
                 key: boxed(ty_string()),
@@ -1324,10 +1169,6 @@ mod tests {
             assert!(ty.is_concrete(), "{ty:?} should be concrete");
         }
 
-        // Abstract (unions, existentials, `unknown`), literal types (`Literal`,
-        // `EnumVariant`), the empty type `never`, the symbolic stand-ins whose
-        // concreteness is an inductive obligation elsewhere (`TypeVar`, a
-        // projection), and the alias/sentinel non-types — all not concrete.
         let not_concrete = [
             Ty::union([ty_int(), ty_string()]),
             Ty::Interface(qtn("I"), Box::new([]), Box::new([])),
@@ -1366,7 +1207,6 @@ mod tests {
 
     #[test]
     fn test_display_nullable_union_is_plain_union() {
-        // `?` does not survive lowering; a nullable type displays as a union.
         let ty = Ty::optional(Ty::union([ty_int(), ty_string()]));
         assert_eq!(ty.to_string(), "int | string | null");
     }

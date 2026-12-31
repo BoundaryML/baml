@@ -17,8 +17,8 @@
 
 use baml_sdk::baml_bridge::Error;
 use baml_sdk::host_callable_tests::{
-    CbErrorOrInt, IntOrString, callback_error_caught_sync, callback_error_replaced_sync,
-    callback_error_rethrown_sync,
+    CbErrorOrInt, IntOrString, callback_error_caught, callback_error_replaced,
+    callback_error_rethrown,
 };
 
 /// An arbitrary host error with no BAML representation.
@@ -34,24 +34,24 @@ impl std::fmt::Display for Boom {
 impl std::error::Error for Boom {}
 
 // SDK_PARITY_LINT(skip): validates Rust-specific inferred callback error unions
-#[test]
-fn test_callback_throws_caught_and_replaced_makes_the_function_infallible() {
+#[tokio::test]
+async fn test_callback_throws_caught_and_replaced_makes_the_function_infallible() {
     // `callback_error_caught` catches the callback's error and yields `0`, so
     // it `throws never` — `E = Infallible` no matter what the closure throws.
     // The effect param exists only in the callback bound.
     let cb = || Err::<i64, Boom>(Boom("boom".to_string()));
-    let _: Result<i64, Error<std::convert::Infallible>> = callback_error_caught_sync(cb);
-    assert_eq!(callback_error_caught_sync(cb).unwrap(), 0);
+    let _: Result<i64, Error<std::convert::Infallible>> = callback_error_caught(cb).await;
+    assert_eq!(callback_error_caught(cb).await.unwrap(), 0);
 }
 
 // SDK_PARITY_LINT(skip): validates Rust-specific inferred callback error unions
-#[test]
-fn test_callback_throws_caught_then_rethrown_value_is_the_replacement_union() {
+#[tokio::test]
+async fn test_callback_throws_caught_then_rethrown_value_is_the_replacement_union() {
     // The body catches the callback's error and throws `"oops"`, else throws
     // `1`, so `E = string | int` — a union with no effect param.
 
     // Callback succeeds → the trailing `throw 1` fires.
-    let err = callback_error_replaced_sync(|| 0).expect_err("throws 1");
+    let err = callback_error_replaced(|| 0).await.expect_err("throws 1");
     let Error::Thrown { value, .. } = err else {
         panic!("expected the int throw, got {err}");
     };
@@ -59,7 +59,9 @@ fn test_callback_throws_caught_then_rethrown_value_is_the_replacement_union() {
 
     // Callback throws → the catch fires `throw "oops"`.
     let cb = || Err::<i64, Boom>(Boom("ignored".to_string()));
-    let err = callback_error_replaced_sync(cb).expect_err("catch throws \"oops\"");
+    let err = callback_error_replaced(cb)
+        .await
+        .expect_err("catch throws \"oops\"");
     let Error::Thrown { value, .. } = err else {
         panic!("expected the string throw, got {err}");
     };
@@ -70,14 +72,14 @@ fn test_callback_throws_caught_then_rethrown_value_is_the_replacement_union() {
 }
 
 // SDK_PARITY_LINT(skip): validates Rust-specific inferred callback error unions
-#[test]
-fn test_callback_throws_rethrown_carries_the_effect_param_into_the_error_union() {
+#[tokio::test]
+async fn test_callback_throws_rethrown_carries_the_effect_param_into_the_error_union() {
     // The body re-throws the callback's error (`throw e`), so the effect param
     // escapes: `E = int | CbError`, a generic union. `CbError` is inferred
     // from the closure.
 
     // Callback succeeds → `throw 1`; here `CbError` is `Infallible`.
-    let err = callback_error_rethrown_sync(|| 0).expect_err("throws 1");
+    let err = callback_error_rethrown(|| 0).await.expect_err("throws 1");
     let Error::Thrown { value, .. } = err else {
         panic!("expected the int throw, got {err}");
     };
@@ -90,7 +92,9 @@ fn test_callback_throws_rethrown_carries_the_effect_param_into_the_error_union()
         let raised = raised.clone();
         move || Err::<i64, Boom>(raised.clone())
     };
-    let err = callback_error_rethrown_sync(cb).expect_err("catch re-throws e");
+    let err = callback_error_rethrown(cb)
+        .await
+        .expect_err("catch re-throws e");
     let Error::Thrown { value, .. } = err else {
         panic!("expected the re-thrown host error, got {err}");
     };

@@ -18,7 +18,6 @@ default = [  ]
 # (`baml_export_table`, ...) emitted by `baml_cranelift`. Only the static
 # library linked into a `baml build --shared` output enables it.
 library = [  ]
-# Strict GC and value-tag assertions (same meaning as in `bex2_runtime`).
 checks = [ "bex2_runtime/checks" ]
 
 [lints]
@@ -35,7 +34,7 @@ bex2_heap = { workspace = true }
 bex2_heap_types = { workspace = true }
 bex2_runtime = { workspace = true }
 bex2_scheduler = { workspace = true, features = [ "c_abi" ] }
-serde_json = { workspace = true, features = [ "preserve_order" ] }
+serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 sha2 = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -43,5 +42,4 @@ libc = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 libloading = { workspace = true }
-# A WebSocket echo server for the real-I/O tests (loopback only).
 tungstenite = { workspace = true }

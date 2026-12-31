@@ -19,8 +19,6 @@ use crate::{
     unions::{self, UnionRegistry},
 };
 
-/// A type the generator cannot translate yet. The reason names the
-/// missing capability for the skip warning.
 #[derive(Debug)]
 pub(crate) struct Unsupported {
     pub(crate) reason: String,
@@ -51,11 +49,8 @@ fn unsupported(what: &str) -> Unsupported {
     }
 }
 
-/// Context for one type translation.
 pub(crate) struct TyCtx<'a> {
     pub(crate) analysis: &'a Analysis,
-    /// Synthesized union enums, and the (renamed) leaf the translated
-    /// symbol lives in — union references resolve to that leaf's enums.
     pub(crate) unions: &'a UnionRegistry,
     pub(crate) leaf: &'a [String],
     /// Secondary leaves searched for synthesized union enums when `leaf` has no
@@ -76,7 +71,6 @@ pub(crate) struct TyCtx<'a> {
     pub(crate) generic_params: &'a [String],
 }
 
-/// Translate a resolved BAML type to its Rust type expression.
 pub(crate) fn translate(ty: &Ty, ctx: &TyCtx<'_>) -> Result<TokenStream, Unsupported> {
     translate_inner(ty, ctx, false)
 }
@@ -105,7 +99,6 @@ pub(crate) fn is_canonical_json(name: &Name) -> bool {
     name == &Name::from_dotted_path(BAML_JSON_JSON)
 }
 
-/// The absolute `crate::…` path of an emitted nominal type.
 pub(crate) fn type_path(name: &Name, analysis: &Analysis) -> TokenStream {
     let mods = analysis
         .names
@@ -119,19 +112,14 @@ pub(crate) fn type_path(name: &Name, analysis: &Analysis) -> TokenStream {
 fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenStream, Unsupported> {
     match ty {
         Ty::Int => Ok(quote! { ::core::primitive::i64 }),
-        Ty::Bigint => Ok(quote! { ::baml_bridge::BigInt }),
+        Ty::Bigint => Ok(quote! { crate::baml_bridge::BigInt }),
         Ty::Float => Ok(quote! { ::core::primitive::f64 }),
         Ty::String => Ok(quote! { ::std::string::String }),
         Ty::Bool => Ok(quote! { ::core::primitive::bool }),
-        // BAML's unit type (`null`, also spelled `void`) surfaces as Rust's:
-        // null rides the wire as an absent value.
         Ty::Null => Ok(quote! { () }),
-        // Rust cannot refine value-level literals in types; a literal type
-        // widens to its base primitive (the same widening TS applies going
-        // from `Literal[42]`-style types to `number`).
         Ty::Literal(lit, ..) => Ok(match lit {
             baml_base::Literal::Int(_) => quote! { ::core::primitive::i64 },
-            baml_base::Literal::Bigint(_) => quote! { ::baml_bridge::BigInt },
+            baml_base::Literal::Bigint(_) => quote! { crate::baml_bridge::BigInt },
             baml_base::Literal::Float(_) => quote! { ::core::primitive::f64 },
             baml_base::Literal::String(_) => quote! { ::std::string::String },
             baml_base::Literal::Bool(_) => quote! { ::core::primitive::bool },
@@ -160,13 +148,9 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
                 other => return Err(unsupported(&format!("map key type ({other})"))),
             }
             let value = translate_inner(value, ctx, true)?;
-            Ok(quote! { ::baml_bridge::Map<::std::string::String, #value> })
+            Ok(quote! { crate::baml_bridge::Map<::std::string::String, #value> })
         }
         Ty::Union(items) => {
-            // A union is its flat members (aliases and nested unions
-            // spliced): `null` among them is optionality, `Option` of the
-            // rest. One remaining member is that member; several are the
-            // module's enum for the union.
             let (written, written_null) = unions::strip_null(items);
             let (arms, had_null) = match ctx.unions.flat(items) {
                 // One arm besides `null` (`Part?`) keeps its own spelling,
@@ -230,9 +214,6 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
                     };
                     let enum_ident = idents::ident(&union_enum.rust_name);
                     let mods: Vec<_> = union_leaf.iter().map(|seg| idents::ident(seg)).collect();
-                    // A generic union enum (a `TypeVar` arm) is referenced
-                    // with its type parameters supplied — each must be a
-                    // generic param in scope at this site, else fail closed.
                     let generics = if union_enum.generic_params.is_empty() {
                         TokenStream::new()
                     } else {
@@ -272,23 +253,20 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
             }
         }
         Ty::Class(name, args) => {
-            // A class with a crossing of its own is the `baml_bridge` type
-            // for that crossing.
             match (ctx.analysis.crossing(name), &args[..]) {
                 (Some(ClassCrossing::FunctionSpec), [output]) => {
                     let output = translate_inner(output, ctx, true)?;
-                    return Ok(quote! { ::baml_bridge::FunctionSpec<#output> });
+                    return Ok(quote! { crate::baml_bridge::FunctionSpec<#output> });
                 }
                 (Some(ClassCrossing::Stream), [value]) => {
                     let value = translate_inner(value, ctx, true)?;
-                    return Ok(quote! { ::baml_bridge::Stream<#value> });
+                    return Ok(quote! { crate::baml_bridge::Stream<#value> });
                 }
                 (Some(ClassCrossing::Prompt), []) => {
-                    return Ok(quote! { ::baml_bridge::Prompt });
+                    return Ok(quote! { crate::baml_bridge::Prompt });
                 }
-                // A host's own value is the host's handle to it.
                 (Some(ClassCrossing::HostValue), []) => {
-                    return Ok(quote! { ::baml_bridge::HostValue });
+                    return Ok(quote! { crate::baml_bridge::HostValue });
                 }
                 (
                     Some(
@@ -314,7 +292,7 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
             // erased default), not an emitted class — it never appears in the
             // generated crate.
             if name.to_string() == "baml.errors.HostCallable" {
-                return Ok(quote! { ::baml_bridge::HostCallable });
+                return Ok(quote! { crate::baml_bridge::HostCallable });
             }
             if !ctx.analysis.is_emitted(name) {
                 return Err(Unsupported {
@@ -354,7 +332,7 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
             Ok(type_path(name, ctx.analysis))
         }
         Ty::Media(kind) => Err(unsupported(&format!("media ({kind})"))),
-        Ty::TypeAlias(name) if is_canonical_json(name) => Ok(quote! { ::baml_bridge::Json }),
+        Ty::TypeAlias(name) if is_canonical_json(name) => Ok(quote! { crate::baml_bridge::Json }),
         // Alias references stay nominal in the pool. A Rust `type` alias is
         // transparent, so the reference resolves to the underlying type's
         // conversions; it also holds its target inline, so on a containment
@@ -376,14 +354,8 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
                 Ok(path)
             }
         }
-        // A TypeVar naming one of the enclosing generic function's own
-        // `<...>` params translates to that Rust generic parameter. The
-        // bound (`T: BamlValue`) is attached at the binding's signature,
-        // not here. A TypeVar not in scope (e.g. a class-level param, or a
-        // stray) is unsupported so the enclosing symbol skips loudly.
         Ty::TypeVar(name) => {
             let name = name.as_str();
-            // An interface trait's own `Self`.
             if name == "Self" && ctx.generic_params.iter().any(|param| param == name) {
                 return Ok(quote! { Self });
             }
@@ -396,9 +368,6 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
                 )))
             }
         }
-        // `T.Item` over one of the function's own type parameters, on an
-        // interface emitted as a trait: `T::Item` (`<T as Source>::Item`
-        // where two of `T`'s bounds declare `Item`).
         Ty::AssociatedTypeProjection {
             base,
             interface,
@@ -424,12 +393,10 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
                 Ok(quote! { #param_ident::#member_ident })
             }
         }
-        // The native back end carries an `unknown` self-describing, as the
-        // runtime's dynamic `Value`.
         Ty::Unknown | Ty::AssociatedTypeProjection { .. }
             if ctx.analysis.backend == crate::Backend::Native =>
         {
-            Ok(quote! { ::baml_bridge::Value })
+            Ok(quote! { crate::baml_bridge::Value })
         }
         Ty::Unknown | Ty::AssociatedTypeProjection { .. } => Err(unsupported("unknown")),
         Ty::Function {
@@ -443,7 +410,7 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
                 let translated = translate_inner(&parameter.ty, ctx, true)?;
                 argument_types.push(
                     if matches!(parameter.mode, CodegenFunctionParamMode::Optional) {
-                        quote! { ::baml_bridge::OptionalArg<#translated> }
+                        quote! { crate::baml_bridge::OptionalArg<#translated> }
                     } else {
                         translated
                     },
@@ -458,15 +425,13 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
                 Ty::Never => quote! { ::core::convert::Infallible },
                 ty => translate_inner(ty, ctx, true)?,
             };
-            Ok(quote! { ::baml_bridge::BamlFunction<#arguments, #ret, #throws> })
+            Ok(quote! { crate::baml_bridge::BamlFunction<#arguments, #ret, #throws> })
         }
         Ty::Future(..) => Err(unsupported("future handle")),
         Ty::Interface(..) => Err(unsupported("interface")),
         Ty::Type => Err(unsupported("type metatype")),
         Ty::Resource => Err(unsupported("resource handle")),
         Ty::PromptAst => Err(unsupported("prompt AST")),
-        // The uninhabited type: never appears as a field/param/return type
-        // (throws-nothing is `throws: None`, handled before translation).
         Ty::Never => Err(unsupported("never")),
     }
 }
@@ -491,8 +456,6 @@ mod tests {
     use super::*;
     use crate::analyze::analyze;
 
-    /// Tests that exercise non-union translation share an empty registry
-    /// and the crate-root leaf.
     static NO_UNIONS: LazyLock<UnionRegistry> = LazyLock::new(UnionRegistry::default);
 
     fn name(pkg: &str, ns: &[&str], leaf: &str) -> Name {
@@ -598,7 +561,7 @@ mod tests {
         );
         assert_eq!(
             rendered_throws(&map, &pool),
-            ":: baml_bridge :: Map < :: std :: string :: String , :: core :: primitive :: i64 >"
+            "crate :: baml_bridge :: Map < :: std :: string :: String , :: core :: primitive :: i64 >"
         );
     }
 
@@ -633,7 +596,7 @@ mod tests {
         assert_eq!(rendered(&Ty::Int), ":: core :: primitive :: i64");
         assert_eq!(rendered(&Ty::String), ":: std :: string :: String");
         assert_eq!(rendered(&Ty::Null), "()");
-        assert_eq!(rendered(&Ty::Bigint), ":: baml_bridge :: BigInt");
+        assert_eq!(rendered(&Ty::Bigint), "crate :: baml_bridge :: BigInt");
         assert_eq!(
             rendered(&Ty::Uint8Array),
             ":: std :: vec :: Vec < :: core :: primitive :: u8 >"
@@ -678,7 +641,7 @@ mod tests {
                 key: Box::new(Ty::String),
                 value: Box::new(Ty::Int)
             }),
-            ":: baml_bridge :: Map < :: std :: string :: String , :: core :: primitive :: i64 >"
+            "crate :: baml_bridge :: Map < :: std :: string :: String , :: core :: primitive :: i64 >"
         );
         let analysis = empty_analysis();
         let ctx = TyCtx {
@@ -736,8 +699,6 @@ mod tests {
 
     #[test]
     fn references_to_skipped_types_fail_closed() {
-        // `Bad` has a media field, so it is skipped; a reference to it
-        // must not translate.
         let bad = name("user", &[], "Bad");
         let pool = SymbolPool::from([(
             bad.clone(),
@@ -758,8 +719,6 @@ mod tests {
 
     #[test]
     fn same_scc_fields_box_outside_heap_containers() {
-        // tree.left: tree? boxes; tree.items: tree[] does not (Vec is
-        // already heap-indirected).
         let tree = name("user", &[], "Tree");
         let optional_self = Ty::Union(Box::new([Ty::Class(tree.clone(), Box::new([])), Ty::Null]));
         let self_list = Ty::List(Box::new(Ty::Class(tree.clone(), Box::new([]))));
@@ -829,7 +788,6 @@ mod tests {
 
     #[test]
     fn transitively_poisoned_classes_skip_with_a_warning() {
-        // Bad (media field) poisons Holder, which references it.
         let bad = name("user", &[], "Bad");
         let holder = name("user", &[], "Holder");
         let pool = SymbolPool::from([
@@ -875,7 +833,6 @@ mod tests {
                 plain.clone(),
                 alias(&plain, Ty::List(Box::new(Ty::String)), false),
             ),
-            // `type RecList = (RecList, int)`: held inline, no finite size.
             (
                 recursive.clone(),
                 alias(
@@ -915,7 +872,6 @@ mod tests {
         let rec = name("user", &[], "RecList");
         let container = name("user", &[], "AliasContainer");
         let pool = SymbolPool::from([
-            // `type RecList = (RecList, int)`: held inline, skipped.
             (
                 rec.clone(),
                 alias(
@@ -941,8 +897,6 @@ mod tests {
 
     #[test]
     fn module_segment_colliding_with_type_name_is_renamed() {
-        // Type `foo` at the root + namespace `foo` — the module segment
-        // yields, keeping the type's name intact.
         let foo_type = name("user", &[], "foo");
         let in_foo_ns = name("user", &["foo"], "X");
         let pool = SymbolPool::from([

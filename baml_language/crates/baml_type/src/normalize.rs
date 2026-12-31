@@ -50,17 +50,12 @@ pub enum WellKnownHead {
     /// `reflect.AnyFunction`, whose associated-type pins are covariant unlike
     /// every other interface's.
     AnyFunction,
-    /// `reflect.AnyClass`, the compiler-derived interface every class value
-    /// inhabits.
     AnyClass,
 }
 
 impl WellKnownHead {
-    /// Every head, in declaration order.
     pub const ALL: [Self; 2] = [Self::AnyFunction, Self::AnyClass];
 
-    /// The declaration by identity: an item at the root namespace of
-    /// `reflect`. The one spelling; everything else derives from it.
     pub const fn item(self) -> baml_base::LangItem {
         match self {
             Self::AnyFunction => baml_base::lang_item!(Reflect: AnyFunction),
@@ -83,115 +78,32 @@ impl SpelledHead for TypeName {
     }
 }
 
-/// [`NoFacts`] for the compiler's head: every nominal fact opaque, except
-/// which heads are the well-known `reflect` declarations — a language fact the
-/// database holds ([`LangRoots`](baml_base::LangRoots)), which is why the
-/// compiler cannot use `NoFacts` itself (a [`DeclName`] recovers nothing from
-/// its spelling). Deprecated for the same reason `NoFacts` is: each use marks
-/// a boundary awaiting a real fact context.
-#[cfg(feature = "salsa")]
-#[deprecated = "every LangFacts site is a boundary awaiting a real fact context — supply one (compiler: the scope's Facts) instead of comparing fact-free"]
-#[derive(Debug, Clone, Copy)]
-pub struct LangFacts(pub baml_base::LangRoots);
-
-#[cfg(feature = "salsa")]
-#[expect(
-    deprecated,
-    reason = "naming `LangFacts` to define its own trait impl fires the lint; this is \
-              the type's definition, not a consumer site to migrate off it"
-)]
-impl TypeContext<DeclName> for LangFacts {
-    fn well_known(&self, head: WellKnownHead) -> Option<DeclName> {
-        well_known_decl(self.0, head)
-    }
-
-    fn alias_def(&self, _name: &DeclName) -> Option<Ty> {
-        None
-    }
-
-    fn implements_interface(&self, _concrete: &Ty, _interface: &Interface) -> bool {
-        false
-    }
-
-    fn type_var_bound(&self, _param: &ParamTy) -> Vec<Interface> {
-        Vec::new()
-    }
-
-    fn interface_requires(&self, _sub: &Interface, _sup: &Interface) -> bool {
-        false
-    }
-
-    fn enum_variants(&self, _name: &DeclName) -> Option<Vec<Name>> {
-        None
-    }
-
-    fn associated_type_bound(&self, _interface: &Interface, _assoc: Name) -> Vec<Interface> {
-        Vec::new()
-    }
-
-    fn project(
-        &self,
-        _base: &Ty,
-        _interface: &Interface,
-        _member: &Name,
-        _fuel: u32,
-    ) -> ProjectionStep {
-        ProjectionStep::Opaque
-    }
-}
-
-/// The compiler's head for a well-known declaration: an item at the root
-/// namespace of the installed `reflect` package, or `None` when it is not
-/// installed. Every compiler-side [`TypeContext`] answers
-/// [`well_known`](TypeContext::well_known) through here.
 #[cfg(feature = "salsa")]
 pub fn well_known_decl(lang: baml_base::LangRoots, head: WellKnownHead) -> Option<DeclName> {
     DeclName::of_lang_item(lang, head.item())
 }
 
-/// Whether `head` is the [`WellKnownHead::AnyFunction`] declaration, decided
-/// by identity against the head `ctx` uses for it rather than by inspecting
-/// `head` itself.
-///
-/// An unknown declaration is not `AnyFunction` as far as this can tell, so the
-/// covariance special case does not fire — conservative, per the context's
-/// fail-safe contract.
 fn is_any_function<H: Head, C: TypeContext<H>>(head: &H, ctx: &C) -> bool {
     ctx.well_known(WellKnownHead::AnyFunction)
         .is_some_and(|any_function| *head == any_function)
 }
 
-/// [`is_any_function`] for [`WellKnownHead::AnyClass`].
 fn is_any_class<H: Head, C: TypeContext<H>>(head: &H, ctx: &C) -> bool {
     ctx.well_known(WellKnownHead::AnyClass)
         .is_some_and(|any_class| *head == any_class)
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// CONTEXT
-// ═══════════════════════════════════════════════════════════════════════════
-
 /// Starting fuel for projection reduction: the maximum length of a reduction
 /// chain (`(A as I).X` → `(B as J).Y` → …) before a projection is left opaque (the
 /// canonical algebra) or its realization fails (the runtime). Generous for any
-/// real program; bounds a cyclic `type A = (C as I).B` / `type B = (C as J).A`
-/// (itself a declaration-level error caught elsewhere) so both the `from_ty` walk
-/// here and the runtime `TyTemplate::substitute` reduction terminate instead of
-/// recursing forever. Shared by both paths so the single limit shrinks in one
-/// place once declaration-level cycle rejection lands.
+/// real program. A binding that leads back to itself is rejected at its
+/// declaration and reads as the error type, so this is the backstop for a chain
+/// that only a particular use makes long. Shared by the `from_ty` walk here and
+/// the runtime `TyTemplate::substitute` reduction.
 pub(crate) const PROJECTION_REDUCTION_FUEL: u32 = 256;
 
-/// The result of reducing an associated-type projection `(base as I).member`
-/// through [`TypeContext::project`].
 pub enum ProjectionStep<H: Head = DefaultCompilerHead> {
-    /// The projection *is* this type — the impl's binding or the qualifier's pin.
-    /// `(int as Foo).Assoc` with `impl Foo for int { type Assoc = string }` reduces
-    /// to `string`; the projection is a pure, side-effect-free type-level operator,
-    /// so its canonical form is the reduced type (assignable from / equal to it).
     Reduced(Ty<H>),
-    /// The projection cannot be reduced here — its base is still symbolic, or no
-    /// impl determines it. It stays an opaque leaf, equal only to a
-    /// structurally-identical projection.
     Opaque,
 }
 
@@ -220,7 +132,6 @@ pub enum Relation<A> {
 }
 
 impl<A> Relation<A> {
-    /// The order, whichever kind it is.
     pub fn ordering(&self) -> std::cmp::Ordering {
         match self {
             Relation::Known(ordering) | Relation::Arbitrary(ordering, _) => *ordering,
@@ -244,14 +155,11 @@ impl<A> Relation<A> {
 /// context says how two packages stand ([`PackageOrder`]) and [`ByPackage`]
 /// is the head order that follows.
 pub trait HeadOrder<H: Head> {
-    /// What an answer nothing fixes carries; see [`Relation`].
     type Arbitrary;
 
     fn relation(&self, a: &H, b: &H) -> Relation<Self::Arbitrary>;
 }
 
-/// A [`HeadOrder`] as the algebra uses one: the order alone, whatever the
-/// order has to say about how it is known. Every `HeadOrder` is one.
 pub trait WrittenOrder<H: Head> {
     fn ordering(&self, a: &H, b: &H) -> std::cmp::Ordering;
 }
@@ -271,7 +179,6 @@ impl<H: Head, O: HeadOrder<H> + ?Sized> WrittenOrder<H> for O {
 /// `relation` is a total order over packages: `Known(Equal)` exactly when
 /// the two are the same package.
 pub trait PackageOrder<P> {
-    /// What an answer nothing fixes carries; see [`Relation`].
     type Arbitrary;
 
     fn relation(&self, a: &P, b: &P) -> Relation<Self::Arbitrary>;
@@ -285,8 +192,6 @@ impl<P, O: PackageOrder<P> + ?Sized> PackageOrder<P> for &O {
     }
 }
 
-/// The order of qualified names under a [`PackageOrder`]: by package, and
-/// within one package by namespace and then name.
 #[derive(Debug, Clone, Copy)]
 pub struct ByPackage<O>(pub O);
 
@@ -355,35 +260,12 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     /// necessarily equivalent") rather than panicking or over-equating.
     fn alias_def(&self, name: &H) -> Option<Ty<H>>;
 
-    /// Return `(generic_params, body)` for a generic type alias, if known.
-    ///
-    /// Runtime contexts never see generic aliases (they vanish before
-    /// `RuntimeTy`), so the default returns `None`.
-    fn generic_alias_template(&self, _name: &H) -> Option<(Vec<ParamTy>, Ty<H>)> {
-        None
-    }
-
-    /// The type a generic type alias `name<args..>` expands to (after
-    /// substituting `params -> args`), or `None` if unknown.
-    fn generic_alias_def(&self, name: &H, args: &[Ty<H>]) -> Option<Ty<H>> {
-        let (params, body) = self.generic_alias_template(name)?;
-        Some(crate::substitute_params(&body, &params, args))
-    }
-
-    /// Whether the non-interface, non-type-variable `concrete` type implements
-    /// `interface`, accounting for the interface's generic
-    /// arguments, associated-type bindings, and the impl's bounds.
-    ///
-    /// Powers `C <: I` subtyping and the `C | I == I` union absorption (a
-    /// concrete member subsumed by an existential member). `false` ⇒ no
-    /// membership is claimed.
     fn implements_interface(&self, concrete: &Ty<H>, interface: &Interface<H>) -> bool;
 
-    /// The declared bound of type variable `name` (an interface or a union of
-    /// interfaces); empty if it is unbounded or unknown.
-    ///
-    /// Powers `T <: I` (and the `T | I == I` absorption) when `T`'s bound
-    /// is — or transitively requires — `I`.
+    fn interface_has_unconditional_default(&self, _interface: &Interface<H>) -> bool {
+        false
+    }
+
     fn type_var_bound(&self, param: &ParamTy) -> Vec<Interface<H>>;
 
     /// Whether interface `sub` *properly* (transitively, not reflexively)
@@ -396,11 +278,6 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     /// distinct instantiations, which are not requirements.
     fn interface_requires(&self, sub: &Interface<H>, sup: &Interface<H>) -> bool;
 
-    /// The complete set of variant names of an enum, or `None` if the enum is
-    /// unknown.
-    ///
-    /// Powers the completeness collapse `E.A | E.B | … == E` (a union of *all* of
-    /// an enum's variants is the enum itself). `None` ⇒ no collapse.
     fn enum_variants(&self, name: &H) -> Option<Vec<Name>>;
 
     /// The declared interface bounds of associated type `assoc` on `interface` —
@@ -459,18 +336,6 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
         fuel: u32,
     ) -> ProjectionStep<H>;
 
-    // ── type algebra (defaulted; the canonical implementation) ──────────────
-    //
-    // A context computes the set-theoretic relations over its *own* facts, so
-    // `ctx.is_subtype(a, b)` reads as "does this context prove `a <: b`". These
-    // methods carry the logic; the free functions below are thin wrappers over
-    // them (kept for callers that hold a context by value — deletable once those
-    // migrate to the method form). Each body passes `self` as the context, hence
-    // `where Self: Sized`: there are no `dyn TypeContext` callers, so the bound
-    // costs nothing. Do not override them — a context supplies only the facts.
-
-    /// The order this context writes heads in, when that is not the head's
-    /// own `Ord`. `None` writes unions in the head's own order.
     fn head_order(&self) -> Option<&dyn WrittenOrder<H>> {
         None
     }
@@ -529,14 +394,12 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     where
         Self: Sized,
     {
-        // Reflexivity fast path: structurally identical spellings (attrs
-        // included) trivially canonicalize to the same form.
         if a == b {
             return true;
         }
         // Cheap definite-mismatch filter. MIR impl dispatch probes every
         // candidate impl's pattern against the receiver through `equivalent`
-        // (`match_ty_pattern_into`), so the overwhelmingly common case is a
+        // (`match_pattern`), so the overwhelmingly common case is a
         // miss between two nominal types with different names — decidable from
         // the outermost constructor alone, without the two allocation-heavy
         // canonicalization walks below.
@@ -546,16 +409,25 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
         NormalTy::canonical(a, self) == NormalTy::canonical(b, self)
     }
 
-    /// Whether every value of `sub` is also a value of `sup` under the current
-    /// context (the subset relation).
+    /// Feeds the canonical form of `ty` to `state`: two types that are
+    /// [`Self::equivalent`] hash alike.
+    ///
+    /// Hashing what [`Self::normalize`] returns does not have that property,
+    /// because it spells a recursive type by the alias names it met.
+    ///
+    /// Whether two targets agree on the result is up to `state`: lengths and
+    /// enum discriminants reach it as `usize` and `isize`.
+    fn hash_canonical<S: std::hash::Hasher>(&self, ty: &Ty<H>, state: &mut S)
+    where
+        Self: Sized,
+    {
+        std::hash::Hash::hash(&NormalTy::canonical(ty, self), state);
+    }
+
     fn is_subtype(&self, sub: &Ty<H>, sup: &Ty<H>) -> bool
     where
         Self: Sized,
     {
-        // Fast structural subtyping before running two canonicalization walks:
-        // handles reflexivity, `Never`/`Error`/`Unknown`, primitive literals vs
-        // their base types, enum variants vs their enum, and membership in a
-        // top-level union in zero allocations.
         if fast_is_subtype_direct(sub, sup) {
             return true;
         }
@@ -641,18 +513,6 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
         a.is_unoverridable_singleton() && a == NormalTy::canonical(b, self)
     }
 
-    /// The statically-known result of a broad `==` between operands of types `a` and
-    /// `b`, or `None` if it depends on the runtime values.
-    ///
-    /// Combines [`Self::definitely_disjoint`] and [`Self::definitely_equal`] into one
-    /// pass — it canonicalizes each operand once rather than twice:
-    /// - `Some(false)` — the types are provably disjoint, so `==` is always `false`.
-    /// - `Some(true)` — both operands are the same unoverridable singleton, so `==`
-    ///   is always `true`.
-    /// - `None` — the result is not statically determined.
-    ///
-    /// See those two methods for the exact rules and their dynamic-package
-    /// soundness.
     fn constant_equality(&self, a: &Ty<H>, b: &Ty<H>) -> Option<bool>
     where
         Self: Sized,
@@ -668,10 +528,6 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
         }
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════════════
-// PUBLIC API
-// ═══════════════════════════════════════════════════════════════════════════
 
 /// The [`TypeContext`] with **every nominal fact opaque** — the algebra's pure
 /// structural/set-theoretic core: union flatten/sort/dedup, `never` removal,
@@ -757,6 +613,9 @@ impl<H: Head, C: TypeContext<H>> TypeContext<H> for Unaliased<'_, C> {
     fn implements_interface(&self, concrete: &Ty<H>, interface: &Interface<H>) -> bool {
         self.0.implements_interface(concrete, interface)
     }
+    fn interface_has_unconditional_default(&self, interface: &Interface<H>) -> bool {
+        self.0.interface_has_unconditional_default(interface)
+    }
     fn type_var_bound(&self, param: &ParamTy) -> Vec<Interface<H>> {
         self.0.type_var_bound(param)
     }
@@ -783,8 +642,6 @@ impl<H: Head, C: TypeContext<H>> TypeContext<H> for Unaliased<'_, C> {
     }
 }
 
-/// Free-function form of [`TypeContext::normalize`], for a context held by value.
-/// Pending removal once every caller uses the method form.
 pub fn normalize<H: Head, C: TypeContext<H>>(ty: &Ty<H>, ctx: &C) -> Ty<H> {
     ctx.normalize(ty)
 }
@@ -836,23 +693,12 @@ pub fn in_written_order<H: Head, C: TypeContext<H>>(
     keyed.into_iter().map(|(_, _, member)| member).collect()
 }
 
-/// Free-function form of [`TypeContext::equivalent`], for a context held by value.
-/// Pending removal once every caller uses the method form.
 pub fn equivalent<H: Head, C: TypeContext<H>>(a: &Ty<H>, b: &Ty<H>, ctx: &C) -> bool {
     ctx.equivalent(a, b)
 }
 
-/// Free-function form of [`TypeContext::is_subtype`], for a context held by value.
-/// Pending removal once every caller uses the method form.
 pub fn is_subtype<H: Head, C: TypeContext<H>>(sub: &Ty<H>, sup: &Ty<H>, ctx: &C) -> bool {
     ctx.is_subtype(sub, sup)
-}
-
-/// Whether a map's declared key type can cross a string-keyed boundary.
-/// This checks the declaration even for empty maps; callers must also validate
-/// actual key payloads. The written type is not replaced by its normalization.
-pub fn is_string_key<H: Head, C: TypeContext<H>>(key: &Ty<H>, ctx: &C) -> bool {
-    ctx.is_subtype(key, &Ty::string())
 }
 
 /// True when `ty` can normalize to `Unknown` (and thus must NOT take the
@@ -864,18 +710,11 @@ fn can_normalize_to_unknown<H: Head>(ty: &Ty<H>) -> bool {
         Ty::Unknown
             | Ty::Union(_)
             | Ty::TypeAlias(_)
-            | Ty::GenericTypeAlias(..)
             | Ty::AssociatedTypeProjection { .. }
             | Ty::TypeVar(_)
     )
 }
 
-/// Zero-allocation fast path for provable direct subtyping (`sub <: sup`)
-/// without running `NormalTy::canonical` on either side.
-///
-/// Only ever returns `true` when `sub <: sup` holds unconditionally under every
-/// `TypeContext`; returns `false` whenever context facts, alias expansion,
-/// normalization, or variance checks are needed.
 fn fast_is_subtype_direct<H: Head>(sub: &Ty<H>, sup: &Ty<H>) -> bool {
     if sub == sup {
         return true;
@@ -945,19 +784,14 @@ fn heads_definitely_differ<H: Head>(a: &Ty<H>, b: &Ty<H>) -> bool {
     }
 }
 
-/// Whether two heads are of different, known categories.
 fn categories_differ(a: Option<Category>, b: Option<Category>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if a != b)
 }
 
-/// Free-function form of [`TypeContext::definitely_disjoint`], for a context held
-/// by value. Pending removal once every caller uses the method form.
 pub fn definitely_disjoint<H: Head, C: TypeContext<H>>(a: &Ty<H>, b: &Ty<H>, ctx: &C) -> bool {
     ctx.definitely_disjoint(a, b)
 }
 
-/// Free-function form of [`TypeContext::definitely_equal`], for a context held by
-/// value. Pending removal once every caller uses the method form.
 pub fn definitely_equal<H: Head, C: TypeContext<H>>(a: &Ty<H>, b: &Ty<H>, ctx: &C) -> bool {
     ctx.definitely_equal(a, b)
 }
@@ -1008,16 +842,12 @@ impl<H: Head> NormalTy<H> {
         }
     }
 
-    /// `ty` normalized with every alias left as its name ([`Unaliased`]), so
-    /// with no recursion to resolve.
     fn render_unaliased<C: TypeContext<H>>(ty: &Ty<H>, ctx: &C) -> Ty<H> {
         let (t, saw_mu) = Self::canonical_bottom_up(ty, &Unaliased(ctx), &mut HashSet::new());
         debug_assert!(!saw_mu, "a type with no alias expanded has no binder");
         t.in_written_order(ctx).into_ty()
     }
 
-    /// The shared pre-automaton pipeline: named intermediate -> strict binder
-    /// resolution -> bottom-up algebra (with open-member absorption deferred).
     fn canonical_bottom_up<C: TypeContext<H>>(
         ty: &Ty<H>,
         ctx: &C,
@@ -1036,7 +866,6 @@ impl<H: Head> NormalTy<H> {
     fn contains_mu(&self) -> bool {
         match self {
             NormalTy::Mu { .. } => true,
-            // A free `RecVar` cannot occur without its binder in a closed term.
             NormalTy::RecVar(_) => false,
             NormalTy::List(inner) => inner.contains_mu(),
             NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
@@ -1045,9 +874,7 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Union(members) | NormalTy::Tuple(members) => {
                 members.iter().any(NormalTy::contains_mu)
             }
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(NormalTy::contains_mu)
-            }
+            NormalTy::Class(_, args) => args.iter().any(NormalTy::contains_mu),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(NormalTy::contains_mu)
                     || bindings.iter().any(|(_, t)| t.contains_mu())
@@ -1086,15 +913,6 @@ impl<H: Head> NormalTy<H> {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// CONCRETE-TYPE DISJOINTNESS
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// Top-level concrete category of a ground-headed type, for the cross-category
-/// checks: a value of one category is never a value of another
-/// ([`NormalTy::is_disjoint_from`]), and no subtyping rule or canonical form
-/// relates two categories ([`heads_definitely_differ`]). Same-category pairs
-/// are decided by the structural arms, not by this.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
     Int,
@@ -1117,9 +935,6 @@ enum Category {
 }
 
 impl<H: Head> NormalTy<H> {
-    /// Top-level concrete category of this type, or `None` for a non-ground head
-    /// (union, interface, hole, type variable, …) for which no disjointness is
-    /// provable.
     fn head_category(&self) -> Option<Category> {
         Some(match self {
             NormalTy::Int | NormalTy::Literal(Literal::Int(_)) => Category::Int,
@@ -1145,15 +960,12 @@ impl<H: Head> NormalTy<H> {
             // union, pending the ε-closure step) answers `None` through the arms
             // below — conservative.
             NormalTy::Mu { body, .. } => return body.head_category(),
-            // Not a ground concrete head — nothing provable. (A free `RecVar`
-            // only occurs under its binder, which the μ arm above looks through.)
             NormalTy::Interface(..)
             | NormalTy::Union(_)
             | NormalTy::AssociatedTypeProjection { .. }
             | NormalTy::RecVar(_)
             | NormalTy::TypeVar(_)
             | NormalTy::OpaqueAlias(_)
-            | NormalTy::OpaqueGenericAlias(..)
             | NormalTy::Never
             | NormalTy::Unknown
             | NormalTy::Error => return None,
@@ -1175,8 +987,7 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Error
             | NormalTy::TypeVar(_)
             | NormalTy::AssociatedTypeProjection { .. }
-            | NormalTy::OpaqueAlias(_)
-            | NormalTy::OpaqueGenericAlias(..) => false,
+            | NormalTy::OpaqueAlias(_) => false,
             NormalTy::Int
             | NormalTy::Bigint
             | NormalTy::Float
@@ -1190,9 +1001,7 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Literal(_)
             | NormalTy::Enum(_)
             | NormalTy::EnumVariant(..)
-            // The `unknown` top type is a determined, user-written type.
             | NormalTy::Unknown
-            // `never` is a determined (empty) type, not an inference hole.
             | NormalTy::Never
             // A μ-bound recursion variable refers to its enclosing (ground) μ-type.
             | NormalTy::RecVar(_) => true,
@@ -1235,8 +1044,6 @@ impl<H: Head> NormalTy<H> {
             && !other.contains_mu()
     }
 
-    /// Whether no value of `self` can ever be `==`-equal to a value of `other`
-    /// (the structural core of [`definitely_disjoint`]).
     fn is_disjoint_from(&self, other: &NormalTy<H>) -> bool {
         match (self, other) {
             // A μ is its unfolding — expose the constructor head before the
@@ -1261,14 +1068,9 @@ impl<H: Head> NormalTy<H> {
             (NormalTy::Mu { .. }, _) => self.unfold().is_disjoint_from(other),
             (_, NormalTy::Mu { .. }) => self.is_disjoint_from(&other.unfold()),
 
-            // A union is disjoint from `rhs` iff every member is.
             (NormalTy::Union(members), rhs) => members.iter().all(|m| m.is_disjoint_from(rhs)),
             (lhs, NormalTy::Union(members)) => members.iter().all(|m| lhs.is_disjoint_from(m)),
 
-            // Generic constructors are invariant and their type arguments are real
-            // instance data, so two instantiations are disjoint as soon as one
-            // argument pair is provably a different realized type. A different
-            // class name is disjoint outright (nominal).
             (NormalTy::Class(c, xa), NormalTy::Class(d, xb)) => {
                 c != d
                     || xa.len() != xb.len()
@@ -1286,8 +1088,6 @@ impl<H: Head> NormalTy<H> {
                 xa.len() != xb.len() || xa.iter().zip(xb).any(|(x, y)| x.is_disjoint_from(y))
             }
 
-            // Functions are *not* invariant (contravariant args, covariant
-            // return/throws), so they are not provably disjoint here.
             (NormalTy::Function { .. }, NormalTy::Function { .. }) => false,
 
             // A value's `eq` dispatches on its enum, so only *different* enums are
@@ -1311,8 +1111,6 @@ impl<H: Head> NormalTy<H> {
                 }
             }
 
-            // Otherwise: disjoint iff both are ground concrete heads of different
-            // categories (`int` vs `string`, `list` vs `map`, a class vs an enum).
             _ => match (self.head_category(), other.head_category()) {
                 (Some(x), Some(y)) => x != y,
                 _ => false,
@@ -1336,11 +1134,6 @@ impl<H: Head> NormalTy<H> {
     }
 }
 
-/// The one table behind [`Category::of_head`] and
-/// [`Category::of_interned_head`]. Both are `ty_family!` members with the same
-/// variant names, so `$member` is the enum's path and `$none` adds the member's own
-/// variants that have no category. Exhaustive on purpose: a new variant must
-/// be classified here.
 macro_rules! family_head_category {
     ($ty:expr, $($member:ident)::+ $(, $none:pat)*) => {
         Some(match $ty {
@@ -1365,7 +1158,6 @@ macro_rules! family_head_category {
             | $($member)::+::Tuple(_)
             | $($member)::+::Union(_)
             | $($member)::+::TypeAlias(_)
-            | $($member)::+::GenericTypeAlias(..)
             | $($member)::+::TypeVar(_)
             | $($member)::+::AssociatedTypeProjection { .. }
             | $($member)::+::Unknown
@@ -1397,8 +1189,6 @@ impl Category {
         family_head_category!(ty, Ty)
     }
 
-    /// [`Category::of_head`] for the interned kind. A live inference variable
-    /// can still become any type, so it has no category.
     fn of_interned_head(ty: &interned::InferTy) -> Option<Category> {
         match ty {
             interned::InferTy::FreshEnumVariant(..) => Some(Category::Enum),
@@ -1411,26 +1201,16 @@ impl Category {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// NORMALIZED TYPE (private)
-// ═══════════════════════════════════════════════════════════════════════════
-
 /// Phase parameter of [`NormalTy`]: selects the μ-binder representation, so a
 /// cross-phase term is *unrepresentable* — a named binder cannot occur inside a
 /// canonical form, nor a de Bruijn index inside the `from_ty` intermediate, and
 /// the only way from one phase to the other is the strict, total conversion
 /// [`NormalTy::resolve_binders`].
 trait MuPhase<H: Head> {
-    /// Payload carried by a μ-binder ([`NormalTy::Mu`]).
     type Binder: Clone + std::fmt::Debug + PartialEq + Eq + PartialOrd + Ord + std::hash::Hash;
-    /// Payload carried by a recursion variable ([`NormalTy::RecVar`]).
     type Var: Clone + std::fmt::Debug + PartialEq + Eq + PartialOrd + Ord + std::hash::Hash;
 }
 
-/// The `from_ty` intermediate phase: binders and back-references carry the alias
-/// name whose expansion introduced them. This phase exists only between
-/// `from_ty` and [`NormalTy::resolve_binders`]; nothing compares it for
-/// identity, subtypes it, or renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Named {}
 
@@ -1467,7 +1247,6 @@ impl<H: Head> MuPhase<H> for Canonical {
 /// has no semantic meaning beyond producing a deterministic canonical form.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum NormalTy<H: Head = DefaultCompilerHead, P: MuPhase<H> = Canonical> {
-    // Primitive leaves
     Int,
     Bigint,
     Float,
@@ -1475,18 +1254,14 @@ enum NormalTy<H: Head = DefaultCompilerHead, P: MuPhase<H> = Canonical> {
     Bool,
     Null,
     Uint8Array,
-    // Nominal opaque leaves — each compatible only with itself.
     Type,
     Resource,
     PromptAst,
-    // Literal — a single value as a type. Freshness is erased.
     Literal(Literal),
-    // Nominal references
     Class(H, Vec<NormalTy<H, P>>),
     Interface(H, Vec<NormalTy<H, P>>, Vec<(Name, NormalTy<H, P>)>),
     Enum(H),
     EnumVariant(H, Name),
-    // Constructors
     List(Box<NormalTy<H, P>>),
     Map {
         key: Box<NormalTy<H, P>>,
@@ -1502,38 +1277,18 @@ enum NormalTy<H: Head = DefaultCompilerHead, P: MuPhase<H> = Canonical> {
     Future(Box<NormalTy<H, P>>, Box<NormalTy<H, P>>),
     AssociatedTypeProjection {
         base: Box<NormalTy<H, P>>,
-        /// The declaring interface (a normalized `NormalTy::Interface`), always
-        /// present — mirrors the non-optional `Ty::AssociatedTypeProjection`
-        /// qualifier it is built from, and is what makes a realized-base
-        /// projection reducible via [`TypeContext::project`].
         interface: Box<NormalTy<H, P>>,
         member: Name,
     },
-    // Recursion. `Named`: binder/variable carry the alias name whose expansion
-    // introduced them. `Canonical`: the binder carries its equality-transparent
-    // display payload and the variable a de Bruijn index (0 = innermost
-    // enclosing binder) — see [`Canonical`] for the closed-term invariant.
     Mu {
         binder: P::Binder,
         body: Box<NormalTy<H, P>>,
     },
-    /// μ-bound recursion variable (a back-reference to an enclosing [`NormalTy::Mu`]).
     RecVar(P::Var),
-    /// A generic type parameter — opaque, compatible only with itself, its
-    /// bound's supertypes, and the top type.
     TypeVar(ParamTy),
-    /// An alias the context could not resolve — opaque, equal only to the same
-    /// unresolved alias (fail-safe; never equated to an expansion).
     OpaqueAlias(H),
-    /// A generic alias the context could not resolve — opaque, equal only to
-    /// the same unresolved generic alias at equal arguments.
-    OpaqueGenericAlias(H, Vec<NormalTy<H, P>>),
-    // Special forms
-    /// Bottom — a subtype of every type.
     Never,
-    /// The explicit `unknown` keyword — top, a supertype of every type.
     Unknown,
-    /// Error-recovery sentinel — bidirectionally compatible to suppress cascades.
     Error,
 }
 
@@ -1600,8 +1355,6 @@ impl<H: Head> std::hash::Hash for MuDisplay<H> {
 }
 
 impl<H: Head> NormalTy<H, Named> {
-    /// A variant as a term: the enum itself where it is the only variant, as
-    /// a union of every variant is (`collapse_complete_enums`).
     fn enum_variant<C: TypeContext<H>>(name: &H, variant: &Name, ctx: &C) -> Self {
         match ctx.enum_variants(name).as_deref() {
             Some([only]) if only == variant => NormalTy::Enum(name.clone()),
@@ -1609,17 +1362,10 @@ impl<H: Head> NormalTy<H, Named> {
         }
     }
 
-    // ── conversion in: Ty → NormalTy<Named> ────────────────────────────────
-
     fn from_ty<C: TypeContext<H>>(
         ty: &Ty<H>,
         ctx: &C,
         expanding: &mut HashSet<H>,
-        // Remaining projection-reduction steps along this path. Reducing a
-        // projection (`(int as Foo).Assoc` → `string`) is a pure type-level
-        // operator, but could loop on a cyclic `type A = (C as I).B` /
-        // `type B = (C as J).A`; each reduction spends one unit, and on exhaustion
-        // the projection stays opaque (conservative — never over-equates).
         fuel: u32,
     ) -> NormalTy<H, Named> {
         match ty {
@@ -1643,7 +1389,6 @@ impl<H: Head> NormalTy<H, Named> {
             // `Box<string>` through `Box<_>` — so the axis split is what makes
             // that unsoundness unrepresentable rather than merely checked.
             Ty::Error => NormalTy::Error,
-            // Freshness is a compiler-only widening flag, irrelevant to type identity.
             Ty::Literal(lit, _freshness) => NormalTy::Literal(lit.clone()),
             Ty::Class(qn, args) => {
                 NormalTy::Class(qn.clone(), Self::from_tys(args, ctx, expanding, fuel))
@@ -1697,20 +1442,12 @@ impl<H: Head> NormalTy<H, Named> {
                 member,
                 ..
             } => {
-                // A projection is a pure type-level operator: `(int as Foo).Assoc`
-                // *is* the type the impl binds (like `1 + 1` *is* `2`). Reduce it to
-                // that whenever the context can determine it — the reduced type
-                // becomes the canonical form, so the projection compares equal to /
-                // is assignable from its realization. The qualifier always names the
-                // impl; fuel guards a cyclic reduction.
                 if fuel > 0
                     && let ProjectionStep::Reduced(reduced) =
                         ctx.project(base, interface, member, fuel)
                 {
                     return Self::from_ty(&reduced, ctx, expanding, fuel - 1);
                 }
-                // Not reducible — symbolic base or exhausted fuel: an opaque leaf,
-                // equal only to a structurally-identical projection.
                 NormalTy::AssociatedTypeProjection {
                     base: Box::new(Self::from_ty(base, ctx, expanding, fuel)),
                     interface: Box::new(Self::from_ty(&interface.to_ty(), ctx, expanding, fuel)),
@@ -1719,14 +1456,9 @@ impl<H: Head> NormalTy<H, Named> {
             }
             Ty::TypeAlias(qn) => {
                 if expanding.contains(qn) {
-                    // Back-edge: we are already expanding this alias, so this is
-                    // the recursive occurrence. The enclosing expansion wraps the
-                    // result in a μ-binder over `qn`.
                     return NormalTy::RecVar(qn.clone());
                 }
                 let Some(def) = ctx.alias_def(qn) else {
-                    // Fail-safe: an unresolvable alias is opaque, never equated
-                    // to an expansion we cannot see.
                     return NormalTy::OpaqueAlias(qn.clone());
                 };
                 expanding.insert(qn.clone());
@@ -1740,14 +1472,6 @@ impl<H: Head> NormalTy<H, Named> {
                 } else {
                     body
                 }
-            }
-            Ty::GenericTypeAlias(qn, args) => {
-                if fuel > 0
-                    && let Some(def) = ctx.generic_alias_def(qn, args)
-                {
-                    return Self::from_ty(&def, ctx, expanding, fuel - 1);
-                }
-                NormalTy::OpaqueGenericAlias(qn.clone(), Self::from_tys(args, ctx, expanding, fuel))
             }
         }
     }
@@ -1763,15 +1487,11 @@ impl<H: Head> NormalTy<H, Named> {
             .collect()
     }
 
-    /// Whether this type contains a back-reference to μ-variable `var`.
     fn mentions_rec_var(&self, var: &H) -> bool {
         match self {
             NormalTy::RecVar(v) => v == var,
-            // A nested μ shadowing the same name rebinds it; stop descending.
             NormalTy::Mu { binder: v, body } => v != var && body.mentions_rec_var(var),
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(|a| a.mentions_rec_var(var))
-            }
+            NormalTy::Class(_, args) => args.iter().any(|a| a.mentions_rec_var(var)),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(|a| a.mentions_rec_var(var))
                     || bindings.iter().any(|(_, t)| t.mentions_rec_var(var))
@@ -1908,19 +1628,10 @@ impl<H: Head> NormalTy<H, Named> {
                 member: member.clone(),
             },
             NormalTy::TypeVar(name) => Ty::TypeVar(name.clone()),
-            // The binder has no surface syntax (its body renders in place); a
-            // back-reference is spelled as its alias name — which in the named
-            // phase the variable itself carries.
             NormalTy::Mu { body, .. } => body.legacy_render(),
             NormalTy::RecVar(qn) | NormalTy::OpaqueAlias(qn) => Ty::TypeAlias(qn.clone()),
-            NormalTy::OpaqueGenericAlias(qn, args) => Ty::GenericTypeAlias(
-                qn.clone(),
-                args.iter().map(NormalTy::legacy_render).collect(),
-            ),
         }
     }
-
-    // ── phase conversion: NormalTy<Named> → NormalTy ────────────
 
     /// Strictly convert the `from_ty` intermediate to the canonical de Bruijn
     /// phase (the only path between the phases): each back-reference becomes the
@@ -2046,12 +1757,6 @@ impl<H: Head> NormalTy<H, Named> {
             NormalTy::EnumVariant(qn, v) => NormalTy::EnumVariant(qn, v),
             NormalTy::TypeVar(name) => NormalTy::TypeVar(name),
             NormalTy::OpaqueAlias(qn) => NormalTy::OpaqueAlias(qn),
-            NormalTy::OpaqueGenericAlias(qn, args) => NormalTy::OpaqueGenericAlias(
-                qn,
-                args.into_iter()
-                    .map(|a| a.resolve_binders(stack, saw_mu))
-                    .collect(),
-            ),
             NormalTy::Never => NormalTy::Never,
             NormalTy::Unknown => NormalTy::Unknown,
             NormalTy::Error => NormalTy::Error,
@@ -2060,12 +1765,6 @@ impl<H: Head> NormalTy<H, Named> {
 }
 
 impl<H: Head> NormalTy<H> {
-    // ── canonicalization ───────────────────────────────────────────────────
-
-    /// Rewrite to a unique canonical form: children canonicalized bottom-up,
-    /// unions reduced by the full set algebra. `saw_mu` is the recursive-type
-    /// flag from [`NormalTy::resolve_binders`]; when clear, the μ-related guards
-    /// below vanish from the hot path.
     fn canonicalize<C: TypeContext<H>>(
         self,
         ctx: &C,
@@ -2173,12 +1872,6 @@ impl<H: Head> NormalTy<H> {
                     NormalTy::Tuple(elements)
                 }
             }
-            NormalTy::OpaqueGenericAlias(qn, args) => NormalTy::OpaqueGenericAlias(
-                qn,
-                args.into_iter()
-                    .map(|a| a.canonicalize(ctx, saw_mu, assumptions))
-                    .collect(),
-            ),
             leaf @ (NormalTy::Int
             | NormalTy::Bigint
             | NormalTy::Float
@@ -2200,8 +1893,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Error) => leaf,
         }
     }
-
-    // ── subtyping ──────────────────────────────────────────────────────────
 
     /// Invariant-position compatibility for a generic type argument: the two
     /// types must be mutual subtypes (i.e. equivalent). Generic constructors —
@@ -2273,19 +1964,15 @@ impl<H: Head> NormalTy<H> {
         if self == sup {
             return true;
         }
-        // Bottom is a subtype of everything; top is a supertype of everything.
         if matches!(self, NormalTy::Never) {
             return true;
         }
         if matches!(sup, NormalTy::Unknown) {
             return true;
         }
-        // `unknown` (top) is a subtype of nothing else (reflexivity handled above).
         if matches!(self, NormalTy::Unknown) {
             return false;
         }
-        // Error-recovery sentinels are bidirectionally compatible to suppress
-        // cascading diagnostics. A runtime caller never produces these.
         if matches!(self, NormalTy::Error) || matches!(sup, NormalTy::Error) {
             return true;
         }
@@ -2341,9 +2028,6 @@ impl<H: Head> NormalTy<H> {
         assumptions: &mut HashSet<(NormalTy<H>, NormalTy<H>)>,
     ) -> bool {
         match (self, sup) {
-            // μ-unfolding (equirecursive). The closed-term substitution needs no
-            // index shifting, and the outer `is_subtype_of` recorded this pair on
-            // the expanding-arm assumption set.
             (NormalTy::Mu { .. }, _) => self.unfold().is_subtype_of(sup, ctx, assumptions),
             (_, NormalTy::Mu { .. }) => self.is_subtype_of(&sup.unfold(), ctx, assumptions),
 
@@ -2389,15 +2073,29 @@ impl<H: Head> NormalTy<H> {
                         ctx,
                         assumptions,
                     )
-                })
+                }) || match &stripped {
+                    NormalTy::Interface(sqn, sargs, spins) => ctx
+                        .interface_has_unconditional_default(&Self::interface_constraint(
+                            sqn, sargs, spins,
+                        )),
+                    _ => false,
+                }
             }
-            (NormalTy::TypeVar(name), _) => ctx.type_var_bound(name).iter().any(|bound| {
-                NormalTy::canonical_with(&bound.to_ty(), ctx, assumptions).is_subtype_of(
-                    sup,
-                    ctx,
-                    assumptions,
-                )
-            }),
+            (NormalTy::TypeVar(name), _) => {
+                ctx.type_var_bound(name).iter().any(|bound| {
+                    NormalTy::canonical_with(&bound.to_ty(), ctx, assumptions).is_subtype_of(
+                        sup,
+                        ctx,
+                        assumptions,
+                    )
+                }) || match sup {
+                    NormalTy::Interface(qn, args, bindings) => ctx
+                        .interface_has_unconditional_default(&Self::interface_constraint(
+                            qn, args, bindings,
+                        )),
+                    _ => false,
+                }
+            }
 
             // A still-symbolic associated-type projection is a subtype of `sup` if
             // any of its associated type's declared bounds is — the projection
@@ -2421,7 +2119,13 @@ impl<H: Head> NormalTy<H> {
                             NormalTy::canonical_with(&bound.to_ty(), ctx, assumptions)
                                 .is_subtype_of(sup, ctx, assumptions)
                         })
-                })
+                }) || match sup {
+                    NormalTy::Interface(qn, args, bindings) => ctx
+                        .interface_has_unconditional_default(&Self::interface_constraint(
+                            qn, args, bindings,
+                        )),
+                    _ => false,
+                }
             }
 
             // `reflect.AnyClass` is compiler-derived for class values. The stdlib
@@ -2479,7 +2183,6 @@ impl<H: Head> NormalTy<H> {
                 })
             }
 
-            // Concrete (or any non-interface) type implementing an interface.
             (sub, NormalTy::Interface(qn, args, bindings))
                 if !matches!(sub, NormalTy::Interface(..)) =>
             {
@@ -2488,7 +2191,6 @@ impl<H: Head> NormalTy<H> {
                     &Self::interface_constraint(qn, args, bindings),
                 )
             }
-            // Interface-to-interface: `A <: B` iff `A` requires `B`.
             (
                 NormalTy::Interface(sub_qn, sub_args, sub_bindings),
                 NormalTy::Interface(sup_qn, sup_args, sup_bindings),
@@ -2525,22 +2227,18 @@ impl<H: Head> NormalTy<H> {
                         .all(|(x, y)| x.invariant_compatible(y, ctx, assumptions))
             }
 
-            // Future is an invariant container.
             (NormalTy::Future(v1, e1), NormalTy::Future(v2, e2)) => {
                 v1.invariant_compatible(v2, ctx, assumptions)
                     && e1.invariant_compatible(e2, ctx, assumptions)
             }
-            // Literal types are subtypes of their (same-representation) base only.
             (NormalTy::Literal(Literal::Int(_)), NormalTy::Int) => true,
             (NormalTy::Literal(Literal::Bigint(_)), NormalTy::Bigint) => true,
             (NormalTy::Literal(Literal::Float(_)), NormalTy::Float) => true,
             (NormalTy::Literal(Literal::String(_)), NormalTy::String) => true,
             (NormalTy::Literal(Literal::Bool(_)), NormalTy::Bool) => true,
 
-            // A variant is a subtype of its enum.
             (NormalTy::EnumVariant(e, _), NormalTy::Enum(sup_e)) => e == sup_e,
 
-            // Function subtyping: contravariant params, covariant return/throws.
             (
                 NormalTy::Function {
                     params: p1,
@@ -2561,8 +2259,6 @@ impl<H: Head> NormalTy<H> {
             _ => false,
         }
     }
-
-    // ── conversion out: NormalTy → Ty ───────────────────────────
 
     /// Render a **closed** canonical form back as a [`Ty`]. Surface syntax has no
     /// μ-binder, so a μ-subterm renders as its precomputed [`MuDisplay`] payload
@@ -2641,27 +2337,15 @@ impl<H: Head> NormalTy<H> {
                 member,
             },
             NormalTy::TypeVar(name) => Ty::TypeVar(name),
-            // A μ-subterm renders as its precomputed display — the named-cut
-            // rendering from the canonicalization automaton (or the legacy
-            // rendering on the short-lived pre-automaton intermediate).
             NormalTy::Mu { binder, .. } => *binder.rendered,
-            // Unreachable for closed terms: the μ arm above never descends into
-            // its body, so every `RecVar` stays behind its binder's display.
             NormalTy::RecVar(_) => unreachable!(
                 "into_ty on a free RecVar; canonical forms at public boundaries \
                  are closed and render recursion via their binder's display"
             ),
             NormalTy::OpaqueAlias(qn) => Ty::TypeAlias(qn),
-            NormalTy::OpaqueGenericAlias(qn, args) => {
-                Ty::GenericTypeAlias(qn, args.into_iter().map(NormalTy::into_ty).collect())
-            }
         }
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════════════
-// WRITTEN ORDER
-// ═══════════════════════════════════════════════════════════════════════════
 
 impl<H: Head> NormalTy<H> {
     /// This form with every union in the order `ctx` writes heads in.
@@ -2706,9 +2390,6 @@ impl<H: Head> NormalTy<H> {
             // this order already, and never as its body.
             NormalTy::Mu { .. } => self,
             NormalTy::Class(head, args) => NormalTy::Class(head, all(args)),
-            NormalTy::OpaqueGenericAlias(head, args) => {
-                NormalTy::OpaqueGenericAlias(head, all(args))
-            }
             NormalTy::Interface(head, args, bindings) => NormalTy::Interface(
                 head,
                 all(args),
@@ -2765,8 +2446,7 @@ impl<H: Head> NormalTy<H> {
         let heads = |a: &H, b: &H| order.ordering(a, b);
         let each = |a: &[NormalTy<H>], b: &[NormalTy<H>]| Self::cmp_all_written(a, b, order);
         match (self, other) {
-            (NormalTy::Class(a, a_args), NormalTy::Class(b, b_args))
-            | (NormalTy::OpaqueGenericAlias(a, a_args), NormalTy::OpaqueGenericAlias(b, b_args)) => {
+            (NormalTy::Class(a, a_args), NormalTy::Class(b, b_args)) => {
                 heads(a, b).then_with(|| each(a_args, b_args))
             }
             (
@@ -2859,9 +2539,6 @@ impl<H: Head> NormalTy<H> {
                 .then_with(|| a_interface.cmp_written(b_interface, order))
                 .then_with(|| a_member.cmp(b_member)),
             (NormalTy::Mu { body: a, .. }, NormalTy::Mu { body: b, .. }) => a.cmp_written(b, order),
-            // Two forms of different shapes compare by shape alone, and a
-            // form without a head has nothing for `order` to say: both are
-            // the derived order.
             (
                 NormalTy::Int
                 | NormalTy::Bigint
@@ -2884,7 +2561,6 @@ impl<H: Head> NormalTy<H> {
                 | NormalTy::Enum(_)
                 | NormalTy::EnumVariant(..)
                 | NormalTy::OpaqueAlias(_)
-                | NormalTy::OpaqueGenericAlias(..)
                 | NormalTy::List(_)
                 | NormalTy::Map { .. }
                 | NormalTy::Union(_)
@@ -2916,13 +2592,6 @@ impl<H: Head> NormalTy<H> {
         tys.into_iter().map(NormalTy::into_ty).collect()
     }
 
-    /// The [`Interface`] constraint denoted by a `NormalTy::Interface`'s parts —
-    /// its name, generic input arguments, and associated-type bindings, converted
-    /// back to `Ty`. This is the precise interface shape handed to the
-    /// [`TypeContext`] membership (`implements_interface`) and requires
-    /// (`interface_requires`) oracles, so they never have to re-destructure a
-    /// loose `Ty` to recover it. The parts are always closed here: the subtype
-    /// arms that build a constraint fire only after μ-unfolding the operand.
     fn interface_constraint(
         name: &H,
         generics: &[NormalTy<H>],
@@ -2982,22 +2651,13 @@ impl<H: Head> NormalTy<H> {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// UNION CANONICALIZATION
-// ═══════════════════════════════════════════════════════════════════════════
-
 impl<H: Head> NormalTy<H> {
-    /// Reduce a union of already-canonical members to canonical form: flatten,
-    /// remove `never`, absorb under `unknown`, collapse complete enums, absorb
-    /// subtype-members, then sort/dedup and unwrap singletons.
     fn canonicalize_union<C: TypeContext<H>>(
         members: Vec<NormalTy<H>>,
         ctx: &C,
         saw_mu: bool,
         assumptions: &mut HashSet<(NormalTy<H>, NormalTy<H>)>,
     ) -> NormalTy<H> {
-        // Flatten one level (members are canonical, but a μ-unfold or alias could
-        // surface a nested union) and drop `never`.
         let mut flat: Vec<NormalTy<H>> = Vec::new();
         for m in members {
             match m {
@@ -3007,7 +2667,6 @@ impl<H: Head> NormalTy<H> {
             }
         }
 
-        // `unknown` (top) absorbs everything.
         if flat.iter().any(|m| matches!(m, NormalTy::Unknown)) {
             return NormalTy::Unknown;
         }
@@ -3028,12 +2687,7 @@ impl<H: Head> NormalTy<H> {
         }
     }
 
-    /// Replace a complete set of an enum's variants with the enum itself
-    /// (`E.A | E.B | … == E`). A bare `Enum(E)` already present absorbs its
-    /// variants via the subtype pass, so this only handles the
-    /// all-variants-no-enum case.
     fn collapse_complete_enums<C: TypeContext<H>>(members: &mut Vec<NormalTy<H>>, ctx: &C) {
-        // Distinct enums that have at least one variant present.
         let mut enums: Vec<H> = members
             .iter()
             .filter_map(|m| match m {
@@ -3046,7 +2700,7 @@ impl<H: Head> NormalTy<H> {
 
         for e in enums {
             let Some(all) = ctx.enum_variants(&e) else {
-                continue; // unknown enum → no collapse (fail-safe)
+                continue;
             };
             let present: HashSet<&Name> = members
                 .iter()
@@ -3088,9 +2742,7 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Union(members) | NormalTy::Tuple(members) => {
                 members.iter().any(NormalTy::has_unguarded_mu)
             }
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(NormalTy::has_unguarded_mu)
-            }
+            NormalTy::Class(_, args) => args.iter().any(NormalTy::has_unguarded_mu),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(NormalTy::has_unguarded_mu)
                     || bindings.iter().any(|(_, t)| t.has_unguarded_mu())
@@ -3128,10 +2780,6 @@ impl<H: Head> NormalTy<H> {
         }
     }
 
-    /// Replace the complete pair of bool literals with `bool`
-    /// (`true | false == bool`, TYPE_SYSTEM.md §Subtyping Cases) — the bool
-    /// analogue of enum completeness, context-free because the variant family is
-    /// closed and its equality unoverridable.
     fn collapse_complete_bools(members: &mut Vec<NormalTy<H>>) {
         let has = |members: &[NormalTy<H>], b: bool| {
             members
@@ -3169,8 +2817,6 @@ impl<H: Head> NormalTy<H> {
         assumptions: &mut HashSet<(NormalTy<H>, NormalTy<H>)>,
     ) -> Vec<NormalTy<H>> {
         let n = members.len();
-        // Only computed when a μ exists somewhere in the term (rare) — the hot
-        // path pays one branch.
         let open: Vec<bool> = if saw_mu {
             members
                 .iter()
@@ -3244,10 +2890,6 @@ impl<H: Head> NormalTy<H> {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// μ-UNFOLDING & FUNCTION PARAMETERS
-// ═══════════════════════════════════════════════════════════════════════════
-
 impl<H: Head> NormalTy<H> {
     /// One unfold step of a closed canonical μ: `μX.body ↦ body[μX.body/X]`,
     /// i.e. every `RecVar` bound by *this* binder is replaced with the whole μ-term.
@@ -3268,14 +2910,10 @@ impl<H: Head> NormalTy<H> {
         body.replace_rec_var(0, self)
     }
 
-    /// Whether every `RecVar` is bound by an enclosing μ-binder (debug-assert
-    /// support for the closed-term invariant).
     fn is_closed(&self) -> bool {
         !self.has_free_rec_var(0)
     }
 
-    /// Whether a `RecVar` with index ≥ `depth` (i.e. free relative to `depth`
-    /// enclosing binders) occurs in this term.
     fn has_free_rec_var(&self, depth: u32) -> bool {
         match self {
             NormalTy::RecVar(i) => *i >= depth,
@@ -3287,9 +2925,7 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Union(members) | NormalTy::Tuple(members) => {
                 members.iter().any(|m| m.has_free_rec_var(depth))
             }
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(|a| a.has_free_rec_var(depth))
-            }
+            NormalTy::Class(_, args) => args.iter().any(|a| a.has_free_rec_var(depth)),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(|a| a.has_free_rec_var(depth))
                     || bindings.iter().any(|(_, t)| t.has_free_rec_var(depth))
@@ -3327,8 +2963,6 @@ impl<H: Head> NormalTy<H> {
         }
     }
 
-    /// Replace every `RecVar` bound by the binder `depth` levels out with
-    /// `replacement` (which must be closed — see [`Self::unfold`]).
     fn replace_rec_var(&self, depth: u32, replacement: &NormalTy<H>) -> NormalTy<H> {
         match self {
             NormalTy::RecVar(i) if *i == depth => replacement.clone(),
@@ -3400,13 +3034,6 @@ impl<H: Head> NormalTy<H> {
                 interface: Box::new(interface.replace_rec_var(depth, replacement)),
                 member: member.clone(),
             },
-            NormalTy::OpaqueGenericAlias(qn, args) => NormalTy::OpaqueGenericAlias(
-                qn.clone(),
-                args.iter()
-                    .map(|a| a.replace_rec_var(depth, replacement))
-                    .collect(),
-            ),
-            // Leaves and non-matching indices are untouched.
             NormalTy::RecVar(_)
             | NormalTy::Int
             | NormalTy::Bigint
@@ -3437,8 +3064,6 @@ impl<H: Head, P: MuPhase<H>> NormalParam<H, P> {
 }
 
 impl<H: Head> NormalParam<H> {
-    /// Function parameter-list subtyping (contravariant): required params
-    /// positional and matched in order, optional params matched by name.
     fn list_subtype<C: TypeContext<H>>(
         sub: &[NormalParam<H>],
         sup: &[NormalParam<H>],
@@ -3477,19 +3102,6 @@ mod mu;
 
 #[cfg(all(test, feature = "salsa"))]
 mod tests;
-
-// ═══════════════════════════════════════════════════════════════════════════
-// INTERNED ENTRY
-// ═══════════════════════════════════════════════════════════════════════════
-//
-// The hir_ty inference engine's ingestion path: interned types enter the
-// normalizer directly, at the same cost the plain enum pays via `from_ty`,
-// with no intermediate materialization. Facts still exchange plain types at
-// the `TypeContext` boundary (alias definitions, projection reductions) -
-// those are small and rare, and reduction results continue through the plain
-// path. Output-producing entries intern directly via `into_interned`; only a
-// μ-rendering (the alias-named surface spelling of recursion) crosses
-// through the plain form.
 
 use crate::interned;
 
@@ -3535,8 +3147,6 @@ impl InternedCanonicalCache {
             .normalized = Some(normalized);
     }
 
-    /// The cached structural spelling of [`normalize_interned`], including
-    /// its root-unfold-once rendering of recursive aliases.
     pub fn normalize<C: TypeContext>(
         &self,
         ty: &interned::ClosedTy,
@@ -3599,9 +3209,6 @@ impl InternedCanonicalCache {
 }
 
 impl NormalTy {
-    /// [`NormalTy::canonical_bottom_up`] for the interned representation: the
-    /// same named-intermediate -> binder-resolution -> bottom-up-algebra
-    /// pipeline, entered from `interned::Ty`.
     fn canonical_bottom_up_interned<C: TypeContext>(
         ty: &interned::ClosedTy,
         ctx: &C,
@@ -3620,7 +3227,6 @@ impl NormalTy {
         )
     }
 
-    /// [`NormalTy::canonical`] for the interned representation.
     fn canonical_interned<C: TypeContext>(ty: &interned::ClosedTy, ctx: &C) -> NormalTy {
         let (t, saw_mu) = Self::canonical_bottom_up_interned(ty, ctx);
         if saw_mu && t.contains_mu() {
@@ -3630,11 +3236,6 @@ impl NormalTy {
         }
     }
 
-    /// [`NormalTy::into_ty`] for the interned representation: the same
-    /// closed-form walk, interning each node directly instead of
-    /// materializing a plain tree and re-interning it. The μ arm is the one
-    /// plain crossing left: a μ-subterm's only surface form is its
-    /// precomputed alias-named rendering, so it interns from that display.
     fn into_interned(self) -> interned::Ty {
         use interned::InferTy as K;
         interned::Ty::intern(match self {
@@ -3695,8 +3296,6 @@ impl NormalTy {
                 member,
             } => K::AssociatedTypeProjection {
                 base: base.into_interned(),
-                // Same contract as `into_ty`'s projection arm: a normalized
-                // projection's qualifier is interface-shaped.
                 interface: interface
                     .into_infer_interface()
                     .unwrap_or_else(|| unreachable!("projection qualifier is an interface")),
@@ -3709,9 +3308,6 @@ impl NormalTy {
                  are closed and render recursion via their binder's display"
             ),
             NormalTy::OpaqueAlias(qn) => K::TypeAlias(qn),
-            NormalTy::OpaqueGenericAlias(qn, args) => {
-                K::GenericTypeAlias(qn, args.into_iter().map(NormalTy::into_interned).collect())
-            }
         })
     }
 
@@ -3719,9 +3315,6 @@ impl NormalTy {
         tys.into_iter().map(NormalTy::into_interned).collect()
     }
 
-    /// [`NormalTy::into_interface`] for the interned representation: the
-    /// projection qualifier read back as an [`interned::InferInterface`],
-    /// with the same μ-display recovery and conservative `None` degradation.
     fn into_infer_interface(self) -> Option<interned::InferInterface> {
         match self {
             NormalTy::Interface(name, generics, bindings) => Some(interned::InferInterface::new(
@@ -3750,12 +3343,7 @@ impl NormalTy {
     }
 }
 
-/// The interned representation is headed by the compiler's head by construction
-/// (`interned::InferTy::Class(DeclName, ..)`), so this whole ingestion path is
-/// fixed at `H = DeclName`; only the μ-phase varies.
 impl NormalTy<DefaultCompilerHead, Named> {
-    /// [`NormalTy::from_ty`], mirrored over `interned::InferTy`; the interned
-    /// `Unknown` is the top type, as the plain enum's is.
     fn from_interned<C: TypeContext>(
         ty: &interned::Ty,
         ctx: &C,
@@ -3777,10 +3365,6 @@ impl NormalTy<DefaultCompilerHead, Named> {
             K::Unknown => NormalTy::Unknown,
             K::Never => NormalTy::Never,
             K::Error => NormalTy::Error,
-            // Unreachable BY INVARIANT: every interned entry into the
-            // normalizer takes [`interned::ClosedTy`] (this recursion runs on
-            // its children, closed by the pool's subtree-union flags), so a
-            // live variable cannot reach the oracle.
             K::InferVar { .. } => {
                 unreachable!("ClosedTy invariant: no live inference variables")
             }
@@ -3846,12 +3430,6 @@ impl NormalTy<DefaultCompilerHead, Named> {
                 member,
                 ..
             } => {
-                // The fact boundary exchanges plain types; a projection's
-                // pieces are small. A reduction continues through the plain
-                // path, exactly like the plain arm. This entry's contract is
-                // var-free (the `InferVar` arm above), so closing the pieces
-                // shares that contract; an open piece here is the same
-                // compiler bug.
                 let closed = |ty: &interned::Ty| {
                     interned::ClosedTy::try_from(ty)
                         .unwrap_or_else(|_| {
@@ -3901,8 +3479,6 @@ impl NormalTy<DefaultCompilerHead, Named> {
                     return NormalTy::OpaqueAlias(qn.clone());
                 };
                 expanding.insert(qn.clone());
-                // The alias definition is a plain fact; its expansion
-                // continues through the plain path.
                 let body = Self::from_ty(&def, ctx, expanding, fuel);
                 expanding.remove(qn);
                 if body.mentions_rec_var(qn) {
@@ -3913,29 +3489,6 @@ impl NormalTy<DefaultCompilerHead, Named> {
                 } else {
                     body
                 }
-            }
-            K::GenericTypeAlias(qn, args) => {
-                let plain_args: Vec<Ty> = args
-                    .iter()
-                    .map(|ty| {
-                        interned::ClosedTy::try_from(ty)
-                            .unwrap_or_else(|_| {
-                                unreachable!(
-                                    "inference variable reached type normalization inside a generic alias"
-                                )
-                            })
-                            .to_plain()
-                    })
-                    .collect();
-                if fuel > 0
-                    && let Some(def) = ctx.generic_alias_def(qn, &plain_args)
-                {
-                    return Self::from_ty(&def, ctx, expanding, fuel - 1);
-                }
-                NormalTy::OpaqueGenericAlias(
-                    qn.clone(),
-                    Self::from_interned_all(args, ctx, expanding, fuel),
-                )
             }
         }
     }
@@ -3952,7 +3505,6 @@ impl NormalTy<DefaultCompilerHead, Named> {
     }
 }
 
-/// Interned counterpart of [`can_normalize_to_unknown`].
 fn interned_can_normalize_to_unknown(ty: &interned::Ty) -> bool {
     use interned::InferTy as K;
     matches!(
@@ -3960,14 +3512,12 @@ fn interned_can_normalize_to_unknown(ty: &interned::Ty) -> bool {
         K::Unknown
             | K::Union(_)
             | K::TypeAlias(_)
-            | K::GenericTypeAlias(..)
             | K::AssociatedTypeProjection { .. }
             | K::TypeVar(_)
             | K::InferVar { .. }
     )
 }
 
-/// Zero-allocation fast path for provable direct subtyping on interned types.
 fn fast_is_subtype_interned_direct(sub: &interned::Ty, sup: &interned::Ty) -> bool {
     use interned::InferTy as K;
     if sub == sup {
@@ -4005,9 +3555,6 @@ fn fast_is_subtype_interned_direct(sub: &interned::Ty, sup: &interned::Ty) -> bo
     false
 }
 
-/// [`TypeContext::is_subtype`] for interned types: the subset relation,
-/// entered without materializing plain trees. Pointer identity is the
-/// reflexivity fast path.
 pub fn is_subtype_interned<C: TypeContext>(
     sub: &interned::ClosedTy,
     sup: &interned::ClosedTy,
@@ -4031,7 +3578,6 @@ pub fn is_subtype_interned<C: TypeContext>(
     sub.is_subtype_of(&sup, ctx, &mut HashSet::new())
 }
 
-/// [`TypeContext::equivalent`] for interned types.
 pub fn equivalent_interned<C: TypeContext>(
     a: &interned::ClosedTy,
     b: &interned::ClosedTy,
@@ -4046,9 +3592,6 @@ pub fn equivalent_interned<C: TypeContext>(
     NormalTy::canonical_interned(a, ctx) == NormalTy::canonical_interned(b, ctx)
 }
 
-/// Interned counterpart of [`heads_definitely_differ`]. Hash-consing makes
-/// the identical-head fast path cheaper, but distinct nominal heads are still
-/// common during inference and cannot be changed by canonicalization.
 fn interned_heads_definitely_differ(a: &interned::Ty, b: &interned::Ty) -> bool {
     use interned::InferTy as K;
     match (a.kind(), b.kind()) {
@@ -4063,11 +3606,6 @@ fn interned_heads_definitely_differ(a: &interned::Ty, b: &interned::Ty) -> bool 
     }
 }
 
-/// [`TypeContext::normalize`] for interned types. Interns the canonical
-/// form directly on the way out (attrs erased, like the plain form), with
-/// the mu root rendered exactly as `NormalTy::canonical_render` renders it
-/// (root-unfold-once). Closed in, closed out: canonical forms are built
-/// from the closed input and the (variable-free) fact set.
 pub fn normalize_interned<C: TypeContext>(ty: &interned::ClosedTy, ctx: &C) -> interned::ClosedTy {
     let (t, saw_mu) = NormalTy::canonical_bottom_up_interned(ty, ctx);
     interned::ClosedTy::closed_by_construction(if saw_mu && t.contains_mu() {
@@ -4077,11 +3615,6 @@ pub fn normalize_interned<C: TypeContext>(ty: &interned::ClosedTy, ctx: &C) -> i
     })
 }
 
-/// The canonical union of `members` - the join operation for control-flow
-/// merge points and throws accumulation: flattens, dedups, absorbs subsumed
-/// members (`1 | int` collapses to `int`), and collapses complete sets
-/// (`true | false` to `bool`). An empty member list is `never` (the join
-/// identity).
 pub fn canonical_union_interned<C: TypeContext>(
     members: &[interned::ClosedTy],
     ctx: &C,

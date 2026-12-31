@@ -1,8 +1,3 @@
-// A reply to a comment thread, from an agent or `bep bcs reply`, as BEP agents reply on a BEP:
-// signed by the member whose token sent it, and posted to the proposal's Slack thread like any
-// reply. A reply to a reply joins the same thread; a reply to a resolved thread reopens it. An
-// agent writing for the member names itself (`agent`: claude, codex, ...), and the site and Slack
-// show the reply as the member's agent's.
 import { NextRequest } from "next/server";
 import { api } from "../../../../../../../../convex/_generated/api";
 import { bcsCall } from "@/lib/bcs-convex";
@@ -14,7 +9,6 @@ export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ number: string }> };
 
-/** Saves `{ commentId, body, agent? }` (`content` for `body`, as the BEP route names it) as a reply. */
 export async function POST(request: NextRequest, { params }: Params) {
   const viewer = authenticate(request);
   if (!("login" in viewer)) return viewer;
@@ -48,10 +42,6 @@ export async function POST(request: NextRequest, { params }: Params) {
   });
 }
 
-/**
- * The agent a reply was stored as, and for a name that is not a known agent's, a note the CLI shows:
- * an agent that misnamed itself can use a known name next time.
- */
 function agentAnswer(given: unknown) {
   if (typeof given !== "string" || !given.trim()) return {};
   const agent = normalizeAgent(given);

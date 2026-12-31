@@ -1,7 +1,6 @@
-//! The MIR text syntax: one printer for MIR dumps (`baml_compiler2_mir::pretty`,
-//! names through Salsa) and `.bcu` module text ([`crate::module_text`], names
-//! from the module's tables), and the mnemonic tables the MIR text parser
-//! reads back.
+//! The MIR text syntax: the printer of `baml mir` and the MIR snapshots
+//! (`baml_compiler2_mir::pretty` supplies the names), and the mnemonic tables
+//! the MIR text parser reads back.
 
 use std::{
     borrow::Cow,
@@ -12,36 +11,29 @@ use baml_type::{BuiltinKind, CallLayout, typetag};
 
 use super::{
     AggregateKind, BasicBlock, BinOp, BoundFrame, BuiltinTraceHook, Constant, InlineCallee,
-    InlineScope, IntrinsicOp, Local, LogLevel, MirFunction, MirFunctionBody, MirFunctionKind,
-    Operand, OperandKind, Place, RealizedTy, RuntimeTy, Rvalue, Statement, StatementKind,
-    SwitchKey, SyntheticKind, Terminator, TyTemplate, TyTemplateInterface, UnaryOp,
+    InlineScope, IntrinsicOp, Local, MirFunction, MirFunctionBody, MirFunctionKind, Operand,
+    OperandKind, Place, RealizedTy, RuntimeTy, Rvalue, SiteToken, Statement, StatementKind,
+    SwitchKey, Terminator, TyTemplate, TyTemplateInterface, UnaryOp,
 };
 use crate::ids::{FuncId, GlobalId, TypeDefId};
 
-/// How a printer spells the ids and types a MIR body names.
 pub trait MirNames {
     fn ty(&self, ty: &RuntimeTy) -> String;
     fn realized(&self, ty: &RealizedTy) -> String;
     fn template(&self, template: &TyTemplate) -> String;
-    /// The type a `narrow_bind` tests.
     fn narrow_test(&self, template: &TyTemplate) -> String {
         self.template(template)
     }
     fn interface(&self, iface: &TyTemplateInterface) -> String;
     fn class(&self, class: TypeDefId) -> String;
-    /// `Enum.variant`.
     fn enum_variant(&self, enum_ref: TypeDefId, index: u32) -> String;
     fn func(&self, func: FuncId) -> String;
-    /// The global a `const init` initializes.
     fn global_init(&self, func: FuncId) -> String {
         self.func(func)
     }
     fn global(&self, global: GlobalId) -> String;
     fn callee(&self, callee: &InlineCallee) -> String;
-    /// The parameter names a direct call to `func` labels its arguments with.
     fn call_layout(&self, func: FuncId) -> CallLayout;
-    /// `from -> to` after an instruction that changes a value's type, if
-    /// the dump shows it.
     fn type_change(
         &self,
         _body: &MirFunctionBody,
@@ -52,52 +44,21 @@ pub trait MirNames {
     }
 }
 
-/// The two MIR text forms. Besides the names [`MirNames`] supplies, `Dump`
-/// differs from `Module` in: a 4-space rather than 2-space indent step; a
-/// `// Locals:` header and blank lines around the locals and between blocks;
-/// lambdas printed after their parent behind `// lambda[i]` rather than nested
-/// in it; `<missing>` rather than `missing` for a parameter slot past the
-/// locals; no native key or Rust metadata after `builtin(kind)`;
-/// `.field#index` rather than `.field[index]`; `Debug` spellings for a binary
-/// operator with no typed instruction (`kind_Op`) and for a trace hook
-/// (`Timing`); and `make_closure lambda[i]<N type_args>` rather than the
-/// templates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MirTextStyle {
-    /// `baml mir` and the MIR snapshots.
-    Dump,
-    /// `.bcu` module text.
-    Module,
-}
+/// Spaces a body is indented past its function header, and a statement past
+/// its block header.
+pub const INDENT: usize = 4;
 
-impl MirTextStyle {
-    /// Spaces a body is indented past its function header, and a statement
-    /// past its block header.
-    pub const fn step(self) -> usize {
-        match self {
-            Self::Dump => 4,
-            Self::Module => 2,
-        }
-    }
-}
-
-/// Prints MIR into `f` with `names` in `style`.
+/// Prints MIR into `f` with `names`.
 pub struct MirPrinter<'a, N: MirNames + ?Sized> {
     pub f: &'a mut dyn Write,
     pub names: &'a N,
-    pub style: MirTextStyle,
 }
 
 impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
-    fn dump(&self) -> bool {
-        self.style == MirTextStyle::Dump
-    }
-
     fn pad(&mut self, indent: usize) -> fmt::Result {
         write!(self.f, "{:indent$}", "")
     }
 
-    /// A function header and body at `indent`, then its lambdas.
     pub fn function(
         &mut self,
         callee: &InlineCallee,
@@ -106,46 +67,38 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
     ) -> fmt::Result {
         let name = self.names.callee(callee);
         self.pad(indent)?;
-        let body = match &func.kind {
-            MirFunctionKind::Builtin {
-                kind,
-                native_key__vm_only: native_key,
-                rust,
-            } => {
-                write!(self.f, "fn {name} = builtin({})", builtin_kind_name(*kind))?;
-                if !self.dump() {
-                    if let Some(key) = native_key {
-                        write!(self.f, " native({key:?})")?;
-                    }
-                    if let Some(rust) = rust {
-                        let mut parts: Vec<Cow<'static, str>> = Vec::new();
-                        if let Some(crate_name) = &rust.crate_name {
-                            parts.push(Cow::Owned(format!("crate={:?}", crate_name.as_str())));
-                        }
-                        if rust.directives.has(baml_base::RustDirective::Async) {
-                            parts.push(Cow::Borrowed("async"));
-                        }
-                        if rust.directives.has(baml_base::RustDirective::ObjectWrites) {
-                            parts.push(Cow::Borrowed("allow_object_writes"));
-                        }
-                        write!(self.f, " rust({})", parts.join(", "))?;
-                    }
-                }
-                return writeln!(self.f);
+        match &func.kind {
+            MirFunctionKind::Builtin { kind, .. } => {
+                writeln!(self.f, "fn {name} = builtin({})", builtin_kind_name(*kind))?;
             }
-            MirFunctionKind::Bytecode(body) => body,
-        };
+            MirFunctionKind::Bytecode(body) => self.bytecode_function(&name, func, body, indent)?,
+        }
+
+        for (idx, lambda) in func.lambdas.iter().enumerate() {
+            let lambda_callee = callee.child(idx, lambda);
+            writeln!(self.f)?;
+            self.pad(indent)?;
+            writeln!(self.f, "// lambda[{idx}]")?;
+            self.function(&lambda_callee, lambda, indent)?;
+        }
+        Ok(())
+    }
+
+    /// The header and body of a function that has one, after its padding.
+    fn bytecode_function(
+        &mut self,
+        name: &str,
+        func: &MirFunction,
+        body: &MirFunctionBody,
+        indent: usize,
+    ) -> fmt::Result {
         write!(self.f, "fn {name}(")?;
         for i in 1..=func.arity {
             if i > 1 {
                 write!(self.f, ", ")?;
             }
             let Some(local) = body.locals.get(i) else {
-                write!(
-                    self.f,
-                    "_{i}: {}",
-                    if self.dump() { "<missing>" } else { "missing" }
-                )?;
+                write!(self.f, "_{i}: <missing>")?;
                 continue;
             };
             // A defaulted parameter's name is its slot's; the body reads it
@@ -161,33 +114,11 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
             write!(self.f, " -> {}", self.names.ty(&ret.ty))?;
         }
         writeln!(self.f, " {{")?;
-        self.body(
-            body,
-            &func.inline_scopes,
-            func.arity,
-            indent + self.style.step(),
-        )?;
+        self.body(body, &func.inline_scopes, func.arity, indent + INDENT)?;
         self.pad(indent)?;
-        writeln!(self.f, "}}")?;
-
-        for (idx, lambda) in func.lambdas.iter().enumerate() {
-            let (kind, ordinal) = lambda
-                .synthetic
-                .unwrap_or((SyntheticKind::Lambda, u32::try_from(idx).unwrap_or(0)));
-            let lambda_callee = InlineCallee::synthetic(callee.clone(), kind, ordinal);
-            if !self.dump() {
-                self.function(&lambda_callee, lambda, indent + self.style.step())?;
-            } else {
-                writeln!(self.f)?;
-                self.pad(indent)?;
-                writeln!(self.f, "// lambda[{idx}]")?;
-                self.function(&lambda_callee, lambda, indent)?;
-            }
-        }
-        Ok(())
+        writeln!(self.f, "}}")
     }
 
-    /// A body's locals and blocks at `indent`.
     pub fn body(
         &mut self,
         body: &MirFunctionBody,
@@ -195,10 +126,8 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
         arity: usize,
         indent: usize,
     ) -> fmt::Result {
-        if self.dump() {
-            self.pad(indent)?;
-            writeln!(self.f, "// Locals:")?;
-        }
+        self.pad(indent)?;
+        writeln!(self.f, "// Locals:")?;
         for (i, local) in body.locals.iter().enumerate() {
             self.pad(indent)?;
             write!(self.f, "let _{i}: {}", self.names.ty(&local.ty))?;
@@ -221,11 +150,9 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
             }
             writeln!(self.f)?;
         }
-        if self.dump() {
-            writeln!(self.f)?;
-        }
+        writeln!(self.f)?;
         for (i, block) in body.blocks.iter().enumerate() {
-            if self.dump() && i > 0 {
+            if i > 0 {
                 writeln!(self.f)?;
             }
             self.block(body, inline_scopes, block, indent)?;
@@ -259,7 +186,6 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
             write!(self.f, " [shielded]")?;
         }
         if let Some(scope_id) = block.inline {
-            // Outermost call first, as a stack trace reads.
             let mut chain: Vec<_> = super::inline_scope_chain(inline_scopes, scope_id).collect();
             chain.reverse();
             write!(self.f, " [inlined")?;
@@ -271,7 +197,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
         }
         writeln!(self.f, ": {{")?;
 
-        let inner = indent + self.style.step();
+        let inner = indent + INDENT;
         for stmt in &block.statements {
             self.pad(inner)?;
             self.statement(stmt)?;
@@ -340,7 +266,6 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                 write!(self.f, "store_global {} = ", self.names.global(*global))?;
                 self.operand(value)?;
             }
-            StatementKind::Drop(place) => write!(self.f, "drop({place})")?,
             StatementKind::FreshCell {
                 local,
                 carry_value: false,
@@ -351,14 +276,9 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
             } => write!(self.f, "fresh_cell({local}, carry)")?,
             StatementKind::Intrinsic { op, args } => match op {
                 IntrinsicOp::BuiltinTraceHook(mode) => {
-                    if self.dump() {
-                        write!(self.f, "builtin_trace_hook({mode:?})")?;
-                    } else {
-                        write!(self.f, "builtin_trace_hook({})", trace_hook_name(*mode))?;
-                    }
+                    write!(self.f, "builtin_trace_hook({mode:?})")?;
                 }
                 IntrinsicOp::BindType { slot, param } => {
-                    // The statement that binds it numbers a scoped parameter.
                     let param = param & !baml_type::SCOPED_PARAM_BIT;
                     write!(self.f, "bind_type({slot} as {param}")?;
                     for arg in args {
@@ -367,7 +287,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                     }
                     write!(self.f, ")")?;
                 }
-                IntrinsicOp::ApplyTraceHook | IntrinsicOp::Log(_) => {
+                IntrinsicOp::ApplyTraceHook | IntrinsicOp::KeepAlive => {
                     let name = intrinsic_name(*op).expect("a named intrinsic");
                     write!(self.f, "intrinsic {name}(")?;
                     self.operands(args)?;
@@ -386,11 +306,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
         iface: &TyTemplateInterface,
     ) -> fmt::Result {
         let iface = self.names.interface(iface);
-        if self.dump() {
-            write!(self.f, ".{field}#{index} as {iface}")
-        } else {
-            write!(self.f, ".{field}[{index}] as {iface}")
-        }
+        write!(self.f, ".{field}#{index} as {iface}")
     }
 
     fn targets(
@@ -405,7 +321,6 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
         write!(self.f, "];")
     }
 
-    /// `<a, b>` unless `args` is empty.
     fn type_args(&mut self, args: &[Operand]) -> fmt::Result {
         if args.is_empty() {
             return Ok(());
@@ -525,8 +440,6 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                 )?;
                 self.type_args(&args[..*ntypeargs])?;
                 self.value_args(&args[*ntypeargs..], layout)?;
-                // The receiver position is the norm; only a dispatch elsewhere
-                // is worth a word.
                 if *self_arg != 0 {
                     write!(self.f, " self_arg={self_arg}")?;
                 }
@@ -639,8 +552,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
             } => {
                 match op.typed_name(*kind) {
                     Some(name) => write!(self.f, "{name} ")?,
-                    None if self.dump() => write!(self.f, "{kind}_{op:?} ")?,
-                    None => write!(self.f, "{kind}_{} ", op.mnemonic())?,
+                    None => write!(self.f, "{kind}_{op:?} ")?,
                 }
                 self.operand(left)?;
                 write!(self.f, ", ")?;
@@ -662,8 +574,6 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
             Rvalue::Array(element_template, elements) => {
                 write!(self.f, "[")?;
                 self.operands(elements)?;
-                // Show the emitted element-type template so MIR snapshots can catch a
-                // wrong array element type (not just the later bytecode `load_type`).
                 write!(self.f, "]: {}[]", self.names.template(element_template))
             }
             Rvalue::Uint8Array(bytes) => write!(self.f, "b\"<{} bytes>\"", bytes.len()),
@@ -730,11 +640,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
             } => {
                 write!(self.f, "make_closure lambda[{lambda_idx}]")?;
                 if !type_arg_templates.is_empty() {
-                    if self.dump() {
-                        write!(self.f, "<{} type_args>", type_arg_templates.len())?;
-                    } else {
-                        write!(self.f, "<{}>", self.templates(type_arg_templates))?;
-                    }
+                    write!(self.f, "<{} type_args>", type_arg_templates.len())?;
                 }
                 write!(self.f, "(")?;
                 self.operands(captures)?;
@@ -788,7 +694,15 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
             Rvalue::LoadType { template, .. } => {
                 write!(self.f, "load_type({})", self.names.template(template))
             }
-            Rvalue::CurrentPackage => self.f.write_str("current_package"),
+            Rvalue::Site(token) => match token {
+                SiteToken::File => self.f.write_str("site(__FILE__)"),
+                SiteToken::Line => self.f.write_str("site(__LINE__)"),
+                SiteToken::Column => self.f.write_str("site(__COLUMN__)"),
+                SiteToken::Function => self.f.write_str("site(__FUNCTION__)"),
+                SiteToken::PackageName => self.f.write_str("site(__PACKAGE_NAME__)"),
+                SiteToken::Package => self.f.write_str("site_package()"),
+            },
+            Rvalue::PackageConst(slot) => write!(self.f, "package_const({})", slot.0),
             Rvalue::MakeGenericFunction {
                 func,
                 type_arg_templates,
@@ -870,8 +784,6 @@ fn builtin_kind_name(kind: BuiltinKind) -> &'static str {
     }
 }
 
-/// The names of the `baml_type::typetag` constants `is_type_tag` spells
-/// symbolically; class tags (`CLASS_BASE + n`) print numerically.
 const TYPE_TAGS: [(&str, i64); 15] = [
     ("INT", typetag::INT),
     ("STRING", typetag::STRING),
@@ -890,7 +802,6 @@ const TYPE_TAGS: [(&str, i64); 15] = [
     ("TUPLE", typetag::TUPLE),
 ];
 
-/// `is_type_tag`'s spelling of `tag`.
 pub fn type_tag_name(tag: i64) -> Cow<'static, str> {
     TYPE_TAGS.iter().find(|&&(_, t)| t == tag).map_or_else(
         || Cow::Owned(tag.to_string()),
@@ -898,7 +809,6 @@ pub fn type_tag_name(tag: i64) -> Cow<'static, str> {
     )
 }
 
-/// The tag a symbolic `is_type_tag` name spells.
 pub fn type_tag_from_name(name: &str) -> Option<i64> {
     TYPE_TAGS
         .iter()
@@ -906,40 +816,26 @@ pub fn type_tag_from_name(name: &str) -> Option<i64> {
         .map(|&(_, tag)| tag)
 }
 
-const TRACE_HOOKS: [(BuiltinTraceHook, &str); 5] = [
-    (BuiltinTraceHook::Hidden, "hidden"),
-    (BuiltinTraceHook::Timing, "timing"),
-    (BuiltinTraceHook::Span, "span"),
-    (BuiltinTraceHook::Rich, "rich"),
-    (BuiltinTraceHook::EmptySpan, "empty_span"),
+const TRACE_HOOKS: [BuiltinTraceHook; 5] = [
+    BuiltinTraceHook::Hidden,
+    BuiltinTraceHook::Timing,
+    BuiltinTraceHook::Span,
+    BuiltinTraceHook::Rich,
+    BuiltinTraceHook::EmptySpan,
 ];
 
-fn trace_hook_name(mode: BuiltinTraceHook) -> &'static str {
-    TRACE_HOOKS
-        .iter()
-        .find(|&&(m, _)| m == mode)
-        .map(|&(_, name)| name)
-        .expect("every trace hook is named")
-}
-
-/// The trace hook `name` spells, in either its `Debug` or snake-case form.
+/// The trace hook whose `Debug` is `name`.
 pub fn trace_hook_from_name(name: &str) -> Option<BuiltinTraceHook> {
     TRACE_HOOKS
-        .iter()
-        .find(|&&(mode, snake)| snake == name || format!("{mode:?}") == name)
-        .map(|&(mode, _)| mode)
+        .into_iter()
+        .find(|mode| format!("{mode:?}") == name)
 }
 
-const INTRINSICS: [(IntrinsicOp, &str); 5] = [
+const INTRINSICS: [(IntrinsicOp, &str); 2] = [
     (IntrinsicOp::ApplyTraceHook, "apply_trace_hook"),
-    (IntrinsicOp::Log(LogLevel::Info), "log_info"),
-    (IntrinsicOp::Log(LogLevel::Debug), "log_debug"),
-    (IntrinsicOp::Log(LogLevel::Warn), "log_warn"),
-    (IntrinsicOp::Log(LogLevel::Error), "log_error"),
+    (IntrinsicOp::KeepAlive, "keep_alive"),
 ];
 
-/// The name `intrinsic <name>(..)` spells `op` with, for the intrinsics that
-/// statement form prints.
 pub fn intrinsic_name(op: IntrinsicOp) -> Option<&'static str> {
     INTRINSICS
         .iter()
@@ -947,7 +843,6 @@ pub fn intrinsic_name(op: IntrinsicOp) -> Option<&'static str> {
         .map(|&(_, name)| name)
 }
 
-/// The intrinsic `intrinsic <name>(..)` names.
 pub fn intrinsic_from_name(name: &str) -> Option<IntrinsicOp> {
     INTRINSICS
         .iter()
@@ -982,7 +877,6 @@ const BIN_OPS: [BinOp; 16] = [
     BinOp::Shr,
 ];
 
-/// The typed binary instruction [`BinOp::typed_name`] spells `name`.
 pub fn binop_from_typed_name(name: &str) -> Option<(OperandKind, BinOp)> {
     OPERAND_KINDS.iter().find_map(|&kind| {
         BIN_OPS
@@ -992,7 +886,6 @@ pub fn binop_from_typed_name(name: &str) -> Option<(OperandKind, BinOp)> {
     })
 }
 
-/// The unary operators MIR text spells, by their `Display` names.
 const UNARY_OPS: [UnaryOp; 14] = [
     UnaryOp::Not,
     UnaryOp::Neg(OperandKind::Int),
@@ -1010,12 +903,10 @@ const UNARY_OPS: [UnaryOp; 14] = [
     UnaryOp::IntPopcnt,
 ];
 
-/// The unary operator whose `Display` is `name`.
 pub fn unary_op_from_name(name: &str) -> Option<UnaryOp> {
     UNARY_OPS.iter().find(|op| op.to_string() == name).copied()
 }
 
-/// The conversion `{from}_to_{to}` spells.
 pub fn convert_from_name(name: &str) -> Option<(OperandKind, OperandKind)> {
     OPERAND_KINDS.iter().find_map(|&from| {
         OPERAND_KINDS

@@ -1,3 +1,3 @@
 class Config {
-    key string
+    key: string
 }

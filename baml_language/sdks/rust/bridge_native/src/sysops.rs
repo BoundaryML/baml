@@ -22,11 +22,8 @@ use std::{
     sync::Arc,
 };
 
-/// Flag bit in `baml_lib_config.sysop_flags` indicating `sysop_policy_mask`
-/// was explicitly supplied.
 pub(crate) const SYSOP_POLICY_SET: u32 = 1;
 
-/// Completion status codes for `baml_lib_sysop_complete`.
 pub(crate) const SYSOP_STATUS_DATA: u32 = 0;
 pub(crate) const SYSOP_STATUS_END: u32 = 1;
 pub(crate) const SYSOP_STATUS_ERROR: u32 = 2;
@@ -110,7 +107,6 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
-    /// Creates an HTTP response with `status` and `body`.
     pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
         Self {
             status,
@@ -120,19 +116,16 @@ impl HttpResponse {
         }
     }
 
-    /// Appends a response header.
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
     }
 
-    /// Replaces the response headers.
     pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.headers = headers;
         self
     }
 
-    /// Sets the effective response URL (for redirects).
     pub fn with_url(mut self, url: impl Into<String>) -> Self {
         self.url = Some(url.into());
         self
@@ -147,7 +140,6 @@ pub struct HttpError {
 }
 
 impl HttpError {
-    /// Creates a network or transport error.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -155,7 +147,6 @@ impl HttpError {
         }
     }
 
-    /// Creates a timeout error (reported to BAML as a request timeout).
     pub fn timeout(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -198,27 +189,22 @@ impl SysopCompleter {
         Self { op_id, complete }
     }
 
-    /// Returns the operation id assigned by the BAML runtime.
     pub fn op_id(&self) -> u32 {
         self.op_id
     }
 
-    /// Sends a `BAML_LIB_SYSOP_STATUS_DATA` frame.
     pub fn data(&self, bytes: &[u8]) {
         self.send(SYSOP_STATUS_DATA, bytes);
     }
 
-    /// Completes the operation with `BAML_LIB_SYSOP_STATUS_END` and optional final bytes.
     pub fn end(&self, bytes: &[u8]) {
         self.send(SYSOP_STATUS_END, bytes);
     }
 
-    /// Fails the operation with `BAML_LIB_SYSOP_STATUS_ERROR`.
     pub fn error(&self, message: &str) {
         self.send(SYSOP_STATUS_ERROR, message.as_bytes());
     }
 
-    /// Fails the operation with `BAML_LIB_SYSOP_STATUS_TIMEOUT`.
     pub fn timeout(&self, message: &str) {
         self.send(SYSOP_STATUS_TIMEOUT, message.as_bytes());
     }
@@ -244,7 +230,6 @@ impl SysopCompleter {
 /// clients (e.g. wrapping `reqwest::blocking::Client` or `ureq::Agent`) can
 /// implement this trait directly with zero closure-boxing overhead.
 pub trait HttpClient: Send + Sync + 'static {
-    /// Executes an HTTP request initiated by BAML code.
     fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError>;
 }
 
@@ -262,7 +247,6 @@ where
 /// Any `Fn(&str) -> Option<String> + Send + Sync + 'static` closure implements
 /// `EnvProvider` automatically via a blanket impl.
 pub trait EnvProvider: Send + Sync + 'static {
-    /// Looks up the environment variable named `key`.
     fn get(&self, key: &str) -> Option<String>;
 }
 
@@ -319,7 +303,7 @@ pub type EnvHandler = Arc<dyn EnvProvider>;
 /// `SysopKind::Filesystem` or `SysopKind::WebSocket`).
 pub type RawSysopHandler = Arc<dyn Fn(SysopKind, u32, u32, &[u8], SysopCompleter) + Send + Sync>;
 
-/// Configuration passed to `init_with_config` or [`crate::Library::load_with_config`].
+/// Configuration passed to `init_with_config` or [`super::Library::load_with_config`].
 #[must_use]
 #[derive(Default)]
 pub struct InitConfig {
@@ -352,12 +336,10 @@ impl fmt::Debug for InitConfig {
 }
 
 impl InitConfig {
-    /// Creates an empty default configuration (all sysops native, default library path).
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Sets the path to the compiled BAML shared library.
     pub fn with_path(mut self, path: impl AsRef<Path>) -> Self {
         self.path = Some(path.as_ref().to_path_buf());
         self
@@ -375,7 +357,6 @@ impl InitConfig {
         self
     }
 
-    /// Sets the [`SysopPolicy`] for a single capability.
     pub fn with_sysop_policy(mut self, kind: SysopKind, policy: SysopPolicy) -> Self {
         self.policies.insert(kind, policy);
         self
@@ -423,7 +404,6 @@ impl InitConfig {
         self.with_env_provider(handler)
     }
 
-    /// Configures `baml.env` via a typed [`EnvMode`].
     pub fn with_env_mode(mut self, mode: EnvMode) -> Self {
         match mode {
             EnvMode::Native => {
@@ -472,7 +452,6 @@ impl InitConfig {
         self.with_http_client(handler)
     }
 
-    /// Configures `baml.http` via a typed [`HttpMode`].
     pub fn with_http_mode(mut self, mode: HttpMode) -> Self {
         match mode {
             HttpMode::Native => {
@@ -492,7 +471,6 @@ impl InitConfig {
         self
     }
 
-    /// Configures program output (`print` / `eprintln`) via a typed [`OutputMode`].
     pub fn with_output_mode(mut self, mode: OutputMode) -> Self {
         let policy = match mode {
             OutputMode::Native => SysopPolicy::Native,
@@ -515,7 +493,6 @@ impl InitConfig {
         self
     }
 
-    /// Returns true if any non-default runtime or sysop option is configured.
     pub(crate) fn has_custom_config(&self) -> bool {
         self.workers != 0
             || self.max_calls != 0
@@ -526,7 +503,6 @@ impl InitConfig {
             || self.raw_handler.is_some()
     }
 
-    /// Encodes `(sysop_flags, sysop_policy_mask)` for `baml_lib_config`.
     pub(crate) fn encode_policy(&self) -> (u32, u64) {
         if self.policies.is_empty()
             && self.env_overrides.is_none()
@@ -545,16 +521,15 @@ impl InitConfig {
     }
 
     /// Serializes static `env_overrides` as UTF-8 JSON bytes when present.
-    pub(crate) fn encode_env_overrides(&self) -> Result<Option<Vec<u8>>, crate::SdkError> {
+    pub(crate) fn encode_env_overrides(&self) -> Result<Option<Vec<u8>>, super::SdkError> {
         let Some(ref map) = self.env_overrides else {
             return Ok(None);
         };
         serde_json::to_vec(map)
             .map(Some)
-            .map_err(|e| crate::SdkError::new(format!("cannot encode env_overrides as JSON: {e}")))
+            .map_err(|e| super::SdkError::new(format!("cannot encode env_overrides as JSON: {e}")))
     }
 
-    /// Builds the runtime dispatcher state for dynamic host sysop events.
     pub(crate) fn into_runtime(self) -> SysopRuntime {
         let has_host_delegated = self
             .policies
@@ -574,7 +549,6 @@ impl InitConfig {
     }
 }
 
-/// Dispatcher owned by a loaded library image (`Shared`) for `BAML_LIB_EVENT_SYSOP`.
 #[derive(Default)]
 pub(crate) struct SysopRuntime {
     env_handler: Option<EnvHandler>,
@@ -762,10 +736,10 @@ mod tests {
             .with_sysop_policy(SysopKind::Http, SysopPolicy::HostDelegated);
         let (flags, mask) = cfg.encode_policy();
         assert_eq!(flags, SYSOP_POLICY_SET);
-        assert_eq!((mask >> (3 * 2)) & 0b11, 1); // Env = HostDelegated
-        assert_eq!((mask >> (5 * 2)) & 0b11, 2); // Filesystem = Denied
-        assert_eq!((mask >> (6 * 2)) & 0b11, 1); // Http = HostDelegated
-        assert_eq!(mask & 0b11, 0); // Clock = Native
+        assert_eq!((mask >> (3 * 2)) & 0b11, 1);
+        assert_eq!((mask >> (5 * 2)) & 0b11, 2);
+        assert_eq!((mask >> (6 * 2)) & 0b11, 1);
+        assert_eq!(mask & 0b11, 0);
     }
 
     #[test]

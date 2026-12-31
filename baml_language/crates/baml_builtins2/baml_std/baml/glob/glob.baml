@@ -17,8 +17,8 @@ class ScanOptions {
 /// A compiled glob pattern. Create one with `baml.glob.new(pattern)`.
 rust "std_glob" class Glob {
     /// Scans the filesystem and returns all paths matching this glob pattern.
+    /// Goes through each directory in the order of its sorted names.
     /// Pass a `string` start path or a `ScanOptions` object for more control.
-    //baml:effects FsRead
     //rust:async
     rust function scan(self, start: string | ScanOptions) -> string[] throws root.errors.Io
 
@@ -26,7 +26,6 @@ rust "std_glob" class Glob {
     ///
     /// Pure pattern matching against the already-compiled pattern — it touches
     /// no filesystem, so there is nothing for it to throw.
-    //baml:effects none
     //rust:async
     rust function matches(self, path: string) -> bool throws never
 }
@@ -36,6 +35,5 @@ rust "std_glob" class Glob {
 /// # Throws
 ///
 /// - `ParseError` if `pattern` is not a well-formed glob.
-//baml:effects none
 //rust:async
 rust "std_glob" function new(pattern: string) -> Glob throws root.errors.ParseError

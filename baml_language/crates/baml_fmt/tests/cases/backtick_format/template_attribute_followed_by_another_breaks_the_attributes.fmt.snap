@@ -2,10 +2,10 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 class A {
-    f: int
-        @description(`
-            first line
-            second
-        `)
-        @alias("f"),
+    @description(`
+        first line
+        second
+    `)
+    @alias("f")
+    f: int,
 }

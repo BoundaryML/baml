@@ -2,10 +2,7 @@
 //! Attributes "don't exist"
 //! Union / Optional / Null invariance guaranteed
 
-mod descriptor;
 pub use baml_type::json_tags;
-mod embedded_bytecode;
-mod errors;
 mod generator_fields;
 mod interface_methods;
 mod naming;
@@ -22,9 +19,6 @@ mod union_names;
 mod union_order;
 pub use baml_base::dependency_root_segments;
 pub use baml_type::ClassCrossing;
-pub use descriptor::*;
-pub use embedded_bytecode::embedded_bytecode_base64;
-pub use errors::*;
 pub use generator_fields::*;
 pub use interface_methods::*;
 pub use naming::{Candidate, Case, allocate_distinct, allocate_one};
@@ -62,7 +56,6 @@ pub use union_order::{Describe, LiteralKey};
 /// ```
 #[macro_export]
 macro_rules! render_fn {
-    // Entry point
     (
         $(#[$doc:meta])*
         $vis:vis fn $fn_name:ident($($params:tt)*) -> String;
@@ -78,7 +71,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Reference parameter (handles optional trailing comma/more params)
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],
@@ -99,7 +91,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Non-reference parameter (handles optional trailing comma/more params)
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],
@@ -120,7 +111,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Done: generate the function
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],

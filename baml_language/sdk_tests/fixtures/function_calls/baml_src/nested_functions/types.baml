@@ -2,8 +2,8 @@
 // list element. The host calls them, and sends the value back with them.
 
 class Scaler {
-  factor int
-  scale (x: int) -> int throws never
+  factor: int
+  scale: (x: int) -> int throws never
 }
 
 function make_scaler(f: int) -> Scaler throws never {
@@ -17,8 +17,8 @@ function apply_scaler(s: Scaler, x: int) -> int {
 }
 
 class MaybeFn {
-  name string
-  f ((x: int) -> int throws never)?
+  name: string
+  f: ((x: int) -> int throws never)?
 }
 
 function make_maybe(with_fn: bool) -> MaybeFn throws never {

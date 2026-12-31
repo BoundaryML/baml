@@ -7,21 +7,20 @@
 use std::marker::PhantomData;
 
 use baml_sdk::projection::{
-    CountSource, Plain, Source, TextSource, Wrap, take_any, take_any_sync, take_list_sync,
-    take_pair_sync, take_pinned_sync,
+    CountSource, Plain, Source, TextSource, Wrap, take_any, take_list, take_pair, take_pinned,
 };
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-#[test]
-fn test_projection_take_any_text_source() {
-    let got: String = take_any_sync(TextSource::new("text".to_string())).unwrap();
+#[tokio::test]
+async fn test_projection_take_any_text_source() {
+    let got: String = take_any(TextSource::new("text".to_string())).await.unwrap();
     assert_eq!(got, "text");
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-#[test]
-fn test_projection_take_any_count_source() {
-    let got: i64 = take_any_sync(CountSource::new(7)).unwrap();
+#[tokio::test]
+async fn test_projection_take_any_count_source() {
+    let got: i64 = take_any(CountSource::new(7)).await.unwrap();
     assert_eq!(got, 7);
 }
 
@@ -33,37 +32,40 @@ async fn test_projection_take_any_async() {
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-#[test]
-fn test_projection_take_pinned() {
-    let got: String = take_pinned_sync(TextSource::new("pinned".to_string())).unwrap();
+#[tokio::test]
+async fn test_projection_take_pinned() {
+    let got: String = take_pinned(TextSource::new("pinned".to_string()))
+        .await
+        .unwrap();
     assert_eq!(got, "pinned");
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-#[test]
-fn test_projection_generic_implementor() {
-    let got: Vec<i64> = take_any_sync(Wrap::new(vec![1, 2, 3])).unwrap();
+#[tokio::test]
+async fn test_projection_generic_implementor() {
+    let got: Vec<i64> = take_any(Wrap::new(vec![1, 2, 3])).await.unwrap();
     assert_eq!(got, vec![1, 2, 3]);
-    let got: Vec<String> = take_any_sync(Wrap::new(vec!["a".to_string()])).unwrap();
+    let got: Vec<String> = take_any(Wrap::new(vec!["a".to_string()])).await.unwrap();
     assert_eq!(got, vec!["a".to_string()]);
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-#[test]
-fn test_projection_list() {
-    let got: Vec<String> = take_list_sync(TextSource::new("x".to_string())).unwrap();
+#[tokio::test]
+async fn test_projection_list() {
+    let got: Vec<String> = take_list(TextSource::new("x".to_string())).await.unwrap();
     assert_eq!(got, vec!["x".to_string(), "x".to_string()]);
-    let got: Vec<i64> = take_list_sync(CountSource::new(2)).unwrap();
+    let got: Vec<i64> = take_list(CountSource::new(2)).await.unwrap();
     assert_eq!(got, vec![2, 2]);
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-#[test]
-fn test_projection_parameter() {
-    let got: Vec<i64> = take_pair_sync(CountSource::new(1), 5).unwrap();
+#[tokio::test]
+async fn test_projection_parameter() {
+    let got: Vec<i64> = take_pair(CountSource::new(1), 5).await.unwrap();
     assert_eq!(got, vec![1, 5]);
-    let got: Vec<String> =
-        take_pair_sync(TextSource::new("a".to_string()), "b".to_string()).unwrap();
+    let got: Vec<String> = take_pair(TextSource::new("a".to_string()), "b".to_string())
+        .await
+        .unwrap();
     assert_eq!(got, vec!["a".to_string(), "b".to_string()]);
 }
 

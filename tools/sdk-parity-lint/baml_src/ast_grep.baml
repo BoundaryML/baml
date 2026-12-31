@@ -13,12 +13,12 @@ function configured_ast_grep_version(repo_root: string) -> string {
 function verify_ast_grep(repo_root: string) -> string {
     let expected = configured_ast_grep_version(repo_root);
     let result = baml.sys.run(
-            "mise",
-            args = ["exec", "ast-grep", "--", "ast-grep", "--version"],
-            cwd = repo_root,
-            timeout = baml.time.Duration.from_milliseconds(120000),
-            capture_output = true,
-        );
+        "mise",
+        args = ["exec", "ast-grep", "--", "ast-grep", "--version"],
+        cwd = repo_root,
+        timeout = baml.time.Duration.from_milliseconds(120000),
+        capture_output = true,
+    );
     if (!result.ok()) {
         throw baml.errors.Io {
             message: `mise could not run ast-grep: ${baml.String.from_utf8(result.stderr)}`,
@@ -38,19 +38,28 @@ function owned_string(value: string) -> string {
 }
 
 function owned_ast_position(position: AstPosition) -> AstPosition {
-    AstPosition { line: position.line, column: position.column }
+    AstPosition {
+        line: position.line,
+        column: position.column,
+    }
 }
 
 function owned_ast_range(range: AstRange) -> AstRange {
     AstRange {
-        byteOffset: AstByteOffset { start: range.byteOffset.start, end: range.byteOffset.end },
+        byteOffset: AstByteOffset {
+            start: range.byteOffset.start,
+            end: range.byteOffset.end,
+        },
         start: owned_ast_position(range.start),
         end: owned_ast_position(range.end),
     }
 }
 
 function owned_ast_meta_value(value: AstMetaValue) -> AstMetaValue {
-    AstMetaValue { text: owned_string(value.text), range: owned_ast_range(value.range) }
+    AstMetaValue {
+        text: owned_string(value.text),
+        range: owned_ast_range(value.range),
+    }
 }
 
 function owned_ast_meta_variables(meta_variables: AstMetaVariables?) -> AstMetaVariables? {
@@ -97,12 +106,9 @@ function parse_ast_grep_stream(stdout: uint8array, config: SourceConfig) -> AstM
             matches.push(ast_match);
         }
     }
-    matches
-        .sort_by_key(
-            (ast_match) -> {
-                `${ast_match.file}:${ast_match.range.byteOffset.start}:${ast_match.ruleId}`
-            },
-        );
+    matches.sort_by_key((ast_match) -> {
+        `${ast_match.file}:${ast_match.range.byteOffset.start}:${ast_match.ruleId}`
+    });
     matches
 }
 
@@ -113,44 +119,34 @@ function scan_source(repo_root: string, config: SourceConfig) -> SourceScan {
         };
     }
     let result = baml.sys.run(
-            "mise",
-            args = config.argv,
-            cwd = repo_root,
-            timeout = baml.time.Duration.from_milliseconds(120000),
-            capture_output = true,
-        );
+        "mise",
+        args = config.argv,
+        cwd = repo_root,
+        timeout = baml.time.Duration.from_milliseconds(120000),
+        capture_output = true,
+    );
     if (!result.ok()) {
         throw baml.errors.Io {
             message: `ast-grep failed for ${config.language}: ${baml.String.from_utf8(result.stderr)}`,
         };
     }
-    SourceScan { config: config, matches: parse_ast_grep_stream(result.stdout, config) }
+    SourceScan {
+        config: config,
+        matches: parse_ast_grep_stream(result.stdout, config),
+    }
 }
 
 function scan_all_sources(repo_root: string, configs: SourceConfig[]) -> SourceScan[] {
-    if (configs.length() != 8) {
+    if (configs.length() != 4) {
         throw baml.errors.InvalidArgument {
-            message: `expected eight SDK source configurations, got ${configs.length()}`,
+            message: `expected four SDK source configurations, got ${configs.length()}`,
         };
     }
     let python = spawn { scan_source(repo_root, configs[0]) };
     let typescript = spawn { scan_source(repo_root, configs[1]) };
-    let cpp = spawn { scan_source(repo_root, configs[2]) };
-    let csharp = spawn { scan_source(repo_root, configs[3]) };
-    let rust = spawn { scan_source(repo_root, configs[4]) };
-    let go = spawn { scan_source(repo_root, configs[5]) };
-    let java = spawn { scan_source(repo_root, configs[6]) };
-    let swift = spawn { scan_source(repo_root, configs[7]) };
-    [
-        await python,
-        await typescript,
-        await cpp,
-        await csharp,
-        await rust,
-        await go,
-        await java,
-        await swift,
-    ]
+    let rust = spawn { scan_source(repo_root, configs[2]) };
+    let go = spawn { scan_source(repo_root, configs[3]) };
+    [await python, await typescript, await rust, await go]
 }
 
 function ast_single(ast_match: AstMatch, name: string) -> AstMetaValue {

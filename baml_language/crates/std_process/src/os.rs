@@ -1,5 +1,3 @@
-//! `baml.sys` processes on the operating system.
-
 use std::{
     future::{Future, poll_fn},
     io,
@@ -48,10 +46,6 @@ impl From<ProcessExitData> for ProcessExit::Owned {
         }
     }
 }
-
-// ============================================================================
-// Non-Blocking OS Pipes Registered on `BexNetPoller` (Unix) + Blocking Fallback
-// ============================================================================
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
@@ -879,14 +873,11 @@ fn configure_command(cmd: &mut Command, opts: &ProcessOptionsOwned) -> Result<()
     Ok(())
 }
 
-/// Awaits child exit using `BexNetPoller::register_proc_exit` (`EVFILT_PROC`/`pidfd_open`)
-/// on Unix, with clean `bex2_blocking` fallback if registration is unavailable or on Windows.
 async fn await_child_exit(state: Arc<LiveProcessState>, pid: u32) {
     #[cfg(unix)]
     {
         if let Ok(proc_handle) = BexNetPoller::global().register_proc_exit(pid) {
             loop {
-                // Reap check before parking on `ProcExitHandle`.
                 let check = {
                     let mut guard = state.child.lock().unwrap_or_else(PoisonError::into_inner);
                     match guard.as_mut() {
@@ -906,7 +897,6 @@ async fn await_child_exit(state: Arc<LiveProcessState>, pid: u32) {
                     return;
                 }
                 if proc_handle.already_exited() {
-                    // Process exited just before `register_proc_exit`; reap via `wait()` on blocking pool.
                     break;
                 }
                 let ready = poll_fn(|cx| proc_handle.poll_exit(cx)).await;
@@ -948,8 +938,6 @@ async fn await_child_exit(state: Arc<LiveProcessState>, pid: u32) {
     #[cfg(not(unix))]
     let _ = pid;
 
-    // Fallback: non-blocking `try_wait()` polling with async timer sleep
-    // (zero blocking-pool threads pinned).
     loop {
         let check = {
             let mut guard = state.child.lock().unwrap_or_else(PoisonError::into_inner);
@@ -973,8 +961,6 @@ async fn await_child_exit(state: Arc<LiveProcessState>, pid: u32) {
     }
 }
 
-/// RAII guard that kills and reaps a freshly spawned child if pipe setup fails
-/// before `LiveProcessState` takes ownership.
 struct SpawnSetupGuard {
     child: Option<Child>,
 }
@@ -1086,7 +1072,6 @@ async fn run_command_async(
         label: program.clone(),
     });
 
-    // Spawn native exit monitor task (`EVFILT_PROC` / `pidfd_open`) on `BexScheduler`.
     let monitor_state = Arc::clone(&state);
     let _monitor = spawn_native(async move {
         await_child_exit(monitor_state, pid).await;
@@ -1290,6 +1275,7 @@ fn spawn_subprocess_native(
             let write_pipe = crate::sys::WritePipe::new(Arc::clone(&pipe));
             let _bg = spawn_native(async move {
                 let _ = pipe.write_all(&data).await;
+                pipe.close();
             });
             Some(write_pipe)
         }
@@ -1659,7 +1645,7 @@ mod tests {
     use std::{
         ptr,
         sync::{
-            Condvar,
+            Condvar, PoisonError,
             atomic::{AtomicUsize, Ordering},
         },
     };
@@ -1677,12 +1663,24 @@ mod tests {
     static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
     static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
 
+    /// Lets the root task exit when dropped, so that a future that panics ends
+    /// the test instead of leaving the root task waiting forever.
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        let _guard = TEST_SCHED_LOCK.lock().unwrap();
+        // A failed test poisons the lock; the others can still run.
+        let _guard = TEST_SCHED_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let _ = bex2_netpoll::BexNetPoller::global();
 
         let done = Arc::new((Mutex::new(None::<T>), Condvar::new()));
@@ -1695,13 +1693,13 @@ mod tests {
         let mut main_worker = OSWorker::new(Arc::clone(&rt));
 
         let _handle = sched.spawn_native_future(async move {
+            let _stop = StopOnDrop(stop_root_bg);
             let val = fut.await;
             {
                 let (lock, cv) = &*done_bg;
                 *lock.lock().unwrap() = Some(val);
                 cv.notify_all();
             }
-            stop_root_bg.store(true, Ordering::Release);
         });
 
         STOP_FLAG_PTR.store(Arc::as_ptr(&stop_root) as usize, Ordering::Release);
@@ -1728,7 +1726,7 @@ mod tests {
         lock.lock()
             .unwrap()
             .take()
-            .expect("future completed before root exited")
+            .expect("the test future panicked")
     }
 
     fn default_opts() -> ProcessOptionsOwned {
@@ -1810,7 +1808,6 @@ mod tests {
             assert_eq!(exit.exit_code, 0);
             assert_eq!(exit.signal, None);
 
-            // Repeated wait returns cached status immediately.
             let exit2 = child.state.wait(None).await.unwrap();
             assert_eq!(exit2.exit_code, 0);
 

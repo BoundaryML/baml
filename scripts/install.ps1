@@ -92,7 +92,7 @@ try {
     Write-Error "Wrapper archive must contain bin/baml.exe"
     exit 5
   }
-  if ((Test-Path (Join-Path $Extract "bin\baml-cli.exe")) -or (Test-Path (Join-Path $Extract "bin\baml-pack-host.exe")) -or (Test-Path (Join-Path $Extract "assets\baml-vscode.vsix"))) {
+  if ((Test-Path (Join-Path $Extract "bin\baml-cli.exe")) -or (Test-Path (Join-Path $Extract "assets\baml-vscode.vsix"))) {
     Write-Error "Wrapper archive layout is not safe"
     exit 5
   }

@@ -1,17 +1,17 @@
 class Inner {
-  label string
-  n int
+  label: string
+  n: int
 }
 
 class Outer {
-  name string
-  inner Inner
-  tags string[]
+  name: string
+  inner: Inner
+  tags: string[]
 }
 
 class Boom {
-  code int
-  why string
+  code: int
+  why: string
 }
 
 function AddOne(x: int) -> int {

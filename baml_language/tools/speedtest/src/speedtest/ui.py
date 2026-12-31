@@ -1,4 +1,3 @@
-"""Open subcommand — starts the API server + Vite dev server and opens browser."""
 
 import os
 import subprocess
@@ -10,7 +9,6 @@ from speedtest.storage import results_dir
 
 
 def _ui_dir():
-    """Find the typescript2/app-speedtest directory."""
     d = Path.cwd()
     while d != d.parent:
         candidate = d / "typescript2" / "app-speedtest"
@@ -37,7 +35,6 @@ def cmd_open(args):
 
     env = {**os.environ, "SPEEDTEST_RESULTS_DIR": str(rdir)}
 
-    # Start API server in background
     api_proc = subprocess.Popen(
         ["node", str(ui_dir / "api-server.mjs")],
         env=env,
@@ -45,19 +42,15 @@ def cmd_open(args):
         stderr=subprocess.PIPE,
     )
 
-    # Start Vite dev server (foreground — ctrl-c kills both)
     print(f"Starting speedtest UI...", file=sys.stderr)
     print(f"  Results: {rdir}", file=sys.stderr)
     print(f"  UI:      {ui_dir}", file=sys.stderr)
 
     try:
-        # Give API server a moment to start
         time.sleep(0.5)
 
-        # Open browser
         subprocess.Popen(["open", "http://localhost:3333"])
 
-        # Run Vite in foreground
         subprocess.run(["pnpm", "dev"], cwd=str(ui_dir), env=env)
     finally:
         api_proc.terminate()

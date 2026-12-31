@@ -1,9 +1,4 @@
-//! Stackful-only package initialization slow paths, naked worker-register
-//! bridges (`aarch64` / `x86_64` `SysV`), and Rust-task closure trampolines.
-//!
-//! Compiled only when `not(stackless)`; included as `pkg_init::stackful`.
-
-use std::{ffi::c_void, ptr::NonNull, sync::atomic::Ordering};
+use std::{ffi::c_void, ptr::NonNull, thread::ThreadId};
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::{
@@ -11,22 +6,16 @@ use bex2_abi::{
     ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET,
     OS_WORKER_RUST_DEPTH_OFFSET, value_to_parts,
 };
-use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, value_layout};
+use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, value_layout, write_out};
 use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, ObjectLayout, Value};
 
 use crate::{
-    pkg_init::{
-        DynamicPackageDesc, PKG_INIT_ERROR, PKG_INIT_RUN, PKG_INIT_SKIP, PKG_INIT_WAIT,
-        PackageInitState, PackageInitTable, RustTaskTrampolineFn, baml_rt_pkg_init_begin,
-        baml_rt_pkg_init_end, is_same_init_owner,
-    },
+    pkg_init::{PackageInitState, PackageInitTable, RustTaskTrampolineFn},
     scheduler::Scheduler,
     task::{BexTask, BexTaskRef},
 };
 
 impl PackageInitTable {
-    /// Tier-1 slow-path implementation for [`baml_rt_program_init_once`].
-    /// Returns the live (possibly post-migration) `*mut OSWorker`.
     unsafe fn run_program_init_once_slow(
         &self,
         mut worker: *mut OSWorker,
@@ -50,14 +39,13 @@ impl PackageInitTable {
         loop {
             let action = {
                 let mut guard = self.state.lock().unwrap();
-                match guard.static_state {
+                match *guard {
                     PackageInitState::Done => StaticBegin::Done,
                     PackageInitState::Uninit => {
                         if let Some(future_val) = prealloc_future.take() {
-                            guard.static_state = PackageInitState::Initializing {
+                            *guard = PackageInitState::Initializing {
                                 owner_task: current_ref,
                                 owner_thread: current_thread,
-                                has_own_init: true,
                                 future: future_val,
                             };
                             StaticBegin::Run
@@ -110,13 +98,11 @@ impl PackageInitTable {
                             unsafe { task_await_future(worker, wait_future, false) };
                         worker = unsafe { reload_live_worker(current_task, new_worker) };
                     } else {
-                        // Raw non-task fallback: poll safepoint until static init finishes.
                         unsafe { self.wait_static_outside_task(worker) };
                     }
                     return worker;
                 }
                 StaticBegin::Run => {
-                    // We exclusively own static initialization for this Runtime.
                     worker = unsafe { call_program_init_in_task(worker, init_fn) };
                     worker = unsafe { reload_live_worker(current_task, worker) };
 
@@ -134,14 +120,13 @@ impl PackageInitTable {
         }
     }
 
-    /// Fallback wait loop when a non-`BexTask` raw thread races with static init.
     pub(super) unsafe fn wait_static_outside_task(&self, worker: *mut OSWorker) {
         let worker_ref = unsafe { &mut *worker };
         loop {
             worker_ref.poll_safepoint();
             let outcome = {
                 let guard = self.state.lock().unwrap();
-                match guard.static_state {
+                match *guard {
                     PackageInitState::Done => Some(None),
                     PackageInitState::Failed { error, context } => Some(Some((error, context))),
                     PackageInitState::Initializing { .. } | PackageInitState::Uninit => None,
@@ -157,37 +142,18 @@ impl PackageInitTable {
             }
         }
     }
+}
 
-    /// Fallback wait loop when a non-`BexTask` raw thread races with dynamic package init.
-    unsafe fn wait_dynamic_outside_task(&self, worker: *mut OSWorker, pkg_id: u32) {
-        let static_count = self.static_pkg_count.load(Ordering::Acquire);
-        if pkg_id < static_count {
-            unsafe { self.wait_static_outside_task(worker) };
-            return;
-        }
-        let dyn_idx = (pkg_id - static_count) as usize;
-        let worker_ref = unsafe { &mut *worker };
-        loop {
-            worker_ref.poll_safepoint();
-            let outcome = {
-                let guard = self.state.lock().unwrap();
-                match guard.dynamic_entries.get(dyn_idx).map(|s| s.state) {
-                    Some(PackageInitState::Done) | None => Some(None),
-                    Some(PackageInitState::Failed { error, context }) => {
-                        Some(Some((error, context)))
-                    }
-                    Some(PackageInitState::Initializing { .. } | PackageInitState::Uninit) => None,
-                }
-            };
-            match outcome {
-                Some(None) => return,
-                Some(Some((error, context))) => {
-                    worker_ref.rethrow_exception(error, context);
-                    return;
-                }
-                None => std::thread::yield_now(),
-            }
-        }
+#[inline]
+fn is_same_init_owner(
+    owner_task: BexTaskRef,
+    owner_thread: ThreadId,
+    current_task: BexTaskRef,
+) -> bool {
+    if !current_task.is_null() {
+        owner_task == current_task
+    } else {
+        owner_task.is_null() && owner_thread == std::thread::current().id()
     }
 }
 
@@ -224,7 +190,6 @@ unsafe extern "C" fn baml_rt_program_init_once_rust(
         return worker;
     };
 
-    // Fast path: 1 Acquire atomic load, zero locks!
     if scheduler.pkg_init.is_static_init_done() {
         return worker;
     }
@@ -237,7 +202,7 @@ unsafe extern "C" fn baml_rt_program_init_once_rust(
     live.cast::<OSWorkerHeader>()
 }
 
-/// Tier-1 per-[`bex2_abi::Runtime`] once-guard for static `baml_program_init`.
+/// Per-[`bex2_abi::Runtime`] once-guard for static `baml_program_init`.
 ///
 /// - Fast path: `static_init_done.load(Acquire) == true` returns immediately with
 ///   **zero locks**.
@@ -299,124 +264,6 @@ pub unsafe extern "C" fn baml_rt_program_init_once(
     let _ = unsafe { baml_rt_program_init_once_rust(worker, init_fn) };
 }
 
-/// Recursively ensures `pkg_id` and all its transitive dependencies are initialized
-/// on the active [`BexTask`], returning the live (possibly migrated) `*mut OSWorker`.
-///
-/// - Any package with `pkg_id < static_pkg_count` and `static_init_done == true`
-///   short-circuits immediately with **zero locks** and without calling `resolve`.
-/// - Dynamic packages (`pkg_id >= static_pkg_count`) run the full
-///   `baml_rt_pkg_init_begin` / `await` / dependency-recursion / `init_fn` /
-///   `baml_rt_pkg_init_end` protocol.
-/// - On failure or real `InitCycle`, transitions every active owning package on the
-///   call stack to `Failed`, wakes all waiting [`BexTask`]s with the error, and
-///   returns with `(*worker).has_exception() == true`.
-pub unsafe fn ensure_package_initialized<'a, F>(
-    mut worker: *mut OSWorker,
-    pkg_id: u32,
-    resolve: &F,
-) -> *mut OSWorker
-where
-    F: Fn(u32) -> DynamicPackageDesc<'a>,
-{
-    let task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
-
-    // Tier-1 static package check BEFORE calling `resolve` so dynamic loaders never
-    // need to provide descriptors for statically compiled packages `0..static_pkg_count`.
-    let static_count = Scheduler::from_worker(unsafe { &*worker })
-        .map_or(0, |scheduler| scheduler.pkg_init.static_pkg_count());
-    if pkg_id < static_count {
-        if let Some(scheduler) = Scheduler::from_worker(unsafe { &*worker })
-            && scheduler.pkg_init.is_static_init_done()
-        {
-            return worker;
-        }
-        let mut wait_future = Value::NULL;
-        let status = unsafe {
-            baml_rt_pkg_init_begin(
-                worker.cast::<OSWorkerHeader>(),
-                pkg_id,
-                0,
-                &raw mut wait_future,
-            )
-        };
-        if status == PKG_INIT_WAIT {
-            if !task.is_null() {
-                let (new_worker, _res) = unsafe { task_await_future(worker, wait_future, false) };
-                worker = unsafe { reload_live_worker(task, new_worker) };
-            } else if let Some(scheduler) = Scheduler::from_worker(unsafe { &*worker }) {
-                unsafe { scheduler.pkg_init.wait_static_outside_task(worker) };
-            }
-        }
-        return worker;
-    }
-
-    let desc = resolve(pkg_id);
-    let mut wait_future = Value::NULL;
-    let status = unsafe {
-        baml_rt_pkg_init_begin(
-            worker.cast::<OSWorkerHeader>(),
-            desc.pkg_id,
-            u8::from(desc.has_own_init),
-            &raw mut wait_future,
-        )
-    };
-
-    match status {
-        PKG_INIT_SKIP | PKG_INIT_ERROR => worker,
-        PKG_INIT_WAIT => {
-            if !task.is_null() {
-                let (new_worker, _res) = unsafe { task_await_future(worker, wait_future, false) };
-                worker = unsafe { reload_live_worker(task, new_worker) };
-            } else if let Some(scheduler) = Scheduler::from_worker(unsafe { &*worker }) {
-                unsafe {
-                    scheduler
-                        .pkg_init
-                        .wait_dynamic_outside_task(worker, desc.pkg_id);
-                }
-            }
-            worker
-        }
-        PKG_INIT_RUN => {
-            // 1. Initialize every dependency first (0-cost short-circuit for static deps).
-            for &dep_id in desc.dependencies {
-                if let Some(scheduler) = Scheduler::from_worker(unsafe { &*worker })
-                    && dep_id < scheduler.pkg_init.static_pkg_count()
-                    && scheduler.pkg_init.is_static_init_done()
-                {
-                    continue;
-                }
-                worker = unsafe { ensure_package_initialized(worker, dep_id, resolve) };
-                worker = unsafe { reload_live_worker(task, worker) };
-                if unsafe { (*worker).has_exception() } {
-                    unsafe {
-                        baml_rt_pkg_init_end(worker.cast::<OSWorkerHeader>(), desc.pkg_id);
-                    }
-                    return worker;
-                }
-            }
-
-            // 2. Run this package's own `$init` body (if any).
-            if let Some(init_fn) = desc.init_fn {
-                worker = unsafe { call_program_init_in_task(worker, init_fn) };
-                worker = unsafe { reload_live_worker(task, worker) };
-            }
-
-            // 3. Transition `Initializing -> Done | Failed` and wake all waiters.
-            unsafe {
-                baml_rt_pkg_init_end(worker.cast::<OSWorkerHeader>(), desc.pkg_id);
-            }
-            worker
-        }
-        other => unreachable!("unexpected baml_rt_pkg_init_begin status {other}"),
-    }
-}
-
-// ============================================================================
-// Root Boot Payload & Migration-Safe BexTask Suspension / Call Bridges
-// ============================================================================
-
-/// Stack-local payload passed into [`root_init_and_run_entry`] by
-/// [`Scheduler::run_rust_root_task`].
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(crate) struct RootBootPayload {
     pub(crate) entry: RustTaskTrampolineFn,
@@ -496,7 +343,6 @@ mod aarch64_bridges {
             "str x9, [x0, #{ANCHOR_HEAD_OFF}]",
             "bl {rust_impl}",
             "mov x21, x0",
-            // Pop sentinel AnchorSegment from live post-migration x21.
             "ldr x9, [sp, #16]",
             "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
             "ldp x29, x30, [sp, #0]",
@@ -549,7 +395,6 @@ mod aarch64_bridges {
             "mov x29, sp",
             "mov x19, x4",
             "mov x21, x0",
-            // Push sentinel AnchorSegment at [sp, #32..#72] with stop_fp = x29.
             "ldr x9, [x21, #{ANCHOR_HEAD_OFF}]",
             "str x9, [sp, #32]",
             "str x29, [sp, #40]",
@@ -564,7 +409,6 @@ mod aarch64_bridges {
             "cbz x19, 1f",
             "stp x0, x1, [x19]",
             "1:",
-            // Pop sentinel AnchorSegment from live post-migration x21.
             "ldr x9, [sp, #32]",
             "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
             "mov x0, x21",
@@ -766,7 +610,6 @@ mod x86_64_sysv_bridges {
             "mov [rdi + {ANCHOR_HEAD_OFF}], rsp",
             "call {rust_impl}",
             "mov r15, rax",
-            // Pop sentinel AnchorSegment from live post-migration r15.
             "mov r10, [rsp + 0]",
             "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
             "add rsp, 48",
@@ -820,7 +663,6 @@ mod x86_64_sysv_bridges {
             "sub rsp, 48",
             "mov rbx, r8",
             "mov r15, rdi",
-            // Push sentinel AnchorSegment at [rsp + 0..+40] with stop_fp = rbp.
             "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
             "mov [rsp + 0], r10",
             "mov [rsp + 8], rbp",
@@ -837,7 +679,6 @@ mod x86_64_sysv_bridges {
             "mov [rbx + 0], rax",
             "mov [rbx + 8], rdx",
             "2:",
-            // Pop sentinel AnchorSegment from live post-migration r15.
             "mov r10, [rsp + 0]",
             "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
             "mov rax, r15",
@@ -1098,8 +939,6 @@ pub unsafe fn task_await_future(
     }
 }
 
-/// Suspends the active [`BexTask`] for `delay_ns` nanoseconds via the [`Scheduler`]
-/// timer heap and returns the live (possibly migrated) `*mut OSWorker`.
 pub unsafe fn task_sleep_ns(worker: *mut OSWorker, delay_ns: i64, shielded: bool) -> *mut OSWorker {
     #[cfg(target_arch = "aarch64")]
     {
@@ -1120,8 +959,6 @@ pub unsafe fn task_sleep_ns(worker: *mut OSWorker, delay_ns: i64, shielded: bool
     }
 }
 
-/// Cooperatively yields the active [`BexTask`] to the [`Scheduler`] global queue
-/// and returns the live (possibly migrated) `*mut OSWorker`.
 pub unsafe fn task_yield(worker: *mut OSWorker) -> *mut OSWorker {
     #[cfg(target_arch = "aarch64")]
     {
@@ -1139,8 +976,6 @@ pub unsafe fn task_yield(worker: *mut OSWorker) -> *mut OSWorker {
     }
 }
 
-/// Parks the active [`BexTask`] on an IO wait (`baml_rt_io_wait`) and returns
-/// the live (possibly migrated) `*mut OSWorker`.
 pub unsafe fn task_io_wait(
     worker: *mut OSWorker,
     op_ptr: usize,
@@ -1174,8 +1009,6 @@ pub unsafe fn task_spawn_simple(worker: *mut OSWorker, body: Value) -> (*mut OSW
     (worker, future)
 }
 
-/// Invokes a [`ProgramInitFn`] inside the active [`BexTask`] and returns the live
-/// (possibly migrated) `*mut OSWorker`.
 pub unsafe fn call_program_init_in_task(
     worker: *mut OSWorker,
     init_fn: ProgramInitFn,
@@ -1276,8 +1109,6 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "stp x21, x0, [sp, #48]",
         "ldr x9, [x0, #{ANCHOR_HEAD_OFF}]",
         "mov w10, wzr",
-        // If prev_head != 0: bump worker.ext.rust_depth by 1 (`NB-93`/`NB-94`);
-        // if prev_head.anchor_fp == 0, also record compiled caller frame.
         "cbz x9, 1f",
         "ldr w11, [x0, #{RUST_DEPTH_OFF}]",
         "str w11, [sp, #44]",
@@ -1293,7 +1124,6 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov w10, #1",
         "1:",
         "str w10, [sp, #40]",
-        // Push closed sentinel AnchorSegment S1 (anchor_fp = stop_fp = x29).
         "str x9,  [sp, #{SEG_PREV_OFF}]",
         "str x29, [sp, #{SEG_STOP_FP_OFF}]",
         "str xzr, [sp, #{SEG_SP_OFF}]",
@@ -1301,12 +1131,9 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "str x29, [sp, #{SEG_FP_OFF}]",
         "mov x9, sp",
         "str x9, [x0, #{ANCHOR_HEAD_OFF}]",
-        // Dispatch to Rust closure (returns live post-migration *mut OSWorker in x0).
         "bl {dispatch}",
-        // Pop sentinel from live post-migration worker (x0).
         "ldr x9,  [sp, #{SEG_PREV_OFF}]",
         "str x9,  [x0, #{ANCHOR_HEAD_OFF}]",
-        // If prev_head != 0, restore rust_depth and clear prev_head if we wrote it.
         "cbz x9, 2f",
         "ldr w11, [sp, #44]",
         "str w11, [x0, #{RUST_DEPTH_OFF}]",
@@ -1360,8 +1187,6 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov [rsp + 56], rdi",
         "mov rax, [rdi + {ANCHOR_HEAD_OFF}]",
         "xor r10d, r10d",
-        // If prev_head != 0: bump worker.ext.rust_depth by 1 (`NB-93`/`NB-94`);
-        // if prev_head.anchor_fp == 0, also record compiled caller frame.
         "test rax, rax",
         "jz 2f",
         "mov r11d, dword ptr [rdi + {RUST_DEPTH_OFF}]",
@@ -1379,19 +1204,15 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov r10d, 1",
         "2:",
         "mov dword ptr [rsp + 40], r10d",
-        // Push closed sentinel AnchorSegment S1 (anchor_fp = stop_fp = rbp).
         "mov [rsp + {SEG_PREV_OFF}], rax",
         "mov [rsp + {SEG_STOP_FP_OFF}], rbp",
         "mov qword ptr [rsp + {SEG_SP_OFF}], 0",
         "mov qword ptr [rsp + {SEG_PC_OFF}], 0",
         "mov [rsp + {SEG_FP_OFF}], rbp",
         "mov [rdi + {ANCHOR_HEAD_OFF}], rsp",
-        // Dispatch to Rust closure (returns live post-migration *mut OSWorker in rax).
         "call {dispatch}",
-        // Pop sentinel from live post-migration worker (rax).
         "mov r10, [rsp + {SEG_PREV_OFF}]",
         "mov [rax + {ANCHOR_HEAD_OFF}], r10",
-        // If prev_head != 0, restore rust_depth and clear prev_head if we wrote it.
         "test r10, r10",
         "jz 3f",
         "mov r11d, dword ptr [rsp + 44]",
@@ -1483,23 +1304,15 @@ unsafe extern "C" fn dispatch_rust_closure_trampoline(
     unsafe { reload_live_worker(task, post) }
 }
 
-// ============================================================================
-// Two-Phase Zero-Rust-Frame Async Rust Closures (Host Callbacks)
-// ============================================================================
-
-/// `RustAsyncStartFn` returned a value synchronously in `*out`.
 pub const ASYNC_START_READY: u64 = 0;
-/// `RustAsyncStartFn` raised an exception on `worker`.
 pub const ASYNC_START_THREW: u64 = 1;
 /// `RustAsyncStartFn` started a `NativeAsyncOp` (`op_ptr`) that the naked
 /// trampoline must await via `baml_rt_async_await(op_ptr, 0)` at `rust_depth == 0`.
 pub const ASYNC_START_PENDING: u64 = 2;
 
-/// Outcome of a two-phase async Rust closure start phase.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct RustAsyncStartOutcome {
-    /// [`ASYNC_START_READY`], [`ASYNC_START_THREW`], or [`ASYNC_START_PENDING`].
     pub tag: u64,
     /// When `tag == ASYNC_START_PENDING`, the `*mut c_void` op pointer returned
     /// by `baml_native_rt_async_start`. Otherwise `0`.
@@ -1552,6 +1365,18 @@ pub fn alloc_rust_async_closure(
     target: RustAsyncStartFn,
     captures: &[Value],
 ) -> Value {
+    alloc_rust_async_closure_with_params(worker, target, captures, &[])
+}
+
+/// Allocates a `ClosureObject` backed by a two-phase [`RustAsyncStartFn`] with
+/// explicit `param_layout` (`None` = positional, `Some(name)` = optional kwarg)
+/// so indirect `CallValue` dispatch maps named/omitted arguments accurately.
+pub fn alloc_rust_async_closure_with_params(
+    worker: &mut OSWorker,
+    target: RustAsyncStartFn,
+    captures: &[Value],
+    param_layout: &[Option<String>],
+) -> Value {
     let mut all_caps = Vec::with_capacity(1 + captures.len());
     all_caps.push(Value::int(target as usize as i64));
     all_caps.extend_from_slice(captures);
@@ -1562,8 +1387,19 @@ pub fn alloc_rust_async_closure(
                 .expect("non-null async trampoline fn ptr"),
         )
     };
+    let func = if param_layout.is_empty() {
+        None
+    } else {
+        let cap_len = u32::try_from(all_caps.len()).expect("closure captures > u32");
+        Some(
+            worker
+                .ext
+                .runtime
+                .synthetic_closure_fn_with_params(0, cap_len, param_layout),
+        )
+    };
     // SAFETY: `all_caps` contains valid `Value`s rooted in the newly allocated closure.
-    unsafe { worker.alloc_closure_from_values(entry, None, CalleeLayout::EMPTY, &[], &all_caps) }
+    unsafe { worker.alloc_closure_from_values(entry, func, CalleeLayout::EMPTY, &[], &all_caps) }
 }
 
 /// Naked two-phase trampoline for [`alloc_rust_async_closure`].
@@ -1627,17 +1463,13 @@ pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
         "str x29, [sp, #{SEG_FP_OFF}]",
         "mov x9, sp",
         "str x9, [x0, #{ANCHOR_HEAD_OFF}]",
-        // Call start phase: (worker=x0, args=x1, argc=x2, out=x3, out_outcome=sp+80) -> live worker in x0.
         "add x4, sp, #80",
         "bl {dispatch}",
-        // Restore rust_depth unconditionally (zero Rust frames left on stack).
         "ldr w11, [sp, #44]",
         "str w11, [x0, #{RUST_DEPTH_OFF}]",
-        // Check if start returned ASYNC_START_PENDING.
         "ldr x11, [sp, #80]",
         "cmp x11, #{PENDING_TAG}",
         "b.ne 3f",
-        // Await op_ptr via baml_rt_async_await(op_ptr, 0) with x21 = live worker.
         "mov x21, x0",
         "ldr x0, [sp, #88]",
         "mov x1, xzr",
@@ -1651,7 +1483,6 @@ pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
         "mov x0, x21",
         "ldr x1, [sp, #88]",
         "bl {cleanup_inline_op}",
-        // Shared epilogue: x0 = live post-migration worker.
         "3:",
         "ldr x9,  [sp, #{SEG_PREV_OFF}]",
         "str x9,  [x0, #{ANCHOR_HEAD_OFF}]",
@@ -1737,16 +1568,12 @@ pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
         "mov qword ptr [rsp + {SEG_PC_OFF}], 0",
         "mov [rsp + {SEG_FP_OFF}], rbp",
         "mov [rdi + {ANCHOR_HEAD_OFF}], rsp",
-        // Call start phase: (worker=rdi, args=rsi, argc=rdx, out=rcx, out_outcome=rsp+80) -> live worker in rax.
         "lea r8, [rsp + 80]",
         "call {dispatch}",
-        // Restore rust_depth unconditionally (zero Rust frames left on stack).
         "mov r11d, dword ptr [rsp + 44]",
         "mov dword ptr [rax + {RUST_DEPTH_OFF}], r11d",
-        // Check if start returned ASYNC_START_PENDING.
         "cmp qword ptr [rsp + 80], {PENDING_TAG}",
         "jne 4f",
-        // Await op_ptr via baml_rt_async_await(op_ptr, 0) with r15 = live worker.
         "mov r15, rax",
         "mov rdi, [rsp + 88]",
         "xor esi, esi",
@@ -1762,7 +1589,6 @@ pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
         "mov rdi, r15",
         "mov rsi, [rsp + 88]",
         "call {cleanup_inline_op}",
-        // Shared epilogue: rax = live post-migration worker.
         "4:",
         "mov r10, [rsp + {SEG_PREV_OFF}]",
         "mov [rax + {ANCHOR_HEAD_OFF}], r10",
@@ -1843,8 +1669,6 @@ unsafe extern "C" fn dispatch_rust_async_closure_trampoline(
     #[allow(clippy::cast_possible_truncation)]
     let target: RustAsyncStartFn = unsafe { std::mem::transmute(fn_addr as usize) };
     let outcome = unsafe { target(worker, args, arg_count, out) };
-    if !out_outcome.is_null() {
-        unsafe { *out_outcome = outcome };
-    }
+    unsafe { write_out(out_outcome, outcome) };
     worker
 }

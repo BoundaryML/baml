@@ -5,37 +5,35 @@
 // `baml.json.json` alias so typed narrowing inside BAML — `match (j) {
 // let m: map<string, json> => ... }`, and therefore `baml.json.path` /
 // `path_or` — treats them exactly like BAML-born `baml.json.parse` values.
-import "./baml_sdk/index.js";
-import { BamlPanic } from "@boundaryml/baml-bridge";
+import { BamlPanic  } from "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 import type { json } from "./baml_sdk/baml/json/index.js";
 import {
   call_json_callback,
   json_callback_kind,
-  json_kind_sync,
-  json_path_string_sync,
-  json_path_string_or_sync,
-  round_trip_json_sync,
+  json_kind,
+  json_path_string,
+  json_path_string_or,
   round_trip_json,
 } from "./baml_sdk/go_json_tests/index.js";
 
-describe("function_calls — host-supplied json typed narrowing", () => {
+describe("function_calls — host-supplied json typed narrowing", async () => {
   const object = {
     type: "ok",
     nested: { list: [1, { deep: "found" }] },
   };
 
-  it("host_supplied_json_supports_typed_narrowing", () => {
-    expect(json_kind_sync(object)).toBe("object");
-    expect(json_kind_sync([1])).toBe("array");
-    expect(json_kind_sync("text")).toBe("string");
-    expect(json_kind_sync(3)).toBe("other");
+  it("host_supplied_json_supports_typed_narrowing", async () => {
+    expect(await json_kind(object)).toBe("object");
+    expect(await json_kind([1])).toBe("array");
+    expect(await json_kind("text")).toBe("string");
+    expect(await json_kind(3)).toBe("other");
 
-    expect(json_path_string_sync(object, ".type")).toBe("ok");
-    expect(json_path_string_sync(object, ".nested.list[1].deep")).toBe("found");
-    expect(json_path_string_or_sync(object, ".missing", "fallback")).toBe("fallback");
+    expect(await json_path_string(object, ".type")).toBe("ok");
+    expect(await json_path_string(object, ".nested.list[1].deep")).toBe("found");
+    expect(await json_path_string_or(object, ".missing", "fallback")).toBe("fallback");
 
-    expect(() => json_path_string_sync(object, ".absent")).toThrow(/missing field/);
+    await expect(json_path_string(object, ".absent")).rejects.toThrow(/missing field/);
   });
 
   it("json_returned_from_host_callback_supports_typed_narrowing", async () => {
@@ -54,22 +52,20 @@ function nestedJson(depth: number): json {
   return value;
 }
 
-// The wire carries 100 nested messages and a json list level costs two, so a
-// value nested 30 deep fits and one nested 60 deep does not. The bridge
-// measures a value before sending it and refuses one the engine could not read.
-describe("function_calls — json nested deeper than the wire carries", () => {
+// The native binary format limits value nesting to 256 levels, so a value
+// nested 30 deep fits and one nested 260 deep is refused cleanly.
+describe("function_calls — json nested deeper than the wire carries", async () => {
   it("json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument", async () => {
     // Well inside the bound, the value crosses both ways.
-    expect(round_trip_json_sync(nestedJson(30))).toEqual(nestedJson(30));
+    expect(await round_trip_json(nestedJson(30))).toEqual(nestedJson(30));
     await expect(round_trip_json(nestedJson(30))).resolves.toEqual(nestedJson(30));
-    // Just past it, and far past it: refused with the error any argument the
-    // bridge cannot encode raises, before anything is sent.
-    for (const depth of [60, 1000]) {
-      expect(() => round_trip_json_sync(nestedJson(depth))).toThrow(
-        /round_trip_json: argument `value`.*nested too deeply for the boundary/,
+    // Past 256 levels: refused cleanly without exhausting the stack.
+    for (const depth of [260, 1000]) {
+      await expect(round_trip_json(nestedJson(depth))).rejects.toThrow(
+        /nested (?:too deeply|deeper than 256)/,
       );
       await expect(round_trip_json(nestedJson(depth))).rejects.toThrow(
-        /round_trip_json: argument `value`.*nested too deeply for the boundary/,
+        /nested (?:too deeply|deeper than 256)/,
       );
     }
   });
@@ -79,16 +75,15 @@ describe("function_calls — json nested deeper than the wire carries", () => {
     await expect(
       call_json_callback(() => nestedJson(30), 1),
     ).resolves.toEqual(nestedJson(30));
-    // Past it, the bridge refuses the result rather than sending it, and the
-    // call fails with the engine's panic for a broken callback contract.
-    for (const depth of [60, 200]) {
+    // Past 256 levels, the boundary refuses the result and raises a BamlPanic.
+    for (const depth of [260, 400]) {
       try {
         await call_json_callback(() => nestedJson(depth), 1);
         expect.unreachable(`a callback result nested ${depth} deep crossed`);
       } catch (caught) {
         expect(caught).toBeInstanceOf(BamlPanic);
         expect((caught as BamlPanic).className).toMatch(/^baml\.panics\./);
-        expect((caught as BamlPanic).message).toMatch(/result.*nested too deeply for the boundary/);
+        expect((caught as BamlPanic).message).toMatch(/nested deeper than 256/);
       }
     }
   });

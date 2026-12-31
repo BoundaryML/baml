@@ -6,6 +6,7 @@
 /// `"2026-01-01T00:00:00Z"` than as a count of nanoseconds.
 ///
 /// ```baml
+/// @sap.Description(text = "An amount and an ISO 4217 currency code, for example 12.50 USD")
 /// class Money {
 ///     cents: int,
 ///     currency: string,
@@ -24,18 +25,16 @@
 ///             Money { cents: cents, currency: parts[1] }
 ///         }
 ///     }
-///
-///     @@description("An amount and an ISO 4217 currency code, for example 12.50 USD")
 /// }
 /// ```
 ///
 /// Wherever a model's answer is described or read, the type is its `Shape`:
 ///
 /// - The output format of an LLM function (`ctx.output_format()`) shows the
-///   `Shape`. The type's `@@description` is shown next to it as a hint, and a
+///   `Shape`. The type's `@description` is shown next to it as a hint, and a
 ///   type without one gets no hint. Its `///` docs and its fields are never
 ///   shown.
-/// - `baml.json.schema` describes the `Shape`, with the `@@description` as the
+/// - `baml.json.schema` describes the `Shape`, with the `@description` as the
 ///   schema's `description`.
 /// - `sap.parse` and `sap.coerce` read the answer as the `Shape`,
 ///   with their usual leniency. Then they call `from_llm_output` with the

@@ -5,11 +5,11 @@
 // path means (that question includes this very impl).
 
 class baml {
-    zz_field int
+    zz_field: int
 }
 
 class Widget {
-    zq int
+    zq: int
 }
 
 implements baml.ToString for Widget {

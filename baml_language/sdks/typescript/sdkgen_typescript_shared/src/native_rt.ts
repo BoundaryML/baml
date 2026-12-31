@@ -1,9 +1,4 @@
 // @ts-nocheck: runtime code, checked by the generator's tests; this keeps a
-// project's stricter tsconfig flags from failing on it.
-// Runtime of a BAML SDK generated with `backend = "native"`: the parts that
-// do not touch the library. Errors, the byte writer and reader, and the
-// self-describing form. The same file for every program; `_baml_codecs.ts`
-// (generated) builds on it, `_baml_native.ts` runs the calls.
 
 /** Structured detail of a thrown `BamlError` / `BamlPanic`. */
 export interface BamlErrorDetail {
@@ -102,33 +97,19 @@ export function unavailable(what: string): never {
   throw new NativeUnavailableError(`${what} is not available on the native back end`);
 }
 
-/** An argument the encoder could not write (wrong type, out of range). */
-/** A value the SDK refuses while it encodes arguments (a wrong type, a
- * member that does not fit). Private: a union tries the next member only on
- * this, and only this is reported as an invalid argument; an error thrown by
- * user code (a getter, a proxy, a nested BAML call) passes through
- * unchanged. */
 export class ArgError extends TypeError {
-  /** The path to the refused value inside the argument (`.tags`, `[1]`),
-   * outermost first: each container adds its part as the error leaves it,
-   * in a `catch` (nothing on the success path). */
   where: string[] = [];
-  /** The parameter, where the encoder of several arguments sets it. */
   param: string | undefined = undefined;
 }
 
-/** `e` left the field `name` of a class value. */
 export function atField(e: unknown, name: string): void {
   if (e instanceof ArgError) e.where.unshift(`.${name}`);
 }
 
-/** `e` left item `i` of a list or tuple. */
 export function atIndex(e: unknown, i: number): void {
   if (e instanceof ArgError) e.where.unshift(`[${i}]`);
 }
 
-/** `e` left the entry of key `k` of a map: its value, else (`keyOk` false)
- * the key itself. */
 export function atEntry(e: unknown, k: unknown, keyOk: boolean): void {
   if (!(e instanceof ArgError)) return;
   let text = JSON.stringify(k) ?? String(k);
@@ -136,16 +117,10 @@ export function atEntry(e: unknown, k: unknown, keyOk: boolean): void {
   e.where.unshift(keyOk ? `[${text}]` : ` (key ${text})`);
 }
 
-/** `e` with the path to the refused value: `.tags[1]: expected a string,
- * got number 7`. */
 export function whereText(e: ArgError): string {
   return e.where.length === 0 ? e.message : `${e.where.join("")}: ${e.message}`;
 }
 
-/** A `baml.json.json` position: the value must be json, as today's back end
- * checks it (`null`, booleans, finite numbers, bigints, strings, arrays of
- * json and plain objects, at most 256 levels deep). Throws ArgError naming
- * the first place that is not json. */
 export function checkJson(v: unknown): void {
   const stack: [unknown, string, number][] = [[v, "$", 0]];
   while (stack.length > 0) {
@@ -168,8 +143,6 @@ export function checkJson(v: unknown): void {
   }
 }
 
-/** An argument the encoder could not write (wrong type, out of range),
- * with where: `p.tags[1]: expected a string, got number 7`. */
 export function badArgument(fqn: string, err: unknown, param?: string): unknown {
   if (!(err instanceof ArgError)) return err;
   const p = param ?? err.param;
@@ -183,7 +156,7 @@ export function badArgument(fqn: string, err: unknown, param?: string): unknown 
 // ---------------------------------------------------------------------------
 
 const TWO32 = 4294967296;
-const TWO63 = 9223372036854775808; // 2^63, exact as a double
+const TWO63 = 9223372036854775808;
 // BigInt() rather than literals: targets below ES2020 have no `1n`.
 const B0 = BigInt(0);
 const B8 = BigInt(8);
@@ -193,10 +166,6 @@ const I64_MAX = BigInt(2) ** BigInt(63) - BigInt(1);
 const B32 = BigInt(32);
 const MASK32 = BigInt(4294967295);
 
-/** `v[k]` when `k` is `v`'s own property (never an inherited one such as
- * `toString`), else `undefined`. */
-/** An own enumerable property (as today's SDK reads fields and options:
- * inherited and non-enumerable properties are not fields). */
 export function own(v: any, k: string): any {
   return v !== null && v !== undefined && Object.prototype.propertyIsEnumerable.call(v, k) ? v[k] : undefined;
 }
@@ -222,7 +191,6 @@ export class Writer {
     return this;
   }
 
-  /** The bytes written so far (a view: valid until the next `reset`). */
   bytes(): Buffer {
     return this.buf.subarray(0, this.p);
   }
@@ -256,9 +224,6 @@ export class Writer {
     this.p += 4;
   }
 
-  /** An int, as today's SDK accepts it: a whole number in [-2^63, 2^63)
-   * (a double above 2^53 is still an exact integer, just a sparse one), or a
-   * bigint in the i64 range. */
   i64(x: unknown): void {
     if (typeof x === "number" && Number.isInteger(x) && !Number.isSafeInteger(x) && x >= -TWO63 && x < TWO63) {
       x = BigInt(x);
@@ -290,8 +255,6 @@ export class Writer {
     this.p += 8;
   }
 
-  /** `len` then UTF-8. An ASCII loop beats `utf8Write` 2x on short strings;
-   * it falls back on the first non-ASCII character. */
   str(s: unknown): void {
     if (typeof s !== "string") throw new ArgError(`expected a string, got ${describeValue(s)}`);
     const n = s.length;
@@ -302,7 +265,6 @@ export class Writer {
     for (let i = 0; i < n; i++) {
       const c = s.charCodeAt(i);
       if (c >= 0x80) {
-        // A lone surrogate is not text: refuse it, as today's SDK does.
         if (typeof (s as any).isWellFormed === "function" && !(s as any).isWellFormed()) {
           throw new ArgError("expected a string, got one with a lone surrogate");
         }
@@ -323,8 +285,6 @@ export class Writer {
     this.p += x.length;
   }
 
-  /** `u8` sign, `len`, magnitude little-endian. A bigint parameter takes a
-   * bigint, as today's SDK. */
   bigint(x: unknown): void {
     if (typeof x !== "bigint") throw new ArgError(`expected a bigint, got ${describeValue(x)}`);
     let v = x;
@@ -341,9 +301,6 @@ export class Writer {
     for (const byte of mag) this.buf[this.p++] = byte;
   }
 
-  /** A list of ints: its length, then each element as `i64` takes it, with
-   * room reserved once (a safe integer is written here, anything else goes
-   * through `i64`, which converts or refuses it). */
   i64List(v: readonly unknown[]): void {
     const n = v.length;
     this.ensure(4 + n * 8);
@@ -372,7 +329,6 @@ export class Writer {
     this.p = p;
   }
 
-  /** A list of floats, as `f64` takes each. */
   f64List(v: readonly unknown[]): void {
     const n = v.length;
     this.ensure(4 + n * 8);
@@ -397,7 +353,6 @@ export class Writer {
     this.p = p;
   }
 
-  /** A list of booleans, as `bool` takes each. */
   boolList(v: readonly unknown[]): void {
     const n = v.length;
     this.ensure(4 + n);
@@ -426,7 +381,6 @@ export class Writer {
     this.p += b.length;
   }
 
-  /** A `u64` (a handle, a host function id, a host value token). */
   u64(x: bigint | number): void {
     const v = BigInt(x);
     this.ensure(8);
@@ -505,19 +459,14 @@ export class Reader {
   }
 }
 
-/** The arrays decoded from a BAML tuple: JavaScript has no tuples, so one
- * sent back through `unknown` (or anywhere a value is self-described) is
- * written as a tuple, as today's back end does, not as a list. */
 const tuples = new WeakSet<object>();
+const tupleTypes = new WeakMap<object, Uint8Array>();
 
-/** `items`, marked as a BAML tuple. */
 export function tupleValue<T extends unknown[]>(items: T): T {
   tuples.add(items);
   return items;
 }
 
-// The codecs of the primitive types, which a generated function names for
-// its parameters and result (`e_int`, `d_str`, ...).
 export const e_int = (v: unknown, w: Writer): void => w.i64(v);
 export const e_float = (v: unknown, w: Writer): void => w.f64(v);
 export const e_bool = (v: unknown, w: Writer): void => w.bool(v);
@@ -532,7 +481,6 @@ export const d_bytes = (r: Reader): Uint8Array => r.bytesValue();
 export const d_bigint = (r: Reader): bigint => r.bigint();
 export const d_null = (_r: Reader): null => null;
 
-/** `m[k] = v` that keeps a key named `__proto__` as an own property. */
 export function setKey(m: Record<string, unknown>, k: string, v: unknown): void {
   if (k === "__proto__") Object.defineProperty(m, k, { value: v, enumerable: true, writable: true, configurable: true });
   else m[k] = v;
@@ -552,20 +500,12 @@ export class NativeObject {
     readonly className: string,
     readonly fields: Record<string, unknown>,
   ) {
-    // Copy fields as convenience properties without overwriting the metadata
-    // properties (`className` and `fields`); all original fields remain in `fields`.
     for (const k of Object.keys(fields)) {
       if (k !== "className" && k !== "fields") setKey(this as any, k, fields[k]);
     }
   }
 }
 
-// ---------------------------------------------------------------------------
-// The self-describing form, and the registry it needs (filled when the
-// library loads: type ids belong to one build of it).
-// ---------------------------------------------------------------------------
-
-/** The registry's shape (written out for `isolatedDeclarations`). */
 export interface Registry {
   sdClass: Map<unknown, [Uint8Array, (v: any, w: Writer) => void]>;
   classDec: Map<number, (r: Reader) => unknown>;
@@ -581,44 +521,24 @@ export interface Registry {
 }
 
 export const registry: Registry = {
-  /** Host class -> [tag 10 + type id prefix, typed encoder]. */
   sdClass: new Map<unknown, [Uint8Array, (v: any, w: Writer) => void]>(),
-  /** Type id -> typed decoder. */
   classDec: new Map<number, (r: Reader) => unknown>(),
-  /** Type id -> host enum values in declaration order. */
   enumVals: new Map<number, readonly unknown[]>(),
-  /** Host class -> describe name. */
   classQn: new Map<unknown, string>(),
-  /** The library's types (describe). */
   types: [] as any[],
-  /** describe name -> [host class or enum getter, BAML name]. */
   names: {} as Record<string, [() => any, string]>,
-  /** describe name -> own generated instance-method field names of that class. */
   classMethods: {} as Record<string, readonly string[]>,
-  /** describe names of the classes and enums that differ in the library (or
-   * reach one that does): their values are built by name, never with the
-   * SDK's layout or class. */
   bad: new Set<string>(),
-  /** Type id of an opaque class -> its host class (values are handles). */
   handleClass: new Map<number, any>(),
-  /** Host class of an opaque class -> its type id. */
   handleTid: new Map<unknown, number>(),
-  /** Host classes of handle values whose constructor sets up instance
-   * methods (built with `new C({})`, not `Object.create`). */
   handleWithMethods: new Set<unknown>(),
 };
 
-/** What the self-describing form needs from the part of the runtime that
- * owns the library (`_baml_native.ts` fills it when it loads): handles and
- * host values belong to one load of the library. */
 export const hooks = {
-  /** An object of host class `cls` owning handle `id`. */
   handleObj: null as unknown as (cls: any, id: bigint) => unknown,
-  /** The handle a value holds, pinned for the call being encoded; undefined
-   * when it holds none. */
   handleId: null as unknown as (v: unknown) => bigint | undefined,
-  /** A handle the library sent with no type (tag 12). */
   untypedHandle: null as unknown as (id: bigint, kind: number) => unknown,
+  typedClosure: null as unknown as (t: any, id: bigint) => unknown,
   isHostValue: null as unknown as (v: unknown) => boolean,
   hostValueBytes: null as unknown as (v: unknown, w: Writer) => void,
   hostValueOfToken: null as unknown as (token: bigint) => unknown,
@@ -632,13 +552,9 @@ export const hooks = {
 // ---------------------------------------------------------------------------
 
 export interface ArgFrame {
-  /** Host function ids registered by these bytes. */
   hostFns: number[];
-  /** Handle owners pinned by these bytes (unpinned when the call ends). */
   pins: any[];
-  /** Host value tokens these bytes send (counted when the library takes them). */
   tokens: bigint[];
-  /** Handle owners pinned until the call ends (a function value's target). */
   keep?: any[];
 }
 
@@ -648,18 +564,14 @@ export function beginArgs(): void {
   frames.push({ hostFns: [], pins: [], tokens: [] });
 }
 
-/** The frame being encoded (null outside an argument encode). */
 export function currentFrame(): ArgFrame | null {
   return frames.length > 0 ? frames[frames.length - 1] : null;
 }
 
-/** Ends the encode: the frame goes to the call that sends the bytes. */
 export function takeArgs(): ArgFrame {
   return frames.pop() ?? { hostFns: [], pins: [], tokens: [] };
 }
 
-/** Called when the arguments failed to encode: the frame's effects are undone
- * by whoever registered them (`onAbort`). */
 export const frameHooks = {
   abort: null as unknown as (f: ArgFrame) => void,
 };
@@ -672,13 +584,11 @@ export function abortArgs(): void {
 let hostToName: Map<unknown, string> | null = null;
 let typeByName: Map<string, any> | null = null;
 
-/** Resets what is derived from one build of the library (at load). */
 export function resetDerived(): void {
   hostToName = null;
   typeByName = null;
 }
 
-/** The describe name of a generated class, from its host class. */
 function nameOfHost(cls: unknown): string | undefined {
   if (hostToName === null) {
     hostToName = new Map();
@@ -698,9 +608,6 @@ function describedType(qn: string): any {
   return typeByName.get(qn);
 }
 
-/** Writes `v` in the typed form of a describe type: for a class the SDK has
- * no codec for (one reached only through `unknown`, or one that differs in
- * the library), read by field names. */
 export function encodeTyped(t: any, v: any, w: Writer): void {
   switch (t.kind) {
     case "int":
@@ -817,8 +724,6 @@ export function encAny(v: unknown, w: Writer): void {
       w.u8(v ? 1 : 0);
       return;
     case "number":
-      // As today's SDK: a whole number in the i64 range is a BAML int (a
-      // double above 2^53 is still an exact integer); anything else a float.
       if (Number.isInteger(v) && v >= -TWO63 && v < TWO63) {
         w.u8(2);
         w.i64(v);
@@ -832,8 +737,6 @@ export function encAny(v: unknown, w: Writer): void {
       w.str(v);
       return;
     case "bigint":
-      // As today's SDK: a JS bigint is a BAML bigint, whatever its size, so
-      // BAML code that matches on the type sees `bigint`.
       w.u8(6);
       w.bigint(v);
       return;
@@ -853,9 +756,15 @@ export function encAny(v: unknown, w: Writer): void {
   if (Array.isArray(v)) {
     // By index: an Array subclass's own iterator is not what today reads.
     // An array the SDK decoded from a BAML tuple goes back as a tuple (tag
-    // 9), as today's back end keeps it; any other array is a list.
+    // 9, or tag 19 when it carries explicit slot types); any other array is a list.
     const n = v.length;
-    w.u8(tuples.has(v) ? 9 : 7);
+    const carried = tupleTypes.get(v);
+    if (carried !== undefined) {
+      w.u8(19);
+      w.bytesValue(carried);
+    } else {
+      w.u8(tuples.has(v) ? 9 : 7);
+    }
     w.u32(n);
     for (let i = 0; i < n; i++) encAny(v[i], w);
     return;
@@ -866,7 +775,6 @@ export function encAny(v: unknown, w: Writer): void {
   const own0 = Object.getPrototypeOf(v);
   for (let proto = own0; proto !== null && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
     const ctor = Object.getOwnPropertyDescriptor(proto, "constructor")?.value;
-    // A value that crosses as a handle: tag 10, its type id, the handle.
     const htid = registry.handleTid.get(ctor);
     if (htid !== undefined) {
       const id = hooks.handleId(v);
@@ -884,9 +792,6 @@ export function encAny(v: unknown, w: Writer): void {
       cls[1](v, w);
       return;
     }
-    // A generated class the SDK has no codec for (reached only through
-    // `unknown`, or different in the library): written from describe, by
-    // field names, when the library lists it.
     const qn = nameOfHost(ctor);
     if (qn !== undefined) {
       const t = describedType(qn);
@@ -899,8 +804,6 @@ export function encAny(v: unknown, w: Writer): void {
       return;
     }
   }
-  // An instance of a class the SDK has no class for (a `baml.panics` value
-  // read back): tag 10 when the library lists its class.
   if (v instanceof NativeObject) {
     const t = describedType(v.className);
     if (t !== undefined && t.kind === "class") {
@@ -910,7 +813,6 @@ export function encAny(v: unknown, w: Writer): void {
       return;
     }
   }
-  // A Map is not a map here, as today: only a plain object is.
   if (own0 === Object.prototype || own0 === null) {
     const keys = Object.keys(v as object);
     w.u8(8);
@@ -926,6 +828,9 @@ export function encAny(v: unknown, w: Writer): void {
   );
 }
 
+/** Sentinel returned for an omitted optional argument (wire tag 20). */
+export const OMITTED: unique symbol = Symbol("baml.omitted");
+
 export function decAny(r: Reader): unknown {
   const tag = r.u8();
   switch (tag) {
@@ -934,15 +839,12 @@ export function decAny(r: Reader): unknown {
     case 1:
       return r.bool();
     case 2:
-      // As today's SDK: a BAML int is a number (it rounds above 2^53, as a
-      // typed int does), so a result's type does not depend on its size.
       return r.i64();
     case 3:
       return r.f64();
     case 4:
       return r.str();
     case 5:
-      // A Buffer, as today's SDK gives bytes through `unknown`.
       return Buffer.from(r.bytesValue().buffer);
     case 6:
       return r.bigint();
@@ -969,6 +871,17 @@ export function decAny(r: Reader): unknown {
       for (let i = 0; i < n; i++) out[i] = decAny(r);
       return tupleValue(out);
     }
+    case 19: {
+      const carried = r.bytesValue();
+      const n = r.u32();
+      const out: unknown[] = new Array(n);
+      for (let i = 0; i < n; i++) out[i] = decAny(r);
+      const t = tupleValue(out);
+      tupleTypes.set(t, carried);
+      return t;
+    }
+    case 20:
+      return OMITTED;
     case 10:
       return decodeInstance(r.u32(), r);
     case 11: {
@@ -1048,6 +961,31 @@ export function decAt(t: any, r: Reader): unknown {
     for (let i = 0; i < n; i++) out[i] = decAt(items[i], r);
     return tupleValue(out);
   }
+  if (tag === 19 && k === "tuple") {
+    r.p++;
+    const carried = r.bytesValue();
+    const n = r.u32();
+    const items = t.items ?? [];
+    const out: unknown[] = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = decAt(items[i], r);
+    const tv = tupleValue(out);
+    tupleTypes.set(tv, carried);
+    return tv;
+  }
+  if (tag === 20) {
+    r.p++;
+    return OMITTED;
+  }
+  if (tag === 12 && k === "function") {
+    r.p++;
+    const id = r.u64();
+    const kind = r.u8();
+    if (kind === 0 && hooks.typedClosure !== null) {
+      const wrapped = hooks.typedClosure(t, id);
+      if (wrapped !== undefined) return wrapped;
+    }
+    return hooks.untypedHandle(id, kind);
+  }
   return decAny(r);
 }
 
@@ -1065,8 +1003,6 @@ export function decodeInstance(tid: number, r: Reader): unknown {
   return instanceByName(t.qualified_name, fields);
 }
 
-/** Reads a typed value against a `describe` type (for classes the SDK has
- * no codec for). */
 export function decodeTyped(t: any, r: Reader): unknown {
   switch (t.kind) {
     case "int":
@@ -1114,8 +1050,14 @@ export function decodeTyped(t: any, r: Reader): unknown {
     case "host_value":
       r.u8();
       return hooks.hostValueOfToken(r.u64());
-    case "function":
-      return hooks.untypedHandle(r.u64(), 0);
+    case "function": {
+      const id = r.u64();
+      if (hooks.typedClosure !== null) {
+        const wrapped = hooks.typedClosure(t, id);
+        if (wrapped !== undefined) return wrapped;
+      }
+      return hooks.untypedHandle(id, 0);
+    }
   }
   return decAny(r);
 }
@@ -1136,10 +1078,7 @@ export function fqnOf(qn: string): string {
 
 export function instanceByName(qn: string, fields: Record<string, unknown>): unknown {
   const cls = registry.bad.has(qn) ? undefined : hostType(qn);
-  // The SDK's class only when the library's fields are the SDK's: a value
-  // of a class that differs is a NativeObject with the library's fields.
   if (typeof cls === "function") {
-    // So a thrown or panicked instance of it names its class.
     if (!registry.classQn.has(cls)) registry.classQn.set(cls, qn);
     // Construct classes whose constructor binds own instance-method fields;
     // otherwise skip the constructor and assign fields directly.

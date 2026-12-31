@@ -3,13 +3,13 @@
 // and failures nobody awaited. The Go tests are in ../go.
 
 class Person {
-  name string
-  age int
+  name: string
+  age: int
 }
 
 class MyError {
-  code int
-  message string
+  code: int
+  message: string
 }
 
 enum Mood {
@@ -138,7 +138,7 @@ function pass_host_error(f: (int) -> int throws baml.errors.HostCallable, x: int
 
 // A callback that throws one of two values or raises a Go error.
 class OtherError {
-  code int
+  code: int
 }
 
 function pass_values_or_host(f: (k: int) -> int throws MyError | OtherError | baml.errors.HostCallable, k: int) -> int throws MyError | OtherError | baml.errors.HostCallable {
@@ -194,7 +194,7 @@ function wrap(f: (int) -> int throws never) -> (x: int) -> int throws never {
 }
 
 class Counter {
-  n int
+  n: int
 
   function zero() -> Counter {
     Counter { n: 0 }
@@ -446,15 +446,15 @@ function tokens_from_callback(f: (i: int) -> baml.spawn.CancelToken, check: (n: 
 // as the callback declares it: the nested function's union lists the
 // members in another order, lacks one, or is not a union.
 class FwdA {
-  code int
+  code: int
 }
 
 class FwdB {
-  code int
+  code: int
 }
 
 class FwdC {
-  v int | string
+  v: int | string
 }
 
 function fwd_inner(k: int) -> int throws FwdB | FwdA {

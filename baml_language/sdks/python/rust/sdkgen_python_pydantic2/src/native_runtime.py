@@ -1,4 +1,4 @@
-# pyright: reportOptionalCall=false, reportArgumentType=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportRedeclaration=false, reportGeneralTypeIssues=false, reportOptionalSubscript=false, reportCallIssue=false, reportIndexIssue=false, reportReturnType=false, reportAssignmentType=false, reportOperatorIssue=false, reportOptionalIterable=false
+# pyright: reportOptionalCall=false, reportArgumentType=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportRedeclaration=false, reportGeneralTypeIssues=false, reportOptionalSubscript=false, reportCallIssue=false, reportIndexIssue=false, reportReturnType=false, reportAssignmentType=false, reportOperatorIssue=false, reportOptionalIterable=false, reportPossiblyUnboundVariable=false, reportFunctionMemberAccess=false
 # Untyped by design (tables bound when the library loads); the rules above
 # would only flag that, under the SDK tests' pyright settings.
 """Runtime of a BAML SDK generated with `backend = "native"`.
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import base64 as _base64
 import contextvars
 import ctypes
 import enum
@@ -30,6 +31,7 @@ import json
 import logging
 import os
 import queue
+import re
 import select
 import signal
 import struct
@@ -37,13 +39,10 @@ import sys
 import threading
 import time
 import traceback
+import types
 import typing
 import weakref
 from collections.abc import Mapping
-
-# ----------------------------------------------------------------------------
-# Names the generated tree imports
-# ----------------------------------------------------------------------------
 
 try:
     from typing_extensions import Sentinel as _Sentinel
@@ -176,9 +175,6 @@ class _PlaceholderType(type):
 
 
 class _Placeholder(metaclass=_PlaceholderType):
-    """Base of the handle classes (files, sockets, streams, media, ...) the
-    native library cannot carry yet. Subclassing works, so the generated
-    classes import; building one or using its methods raises."""
 
     def __init__(self, *args, **kwargs):
         _unavailable(type(self).__name__)
@@ -202,8 +198,6 @@ class BamlOpaque(_Placeholder):
     def __repr__(self):
         return f"<{type(self).__name__}>"
 
-    # Equal to another reference to the same object of the library (the
-    # same load and handle id), whichever call returned it.
     def __eq__(self, other):
         a, b = handle_ref(self), handle_ref(other)
         if a is None or b is None:
@@ -223,20 +217,239 @@ class BamlFunctionSpec(_Placeholder):
     pass
 
 
-class BamlImage(_Placeholder):
-    pass
+def _media_mime_for(source: str, fallback: str) -> str:
+    path = source
+    if "://" in source:
+        q = path.find("?")
+        if q >= 0:
+            path = path[:q]
+        f = path.find("#")
+        if f >= 0:
+            path = path[:f]
+    dot = path.rfind(".")
+    ext = path[dot + 1 :] if dot >= 0 else ""
+    if "/" in ext or "\\" in ext:
+        return fallback
+    audio = fallback.startswith("audio/")
+    ext = ext.lower()
+    if ext in ("jpg", "jpeg"):
+        return "image/jpeg"
+    if ext == "png":
+        return "image/png"
+    if ext == "webp":
+        return "image/webp"
+    if ext == "gif":
+        return "image/gif"
+    if ext == "svg":
+        return "image/svg+xml"
+    if ext == "wav":
+        return "audio/wav"
+    if ext == "mp3":
+        return "audio/mpeg"
+    if ext == "flac":
+        return "audio/flac"
+    if ext == "ogg":
+        return "audio/ogg"
+    if ext == "webm":
+        return "audio/webm" if audio else "video/webm"
+    if ext == "mov":
+        return "video/quicktime"
+    if ext == "mp4":
+        return "audio/mp4" if audio else "video/mp4"
+    if ext == "avi":
+        return "video/x-msvideo"
+    if ext == "mkv":
+        return "audio/x-matroska" if audio else "video/x-matroska"
+    if ext == "pdf":
+        return "application/pdf"
+    return fallback
 
 
-class BamlAudio(_Placeholder):
-    pass
+def _media_file_name(path: str) -> str | None:
+    trimmed = path
+    while len(trimmed) > 1 and trimmed.endswith(("/", "\\")):
+        trimmed = trimmed[:-1]
+    base = os.path.basename(trimmed)
+    if base in ("", "/", ".."):
+        return None
+    return base
 
 
-class BamlPdf(_Placeholder):
-    pass
+def _media_io_error(message: str) -> BamlError:
+    import importlib
+
+    pkg = __name__.rpartition(".")[0]
+    try:
+        io_cls = getattr(importlib.import_module(f"{pkg}.baml.errors"), "Io")
+        return BamlError(io_cls(message=message))
+    except Exception:
+        return BamlError(message)
 
 
-class BamlVideo(_Placeholder):
-    pass
+class _BamlMedia:
+    _default_mime: str = "application/octet-stream"
+    _default_url_mime: str | None = None
+    _url: str | None
+    _bytes: bytes | None
+    _base64: str | None
+    _mime_type: str | None
+    _name: str | None
+
+    def __init__(self, *args, **kwargs):
+        raise TypeError(
+            f"{type(self).__name__} cannot be constructed directly; use from_url, from_base64, from_bytes, or from_file"
+        )
+
+    @classmethod
+    def _make(
+        cls,
+        *,
+        url: str | None = None,
+        raw_bytes: bytes | None = None,
+        b64: str | None = None,
+        mime_type: str | None = None,
+        name: str | None = None,
+    ):
+        obj = object.__new__(cls)
+        obj._url = url
+        obj._bytes = raw_bytes
+        obj._base64 = b64
+        obj._mime_type = mime_type
+        obj._name = name
+        return obj
+
+    @classmethod
+    def from_url(cls, url: str, mime_type: str | None = None):
+        return cls._make(
+            url=url,
+            mime_type=mime_type if mime_type is not None else cls._default_url_mime,
+        )
+
+    @classmethod
+    def from_base64(cls, base64: str, mime_type: str | None = None):
+        return cls._make(b64=base64, mime_type=mime_type)
+
+    @classmethod
+    def from_bytes(cls, data: bytes, mime_type: str | None = None):
+        return cls._make(raw_bytes=bytes(data), mime_type=mime_type)
+
+    @classmethod
+    def from_file(cls, path: str, mime_type: str | None = None):
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+        except OSError as exc:
+            raise _media_io_error(str(exc)) from exc
+        base = _media_file_name(path)
+        inferred = (
+            mime_type
+            if mime_type is not None
+            else _media_mime_for(base or "", cls._default_mime)
+        )
+        return cls._make(raw_bytes=raw, mime_type=inferred, name=base)
+
+    @classmethod
+    def from_file_content(
+        cls, path: str, base64: str, mime_type: str | None = None
+    ):
+        base = _media_file_name(path)
+        inferred = (
+            mime_type
+            if mime_type is not None
+            else _media_mime_for(base or "", cls._default_mime)
+        )
+        return cls._make(b64=base64, mime_type=inferred, name=base)
+
+    def url(self) -> str | None:
+        return self._url
+
+    def mime_type(self) -> str | None:
+        return self._mime_type
+
+    def name(self) -> str | None:
+        return self._name
+
+    def effective_mime_type(self) -> str:
+        if self._mime_type is not None:
+            return self._mime_type
+        return _media_mime_for(self._url or self._name or "", self._default_mime)
+
+    def bytes(self) -> bytes:
+        if self._bytes is not None:
+            return bytes(self._bytes)
+        if self._base64 is not None:
+            return _base64.b64decode(self._base64)
+        raise ValueError("media holds no local bytes or base64 content")
+
+    def base64(self) -> str:
+        if self._base64 is not None:
+            return self._base64
+        if self._bytes is not None:
+            return _base64.b64encode(self._bytes).decode("ascii")
+        raise ValueError("media holds no local bytes or base64 content")
+
+    def is_url(self) -> bool:
+        return self._url is not None
+
+    def is_base64(self) -> bool:
+        return self._url is None and (self._base64 is not None or self._bytes is not None)
+
+    def as_url(self) -> str | None:
+        return self._url
+
+    def as_base64(self) -> tuple[str, str | None] | None:
+        if self._url is not None:
+            return None
+        if self._base64 is not None:
+            return (self._base64, self._mime_type)
+        if self._bytes is not None:
+            return (_base64.b64encode(self._bytes).decode("ascii"), self._mime_type)
+        return None
+
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not type(self):
+            return NotImplemented
+        if self._mime_type != other._mime_type:
+            return False
+        if self._url is not None or other._url is not None:
+            return self._url == other._url
+        try:
+            return self.bytes() == other.bytes()
+        except Exception:
+            return self._base64 == other._base64
+
+    def __repr__(self) -> str:
+        if self._url is not None:
+            return f"{type(self).__name__}(url={self._url!r}, mime_type={self._mime_type!r})"
+        return f"{type(self).__name__}(mime_type={self._mime_type!r}, name={self._name!r})"
+
+
+class BamlImage(_BamlMedia):
+    _default_mime = "image/png"
+
+
+class BamlAudio(_BamlMedia):
+    _default_mime = "audio/mpeg"
+
+
+class BamlPdf(_BamlMedia):
+    _default_mime = "application/pdf"
+    _default_url_mime = "application/pdf"
+
+
+class BamlVideo(_BamlMedia):
+    _default_mime = "video/mp4"
+
+
+class _BamlTuple(tuple):
+    """A tuple decoded from BAML that retains its carried slot types."""
+
+    _baml_carried_type: bytes
+
+    def __new__(cls, items, carried_type: bytes):
+        obj = super().__new__(cls, items)
+        obj._baml_carried_type = carried_type
+        return obj
 
 
 class Type(_Placeholder):
@@ -247,23 +460,10 @@ class TraceUsageError(Exception):
     pass
 
 
-# -- generic functions --------------------------------------------------------
-#
-# The library runs a generic function after `baml_lib_instantiate` with the
-# call's type arguments (in `describe`'s type syntax): a derived function with
-# the substituted signature, called like any other. Its arguments and result
-# are encoded and decoded with codecs built once per instance from that
-# description (`_codec`): the generated codec of every class the SDK has,
-# small combinators for the shapes that exist only in the instance. Type
-# arguments come, as on today's back end, from the subscript (`f[int](...)`),
-# from a parametrized receiver (`GenericBox[int](...).get()`), and otherwise
-# from the values.
-
 _NOT_INSTANTIABLE = 9
 
 
 def _qn_of_class(st, cls):
-    """The `describe` name of a generated class or enum (unparametrized)."""
     meta = getattr(cls, "__pydantic_generic_metadata__", None)
     if meta and meta.get("origin") is not None:
         cls = meta["origin"]
@@ -277,8 +477,6 @@ def _qn_of_class(st, cls):
 
 
 def _desc_of_pytype(st, t):
-    """A Python type (as written in `f[...]` or a pydantic parametrization)
-    as a `describe` type, or None when it has no BAML form."""
     import typing as _ty
 
     if t is int:
@@ -329,12 +527,10 @@ def _desc_of_pytype(st, t):
 
 
 class _NoBamlType(TypeError):
-    """A value inference cannot type: an object with no BAML form."""
+    pass
 
 
 def _join(types):
-    """The join of `describe` types a value position showed: one type, or a
-    flat union of the distinct ones in order (None when there are none)."""
     out = []
     for t in types:
         for m in (t["members"] if t.get("kind") == "union" else [t]):
@@ -350,8 +546,6 @@ def _join(types):
 
 
 def _field_attr_names(cls):
-    """Maps each BAML field name of a generated Pydantic model to its Python
-    attribute name (`Field(alias=baml_name)`)."""
     mf = getattr(cls, "model_fields", None)
     if not mf:
         return {}
@@ -359,8 +553,6 @@ def _field_attr_names(cls):
 
 
 def _desc_of_value(st, v):
-    """The type a host value has, as a `describe` type (for inference), or
-    None when the value says nothing (an empty container)."""
     if v is None:
         return {"kind": "null"}
     if isinstance(v, bool):
@@ -384,12 +576,8 @@ def _desc_of_value(st, v):
         return None if el is None else {"kind": "map", "key": {"kind": "string"}, "value": el}
     node = _desc_of_pytype(st, type(v))
     if node is None and not callable(v) and not isinstance(v, (HostValue, NativeHandle)):
-        # As today: a host object with no BAML form is refused before the
-        # call, wherever it stands.
         raise _NoBamlType(type(v).__name__)
     if node is not None and node.get("kind") == "class" and "args" not in node:
-        # An unparametrized instance of a generic class: its arguments from
-        # its fields, as today's engine reads them.
         entry = st.type_by_name.get(node.get("qualified_name"), {})
         n = entry.get("type_params", 0) or 0
         if n:
@@ -409,9 +597,6 @@ def _desc_of_value(st, v):
 
 
 def _infer(st, tmpl, v, obs, invariant):
-    """Records, per type parameter `tmpl` mentions (`{"kind": "erased",
-    "type_param": i}`), the type the host value `v` shows there and whether
-    the position is invariant (inside a container or a class argument)."""
     k = tmpl.get("kind")
     if k == "erased" and "type_param" in tmpl:
         i = tmpl["type_param"]
@@ -421,8 +606,6 @@ def _infer(st, tmpl, v, obs, invariant):
         return
     if k == "optional":
         if v is None:
-            # A null under `T | ... | null`: the parameters only that union
-            # names bind `never` unless something else binds them.
             inner = tmpl["of"]
             members = inner.get("members", [inner]) if inner.get("kind") == "union" else [inner]
             for m in members:
@@ -452,15 +635,12 @@ def _infer(st, tmpl, v, obs, invariant):
             _infer(st, t, x, obs, invariant)
     elif k == "union":
         params = [m for m in tmpl["members"] if m.get("kind") == "erased"]
-        # With two parameters in one union a value cannot say which it is.
         if len(params) == 1:
             got = _desc_of_value(st, v)
             concrete = [m for m in tmpl["members"] if m.get("kind") != "erased"]
             if got is not None and got not in concrete:
                 _infer(st, params[0], v, obs, invariant)
             elif got is not None and params[0]["type_param"] < len(obs):
-                # A concrete sibling takes the value: nothing pins the
-                # parameter, which binds `never` unless something else does.
                 obs[params[0]["type_param"]].append(({"kind": "never"}, False))
     elif k == "class" and tmpl.get("args"):
         got = _desc_of_value(st, v)
@@ -470,7 +650,6 @@ def _infer(st, tmpl, v, obs, invariant):
 
 
 def _record(tmpl, t, obs, invariant):
-    """`t` (a `describe` type) seen where `tmpl` stands."""
     if tmpl.get("kind") == "erased" and "type_param" in tmpl:
         i = tmpl["type_param"]
         if i < len(obs):
@@ -486,9 +665,6 @@ def _record(tmpl, t, obs, invariant):
 
 
 def _resolve_obs(o, conflict):
-    """One type parameter's binding from its observations: the invariant
-    ones must agree and take every covariant one; covariant ones alone join.
-    `conflict(detail)` raises when they cannot be reconciled."""
     inv = []
     for t, invariant in o:
         if invariant and t not in inv:
@@ -536,9 +712,6 @@ _DESC_KIND_RANK = {
 
 
 def _normalize_desc_t(t):
-    """Normalizes a substituted `describe` type the same way the library does:
-    collapses nested optionals, flattens nested unions/optionals/nulls,
-    deduplicates members, and sorts union members into canonical order."""
     if not isinstance(t, dict):
         return t
     k = t.get("kind")
@@ -584,9 +757,6 @@ def _normalize_desc_t(t):
 
 
 def _subst_t(t, args):
-    """`t` with each `{"kind": "erased", "type_param": i}` replaced by
-    `args[i]` (a class's fields over its parameters), normalized to match
-    the library's substituted wire layout."""
     if isinstance(t, dict):
         if t.get("kind") == "erased" and "type_param" in t and t["type_param"] < len(args):
             return _normalize_desc_t(args[t["type_param"]])
@@ -597,8 +767,6 @@ def _subst_t(t, args):
 
 
 def _pytype_of_desc(st, t):
-    """The Python type a `describe` type stands for (to parametrize a
-    generic class's instance as today's back end returns it)."""
     import typing as _ty
 
     k = t.get("kind")
@@ -627,11 +795,6 @@ def _pytype_of_desc(st, t):
 
 
 def _codec(st, t):
-    """`(enc, dec)` for `describe` type `t`, built once per type on the
-    library state: the generated codec where the SDK has one (a class, the
-    primitives), small combinators for shapes that exist only here (lists,
-    maps, optionals, tuples, unions, enums, instances of generic classes).
-    Every decision that depends on the type is taken here, once."""
     return _enc_of(st, t), _dec_of(st, t)
 
 
@@ -654,8 +817,6 @@ def _dec_of(st, t):
 
 
 def _codec_enum(st, tid):
-    """An enum's members in the library's order and the member -> index
-    bytes table (what the generated binding builds)."""
     tabs = st.__dict__.setdefault("_codec_enums", {})
     hit = tabs.get(tid)
     if hit is None:
@@ -670,10 +831,6 @@ def _codec_enum(st, tid):
 
 
 def _described_fn_spec(st, t):
-    """The function type `t` of a generic function's derived description
-    (a host function or a function value in its arguments, a function value
-    in its result), as a FnSpec: arguments and results self-describing,
-    bound to `t` for what the library sends. None when `t` has no parts."""
     full = t if "params" in t else ({"kind": "function", **t["signature"]} if isinstance(t.get("signature"), dict) else None)
     if full is None:
         return None
@@ -793,8 +950,6 @@ def _build_enc(st, t):
                 for f, y in zip(items, x):
                     f(y, w)
             except ArgError as err:
-                # The first position with this encoder and this value: an
-                # earlier one with both would have failed first.
                 at_index(err, next(j for j in range(n) if items[j] is f and x[j] is y))
                 raise
         return enc
@@ -960,14 +1115,10 @@ def _build_dec(st, t):
 
 
 def _params_codecs(st, params):
-    """`(name, encoder, has_default)` of each parameter of a `describe` entry."""
     return tuple((p["name"], _enc_of(st, p["type"]), bool(p.get("has_default"))) for p in params)
 
 
 def _entry_codecs(st, entry, key=None, throws=True):
-    """The parameter encoders and the result decoder of a `describe` entry
-    (a function of another package, or a generic function's derived
-    instance), built once and kept with it."""
     cache = st.__dict__.setdefault("_entry_codecs", {})
     k = key if key is not None else ("fid", entry["id"])
     hit = cache.get(k)
@@ -985,7 +1136,6 @@ def _entry_codecs(st, entry, key=None, throws=True):
 
 
 def _encode_args(fqn, name, params, kw):
-    """Argument bytes: a presence byte per parameter, then its value."""
     w = bytearray()
     for pname, enc, dflt in params:
         if pname in kw:
@@ -1002,8 +1152,6 @@ def _encode_args(fqn, name, params, kw):
 
 
 def _norm_t(st, t):
-    """A `describe` type with classes and enums by qualified name (ids and
-    display names dropped), for comparing types."""
     if isinstance(t, dict):
         out = {k: _norm_t(st, x) for k, x in t.items() if k not in ("id", "name")}
         if "id" in t and t.get("kind") in ("class", "enum") and t["id"] < len(st.types):
@@ -1015,8 +1163,6 @@ def _norm_t(st, t):
 
 
 def _generic_member(st, members, v):
-    """The member index of a union that an instance of a generic class is,
-    or None (anything else crosses self-describing)."""
     if v is None or isinstance(v, (int, float, str, bytes, list, dict, tuple)):
         return None
     try:
@@ -1037,9 +1183,6 @@ def _generic_member(st, members, v):
 
 
 def _instantiate(st, fid, targs):
-    """The derived function of generic function `fid` for `targs` (a list of
-    `describe` types): `(derived id, description)`, cached on the library
-    state (a new `baml_lib_init` starts a new cache)."""
     key = (fid, json.dumps(targs, sort_keys=True))
     cache = st.__dict__.setdefault("_derived", {})
     hit = cache.get(key)
@@ -1058,7 +1201,7 @@ def _instantiate(st, fid, targs):
     while True:
         buf = ctypes.create_string_buffer(cap)
         rc = f(fid, raw, len(raw), ctypes.byref(derived), buf, cap, ctypes.byref(n))
-        if rc == 1 and n.value > cap:  # TOO_SMALL
+        if rc == 1 and n.value > cap:
             cap = n.value
             continue
         break
@@ -1073,8 +1216,6 @@ def _instantiate(st, fid, targs):
 
 
 def _described_entry(st, fqn):
-    """The `describe` entry of a function of another package, by qualified
-    name (a method by its class, `method_of`, and its own name)."""
     cache = st.__dict__.setdefault("_described", {})
     if fqn in cache:
         return cache[fqn]
@@ -1094,10 +1235,6 @@ def _described_entry(st, fqn):
 
 
 class _DescribedCall:
-    """A function of another package: the library exports it (by default
-    `baml.spawn.CancelToken`; a library packed with
-    `BAML_BOUNDARY_EXPORT_PACKAGES` exports more), and its arguments and
-    result are coded from `describe`."""
 
     def __init__(self, fqn, mode, required, optional, aliases, name):
         self.fqn, self.mode, self.name = fqn, mode, name
@@ -1152,8 +1289,6 @@ class _DescribedCall:
 
 
 def _generic_entry(st, dname, instance):
-    """The generic function's entry in `describe`: a free function by name, a
-    method by its class (`method_of`) and its own name."""
     cache = st.__dict__.setdefault("_generic_entries", {})
     e = cache.get(dname)
     if e is not None:
@@ -1174,9 +1309,6 @@ def _generic_entry(st, dname, instance):
 
 
 class _GenericCall:
-    """One generic function's binding: `f(...)` infers its type arguments
-    from the values; `f[T, ...](...)` gives its own ones; a method's class
-    arguments come from a parametrized receiver."""
 
     def __init__(self, fqn, mode, required, optional, type_params, class_type_params, aliases, name):
         self.fqn, self.mode = fqn, mode
@@ -1229,13 +1361,10 @@ class _GenericCall:
             )
 
         for i in range(len(names)):
-            # A given type argument wins; a value that does not fit it is
-            # refused when it is encoded.
             if bound[i] is None:
                 bound[i] = _resolve_obs(obs[i], conflict)
         for i, t in enumerate(bound):
             if t is None and i < ncls and not instance:
-                # A static method does not use its class's parameters.
                 bound[i] = {"kind": "unknown"}
         for i, t in enumerate(bound):
             if t is None:
@@ -1333,14 +1462,14 @@ class _GenericBinding(staticmethod):
         return lambda *a, **k: self._call.call(self._pre(a), k, types)
 
 
-def define_function(fqn, mode="sync", *args, **kwargs):
+def define_function(fqn, mode="sync", *args, **kwargs) -> typing.Any:
     """The binding of a generated function. One of three:
 
     - a generic function or method (`type_params` or `class_type_params`):
       a `_GenericCall`, run through `baml_lib_instantiate`;
     - a function of another package: a `_DescribedCall`, bound from the
       library's `describe` at its first call;
-    - a function the native library cannot run (an LLM function, a stream,
+    - a function the native library cannot run (a stream,
       a handle type): calling it raises, with the generator's reason.
 
     An async binding is a coroutine function, so a failure surfaces where
@@ -1368,9 +1497,6 @@ def define_function(fqn, mode="sync", *args, **kwargs):
     params = kwargs.get("type_params")
     class_params = kwargs.get("class_type_params")
     if not fqn.startswith("user.") and not (params or class_params):
-        # A function of another package: bound from the library's
-        # `describe` when the library exports it (by default
-        # `baml.spawn.CancelToken`), at its first call.
         required = args[0] if args and isinstance(args[0], list) else []
         optional = args[1] if len(args) > 1 and isinstance(args[1], list) else []
         call = _DescribedCall(fqn, mode, required, optional, kwargs.get("param_aliases"), unavailable.__name__)
@@ -1395,7 +1521,6 @@ def define_function(fqn, mode="sync", *args, **kwargs):
         )
         if params:
             return _GenericBinding(call)
-        # Only the class's parameters (from the receiver): a plain method.
         if mode == "async":
 
             async def method(*a, **k):
@@ -1442,10 +1567,6 @@ def invoke_sync(*args, **kwargs):
     _unavailable("experimental.invoke_sync")
 
 
-# ----------------------------------------------------------------------------
-# Bytes
-# ----------------------------------------------------------------------------
-
 _I64 = struct.Struct("<q")
 _I64p = _I64.pack
 _I64u = _I64.unpack_from
@@ -1458,7 +1579,6 @@ _U32u = _U32.unpack_from
 _I64_MIN = -(1 << 63)
 _I64_MAX = (1 << 63) - 1
 
-# Statuses of a finished call.
 RETURNED, THREW, PANICKED, EXITED, CANCELLED, TIMED_OUT, REFUSED = range(7)
 _OK, _TOO_SMALL, _EMPTY, _ALREADY = 0, 1, 2, 3
 _HOST_CALL, _UNKNOWN_REPLY, _WRONG_REPLY = 6, 7, 8
@@ -1496,11 +1616,6 @@ _SYSOP_KIND_WS = 7
 
 
 def _parse_sysops(sysops):
-    """Parse `sysops` dict passed to `init_native(..., sysops=...)`.
-
-    Returns `(sysop_flags, policy_mask, env_json_bytes, handlers)` where
-    `handlers` maps `kind_id -> callable`.
-    """
     if not sysops:
         return 0, 0, None, {}
     if not isinstance(sysops, dict):
@@ -1612,13 +1727,9 @@ class NativeObject:
 
 
 def e_any(v, w):
-    """Writes `v` in the self-describing form (static type `unknown`, an
-    interface, a type parameter), accepting what today's back end accepts."""
     t = type(v)
     cls = _state_sd_class.get(t) if _state_sd_class else None
     if cls is None and _state_sd_class:
-        # A parametrized pydantic generic (`Box[int]`) or a user subclass of a
-        # generated class crosses as the generated class, as today.
         meta = getattr(t, "__pydantic_generic_metadata__", None)
         origin = meta.get("origin") if meta else None
         if origin is not None:
@@ -1689,6 +1800,14 @@ def e_any(v, w):
                 raise ArgError(f"a map key must be a str, got {type(k).__name__} {k!r}")
             e_any(k, w)
             e_any(x, w)
+    elif isinstance(v, _BamlTuple):
+        ct = v._baml_carried_type
+        w.append(19)
+        w += _U32p(len(ct))
+        w += ct
+        w += _U32p(len(v))
+        for x in v:
+            e_any(x, w)
     elif isinstance(v, tuple):
         w.append(9)
         w += _U32p(len(v))
@@ -1703,7 +1822,6 @@ def e_any(v, w):
 
 
 def d_any(b, p):
-    """Reads one self-describing value."""
     tag = b[p]
     p += 1
     if tag == 4:
@@ -1746,6 +1864,17 @@ def d_any(b, p):
             x, p = d_any(b, p)
             out.append(x)
         return tuple(out), p
+    if tag == 19:
+        ct, p = d_bytes(b, p)
+        n = _U32u(b, p)[0]
+        p += 4
+        out = []
+        for _ in range(n):
+            x, p = d_any(b, p)
+            out.append(x)
+        return _BamlTuple(out, ct), p
+    if tag == 20:
+        return _OMITTED, p
     if tag == 5:
         return d_bytes(b, p)
     if tag == 6:
@@ -1778,10 +1907,6 @@ def d_any(b, p):
         return NativeHandle("future" if kind == 1 else "object", None, hid, kind), p + 9
     raise ValueError(f"unknown self-describing tag {tag}")
 
-
-# ----------------------------------------------------------------------------
-# Handles: values the library holds for the host
-# ----------------------------------------------------------------------------
 
 _U64 = struct.Struct("<Q")
 _U64p = _U64.pack
@@ -1896,9 +2021,6 @@ def _take_pins():
 
 
 def handle_obj(cls, hid):
-    """An instance of the generated class `cls` (a `BamlOpaque` subclass: a
-    Rust-backed class, the only kind of class that crosses as a handle)
-    that owns the handle `hid`."""
     o = object.__new__(cls)
     object.__setattr__(o, "_baml_handle", HandleRef(hid, _state))
     return o
@@ -1931,8 +2053,6 @@ class NativeHandle:
 
 
 def any_handle(v, qn):
-    """The handle id of a value the library returned for opaque class `qn`
-    (a generated class's instance or a `NativeHandle`), pinned for the call."""
     if isinstance(v, NativeHandle):
         if v.class_name != qn:
             bad_value(f"a {qn}", v)
@@ -1956,8 +2076,6 @@ def handle_ref(v):
 
 
 def handle_of(v, cls):
-    """The handle id an instance of `cls` holds. Only an object the library
-    returned holds one: an instance built in Python has nothing to send."""
     if not isinstance(v, cls):
         bad_value(f"a {cls.__name__}", v)
     ref = handle_ref(v)
@@ -1970,8 +2088,6 @@ def handle_of(v, cls):
 
 
 def release(v):
-    """Lets go of the handle a value the library returned holds (also done
-    when the value is collected)."""
     if isinstance(v, NativeClosure):
         ref = v._ref
     elif isinstance(v, NativeHandle):
@@ -1987,6 +2103,9 @@ def release(v):
 # ----------------------------------------------------------------------------
 
 
+_OMITTED = object()
+
+
 class FnSpec:
     """A function type the library checks every value against: its
     parameter names (Python spellings; None for an unnamed one), how a
@@ -1994,9 +2113,9 @@ class FnSpec:
     and how a function value's arguments are written (a count, then each
     argument self-describing)."""
 
-    __slots__ = ("names", "ret", "throws", "args", "key", "sites")
+    __slots__ = ("names", "ret", "throws", "args", "key", "sites", "optional", "param_specs")
 
-    def __init__(self, names, ret, throws, args, key, sites=None):
+    def __init__(self, names, ret, throws, args, key, sites=None, optional=(), param_specs=None):
         self.names = names
         self.ret = ret
         # A writer, None when the type declares no `throws` (any value is
@@ -2011,6 +2130,8 @@ class FnSpec:
         # sorts them: two function types that differ only in member order
         # share a key).
         self.sites = sites
+        self.optional = optional
+        self.param_specs = param_specs
         if sites is not None:
             _FN_SPECS.append(self)
 
@@ -2030,7 +2151,6 @@ class NativeClosure:
         self._spec = spec
         self._ref = HandleRef(hid, _state)
 
-    # The same function value of the library (the same load and id).
     def __eq__(self, other):
         if not isinstance(other, NativeClosure):
             return NotImplemented
@@ -2042,8 +2162,6 @@ class NativeClosure:
     def _encode(self, args, kwargs):
         names = self._spec.names
         if names is None:
-            # A function value that came through `unknown` (tag 12) has no
-            # declared type the library can check calls against.
             raise NativeUnavailableError(
                 "a BAML function value that came through `unknown` can be released, not called, "
                 "by the native library (it calls only function values of an exact declared type)"
@@ -2065,7 +2183,6 @@ class NativeClosure:
             values[i] = v
         for i, v in enumerate(values):
             if v is _MISSING:
-                # As today: a BAML `InvalidArgument`.
                 missing_argument("BAML closure", names[i] or f"arg{i}")
         w = bytearray()
         try:
@@ -2080,8 +2197,6 @@ class NativeClosure:
             data = self._encode(args, kwargs)
             hid = self._ref.live("this BAML closure")
         except BaseException:
-            # Nothing reaches the library: let go of what the arguments
-            # registered (host functions, pins, host values).
             _drop_pending()
             raise
         return data, opts, hid
@@ -2104,9 +2219,6 @@ BamlClosure = NativeClosure
 
 
 class _FnResult:
-    """How a call through a function value reads what it gets back: the
-    result and a thrown value against the function type's declared
-    `returns` and `throws` (union positions may come as tag 16)."""
 
     __slots__ = ("st", "returns", "throws")
 
@@ -2119,8 +2231,7 @@ class _FnResult:
         return self.st.decode_at(self.returns, b, 0)[0]
 
 
-# A function value that came through `unknown` (tag 12): no declared type.
-_UNTYPED_FN = None  # set below, once FnSpec exists
+_UNTYPED_FN = None
 
 
 def closure(spec, hid):
@@ -2128,12 +2239,6 @@ def closure(spec, hid):
 
 
 class _HostFn:
-    """A Python callable passed for a function-typed parameter: what the
-    library calls it by (its id), and where it runs. `loop` is the event
-    loop of the async call that passed it (its host calls run there, as
-    tasks), or None for a sync call (they run on the calling thread while
-    the call runs, else on a thread of their own). `ctx` is the context at
-    the call."""
 
     __slots__ = ("fn", "spec", "loop", "ctx", "name")
 
@@ -2168,9 +2273,6 @@ def _stack():
 
 
 def _begin():
-    """A new frame: called once per call (`start`) and per reply (`_answer`)
-    before anything is encoded. None until something is registered in it
-    (most calls register nothing)."""
     _stack().append(None)
 
 
@@ -2204,8 +2306,6 @@ def _take(name):
 
 
 def _take_reply():
-    """(pinned handles, host value sends) of the reply being encoded: its
-    frame is taken."""
     st = getattr(_pending, "s", None)
     f = st.pop() if st else None
     if f is None:
@@ -2214,8 +2314,6 @@ def _take_reply():
 
 
 def _take_all():
-    """(host function ids, pinned handles, host value sends) the call's
-    arguments registered: its frame is taken."""
     st = getattr(_pending, "s", None)
     f = st.pop() if st else None
     if f is None:
@@ -2224,9 +2322,6 @@ def _take_all():
 
 
 def _drop_pending():
-    """The arguments of a call were refused before the call started: the
-    host functions they registered never reach the library, the handles
-    they pinned are let go, and their host value sends are not counted."""
     ids, refs, _tokens = _take_all()
     _unpin(refs)
     st = _state
@@ -2236,8 +2331,6 @@ def _drop_pending():
 
 
 def _mark():
-    """Where this frame's lists are: a union member that fails after
-    registering something rolls back to it (`_rollback`)."""
     st = getattr(_pending, "s", None)
     if not st:
         return (0, 0, 0)
@@ -2265,15 +2358,11 @@ def _rollback(m):
 
 
 def enc_fn(v, w, spec):
-    """A function-typed parameter: a function value the library returned
-    (kind 0, its handle; the library checks it was issued under this type),
-    or a Python callable, which becomes a host function (kind 1)."""
     if type(v) is NativeClosure:
         w.append(0)
         w += _U64p(v._ref.live("this BAML closure"))
         return
     if isinstance(v, type) or not callable(v):
-        # A class is callable, but today's back end refuses one here.
         bad_value("a callable", v)
     st = _state or ensure()
     with _host_lock:
@@ -2281,6 +2370,26 @@ def enc_fn(v, w, spec):
     st.host_fns[hid] = _HostFn(v, spec)
     _plist("ids").append(hid)
     w.append(1)
+    w += _U64p(hid)
+
+
+def enc_fn_sd(v, w, spec):
+    """A function-typed value in a self-describing position (host callback
+    result or argument to a BAML function value): tag 12 + handle + kind 0
+    for a BAML closure, or tag 15 + host fn id for a Python callable."""
+    if type(v) is NativeClosure:
+        w.append(12)
+        w += _U64p(v._ref.live("this BAML closure"))
+        w.append(0)
+        return
+    if isinstance(v, type) or not callable(v):
+        bad_value("a callable", v)
+    st = _state or ensure()
+    with _host_lock:
+        hid = next(_host_ids)
+    st.host_fns[hid] = _HostFn(v, spec)
+    _plist("ids").append(hid)
+    w.append(15)
     w += _U64p(hid)
 
 
@@ -2328,7 +2437,6 @@ def _commit_tokens(st, sends):
 
 
 def _uncommit_tokens(st, sends):
-    """The library did not take the bytes (a refused call or reply)."""
     dead = []
     with _host_lock:
         for token, _ in sends:
@@ -2337,8 +2445,6 @@ def _uncommit_tokens(st, sends):
 
 
 def _forget_token(st, token, dead):
-    """One drop of `token`; the object goes to `dead` when it was the last,
-    for the caller to let go of after it releases the lock."""
     entry = st.host_values.get(token)
     if entry is not None:
         entry[1] -= 1
@@ -2361,8 +2467,6 @@ def _host_value_dropped(st, token):
 
 
 def host_value_bytes(v):
-    """A `baml.host.Value` argument: tag 17 and its token. Only one BAML gave
-    (a `HostValue`) can be sent, as today."""
     if type(v) is not HostValue:
         raise ArgError("baml.host.Value is built only by BAML; pass the instance you received")
     return _send_host_value(v.value, v.token)
@@ -2379,10 +2483,7 @@ def host_value_of(token):
 
 
 def _host_error_bytes(exc):
-    """A host error reply (status 2): `HostCallable`'s message, class name,
-    language and traceback, then the exception object as a host value."""
     w = bytearray()
-    # As today (pyo3's `PyErr` display): `<qualified class name>: <str>`.
     try:
         shown = str(exc)
     except BaseException:  # noqa: BLE001 - as pyo3 writes it
@@ -2422,8 +2523,6 @@ def _host_error_bytes(exc):
 
 
 def _host_exception(value):
-    """The Python exception a thrown `baml.errors.HostCallable` (decoded)
-    stands for, if it is one of this process's host errors."""
     if _class_name(value) != "baml.errors.HostCallable":
         return None
     handle = getattr(value, "field_handle", None) if not isinstance(value, NativeObject) else value.fields.get("_handle")
@@ -2433,11 +2532,6 @@ def _host_exception(value):
                 handle = getattr(value, name, None)
     obj = getattr(handle, "value", None)
     return obj if isinstance(obj, BaseException) else None
-
-
-# ----------------------------------------------------------------------------
-# Failures nobody awaited (as today's `set_unhandled_spawn_error_handler`)
-# ----------------------------------------------------------------------------
 
 
 def default_unhandled_spawn_error_handler(error: BaseException, cancelled: bool) -> None:
@@ -2483,11 +2577,6 @@ def _report_unhandled(status, data):
             traceback.print_exc()
 
 
-# ----------------------------------------------------------------------------
-# The library
-# ----------------------------------------------------------------------------
-
-
 class _Result(ctypes.Structure):
     _fields_ = [
         ("call", ctypes.c_uint64),
@@ -2526,9 +2615,6 @@ _SLOT_CAP = 512
 
 
 class _Slot:
-    """Buffers for one `call_sync` at a time: a result struct and a byte
-    buffer. Slots are reused from a free list, so concurrent threads never
-    share one."""
 
     __slots__ = ("buf", "res", "pres")
 
@@ -2543,15 +2629,17 @@ def _set_exception(fut, e):
         fut.set_exception(e)
 
 
+_DEFAULT_LIB_STEM = "baml_program"
+
+
 def _default_library_path() -> str:
     here = os.path.dirname(os.path.abspath(__file__))
     ext = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
-    return os.path.join(here, f"baml_program.{ext}")
+    return os.path.join(here, f"{_DEFAULT_LIB_STEM}.{ext}")
 
 
 class _OpenFailed(OSError):
-    """The library file could not be opened: nothing was loaded, so a later
-    `init_native` with another path may try again."""
+    pass
 
 
 class _State:
@@ -2649,23 +2737,19 @@ class _State:
         self._next_event = lib.baml_lib_next_event
         self.fd = lib.baml_lib_wake_fd()
         self.slots = [_Slot() for _ in range(4)]
-        self.pending = {}  # call id -> Future
-        self.early = {}  # call id -> (status, bytes), finished before it was registered
+        self.pending = {}
+        self.early = {}
         self.lock = threading.RLock()
         self.drain_lock = threading.Lock()
         self.ev = _Event()
         self.pev = ctypes.pointer(self.ev)
         self.evbuf = ctypes.create_string_buffer(4096)
         self.loops = weakref.WeakSet()
-        # call id -> (result decoder, pinned handles) of calls whose waiter
-        # gave up: the result is decoded and dropped when it arrives.
         self.abandoned = {}
-        self.decoders = {}  # call id -> result decoder, while it runs
-        # The order of decoding (see `_open`).
+        self.decoders = {}
         self.dseq = 0
         self.open_seqs = {}
         self.deferred_drops = []
-        # Daemon threads for host calls of calls that returned (`_submit`).
         self.pool = None
         self.pool_threads = 0
         self.pool_idle = 0
@@ -2682,46 +2766,38 @@ class _State:
         # Host values (`baml.host.Value`): token -> [Python object, number of
         # times sent and not yet dropped by the library].
         self.host_values = {}
-        # call id -> set of asyncio tasks running its host calls, cancelled
-        # with it (and kept alive until they end).
+        # call id -> dict[id(task), task] of asyncio tasks running its host
+        # calls, cancelled with it (and kept alive until they end). Keyed by
+        # built-in identity so custom task `__hash__`/`__eq__` never runs under
+        # `self.lock`.
         self.call_tasks = {}
+        self._prune_event = threading.Event()
+        self._prune_thread = None
         self.host_lock = threading.RLock()
         self.pump_thread = None
         # call id -> (event loop, context) of each async call in flight: a
         # host call runs on the loop, in a copy of the context, of the call
         # that is running it (not of the call that passed the function).
         self.running = {}
-        # Host-call tasks this runtime cancelled (with their call).
         self._cancelled_tasks = weakref.WeakSet()
         if self._sysop_handlers:
             self._ensure_pump_thread()
 
         self.codecs = codecs
-        self.class_qn = {}  # host class -> describe name
+        self.class_qn = {}
         self.types = self.describe["types"]
-        self.class_dec = {}  # type id -> typed decoder
-        self.enum_vals = {}  # type id -> tuple of host enum members
-        self.names = {}  # describe name -> host class / enum (lazy)
-        self.host_names = None  # host class / enum -> describe name (lazy)
-        self.type_by_name = {}  # describe name -> describe type
-        self.bad = {}  # describe name of a class or enum -> what differs
-        # Function types in full, by FnSpec, bound from each one's own site
-        # when the library loads (`_bind`).
+        self.class_dec = {}
+        self.enum_vals = {}
+        self.names = {}
+        self.host_names = None
+        self.type_by_name = {}
+        self.bad = {}
         self.fn_types = {}
-        self.fn_results = {}  # FnSpec -> _FnResult
-        # An exported function's declared throws type, by function id: under
-        # a union of two or more members a thrown value names its member
-        # (tag 16).
+        self.fn_results = {}
         self.throws_by_fid = {f["id"]: f.get("throws") for f in self.describe["functions"]}
         self._bind(codecs)
 
-    # -- binding the generated codecs to this build of the library -------------
-
     def _bind(self, c):
-        """Binds the generated codecs to this build of the library. A class,
-        enum or function whose shape differs from the SDK's (a library packed
-        from another version of the program) is not used: the functions that
-        reach it raise, with what differs; the rest of the library works."""
         global _state_sd_class, _state_sd_enum
         by_name = {t["qualified_name"]: t for t in self.types}
         funcs = {}
@@ -2742,8 +2818,9 @@ class _State:
                 funcs[f["name"]] = f
         # Each function type in full, from the first of its own sites the
         # library exports (see FnSpec.sites).
-        self.fn_types, self.fn_results = {}, {}
+        self.fn_types, self.fn_results, self.fn_specs_by_key = {}, {}, {}
         for spec in _FN_SPECS:
+            self.fn_specs_by_key.setdefault(spec.key, spec)
             for name, pos in spec.sites:
                 f = funcs.get(name)
                 if f is None:
@@ -2763,10 +2840,16 @@ class _State:
 
             def scan(node):
                 if isinstance(node, dict):
-                    if node.get("kind") == "function" and isinstance(node.get("signature"), dict):
-                        full = {"kind": "function", **node["signature"]}
-                        for spec in unbound.pop(self.ckey(full), ()):
-                            self.fn_types[spec] = full
+                    if node.get("kind") == "function":
+                        if isinstance(node.get("signature"), dict):
+                            full = {"kind": "function", **node["signature"]}
+                        elif "params" in node:
+                            full = node
+                        else:
+                            full = None
+                        if full is not None:
+                            for spec in unbound.pop(self.ckey(full), ()):
+                                self.fn_types[spec] = full
                     for v in node.values():
                         if unbound:
                             scan(v)
@@ -2802,7 +2885,7 @@ class _State:
         shapes = json.loads(c.SHAPES)
         self.type_by_name = by_name
         self.host_names = None
-        self.bad = {}  # describe name of a class or enum -> what differs
+        self.bad = {}
         for qn, keys in shapes["classes"]:
             t = by_name.get(qn)
             if t is None:
@@ -2832,14 +2915,10 @@ class _State:
             if why is not None:
                 self.fids[i] = -1
                 self.why[i] = _STALE + why
-        # An exported function's result decoder carries its declared throws
-        # type, which `raise_call` and `_discard` read a thrown value against
-        # (under a union the library names the member, tag 16).
         for i, fid in enumerate(self.fids):
             if fid >= 0:
                 for r in _RESULT_DECODERS.get(i, ()):
                     setattr(r, "throws", self.throws_by_fid.get(fid))
-        # Published last: a function is usable once every table is bound.
         for i, fid in enumerate(self.fids):
             c._OK[i] = fid >= 0
 
@@ -2894,8 +2973,6 @@ class _State:
                 self.class_dec.pop(t["id"], None)
 
     def check_class(self, by_name, qn, fields):
-        """The type id of class `qn` when the library lists it with the SDK's
-        shape; None when it is not listed, or differs (recorded in `bad`)."""
         t = by_name.get(qn)
         if t is None:
             return None
@@ -2915,10 +2992,6 @@ class _State:
         return t["id"]
 
     def enum_by_variant_name(self, by_name, qn, members, variants):
-        """For an enum whose variants differ in the library: what a value
-        through `unknown` sends, by its variant name (tag 11 with the
-        library's type id and index). A member the library lacks is left
-        out, and refused when sent."""
         t = by_name.get(qn)
         if t is None or t.get("kind") != "enum":
             return None
@@ -2959,15 +3032,11 @@ class _State:
         if k == "never":
             return "null"
         if k == "function" and "params" not in t and isinstance(t.get("signature"), dict):
-            # Inside another value, the parts are under `signature`.
             t = {"kind": "function", **t["signature"]}
         if k == "function" and "params" in t:
-            # A function type in full.
             ps = ",".join(self.ckey(x) for x in t["params"])
             return f"fn({ps})->{self.ckey(t['returns'])}!{self.ckey(t['throws'])}"
         return k
-
-    # -- host classes for self-described values --------------------------------
 
     def host_type(self, qn):
         try:
@@ -2985,7 +3054,6 @@ class _State:
                 cls = None
         self.names[qn] = cls
         if cls is not None:
-            # So a thrown or panicked instance of it names its class.
             self.class_qn.setdefault(cls, qn)
         return cls
 
@@ -2999,15 +3067,13 @@ class _State:
             return dec(b, p)
         t = self.types[tid]
         if t.get("kind") == "opaque":
-            # A handle of a class the SDK has no codec for: still read its
-            # 8 bytes, and own the handle (released when collected).
             return NativeHandle(t["qualified_name"], tid, _U64u(b, p)[0]), p + 8
         fields = {}
         for f in t.get("fields", ()):
             fields[f["name"]], p = self.decode_typed(f["type"], b, p)
         return self.instance_by_name(t["qualified_name"], fields), p
 
-    def decode_at(self, t, b, p):
+    def decode_at(self, t, b, p, spec_hint=None):
         """Reads a self-describing value at a position declared `t` (a
         describe type, None when not known). At a union position the library
         writes tag 16: a member index into the flat member list `describe`
@@ -3015,6 +3081,8 @@ class _State:
         list under `string[] | int[]` says which member it is). Other tags
         are read as `d_any` reads them, following `t` into lists, maps and
         tuples, whose items may be union positions too."""
+        if b[p] == 20:
+            return _OMITTED, p + 1
         if t is None:
             return d_any(b, p)
         tag = b[p]
@@ -3054,11 +3122,29 @@ class _State:
                 x, p = self.decode_at(items[j] if j < len(items) else None, b, p)
                 out.append(x)
             return tuple(out), p
+        if tag == 19 and k == "tuple":
+            ct, p = d_bytes(b, p + 1)
+            n = _U32u(b, p)[0]
+            items = t.get("items", ())
+            p += 4
+            out = []
+            for j in range(n):
+                x, p = self.decode_at(items[j] if j < len(items) else None, b, p)
+                out.append(x)
+            return _BamlTuple(out, ct), p
+        if tag == 12 and k == "function":
+            hid = _U64u(b, p + 1)[0]
+            hkind = b[p + 9]
+            if hkind == 0:
+                spec = spec_hint
+                if spec is None:
+                    full = {"kind": "function", **t["signature"]} if isinstance(t.get("signature"), dict) else t
+                    spec = self.fn_specs_by_key.get(self.ckey(full))
+                if spec is not None:
+                    return closure(spec, hid), p + 10
         return d_any(b, p)
 
     def decode_typed(self, t, b, p):
-        """Reads a typed value against a `describe` type (for classes the SDK
-        has no codec for)."""
         k = t["kind"]
         if k == "int":
             return d_int(b, p)
@@ -3113,13 +3199,15 @@ class _State:
             return self.decode_typed(t["members"][i], b, p + 4)
         if k == "host_value":
             return host_value_of(_U64u(b, p + 1)[0]), p + 9
+        if k == "function":
+            hid = _U64u(b, p)[0]
+            full = {"kind": "function", **t["signature"]} if isinstance(t.get("signature"), dict) else t
+            spec = self.fn_specs_by_key.get(self.ckey(full))
+            if spec is not None:
+                return closure(spec, hid), p + 8
         return d_any(b, p)
 
     def instance_by_name(self, qn, fields):
-        # The SDK's class only when the library's fields are the SDK's: a
-        # value of a class that differs (or reaches one that does) is a
-        # NativeObject with the library's fields, never a model with fields
-        # missing or mistyped.
         cls = None if qn in self.bad else self.host_type(qn)
         if cls is not None and hasattr(cls, "model_construct"):
             renamed = {}
@@ -3134,10 +3222,7 @@ class _State:
                 pass
         return NativeObject(self.fqn(qn), fields)
 
-    # -- values of classes the SDK has no codec for ------------------------------
-
     def name_of_host(self, cls):
-        """The describe name of a generated class or enum, from its host type."""
         m = self.host_names
         if m is None:
             m = {}
@@ -3151,10 +3236,6 @@ class _State:
         return m.get(cls)
 
     def encode_by_describe(self, v, w):
-        """Writes an instance of a generated class the SDK has no codec for (one
-        reached only through `unknown`, or one that differs in the library):
-        tag 10 and its fields from describe, by name. False when `v` is not an
-        instance of a generated class."""
         for base in type(v).__mro__:
             qn = self.name_of_host(base)
             if qn is not None:
@@ -3163,7 +3244,6 @@ class _State:
             return False
         t = self.type_by_name.get(qn)
         if t is not None and t.get("kind") == "enum":
-            # A value of an enum the SDK has no codec for: tag 11, by name.
             variants = t.get("variants") or []
             name = getattr(v, "name", None)
             if name not in variants:
@@ -3191,9 +3271,6 @@ class _State:
             get = v.get
         elif hasattr(type(v), "model_fields"):
             by_alias = {(f.alias or n): n for n, f in type(v).model_fields.items()}
-            # An SDK class that differs from the library's (or reaches one
-            # that does) is never sent: a renamed field would arrive as null
-            # and a field the library lacks would be dropped, with no error.
             if qn in self.bad or set(by_alias) != set(lib_names):
                 raise ArgError(
                     f"{qn} cannot be sent: the library was built from another version of the "
@@ -3213,7 +3290,6 @@ class _State:
             self.encode_typed(f["type"], x, w)
 
     def encode_typed(self, t, v, w):
-        """Writes `v` in the typed form of a describe type."""
         k = t["kind"]
         if k == "int":
             if type(v) is not int:
@@ -3318,16 +3394,11 @@ class _State:
         return variant
 
     def cancelled_value(self, message):
-        """A `baml.panics.Cancelled` value, as today's SDK carries it."""
         return self.instance_by_name("baml.panics.Cancelled", {"message": message})
-
-    # -- calls -------------------------------------------------------------------
 
     broken = None
 
     def fail_all(self, why):
-        """The event pump cannot go on: fail every waiting call, and every
-        later call at once, instead of letting them hang. Says why, once."""
         first = self.broken is None
         self.broken = why
         if first:
@@ -3346,8 +3417,6 @@ class _State:
 
     def unavailable(self, fi, fqn):
         raise NativeUnavailableError(f"`{fqn}` is not available on the native back end: {self.why[fi]}")
-
-    # -- calls -------------------------------------------------------------------
 
     def call_sync(self, fi, args, opts, fqn, dec=None):
         fid = self.fids[fi]
@@ -3399,9 +3468,6 @@ class _State:
         dead.clear()
 
     def _bind_host_fns(self, loop, ids):
-        """Host functions the arguments just registered belong to this call:
-        they run on its event loop (async) or its thread (sync), in the
-        context it was made in (when the call that runs them has returned)."""
         if ids:
             ctx = contextvars.copy_context()
             for hid in ids:
@@ -3411,10 +3477,6 @@ class _State:
                     h.ctx = ctx
 
     def run_sync(self, kind, target, args, opts, fqn, dec=None):
-        """A call on this thread. Host calls the library hands back here (a
-        Python function passed to this call, or to an earlier one, that the
-        call's code calls) run on this thread before the call goes on. The
-        result is decoded (`dec`) before this returns."""
         if self.broken:
             _drop_pending()
             raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
@@ -3487,16 +3549,11 @@ class _State:
                 status, answer, tokens, rpins = self.run_host_call_here(res.host_fn, res.call, data, call)
                 if tokens:
                     _commit_tokens(self, tokens)
-                # The library runs the call again: bytes it hands back from
-                # here on are covered (see `run_host_call_here`).
                 self._close(call.seq)
                 call.seq = self._open()
                 try:
                     rc = self._reply_sync(res.reply, status, answer, len(answer), slot.buf, _SLOT_CAP, slot.pres)
                 finally:
-                    # Accepted, the library keeps the reply's handles until it
-                    # has read it ("Handles in accepted bytes"); refused, it
-                    # never reads them.
                     if rpins:
                         _unpin(rpins)
                 if rc in (_UNKNOWN_REPLY, _WRONG_REPLY) and tokens:
@@ -3507,17 +3564,20 @@ class _State:
             self.slots.append(slot)
 
     def raise_call(self, status, data, fqn, cid, opts, asynchronous=False, dec=None):
-        """Raises what a finished call's status means: a Python exception a
-        host function raised and BAML code passed on comes back as itself."""
         if status == THREW:
             # Decoded once (a handle in it is owned by one object). A Python
             # exception a callback raised (a host error), which BAML code
             # passed on: the caller gets the same object back, as today.
-            value = self.decode_at(getattr(dec, "throws", None), data, 0)[0]
+            value, p = self.decode_at(getattr(dec, "throws", None), data, 0)
+            trace = _decode_trace(data, p)
             exc = _host_exception(value)
             if exc is not None:
                 raise exc
-            raise BamlError(value, class_name=_class_name(value))
+            err = BamlError(value, baml_trace=trace, class_name=_class_name(value))
+            tb = _baml_tb(trace)
+            if tb is not None:
+                raise err.with_traceback(tb)
+            raise err
         timeout = opts.timeout if opts is not None else None
         raise_status(status, data, fqn, asynchronous=asynchronous, timeout_ms=timeout)
 
@@ -3542,9 +3602,6 @@ class _State:
         return cid, r
 
     def _abandon(self, cid, pins=()):
-        """Forgets a call whose waiter gave up (a cancellation): its late
-        result is decoded and dropped when it arrives (so the handles in it
-        are released), and the host calls it is running are cancelled."""
         with self.lock:
             waiting = self.pending.pop(cid, None) is not None
             early = self.early.pop(cid, None)
@@ -3562,18 +3619,22 @@ class _State:
         self._cancel_tasks(cid)
 
     def _cancel_tasks(self, cid):
-        tasks = self.call_tasks.get(cid)
-        if tasks:
-            for t in list(tasks):
-                self._cancelled_tasks.add(t)
+        with self.lock:
+            tasks = list((self.call_tasks.get(cid) or {}).values())
+        closed = False
+        for t in tasks:
+            self._cancelled_tasks.add(t)
+            try:
                 t.get_loop().call_soon_threadsafe(t.cancel)
+            except RuntimeError:
+                closed = True
+        if closed:
+            self._schedule_prune_call_tasks()
 
     def _discard_with(self, dec, status, data, seq):
         self._discard(status, data, dec, seq)
 
     def _discard(self, status, data, dec, seq):
-        """A result nobody will read: decoded and dropped, so what it holds
-        (handles, host values) is released."""
         try:
             if status == RETURNED and dec is not None:
                 dec(data)
@@ -3587,9 +3648,6 @@ class _State:
             self._close(seq)
 
     async def run_async(self, kind, target, args, opts, fqn, dec=None):
-        """Every async call runs on a library worker and its result comes
-        through the event pump, so the event loop never runs BAML code.
-        Host calls come through the pump too and run on this loop."""
         if self.broken:
             _drop_pending()
             raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
@@ -3631,8 +3689,6 @@ class _State:
             if isinstance(e, _NotAccepted):
                 raise RuntimeError("the BAML library is not initialized") from None
             raise
-        # The call has an id: the library keeps the handles its arguments
-        # name until it has read them ("Handles in accepted bytes").
         if pins:
             _unpin(pins)
             pins = ()
@@ -3664,7 +3720,6 @@ class _State:
             _unpin(pins)
         try:
             if status in (CANCELLED, TIMED_OUT):
-                # The library ended the call: its running callbacks with it.
                 self._cancel_tasks(cid)
             if status:
                 self.raise_call(status, data, fqn, cid, opts, asynchronous=True, dec=dec)
@@ -3672,25 +3727,20 @@ class _State:
         finally:
             self._close(seq)
 
-    # -- host functions ------------------------------------------------------------
-
     def _host_args(self, data, spec):
-        """A host call's arguments, each read against the declared type of
-        its parameter in the callback's function type."""
         ft = self.fn_types.get(spec)
         params = ft["params"] if ft is not None else ()
+        pspecs = spec.param_specs() if callable(spec.param_specs) else ()
         n = _U32u(data, 0)[0]
         p = 4
         args = []
         for j in range(n):
-            x, p = self.decode_at(params[j] if j < len(params) else None, data, p)
+            hint = pspecs[j] if j < len(pspecs) else None
+            x, p = self.decode_at(params[j] if j < len(params) else None, data, p, spec_hint=hint)
             args.append(x)
         return args
 
     def fn_result(self, spec):
-        """The result decoder of a call through a function value of type
-        `spec`: its result and thrown value read against the declared
-        types."""
         r = self.fn_results.get(spec)
         if r is None:
             ft = self.fn_types.get(spec)
@@ -3699,12 +3749,6 @@ class _State:
         return r
 
     def _answer(self, h, cid, value=_MISSING, exc=None):
-        """The reply to a host call: (status, bytes, host value sends). It
-        never fails: whatever goes wrong while building it (the text, the
-        traceback, the encoding) still gives a reply: (status, bytes, host
-        value sends, pinned handles). The sender lets go of the pins once the
-        reply function returned: the library keeps the handles of a reply it
-        accepted until it has read it ("Handles in accepted bytes")."""
         _begin()
         try:
             status, data = self._reply(h, value, exc)
@@ -3722,20 +3766,6 @@ class _State:
         return status, data, tokens, pins
 
     def _reply(self, h, value, exc):
-        """As today's back end:
-        - a value is written against the function type's result type; one
-          that does not fit is sent as itself, and the library ends the call
-          with `baml.panics.HostContractViolation`; one that cannot be
-          written at all is that contract violation, sent by this side;
-        - a `BamlPanic` a nested BAML call raised stays that panic: the
-          bytes it came in are sent back as a panic reply;
-        - a `BamlError`, or a `BamlPanic` built in Python, is thrown as its
-          value, against the declared throws type when it fits, else as
-          itself (a contract violation);
-        - any other exception (and `BamlError(None)`) is a host error: the
-          library builds `baml.errors.HostCallable`, with the exception as a
-          host value, so BAML code can catch it and the caller gets the same
-          object back."""
         w = bytearray()
         m = _mark()
         if exc is None:
@@ -3773,14 +3803,9 @@ class _State:
         return _REPLY_HOST_ERROR, _host_error_bytes(exc)
 
     def _violation(self, message):
-        """A `baml.panics.HostContractViolation` with `message`, as a tag 10
-        instance; None when the library does not list the class (then the
-        reply is a host error: a panic is never sent as a bare string)."""
         return self.panic_bytes("baml.panics.HostContractViolation", {"message": message})
 
     def panic_bytes(self, qn, fields):
-        """A `baml.panics` instance as a tag 10 value, from describe; None
-        when the library does not list the class."""
         t = self.type_by_name.get(qn)
         if t is None or t.get("kind") != "class":
             return None
@@ -3810,7 +3835,7 @@ class _State:
                 if call is not None:
                     self._close(call.seq)
                     call.seq = None
-            v = h.fn(*args)
+            v = _call_host_fn(h, args)
             if asyncio.iscoroutine(v):
                 v = _run_coroutine_elsewhere(
                     v,
@@ -3823,10 +3848,6 @@ class _State:
         return self._answer(h, cid, v)
 
     def _send_reply(self, reply, status, answer, tokens, pins=()):
-        """Answers a host-call event. The host values the reply sends are
-        counted first, and uncounted when the library did not take it; its
-        handles are let go of once `host_reply` returned (accepted, the
-        library keeps them until it has read the reply)."""
         if tokens:
             _commit_tokens(self, tokens)
         try:
@@ -3838,17 +3859,11 @@ class _State:
             _uncommit_tokens(self, tokens)
 
     def _on_host_call(self, ev, data):
-        """A host-call event, read by the event reader in order: the call
-        runs elsewhere (async), or has returned (a task it started calls
-        back). Its arguments are decoded on the loop or thread that runs it,
-        so they hold an open sequence number until then."""
         hid, reply, cid = ev.host_fn, ev.reply, ev.call
         h = self.host_fns.get(hid)
         with self.lock:
             where = self.running.get(cid)
         if where is None and h is not None and h.loop is not None:
-            # The call has returned: the loop and context of the call that
-            # passed the function.
             where = (h.loop, h.ctx)
         p = _Payload(self, 0, data, functools.partial(self._host_call_lost, h, hid, reply, cid))
         if h is not None and where is not None:
@@ -3870,9 +3885,6 @@ class _State:
                 self._close(seq)
 
     def _host_call_lost(self, h, hid, reply, cid, _status, data, seq):
-        """A host call whose arguments were posted to an event loop that
-        closed before running it: what the arguments name is released, and
-        the call gets a host error instead of waiting for ever."""
         try:
             if h is not None:
                 try:
@@ -3885,9 +3897,6 @@ class _State:
         self._send_reply(reply, *self._answer(h or _HostFn(None, _NO_SPEC), cid, exc=err))
 
     def _submit(self, fn, *args):
-        """Runs `fn(*args)` on one of a bounded set of daemon threads (late
-        host calls). The process does not wait for them at exit: a callback
-        still running then is abandoned, as today's back end abandons it."""
         with self.host_lock:
             if self.pool is None:
                 self.pool = queue.SimpleQueue()
@@ -3920,8 +3929,6 @@ class _State:
             item = None
 
     def _dispatch_on_thread(self, h, hid, reply, cid, p):
-        """A host call of a call that has returned (or whose loop is gone),
-        on a pool thread: in the context of the call that passed it."""
         _, data, seq = p.take()
         try:
             if h is None:
@@ -3941,9 +3948,6 @@ class _State:
         self._send_reply(reply, *out)
 
     def _dispatch_on_loop(self, h, reply, cid, p, call_ctx):
-        """On the event loop of the call that is running the function: a
-        task named `_dispatch` runs it in a copy of that call's context, as
-        today's back end does; the call's cancellation cancels it."""
         _, data, seq = p.take()
         try:
             args = self._host_args(data, h.spec)
@@ -3958,20 +3962,16 @@ class _State:
             out = None
             try:
                 try:
-                    v = h.fn(*args)
+                    v = _call_host_fn(h, args)
                     if asyncio.iscoroutine(v):
                         v = await v
                 except asyncio.CancelledError as e:
                     me = asyncio.current_task()
                     cancelling = getattr(me, "cancelling", None)
                     if me in self._cancelled_tasks or (cancelling is not None and cancelling()):
-                        # The task was cancelled (the call it serves, or this
-                        # task): the call ends cancelled.
                         replied.append(True)
                         self._cancel(cid)
                         raise
-                    # The callback raised CancelledError itself: a host error,
-                    # which BAML code can catch, as today.
                     out = self._answer(h, cid, exc=e)
                 except BaseException as e:  # noqa: BLE001 - every failure is the callback's
                     out = self._answer(h, cid, exc=e)
@@ -3991,38 +3991,100 @@ class _State:
         except BaseException as e:  # noqa: BLE001 - a task factory that fails ends the call with it
             self._send_reply(reply, *self._answer(h, cid, exc=e))
             return
-        tasks = self.call_tasks.setdefault(cid, set())
-        tasks.add(task)
-        self.call_task_adds += 1
-        if self.call_task_adds % 256 == 0:
-            self._prune_call_tasks()
+        task_key = id(task)
+        with self.lock:
+            tasks = self.call_tasks.setdefault(cid, {})
+            tasks[task_key] = task
+            self.call_task_adds += 1
+            prune = self.call_task_adds % 256 == 0
+        if prune:
+            self._schedule_prune_call_tasks()
 
         def done(t, cid=cid):
             if not replied and t.cancelled():
                 # Cancelled before it ran (a task factory can do that): no
                 # reply will come, so the call ends cancelled.
                 self._cancel(cid)
-            s = self.call_tasks.get(cid)
-            if s is not None:
-                s.discard(t)
-                if not s:
-                    self.call_tasks.pop(cid, None)
+            key = id(t)
+            with self.lock:
+                s = self.call_tasks.get(cid)
+                if s is not None and s.get(key) is t:
+                    del s[key]
+                    if not s:
+                        self.call_tasks.pop(cid, None)
 
         task.add_done_callback(done)
 
     def _prune_call_tasks(self):
         """Drops entries of tasks that are done or whose loop closed before
-        their done callback ran (that callback never runs then)."""
-        for cid, tasks in list(self.call_tasks.items()):
-            for t in list(tasks):
+        their done callback ran (that callback never runs then).
+
+        Task status checks (`done()`, `get_loop().is_closed()`) and dropping the
+        last reference to removed tasks both happen outside `self.lock` so a
+        custom task/loop or coroutine `finally` block never runs under the
+        runtime lock.
+        """
+        with self.lock:
+            snapshot = [(cid, list(tasks.items())) for cid, tasks in self.call_tasks.items()]
+        gone_by_cid = []
+        for cid, tasks in snapshot:
+            gone_tasks = []
+            for key, t in tasks:
                 try:
                     gone = t.done() or t.get_loop().is_closed()
                 except Exception:  # noqa: BLE001
                     gone = True
                 if gone:
-                    tasks.discard(t)
-            if not tasks:
-                self.call_tasks.pop(cid, None)
+                    gone_tasks.append((key, t))
+            if gone_tasks:
+                gone_by_cid.append((cid, gone_tasks))
+        if not gone_by_cid:
+            return
+        removed = []
+        with self.lock:
+            for cid, gone_tasks in gone_by_cid:
+                tasks = self.call_tasks.get(cid)
+                if tasks is None:
+                    continue
+                for key, t in gone_tasks:
+                    if tasks.get(key) is t:
+                        del tasks[key]
+                        removed.append(t)
+                if not tasks:
+                    self.call_tasks.pop(cid, None)
+        removed.clear()
+
+    def _schedule_prune_call_tasks(self):
+        """Wakes a dedicated off-pump daemon thread to prune finished or
+        closed-loop callback tasks without blocking the event reader,
+        application callers, or callback pool workers, and without queuing
+        unbounded work."""
+        if not self.call_tasks:
+            return
+        self._prune_event.set()
+        if self._prune_thread is None:
+            with self.host_lock:
+                if self._prune_thread is None:
+                    t = threading.Thread(
+                        target=self._prune_worker,
+                        name="baml-native-prune",
+                        daemon=True,
+                    )
+                    try:
+                        t.start()
+                    except RuntimeError:
+                        return
+                    self._prune_thread = t
+
+    def _prune_worker(self):
+        ev = self._prune_event
+        while True:
+            ev.wait()
+            ev.clear()
+            try:
+                self._prune_call_tasks()
+            except BaseException:  # noqa: BLE001
+                traceback.print_exc()
 
     def _ensure_pump_thread(self):
         if self.pump_thread is None:
@@ -4042,7 +4104,7 @@ class _State:
         # A new loop (each `asyncio.run` makes one): forget tasks of loops
         # that closed before their done callbacks ran.
         if self.call_tasks:
-            self._prune_call_tasks()
+            self._schedule_prune_call_tasks()
 
     def _sysop_send(self, op_id, status, data=b""):
         fn = self._sysop_complete
@@ -4059,7 +4121,7 @@ class _State:
         verb = (tag >> 32) & 0xFFFFFFFF
         handler = self._sysop_handlers.get(kind)
         if kind == _SYSOP_KIND_HTTP:
-            if verb == 2:  # abort
+            if verb == 2:
                 loop = task = close_fn = None
                 with self._http_lock:
                     state = self._http_ops.get(op_id)
@@ -4080,7 +4142,7 @@ class _State:
                     except BaseException:
                         pass
                 return
-            if verb == 1:  # pull
+            if verb == 1:
                 credits = int.from_bytes(data[:4], "little") if len(data) >= 4 else 1
                 with self._http_lock:
                     state = self._http_ops.get(op_id)
@@ -4088,7 +4150,7 @@ class _State:
                         state["credits"] = min(0xFFFFFFFF, state["credits"] + credits)
                         state["cond"].notify_all()
                 return
-            if verb == 0:  # start
+            if verb == 0:
                 if handler is None:
                     self._sysop_send(op_id, _SYSOP_STATUS_ERROR, b"no Python HTTP sysop handler registered")
                     return
@@ -4109,7 +4171,7 @@ class _State:
                 ).start()
                 return
         if kind == _SYSOP_KIND_ENV:
-            if verb == 1:  # ENV_CANCEL
+            if verb == 1:
                 return
             if verb == 0:
                 if handler is None:
@@ -4199,7 +4261,6 @@ class _State:
                     return
                 if hasattr(resp, "close") and callable(resp.close):
                     state["close"] = resp.close
-            # Normalize dict, tuple, or requests/httpx Response object.
             url = req["url"]
             headers = []
             body = b""
@@ -4323,9 +4384,6 @@ class _State:
                     pass
 
     def _pump_thread(self):
-        """The event reader of a program with no event loop (and for late
-        host calls). Waits with `selectors` (any descriptor number); if it
-        stops for any reason, the library is marked unusable, loudly."""
         import selectors
 
         try:
@@ -4340,12 +4398,11 @@ class _State:
                 traceback.print_exc()
 
     def drain(self, loop, block=False):
-        """Pops every queued event and hands each to whom it is for. Runs
-        in a loop's reader callback (`loop` set) or the event thread."""
         if not self.drain_lock.acquire(blocking=block):
             return
+        drained = False
         try:
-            self._drain(loop)
+            drained = self._drain(loop)
         except Exception as e:  # noqa: BLE001 - a pump that stops must not strand its calls
             self.fail_all(f"the event pump stopped: {e!r}")
             traceback.print_exc()
@@ -4356,6 +4413,8 @@ class _State:
                     pass
         finally:
             self.drain_lock.release()
+        if drained and self.call_tasks:
+            self._schedule_prune_call_tasks()
 
     def _drain(self, loop):
         ev, pev = self.ev, self.pev
@@ -4365,13 +4424,13 @@ class _State:
             if rc == _EMPTY:
                 if len(buf) > 65536:
                     self.evbuf = ctypes.create_string_buffer(4096)
-                return
+                return True
             if rc == _TOO_SMALL:
                 self.evbuf = ctypes.create_string_buffer(max(ev.len, 2 * len(buf)))
                 continue
             if rc != _OK:
                 self.fail_all(f"the event pump stopped: baml_lib_next_event returned {rc}")
-                return
+                return False
             kind = ev.kind
             if kind == _EVENT_HOST_CALL:
                 self._on_host_call(ev, buf[: ev.len])
@@ -4380,9 +4439,6 @@ class _State:
                 _host_value_dropped(self, ev.host_fn)
                 continue
             if kind == _EVENT_HOST_FN_DROPPED:
-                # The library let go of the closure: the Python function is
-                # released once no host call to it is still running (those
-                # hold it themselves), with the handles its replies pinned.
                 self.host_fns.pop(ev.host_fn, None)
                 continue
             if kind == _EVENT_UNHANDLED:
@@ -4392,7 +4448,7 @@ class _State:
                 self._on_sysop(ev.reply, ev.host_fn, bytes(buf[: ev.len]))
                 continue
             if kind != _EVENT_FINISHED:
-                continue  # a kind this runtime does not know
+                continue
             cid = ev.call
             status, data = ev.status, buf[: ev.len]
             gone = None
@@ -4409,7 +4465,6 @@ class _State:
             if early:
                 continue
             if gone is not None:
-                # Nobody waits: decode and drop, releasing what it holds.
                 dec, pins = gone
                 self._discard(status, data, dec, None)
                 if pins:
@@ -4426,22 +4481,18 @@ class _State:
 
 
 class _NotAccepted(Exception):
-    """The library did not take the call (not initialized)."""
+    pass
 
 
 _POOL_MAX = min(32, (os.cpu_count() or 4) * 2)
 
 
 class _SyncCall:
-    """A sync call in flight: its open sequence number while the library
-    runs it (None while one of its callbacks runs)."""
 
     __slots__ = ("seq", "cancel", "deadline")
 
     def __init__(self, seq, cancel=None, deadline=None):
         self.seq = seq
-        # The call's cancel token and monotonic deadline: a coroutine callback
-        # the call waits on is cancelled when either fires.
         self.cancel = cancel
         self.deadline = deadline
 
@@ -4478,9 +4529,6 @@ class _Payload:
 
 
 def _set_result_or_discard(st, fut, r, dec):
-    """Hands a result (a `_Payload`) to its waiter; one nobody waits for any
-    more (the awaiting task was cancelled, which cancels the future) is
-    decoded and dropped, releasing what it holds."""
     if fut is None or fut.done():
         status, data, seq = r.take()
         st._discard(status, data, dec, seq)
@@ -4489,12 +4537,6 @@ def _set_result_or_discard(st, fut, r, dec):
 
 
 def _run_coroutine_elsewhere(coro, ctx, cancel=None, deadline=None):
-    """Runs a coroutine a host function returned during a sync call to
-    completion on an event loop of its own, on a thread of its own, in a
-    copy of the call's context (as today's back end does). When the call
-    has a cancel token or deadline, the coroutine is cancelled once either
-    fires (the library does not tell a thread that waits in a callback that
-    its call ended), as today's back end cancels it."""
     out = []
     started = []
 
@@ -4558,8 +4600,6 @@ _OPTIONS = frozenset(("trace", "cancel", "timeout_ms"))
 
 
 class _Opts:
-    """`_baml`, checked and taken when the call starts, before its arguments
-    are encoded (as today): the deadline's clock starts then too."""
 
     __slots__ = ("opts", "t0", "timeout")
 
@@ -4573,14 +4613,12 @@ class _Opts:
 
 
 def start(opts):
-    """Called once per call, before its arguments are encoded: checks the
-    options and opens the call's pending frame (`_begin`)."""
     if opts is not None and type(opts) is not _Opts:
         opts = _as_opts(opts)
     st = getattr(_pending, "s", None)
     if st is None:
         st = _pending.s = []
-    st.append(None)  # the call's frame (`_begin`)
+    st.append(None)
     return opts
 
 
@@ -4595,10 +4633,6 @@ def _as_opts(opts):
 
 
 def _deadline(opts):
-    """The call's deadline for the library, in ms (0: none), from what is
-    left of `timeout_ms` since the call started. A deadline that has
-    already passed (`timeout_ms=0`, or encoding took longer) fails the call
-    before it runs, as today (`_ExpiredDeadline`)."""
     if opts.timeout is None:
         return 0
     left = opts.timeout - (time.monotonic() - opts.t0) * 1000.0
@@ -4612,13 +4646,6 @@ class _ExpiredDeadline(Exception):
 
 
 def _check_options(opts):
-    """`_baml` options, checked as today's SDK checks them. `timeout_ms` is
-    the call's deadline in the library: the call ends TimedOut where it
-    next waits (sleep, I/O, await, a host call); code that only computes
-    runs on. `trace` is accepted and ignored (tracing is not wired to the
-    native library). `cancel` is a `baml.spawn.CancelToken` the library
-    returned: it goes with the call as its options block, and the call ends
-    Cancelled when the token fires."""
     if not isinstance(opts, dict):
         raise TypeError("_baml must be a dictionary or None")
     unknown = opts.keys() - _OPTIONS
@@ -4635,7 +4662,6 @@ def _check_options(opts):
 
 
 def _cancel_token_class():
-    """The SDK's `baml.spawn.CancelToken` (None when it has none)."""
     try:
         import importlib
 
@@ -4648,9 +4674,6 @@ _TARGET_OPTIONS = 0x100
 
 
 def _call_options(st, kind, args, opts):
-    """`kind` and `args` with the call's options block in front (today: the
-    `cancel` token, option bit 0), or unchanged when it has none. The
-    token's handle is pinned with the call's arguments."""
     token = opts.get("cancel") if opts is not None else None
     if token is None:
         return kind, args
@@ -4667,8 +4690,6 @@ def _call_options(st, kind, args, opts):
 
 
 def unknown_arguments(fqn, extra):
-    """An argument the function does not declare: a BAML `InvalidArgument`,
-    as today's SDK raises it."""
     message = f"{fqn}: unknown argument(s) {', '.join(sorted(extra))}"
     st = _state
     value = st.instance_by_name("baml.errors.InvalidArgument", {"message": message}) if st else message
@@ -4676,7 +4697,6 @@ def unknown_arguments(fqn, extra):
 
 
 def missing_argument(fqn, name):
-    """A required argument not given: a BAML `InvalidArgument`, as today."""
     message = f"{fqn}: missing required argument `{name}`"
     st = _state
     value = st.instance_by_name("baml.errors.InvalidArgument", {"message": message}) if st else message
@@ -4684,34 +4704,20 @@ def missing_argument(fqn, name):
 
 
 class ArgError(TypeError):
-    """A value the SDK refuses while it encodes arguments (a wrong type, a
-    member that does not fit). A union tries the next member only on this,
-    and only this is reported as an invalid argument: an exception raised by
-    user code (a property, a nested BAML call) passes through unchanged.
-
-    `where` is the path to the refused value inside the argument (`.tags`,
-    `[1]`), outermost first. Each container adds its part as the error
-    leaves it, in an `except` clause: nothing on the success path. `param`
-    is the parameter, where the encoder of several sets it."""
 
     where = ()
     param = None
 
 
 def at_field(e, name):
-    """`e` left the field `name` of a class value."""
     e.where = ("." + name,) + e.where
 
 
 def at_index(e, j):
-    """`e` left item `j` of a tuple."""
     e.where = (f"[{j}]",) + e.where
 
 
 def at_item(e, xs, x):
-    """`e` left the item `x` of the list `xs`: its index is found now, the
-    first item that is `x` (an earlier one that is the same object would
-    have failed first)."""
     for j, y in enumerate(xs):
         if y is x:
             at_index(e, j)
@@ -4720,8 +4726,6 @@ def at_item(e, xs, x):
 
 
 def at_entry(e, k, key_ok):
-    """`e` left the entry of key `k` of a map: its value, else (`key_ok`
-    false) the key itself."""
     text = repr(k)
     if len(text) > 40:
         text = text[:37] + "..."
@@ -4729,20 +4733,15 @@ def at_entry(e, k, key_ok):
 
 
 def where_text(e):
-    """`e` with the path to the refused value: `.tags[1]: expected str, got
-    int 7`."""
     if not e.where:
         return str(e)
     return f"{''.join(e.where)}: {e}"
 
 
-# What a union member that does not fit the value raises while it is written:
-# the next member is tried.
 MISMATCH = (ArgError,)
 
 
 def bad_value(want, x) -> typing.NoReturn:
-    """A value of the wrong type for its position, named as today does."""
     text = repr(x)
     if len(text) > 60:
         text = text[:57] + "..."
@@ -4750,13 +4749,10 @@ def bad_value(want, x) -> typing.NoReturn:
 
 
 def is_int(x):
-    """An int subclass that today's back end takes as an int: not a bool, not
-    an enum member (an IntEnum)."""
     return isinstance(x, int) and not isinstance(x, (bool, enum.Enum))
 
 
 def is_str(x):
-    """A str subclass that today's back end takes as a str: not an enum member."""
     return isinstance(x, str) and not isinstance(x, enum.Enum)
 
 
@@ -4773,9 +4769,6 @@ def as_str(x):
 
 
 def as_float(x):
-    """A float position, as today's back end checks it: a float (or a float
-    subclass), or an int a double holds exactly (2**70 is, 2**60 + 1 is not);
-    never a bool, Decimal, Fraction or IntEnum."""
     if isinstance(x, float):
         return float(x)
     if type(x) is int:
@@ -4789,10 +4782,6 @@ def as_float(x):
 
 
 def check_json(v):
-    """A `baml.json.json` position: the value must be json, as today's back
-    end checks it (`None`, `bool`, `int`, a finite `float`, `str`, lists of
-    json and dicts with `str` keys, at most 256 levels deep). Raises ArgError
-    naming the first place that is not json."""
     stack = [(v, "$", 0)]
     while stack:
         x, at, depth = stack.pop()
@@ -4821,8 +4810,6 @@ def check_json(v):
 
 
 def class_arg(cls, v):
-    """A class position: an instance (or a subclass), or a dict validated into
-    the class, as today; an unrelated object with the right attributes is not."""
     if isinstance(v, cls):
         return v
     if isinstance(v, Mapping):
@@ -4869,7 +4856,6 @@ class _Cffi:
         self.slots = []
 
     def loop(self, st, kind, target, args, timeout, call):
-        """`baml_lib_call_sync` and its host calls: (status, bytes, call id)."""
         ffi = self.ffi
         try:
             out, res = self.slots.pop()
@@ -4929,7 +4915,7 @@ def _load_cffi(path):
         " baml_lib_result *);"
         "int32_t baml_lib_take(uint64_t, uint8_t *, size_t, size_t *);"
     )
-    return _Cffi(ffi, ffi.dlopen(path))
+    return _Cffi(ffi, ffi.dlopen(path, getattr(ffi, "RTLD_LOCAL", 0)))
 
 
 def _check_timeout(timeout_ms):
@@ -4937,28 +4923,94 @@ def _check_timeout(timeout_ms):
         raise ValueError("timeout_ms must be an integer in 0…2147483647 or None")
 
 
+_TRACE_LINE_RE = re.compile(r'^File "(?P<file>[^"]*)", line (?P<line>\d+), in (?P<func>.+)$')
+
+
+def _decode_trace(data, p):
+    """Reads an optional trailing stack-trace block appended after a thrown
+    or panicked value (`u32` count, then length-prefixed UTF-8 trace lines)."""
+    if p + 4 > len(data):
+        return []
+    try:
+        n = _U32u(data, p)[0]
+        p += 4
+        out = []
+        for _ in range(n):
+            s, p = d_str(data, p)
+            out.append(s)
+        return out
+    except Exception:  # noqa: BLE001 - malformed trailer ignored
+        return []
+
+
+def _baml_tb(trace):
+    """Synthesizes a Python traceback chain for BAML stack frames so
+    `traceback.format_exception` renders `.baml` source locations inline."""
+    tb = None
+    for entry in reversed(trace):
+        m = _TRACE_LINE_RE.match(entry)
+        if m is None:
+            continue
+        filename = m.group("file")
+        lineno = max(int(m.group("line")), 1)
+        func = m.group("func")
+        code = compile("raise RuntimeError()", filename, "exec").replace(
+            co_name=func, co_firstlineno=lineno
+        )
+        try:
+            exec(code, {})
+        except RuntimeError as err:
+            frame_tb = err.__traceback__.tb_next if err.__traceback__ is not None else None
+            if frame_tb is not None:
+                tb = types.TracebackType(tb, frame_tb.tb_frame, frame_tb.tb_lasti, lineno)
+    return tb
+
+
+def _call_host_fn(h, args):
+    """Invokes a host callback, forwarding optional parameters by keyword and
+    omitting any argument whose BAML caller left it unset (`_OMITTED`)."""
+    opt = h.spec.optional
+    if not opt or not any(opt):
+        return h.fn(*args)
+    pos = []
+    kw = {}
+    names = h.spec.names or ()
+    for i, v in enumerate(args):
+        if i < len(opt) and opt[i]:
+            if v is not _OMITTED:
+                name = names[i] if i < len(names) and names[i] is not None else f"arg{i}"
+                kw[name] = v
+        else:
+            pos.append(v)
+    return h.fn(*pos, **kw)
+
+
 def raise_status(status, data, fqn, asynchronous=False, timeout_ms=None, fid=None):
-    """Turns a finished call's status into the exception today's SDK raises.
-    A thrown value is read against the function's declared throws type
-    (`fid`), so a union member it names (tag 16) is read."""
     if status == THREW:
         t = _state.throws_by_fid.get(fid) if _state is not None and fid is not None else None
-        value, _ = _state.decode_at(t, data, 0) if t is not None else d_any(data, 0)
-        raise BamlError(value, class_name=_class_name(value))
+        value, p = _state.decode_at(t, data, 0) if t is not None else d_any(data, 0)
+        trace = _decode_trace(data, p)
+        err = BamlError(value, baml_trace=trace, class_name=_class_name(value))
+        tb = _baml_tb(trace)
+        if tb is not None:
+            raise err.with_traceback(tb)
+        raise err
     if status == PANICKED:
-        value, _ = d_any(data, 0)
+        value, p = d_any(data, 0)
+        trace = _decode_trace(data, p)
         cname = _class_name(value)
-        # A cancellation a nested call let through (a callback that did not
-        # catch it) is the Cancelled panic: raised as a cancellation, as today.
         cls = BamlCancelledError if cname == _CANCELLED else BamlPanic
-        panic = cls(value, class_name=cname)
-        # The bytes it came in: a callback it passes through sends them back
-        # unchanged (a PANIC reply), so the caller sees the same panic.
-        _mark_panic(panic, bytes(data))
+        panic = cls(value, baml_trace=trace, class_name=cname)
+        # The bytes it came in (value only, without any trailing trace): a
+        # callback it passes through sends them back unchanged (a PANIC reply).
+        _mark_panic(panic, bytes(data[:p]))
         if cls is BamlCancelledError and asynchronous:
             err = asyncio.CancelledError(str(panic))
             err.reason = panic
             raise err
+        tb = _baml_tb(trace)
+        if tb is not None:
+            raise panic.with_traceback(tb)
         raise panic
     if status in (CANCELLED, TIMED_OUT):
         cls = BamlCancelledError if status == CANCELLED else BamlTimeoutError
@@ -4968,8 +5020,6 @@ def raise_status(status, data, fqn, asynchronous=False, timeout_ms=None, fid=Non
         message = f"{fqn}: {what}"
         value = _state.cancelled_value(message) if _state else what
         reason = cls(value, class_name=_CANCELLED)
-        # A callback that lets it through ends the outer call with the
-        # Cancelled panic, as today's back end does (a PANIC reply).
         raw = _state.panic_bytes(_CANCELLED, {"message": message}) if _state else None
         if raw is not None:
             _mark_panic(reason, raw)
@@ -4982,7 +5032,6 @@ def raise_status(status, data, fqn, asynchronous=False, timeout_ms=None, fid=Non
         sys.stdout.flush()
         sys.stderr.flush()
         code = _I64u(data, 0)[0]
-        # As the default back end: a code that does not fit an i32 exits 1.
         os._exit(code if -(1 << 31) <= code < (1 << 31) else 1)
     if status == REFUSED:
         msg = bytes(data).decode(errors="replace")
@@ -5013,22 +5062,15 @@ def _class_name(value):
         return value.class_name
     if _state is None:
         return None
-    # A class decoded by type, or an enum value (thrown enums name their enum).
     qn = _state.class_qn.get(type(value)) or _state.name_of_host(type(value))
     return _state.fqn(qn) if qn else None
 
 
 def bad_argument(fqn, err, param=None):
-    """An argument the encoder could not write (wrong type, out of range),
-    with where: `p.tags[1]: expected str, got int 7`."""
     if param is None:
         return TypeError(f"{fqn}: invalid argument: {where_text(err)}")
     return TypeError(f"{fqn}: invalid argument: {param}{''.join(err.where)}: {err}")
 
-
-# ----------------------------------------------------------------------------
-# Loading
-# ----------------------------------------------------------------------------
 
 _state: typing.Optional[_State] = None
 _load_error: typing.Optional[BaseException] = None
@@ -5068,14 +5110,8 @@ def init(path=None, *, workers=0, max_calls=0, sysops=None):
 
 
 def _load(path, workers, max_calls, sysops=None):
-    """Under `_init_lock` (re-entrant: a collection while this thread loads
-    can run a finalizer that makes a BAML call on it). The guard is set
-    before anything that can allocate, so such a call is refused with a
-    clear error (the finalizer's call fails; the load goes on and loads the
-    library once), never a second load."""
     global _state, _load_error
     if getattr(_loading, "on", False):
-        # A finalizer the collector ran while this thread loads the library.
         raise RuntimeError("a BAML call was made while this thread loads the BAML library (from a finalizer)")
     if _load_error is not None:
         raise RuntimeError(f"the BAML library failed to load earlier: {_load_error}") from _load_error
@@ -5091,7 +5127,6 @@ def _load(path, workers, max_calls, sysops=None):
         except _OpenFailed:
             raise
         except BaseException as e:
-            # Anything after the open is repeated as the cause of later calls.
             _load_error = e
             raise
     finally:
@@ -5109,15 +5144,12 @@ def ensure():
 
 
 def prepare(fi, fqn):
-    """Called by a function's argument encoder until the function is known
-    to be usable: loads the library, binds the tables, and says a function
-    is not available before its arguments are read."""
     try:
         st = ensure()
         if st.fids[fi] < 0:
             st.unavailable(fi, fqn)
     except BaseException:
-        _drop_pending()  # the frame `start` opened
+        _drop_pending()
         raise
 
 
@@ -5126,11 +5158,6 @@ def call_sync(fi, args, opts, fqn, dec=None):
 
 
 def method(fi, mode, fqn, names, npos, instance, py_name, pnames=(), encoders=(), defaults=(), decoder=None):
-    """The binding of a method the library runs (`Class.method`, `self`
-    first for an instance method): the same argument rules as a free
-    function's generated body. The first `npos` parameters may be given by
-    position; every parameter may be given by name; an omitted one is
-    UNSET (its default, or `InvalidArgument` when it has none)."""
 
     def bind(args, kwargs):
         opts = kwargs.pop("_baml", None)
@@ -5203,8 +5230,6 @@ class View:
 
 
 def on_target(bound):
-    """A view's method: `bound` (a method binding taking the instance
-    first) called with the instance the view holds."""
     if inspect.iscoroutinefunction(bound):
 
         async def method(view, *args, **kwargs):
@@ -5220,15 +5245,10 @@ def on_target(bound):
     return method
 
 
-# A Python type as BAML writes it, for a generic interface's arguments
-# given as types (`Into[str]`) rather than as BAML text (`Into["string"]`).
 _UPCAST_TYPE_TEXT = {str: "string", int: "int", float: "float", bool: "bool", bytes: "uint8array", type(None): "null"}
 
 
 def upcast(obj, interface, views):
-    """`obj` through `interface` (a BAML interface token, a generic one
-    subscripted with its arguments: `Into["string"]` or `Into[str]`):
-    `views` maps (token FQN, argument texts) to the view class."""
     origin = typing.get_origin(interface) or interface
     fqn = getattr(origin, "__baml_interface_fqn__", None)
     if fqn is None:
@@ -5253,16 +5273,7 @@ def call_async(fi, args, opts, fqn, dec=None):
     return (_state or ensure()).call_async(fi, args, opts, fqn, dec)
 
 
-# -- functions from per-type codecs --------------------------------------------
-#
-# A generated function's stub names its types and calls the closure
-# `function_spec` builds once, at import: it does what each generated
-# argument encoder and result decoder did (load the library before reading
-# the arguments, presence bytes, defaults, a missing argument, the
-# function's name on a refusal), with the codecs of the parameters' and the
-# result's types.
-
-_RESULT_DECODERS = {}  # function index -> its result decoders (`.throws` bound at load)
+_RESULT_DECODERS = {}
 _I64_LO, _I64_HI = -9223372036854775808, 9223372036854775807
 
 
@@ -5293,9 +5304,6 @@ def e_bytes(x, w):
 
 
 def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync") -> typing.Any:
-    """The body of generated function `fi`: `call(args, opts)`, `args` a
-    tuple in parameter order (UNSET where omitted). Built once per function;
-    one, two and no parameters get their own loop-free encoder."""
     ok = _codecs()._OK
     params = tuple(zip(names, encoders, defaults))
 

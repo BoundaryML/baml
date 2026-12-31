@@ -5,23 +5,25 @@
 // metadata on classes, fields, enums and values.
 
 /// Point docs
+@sap.Alias(name = "point_alias")
+@sap.Description(text = "2D point")
 class Point {
     /// X coord
-    x: int @sap.Alias("x_coord") @sap.Description("horizontal"),
+    @sap.Alias(name = "x_coord")
+    @sap.Description(text = "horizontal")
+    x: int,
     y: string?,
-
-    @@sap.Alias("point_alias")
-    @@sap.Description("2D point")
 }
 
 /// Color docs
+@sap.Alias(name = "color_alias")
+@sap.Description(text = "palette")
 enum Color {
     /// Red doc
-    Red @sap.Alias("r") @sap.Description("crimson"),
+    @sap.Alias(name = "r")
+    @sap.Description(text = "crimson")
+    Red,
     Blue,
-
-    @@sap.Alias("color_alias")
-    @@sap.Description("palette")
 }
 
 class Box<T> {

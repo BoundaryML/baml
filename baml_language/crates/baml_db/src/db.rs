@@ -27,7 +27,7 @@ use baml_base::{
     SourceRootKind, SourceRootTable,
 };
 use baml_compiler2_hir::{
-    inputs::{LangRootsInput, SeededCallableThrows, SeededStdlibInterface, SeededThrowFacts},
+    inputs::{LangRootsInput, SeededStdlibInterface},
     package::package_dependency_closure,
 };
 use baml_parser::names::{Position, why_refused};
@@ -39,8 +39,6 @@ use salsa::Setter;
 /// not a Salsa database trait: no tracked query can take one, so nothing the
 /// compiler computes depends on a location.
 pub trait LocatedDb: baml_compiler2_hir::Db {
-    /// Where `file` is: its path under its root's directory, virtual for a
-    /// file that is not on disk.
     fn file_location(&self, file: SourceFile) -> &Path;
 }
 
@@ -50,24 +48,15 @@ impl LocatedDb for ProjectDatabase {
     }
 }
 
-/// Where a file is in its package, and the location it is kept under.
 type Place = (SourcePath, PathBuf);
 
-/// Type alias for Salsa event callbacks.
 pub type EventCallback = Box<dyn Fn(salsa::Event) + Send + Sync + 'static>;
 
-/// What a caller asks [`ProjectDatabase::add_source_root`] to create.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRootSpec {
-    /// Root directory (canonicalized when it exists on disk; virtual paths
-    /// such as `<builtin>/baml` are kept verbatim).
     pub path: PathBuf,
     pub kind: SourceRootKind,
-    /// The package's own name (`[package].name`, or a stdlib package's
-    /// language-fixed name); `None` for an unnamed package.
     pub self_name: Option<Name>,
-    /// The package's serialized compiler interface when it is served
-    /// source-less (a runtime mount, a precompiled stdlib package).
     pub interface: Option<Vec<u8>>,
     /// The package's DECLARED dependency edges. The stdlib prelude is added
     /// by the database to every non-`Stdlib` root; only explicit edges go
@@ -80,7 +69,6 @@ pub struct SourceRootSpec {
 }
 
 impl SourceRootSpec {
-    /// An unnamed, source-backed root with no declared dependencies.
     pub fn new(path: impl Into<PathBuf>, kind: SourceRootKind) -> Self {
         Self {
             path: path.into(),
@@ -117,28 +105,18 @@ impl SourceRootSpec {
     }
 }
 
-/// Why [`ProjectDatabase::add_source_root`] or
-/// [`ProjectDatabase::add_dependency`] refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SourceRootError {
-    /// A live root already sits at this (canonical) path.
     #[error("a source root already exists at this path")]
     PathTaken(SourceRoot),
-    /// The edge name is one no package may declare: a stdlib package's name
-    /// (already an implicit edge of every package) or a source-level
-    /// qualifier (`root`, `env`).
     #[error("dependency name `{name}` is reserved")]
     ReservedDependencyName { name: Name },
-    /// The root already has an edge under this name.
     #[error("dependency `{name}` is declared twice")]
     DuplicateDependencyName { name: Name },
-    /// The edge names a root that is not live in this database.
     #[error("dependency `{name}` names a source root that does not exist")]
     UnknownDependencyRoot { name: Name },
-    /// The edge would make the dependency graph cyclic.
     #[error("dependency `{name}` would form a dependency cycle")]
     DependencyCycle { name: Name },
-    /// The interface bytes are not a valid `PackageInterface` artifact.
     #[error("invalid package interface: {message}")]
     InvalidInterface { message: String },
 }
@@ -149,7 +127,7 @@ pub enum SourceRootError {
 /// compiler `Db` traits. It provides high-level APIs for:
 /// - Source-root management (add/remove roots, longest-prefix lookup)
 /// - File management within a root (add/update/remove files)
-/// - Diagnostics collection via `check()`
+/// - Diagnostics collection via `collect_compiler2_diagnostics`
 ///
 /// ## Example
 ///
@@ -159,17 +137,14 @@ pub enum SourceRootError {
 /// let root = db.add_source_root(SourceRootSpec::new("/my/project", SourceRootKind::Workspace))?;
 /// db.add_or_update_file_in(root, Path::new("/my/project/main.baml"), "class Foo {}");
 ///
-/// let result = db.check();
-/// for diag in &result.diagnostics {
+/// for diag in &collect_compiler2_diagnostics(&db) {
 ///     println!("{}", diag.message);
 /// }
 /// ```
 #[salsa::db]
 #[derive(Clone)]
 pub struct ProjectDatabase {
-    /// The Salsa storage - owned directly, not via wrapper.
     storage: salsa::Storage<ProjectDatabase>,
-    /// Counter for generating unique `FileId`s.
     next_file_id: Arc<AtomicU32>,
     /// The ordered set of source roots.
     ///
@@ -181,16 +156,10 @@ pub struct ProjectDatabase {
     /// a query memoized while it was `None` would record no dependency and a
     /// later root on a reused database would be invisible to the memo.
     source_roots: Option<SourceRootTable>,
-    /// Per-file throw facts seeded from a previous compile.
-    ///
-    /// Same present-from-construction discipline as `source_roots`: a real
-    /// `#[salsa::input]` handle created **once** (empty) in
-    /// [`Self::from_storage`] and thereafter mutated *in place* by
-    /// [`Self::set_seeded_throw_facts`] via its Salsa setter, so it is always
-    /// `Some`. That is what makes `throw_inference::file_throw_facts` read the
-    /// seed map through a **tracked** dependency: mutating via the setter bumps
-    /// the revision and correctly invalidates dependents.
-    seeded_throw_facts: Option<SeededThrowFacts>,
+    /// The switches this database compiles with. Present from construction
+    /// like `source_roots`, so a query that reads one is recompiled when
+    /// [`Self::set_compiler_flags`] changes it.
+    compiler_flags: Option<baml_compiler2_mir::CompilerFlagsInput>,
 
     /// Where the language packages live (`baml`, `reflect`, ...): the one
     /// place a package is found by its manifest name. `None` until the
@@ -199,21 +168,11 @@ pub struct ProjectDatabase {
     lang_roots: Option<LangRootsInput>,
     /// Stdlib packages' typed interfaces seeded from a precomputed prefix.
     /// Same present-from-construction discipline as
-    /// `seeded_throw_facts`, so `package_interface::package_interface` reads
+    /// `source_roots`, so `package_interface::package_interface` reads
     /// the seed through a **tracked** dependency (an absent-then-added handle
     /// would leave a stale memo on a reused database, e.g. the LSP's
     /// long-lived `ProjectDatabase`).
     seeded_stdlib_interface: Option<SeededStdlibInterface>,
-    /// Per-function `callable_throws` values seeded from a previous compile.
-    /// Same present-from-construction discipline as the
-    /// other seeds, so `callable::callable_throws` reads the seed through a
-    /// **tracked** dependency.
-    seeded_callable_throws: Option<SeededCallableThrows>,
-    /// The stdlib packages every non-`Stdlib` root implicitly depends on,
-    /// under their own names — the `[package] prelude = true` packages of
-    /// the embedded stdlib manifests. Filled by the stdlib installer, which
-    /// runs before any other root exists, and added to every later root's
-    /// edges at creation (see [`Self::add_source_root`]).
     stdlib_prelude: Arc<[Dependency]>,
     /// Maps file locations to their live `SourceFile` handles (every root's
     /// files, stdlib included). A location is the root's canonical directory
@@ -225,8 +184,6 @@ pub struct ProjectDatabase {
     /// N-entry `PathBuf` map made every clone O(files) — quadratic CPU and
     /// peak RSS across a whole compile.
     file_map: Arc<HashMap<PathBuf, SourceFile>>,
-    /// Maps `FileId` to file location for reverse lookup (live files only).
-    /// `Arc`-wrapped for the same reason as `file_map`.
     file_id_to_path: Arc<HashMap<FileId, PathBuf>>,
     /// `SourceFile` inputs of removed paths. Salsa never frees inputs, so a
     /// delete/recreate cycle (branch switch, codegen rewriting `.baml`
@@ -236,12 +193,7 @@ pub struct ProjectDatabase {
     /// whichever root then owns it. `Arc`-wrapped for the same reason as
     /// `file_map`.
     removed_file_tombstones: Arc<HashMap<PathBuf, SourceFile>>,
-    /// Each root's canonical directory, removed roots' included.
-    /// `Arc`-wrapped for the same reason as `file_map`.
     root_directories: Arc<HashMap<SourceRoot, PathBuf>>,
-    /// Live roots keyed by canonical path, for the longest-prefix lookup in
-    /// [`Self::source_root_for_path`]. `Arc`-wrapped for the same reason as
-    /// `file_map`.
     roots_by_path: Arc<BTreeMap<PathBuf, SourceRoot>>,
     /// `SourceRoot` inputs of removed roots, parked by canonical path (their
     /// files emptied and tombstoned) and revived if a root is re-added at the
@@ -259,42 +211,36 @@ impl baml_compiler2_hir::Db for ProjectDatabase {
         self.table()
     }
 
-    fn seeded_throw_facts(&self) -> Option<SeededThrowFacts> {
-        self.seeded_throw_facts
-    }
-
     fn seeded_stdlib_interface(&self) -> Option<SeededStdlibInterface> {
         self.seeded_stdlib_interface
-    }
-
-    fn seeded_callable_throws(&self) -> Option<SeededCallableThrows> {
-        self.seeded_callable_throws
     }
 
     fn lang_roots_input(&self) -> Option<LangRootsInput> {
         self.lang_roots
     }
+
+    fn export_inline_mir_bytes(&self, root: SourceRoot) -> Option<(Vec<SourceRoot>, Vec<u8>)> {
+        baml_compiler2_mir::export_inline_mir_for_bmeta(self, root)
+    }
 }
 
-#[salsa::db]
-impl baml_compiler2_mir::Db for ProjectDatabase {
-    fn parallel_mir_db_handle(&self) -> Option<Box<dyn baml_compiler2_mir::Db + Send>> {
-        // A shared-storage salsa handle (an `Arc` bump — the same handle
-        // cloning `baml_compiler2_emit::Db::parallel_db_handle` relies on):
-        // the clone is MOVED into a MIR worker thread, and all clones share one
-        // memo table.
-        Some(Box::new(self.clone()))
+pub(crate) fn process_compiler_flags() -> baml_compiler2_mir::CompilerFlags {
+    baml_compiler2_mir::CompilerFlags {
+        hot_swap: baml_env::hotswap_enabled(),
+        unsafe_compilation: baml_env::unsafe_compilation(),
     }
 }
 
 #[salsa::db]
-impl baml_compiler2_emit::Db for ProjectDatabase {
-    fn parallel_db_handle(&self) -> Option<Box<dyn baml_compiler2_emit::Db + Send>> {
-        // A shared-storage salsa handle (an `Arc` bump — the same handle
-        // cloning the parallel check in `check.rs` relies on): the clone is
-        // MOVED into an emit worker thread, and all clones share one memo
-        // table. `ProjectDatabase` is `Send` but deliberately not `Sync`, so
-        // handing out owned handles is the only way workers can read salsa.
+impl baml_compiler2_mir::Db for ProjectDatabase {
+    fn compiler_flags(&self) -> baml_compiler2_mir::CompilerFlags {
+        let held = self
+            .compiler_flags
+            .unwrap_or_else(|| unreachable!("the flags are created in ProjectDatabase::new"));
+        *held.flags(self)
+    }
+
+    fn parallel_mir_db_handle(&self) -> Option<Box<dyn baml_compiler2_mir::Db + Send>> {
         Some(Box::new(self.clone()))
     }
 }
@@ -309,7 +255,7 @@ impl baml_compiler2_emit::Db for ProjectDatabase {
 /// codec does. Line numbers therefore match what an editor shows, and a
 /// string literal spanning lines has the same value however the file was
 /// checked out. A real carriage return is written `\r`.
-fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
     if text.contains('\r') {
         std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
@@ -331,6 +277,9 @@ fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
 /// Exported so path producers (the LSP boundary) apply the identical rule
 /// instead of maintaining a copy that could drift.
 pub fn canonicalize_lossy(path: &Path) -> PathBuf {
+    if is_virtual(path) {
+        return lexically_normalize(path);
+    }
     if let Ok(canonical) = path.canonicalize() {
         return canonical;
     }
@@ -364,6 +313,16 @@ pub fn canonicalize_lossy(path: &Path) -> PathBuf {
         ancestor = parent;
     }
     normalized
+}
+
+fn is_virtual(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(std::path::Component::Normal(first))
+            if first
+                .to_str()
+                .is_some_and(|first| first.starts_with('<') && first.ends_with('>'))
+    )
 }
 
 /// `path`'s location, spelled from the canonical directory of the outermost
@@ -434,38 +393,29 @@ fn lexically_normalize(path: &Path) -> PathBuf {
 }
 
 impl ProjectDatabase {
-    /// Create a new empty database.
     pub fn new() -> Self {
         Self::from_storage(salsa::Storage::default())
     }
 
-    /// Create a new database with an event callback for tracking query execution.
-    ///
-    /// The callback will be invoked for various Salsa events, including:
-    /// - `WillExecute`: A query is about to be recomputed
-    /// - `DidValidateMemoizedValue`: A cached value was reused
-    ///
-    /// This is useful for tracking incremental compilation behavior.
     pub fn new_with_event_callback(callback: EventCallback) -> Self {
         Self::from_storage(salsa::Storage::new(Some(callback)))
     }
 
     /// Build a database over `storage`, installing the source-root table and
-    /// the seed inputs empty from construction. Holding each
+    /// the seed input empty from construction. Holding each
     /// `#[salsa::input]` handle present (not `None`) from the start is what
     /// lets the reading queries record a *tracked* dependency on the
     /// initially-empty values, so a later mutation on a reused database
     /// reliably invalidates their memos; an empty map means "no seeds" and
-    /// every file derives honestly. See the field docs.
+    /// every package derives honestly. See the field docs.
     fn from_storage(storage: salsa::Storage<Self>) -> Self {
         let mut db = Self {
             storage,
             next_file_id: Arc::new(AtomicU32::new(0)),
             source_roots: None,
-            seeded_throw_facts: None,
+            compiler_flags: None,
             lang_roots: None,
             seeded_stdlib_interface: None,
-            seeded_callable_throws: None,
             stdlib_prelude: Arc::from(Vec::new()),
             file_map: Arc::new(HashMap::new()),
             file_id_to_path: Arc::new(HashMap::new()),
@@ -475,28 +425,19 @@ impl ProjectDatabase {
             removed_root_tombstones: Arc::new(HashMap::new()),
         };
         db.source_roots = Some(SourceRootTable::new(&db, Vec::new()));
-        db.seeded_throw_facts = Some(SeededThrowFacts::new(&db, HashMap::new()));
+        db.compiler_flags = Some(baml_compiler2_mir::CompilerFlagsInput::new(
+            &db,
+            process_compiler_flags(),
+        ));
         db.seeded_stdlib_interface = Some(SeededStdlibInterface::new(&db, BTreeMap::new()));
-        db.seeded_callable_throws = Some(SeededCallableThrows::new(&db, HashMap::new()));
         db
     }
 
-    /// The always-present source-root table (see the `source_roots` field).
     fn table(&self) -> SourceRootTable {
         self.source_roots
             .unwrap_or_else(|| unreachable!("SourceRootTable is created in ProjectDatabase::new"))
     }
 
-    // ── Source roots ─────────────────────────────────────────────────────────
-
-    /// Install one `Stdlib` root per embedded builtin package (path
-    /// `<builtin>/<pkg>`), holding that package's files from
-    /// [`baml_builtins2::ALL`], with the dependency edges its own `baml.toml`
-    /// declares.
-    ///
-    /// Idempotent: a stdlib root that already exists is left in place and its
-    /// files are (re)synchronized to the embedded contents, so calling this
-    /// on a database that already has the stdlib is a no-op revision-wise.
     pub fn ensure_stdlib_sources(&mut self) {
         self.install_stdlib(|package| StdlibProvenance::Source {
             files: baml_builtins2::ALL
@@ -504,7 +445,8 @@ impl ProjectDatabase {
                 .filter(|builtin| builtin.package == package)
                 .map(|builtin| (PathBuf::from(builtin.virtual_path()), builtin.contents))
                 .collect(),
-        });
+        })
+        .unwrap_or_else(|error| unreachable!("a source root has no interface to bind: {error}"));
     }
 
     /// Install one `Stdlib` root per embedded builtin package served from its
@@ -517,14 +459,36 @@ impl ProjectDatabase {
     /// # Panics
     ///
     /// Panics if `interfaces` lacks a stdlib package: a precompiled stdlib is
-    /// all-or-nothing.
+    /// all-or-nothing. Panics if an interface does not bind: one the compiler
+    /// built always does, so [`Self::try_ensure_precompiled_stdlib`] is for
+    /// interfaces that came from elsewhere.
     pub fn ensure_precompiled_stdlib(&mut self, interfaces: &BTreeMap<String, Vec<u8>>) {
+        self.try_ensure_precompiled_stdlib(interfaces)
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    /// [`Self::ensure_precompiled_stdlib`] for interfaces nothing has checked
+    /// yet.
+    ///
+    /// # Errors
+    ///
+    /// The package whose interface does not decode or bind, and why. The
+    /// database then holds a standard library that is only partly checked, and
+    /// must not compile anything.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `interfaces` lacks a stdlib package.
+    pub fn try_ensure_precompiled_stdlib(
+        &mut self,
+        interfaces: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), String> {
         self.install_stdlib(|package| StdlibProvenance::Interface {
             bytes: interfaces
                 .get(package)
                 .unwrap_or_else(|| panic!("precompiled stdlib is missing package `{package}`"))
                 .clone(),
-        });
+        })
     }
 
     /// The one stdlib installer: create (or reuse) the roots of
@@ -537,12 +501,14 @@ impl ProjectDatabase {
     /// first, so its roots are the lowest ids in the database and the root
     /// order the type algebra sorts by agrees with the table order emit
     /// iterates.
-    fn install_stdlib(&mut self, provenance: impl Fn(&str) -> StdlibProvenance) {
-        // The stdlib is installed before any other root, so the stdlib roots
-        // are the lowest ids in the database: the root order the type algebra
-        // sorts by (creation order) and the table order emit iterates agree
-        // that the stdlib comes first, and every later root receives the
-        // prelude edges at creation instead of by retrofit.
+    ///
+    /// # Errors
+    ///
+    /// A precompiled package whose interface does not decode or bind.
+    fn install_stdlib(
+        &mut self,
+        provenance: impl Fn(&str) -> StdlibProvenance,
+    ) -> Result<(), String> {
         let late = self
             .roots_by_path
             .values()
@@ -591,12 +557,12 @@ impl ProjectDatabase {
                     if let StdlibProvenance::Interface { bytes } = provenance(package.name) {
                         spec = spec.served_from(bytes);
                     }
-                    self.add_source_root(spec).unwrap_or_else(|err| {
-                        panic!(
+                    self.add_source_root(spec).map_err(|err| {
+                        format!(
                             "cannot install the stdlib source root for `{}`: {err}",
                             package.name
                         )
-                    })
+                    })?
                 }
             };
             if let StdlibProvenance::Source { files } = provenance(package.name) {
@@ -640,34 +606,31 @@ impl ProjectDatabase {
         // A precompiled root's blob is validated here, with every language
         // package installed and recorded: its dependency table locates its
         // siblings under their fixed names, which no root's edge table shows
-        // until the layout is complete. A compiler-built blob that does not
-        // bind is a compiler bug, never a stale cache: fail loud.
+        // until the layout is complete.
         for package in &layout.packages {
             let root = roots[package.name];
             let Some(bytes) = root.interface(self) else {
                 continue;
             };
-            let wire =
-                Self::decode_interface(SourceRootKind::Stdlib, bytes).unwrap_or_else(|err| {
-                    panic!(
-                        "cannot install the stdlib source root for `{}`: {err}",
+            let wire = Self::decode_interface(SourceRootKind::Stdlib, bytes).map_err(|err| {
+                format!(
+                    "cannot install the stdlib source root for `{}`: {err}",
+                    package.name
+                )
+            })?;
+            baml_compiler2_hir_ty::package_interface::import_interface(self, root, &wire).map_err(
+                |error| {
+                    format!(
+                        "cannot install the stdlib source root for `{}`: invalid package \
+                         interface: {error}",
                         package.name
                     )
-                });
-            if let Err(error) =
-                baml_compiler2_hir_ty::package_interface::import_interface(self, root, &wire)
-            {
-                panic!(
-                    "cannot install the stdlib source root for `{}`: invalid package interface: \
-                     {error}",
-                    package.name
-                );
-            }
+                },
+            )?;
         }
+        Ok(())
     }
 
-    /// The prelude edges every non-`Stdlib` root carries (empty until the
-    /// stdlib is installed).
     pub fn stdlib_prelude(&self) -> &[Dependency] {
         &self.stdlib_prelude
     }
@@ -710,8 +673,6 @@ impl ProjectDatabase {
             version: None,
         });
 
-        // Revive the tombstoned input if a root lived at this path before —
-        // creating a fresh input would leak the old one forever.
         let root = match self.removed_root_tombstones.get(&path).copied() {
             Some(root) => {
                 Arc::make_mut(&mut self.removed_root_tombstones).remove(&path);
@@ -731,8 +692,6 @@ impl ProjectDatabase {
         };
         Arc::make_mut(&mut self.root_directories).insert(root, path.clone());
 
-        // Insert at the end of this kind's bucket. The table is sorted by
-        // kind rank, so `partition_point` finds the boundary.
         let table = self.table();
         let mut roots = table.roots(self).clone();
         let at = roots.partition_point(|root| root.kind(self) <= kind);
@@ -743,15 +702,6 @@ impl ProjectDatabase {
             root.set_claim(self).to(claim);
         }
 
-        // A served-from-interface root's blob must be a faithful export of
-        // the root it now is: every slot of its dependency table binds
-        // through the root's edges, and every row is the row its key exports
-        // it as (`import_interface`). A blob that fails either is not
-        // mountable here, and the root does not stay. A precompiled stdlib
-        // root is validated by `install_stdlib` once the whole layout exists
-        // instead: its blob reaches the language packages under their fixed
-        // names, which the edge table only carries after the installer has
-        // recorded them.
         if kind != SourceRootKind::Stdlib
             && let Some(wire) = wire_interface
             && let Err(error) =
@@ -765,7 +715,6 @@ impl ProjectDatabase {
         Ok(root)
     }
 
-    /// Name `root`'s package.
     pub fn set_self_name(&mut self, root: SourceRoot, self_name: Option<Name>) {
         if self_name != root.self_name(self) {
             root.set_self_name(self).to(self_name);
@@ -786,10 +735,6 @@ impl ProjectDatabase {
         }
     }
 
-    /// Add one dependency edge to a live root.
-    ///
-    /// Rejects a reserved or already-declared name, a target that is not
-    /// live, and an edge that would close a cycle.
     pub fn add_dependency(
         &mut self,
         from: SourceRoot,
@@ -810,8 +755,6 @@ impl ProjectDatabase {
         Ok(())
     }
 
-    /// Replace the declared dependencies of each of `declared`'s roots. Edges
-    /// that can't be added are left out and returned.
     pub fn replace_dependencies(
         &mut self,
         declared: Vec<(SourceRoot, Vec<Dependency>)>,
@@ -849,7 +792,6 @@ impl ProjectDatabase {
     fn in_edge_order(&self, mut edges: Vec<Dependency>) -> Vec<Dependency> {
         use std::cmp::Ordering;
         let is_language = |edge: &Dependency| edge.root.kind(self) == SourceRootKind::Stdlib;
-        // Stable, and language edges compare equal, so they keep their order.
         edges.sort_by(|a, b| match (is_language(a), is_language(b)) {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Less,
@@ -871,9 +813,6 @@ impl ProjectDatabase {
         }
     }
 
-    /// The full edge list of a new root of `kind`: the stdlib prelude (for
-    /// every kind but `Stdlib`, which IS the stdlib) followed by the declared
-    /// edges, each validated.
     fn complete_dependencies(
         &self,
         kind: SourceRootKind,
@@ -891,10 +830,6 @@ impl ProjectDatabase {
         Ok(edges)
     }
 
-    /// One edge's admissibility against the edges a root of `kind` already
-    /// has. A stdlib package may name its stdlib siblings (that is how the
-    /// stdlib graph is declared); every other package reaches them through
-    /// the implicit prelude, so for it those names are reserved.
     fn validate_dependency(
         &self,
         kind: SourceRootKind,
@@ -945,13 +880,6 @@ impl ProjectDatabase {
         decoded.map_err(|message| SourceRootError::InvalidInterface { message })
     }
 
-    /// Remove a source root: its files are tombstoned (see
-    /// [`Self::remove_file`]), the root's `files` is emptied, and the root
-    /// itself is parked by path for revival by a later
-    /// [`Self::add_source_root`] at the same path.
-    ///
-    /// Removing a root that is not live is a no-op (and a debug-mode
-    /// assertion failure).
     pub fn remove_source_root(&mut self, root: SourceRoot) {
         let table = self.table();
         let position = table.roots(self).iter().position(|r| *r == root);
@@ -966,7 +894,6 @@ impl ProjectDatabase {
         roots.remove(position);
         table.set_roots(self).to(roots);
 
-        // No live root may keep an edge to a root that is gone.
         let live: Vec<SourceRoot> = self.roots_by_path.values().copied().collect();
         for other in live {
             if other
@@ -995,10 +922,74 @@ impl ProjectDatabase {
         Arc::make_mut(&mut self.removed_root_tombstones).insert(path, root);
     }
 
-    /// All live source roots, in table order (`Stdlib` < `Dependency` <
-    /// `Workspace`).
     pub fn source_roots(&self) -> Vec<SourceRoot> {
         self.table().roots(self).clone()
+    }
+
+    /// A separate database holding the same packages, with the text of each
+    /// file `edit` answers for replaced: for asking what an edit would do.
+    /// (A clone shares its storage with `self`, so it cannot be edited.) Also
+    /// each file's copy. The packages are at made-up directories, so nothing
+    /// here depends on what is on disk by now.
+    pub fn with_edits(
+        &self,
+        edit: impl Fn(SourceFile) -> Option<String>,
+    ) -> (Self, HashMap<SourceFile, SourceFile>) {
+        let mut db = Self::new();
+        let (stdlib, mut roots): (Vec<_>, Vec<_>) = (self.source_roots().into_iter())
+            .partition(|root| root.kind(self) == SourceRootKind::Stdlib);
+        let interfaces: BTreeMap<String, Vec<u8>> = (stdlib.iter())
+            .filter_map(|root| root.self_name(self).zip(root.interface(self).clone()))
+            .map(|(name, interface)| (name.to_string(), interface))
+            .collect();
+        if interfaces.is_empty() {
+            db.ensure_stdlib_sources();
+        } else {
+            db.ensure_precompiled_stdlib(&interfaces);
+        }
+
+        let mut files = HashMap::new();
+        for root in stdlib {
+            let name = root.self_name(self);
+            let mut copies = db.source_roots().into_iter();
+            let copy = copies.find(|copy| copy.self_name(&db) == name);
+            for &file in root.files(self) {
+                let mut copies = copy.iter().flat_map(|copy| copy.files(&db));
+                if let Some(&copy) = copies.find(|copy| copy.path(&db) == file.path(self)) {
+                    files.insert(file, copy);
+                }
+            }
+        }
+
+        // Dependencies first: a package reaches more than any it depends on.
+        roots.sort_by_key(|root| package_dependency_closure(self, *root).len());
+        let mut copies: HashMap<SourceRoot, SourceRoot> = HashMap::new();
+        for root in roots {
+            let directory = PathBuf::from(format!("<copy>/{}", copies.len()));
+            // The stdlib's edges have no copy here: every new root gets them.
+            let edges = root.dependencies(self).iter().filter_map(|edge| {
+                let (name, root) = (edge.name.clone(), *copies.get(&edge.root)?);
+                Some(Dependency { name, root })
+            });
+            let mut spec = SourceRootSpec::new(&directory, root.kind(self))
+                .depending_on(edges.collect())
+                .claiming(root.claim(self));
+            spec.self_name = root.self_name(self);
+            spec.interface.clone_from(root.interface(self));
+            let copy = db
+                .add_source_root(spec)
+                .unwrap_or_else(|error| unreachable!("a live root can be copied: {error}"));
+            db.set_root_exclude_tests(copy, root.exclude_tests(self));
+            for &file in root.files(self) {
+                let text = edit(file).unwrap_or_else(|| file.text(self).clone());
+                let edited = db
+                    .add_or_update_file_in(copy, &directory.join(file.path(self).as_path()), &text)
+                    .unwrap_or_else(|error| unreachable!("a live file can be copied: {error}"));
+                files.insert(file, edited);
+            }
+            copies.insert(root, copy);
+        }
+        (db, files)
     }
 
     /// The first `Workspace` root, if one has been added.
@@ -1015,8 +1006,6 @@ impl ProjectDatabase {
             .find(|root| root.kind(self) == SourceRootKind::Workspace)
     }
 
-    /// The live root whose directory is the longest prefix of `path`'s
-    /// location, if any.
     pub fn source_root_for_path(&self, path: &Path) -> Option<SourceRoot> {
         let path = self.location(path);
         // Every prefix of `path` sorts at or before `path` in `PathBuf`'s
@@ -1033,32 +1022,21 @@ impl ProjectDatabase {
             .map(|(_, root)| *root)
     }
 
-    // ── Files ────────────────────────────────────────────────────────────────
-
-    /// Where `file` is: its path under its root's directory, virtual for a
-    /// file that is not on disk.
     pub fn file_location(&self, file: SourceFile) -> &Path {
         self.file_id_to_path(file.file_id(self))
             .map_or_else(|| file.path(self).as_path(), PathBuf::as_path)
     }
 
-    /// The directory `root`'s files are under: canonical when it is on disk,
-    /// `<builtin>/<package>` for the language's.
     pub fn root_directory(&self, root: SourceRoot) -> &Path {
         self.root_directories
             .get(&root)
             .unwrap_or_else(|| unreachable!("every root this database made has a directory"))
     }
 
-    /// The spelling this database keeps `path` under: see [`locate_under`].
     pub fn location(&self, path: &Path) -> PathBuf {
         locate_under(path, |directory| self.roots_by_path.contains_key(directory))
     }
 
-    /// Where `path` is in `root`, and the location to keep it under, which is
-    /// the one every lookup of `path` finds. A relative `path` that does not
-    /// start with the root's own directory is taken as a path within the
-    /// package. One that is in another package is refused.
     fn place(&self, root: SourceRoot, path: &Path) -> Result<Place, InvalidSourcePath> {
         let directory = self.root_directory(root);
         let location = self.location(path);
@@ -1070,8 +1048,6 @@ impl ProjectDatabase {
         Ok((within, location))
     }
 
-    /// [`Self::place`] for every file, before any of them changes the
-    /// database.
     fn place_all<'a>(
         &self,
         root: SourceRoot,
@@ -1083,21 +1059,11 @@ impl ProjectDatabase {
             .collect()
     }
 
-    /// Mint a fresh `SourceFile` input owned by `root`.
     fn new_file(&mut self, root: SourceRoot, path: SourcePath, text: &str) -> SourceFile {
         let file_id = FileId::new(self.next_file_id.fetch_add(1, Ordering::SeqCst));
         SourceFile::new(self, text.to_owned(), path, file_id, root)
     }
 
-    /// Create, revive, or update the file at a place so that it is owned by
-    /// `root` with content `text`, registering it in the path maps.
-    ///
-    /// Returns the file and whether it is *newly* owned by `root` — in which
-    /// case the caller must append it to `root`'s `files` (callers batch
-    /// that write). A live file whose current owner is a different root is
-    /// moved: removed from the old root's `files` here and re-pointed at
-    /// `root`, so a root added or removed under an existing file never
-    /// leaves the file attributed to the wrong package.
     fn upsert_placed(
         &mut self,
         root: SourceRoot,
@@ -1105,8 +1071,6 @@ impl ProjectDatabase {
         text: &str,
     ) -> (SourceFile, bool) {
         let text = &*normalize_newlines(text);
-        // A served root is its interface alone: consumers read its items from
-        // the interface, so a file under it would be read by nothing.
         debug_assert!(
             root.interface(self).is_none(),
             "a served root has no files: `{}`",
@@ -1137,9 +1101,6 @@ impl ProjectDatabase {
             return (existing, true);
         }
 
-        // Revive the tombstoned input if this path existed before — creating
-        // a fresh input would leak the old one forever. The owning root may
-        // have changed since, so it and the path within it are always re-set.
         let file = match self.removed_file_tombstones.get(&path).copied() {
             Some(file) => {
                 Arc::make_mut(&mut self.removed_file_tombstones).remove(&path);
@@ -1156,8 +1117,6 @@ impl ProjectDatabase {
         (file, true)
     }
 
-    /// Makes `file` an ordinary one. A file keeps its `SourceFile` when other
-    /// code is written to its path.
     fn forget_test_driver(&mut self, file: SourceFile) {
         let root = file.source_root(self);
         if root.test_driver(self) == Some(file) {
@@ -1165,9 +1124,6 @@ impl ProjectDatabase {
         }
     }
 
-    /// Detach `file` from the path maps and park it as a tombstone with empty
-    /// text (releasing the source string and its downstream memos). Does not
-    /// touch the owning root's `files` — callers batch that write.
     fn park_file(&mut self, file: SourceFile) {
         self.forget_test_driver(file);
         let path = self.file_location(file).to_path_buf();
@@ -1245,14 +1201,6 @@ impl ProjectDatabase {
         Ok(())
     }
 
-    /// Replace `root`'s file set: every listed file is added or updated, and
-    /// every file currently in the root that is not listed is tombstoned. One
-    /// `files` write on the root, which holds them in path order.
-    ///
-    /// # Errors
-    ///
-    /// [`InvalidSourcePath`] when a path is not within the package. The root
-    /// is left as it was then.
     pub fn set_root_files<'a, I>(
         &mut self,
         root: SourceRoot,
@@ -1282,12 +1230,6 @@ impl ProjectDatabase {
         Ok(())
     }
 
-    /// Remove a file from the database.
-    ///
-    /// Note: Salsa doesn't support true removal. The input is emptied (so its
-    /// text and per-file memos can be reclaimed), removed from tracking and
-    /// its root's file list, and parked in a tombstone map for reuse if the
-    /// same path is re-added later.
     pub fn remove_file(&mut self, path: &Path) {
         let path = self.location(path);
         let Some(&file) = self.file_map.get(&path) else {
@@ -1304,12 +1246,10 @@ impl ProjectDatabase {
         self.park_file(file);
     }
 
-    /// The files of `root`, in insertion order.
     pub fn root_files(&self, root: SourceRoot) -> Vec<SourceFile> {
         root.files(self).clone()
     }
 
-    /// The files of every `Workspace` root, in table order.
     pub fn workspace_files(&self) -> Vec<SourceFile> {
         self.table()
             .roots(self)
@@ -1319,76 +1259,27 @@ impl ProjectDatabase {
             .collect()
     }
 
-    /// Get a `SourceFile` by its location.
     pub fn get_file(&self, path: &Path) -> Option<SourceFile> {
         self.file_map.get(&self.location(path)).copied()
     }
 
-    /// Get the location of a `FileId`'s file.
     pub fn file_id_to_path(&self, file_id: FileId) -> Option<&PathBuf> {
         self.file_id_to_path.get(&file_id)
     }
 
-    // ── Seeds and mounts ─────────────────────────────────────────────────────
-
-    /// Seed per-file throw facts from a previous compile of identical file
-    /// content; heads are located by
-    /// edge path from the file's own package.
-    ///
-    /// This mutates the always-present `SeededThrowFacts` input (created in
-    /// `new`) through its Salsa setter, so it bumps the revision and correctly
-    /// invalidates any already-computed `file_throw_facts` memo — it is safe to
-    /// call before *or* after queries have run.
-    pub fn set_seeded_throw_facts(
-        &mut self,
-        by_file: HashMap<
-            SourceFile,
-            Vec<baml_type::throw_facts::FunctionThrowFacts<baml_type::PathName>>,
-        >,
-    ) {
-        let seeds = self.seeded_throw_facts.unwrap_or_else(|| {
-            unreachable!("SeededThrowFacts input is created in ProjectDatabase::new")
-        });
-        seeds.set_by_file(self).to(by_file);
+    pub fn set_compiler_flags(&mut self, flags: baml_compiler2_mir::CompilerFlags) {
+        let held = self
+            .compiler_flags
+            .unwrap_or_else(|| unreachable!("the flags are created in ProjectDatabase::new"));
+        held.set_flags(self).to(flags);
     }
 
-    /// Seed the stdlib packages' typed interfaces from a previous compile;
-    /// keys are package names, values are `borsh(PackageInterface)`.
-    ///
-    /// Mutates the always-present `SeededStdlibInterface` input (created in
-    /// `new`) through its Salsa setter, so it bumps the revision and correctly
-    /// invalidates any already-computed `package_interface` memo — it is safe to
-    /// call before *or* after queries have run. Only stdlib package names ever
-    /// appear in the map, so user packages are never seeded and always derive
-    /// their interface honestly.
     pub fn set_seeded_stdlib_interface(&mut self, by_package: BTreeMap<String, Vec<u8>>) {
         let seeds = self.seeded_stdlib_interface.unwrap_or_else(|| {
             unreachable!("SeededStdlibInterface input is created in ProjectDatabase::new")
         });
         seeds.set_by_package(self).to(by_package);
     }
-
-    /// Seed per-function `callable_throws` values from a previous compile of
-    /// identical file content; the inner key is an item-tree `LocalItemId::as_u32`.
-    ///
-    /// Mutates the always-present `SeededCallableThrows` input (created in `new`)
-    /// through its Salsa setter, so it bumps the revision and correctly
-    /// invalidates any already-computed `callable_throws` memo — safe to call
-    /// before *or* after queries have run. Only functions the reuse plan proved
-    /// clean (unchanged body and unchanged transitive throw contributors) ever
-    /// appear, so a dirty or throws-tainted function is never seeded and always
-    /// infers honestly.
-    pub fn set_seeded_callable_throws(
-        &mut self,
-        by_file: HashMap<SourceFile, BTreeMap<u32, baml_type::Ty<baml_type::PathName>>>,
-    ) {
-        let seeds = self.seeded_callable_throws.unwrap_or_else(|| {
-            unreachable!("SeededCallableThrows input is created in ProjectDatabase::new")
-        });
-        seeds.set_by_file(self).to(by_file);
-    }
-
-    // ── Bytecode ─────────────────────────────────────────────────────────────
 
     /// Exclude test/testset blocks from subsequent compilation of `root` and
     /// its source dependencies. This is a tracked semantic-input change, so
@@ -1411,11 +1302,6 @@ impl ProjectDatabase {
         }
     }
 
-    /// Adds the file that runs the tests of `root` ([`SourceRoot::test_driver`]).
-    ///
-    /// # Errors
-    ///
-    /// [`InvalidSourcePath`] when the path is not within the package.
     pub fn add_test_driver(
         &mut self,
         root: SourceRoot,
@@ -1426,54 +1312,23 @@ impl ProjectDatabase {
         root.set_test_driver(self).to(Some(file));
         Ok(file)
     }
-
-    /// The compiled bytecode of `root`'s program — the root and its
-    /// dependency closure, never another workspace root that shares this
-    /// database — after the world's check ([`crate::CheckedWorld`]): an
-    /// error-bearing world is a recoverable
-    /// [`crate::CompileProgramError::WorldHasErrors`], never an attempt at
-    /// codegen, whose runtime-conversion boundary refuses an error-recovery
-    /// type loudly.
-    pub fn get_bytecode(
-        &self,
-        root: SourceRoot,
-    ) -> Result<bex_vm_types::Program, crate::program::CompileProgramError> {
-        crate::program::CheckedWorld::collect(self, root)?
-            .compile(baml_compiler2_emit::OptLevel::Two)
-    }
 }
 
-/// How a stdlib package's contents arrive in the database.
 enum StdlibProvenance {
-    /// The embedded sources.
     Source { files: Vec<(PathBuf, &'static str)> },
-    /// A compiler-built `borsh(PackageInterface)`.
     Interface { bytes: Vec<u8> },
 }
 
-/// One embedded stdlib package as its manifest declares it.
 pub(crate) struct StdlibPackage {
     pub(crate) name: &'static str,
-    /// `[package] prelude = true`: implicitly reachable from every package.
     pub(crate) prelude: bool,
-    /// `[dependencies]`: the edge name and the stdlib package it reaches,
-    /// resolved from the manifest's `path`.
     pub(crate) dependencies: Vec<(Name, &'static str)>,
 }
 
-/// The embedded stdlib's package graph, in dependency order (every package
-/// after the packages it depends on).
 pub(crate) struct StdlibLayout {
     pub(crate) packages: Vec<StdlibPackage>,
 }
 
-/// Parse the embedded stdlib manifests once per process.
-///
-/// # Panics
-///
-/// The stdlib ships with the compiler, so a manifest that does not parse, a
-/// `path` that leaves the stdlib, or a dependency cycle is a build defect,
-/// not a runtime condition: each panics with the offending package.
 pub(crate) fn stdlib_layout() -> &'static StdlibLayout {
     static LAYOUT: std::sync::OnceLock<StdlibLayout> = std::sync::OnceLock::new();
     LAYOUT.get_or_init(|| {
@@ -1579,8 +1434,6 @@ mod tests {
         SourceRootSpec::new(path, SourceRootKind::Dependency).named(Name::new(package))
     }
 
-    /// The compiler writes the language's heads in the order the linker
-    /// places the language's packages in.
     #[test]
     fn the_language_s_written_order_is_its_place_in_a_program() {
         use baml_compiler2_hir::package::{program_order, written_package_order};
@@ -1648,9 +1501,6 @@ mod tests {
         let original_id = original.file_id(&db);
         let baseline = crate::check::collect_compiler2_diagnostics(&db).len();
 
-        // Branch switches and codegen delete and recreate files; each cycle
-        // must revive the tombstoned salsa input instead of minting a new
-        // immortal one.
         for i in 0..3 {
             db.remove_file(path);
             assert!(db.get_file(path).is_none());
@@ -1690,8 +1540,6 @@ mod tests {
         assert_eq!(db.source_roots(), roots_before);
         assert_eq!(db.file_map.len(), file_count);
 
-        // Installed first, the stdlib roots are the lowest ids: the order the
-        // type algebra sorts by (creation) and the table order agree.
         let workspace = db.add_source_root(workspace_spec("/ws")).unwrap();
         assert_eq!(db.source_roots().last().copied(), Some(workspace));
         assert!(
@@ -1700,7 +1548,6 @@ mod tests {
                 .take(roots_before.len())
                 .all(|root| root.kind(&db) == SourceRootKind::Stdlib && *root < workspace)
         );
-        // One stdlib root per builtin package, holding all of its files.
         for name in baml_builtins2::STDLIB_PACKAGE_NAMES {
             let root = db
                 .source_root_for_path(Path::new(&format!("<builtin>/{name}")))
@@ -1713,8 +1560,6 @@ mod tests {
             assert_eq!(db.root_files(root).len(), expected);
         }
         assert_eq!(db.workspace_root(), Some(workspace));
-        // A root created after the stdlib receives the prelude edges at
-        // creation.
         let prelude: Vec<&str> = workspace
             .dependencies(&db)
             .iter()
@@ -1763,9 +1608,7 @@ mod tests {
             ]
         );
         assert!(edges("openai").iter().any(|(name, _)| name == "ai"));
-        // Stdlib roots carry no prelude edges of their own.
         assert!(!edges("log").iter().any(|(name, _)| name == "reflect"));
-        // Dependency order: every package after its dependencies.
         let roots = db.source_roots();
         let index = |root: SourceRoot| roots.iter().position(|r| *r == root).unwrap();
         for root in &roots {
@@ -1775,12 +1618,6 @@ mod tests {
         }
     }
 
-    /// The stdlib must compile with no errors under the dependency graph its
-    /// own manifests declare: a stdlib package that reaches a sibling it does
-    /// not list, or lists a sibling that does not exist, fails here with the
-    /// offending file and message rather than deep inside runtime lowering.
-    /// Warnings count too: stdlib diagnostics surface in every user's
-    /// `baml check`, so one stray warning here is noise for everyone (#5075).
     #[test]
     fn stdlib_compiles_cleanly_under_its_declared_graph() {
         let mut db = ProjectDatabase::new();
@@ -1810,10 +1647,6 @@ mod tests {
         );
     }
 
-    /// Every package the compiler's `"provider/model"` shorthand table names
-    /// must be reachable from every package: a literal `client
-    /// "bedrock/..."` lowers to `aws.BedrockClient.new(...)` in the user's own
-    /// package, and the runtime half is a lambda synthesized there too.
     #[test]
     fn every_shorthand_provider_package_is_in_the_prelude() {
         let mut db = ProjectDatabase::new();
@@ -1832,10 +1665,6 @@ mod tests {
         }
     }
 
-    /// The compiler's package table and the stdlib's own inventory are one
-    /// set: every stdlib package can be named by identity (a desugar may write
-    /// a path into any of them), and nothing is named that the stdlib does not
-    /// ship.
     #[test]
     fn the_language_package_table_is_the_stdlib_inventory() {
         let mut known: Vec<&str> = baml_base::LangPackage::ALL
@@ -1848,8 +1677,6 @@ mod tests {
         assert_eq!(known, shipped);
     }
 
-    /// Every language package is installed by [`ProjectDatabase::ensure_stdlib_sources`],
-    /// so a compiler-written path into any of them resolves.
     #[test]
     fn every_language_package_is_installed_with_the_stdlib() {
         let mut db = ProjectDatabase::new();
@@ -1866,26 +1693,12 @@ mod tests {
 
     #[test]
     fn fixture_paths_with_no_existing_ancestor_stay_as_spelled() {
-        // Test fixtures use absolute unix-spelled paths under a root that
-        // exists on no platform. Their only "existing ancestor" is the bare
-        // filesystem root, which the ancestor walk must not canonicalize:
-        // on Windows that succeeds by resolving to the current drive and
-        // grafts the path onto `\\?\C:\…`, so relative rendering (describe
-        // listings, diagnostics) diverges from every other
-        // platform's snapshot.
         let fixture = Path::new("/no-such-fixture-root/x/file.baml");
         assert_eq!(canonicalize_lossy(fixture).as_os_str(), fixture.as_os_str());
     }
 
     #[test]
     fn virtual_paths_are_stored_byte_for_byte_as_spelled() {
-        // The `<builtin>/` prefix is a wire contract read by string
-        // comparison (the compiler's builtin-syntax gate), so the stored
-        // spelling must keep its forward slashes on every platform. Rebuilding
-        // the path from
-        // components would rejoin with `\` on Windows; the byte-level
-        // assertions here are what a component-wise `Path` comparison would
-        // miss.
         let virtual_path = Path::new("<builtin>/baml/string.baml");
         assert_eq!(
             canonicalize_lossy(virtual_path).as_os_str(),
@@ -1919,14 +1732,10 @@ mod tests {
             db.add_source_root(workspace_spec("/ws")),
             Err(SourceRootError::PathTaken(workspace))
         );
-        // A name is not an identity: two roots may declare one, and both
-        // are live roots.
         let dep = db.add_source_root(dependency_spec("/dep", "dep")).unwrap();
         let dep2 = db.add_source_root(dependency_spec("/dep2", "dep")).unwrap();
         assert_ne!(dep, dep2);
         assert_eq!(dep.self_name(&db), dep2.self_name(&db));
-        // Dependency roots sort before the workspace root; Dynamic roots
-        // (runtime-loaded) sort after it, whatever the insertion order.
         let dynamic = db
             .add_source_root(
                 SourceRootSpec::new("<builtin>/mount", SourceRootKind::Dynamic)
@@ -1935,8 +1744,6 @@ mod tests {
             .unwrap();
         assert_eq!(db.source_roots(), vec![dep, dep2, workspace, dynamic]);
 
-        // Edges: the target must be live, the name unique per root, and the
-        // graph acyclic.
         let edge = |name: &str, root: SourceRoot| Dependency {
             name: Name::new(name),
             root,
@@ -1967,10 +1774,8 @@ mod tests {
                 name: Name::new("gone")
             })
         );
-        // Removing a root strips the edges that reached it.
         assert!(workspace.dependencies(&db).is_empty());
 
-        // A served-from-interface root's bytes must decode.
         assert!(matches!(
             db.add_source_root(
                 SourceRootSpec::new("<mount>/bad", SourceRootKind::Dynamic)
@@ -1992,12 +1797,11 @@ mod tests {
                     types: std::iter::empty().collect(),
                     functions: std::iter::empty().collect(),
                     values: indexmap::IndexMap::default(),
-                    throw_sets:
-                        baml_compiler2_hir_ty::package_interface::FunctionThrowSets::default(),
-                    namespaces: std::collections::BTreeSet::default(),
                     impls: Vec::default(),
                     reexports: indexmap::IndexMap::default(),
                 },
+                inline_mir: baml_bcu::InlineMirSection::default(),
+                quote_files: Vec::new(),
             },
         )
         .unwrap();
@@ -2032,12 +1836,6 @@ mod tests {
             .source_root_for_path(Path::new("<builtin>/baml"))
             .expect("stdlib root");
         let workspace = db.add_source_root(workspace_spec("/ws")).unwrap();
-        // The prelude already reaches `baml`; a declared edge may not reuse
-        // a stdlib name, nor a source-level qualifier. `user` is refused for
-        // a reason that is not a language rule and will not last: the wire
-        // still reads that spelling as the artifact's own package, so an edge
-        // carrying it would fuse a dependency's declarations into the
-        // emitting package. See `baml_parser::names`.
         for name in ["baml", "root", "env", "user"] {
             assert_eq!(
                 db.add_dependency(
@@ -2052,7 +1850,6 @@ mod tests {
                 })
             );
         }
-        // Every non-stdlib root gets the prelude, in stdlib table order.
         let prelude: Vec<&str> = workspace
             .dependencies(&db)
             .iter()
@@ -2067,7 +1864,6 @@ mod tests {
         );
     }
 
-    /// Revived inputs retain their identities and restore fresh-root compilation defaults.
     #[test]
     fn removed_roots_are_revived_and_files_tombstoned() {
         let mut db = ProjectDatabase::new();
@@ -2083,8 +1879,6 @@ mod tests {
         assert!(db.source_root_for_path(path).is_none());
         assert_eq!(file.text(&db), "");
 
-        // Re-adding at the same path revives the root; re-adding the file
-        // revives the file and re-points it at the revived root.
         let revived = db.add_source_root(dependency_spec("/dep", "dep2")).unwrap();
         assert_eq!(revived, dep);
         assert_eq!(
@@ -2162,7 +1956,6 @@ mod tests {
         )
         .unwrap();
         let files = db.root_files(root);
-        // In path order, whatever order they were listed in.
         assert_eq!(files.len(), 2);
         assert_eq!(files[0], b);
         assert_eq!(files[1].path(&db).as_str(), "c.baml");
@@ -2187,15 +1980,12 @@ mod tests {
         let moved = db.add_or_update_file_in(dep, path, "class A {}").unwrap();
         assert_eq!(moved, file);
         assert_eq!(moved.source_root(&db), dep);
-        // Where it is has not changed; where it is in its package has.
         assert_eq!(moved.path(&db).as_str(), "a.baml");
         assert_eq!(db.file_location(moved), path);
         assert!(db.root_files(ws).is_empty());
         assert_eq!(db.root_files(dep), vec![moved]);
     }
 
-    /// A root holds its edges in one order, so declaring the same ones in
-    /// another is no change, and must not invalidate what was computed.
     #[test]
     fn declaring_the_same_dependencies_again_changes_nothing() {
         let mut db = ProjectDatabase::new();
@@ -2231,7 +2021,6 @@ mod tests {
                 "{path}"
             );
         }
-        // One bad path leaves the package as it was.
         let refused = db.add_or_update_files_in(
             root,
             [
@@ -2243,8 +2032,6 @@ mod tests {
         assert!(db.root_files(root).is_empty());
     }
 
-    /// A package is the tree below its root as it is written: what a link
-    /// leads to is not in the file's path.
     #[cfg(unix)]
     #[test]
     fn links_in_a_package_are_files_of_the_package() {
@@ -2289,21 +2076,16 @@ mod tests {
             paths,
             ["again/a.baml", "dep/d.baml", "out/o.baml", "real/a.baml"]
         );
-        // The dependency keeps the file the workspace links to.
         assert_eq!(db.root_files(dep), vec![own]);
         assert_eq!(db.get_file(&at("dep/d.baml")), Some(own));
         assert_ne!(db.get_file(&at("ws/dep/d.baml")), Some(own));
         assert!(db.get_file(&at("ws/out/o.baml")).is_some());
-        // Spelled through the workspace, the file is the workspace's, as any
-        // lookup of that path finds.
         assert!(
             db.add_or_update_file_in(dep, &at("ws/dep/new.baml"), "")
                 .is_err()
         );
     }
 
-    /// A path within the package names the same file as its location, and two
-    /// packages can each have a file of one name.
     #[test]
     fn a_relative_path_is_a_path_within_the_package() {
         let mut db = ProjectDatabase::new();
@@ -2321,7 +2103,6 @@ mod tests {
         assert_eq!(db.get_file(Path::new("/fixture-b/main.baml")), Some(in_b));
     }
 
-    /// A root is one package however its directory is spelled.
     #[cfg(unix)]
     #[test]
     fn a_root_reached_by_a_link_is_the_same_package() {
@@ -2334,7 +2115,6 @@ mod tests {
         let root = db
             .add_source_root(workspace_spec(at("alias").to_str().unwrap()))
             .unwrap();
-        // Neither file exists: an editor's unsaved buffer.
         let file = db
             .add_or_update_file_in(root, &at("alias/a/new.baml"), "")
             .unwrap();
@@ -2342,5 +2122,17 @@ mod tests {
         assert_eq!(db.get_file(&at("real/a/new.baml")), Some(file));
         assert_eq!(db.get_file(&at("alias/a/new.baml")), Some(file));
         assert_eq!(db.source_root_for_path(&at("alias/other.baml")), Some(root));
+    }
+    #[test]
+    fn a_standard_library_that_does_not_decode_is_an_error() {
+        let interfaces: BTreeMap<String, Vec<u8>> = stdlib_layout()
+            .packages
+            .iter()
+            .map(|package| (package.name.to_owned(), b"not an interface".to_vec()))
+            .collect();
+        let error = ProjectDatabase::new()
+            .try_ensure_precompiled_stdlib(&interfaces)
+            .expect_err("the bytes are no interface");
+        assert!(error.contains("cannot install"), "{error}");
     }
 }

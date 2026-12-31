@@ -11,7 +11,6 @@ export const RenderPrompt: React.FC<{
     <div className="space-y-4 h-full">
       {chat.map((p, partIndex) => (
         <div
-          key={partIndex}
           className={`border-l-4 pl-4 ${
             p.role === 'assistant'
               ? 'border-indigo-300'
@@ -21,11 +20,14 @@ export const RenderPrompt: React.FC<{
                   ? 'border-amber-300'
                   : 'border-gray-300'
           }`}
+          // biome-ignore lint/suspicious/noArrayIndexKey: chat messages have no stable ID
+          key={partIndex}
         >
           <div className="text-xs text-muted-foreground mb-2">{p.role}</div>
           <div className="space-y-3">
             {p.parts.map((part, index) => (
               <RenderPart
+                // biome-ignore lint/suspicious/noArrayIndexKey: message parts have no stable ID
                 key={`${partIndex}-${index}`}
                 part={part}
                 testCase={testCase}

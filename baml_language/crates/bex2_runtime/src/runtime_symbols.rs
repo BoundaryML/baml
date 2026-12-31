@@ -17,7 +17,6 @@ use crate::{
     resumable::*,
 };
 
-/// Resolves `symbol` to its live address in the running process.
 pub fn runtime_symbol_address(symbol: RuntimeSymbol) -> usize {
     match symbol {
         RuntimeSymbol::Function(function) => runtime_function_address(function),
@@ -29,6 +28,12 @@ pub fn runtime_symbol_address(symbol: RuntimeSymbol) -> usize {
 fn runtime_function_address(id: RuntimeFunctionId) -> usize {
     let ptr: *const () = match id {
         RuntimeFunctionId::YieldTask => baml_rt_yield as *const (),
+        #[cfg(stackless)]
+        RuntimeFunctionId::StackSuspend => bex2_scheduler::baml_rt_stack_suspend as *const (),
+        #[cfg(not(stackless))]
+        RuntimeFunctionId::StackSuspend => {
+            unreachable!("baml_rt_stack_suspend is only available on stackless targets")
+        }
         RuntimeFunctionId::AwaitSlow => baml_rt_await_slow as *const (),
         RuntimeFunctionId::AwaitAny => baml_rt_await_any as *const (),
         RuntimeFunctionId::Sleep => baml_rt_sleep as *const (),
@@ -151,7 +156,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::Rethrow => baml_rt_rethrow as *const (),
         RuntimeFunctionId::PreserveErrorContext => baml_rt_preserve_error_context as *const (),
         RuntimeFunctionId::Trap => baml_rt_trap as *const (),
-        RuntimeFunctionId::Eprintln => baml_rt_eprintln_start as *const (),
+        RuntimeFunctionId::LogEmit => baml_rt_log_emit_start as *const (),
 
         RuntimeFunctionId::Fmod => baml_rt_fmod as *const (),
 
@@ -294,8 +299,12 @@ mod tests {
             (bex2_scheduler::baml_rt_yield as *const ()).addr()
         );
         for imp in RUNTIME_IMPORTS {
-            #[cfg(stackless)]
-            if matches!(imp.id, RuntimeFunctionId::RtMain) {
+            let other_model = if cfg!(stackless) {
+                RuntimeFunctionId::RtMain
+            } else {
+                RuntimeFunctionId::StackSuspend
+            };
+            if imp.id == other_model {
                 continue;
             }
             assert_ne!(

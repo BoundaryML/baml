@@ -26,7 +26,6 @@ class Server {
     ///
     /// # Parameters
     /// - `addr`: The address to bind. E.g. `"127.0.0.1:8080"` or `"127.0.0.1:0"`.
-    //baml:effects Net
     //rust:async
     rust "std_http" function bind(addr: string) -> Server throws root.errors.Io
 
@@ -112,11 +111,6 @@ class Server {
         )
     }
 
-    /// (internal) `tls_keys` is null for a plaintext server; `allow_tls1_2`
-    /// and `tls_handshake_timeout_nanos` apply only with it. `run_websocket`
-    /// runs each `WsAccept` a `websocket` handler returns, on the connection
-    /// the server upgraded for it.
-    //baml:effects Net
     //rust:async
     rust "std_http" function _serve(
         state: _ServerState,
@@ -166,11 +160,6 @@ class Server {
 /// ```
 type WsAccept = (socket: root.ws.WebSocket) -> void throws never;
 
-/// (internal) Runs `accept` with the `baml.ws.WebSocket` of `conn`.
-///
-/// `serve` calls it for each upgrade a `websocket` handler accepts. The
-/// socket is made by `baml.ws`, which owns its type, from the connection the
-/// server upgraded.
 function _run_websocket(conn: _Upgraded, accept: WsAccept) -> void throws never {
     accept(root.ws._accept_upgraded(conn))
 }
@@ -220,8 +209,6 @@ class TlsConfig {
         allow_tls1_2: bool = true,
         handshake_timeout: root.time.Duration = root.time.Duration.from_seconds(10n),
     ) -> TlsConfig throws root.errors.Io {
-        // async rust functions don't fill omitted default args, so this
-        // wrapper resolves the defaults and forwards to `_new`.
         TlsConfig._new(
             cert_pem,
             key_pem,
@@ -230,7 +217,6 @@ class TlsConfig {
         )
     }
 
-    //baml:effects Net
     //rust:async
     rust "std_http" function _new(
         cert_pem: uint8array,
@@ -240,12 +226,8 @@ class TlsConfig {
     ) -> TlsConfig throws root.errors.Io
 }
 
-/// (internal) A `Server`'s bound listener, held between serves.
 rust "std_http" class _ServerState {}
 
-/// (internal) A `TlsConfig`'s parsed certificate chain and private key.
 rust "std_http" class _TlsKeys {}
 
-/// (internal) A connection `serve` upgraded to WebSocket, on its way to
-/// `baml.ws`, which makes it a `baml.ws.WebSocket`.
 rust "std_http" class _Upgraded {}

@@ -1,24 +1,3 @@
-//! Rendering: the one place IDE output turns types and signatures into
-//! strings.
-//!
-//! Three layers, one policy:
-//!
-//! - **Resolved types** ([`display_ty_for_file`], [`display_ty_canonical_for_file`],
-//!   [`Reader::display_ty`]): render a [`Ty`] via [`TyRenderStrategy`], so the
-//!   structural walk lives once in `baml_type` and this module only supplies
-//!   naming policy (shortest unambiguous spelling for the file's
-//!   package/namespace, `callback` for synthetic effect params, the
-//!   streaming-only `(evolving)` annotation hidden).
-//! - **Unresolved types** ([`display_type_ref`]): the brief source-level form
-//!   of a firewall type reference (last path segment only, generics
-//!   dropped). Features render unresolved types from firewall item data
-//!   only — never from AST `TypeExpr`s — so the spelling cannot fork between
-//!   consumers.
-//! - **Signatures** ([`FnSigParts`]): one layout engine for every function
-//!   signature the IDE prints (hover, describe, completion details). Callers
-//!   choose the *content* — which type source fills each slot — and a
-//!   [`SigStyle`]; the layout itself is written once.
-
 use baml_base::{LangRoots, Name, SourceFile, SourceRoot};
 use baml_compiler2_hir::{
     item_data::{FunctionData, GenericParamData},
@@ -27,8 +6,6 @@ use baml_compiler2_hir::{
 };
 use baml_compiler2_hir_ty::render::Viewpoint;
 use baml_type::{DeclName, Ty, TyRenderStrategy, TypeName, user_facing::humanize_type_string};
-
-// ── Package labels ────────────────────────────────────────────────────────────
 
 /// A package's display label for listings, exports, and generated SDKs, as
 /// seen from `viewer` — the package the reader is in: the package whose
@@ -64,9 +41,6 @@ pub fn package_address(
     }
 }
 
-/// A compile-time head with its package always spelled under
-/// [`package_label`] ([`Viewpoint::labelled_head`]), for the export, whose
-/// ids name every package. Never an identity.
 pub fn labelled_head(
     db: &dyn baml_compiler2_hir::Db,
     viewer: SourceRoot,
@@ -74,8 +48,6 @@ pub fn labelled_head(
 ) -> TypeName {
     Viewpoint::user_facing(db, viewer).labelled_head(decl)
 }
-
-// ── Readers ──────────────────────────────────────────────────────────────────
 
 /// Who is reading an IDE answer, and the one viewpoint every path in that
 /// answer is spelled from: a file (hover — paths as source in that file
@@ -90,7 +62,6 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// A reader at `file`: a hover's.
     pub fn of_file(db: &'a dyn baml_compiler2_hir::Db, file: SourceFile) -> Self {
         Self {
             db,
@@ -99,7 +70,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// A reader addressing `viewer`'s package as a whole: `baml describe`'s.
     pub fn of_package(db: &'a dyn baml_compiler2_hir::Db, viewer: SourceRoot) -> Self {
         Self {
             db,
@@ -108,13 +78,10 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The reader's package.
     pub fn viewer(&self) -> SourceRoot {
         self.viewer
     }
 
-    /// `ty` as the reader writes it, declarations spelled in full
-    /// (`baml.String`): the form of a diagnostic or a type line.
     pub fn display_ty(&self, ty: &Ty) -> String {
         ty.render_with(&IdeTyRender {
             viewpoint: &self.viewpoint,
@@ -122,9 +89,6 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// `ty` in the paste-back spelling: builtin companion classes as their
-    /// alias (`string`, `image`, `json`), every other declaration as the
-    /// reader writes it. The form of a describe row, a signature, an owner.
     pub fn display_addressable_ty(&self, ty: &Ty) -> String {
         ty.render_with(&IdeTyRender {
             viewpoint: &self.viewpoint,
@@ -132,8 +96,6 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// A declaration in the paste-back spelling ([`Self::display_addressable_ty`]
-    /// for a head).
     pub fn addressable_path(&self, qtn: &DeclName) -> String {
         IdeTyRender {
             viewpoint: &self.viewpoint,
@@ -142,8 +104,6 @@ impl<'a> Reader<'a> {
         .path(qtn)
     }
 }
-
-// ── Resolved-type rendering ───────────────────────────────────────────────────
 
 /// The IDE's naming policy over a [`Viewpoint`]: the viewpoint spells every
 /// declaration — bare in the viewing namespace, `root.`-qualified elsewhere
@@ -156,8 +116,6 @@ impl<'a> Reader<'a> {
 /// [`TyRenderStrategy`] so the structural walk lives once in `baml_type`.
 struct IdeTyRender<'v, 'a> {
     viewpoint: &'v Viewpoint<'a>,
-    /// Collapse builtin companion classes to their alias through these
-    /// language roots; `None` keeps the declaration spelling.
     collapse_aliases: Option<LangRoots>,
 }
 
@@ -186,12 +144,6 @@ impl TyRenderStrategy<DeclName> for IdeTyRender<'_, '_> {
     }
 }
 
-/// The canonical path of a declaration: every package spelled as the
-/// program spells it, nothing elided.
-pub fn canonical_path(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> String {
-    Viewpoint::canonical(db).path(qtn)
-}
-
 /// The addressable spelling of a declaration as `viewer`'s root namespace
 /// writes it: the shortest form that pastes back into `baml describe`, which
 /// resolves from there — a builtin companion's lowercase alias (`string`);
@@ -208,11 +160,6 @@ pub fn addressable_path(
     Reader::of_package(db, viewer).addressable_path(qtn)
 }
 
-/// The addressable spelling of a declaration as source in `file` writes it
-/// ([`addressable_path`] from the file's namespace): bare for a declaration
-/// of that namespace, `root.<ns>.<Name>` elsewhere in its package, the
-/// file's package's edge name for any other. The hover form for an owner
-/// line, which the reader pastes back from where the cursor is.
 pub fn addressable_path_for_file(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -225,8 +172,6 @@ pub fn addressable_path_for_file(
     .path(qtn)
 }
 
-/// Render `ty` in `file`'s package/namespace context — the hover/completion
-/// form: what source in that file writes.
 pub fn display_ty_for_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile, ty: &Ty) -> String {
     ty.render_with(&IdeTyRender {
         viewpoint: &Viewpoint::for_file(db, file),
@@ -264,23 +209,6 @@ pub fn display_ty_canonical_for_file(
     })
 }
 
-/// Render `ty` for an owner line where no reader is looking (a symbol
-/// listing): full canonical paths, with builtin companion classes collapsed
-/// to their reader-facing alias (`baml.String` → `string`). Combined with
-/// `class_self_ty`'s builtin bridging this spells a method's container the
-/// way the reader writes the receiver: `T[]`, `map<K, V>`, `string`,
-/// `user.util.Widget<T>`.
-pub fn display_owner_ty(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> String {
-    ty.render_with(&IdeTyRender {
-        viewpoint: &Viewpoint::canonical(db),
-        collapse_aliases: Some(lang_roots(db)),
-    })
-}
-
-/// Render `ty` for a `baml describe` row read from `viewer`: every named type
-/// in the paste-back spelling of [`addressable_path`] (`string`, `Foo`,
-/// `root.ns.Foo`, `baml.json.JsonObject`), so a type a row names can be fed
-/// straight back into `baml describe`.
 pub fn display_addressable_ty(
     db: &dyn baml_compiler2_hir::Db,
     viewer: SourceRoot,
@@ -288,8 +216,6 @@ pub fn display_addressable_ty(
 ) -> String {
     Reader::of_package(db, viewer).display_addressable_ty(ty)
 }
-
-// ── Unresolved-type rendering (firewall type refs) ────────────────────────────
 
 fn type_ref_needs_postfix_parens(store: &TypeRefStore, id: TypeRefId) -> bool {
     use baml_compiler2_hir::type_ref::TypeRefKind;
@@ -332,7 +258,6 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
             .last()
             .map(|n| n.as_str().to_string())
             .unwrap_or_else(|| "unknown".to_string()),
-        // A projection has no brief form — render it fully.
         K::AssociatedTypeProjection { .. } => store.display(id).to_string(),
         K::Int => "int".to_string(),
         K::Bigint => "bigint".to_string(),
@@ -398,15 +323,9 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
     humanize_type_string(&rendered)
 }
 
-/// Which spelling of a firewall type reference fills a [`SigSlot::Syntax`]
-/// slot at render time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TypeForm {
-    /// Brief source-level form via [`display_type_ref`] (last path segment,
-    /// generics dropped) — completion details, describe fallbacks.
     Brief,
-    /// Full `Display` form via `TypeRefStore::display` (whole path + generic
-    /// args) — hover signatures.
     #[default]
     Full,
 }
@@ -420,16 +339,8 @@ impl TypeForm {
     }
 }
 
-// ── Signature layout ──────────────────────────────────────────────────────────
-
-/// The rendering of a slot whose *mandatory* annotation is absent mid-edit:
-/// the compiler's own spelling for the error type, so hover and completions
-/// read the same as a diagnosed `Ty::Error`.
 pub const MISSING_RETURN: &str = "!error";
 
-/// The rendering of a slot whose contract is legitimately inferred but not
-/// resolved from the data at hand: the language's own inference-hole
-/// spelling (`_`, as in `throws AppError | _`).
 pub const PENDING_INFERENCE: &str = "_";
 
 /// One type slot of a signature, kept *typed* until [`FnSigParts::render`]:
@@ -437,8 +348,6 @@ pub const PENDING_INFERENCE: &str = "_";
 /// one place and machine consumers can reach the types themselves.
 #[derive(Clone)]
 pub enum SigSlot<'db> {
-    /// A resolved semantic type (interface exports, inference). Rendered
-    /// with the file-context strategy — shortest unambiguous naming.
     Resolved(&'db Ty),
     /// The declaration's own syntax (firewall type reference), for slots
     /// with no resolved type at hand — and the only form that preserves the
@@ -454,9 +363,6 @@ pub enum SigSlot<'db> {
     /// [`PENDING_INFERENCE`]. Never invent a contract the compiler did not
     /// check.
     Inferred,
-    /// A resolved semantic type the caller owns (a by-value query result
-    /// such as `callable_throws`); rendered exactly like
-    /// [`SigSlot::Resolved`].
     ResolvedOwned(Ty),
 }
 
@@ -484,27 +390,18 @@ impl SigSlot<'_> {
     }
 }
 
-/// One parameter of a signature.
 pub struct SigParam<'db> {
     pub name: String,
-    /// Render with the `?` optional marker (default-valued parameter,
-    /// [BEP-033]).
-    ///
-    /// [BEP-033]: https://beps.boundaryml.com/beps/33
     pub optional: bool,
     /// `None` renders the bare name — the `self` receiver, as written.
     pub ty: Option<SigSlot<'db>>,
 }
 
-/// The content of a function signature, slots still typed. Constructors
-/// fill the slots from firewall item data; features holding resolved types
-/// (describe, hover) overwrite individual slots with [`SigSlot::Resolved`].
 pub struct FnSigParts<'db> {
+    pub is_inline: bool,
     pub name: String,
-    /// Rendered generic parameter list; empty renders no `<…>` brackets.
     pub generics: Vec<String>,
     pub params: Vec<SigParam<'db>>,
-    /// Always rendered — see [`SigSlot`] for the absent-annotation arms.
     pub ret: SigSlot<'db>,
     /// Always rendered — an explicit ` throws never` when that is the
     /// resolved contract; [`SigSlot::Inferred`] when the source omitted the
@@ -512,30 +409,18 @@ pub struct FnSigParts<'db> {
     pub throws: SigSlot<'db>,
 }
 
-/// Layout options for [`FnSigParts::render`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SigStyle {
-    /// `function name<G>(…) …` when set; the bare `(…) -> …` form otherwise
-    /// (completion details).
     pub keyword_and_name: bool,
-    /// Drop a leading `self` receiver entirely — instance completions, where
-    /// the receiver is already spelled in source (`img.base64()`).
     pub hide_self_receiver: bool,
-    /// Spelling for [`SigSlot::Syntax`] slots.
     pub type_form: TypeForm,
-    /// Collapse builtin companion classes to their lowercase alias in
-    /// [`SigSlot::Resolved`] slots ([`display_ty_canonical_for_file`]) —
-    /// describe and hover opt in.
     pub canonical_resolved: bool,
 }
 
 impl<'db> FnSigParts<'db> {
-    /// Signature parts for a function's firewall data. A missing return
-    /// annotation is an error ([`SigSlot::Missing`]); a missing `throws`
-    /// clause means the contract is inferred from the body, which this
-    /// unresolved data cannot see ([`SigSlot::Inferred`]).
     pub fn of_function_data(data: &'db FunctionData) -> FnSigParts<'db> {
         FnSigParts {
+            is_inline: data.is_inline,
             name: data.name.as_str().to_string(),
             generics: render_generic_params(&data.generic_params, &data.type_refs),
             params: data
@@ -569,6 +454,7 @@ impl<'db> FnSigParts<'db> {
         exported: &'db baml_compiler2_hir_ty::package_interface::ExportedFunction,
     ) -> FnSigParts<'db> {
         FnSigParts {
+            is_inline: exported.inline.is_some(),
             name: exported.name.as_str().to_string(),
             generics: exported
                 .generic_params
@@ -596,9 +482,6 @@ impl<'db> FnSigParts<'db> {
         }
     }
 
-    /// Render with the shared layout: `function name<G>(p: T, q?: U) -> R
-    /// throws E`, or the bare `(p: T) -> R throws E` form per `style`.
-    /// `file` anchors context-aware naming for [`SigSlot::Resolved`] slots.
     pub fn render(
         &self,
         db: &dyn baml_compiler2_hir::Db,
@@ -608,11 +491,6 @@ impl<'db> FnSigParts<'db> {
         self.render_with(style, |slot| slot.render(db, file, style))
     }
 
-    /// [`Self::render`] for a signature READ from `viewer`'s package rather
-    /// than from the file defining it — a served package's row, or a source
-    /// item of another package or namespace shown in a hover or `describe`:
-    /// every resolved slot spelled from the viewer's package
-    /// ([`display_addressable_ty`] / [`display_ty_for_viewer`] per `style`).
     pub fn render_for_viewer(
         &self,
         db: &dyn baml_compiler2_hir::Db,
@@ -622,9 +500,6 @@ impl<'db> FnSigParts<'db> {
         self.render_for(&Reader::of_package(db, viewer), style)
     }
 
-    /// [`Self::render`] for `reader`: every resolved slot spelled as the
-    /// reader writes it ([`Reader::display_addressable_ty`] /
-    /// [`Reader::display_ty`] per `style`).
     pub fn render_for(&self, reader: &Reader<'_>, style: SigStyle) -> String {
         let display = |ty: &Ty| {
             if style.canonical_resolved {
@@ -673,14 +548,17 @@ impl<'db> FnSigParts<'db> {
             } else {
                 format!("<{}>", self.generics.join(", "))
             };
-            format!("function {}{generics}({params}){ret}{throws}", self.name)
+            let inline_prefix = if self.is_inline { "inline " } else { "" };
+            format!(
+                "{inline_prefix}function {}{generics}({params}){ret}{throws}",
+                self.name
+            )
         } else {
             format!("({params}){ret}{throws}")
         }
     }
 }
 
-/// Rendered generic parameter declarations (`T`, `T extends Bound & Other`).
 pub fn render_generic_params(params: &[GenericParamData], store: &TypeRefStore) -> Vec<String> {
     params
         .iter()
@@ -691,8 +569,6 @@ pub fn render_generic_params(params: &[GenericParamData], store: &TypeRefStore) 
         .collect()
 }
 
-/// A parameter's declared bounds rendered as source (`A & B`), or `None`
-/// when it is unbounded.
 pub fn render_generic_bounds(param: &GenericParamData, store: &TypeRefStore) -> Option<String> {
     if param.bounds.is_empty() {
         return None;

@@ -43,7 +43,6 @@ test "an interface pattern over a union reads a linked field" {
 function ipa_bound<T extends IpaSrc<int>>(x: T) -> int {
     match (x) {
         IpaSrc { value } => value,
-        _ => 0,
     }
 }
 
@@ -92,7 +91,6 @@ test "an interface pattern's written pin types the field" {
 function ipa_adopted_pin(x: IpaIntBox | IpaOtherIntBox) -> int {
     match (x) {
         IpaBox { value } => value + 1,
-        _ => 0,
     }
 }
 
@@ -139,4 +137,17 @@ function ipa_catch_arm(fail: bool) -> string {
 test "an interface pattern in a catch arm adopts from the errors that reach it" {
     assert.equal(ipa_catch_arm(true), "src 1");
     assert.equal(ipa_catch_arm(false), "x")
+}
+
+function ipa_first_int(x: IpaSrc<int>[] | IpaInt[]) -> int {
+    match (x) {
+        [IpaInt { value }] => value,
+        _ => 0,
+    }
+}
+
+test "a class sub-pattern claims the lists of an interface it implements" {
+    let sources: IpaSrc<int>[] = [IpaInt { value: 3 }];
+    assert.equal(ipa_first_int(sources), 3);
+    assert.equal(ipa_first_int([IpaInt { value: 4 }]), 4)
 }

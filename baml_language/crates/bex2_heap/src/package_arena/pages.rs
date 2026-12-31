@@ -1,7 +1,3 @@
-//! The pages a [`bex2_heap_types::PackageArena`] is: mapped from the
-//! operating system as zero-filled read/write pages, given per-section access
-//! once the arena is built, and unmapped when the arena is released.
-
 use std::{
     alloc::{Layout, handle_alloc_error},
     io,
@@ -10,12 +6,9 @@ use std::{
 
 use crate::space::os_page_size;
 
-/// The access a section of a finished arena is left with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Protection {
-    /// Readable only.
     Read,
-    /// Readable and executable, not writable.
     ReadExecute,
 }
 
@@ -117,7 +110,6 @@ mod imp {
                 0,
             )
         };
-        // `MAP_FAILED` is all ones.
         if base.addr() == usize::MAX {
             return None;
         }
@@ -183,7 +175,6 @@ mod imp {
     )]
     pub(super) unsafe fn flush_instruction_cache(addr: NonNull<u8>, len: usize) -> io::Result<()> {
         unsafe extern "C" {
-            // Provided by the compiler's run-time support library.
             fn __clear_cache(start: *mut c_void, end: *mut c_void);
         }
         let start = addr.as_ptr().cast::<c_void>();

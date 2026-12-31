@@ -1,13 +1,13 @@
 
 class TupleHolder {
-  pair (int, string)
-  nested ((int, string), bool)
-  maybe (int, string?)?
-  pairs (string, int)[]
+  pair: (int, string)
+  nested: ((int, string), bool)
+  maybe: (int, string?)?
+  pairs: (string, int)[]
 }
 
 class TupleBox<T> {
-  value T
+  value: T
 }
 
 function round_trip_pair(t: (int, string)) -> (int, string) {

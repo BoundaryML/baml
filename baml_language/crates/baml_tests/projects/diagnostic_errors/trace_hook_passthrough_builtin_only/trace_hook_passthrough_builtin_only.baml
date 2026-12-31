@@ -20,3 +20,8 @@ implements OutOfBodyShape for OutOfBodySquare {
     //baml:trace_passthrough
     function area(self) -> int { self.side }
 }
+
+interface Traced {
+    //baml:trace_passthrough
+    function run(self) -> int throws never { 1 }
+}

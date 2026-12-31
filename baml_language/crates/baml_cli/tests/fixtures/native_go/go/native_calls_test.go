@@ -22,7 +22,7 @@ import (
 
 	baml_sdk "baml.local/sdk/baml_sdk"
 	"baml.local/sdk/baml_sdk/baml"
-	baml_go "github.com/boundaryml/baml-go"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 func bamlError(t *testing.T, err error) *baml_go.BamlError {
@@ -85,17 +85,17 @@ func TestCallbackStructuredValues(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(xs, []int64{1, 2, 9}) {
 		t.Fatalf("ApplyList = %v, %v", xs, err)
 	}
-	u, err := baml_sdk.ApplyUnion(ctx, func(_ context.Context, x int64) baml_sdk.StringOrInt {
+	u, err := baml_sdk.ApplyUnion(ctx, func(_ context.Context, x int64) baml_sdk.IntOrString {
 		if x > 0 {
-			return baml_sdk.NewStringOrIntFromString("positive")
+			return baml_sdk.NewIntOrStringFromString("positive")
 		}
-		return baml_sdk.NewStringOrIntFromInt(x)
+		return baml_sdk.NewIntOrStringFromInt(x)
 	}, 5)
 	if s, ok := u.AsString(); err != nil || !ok || s != "positive" {
 		t.Fatalf("ApplyUnion(5) = %#v, %v", u, err)
 	}
-	u, err = baml_sdk.ApplyUnion(ctx, func(_ context.Context, x int64) baml_sdk.StringOrInt {
-		return baml_sdk.NewStringOrIntFromInt(x)
+	u, err = baml_sdk.ApplyUnion(ctx, func(_ context.Context, x int64) baml_sdk.IntOrString {
+		return baml_sdk.NewIntOrStringFromInt(x)
 	}, -3)
 	if i, ok := u.AsInt(); err != nil || !ok || i != -3 {
 		t.Fatalf("ApplyUnion(-3) = %#v, %v", u, err)
@@ -499,11 +499,11 @@ func TestMethods(t *testing.T) {
 func TestUnionsOfTwoListsNameTheirMember(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		value baml_sdk.StringListOrIntList
+		value baml_sdk.IntListOrStringList
 		kind  string
 	}{
-		{baml_sdk.NewStringListOrIntListFromIntList([]int64{1, 2}), "ints"},
-		{baml_sdk.NewStringListOrIntListFromStringList([]string{"a"}), "strings"},
+		{baml_sdk.NewIntListOrStringListFromIntList([]int64{1, 2}), "ints"},
+		{baml_sdk.NewIntListOrStringListFromStringList([]string{"a"}), "strings"},
 	} {
 		kind, err := baml_sdk.ListKind(ctx, tc.value)
 		if err != nil || kind != tc.kind {
@@ -514,10 +514,10 @@ func TestUnionsOfTwoListsNameTheirMember(t *testing.T) {
 	// member it was sent as. (Which arm BAML's own match takes for an empty
 	// list is the compiled code's business: today it takes the first.)
 	for _, tc := range []struct {
-		value baml_sdk.StringListOrIntList
+		value baml_sdk.IntListOrStringList
 	}{
-		{baml_sdk.NewStringListOrIntListFromIntList([]int64{})},
-		{baml_sdk.NewStringListOrIntListFromStringList([]string{})},
+		{baml_sdk.NewIntListOrStringListFromIntList([]int64{})},
+		{baml_sdk.NewIntListOrStringListFromStringList([]string{})},
 	} {
 		if _, err := baml_sdk.ListKind(ctx, tc.value); err != nil {
 			t.Fatalf("ListKind(%#v): %v", tc.value, err)
@@ -527,16 +527,16 @@ func TestUnionsOfTwoListsNameTheirMember(t *testing.T) {
 			t.Fatalf("PickLists(%#v) = %#v, %v", tc.value, back, err)
 		}
 	}
-	got, err := baml_sdk.PickLists(ctx, baml_sdk.NewStringListOrIntListFromStringList([]string{"x"}))
+	got, err := baml_sdk.PickLists(ctx, baml_sdk.NewIntListOrStringListFromStringList([]string{"x"}))
 	if s, ok := got.AsStringList(); err != nil || !ok || !reflect.DeepEqual(s, []string{"x"}) {
 		t.Fatalf("PickLists = %#v, %v", got, err)
 	}
 	for _, tc := range []struct {
-		value baml_sdk.StringToStringMapOrStringToIntMap
+		value baml_sdk.StringToIntMapOrStringToStringMap
 		kind  string
 	}{
-		{baml_sdk.NewStringToStringMapOrStringToIntMapFromStringToIntMap(map[string]int64{"a": 1}), "ints"},
-		{baml_sdk.NewStringToStringMapOrStringToIntMapFromStringToStringMap(map[string]string{"a": "b"}), "strings"},
+		{baml_sdk.NewStringToIntMapOrStringToStringMapFromStringToIntMap(map[string]int64{"a": 1}), "ints"},
+		{baml_sdk.NewStringToIntMapOrStringToStringMapFromStringToStringMap(map[string]string{"a": "b"}), "strings"},
 	} {
 		kind, err := baml_sdk.MapKind(ctx, tc.value)
 		if err != nil || kind != tc.kind {
@@ -591,9 +591,10 @@ func TestDeadlines(t *testing.T) {
 		t.Fatalf("WithOptions timeout = %#v", failure)
 	}
 	// A call that only computes past a WithOptions timeout returns its
-	// value, as today.
-	n, err := baml_sdk.Spin(context.Background(), 30_000_000, baml_sdk.WithOptions(baml_sdk.BamlOptions{Timeout: time.Millisecond}))
-	if err != nil || n != 30_000_000 {
+	// value, as today. The timeout leaves a busy machine time to start the
+	// call: one that ends before the call starts cancels it.
+	n, err := baml_sdk.Spin(context.Background(), 300_000_000, baml_sdk.WithOptions(baml_sdk.BamlOptions{Timeout: 50 * time.Millisecond}))
+	if err != nil || n != 300_000_000 {
 		t.Fatalf("Spin past a WithOptions timeout = %d, %v", n, err)
 	}
 	// A context deadline or cancel ends the wait for a call that only
@@ -653,12 +654,12 @@ func TestContractViolationsArePanics(t *testing.T) {
 // end.
 func TestUnionsOfTwoListsInsideFunctionTypes(t *testing.T) {
 	ctx := context.Background()
-	for _, value := range []baml_sdk.StringListOrIntList{
-		baml_sdk.NewStringListOrIntListFromStringList([]string{}),
-		baml_sdk.NewStringListOrIntListFromIntList([]int64{}),
-		baml_sdk.NewStringListOrIntListFromIntList([]int64{1, 2}),
+	for _, value := range []baml_sdk.IntListOrStringList{
+		baml_sdk.NewIntListOrStringListFromStringList([]string{}),
+		baml_sdk.NewIntListOrStringListFromIntList([]int64{}),
+		baml_sdk.NewIntListOrStringListFromIntList([]int64{1, 2}),
 	} {
-		n, err := baml_sdk.ListsFromCallback(ctx, func(context.Context, int64) baml_sdk.StringListOrIntList { return value }, 1)
+		n, err := baml_sdk.ListsFromCallback(ctx, func(context.Context, int64) baml_sdk.IntListOrStringList { return value }, 1)
 		if err != nil {
 			t.Fatalf("ListsFromCallback(%#v) = %d, %v", value, n, err)
 		}
@@ -667,10 +668,10 @@ func TestUnionsOfTwoListsInsideFunctionTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := reader.Call(ctx, baml_sdk.NewStringListOrIntListFromStringList([]string{"a"})); got != 101 {
+	if got := reader.Call(ctx, baml_sdk.NewIntListOrStringListFromStringList([]string{"a"})); got != 101 {
 		t.Fatalf("lists reader = %d", got)
 	}
-	reader.Call(ctx, baml_sdk.NewStringListOrIntListFromIntList([]int64{}))
+	reader.Call(ctx, baml_sdk.NewIntListOrStringListFromIntList([]int64{}))
 }
 
 // Empty containers the library sends under two list or two map members (a
@@ -678,24 +679,24 @@ func TestUnionsOfTwoListsInsideFunctionTypes(t *testing.T) {
 // are.
 func TestEmptyContainersReachTheHostAsTheirMember(t *testing.T) {
 	ctx := context.Background()
-	for which, want := range []baml_sdk.StringListOrIntListKind{
-		baml_sdk.NewStringListOrIntListFromStringList(nil).Kind(),
-		baml_sdk.NewStringListOrIntListFromIntList(nil).Kind(),
+	for which, want := range []baml_sdk.IntListOrStringListKind{
+		baml_sdk.NewIntListOrStringListFromStringList(nil).Kind(),
+		baml_sdk.NewIntListOrStringListFromIntList(nil).Kind(),
 	} {
-		var got baml_sdk.StringListOrIntListKind
-		if _, err := baml_sdk.ListsToCallback(ctx, func(_ context.Context, xs baml_sdk.StringListOrIntList) int64 {
+		var got baml_sdk.IntListOrStringListKind
+		if _, err := baml_sdk.ListsToCallback(ctx, func(_ context.Context, xs baml_sdk.IntListOrStringList) int64 {
 			got = xs.Kind()
 			return 0
 		}, int64(which)); err != nil || got != want {
 			t.Fatalf("lists to callback %d: %q, %v; want %q", which, got, err, want)
 		}
 	}
-	for which, want := range []baml_sdk.StringToStringMapOrStringToIntMapKind{
-		baml_sdk.NewStringToStringMapOrStringToIntMapFromStringToIntMap(nil).Kind(),
-		baml_sdk.NewStringToStringMapOrStringToIntMapFromStringToStringMap(nil).Kind(),
+	for which, want := range []baml_sdk.StringToIntMapOrStringToStringMapKind{
+		baml_sdk.NewStringToIntMapOrStringToStringMapFromStringToIntMap(nil).Kind(),
+		baml_sdk.NewStringToIntMapOrStringToStringMapFromStringToStringMap(nil).Kind(),
 	} {
-		var got baml_sdk.StringToStringMapOrStringToIntMapKind
-		if _, err := baml_sdk.MapsToCallback(ctx, func(_ context.Context, m baml_sdk.StringToStringMapOrStringToIntMap) int64 {
+		var got baml_sdk.StringToIntMapOrStringToStringMapKind
+		if _, err := baml_sdk.MapsToCallback(ctx, func(_ context.Context, m baml_sdk.StringToIntMapOrStringToStringMap) int64 {
 			got = m.Kind()
 			return 0
 		}, int64(which)); err != nil || got != want {
@@ -706,10 +707,10 @@ func TestEmptyContainersReachTheHostAsTheirMember(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := maker.Call(ctx, 0); got.Kind() != baml_sdk.NewStringListOrIntListFromStringList(nil).Kind() {
+	if got := maker.Call(ctx, 0); got.Kind() != baml_sdk.NewIntListOrStringListFromStringList(nil).Kind() {
 		t.Fatalf("lists maker(0) = %#v", got)
 	}
-	if got := maker.Call(ctx, 1); got.Kind() != baml_sdk.NewStringListOrIntListFromIntList(nil).Kind() {
+	if got := maker.Call(ctx, 1); got.Kind() != baml_sdk.NewIntListOrStringListFromIntList(nil).Kind() {
 		t.Fatalf("lists maker(1) = %#v", got)
 	}
 }

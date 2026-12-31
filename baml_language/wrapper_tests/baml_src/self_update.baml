@@ -1,5 +1,3 @@
-// Self-update operates on fixture copies of candidate executables.
-
 testset "wrapper self update" {
     let candidate = root.harness.Candidate.from_environment();
 
@@ -198,8 +196,6 @@ testset "wrapper self update" {
                     self_update: true,
                 };
                 fixture.wrapper_archive(mode = "valid");
-                // Block staging in the executable's parent without depending on
-                // implementation-specific temporary filenames.
                 fixture.chmod(".", "555");
                 defer { fixture.chmod(".", "755"); }
                 let state = fixture.read(CHANNEL_STATE_FILE);
@@ -236,7 +232,6 @@ testset "wrapper self update" {
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
             fixture.env["CI"] = "true";
             fixture.seed_telemetry();
-            // Keep delivery active beyond the updater's five-second deadline.
             for (let batch in [1, 2, 3, 4, 5, 6]) {
                 fixture.seed_queue(`sealed_before_update_${batch}.jsonl`);
             }

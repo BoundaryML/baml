@@ -28,14 +28,13 @@ func newPool(f func() any) *sync.Pool { return &sync.Pool{New: f} }
 
 type hostVal struct {
 	value any
-	key   any // the identity it is found by (nil: none)
+	key   any
 	count int64
 	// retired numbers the count's latest fall to zero: a token sent again
 	// and dropped again is forgotten for its latest one only.
 	retired uint64
 }
 
-// retirement is a token whose count fell to zero (the fall's number).
 type retirement struct {
 	token, seq uint64
 }
@@ -48,14 +47,13 @@ type hostValues struct {
 
 	gen       atomic.Uint64
 	active    [2]atomic.Int64
-	fresh     []retirement // reached zero since the last flip
-	waiting   []retirement // reached zero before the last flip: wait for its readers
-	parity    uint64       // the generation parity `waiting` waits for
+	fresh     []retirement
+	waiting   []retirement
+	parity    uint64
 	retireSeq uint64
 	pending   atomic.Bool
 }
 
-// epochRead is a registered reader (its generation).
 type epochRead uint64
 
 func (h *hostValues) init() {
@@ -81,7 +79,6 @@ func (h *hostValues) endRead(r epochRead) {
 	}
 }
 
-// send counts one send of value and returns its token.
 func (h *hostValues) send(key, value any) uint64 {
 	if key != nil && !reflect.TypeOf(key).Comparable() {
 		key = nil
@@ -117,7 +114,6 @@ func (h *hostValues) retain(token uint64, value any) {
 	h.byToken[token] = &hostVal{value: value, count: 1}
 }
 
-// lookup is the value of a token BAML sent.
 func (h *hostValues) lookup(token uint64) (any, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -128,7 +124,6 @@ func (h *hostValues) lookup(token uint64) (any, bool) {
 	return v.value, true
 }
 
-// drop counts one HOST_VALUE_DROPPED (or a send that never reached BAML).
 func (h *hostValues) drop(token uint64) {
 	h.mu.Lock()
 	v := h.byToken[token]
@@ -146,7 +141,6 @@ func (h *hostValues) drop(token uint64) {
 	h.sweep()
 }
 
-// sweep forgets the tokens no reader can still hold.
 func (h *hostValues) sweep() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -179,19 +173,14 @@ func (h *hostValues) forgetWaiting() {
 	h.waiting = nil
 }
 
-// count is the number of tokens held (for tests).
 func (h *hostValues) count() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.byToken)
 }
 
-// HostValueCount is the number of host values the library still holds a
-// count for (for tests: drop notices bring it down).
 func (l *Library) HostValueCount() int { return l.hv.count() }
 
-// heldValue is a host value read from library bytes, kept with a BAML error
-// that carries it so the error can be thrown on later.
 type heldValue struct {
 	token uint64
 	value any

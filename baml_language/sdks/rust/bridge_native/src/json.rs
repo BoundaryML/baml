@@ -1,4 +1,4 @@
-//! [`Json`](crate::Json): BAML's `baml.json.json` as `serde_json::Value`,
+//! [`Json`](super::Json): BAML's `baml.json.json` as `serde_json::Value`,
 //! with today's rules (`bridge_rust/src/json.rs`):
 //!
 //! - Integers: every `i64` crosses as a BAML `int`; a wider integer (a
@@ -20,15 +20,13 @@
 use num_bigint::BigInt;
 use serde_json::{Map as JsonMap, Number, Value as Json};
 
-use crate::{
+use super::{
     DecodeError, Reader, Writer,
     codec::{EncodeDynamic, FromDynamic},
     tag,
     value::{Value, decode_dynamic},
 };
 
-/// The flat members of a `json` position, numbered in the library's
-/// canonical order (by kind: bool, int, float, string, bigint, list, map).
 const MEMBER_BOOL: u32 = 0;
 const MEMBER_INT: u32 = 1;
 const MEMBER_FLOAT: u32 = 2;
@@ -37,7 +35,6 @@ const MEMBER_BIGINT: u32 = 4;
 const MEMBER_LIST: u32 = 5;
 const MEMBER_MAP: u32 = 6;
 
-/// The typed form of a `json` position, host → library.
 pub fn encode_json(value: &Json, w: &mut Writer<'_>) {
     if value.is_null() {
         w.bool(false);
@@ -47,7 +44,6 @@ pub fn encode_json(value: &Json, w: &mut Writer<'_>) {
     }
 }
 
-/// The typed form of a `json` position, library → host.
 pub fn decode_json(r: &mut Reader<'_>) -> Result<Json, DecodeError> {
     if !r.bool()? {
         return Ok(Json::Null);
@@ -56,7 +52,6 @@ pub fn decode_json(r: &mut Reader<'_>) -> Result<Json, DecodeError> {
     member(index, r)
 }
 
-/// Member `index` of a `json` position's flat members, in its typed form.
 fn member(index: u32, r: &mut Reader<'_>) -> Result<Json, DecodeError> {
     match index {
         MEMBER_BOOL => Ok(Json::Bool(r.bool()?)),
@@ -107,7 +102,6 @@ fn float(value: f64) -> Result<Json, DecodeError> {
         })
 }
 
-/// A decoded self-describing value as JSON.
 pub(crate) fn from_value(value: Value) -> Result<Json, DecodeError> {
     let not_json = |got| Err(DecodeError::NotJson { got });
     match value {
@@ -159,7 +153,6 @@ fn encode_number(number: &Number, w: &mut Writer<'_>) {
             w.u8(tag::BIGINT);
             w.bigint(&int);
         }
-        // Only an `arbitrary_precision` number beyond `f64`'s range.
         Err(_) => {
             w.u8(tag::FLOAT);
             w.f64(if text.starts_with('-') {

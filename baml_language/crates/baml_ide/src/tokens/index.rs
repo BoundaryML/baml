@@ -1,21 +1,3 @@
-//! Per-file resolution index for expression-body name occurrences.
-//!
-//! For every inference-bearing scope (function body, lambda/closure, top-level
-//! `let` initializer — reached uniformly via `scope_body`), records the exact
-//! source span of each classifiable name occurrence -> (token type, modifiers):
-//!
-//! - **path roots** (`x`, `foo`, `baml`, `Status`) resolved by offset,
-//! - **local-rooted path segments** (`obj.a.b`) from `path_member_resolutions`,
-//! - **type/package-rooted path leaves** (`Status.Active`, `baml.env.get`) from
-//!   the path expression's `resolution` / `resolve_path_at`, with inner segments
-//!   as namespaces,
-//! - **member accesses** (`p.name`, `s.Celebrate()`) from `resolution`.
-//!
-//! Spans come from the AST source map (`path_segment_span`,
-//! `member_access_member_span`) — never substring scanning — and kinds come from
-//! name resolution — never the `Ty`. Pattern bindings (`let x`, match arms) are
-//! handled by the walker from their `BINDING_PATTERN` CST nodes, not here.
-
 use std::{collections::HashMap, sync::Arc};
 
 use baml_base::SourceFile;
@@ -24,16 +6,16 @@ use baml_compiler2_hir::{
     resolve::{ResolvedName, resolve_name_at, resolve_namespace_prefix, resolve_path_at},
     scope::{ScopeId, ScopeKind},
 };
-use baml_compiler2_hir_ty::{ide::scope_body, infer::InferenceResult};
+use baml_compiler2_hir_ty::{
+    ide::scope_body,
+    infer::{InferenceResult, PathBase, WrittenSegment},
+};
 use text_size::{TextRange, TextSize};
 
 use super::{ModifierSet, SemanticTokenType, classify};
 
-/// A classification keyed by the exact source span of a name occurrence.
 pub(super) type ResolutionIndex = HashMap<TextRange, (SemanticTokenType, ModifierSet)>;
 
-/// Record `class` at `span` unless the span is empty or already classified
-/// (first writer wins, matching document order).
 fn record(index: &mut ResolutionIndex, span: TextRange, class: (SemanticTokenType, ModifierSet)) {
     if !span.is_empty() {
         index.entry(span).or_insert(class);
@@ -99,17 +81,14 @@ pub(super) fn scope_resolution_index(
     scope_id: ScopeId<'_>,
 ) -> Arc<ResolutionIndex> {
     let mut index = ResolutionIndex::new();
-    // `scope_body` resolves `scope_id` to its inference owner (a Function /
-    // Lambda / Let), so a token inside a `spawn`/block scope indexes — and is
-    // found in — its owning body's index.
-    if let Some(body) = scope_body(db, scope_id) {
-        let inference = baml_compiler2_hir_ty::infer::infer_body(db, body.owner);
+    if let Some(scope) = scope_body(db, scope_id) {
+        let inference = baml_compiler2_hir_ty::infer::infer_body(db, scope.owner);
         index_function(
             db,
             scope_id.file(db),
-            body.root,
-            &body.expr_body,
-            &body.source_map,
+            scope.root,
+            scope.body,
+            scope.source_map,
             inference,
             &mut index,
         );
@@ -141,7 +120,6 @@ pub(super) fn build(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Resolu
     index
 }
 
-/// Index every classifiable name occurrence in one function body.
 fn index_function(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -162,38 +140,36 @@ fn index_function(
             continue;
         };
         let expr = &expr_body.exprs[expr_id];
-        match expr {
-            // A qualified global (`root.settings.TIMEOUT`): the checker
-            // resolved it, so its qualifiers are the package and namespaces
-            // and its last root segment the readonly binding, whether or not
-            // a bare-name or package-path lookup could spell it from here.
-            Expr::Path(segments)
-                if inference
-                    .global_roots
-                    .get(&expr_id)
-                    .is_some_and(|root| root.segments > 1) =>
-            {
-                let root = inference.global_roots[&expr_id];
-                let foreign = match root.binding {
-                    baml_compiler2_hir::loc::DeclRef::Source(binding) => {
-                        baml_compiler2_hir::file_package::file_package(db, binding.file(db)).root
-                            != baml_compiler2_hir::file_package::file_package(db, file).root
-                    }
-                    baml_compiler2_hir::loc::DeclRef::External(_) => true,
+        if let Expr::Path(segments) = expr
+            && let Some(path) = inference.path_resolutions.get(&expr_id)
+            && let PathBase::Global {
+                binding,
+                segments: base_segments,
+            } = path.base
+            && base_segments > 1
+        {
+            let foreign = match binding {
+                baml_compiler2_hir::loc::DeclRef::Source(binding) => {
+                    baml_compiler2_hir::file_package::file_package(db, binding.file(db)).root
+                        != baml_compiler2_hir::file_package::file_package(db, file).root
+                }
+                baml_compiler2_hir::loc::DeclRef::External(_) => true,
+            };
+            for k in 0..base_segments {
+                let span = source_map.path_segment_span(expr_id, k);
+                let class = if k + 1 == base_segments {
+                    (SemanticTokenType::Variable, ModifierSet::READONLY)
+                } else {
+                    classify::namespace_class(foreign)
                 };
-                for k in 0..root.segments {
-                    let span = source_map.path_segment_span(expr_id, k);
-                    let class = if k + 1 == root.segments {
-                        (SemanticTokenType::Variable, ModifierSet::READONLY)
-                    } else {
-                        classify::namespace_class(foreign)
-                    };
-                    record(index, span, class);
-                }
-                if segments.len() > root.segments {
-                    index_path_tail(db, file, expr_id, segments, source_map, inference, index);
-                }
+                record(index, span, class);
             }
+            if segments.len() > base_segments {
+                index_path_tail(db, file, expr_id, segments, source_map, inference, index);
+            }
+            continue;
+        }
+        match expr {
             Expr::Path(segments) if !segments.is_empty() => {
                 let seg_span = source_map.path_segment_span(expr_id, 0);
                 // For a generic-applied callee (`id<int>(...)`), segment 0's span
@@ -201,18 +177,13 @@ fn index_function(
                 // it matches the WORD token the walker emits.
                 let root_span = TextRange::at(seg_span.start(), TextSize::of(segments[0].as_str()));
                 let resolved_root = resolve_name_at(db, file, root_span.start(), &segments[0]);
-                match classify::classify_resolved(&resolved_root) {
+                match classify::classify_resolved(db, file, &resolved_root) {
                     Some(class) => record(index, root_span, class),
-                    // A primitive type as a path root (`string.from(...)`) — the
-                    // same `defaultLibrary` Type as in type position.
                     None if classify::classify_primitive(segments[0].as_str()).is_some() => {
                         if let Some(class) = classify::classify_primitive(segments[0].as_str()) {
                             record(index, root_span, class);
                         }
                     }
-                    // Root of a dotted path: a namespace ONLY if it actually
-                    // resolves as one (a real package/namespace), never guessed —
-                    // a typo'd prefix stays neutral.
                     None if segments.len() > 1 => {
                         if let Some(builtin) = resolve_namespace_prefix(db, file, &segments[0..1]) {
                             record(index, root_span, classify::namespace_class(builtin));
@@ -226,11 +197,6 @@ fn index_function(
                 }
             }
 
-            // `a.b`, `a?.b` (null chaining), and `(A as I).b` (interface
-            // projection) — classify the member name from the inference.
-            // Interface members (casts, `Self` methods) record a resolution
-            // like any other member, so an unresolved one is a real unknown
-            // (e.g. a typo) and stays neutral.
             Expr::MemberAccess { .. }
             | Expr::OptionalMemberAccess { .. }
             | Expr::QualifiedPath { .. } => {
@@ -249,7 +215,6 @@ fn index_function(
     }
 }
 
-/// Classify the non-root segments of a multi-segment path.
 fn index_path_tail(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -259,34 +224,39 @@ fn index_path_tail(
     inference: &InferenceResult<'_>,
     index: &mut ResolutionIndex,
 ) {
-    // A local/parameter root (`self`, a `let` binding — resolved by offset, a
-    // cache hit) means the whole tail is member accesses, never namespace/type
-    // segments.
     let root_span = source_map.path_segment_span(expr_id, 0);
     let local_root = matches!(
         resolve_name_at(db, file, root_span.start(), &segments[0]),
         ResolvedName::Local { .. }
     );
-    // Per-segment member resolutions for local-rooted paths (`obj.a.b`).
-    let members = inference.path_resolutions.get(&expr_id);
+    let path = inference.path_resolutions.get(&expr_id);
     let leaf = segments.len() - 1;
-    // A qualified global's root segments were classified by the caller.
-    let first_member = inference.path_root_qualifiers(expr_id) + 1;
-
-    for k in first_member..segments.len() {
+    let first = match path.map(|path| &path.base) {
+        Some(PathBase::Global { segments, .. }) => *segments,
+        Some(PathBase::Local | PathBase::Variant { .. }) | None => 1,
+    };
+    for k in first..segments.len() {
         let span = source_map.path_segment_span(expr_id, k);
-        // 1. A recorded field/variant/method resolution wins.
-        if let Some(res) = inference
-            .path_segment_at_written(expr_id, k)
-            .and_then(|s| s.resolution.as_ref())
-        {
-            record(index, span, classify::classify_member(res));
+        let recorded = path.and_then(|path| match path.segment_at_written(k)? {
+            WrittenSegment::Qualifier => None,
+            WrittenSegment::Base => match path.base {
+                PathBase::Variant { .. } => {
+                    Some((SemanticTokenType::EnumMember, ModifierSet::empty()))
+                }
+                PathBase::Local | PathBase::Global { .. } => None,
+            },
+            WrittenSegment::Member(member) => {
+                member.resolution.as_ref().map(classify::classify_member)
+            }
+        });
+        if let Some(class) = recorded {
+            record(index, span, class);
             continue;
         }
         // 2. A type-rooted leaf member (e.g. `Status.Active`) lives in
         //    `resolution`, not `path_member_resolution`.
         if k == leaf
-            && members.is_none()
+            && path.is_none()
             && let Some(res) = inference.member_resolutions.get(&expr_id)
         {
             record(index, span, classify::classify_member(res));
@@ -299,13 +269,9 @@ fn index_path_tail(
         if local_root {
             continue;
         }
-        // 4. Package/type-rooted: resolve the prefix so a namespace prefix stays
-        //    a namespace while a type segment is classified as one.
-        let resolved = resolve_path_at(db, file, span.start(), &segments[0..=k], None);
-        match classify::classify_resolved(&resolved) {
+        let resolved = resolve_path_at(db, file, span.start(), &segments[0..=k]);
+        match classify::classify_resolved(db, file, &resolved) {
             Some(class) => record(index, span, class),
-            // A namespace ONLY if the prefix actually resolves as one — never
-            // guessed, so a typo'd segment stays neutral instead of bogus-namespace.
             None => {
                 if let Some(builtin) = resolve_namespace_prefix(db, file, &segments[0..=k]) {
                     record(index, span, classify::namespace_class(builtin));

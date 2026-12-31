@@ -21,6 +21,7 @@ crate-type = [ "rlib", "cdylib" ]
 [dependencies]
 baml_bcu = { workspace = true }
 baml_db = { workspace = true }
+baml_macros = { workspace = true }
 baml_mir_linker = { workspace = true }
 baml_native_plan = { workspace = true }
 baml_wasm = { workspace = true }

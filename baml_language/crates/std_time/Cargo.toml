@@ -18,7 +18,7 @@ workspace = true
 [dependencies]
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
-jiff = { workspace = true }
+jiff = { workspace = true, features = [ "tzdb-bundle-always" ] }
 num-bigint = { workspace = true }
 time = { workspace = true, features = [ "formatting", "macros", "parsing" ] }
 

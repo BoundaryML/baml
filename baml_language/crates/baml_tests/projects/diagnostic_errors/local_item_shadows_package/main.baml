@@ -4,7 +4,7 @@
 // is a member of that class, not the package's type.
 
 class reflect {
-    label string
+    label: string
 }
 
 function shadowed(f: reflect.AnyFunction) -> int {

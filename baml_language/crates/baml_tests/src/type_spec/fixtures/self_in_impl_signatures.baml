@@ -6,7 +6,7 @@
 // owners keep the universal frame slot - there `Self` is a type
 // variable, not a concrete type.
 class SisScore {
-    points int
+    points: int
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -27,7 +27,7 @@ class SisScore {
 }
 
 class SisPair {
-    left int
+    left: int
 
     function twin(self, mate: Self) -> Self throws never {
         let m = mate.left;

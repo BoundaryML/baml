@@ -1,21 +1,4 @@
-//! End to end for the native back end of the Go generator: `baml bridge build`
-//! with `backend = "native"`, `baml build --shared` of the same
-//! project, then the Go tests in `fixtures/native_go/go` call the library
-//! through the generated package: callbacks (sync and async, re-entrant,
-//! from spawned tasks and after the call returned, failing, cancelled,
-//! thousands from concurrent calls), function values, methods, host values,
-//! handles (released while a call uses them, inside function types),
-//! deadlines, panics and failures nobody awaited. Each test runs the suite
-//! once: with the pure-Go loader, with cgo, and under the race detector.
-//!
-//! Go is not part of the workspace, so the tests run only when
-//! `BAML_NATIVE_E2E_GO` names a `go` binary (1.25 or later, with the modules
-//! of `sdks/go/baml_go` in its module cache), and say so when they skip.
-//!
-//! Functions that wait need task switching, which the native runtime has on
-//! aarch64 and x86-64.
 #![cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
-// The tests report Go test output and why they skip.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod common;
@@ -28,7 +11,10 @@ use std::{
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native_go");
-const GO_SDK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sdks/go/baml_go");
+const BAMLLIB_GO_SUM: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../sdks/go/baml_go/bamllib/go.sum"
+);
 
 struct Project {
     module: PathBuf,
@@ -98,10 +84,6 @@ const STD_CRATES: &[&str] = &[
     "std_sap",
 ];
 
-/// The static libraries `pack --shared` links: `libbex2_boundary.a` (built
-/// with `library` in its own cargo invocation and copied aside, since a later
-/// build without the feature overwrites it) and the `libstd_*.a` archives.
-/// `BAML_BOUNDARY_LIB` and `BAML_NATIVE_STD_LIB_DIR` name prebuilt ones.
 fn ensure_libs() -> &'static Libs {
     static LIBS: OnceLock<Libs> = OnceLock::new();
     LIBS.get_or_init(|| {
@@ -183,8 +165,6 @@ fn ensure_libs() -> &'static Libs {
     })
 }
 
-/// Generates the Go package, packs the library and lays out the Go module,
-/// once.
 fn project() -> &'static Project {
     PROJECT.get_or_init(|| {
         let libs = ensure_libs();
@@ -197,7 +177,7 @@ fn project() -> &'static Project {
             dir.join("baml.toml"),
             "[package]\nname = \"native_go\"\n\n\
              [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\n\
-             sdk_import_path = \"baml.local/sdk/baml_sdk\"\nbackend = \"native\"\ndestination = \"gen\"\n",
+             sdk_import_path = \"baml.local/sdk/baml_sdk\"\ndestination = \"gen\"\n",
         )
         .unwrap();
         let d = dir.to_str().unwrap();
@@ -212,10 +192,6 @@ fn project() -> &'static Project {
         } else {
             "libnative_go.so"
         });
-        // `baml.net.TcpStream`'s and `baml.csv.Reader`'s own and
-        // `implements` methods too (`<baml.net.TcpStream as
-        // baml.io.Read>.read`), for the interface methods and nested
-        // functions tests, with the default `baml.spawn.CancelToken`.
         let out = cli_with(
             &[
                 "build",
@@ -247,29 +223,16 @@ fn project() -> &'static Project {
             let entry = entry.unwrap();
             fs::copy(entry.path(), module.join(entry.file_name())).unwrap();
         }
-        let sdk = fs::canonicalize(GO_SDK).expect("sdks/go/baml_go");
-        let sdk = sdk.to_str().unwrap();
         fs::write(
             module.join("go.mod"),
-            format!(
-                "module baml.local/sdk\n\ngo 1.25.0\n\nrequire (\n\
-                 \tgithub.com/boundaryml/baml-go v0.0.0\n\
-                 \tgithub.com/boundaryml/baml-go/bamllib v0.0.0\n\
-                 \tgithub.com/ebitengine/purego v0.11.3 // indirect\n\
-                 \tgoogle.golang.org/protobuf v1.36.6 // indirect\n)\n\n\
-                 replace github.com/boundaryml/baml-go => {sdk}\n\n\
-                 replace github.com/boundaryml/baml-go/bamllib => {sdk}/bamllib\n"
-            ),
+            "module baml.local/sdk\n\ngo 1.25.0\n\nrequire github.com/ebitengine/purego v0.11.3\n",
         )
         .unwrap();
-        let mut sum = fs::read_to_string(Path::new(sdk).join("go.sum")).unwrap();
-        sum.push_str(&fs::read_to_string(Path::new(sdk).join("bamllib/go.sum")).unwrap());
-        fs::write(module.join("go.sum"), sum).unwrap();
+        fs::copy(BAMLLIB_GO_SUM, module.join("go.sum")).unwrap();
         Project { module, lib }
     })
 }
 
-/// Runs the fixture's Go tests with `args`, or says why it skips.
 fn go_test(what: &str, args: &[&str]) {
     let Ok(go) = std::env::var("BAML_NATIVE_E2E_GO") else {
         eprintln!("skipping the Go native e2e ({what}): set BAML_NATIVE_E2E_GO to a go binary");
@@ -321,7 +284,7 @@ fn go_native_sysop_overrides() {
     fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"go_sysops\"\n\n\
-         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"baml.local/sysops/baml_sdk\"\ndestination = \"gen\"\nbackend = \"native\"\n",
+         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"baml.local/sysops/baml_sdk\"\ndestination = \"gen\"\n",
     )
     .unwrap();
     fs::write(
@@ -361,30 +324,12 @@ fn go_native_sysop_overrides() {
 
     let module = dir.join("module");
     copy_dir(&dir.join("gen/baml_sdk"), &module.join("baml_sdk"));
-    let lib_name = if cfg!(target_os = "macos") {
-        "libgo_sysops.dylib"
-    } else {
-        "libgo_sysops.so"
-    };
-    let lib_path = dir.join("gen/baml_sdk").join(lib_name);
-    let sdk = fs::canonicalize(GO_SDK).expect("sdks/go/baml_go");
-    let sdk = sdk.to_str().unwrap();
     fs::write(
         module.join("go.mod"),
-        format!(
-            "module baml.local/sysops\n\ngo 1.25.0\n\nrequire (\n\
-             \tgithub.com/boundaryml/baml-go v0.0.0\n\
-             \tgithub.com/boundaryml/baml-go/bamllib v0.0.0\n\
-             \tgithub.com/ebitengine/purego v0.11.3 // indirect\n\
-             \tgoogle.golang.org/protobuf v1.36.6 // indirect\n)\n\n\
-             replace github.com/boundaryml/baml-go => {sdk}\n\n\
-             replace github.com/boundaryml/baml-go/bamllib => {sdk}/bamllib\n"
-        ),
+        "module baml.local/sysops\n\ngo 1.25.0\n\nrequire github.com/ebitengine/purego v0.11.3\n",
     )
     .unwrap();
-    let mut sum = fs::read_to_string(Path::new(sdk).join("go.sum")).unwrap();
-    sum.push_str(&fs::read_to_string(Path::new(sdk).join("bamllib/go.sum")).unwrap());
-    fs::write(module.join("go.sum"), sum).unwrap();
+    fs::copy(BAMLLIB_GO_SUM, module.join("go.sum")).unwrap();
     fs::write(
         module.join("sysops_test.go"),
         r#"package sysops_test
@@ -393,13 +338,12 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
 	"baml.local/sysops/baml_sdk"
+	"baml.local/sysops/baml_sdk/baml_go/bamllib"
 	"baml.local/sysops/baml_sdk/native"
-	"github.com/boundaryml/baml-go/bamllib"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -424,9 +368,8 @@ func TestGoSysopOverrides(t *testing.T) {
 			},
 		},
 	})
-	if err := native.Load(os.Getenv("BAML_LIBRARY")); err != nil {
-		t.Fatal(err)
-	}
+	// Do NOT call native.Load or set BAML_LIBRARY: verify DefaultPath discovers
+	// the compiled shared library emitted inside baml_sdk/ automatically.
 	ctx := context.Background()
 	gotEnv, err := baml_sdk.ReadEnv(ctx, "MY_SECRET")
 	if err != nil || gotEnv == nil || *gotEnv != "from-go-map" {
@@ -454,7 +397,7 @@ func TestGoSysopOverrides(t *testing.T) {
             .args(&tags)
             .args(["-v", "-count=1", "."])
             .current_dir(&module)
-            .env("BAML_LIBRARY", &lib_path)
+            .env_remove("BAML_LIBRARY")
             .env("GOFLAGS", "-mod=mod")
             .env("GOTOOLCHAIN", "local")
             .output()
@@ -463,5 +406,238 @@ func TestGoSysopOverrides(t *testing.T) {
         let stderr = String::from_utf8_lossy(&out.stderr);
         println!("{stdout}{stderr}");
         assert!(out.status.success(), "go sysop test ({label}) failed");
+    }
+}
+
+#[test]
+fn two_different_generated_go_sdks_are_fully_isolated() {
+    let Ok(go) = std::env::var("BAML_NATIVE_E2E_GO") else {
+        eprintln!(
+            "skipping two_different_generated_go_sdks_are_fully_isolated: set BAML_NATIVE_E2E_GO to a go binary"
+        );
+        return;
+    };
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("native_go_two_sdks")
+        .join(std::process::id().to_string());
+    let _ = fs::remove_dir_all(&dir);
+
+    let alpha_dir = dir.join("proj_alpha");
+    fs::create_dir_all(alpha_dir.join("baml_src")).unwrap();
+    fs::write(
+        alpha_dir.join("baml.toml"),
+        "[package]\nname = \"alpha\"\n\n\
+         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\npackage_name = \"sdk_alpha\"\nsdk_import_path = \"baml.local/multi/sdk_alpha\"\ndestination = \"gen\"\n",
+    )
+    .unwrap();
+    fs::write(
+        alpha_dir.join("baml_src/main.baml"),
+        "class Tag {\n\
+             label: string\n\
+             count: int\n\
+         }\n\
+         function describe(t: Tag) -> string {\n\
+             `alpha:${t.label}:${t.count}`\n\
+         }\n\
+         function apply(x: int, cb: (int) -> int) -> int {\n\
+             cb(x) + 100\n\
+         }\n\
+         function read_env(key: string) -> string? {\n\
+             baml.env.get(key)\n\
+         }\n",
+    )
+    .unwrap();
+
+    let beta_dir = dir.join("proj_beta");
+    fs::create_dir_all(beta_dir.join("baml_src")).unwrap();
+    fs::write(
+        beta_dir.join("baml.toml"),
+        "[package]\nname = \"beta\"\n\n\
+         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\npackage_name = \"sdk_beta\"\nsdk_import_path = \"baml.local/multi/sdk_beta\"\ndestination = \"gen\"\n",
+    )
+    .unwrap();
+    fs::write(
+        beta_dir.join("baml_src/main.baml"),
+        "class Tag {\n\
+             code: int\n\
+             active: bool\n\
+         }\n\
+         function describe(t: Tag) -> string {\n\
+             `beta:${t.code}:${t.active}`\n\
+         }\n\
+         function apply(x: int, cb: (int) -> int) -> int {\n\
+             cb(x) + 200\n\
+         }\n\
+         function read_env(key: string) -> string? {\n\
+             baml.env.get(key)\n\
+         }\n",
+    )
+    .unwrap();
+
+    let libs = ensure_libs();
+    for (name, proj) in [("alpha", &alpha_dir), ("beta", &beta_dir)] {
+        let out = Command::new(common::baml_cli())
+            .args(["bridge", "build", "--project-dir", proj.to_str().unwrap()])
+            .env("BAML_HOME", common::shared_baml_home())
+            .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("CI", "true")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .env("DO_NOT_TRACK", "1")
+            .env("BAML_TELEMETRY", "off")
+            .env("BAML_BOUNDARY_LIB", &libs.boundary)
+            .env("BAML_NATIVE_STD_LIB_DIR", &libs.std_dir)
+            .output()
+            .expect("run baml bridge build for go multi-sdk");
+        assert!(
+            out.status.success(),
+            "go bridge build ({name}) failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let module = dir.join("module");
+    copy_dir(&alpha_dir.join("gen/sdk_alpha"), &module.join("sdk_alpha"));
+    copy_dir(&beta_dir.join("gen/sdk_beta"), &module.join("sdk_beta"));
+    fs::write(
+        module.join("go.mod"),
+        "module baml.local/multi\n\ngo 1.25.0\n\nrequire github.com/ebitengine/purego v0.11.3\n",
+    )
+    .unwrap();
+    fs::copy(BAMLLIB_GO_SUM, module.join("go.sum")).unwrap();
+    fs::write(
+        module.join("multi_test.go"),
+        r#"package multi_test
+
+import (
+	"context"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+
+	"baml.local/multi/sdk_alpha"
+	alpha_bamllib "baml.local/multi/sdk_alpha/baml_go/bamllib"
+	alpha_native "baml.local/multi/sdk_alpha/native"
+	"baml.local/multi/sdk_beta"
+	beta_bamllib "baml.local/multi/sdk_beta/baml_go/bamllib"
+	beta_native "baml.local/multi/sdk_beta/native"
+)
+
+func TestTwoGoSDKsAreFullyIsolated(t *testing.T) {
+	alpha_native.Program.SetConfig(alpha_bamllib.Config{
+		Sysops: &alpha_bamllib.SysopsConfig{
+			Env: map[string]string{"SDK_TAG": "from-alpha"},
+		},
+	})
+	beta_native.Program.SetConfig(beta_bamllib.Config{
+		Sysops: &beta_bamllib.SysopsConfig{
+			Env: map[string]string{"SDK_TAG": "from-beta"},
+		},
+	})
+
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 4; i++ {
+		i := i
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			got, err := sdk_alpha.Describe(ctx, sdk_alpha.Tag{Label: "hi", Count: int64(i)})
+			if err != nil {
+				errs <- err
+				return
+			}
+			want := "alpha:hi:" + string(rune('0'+i))
+			if got != want {
+				t.Errorf("alpha.Describe = %q, want %q", got, want)
+			}
+			applied, err := sdk_alpha.Apply(ctx, int64(i), func(_ context.Context, x int64) int64 { return x * 2 })
+			if err != nil {
+				errs <- err
+				return
+			}
+			if applied != int64(i*2+100) {
+				t.Errorf("alpha.Apply(%d) = %d, want %d", i, applied, i*2+100)
+			}
+			env, err := sdk_alpha.ReadEnv(ctx, "SDK_TAG")
+			if err != nil || env == nil || *env != "from-alpha" {
+				t.Errorf("alpha.ReadEnv = %v, %v", env, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			got, err := sdk_beta.Describe(ctx, sdk_beta.Tag{Code: int64(i), Active: true})
+			if err != nil {
+				errs <- err
+				return
+			}
+			want := "beta:" + string(rune('0'+i)) + ":true"
+			if got != want {
+				t.Errorf("beta.Describe = %q, want %q", got, want)
+			}
+			applied, err := sdk_beta.Apply(ctx, int64(i), func(_ context.Context, x int64) int64 { return x * 3 })
+			if err != nil {
+				errs <- err
+				return
+			}
+			if applied != int64(i*3+200) {
+				t.Errorf("beta.Apply(%d) = %d, want %d", i, applied, i*3+200)
+			}
+			env, err := sdk_beta.ReadEnv(ctx, "SDK_TAG")
+			if err != nil || env == nil || *env != "from-beta" {
+				t.Errorf("beta.ReadEnv = %v, %v", env, err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if alpha_native.Program.Library() == nil || beta_native.Program.Library() == nil {
+		t.Fatal("expected both libraries to be loaded")
+	}
+
+	// Pointing sdk_beta's runtime at sdk_alpha's already-initialized library
+	// must fail loudly instead of starting a conflicting second event pump.
+	alphaLib := os.Getenv("ALPHA_LIB_PATH")
+	if err := beta_bamllib.NewProgram(beta_bamllib.Manifest{}).Load(alphaLib); err == nil ||
+		!strings.Contains(err.Error(), "already initialized in this process by another SDK") {
+		t.Fatalf("expected already-initialized error loading %s from beta, got: %v", alphaLib, err)
+	}
+}
+"#,
+    )
+    .unwrap();
+
+    let alpha_lib = fs::read_dir(module.join("sdk_alpha"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("so" | "dylib" | "dll")
+            )
+        })
+        .expect("find sdk_alpha shared library");
+
+    for (label, tags) in [("purego", vec![]), ("cgo", vec!["-tags", "bamllib_cgo"])] {
+        let out = Command::new(&go)
+            .arg("test")
+            .args(&tags)
+            .args(["-v", "-count=1", "."])
+            .current_dir(&module)
+            .env_remove("BAML_LIBRARY")
+            .env("ALPHA_LIB_PATH", &alpha_lib)
+            .env("GOFLAGS", "-mod=mod")
+            .env("GOTOOLCHAIN", "local")
+            .output()
+            .expect("run go multi-sdk test");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        println!("{stdout}{stderr}");
+        assert!(out.status.success(), "go multi-sdk test ({label}) failed");
     }
 }

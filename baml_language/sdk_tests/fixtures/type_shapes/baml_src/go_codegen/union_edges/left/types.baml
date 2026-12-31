@@ -1,15 +1,15 @@
 class String {
-  value string
+  value: string
 }
 
 class Shared {
-  side string
+  side: string
 }
 
 class Clash {
-  value int
+  value: int
 }
 
 class Type {
-  value string
+  value: string
 }

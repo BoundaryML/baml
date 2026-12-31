@@ -18,7 +18,6 @@ mod exports;
 
 /// Return codes of the host entry points (`baml_wasm_*`).
 pub mod status {
-    /// Success.
     pub const OK: i32 = 0;
     /// The call is still running (`baml_wasm_poll`).
     pub const PENDING: i32 = 0;
@@ -35,21 +34,3 @@ pub mod status {
     /// The runtime could not allocate a result buffer.
     pub const NO_MEMORY: i32 = -9;
 }
-
-/// Complete list of wasm exports required from `libbex2_wasm_runtime.a` when
-/// linking with `baml-lld -flavor wasm --gc-sections`.
-pub const REQUIRED_EXPORTS: &[&str] = &[
-    "baml_wasm_init",
-    "baml_wasm_program_descriptor",
-    "baml_wasm_register_program",
-    "baml_wasm_program_info",
-    "baml_wasm_call",
-    "baml_wasm_poll",
-    "baml_wasm_discard",
-    "baml_wasm_tick",
-    "baml_wasm_last_error",
-    "baml_wasm_panic_message",
-    "baml_wasm_alloc",
-    "baml_wasm_free",
-    "baml_wasm_complete",
-];

@@ -9,13 +9,6 @@ import { SAMPLES, type Sample } from './_components/examples';
 // CONTENT PARITY: keep the copy, the samples, and the commands in sync with content/baml.md.
 // Update both in the same change.
 
-// /baml: BAML introduced as a post, for a reader who has not heard of it and wants to know what it
-// is, why it is a language, and whether its claims hold. It is one column in the blog's measure,
-// read top to bottom, and every BAML sample in it is a live editor.
-//
-// Every number on this page is one the homepage already states (components/home/practical.tsx),
-// and every command is one the quickstart documents.
-
 const TITLE = 'BAML is a programming language with built-in telemetry';
 const DESCRIPTION =
   'BAML is an open-source, statically typed language whose runtime records every function call. This post covers why we built a language to get that, what the language looks like, and what the tracing costs.';
@@ -27,18 +20,10 @@ export const metadata = createMetadata({
   type: 'article',
 });
 
-/** A BAML sample, as a live editor. */
 function Baml({ sample }: { sample: Sample }) {
-  return (
-    <LiveCode
-      code={sample.code}
-      filename={sample.file}
-      runnable={sample.runnable}
-    />
-  );
+  return <LiveCode code={sample.code} filename={sample.file} />;
 }
 
-/** Shell, SQL, or another language's code, as typed. */
 function Listing({ children }: { children: ReactNode }) {
   return (
     <pre className="overflow-x-auto">
@@ -50,7 +35,6 @@ function Listing({ children }: { children: ReactNode }) {
 export default function Page() {
   return (
     <BlogShell>
-      {/* The blog's measure, about 66 characters of body text, for the whole post. */}
       <article
         className={`${BLOG_WRAP} baml-post pt-10 pb-16 md:pt-14 md:pb-24`}
       >
@@ -96,11 +80,10 @@ export default function Page() {
               </li>
             </ul>
             <p>
-              The BAML on this page is live. Each sample is an editor backed by
-              the real compiler and virtual machine, built as WebAssembly and
-              running in this tab, so nothing you type is sent to a server. Edit
-              a sample and the compiler rechecks it. Press <strong>Run</strong>{' '}
-              and it executes.
+              Each sample below is a self-contained BAML file. To type-check or
+              run one locally, paste it into a project and run{' '}
+              <code>baml check</code>, <code>baml run main</code>, or{' '}
+              <code>baml test</code>.
             </p>
 
             <h2 id="why">Why a language</h2>
@@ -149,7 +132,7 @@ export default function Page() {
             <p>
               The same holds for a union. <code>match</code> picks an arm by the
               value's type, and the compiler checks that every member of the
-              union has one. Delete an arm below to see the error.
+              union has one.
             </p>
             <Baml sample={SAMPLES.match} />
 
@@ -182,11 +165,6 @@ export default function Page() {
               doc comments are what the model reads.
             </p>
             <Baml sample={SAMPLES.agent} />
-            <p>
-              This one has no Run button, because calling the model needs an API
-              key. It is still checked as you edit: change the return type and
-              the compiler follows it through.
-            </p>
 
             <h3 id="tests">Tests are part of the language</h3>
             <p>

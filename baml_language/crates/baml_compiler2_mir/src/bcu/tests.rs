@@ -1,6 +1,5 @@
-//! Round-trip, parity, and regression tests for `BcuModule` lowering & resolution.
-
 use std::{
+    ops::ControlFlow,
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
@@ -15,7 +14,11 @@ use baml_bcu::{
     BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, LocalTypeDecl, TableEntry, TypeDefId,
     mir as bcu_mir,
 };
-use baml_compiler2_hir::item_data::{file_functions, function_data, is_required_interface_method};
+use baml_compiler2_hir::{
+    contributions::Definition,
+    item_data::{file_functions, function_data, is_required_interface_method},
+    package::package_items,
+};
 use baml_compiler2_hir_ty::package_interface::interface_digest;
 use baml_type::wire::{DepSlot, Dependencies, Locator};
 use rustc_hash::FxHashMap;
@@ -23,8 +26,8 @@ use salsa::Setter;
 
 use super::{
     BcuLookup, BcuResolver, ResolvedFunc,
-    lower::{build_package_local_with_mode, inline_package_with_mode},
-    lower_package, lower_package_local,
+    lower::{PANIC_AND_ERROR_CLASSES, build_package_local_with_mode},
+    lower_package,
 };
 use crate::OptLevel;
 
@@ -105,7 +108,6 @@ impl BridgeTestDb {
             })
             .collect();
 
-        // Topological sort (Kahn), preserving manifest order.
         let mut ordered = Vec::with_capacity(pending.len());
         let mut placed: Vec<&'static str> = Vec::new();
         while !pending.is_empty() {
@@ -227,6 +229,10 @@ impl baml_compiler2_hir::Db for BridgeTestDb {
     fn lang_roots_input(&self) -> Option<baml_compiler2_hir::inputs::LangRootsInput> {
         self.lang_roots
     }
+
+    fn export_inline_mir_bytes(&self, root: SourceRoot) -> Option<(Vec<SourceRoot>, Vec<u8>)> {
+        crate::export_inline_mir_for_bmeta(self, root)
+    }
 }
 
 #[salsa::db]
@@ -250,45 +256,13 @@ fn lexically_normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Strip quoted string literals (`"..."`) so we inspect only `.bcu`
-/// structural syntax for forbidden sigils (`@`, `::`, `#`), while not
-/// false-positiving on real BAML/stdlib string constants (e.g. `"foo@bar"`).
-fn strip_string_literals(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '"' {
-            out.push('"');
-            let mut escaped = false;
-            for sc in chars.by_ref() {
-                if escaped {
-                    escaped = false;
-                } else if sc == '\\' {
-                    escaped = true;
-                } else if sc == '"' {
-                    out.push('"');
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn check_fn_spans(func: &bcu_mir::MirFunction, check: &dyn Fn(Option<BcuSpan>, &str)) {
     check(func.span, "fn");
     for scope in &func.inline_scopes {
         check(scope.call_span, "inline_scope");
     }
     if let bcu_mir::MirFunctionKind::Bytecode(body) = &func.kind {
-        for local in &body.locals {
-            check(local.span, "local");
-            check(local.scope_span, "local scope");
-        }
         for block in &body.blocks {
-            check(block.span, "block");
             check(block.terminator_span, "terminator");
             for stmt in &block.statements {
                 check(stmt.span, "statement");
@@ -300,20 +274,11 @@ fn check_fn_spans(func: &bcu_mir::MirFunction, check: &dyn Fn(Option<BcuSpan>, &
     }
 }
 
-/// Run all parity & round-trip assertions on a single lowered `BcuModule`.
-fn verify_bcu_module(
-    db: &BridgeTestDb,
-    root: SourceRoot,
-    pkg_label: &str,
-    module: &BcuModule,
-    strict_no_sigils_anywhere: bool,
-) {
-    // 1. Structural validation (package mode: no DepSlot::SELF imports).
+fn verify_bcu_module(db: &BridgeTestDb, root: SourceRoot, pkg_label: &str, module: &BcuModule) {
     module
         .validate(false)
         .unwrap_or_else(|e| panic!("[{pkg_label}] BcuModule::validate(false) failed: {e}"));
 
-    // 2. Lossless Borsh + artifact envelope round-trip.
     let encoded = module
         .encode_artifact()
         .unwrap_or_else(|e| panic!("[{pkg_label}] encode_artifact failed: {e}"));
@@ -330,28 +295,7 @@ fn verify_bcu_module(
         "[{pkg_label}] payload digest mismatch"
     );
 
-    // 3. Deterministic, sigil-free text printer.
-    let text = module.format_text();
-    assert!(!text.is_empty(), "[{pkg_label}] empty format_text");
-    let check_text = if strict_no_sigils_anywhere {
-        text.clone()
-    } else {
-        strip_string_literals(&text)
-    };
-    assert!(
-        !check_text.contains('@'),
-        "[{pkg_label}] forbidden '@' sigil in .bcu syntax:\n{text}"
-    );
-    assert!(
-        !check_text.contains("::"),
-        "[{pkg_label}] forbidden '::' sigil in .bcu syntax:\n{text}"
-    );
-    assert!(
-        !check_text.contains('#'),
-        "[{pkg_label}] forbidden '#' sigil in .bcu syntax:\n{text}"
-    );
-
-    // 4. BcuResolver resolves every DepSlot, file, TypeDefId, GlobalId, and FuncId.
+    // 3. BcuResolver resolves every DepSlot, file, TypeDefId, GlobalId, and FuncId.
     let resolver = BcuResolver::new(db, root, module)
         .unwrap_or_else(|e| panic!("[{pkg_label}] BcuResolver::new failed: {e}"));
 
@@ -432,6 +376,7 @@ fn verify_bcu_module(
             FuncKey::Free(_)
             | FuncKey::Method { .. }
             | FuncKey::InterfaceDefault { .. }
+            | FuncKey::DefaultImplMethod { .. }
             | FuncKey::ImplMethod { .. } => {
                 assert!(
                     matches!(resolved, ResolvedFunc::Function(_)),
@@ -444,16 +389,16 @@ fn verify_bcu_module(
             FuncKey::PackageInit => {
                 assert_eq!(resolved, ResolvedFunc::PackageInit(root));
             }
-            FuncKey::TestInit => {
-                assert_eq!(resolved, ResolvedFunc::TestInit(root));
-            }
             FuncKey::TagThunk { .. } => {
                 assert!(matches!(resolved, ResolvedFunc::TagThunk { .. }));
+            }
+            FuncKey::FunctionTagThunk { .. } => {
+                assert!(matches!(resolved, ResolvedFunc::FunctionTagThunk { .. }));
             }
         }
     }
 
-    // 5. ImplRule methods agree with LocalFunc keys.
+    // 4. ImplRule methods agree with LocalFunc keys.
     for rule in &module.impl_rules {
         let expected_key = rule.key();
         for (method_name, func_id) in &rule.methods {
@@ -473,7 +418,7 @@ fn verify_bcu_module(
         }
     }
 
-    // 6. Every BcuSpan across globals and functions resolves cleanly back to a `baml_base::Span`.
+    // 5. Every BcuSpan across globals and functions resolves cleanly back to a `baml_base::Span`.
     let check_span = |opt_span: Option<BcuSpan>, what: &str| {
         if let Some(span) = opt_span {
             assert!(
@@ -489,7 +434,7 @@ fn verify_bcu_module(
         check_fn_spans(&lf.body, &check_span);
     }
 
-    // 7. `$init` calls every global initializer via `Constant::GlobalInitializer`.
+    // 6. `$init` calls every global initializer via `Constant::GlobalInitializer`.
     if let Some(init_id) = module.init_func {
         let init_func = module.funcs.get_local(init_id).expect("init_func is local");
         let bcu_mir::MirFunctionKind::Bytecode(body) = &init_func.body.kind else {
@@ -508,16 +453,63 @@ fn verify_bcu_module(
                 }
             }
         }
+        // The initializers are local functions in dependency order.
         let expected: Vec<FuncId> = module
-            .global_init_order
-            .iter()
-            .map(|(init_fn, _)| *init_fn)
+            .funcs
+            .iter_locals()
+            .filter(|(_, func)| matches!(func.key, FuncKey::GlobalInit(_)))
+            .map(|(id, _)| id)
             .collect();
         assert_eq!(
             init_calls, expected,
-            "[{pkg_label}] $init GlobalInitializer calls must match global_init_order"
+            "[{pkg_label}] $init must call each global initializer once, in dependency order"
         );
     }
+}
+
+#[test]
+fn every_stdlib_panic_and_error_class_is_in_the_table() {
+    let (db, stdlib_roots) = BridgeTestDb::new_with_stdlib();
+    let (_, baml) = stdlib_roots
+        .iter()
+        .find(|(name, _)| name == baml_base::LangPackage::Baml.manifest_name())
+        .expect("the stdlib has a `baml` package");
+    let items = package_items(&db, *baml);
+
+    let mut declared = Vec::new();
+    for namespace in ["panics", "errors"] {
+        let classes: Vec<String> = items.namespaces[&vec![Name::new(namespace)]]
+            .types
+            .iter()
+            .filter(|(_, definition)| matches!(definition, Definition::Class(_)))
+            .map(|(name, _)| format!("baml.{namespace}.{name}"))
+            .collect();
+        assert!(
+            !classes.is_empty(),
+            "no classes found in `baml.{namespace}`"
+        );
+        declared.extend(classes);
+    }
+    let listed: Vec<String> = PANIC_AND_ERROR_CLASSES
+        .iter()
+        .map(|(item, _)| item.to_string())
+        .collect();
+
+    let missing: Vec<&String> = declared.iter().filter(|c| !listed.contains(c)).collect();
+    let stale: Vec<&String> = listed.iter().filter(|c| !declared.contains(c)).collect();
+    let repeated: Vec<&String> = listed
+        .iter()
+        .enumerate()
+        .filter(|&(index, class)| listed[..index].contains(class))
+        .map(|(_, class)| class)
+        .collect();
+    assert!(
+        missing.is_empty() && stale.is_empty() && repeated.is_empty(),
+        "`PANIC_AND_ERROR_CLASSES` in `baml_compiler2_mir/src/bcu/lower.rs` does not match the stdlib\n\
+         stdlib classes missing from the table: {missing:?}\n\
+         table entries with no stdlib class: {stale:?}\n\
+         classes listed more than once: {repeated:?}"
+    );
 }
 
 #[test]
@@ -531,22 +523,22 @@ fn round_trip_all_stdlib_packages_o0() {
         let module = lower_package(&db, *root, OptLevel::Zero)
             .as_ref()
             .unwrap_or_else(|e| panic!("lowering stdlib `{name}` failed: {e}"));
-        verify_bcu_module(&db, *root, &format!("stdlib:{name}@O0"), module, false);
+        verify_bcu_module(&db, *root, &format!("stdlib:{name}@O0"), module);
     }
 }
 
 #[test]
-fn round_trip_rich_multi_file_multi_package_fixture_o0_and_o2() {
+fn round_trip_rich_multi_file_multi_package_fixture_o0_and_o1() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
-    // Package C (transitive dependency): defines a shared type and helper.
     let pkg_c = db.add_package(SourceRootKind::Dependency, Some("core"), vec![]);
     db.add_file(
         pkg_c,
         "core.baml",
         r#"
 class Tag {
-  label string @sap.Description("A core tag")
+  @sap.Description(text = "A core tag")
+  label: string
 }
 
 function make_tag(s: string) -> Tag {
@@ -555,8 +547,6 @@ function make_tag(s: string) -> Tag {
 "#,
     );
 
-    // Package B (direct dependency of app, depends on core): defines an
-    // interface, a class, and a global.
     let pkg_b = db.add_package(
         SourceRootKind::Dependency,
         Some("lib"),
@@ -574,7 +564,7 @@ interface Describable {
 }
 
 class Tagged {
-  tag core.Tag
+  tag: core.Tag
 }
 
 const LIB_PREFIX: string = "LIB";
@@ -585,10 +575,6 @@ function wrap_tag(s: string) -> Tagged {
 "#,
     );
 
-    // Package A (workspace app, multi-file, depends on lib): exercises all
-    // BAML features: attrs, cleanup, generics, enums, interfaces + defaults
-    // + out-of-body implements, recursive alias, lambdas/closures, globals
-    // + `$init`, `test` blocks, stdlib calls, and transitive types.
     let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("lib", pkg_b)]);
     db.add_file(
         app,
@@ -596,10 +582,14 @@ function wrap_tag(s: string) -> Tagged {
         r#"
 /// A documented resource class.
 class Resource<T> {
-  id int @sap.Description("Numeric ID") @sap.Alias("resource_id") @baml.json.Rename("resourceId")
-  secret string @trace.Redact
-  payload T
-  note string?
+  @sap.Description(text = "Numeric ID")
+  @sap.Alias(name = "resource_id")
+  @baml.json.Rename(key = "resourceId")
+  id: int
+  @trace.Redact
+  secret: string
+  payload: T
+  note: string?
 
   function get_id(self) -> int throws never {
     self.id
@@ -613,15 +603,18 @@ class Resource<T> {
 }
 
 enum Status {
-  Active @sap.Description("Currently active") @sap.Alias("active")
-  Paused @sap.Skip
+  @sap.Description(text = "Currently active")
+  @sap.Alias(name = "active")
+  Active
+  @sap.Skip
+  Paused
   Done
 }
 
 type JsonNode = int | string | JsonNode[]
 
 interface Printable {
-  label string
+  label: string
   function fmt(self) -> string throws never
   function fmt_loud(self) -> string throws never {
     self.fmt() + "!"
@@ -629,7 +622,7 @@ interface Printable {
 }
 
 class Entry {
-  label string
+  label: string
   implements Printable {
     function fmt(self) -> string throws never {
       self.label
@@ -677,37 +670,29 @@ test "smoke_test" {
 "#,
     );
 
-    // Ensure every function in the fixture type-checks cleanly before lowering.
     for (label, root) in [("core", pkg_c), ("lib", pkg_b), ("app", app)] {
         assert_no_type_errors(&db, &format!("[{label}] "), root.files(&db));
     }
 
-    // Verify all 3 packages at both OptLevel::Zero and OptLevel::Two.
-    for opt in [OptLevel::Zero, OptLevel::Two] {
+    // Verify all 3 packages at both OptLevel::Zero and OptLevel::One.
+    for opt in [OptLevel::Zero, OptLevel::One] {
         for (label, root) in [("core", pkg_c), ("lib", pkg_b), ("app", app)] {
             let module = lower_package(&db, root, opt)
                 .as_ref()
                 .unwrap_or_else(|e| panic!("lowering `{label}` at {opt:?} failed: {e}"));
-            // `app` contains a `test` block whose CST lowering emits a site
-            // string literal like `"logic#0"` into `register_test_at` even at
-            // O0, and at O2 `register_test_at` also inlines `"::"`. Strip
-            // quoted string literals for `app` and O2 so we still enforce zero
-            // sigils in `.bcu` structural syntax everywhere.
-            let strict_even_inside_strings = opt == OptLevel::Zero && label != "app";
-            verify_bcu_module(
-                &db,
-                root,
-                &format!("{label}@{opt:?}"),
-                module,
-                strict_even_inside_strings,
-            );
+            verify_bcu_module(&db, root, &format!("{label}@{opt:?}"), module);
 
             if label == "app" {
-                // Spot-check rich metadata carried into `BcuModule`.
                 assert!(!module.files.is_empty());
                 assert!(module.init_func.is_some(), "app has globals -> needs $init");
                 assert!(
-                    module.global_init_order.len() >= 2,
+                    module
+                        .funcs
+                        .locals()
+                        .iter()
+                        .filter(|func| matches!(func.key, FuncKey::GlobalInit(_)))
+                        .count()
+                        >= 2,
                     "expected BASE_COUNT, DERIVED_COUNT, and test globals"
                 );
                 assert!(
@@ -715,7 +700,7 @@ test "smoke_test" {
                     "expected local implements rules"
                 );
 
-                // Verify Resource class metadata (`@description`, `@alias`, `@json.rename`, `@trace.redact`, `cleanup`).
+                // Verify Resource class metadata (`@alias`, `@json.rename`, `@trace.redact`, `cleanup`).
                 let resource = module
                     .type_defs
                     .locals()
@@ -727,12 +712,10 @@ test "smoke_test" {
                 };
                 assert_eq!(class.generic_param_count, 1);
                 assert!(class.cleanup.is_some(), "Resource has cleanup finalizer");
-                assert_eq!(class.fields[0].description.as_deref(), Some("Numeric ID"));
                 assert_eq!(class.fields[0].alias.as_deref(), Some("resource_id"));
                 assert_eq!(class.fields[0].json_rename.as_deref(), Some("resourceId"));
                 assert!(class.fields[1].redact, "secret has @trace.redact");
 
-                // Verify Status enum metadata.
                 let status = module
                     .type_defs
                     .locals()
@@ -743,14 +726,9 @@ test "smoke_test" {
                     panic!("Status should be an enum");
                 };
                 assert_eq!(enm.variants.len(), 3);
-                assert_eq!(
-                    enm.variants[0].description.as_deref(),
-                    Some("Currently active")
-                );
                 assert_eq!(enm.variants[0].alias.as_deref(), Some("active"));
                 assert!(enm.variants[1].skip);
 
-                // Verify JsonNode recursive type alias survived.
                 let json_node = module
                     .type_defs
                     .locals()
@@ -762,7 +740,6 @@ test "smoke_test" {
                     LocalTypeDecl::RecursiveTypeAlias { .. }
                 ));
 
-                // Verify Printable interface has default method `fmt_loud`.
                 let printable = module
                     .type_defs
                     .locals()
@@ -780,111 +757,21 @@ test "smoke_test" {
                     .expect("fmt_loud method");
                 assert!(fmt_loud.default.is_some());
 
-                // Verify transitive dependency (`core` via `lib`) is recorded.
                 assert!(
                     !transitive(&module.dependencies).is_empty(),
                     "expected transitive locator to core via lib at {opt:?}: {:?}",
                     module.dependencies
                 );
-
-                // Verify O2 cross-package inlining populates `inline_scopes` cleanly.
-                if opt == OptLevel::Two {
-                    let run_all_fn = module
-                        .funcs
-                        .locals()
-                        .iter()
-                        .find(|f| {
-                            matches!(&f.key, FuncKey::Free(wn) if wn.name().as_str() == "run_all")
-                        })
-                        .expect("run_all local func");
-                    assert!(
-                        !run_all_fn.body.inline_scopes.is_empty(),
-                        "expected O2 inlining to populate inline_scopes on run_all"
-                    );
-                }
             }
         }
     }
 }
 
 #[test]
-fn rejected_o2_inline_does_not_leak_foreign_imports_or_files() {
+fn parallel_lowering_matches_serial_byte_for_byte() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
-    // `caller` calls `arr.map` with a large closure whose size exceeds
-    // `MAX_CALLEE_SIZE`, AND calls a generic stdlib loop form where the closure
-    // is rejected, plus a user function whose body is too big to inline.
-    // Because no inline commits, the O2 `BcuModule` must NOT gain any foreign
-    // files, deps, types, globals, or functions over the local pre-inlining
-    // module (and in fact should share the exact same `Arc<BcuModule>`).
-    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![]);
-    db.add_file(
-        app,
-        "main.baml",
-        r#"
-function no_inline(arr: int[]) -> int[] {
-  arr.map((n: int) -> int {
-    let a = n + 1;
-    let b = a * 2;
-    let c = b + 3;
-    let d = c * 4;
-    let e = d + 5;
-    let f = e * 6;
-    let g = f + 7;
-    let h = g * 8;
-    let i = h + 9;
-    let j = i * 10;
-    let k = j + 11;
-    let l = k * 12;
-    let m = l + 13;
-    let o = m * 14;
-    o + 15
-  })
-}
-"#,
-    );
-
-    let local = lower_package_local(&db, app, OptLevel::Two)
-        .as_ref()
-        .expect("local O2 lowering succeeds");
-    let o2 = lower_package(&db, app, OptLevel::Two)
-        .as_ref()
-        .expect("O2 lowering succeeds");
-
-    assert_eq!(
-        o2.files, local.files,
-        "rejected inline leaked foreign files"
-    );
-    assert_eq!(
-        o2.dependencies, local.dependencies,
-        "rejected inline leaked dependencies"
-    );
-    assert_eq!(
-        o2.type_defs.imports(),
-        local.type_defs.imports(),
-        "rejected inline leaked type imports"
-    );
-    assert_eq!(
-        o2.globals.imports(),
-        local.globals.imports(),
-        "rejected inline leaked global imports"
-    );
-    assert_eq!(
-        o2.funcs.imports(),
-        local.funcs.imports(),
-        "rejected inline leaked func imports"
-    );
-    assert!(
-        std::sync::Arc::ptr_eq(local, o2),
-        "unchanged O2 package should reuse local Arc<BcuModule> without cloning"
-    );
-}
-
-#[test]
-fn parallel_lowering_and_inlining_match_serial_byte_for_byte() {
-    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
-
-    // Transitive dependency `core`: multiple foreign types and small inlineable helpers
+    // Transitive dependency `core`: multiple foreign types and small helpers
     // so workers encounter foreign types in different orders and unions need re-canonicalization.
     let pkg_c = db.add_package(SourceRootKind::Dependency, Some("core"), vec![]);
     db.add_file(
@@ -892,15 +779,15 @@ fn parallel_lowering_and_inlining_match_serial_byte_for_byte() {
         "core.baml",
         r#"
 class Alpha {
-  a int
+  a: int
 }
 
 class Beta {
-  b string
+  b: string
 }
 
 class Gamma {
-  g bool
+  g: bool
 }
 
 const CORE_BIAS: int = 7;
@@ -920,7 +807,7 @@ function make_gamma(flag: bool) -> Gamma {
     );
 
     // Direct dependency `lib`: depends on `core`, defines an interface, a class,
-    // a global, and inlineable wrappers over `core`.
+    // a global, and wrappers over `core`.
     let pkg_b = db.add_package(
         SourceRootKind::Dependency,
         Some("lib"),
@@ -938,16 +825,16 @@ interface Labelled {
 }
 
 class BoxA {
-  x int
+  x: int
 }
 
 class BoxB {
-  y string
+  y: string
 }
 
 class Wrapper {
-  alpha core.Alpha
-  beta core.Beta
+  alpha: core.Alpha
+  beta: core.Beta
 }
 
 const LIB_OFFSET: int = 3;
@@ -977,15 +864,15 @@ function pick_triple(k: int) -> core.Gamma | core.Alpha | core.Beta {
     );
 
     // Workspace package `app` with >= 40 functions across multiple files, globals,
-    // foreign impls, foreign unions in varied orders, closures, and O2 inlining.
+    // foreign impls, foreign unions in varied orders, and closures.
     let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("lib", pkg_b)]);
     db.add_file(
         app,
         "base.baml",
         r#"
 class LocalItem {
-  name string
-  count int
+  name: string
+  count: int
 
   function score(self) -> int throws never {
     self.count * 2
@@ -1007,8 +894,6 @@ function small_add(x: int, y: int) -> int {
 "#,
     );
 
-    // Generate 36 diverse functions across 3 files so we comfortably exceed
-    // `PARALLEL_LOWER_THRESHOLD` and exercise every remappable ID kind.
     for file_idx in 0..3 {
         let mut src = String::new();
         for local_idx in 0..12 {
@@ -1085,11 +970,10 @@ function fn_{n}(a: int, b: int) -> int {{
         db.add_file(app, &format!("shard_{file_idx}.baml"), &src);
     }
 
-    // Confirm no type errors before lowering.
     assert_no_type_errors(&db, "", app.files(&db));
 
-    // Verify O0 & O2 local lowering: serial == parallel (byte-identical payload digest).
-    for opt in [OptLevel::Zero, OptLevel::Two] {
+    // Verify O0 & O1 lowering: serial == parallel (byte-identical payload digest).
+    for opt in [OptLevel::Zero, OptLevel::One] {
         let serial_local = build_package_local_with_mode(&db, app, opt, false)
             .unwrap_or_else(|e| panic!("serial local lowering at {opt:?} failed: {e}"));
         assert!(
@@ -1102,11 +986,9 @@ function fn_{n}(a: int, b: int) -> int {{
             app,
             &format!("determinism:serial_local@{opt:?}"),
             &serial_local,
-            false,
         );
         let serial_digest = serial_local.payload_digest();
 
-        // Run parallel multiple times to catch any thread-scheduling nondeterminism.
         for run in 0..3 {
             let parallel_local = build_package_local_with_mode(&db, app, opt, true)
                 .unwrap_or_else(|e| panic!("parallel local lowering run {run} at {opt:?}: {e}"));
@@ -1121,48 +1003,19 @@ function fn_{n}(a: int, b: int) -> int {{
             );
         }
 
-        // Verify O2 inlining: serial == parallel (byte-identical payload digest).
-        if opt == OptLevel::Two {
-            let local_arc = Arc::new(serial_local);
-            let serial_o2 =
-                inline_package_with_mode(&db, app, &local_arc, opt, false).expect("inlines");
-            assert!(
-                !Arc::ptr_eq(&local_arc, &serial_o2),
-                "fixture must perform O2 inlining"
-            );
-            verify_bcu_module(&db, app, "determinism:serial_o2", &serial_o2, false);
-            let serial_o2_digest = serial_o2.payload_digest();
-
-            for run in 0..3 {
-                let parallel_o2 =
-                    inline_package_with_mode(&db, app, &local_arc, opt, true).expect("inlines");
-                assert_eq!(
-                    parallel_o2.as_ref(),
-                    serial_o2.as_ref(),
-                    "parallel vs serial O2 BcuModule diverged (run {run})"
-                );
-                assert_eq!(
-                    parallel_o2.payload_digest(),
-                    serial_o2_digest,
-                    "parallel vs serial O2 payload_digest diverged (run {run})"
-                );
-            }
-
-            // End-to-end Salsa query (`lower_package`) must match serial byte-for-byte.
-            let salsa_o2 = lower_package(&db, app, opt)
-                .as_ref()
-                .expect("salsa O2 lowering succeeds");
-            assert_eq!(salsa_o2.as_ref(), serial_o2.as_ref());
-            assert_eq!(salsa_o2.payload_digest(), serial_o2_digest);
-        }
+        let salsa = lower_package(&db, app, opt)
+            .as_ref()
+            .unwrap_or_else(|e| panic!("salsa lowering at {opt:?} failed: {e}"));
+        assert_eq!(salsa.as_ref(), &serial_local);
+        assert_eq!(salsa.payload_digest(), serial_digest);
     }
 }
 
 #[test]
-fn parallel_stdlib_lowering_and_inlining_match_serial_byte_for_byte() {
+fn parallel_stdlib_lowering_matches_serial_byte_for_byte() {
     let (db, stdlib_roots) = BridgeTestDb::new_with_stdlib();
     for (name, root) in &stdlib_roots {
-        for opt in [OptLevel::Zero, OptLevel::Two] {
+        for opt in [OptLevel::Zero, OptLevel::One] {
             let serial_local = build_package_local_with_mode(&db, *root, opt, false)
                 .unwrap_or_else(|e| panic!("serial stdlib `{name}`@{opt:?} failed: {e}"));
             let parallel_local = build_package_local_with_mode(&db, *root, opt, true)
@@ -1176,30 +1029,12 @@ fn parallel_stdlib_lowering_and_inlining_match_serial_byte_for_byte() {
                 serial_local.payload_digest(),
                 "stdlib `{name}` local digest diverged at {opt:?}"
             );
-
-            if opt == OptLevel::Two {
-                let local_arc = Arc::new(serial_local);
-                let serial_o2 =
-                    inline_package_with_mode(&db, *root, &local_arc, opt, false).expect("inlines");
-                let parallel_o2 =
-                    inline_package_with_mode(&db, *root, &local_arc, opt, true).expect("inlines");
-                assert_eq!(
-                    parallel_o2.as_ref(),
-                    serial_o2.as_ref(),
-                    "stdlib `{name}` O2 BcuModule diverged"
-                );
-                assert_eq!(
-                    parallel_o2.payload_digest(),
-                    serial_o2.payload_digest(),
-                    "stdlib `{name}` O2 digest diverged"
-                );
-            }
         }
     }
 }
 
 #[test]
-fn parallel_lowering_and_inlining_invalidate_on_body_edits() {
+fn parallel_lowering_invalidates_on_body_edits() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
     let core = db.add_package(SourceRootKind::Dependency, Some("core"), vec![]);
@@ -1208,7 +1043,7 @@ fn parallel_lowering_and_inlining_invalidate_on_body_edits() {
         "core.baml",
         r#"
 class CoreItem {
-  v int
+  v: int
 }
 "#,
     );
@@ -1254,19 +1089,19 @@ function local_helper(x: int) -> int {
         .as_ref()
         .expect("initial O0 lowers cleanly")
         .clone();
-    let o2_before = lower_package(&db, app, OptLevel::Two)
+    let o1_before = lower_package(&db, app, OptLevel::One)
         .as_ref()
-        .expect("initial O2 lowers cleanly")
+        .expect("initial O1 lowers cleanly")
         .clone();
     assert!(
         o0_before.funcs.local_len() >= 20,
         "fixture must exceed parallel threshold"
     );
-    assert!(code_mentions(&o0_before, "111"));
-    assert!(code_mentions(&o2_before, "111"));
+    assert!(code_mentions(&o0_before, 111));
+    assert!(code_mentions(&o1_before, 111));
 
     // 1. Body-only edit in `app/main.baml` (signatures and `interface_digest(app)` unchanged):
-    //    both O0 and O2 `lower_package` must invalidate and reflect `222`.
+    //    both O0 and O1 `lower_package` must invalidate and reflect `222`.
     let app_src_v2 = app_src_v1.replace("111", "222");
     app_file.set_text(&mut db).to(app_src_v2);
 
@@ -1274,25 +1109,25 @@ function local_helper(x: int) -> int {
         .as_ref()
         .expect("O0 after app body edit lowers cleanly")
         .clone();
-    let o2_after_app_edit = lower_package(&db, app, OptLevel::Two)
+    let o1_after_app_edit = lower_package(&db, app, OptLevel::One)
         .as_ref()
-        .expect("O2 after app body edit lowers cleanly")
+        .expect("O1 after app body edit lowers cleanly")
         .clone();
     assert_ne!(
         o0_after_app_edit.payload_digest(),
         o0_before.payload_digest()
     );
     assert_ne!(
-        o2_after_app_edit.payload_digest(),
-        o2_before.payload_digest()
+        o1_after_app_edit.payload_digest(),
+        o1_before.payload_digest()
     );
-    assert!(code_mentions(&o0_after_app_edit, "222"));
-    assert!(!code_mentions(&o0_after_app_edit, "111"));
-    assert!(code_mentions(&o2_after_app_edit, "222"));
-    assert!(!code_mentions(&o2_after_app_edit, "111"));
+    assert!(code_mentions(&o0_after_app_edit, 222));
+    assert!(!code_mentions(&o0_after_app_edit, 111));
+    assert!(code_mentions(&o1_after_app_edit, 222));
+    assert!(!code_mentions(&o1_after_app_edit, 111));
 
-    // 2. Body-only edit in `app/helper.baml` (signature unchanged, body inlined at O2):
-    //    O2 `lower_package` must invalidate and inline `777` into callers.
+    // 2. Body-only edit in `app/helper.baml` (signature unchanged):
+    //    O1 `lower_package` must invalidate and reflect `777`.
     helper_file.set_text(&mut db).to(r#"
 function local_helper(x: int) -> int {
   x + 777
@@ -1300,19 +1135,16 @@ function local_helper(x: int) -> int {
 "#
     .to_owned());
 
-    let o2_after_helper_edit = lower_package(&db, app, OptLevel::Two)
+    let o1_after_helper_edit = lower_package(&db, app, OptLevel::One)
         .as_ref()
-        .expect("O2 after local helper body edit lowers cleanly")
+        .expect("O1 after local helper body edit lowers cleanly")
         .clone();
     assert_ne!(
-        o2_after_helper_edit.payload_digest(),
-        o2_after_app_edit.payload_digest()
+        o1_after_helper_edit.payload_digest(),
+        o1_after_app_edit.payload_digest()
     );
-    assert!(code_mentions(&o2_after_helper_edit, "777"));
+    assert!(code_mentions(&o1_after_helper_edit, 777));
 
-    // 3. `self_name` change on transitive dep `core` (read by `Viewpoint::display_package`
-    //    when rendering the inferred `core.CoreItem` parameter of `target`'s lambda):
-    //    `lower_package` must invalidate and update `display_param_types`.
     core.set_self_name(&mut db)
         .to(Some(Name::new("core_renamed")));
     let o0_after_rename = lower_package(&db, app, OptLevel::Zero)
@@ -1352,7 +1184,7 @@ rust "std_fs" class File {
 "#,
     );
 
-    let bcu = lower_package_local(&db, pkg, OptLevel::Zero)
+    let bcu = lower_package(&db, pkg, OptLevel::Zero)
         .as_ref()
         .expect("O0 lowering succeeds")
         .clone();
@@ -1379,8 +1211,6 @@ rust "std_fs" class File {
     assert_eq!(method_crate("_stat").as_deref(), Some("std_fs_extra"));
 }
 
-/// Every function of `files` type-checks; failures name the function after
-/// `label`.
 fn assert_no_type_errors(db: &BridgeTestDb, label: &str, files: &[SourceFile]) {
     let funcs = files.iter().flat_map(|&file| file_functions(db, file));
     for &func in funcs {
@@ -1404,14 +1234,12 @@ fn assert_no_type_errors(db: &BridgeTestDb, label: &str, files: &[SourceFile]) {
     }
 }
 
-/// The package `/{name}` holding `/{name}/main.baml` with `src` type-checks
-/// and lowers at O0.
 fn assert_lowers_cleanly(name: &str, src: &str) {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
     let pkg = db.add_package(SourceRootKind::Workspace, Some(name), vec![]);
     let file = db.add_file(pkg, "main.baml", src);
     assert_no_type_errors(&db, "", &[file]);
-    let bcu = lower_package_local(&db, pkg, OptLevel::Zero);
+    let bcu = lower_package(&db, pkg, OptLevel::Zero);
     assert!(
         bcu.is_ok(),
         "expected O0 lowering to succeed, got {:?}",
@@ -1481,22 +1309,22 @@ function main() -> int {
 }
 
 #[test]
-fn o2_inlining_across_same_relative_file_path_does_not_collide() {
+fn expanding_inline_functions_across_same_relative_file_path_does_not_collide() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
-    // Two distinct foreign packages (`lib1`, `lib2`, `Stdlib` so O2 cross-package
-    // inlining triggers) and `app` all share `artifact_source_path == "main.baml"`.
+    // Two distinct foreign packages (`lib1`, `lib2`) whose `inline` functions
+    // are expanded into `app`, and `app` itself, all share `artifact_source_path == "main.baml"`.
     let lib1 = db.add_package(SourceRootKind::Stdlib, Some("lib1"), vec![]);
     let lib1_file = db.add_file(
         lib1,
         "main.baml",
-        "function helper1(x: int) -> int throws never { x + 41 }\n",
+        "inline function helper1(x: int) -> int throws never { x + 41 }\n",
     );
     let lib2 = db.add_package(SourceRootKind::Stdlib, Some("lib2"), vec![]);
     let lib2_file = db.add_file(
         lib2,
         "main.baml",
-        "function helper2(x: int) -> int throws never { x + 1 }\n",
+        "inline function helper2(x: int) -> int throws never { x + 1 }\n",
     );
     let app = db.add_package(
         SourceRootKind::Workspace,
@@ -1510,12 +1338,12 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
     );
     assert_no_type_errors(&db, "", &[lib1_file, lib2_file, app_file]);
 
-    let o2 = lower_package(&db, app, OptLevel::Two)
+    let o1 = lower_package(&db, app, OptLevel::One)
         .as_ref()
-        .expect("O2 lowering with shared `main.baml` must succeed");
-    o2.validate(false).expect("O2 BcuModule validates");
+        .expect("O1 lowering with shared `main.baml` must succeed");
+    o1.validate(false).expect("O1 BcuModule validates");
 
-    let run_fn = o2
+    let run_fn = o1
         .funcs
         .locals()
         .iter()
@@ -1523,8 +1351,8 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
         .expect("run");
     assert!(!run_fn.body.inline_scopes.is_empty());
 
-    let resolver = BcuResolver::new(&db, app, o2).expect("BcuResolver::new");
-    let resolved_files: Vec<Option<SourceFile>> = (0..o2.files.len())
+    let resolver = BcuResolver::new(&db, app, o1).expect("BcuResolver::new");
+    let resolved_files: Vec<Option<SourceFile>> = (0..o1.files.len())
         .map(|i| resolver.resolve_file(BcuFileId::new(u32::try_from(i).unwrap())))
         .collect();
     assert_eq!(resolved_files[0], Some(app_file));
@@ -1532,17 +1360,26 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
     assert!(resolved_files[1..].contains(&Some(lib2_file)));
 }
 
-/// Whether `module`'s text mentions `needle` after its header and dependency
-/// table, whose digests are hex and may spell any number.
-fn code_mentions(module: &BcuModule, needle: &str) -> bool {
-    let text = module.format_text();
-    let (head, code) = text.split_once("\n  }\n").expect("a dependency table");
-    assert!(head.contains("\n  deps {\n"), "{head}");
-    code.contains(needle)
+/// Whether the code of `module` holds the `int` constant `value`.
+fn code_mentions(module: &BcuModule, value: i64) -> bool {
+    struct FindInt(i64);
+    impl<'m> bcu_mir::MirVisitor<'m, ()> for FindInt {
+        fn visit_constant(&mut self, constant: &'m bcu_mir::Constant) -> ControlFlow<()> {
+            if matches!(constant, bcu_mir::Constant::Int(found) if *found == self.0) {
+                return ControlFlow::Break(());
+            }
+            self.super_constant(constant)
+        }
+    }
+    module
+        .funcs
+        .locals()
+        .iter()
+        .any(|func| bcu_mir::MirVisitor::visit_local_func(&mut FindInt(value), func).is_break())
 }
 
 #[test]
-fn o2_tells_two_packages_with_one_interface_apart_by_their_routes() {
+fn two_packages_with_one_interface_are_told_apart_by_their_routes() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
     let token = "class Token { value: int }\n";
     let left = db.add_package(SourceRootKind::Dependency, Some("leaf"), vec![]);
@@ -1568,9 +1405,7 @@ fn o2_tells_two_packages_with_one_interface_apart_by_their_routes() {
     );
     assert_no_type_errors(&db, "", &[app_file]);
 
-    // `left` and `right` have one interface digest. The route `mid.left`
-    // names `Token`'s package, so the twin does not make it ambiguous.
-    let module = lower_package(&db, app, OptLevel::Two)
+    let module = lower_package(&db, app, OptLevel::One)
         .as_ref()
         .expect("the route tells `Token`'s package from its twin");
     let resolver = BcuResolver::new(&db, app, module).expect("the table binds");
@@ -1643,14 +1478,11 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         (db, d, d_file, b, b_file, c_file, app)
     };
 
-    // 1. Swapping diamond discovery order produces byte-identical app .bmeta digest
-    //    and a single entry for `d` in both `.bmeta` and `.bcu`, holding both
-    //    routes it reached `app` through.
     let (mut db, d, d_file, _, b_file, c_file, app) = build_diamond(true, true);
     let (db_rev, _, _, _, _, _, app_rev) = build_diamond(true, false);
     let d_digest_v1 = interface_digest(&db, d);
     let app_meta_v1 = export_interface(&db, app);
-    let app_bcu_v1 = lower_package_local(&db, app, OptLevel::Zero)
+    let app_bcu_v1 = lower_package(&db, app, OptLevel::Zero)
         .as_ref()
         .expect("app O0")
         .clone();
@@ -1664,7 +1496,6 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
             .filter_map(|slot| deps.get(slot)?.digest())
             .collect()
     };
-    // The edges that reach the one entry `app` does not reach itself.
     let routes_to_d = |deps: &Dependencies| -> Vec<String> {
         let d = transitive(deps);
         deps.slots()
@@ -1730,7 +1561,6 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         Ok(_) => panic!("expected `app`'s unit not to bind once `b` dropped its edge"),
     }
 
-    // 3. Mutating leaf `d` deterministically propagates into `app`'s transitive digest.
     d_file
         .set_text(&mut db)
         .to("class Token { value: int, tag: string }\n".to_owned());
@@ -1741,7 +1571,7 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         .set_text(&mut db)
         .to("function from_c() -> d_c.Token { d_c.Token { value: 2, tag: \"c\" } }\n".to_owned());
     let d_digest_v2 = interface_digest(&db, d);
-    let app_bcu_v2 = lower_package_local(&db, app, OptLevel::Zero)
+    let app_bcu_v2 = lower_package(&db, app, OptLevel::Zero)
         .as_ref()
         .expect("app O0 v2")
         .clone();
@@ -1753,7 +1583,6 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
     );
 }
 
-/// The slots of the packages a table's owner reaches only through others.
 fn transitive(table: &Dependencies) -> Vec<DepSlot> {
     table
         .slots()
@@ -1764,8 +1593,6 @@ fn transitive(table: &Dependencies) -> Vec<DepSlot> {
         .collect()
 }
 
-/// `app → a → c → e`, all user dependencies, with the given sources. `e`
-/// declares `class V { n: int }`.
 fn transit_chain(c_src: &str, a_src: &str, app_src: &str) -> (BridgeTestDb, SourceRoot) {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
     let kind = SourceRootKind::Dependency;
@@ -1781,7 +1608,6 @@ fn transit_chain(c_src: &str, a_src: &str, app_src: &str) -> (BridgeTestDb, Sour
     (db, app)
 }
 
-/// Every package entry of `table` is the target of a recorded edge.
 fn assert_every_entry_reached(label: &str, table: &Dependencies) {
     let unreached: Vec<DepSlot> = table
         .slots()
@@ -1798,8 +1624,6 @@ fn assert_every_entry_reached(label: &str, table: &Dependencies) {
     );
 }
 
-/// `app` names `e.V` and `c.T`: the temporary that holds `a.f()` is typed
-/// `c.T`, so `c` is in `app`'s table and its edge `e` reaches `e`.
 #[test]
 fn transit_field_of_a_dependency_type_reaches_its_package() {
     let (db, app) = transit_chain(
@@ -1807,17 +1631,13 @@ fn transit_field_of_a_dependency_type_reaches_its_package() {
         "function f() -> c.T { c.get() }\n",
         "function run() -> int { a.f().v.n }\n",
     );
-    for opt in [OptLevel::Zero, OptLevel::Two] {
+    for opt in [OptLevel::Zero, OptLevel::One] {
         let unit = lower_package(&db, app, opt).as_ref().expect("app unit");
         assert_every_entry_reached("app unit", &unit.dependencies);
         BcuResolver::new(&db, app, unit).expect("app's unit binds");
     }
 }
 
-/// `a.f` returns `c.A`, an alias of `e.V`; `a`'s interface names `c.A` and
-/// so holds `c` but not `c`'s edge `e`. `app`'s unit names `e.V`, the alias
-/// expanded, and never `c`: the edge to `e` is found in `c`'s own table,
-/// which is read because `a`'s edge leads to `c`.
 #[test]
 fn transit_alias_through_a_dependency_reaches_its_package() {
     let (db, app) = transit_chain(
@@ -1825,17 +1645,13 @@ fn transit_alias_through_a_dependency_reaches_its_package() {
         "function f() -> c.A { c.get() }\n",
         "function run() -> int { a.f().n }\n",
     );
-    let unit = lower_package_local(&db, app, OptLevel::Zero)
+    let unit = lower_package(&db, app, OptLevel::Zero)
         .as_ref()
         .expect("app unit");
     assert_every_entry_reached("app unit", &unit.dependencies);
     BcuResolver::new(&db, app, unit).expect("app's unit binds");
 }
 
-/// The inferred type of `app`'s global `g` is `e.V`, which `app`'s
-/// interface exports. `a`'s interface names `c.T` and so holds `c` but not
-/// `c`'s edge `e`, and nothing in `app`'s interface names `c`: the edge to
-/// `e` is found in `c`'s own table.
 #[test]
 fn transit_inferred_global_type_reaches_its_package() {
     use baml_compiler2_hir_ty::package_interface::{export_interface, import_interface};

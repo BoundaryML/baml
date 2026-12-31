@@ -1,6 +1,8 @@
 class A {
-    f: int @description(`
+    @description(`
         first line
         second
-    `) @alias("f")
+    `)
+    @alias("f")
+    f: int
 }

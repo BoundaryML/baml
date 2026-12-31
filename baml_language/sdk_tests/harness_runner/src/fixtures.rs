@@ -2,23 +2,17 @@
 //!
 //! `sdk_test_codegen` iterates [`SHARED`] to decide what to generate; each
 //! generator crate's `test_suite!` invocation names the same fixtures to
-//! declare its tests. Naming them twice is the price of moving the `#[test]`
-//! set into source — [`assert_shared_manifest`] is the oracle that keeps the
-//! two declarations, and the directory listing, from drifting apart.
+//! declare its tests.
 
 use std::{fs, path::Path};
 
 /// Fixtures under `sdk_tests/fixtures/` that SDK codegen deliberately skips.
-///
-/// `host_reflect` exercises the host-reflection extraction contract, restored
-/// in the later compiler slices; it stays out of SDK codegen until then.
-pub const SKIPPED: &[&str] = &["host_reflect"];
+pub const SKIPPED: &[&str] = &[];
 
 /// Every fixture the generators fan out over, sorted.
 pub const SHARED: &[&str] = &[
     "docstrings_etc",
     "function_calls",
-    "llm_functions",
     "type_shapes",
     "unsupported_only",
 ];
@@ -55,9 +49,6 @@ pub fn checked_shared(fixtures_root: &Path) -> &'static [&'static str] {
 
 /// Fail unless a generator crate's declared fixtures, [`SHARED`], and the
 /// corpus on disk all agree.
-///
-/// `manifest_dir` is the generator crate's `CARGO_MANIFEST_DIR` — that is,
-/// `<sdk_tests>/crates/<generator>` — from which the corpus root is derived.
 pub fn assert_shared_manifest(manifest_dir: &str, declared: &[&str]) {
     let crate_dir = Path::new(manifest_dir);
     let fixtures_root = crate_dir

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -10,15 +9,11 @@ import pytest
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_sdk.baml.spawn import CancelToken
-from baml_bridge import BamlCancelledError
+from baml_sdk.baml import BamlCancelledError
 from baml_sdk.baml.panics import Cancelled
 from baml_sdk import throws_test
 
 _MAX_CANCELLATION_SECONDS = 0.5
-
-
-def _assert_cancelled_panic(exc: BamlCancelledError) -> None:
-    assert isinstance(exc.value, Cancelled)
 
 
 def _assert_cancelled_reason(exc: asyncio.CancelledError) -> None:
@@ -39,37 +34,40 @@ async def _wait_for_marker(path: Path) -> None:
         await asyncio.sleep(0.005)
 
 
-def test_cancellation_sync_call_returns_none():
-    assert throws_test.SleepMs_sync(1) is None
+async def test_cancellation_sync_call_returns_none():
+    assert await throws_test.SleepMs(1) is None
 
 
 async def test_cancellation_async_call_returns_none():
     assert await throws_test.SleepMs(1) is None
 
 
-def test_cancellation_sync_cancel_via_call_context():
+async def test_cancellation_sync_cancel_via_call_context():
     start = time.monotonic()
-    ctx = CancelToken.new_sync()
-    timer = threading.Timer(0.05, ctx.cancel_sync)
+    ctx = await CancelToken.new()
 
-    timer.start()
-    try:
-        with pytest.raises(BamlCancelledError) as exc_info:
-            throws_test.SleepMs_sync(2000, _baml={"cancel": ctx})
-    finally:
-        timer.cancel()
+    async def _abort_soon() -> None:
+        await asyncio.sleep(0.05)
+        await ctx.cancel()
 
-    _assert_cancelled_panic(exc_info.value)
+    abort_task = asyncio.create_task(_abort_soon())
+
+    with pytest.raises(asyncio.CancelledError) as exc_info:
+        await throws_test.SleepMs(2000, _baml={"cancel": ctx})
+
+    await abort_task
+
+    _assert_cancelled_reason(exc_info.value)
     _assert_fast_cancellation(start)
 
 
 async def test_cancellation_async_cancel_via_call_context():
     start = time.monotonic()
-    ctx = CancelToken.new_sync()
+    ctx = await CancelToken.new()
 
     async def _abort_soon() -> None:
         await asyncio.sleep(0.05)
-        ctx.cancel_sync()
+        await ctx.cancel()
 
     abort_task = asyncio.create_task(_abort_soon())
 

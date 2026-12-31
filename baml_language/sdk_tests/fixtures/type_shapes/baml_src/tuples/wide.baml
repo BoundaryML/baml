@@ -1,7 +1,7 @@
 
 class WideTupleHolder {
-  wide (int, string, int, string, int, string, int, string, int, string, int, string, int)
-  label string
+  wide: (int, string, int, string, int, string, int, string, int, string, int, string, int)
+  label: string
 }
 
 function round_trip_wide20(

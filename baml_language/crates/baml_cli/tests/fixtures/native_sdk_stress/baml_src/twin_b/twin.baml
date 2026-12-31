@@ -1,6 +1,6 @@
 // The other `Twin` (see ns_twin_a).
 class Twin {
-  s string
+  s: string
 
   function make(s: string) -> Twin {
     Twin { s: s + "!" }

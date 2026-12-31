@@ -13,9 +13,8 @@
 /// can hand back a `PlainDate` whose `year`, `month`, `day` and `to_string`
 /// then fail.
 /// TODO: tighten that check so those accessors cannot throw.
+@sap.Description(text = "An ISO 8601 date, for example 1979-05-27")
 class PlainDate {
-    /// (internal) Days since 1970-01-01 on the proleptic Gregorian calendar;
-    /// negative before it.
     _days: int,
 
     /// Creates a `PlainDate` from calendar components.
@@ -90,15 +89,6 @@ class PlainDate {
         }
     }
 
-    /// (internal) ISO 8601 formatter, shared by `to_string` and `to_json` so
-    /// the two agree byte for byte.
-    ///
-    /// # Throws
-    ///
-    /// - `baml.errors.InvalidArgument` if the day count puts the date outside
-    ///   the ±9999 year range. `baml.ToString.to_string` turns that into a
-    ///   panic, while `to_json` surfaces it as a
-    ///   `baml.json.SerializationError`.
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
         _format_date(self._days, "PlainDate.to_string")
     }
@@ -204,11 +194,7 @@ class PlainDate {
             }
         }
     }
-
-    @@sap.Description("An ISO 8601 date, for example 1979-05-27")
 }
-
-// ─── Internal proleptic Gregorian calendar helpers ────────────────────────────
 
 function _is_leap_year(year: int) -> bool throws never {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
@@ -243,7 +229,6 @@ function _pad4(n: int) -> string throws never {
     }
 }
 
-/// (internal) Howard Hinnant's `days_from_civil`: days since 1970-01-01.
 function _days_from_civil(year: int, month: int, day: int) -> int throws never {
     let y = if (month <= 2) { year - 1 } else { year };
     let era = if (y >= 0) { y / 400 } else { (y - 399) / 400 };
@@ -254,8 +239,6 @@ function _days_from_civil(year: int, month: int, day: int) -> int throws never {
     era * 146097 + doe - 719468
 }
 
-/// (internal) Howard Hinnant's `civil_from_days`: `(year, month, day)` for
-/// days since 1970-01-01 within `[-9999-01-01, 9999-12-31]`.
 function _civil_from_days(days: int, what: string) -> (int, int, int)
     throws root.errors.InvalidArgument
 {
@@ -281,7 +264,6 @@ function _civil_from_days(days: int, what: string) -> (int, int, int)
     (year, month, day)
 }
 
-/// (internal) Formats `days` since epoch as `YYYY-MM-DD` (leading `-` for negative years).
 function _format_date(days: int, what: string) -> string throws root.errors.InvalidArgument {
     let (let year, let month, let day) = _civil_from_days(days, what);
     let y_str = if (year < 0) {
@@ -292,7 +274,6 @@ function _format_date(days: int, what: string) -> string throws root.errors.Inva
     `${y_str}-${_pad2(month)}-${_pad2(day)}`
 }
 
-/// (internal) Parses `[+-]?YYYY-MM-DD` into days since 1970-01-01, or `null` if invalid.
 function _parse_date_days(s: string) -> int? throws never {
     let neg = false;
     let rest = s;

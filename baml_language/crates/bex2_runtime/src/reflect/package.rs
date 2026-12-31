@@ -1,14 +1,13 @@
-//! Native implementations for `reflect.Package.*` and `reflect._render_cause`
-//! (`baml_std/reflect/reflect.baml`).
-
 use std::{ffi::c_void, ptr::NonNull};
 
 use baml_type::{RealizedTy, normalize::TypeContext, type_kind::TypeKind};
 use bex2_abi::{
-    OSWorker, TAG_OBJ_FUNCTION, TAG_OBJ_GENERIC, instance_slots_ptr, value_as_raw_ptr, value_layout,
+    OSWorker, TAG_OBJ_FUNCTION, TAG_OBJ_GENERIC, instance_slots_ptr, value_as_raw_ptr,
+    value_layout, write_out,
 };
 use bex2_heap_types::{
-    LocalName, MapEntry, Object, ObjectLayout, PackageObject, ThinPtr, TypeHead, TypeObject, Value,
+    LocalName, MapEntry, Object, ObjectLayout, PackageObject, RawFunctionObject, ThinPtr, TypeHead,
+    TypeObject, Value,
 };
 
 use super::{
@@ -17,10 +16,6 @@ use super::{
     type_context::RuntimeTypeContext, value_concrete_ty, value_fits_ty,
 };
 use crate::ops::{format_value_to_string, map_set};
-
-// ============================================================================
-// Package helpers
-// ============================================================================
 
 fn format_local_name(local: &LocalName) -> String {
     let ns: &str = &local.namespace;
@@ -42,6 +37,15 @@ fn parse_local_name(s: &str) -> (&str, &str) {
 
 fn matches_local(local: &LocalName, ns: &str, name: &str) -> bool {
     &*local.namespace == ns && &*local.name == name
+}
+
+/// The functions of `pkg` that a user can see.
+fn listed_functions(
+    pkg: &PackageObject,
+) -> impl Iterator<Item = &MapEntry<LocalName, ThinPtr<RawFunctionObject>>> {
+    unsafe { pkg.free_functions.as_slice_unchecked() }
+        .iter()
+        .filter(|entry| !unsafe { entry.value.as_ref() }.is_macro)
 }
 
 pub(crate) fn alloc_package_val(w: &mut OSWorker, pkg_ptr: ThinPtr<PackageObject>) -> Value {
@@ -131,21 +135,32 @@ fn reflect_class_type_obj(w: &mut OSWorker, ns: &str, name: &str) -> Option<Thin
     Some(w.alloc_type(None, RealizedTy::Class(head, Box::new([]))))
 }
 
-// ============================================================================
-// C-ABI: `Rvalue::CurrentPackage`
-// ============================================================================
+fn reflect_class_union_type_obj(
+    w: &mut OSWorker,
+    first: &str,
+    second: &str,
+) -> Option<ThinPtr<TypeObject>> {
+    let p = program_of(w)?;
+    let c1 = p.find_reflect_class("", first)?;
+    let c2 = p.find_reflect_class("", second)?;
+    let h1 = unsafe { TypeHead::new(*c1.as_ref().type_tag(), c1.cast::<Object>()) };
+    let h2 = unsafe { TypeHead::new(*c2.as_ref().type_tag(), c2.cast::<Object>()) };
+    Some(w.alloc_type(
+        None,
+        RealizedTy::Union(Box::new([
+            RealizedTy::Class(h1, Box::new([])),
+            RealizedTy::Class(h2, Box::new([])),
+        ])),
+    ))
+}
 
-/// Allocates a `reflect.Package` wrapper for static package `pkg_idx`
-/// (powers `reflect.Package.current()` / `Rvalue::CurrentPackage`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_current_package(
     worker: *mut OSWorker,
     pkg_idx: usize,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let Some(pkg_ptr) = program_of(w).and_then(|p| {
         u32::try_from(pkg_idx)
@@ -159,25 +174,16 @@ pub unsafe extern "C" fn baml_rt_current_package(
         return;
     };
     let val = alloc_package_val(w, pkg_ptr);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-// ============================================================================
-// `reflect.Package.*` BEP-092 native methods
-// ============================================================================
-
-/// `reflect.Package.root() -> reflect.Package throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_4_root")]
 pub unsafe extern "C" fn reflect_package_root(
     worker: *mut OSWorker,
     _argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let Some(pkg_ptr) =
         program_of(w).and_then(super::super::static_materialize::MaterializedProgram::root_package)
@@ -186,21 +192,16 @@ pub unsafe extern "C" fn reflect_package_root(
         return;
     };
     let val = alloc_package_val(w, pkg_ptr);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// `reflect.Package.find_class(self, name: string) -> reflect.Class? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_find_uclass")]
 pub unsafe extern "C" fn reflect_package_find_class(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -208,9 +209,7 @@ pub unsafe extern "C" fn reflect_package_find_class(
         return;
     };
     let Some(name_str) = read_string_arg(name_val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let (ns, bare) = parse_local_name(&name_str);
@@ -223,31 +222,31 @@ pub unsafe extern "C" fn reflect_package_find_class(
 
     let res = if let Some(cls_ptr) = found {
         let cls_ref = unsafe { cls_ptr.as_ref() };
+        let kind = if *cls_ref.type_args() > 0 {
+            TypeKind::GenericClass
+        } else {
+            TypeKind::Class
+        };
         let head = unsafe { TypeHead::new(*cls_ref.type_tag(), cls_ptr.cast::<Object>()) };
         let mark = w.root_mark();
         let tv = alloc_type_val(w, RealizedTy::Class(head, Box::new([])));
         let r_tv = w.push_root(tv);
-        let view = alloc_kind_view(w, TypeKind::Class, w.get_root(r_tv));
+        let view = alloc_kind_view(w, kind, w.get_root(r_tv));
         w.pop_roots_to(mark);
         view
     } else {
         Value::NULL
     };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.find_enum(self, name: string) -> reflect.Enum? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_10_find_uenum")]
 pub unsafe extern "C" fn reflect_package_find_enum(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -255,9 +254,7 @@ pub unsafe extern "C" fn reflect_package_find_enum(
         return;
     };
     let Some(name_str) = read_string_arg(name_val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let (ns, bare) = parse_local_name(&name_str);
@@ -280,21 +277,16 @@ pub unsafe extern "C" fn reflect_package_find_enum(
     } else {
         Value::NULL
     };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.find_interface(self, name: string) -> reflect.Interface? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_15_find_uinterface")]
 pub unsafe extern "C" fn reflect_package_find_interface(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -302,9 +294,7 @@ pub unsafe extern "C" fn reflect_package_find_interface(
         return;
     };
     let Some(name_str) = read_string_arg(name_val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let (ns, bare) = parse_local_name(&name_str);
@@ -317,55 +307,49 @@ pub unsafe extern "C" fn reflect_package_find_interface(
 
     let res = if let Some(if_ptr) = found {
         let if_ref = unsafe { if_ptr.as_ref() };
+        let kind = if *if_ref.type_args() > 0 || *if_ref.associated_types() > 0 {
+            TypeKind::GenericInterface
+        } else {
+            TypeKind::Interface
+        };
         let head = unsafe { TypeHead::new(*if_ref.type_tag(), if_ptr.cast::<Object>()) };
         let mark = w.root_mark();
         let tv = alloc_type_val(w, RealizedTy::Interface(head, Box::new([]), Box::new([])));
         let r_tv = w.push_root(tv);
-        let view = alloc_kind_view(w, TypeKind::Interface, w.get_root(r_tv));
+        let view = alloc_kind_view(w, kind, w.get_root(r_tv));
         w.pop_roots_to(mark);
         view
     } else {
         Value::NULL
     };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.find_function<F>(self, name: string) -> F? throws reflect.errors.CompilationError`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_14_find_ufunction")]
 pub unsafe extern "C" fn reflect_package_find_function(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
-    let expected_val = unsafe { arg_at(argv, 2) }; // type arg `F`
+    let expected_val = unsafe { arg_at(argv, 2) };
 
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
         return;
     };
     let Some(name_str) = read_string_arg(name_val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let (ns, bare) = parse_local_name(&name_str);
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let funcs = unsafe { pkg.free_functions.as_slice_unchecked() };
-    let Some(MapEntry { value: fn_ptr, .. }) = funcs
-        .iter()
-        .find(|MapEntry { key: local, .. }| matches_local(local, ns, bare))
+    let Some(MapEntry { value: fn_ptr, .. }) =
+        listed_functions(&pkg).find(|MapEntry { key: local, .. }| matches_local(local, ns, bare))
     else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
 
@@ -387,9 +371,7 @@ pub unsafe extern "C" fn reflect_package_find_function(
             );
             return;
         }
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
 
@@ -425,82 +407,80 @@ pub unsafe extern "C" fn reflect_package_find_function(
         return;
     }
 
-    if !out.is_null() {
-        unsafe { *out = fn_val };
-    }
+    unsafe { write_out(out, fn_val) };
 }
 
-/// `reflect.Package.classes(self) -> map<string, reflect.Class> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_7_classes")]
 pub unsafe extern "C" fn reflect_package_classes(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
         return;
     };
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let entries: Vec<(String, TypeHead)> = unsafe { pkg.classes.as_slice_unchecked() }
-        .iter()
-        .map(
-            |MapEntry {
-                 key: local,
-                 value: cls_ptr,
-             }| {
-                let cls_ref = unsafe { cls_ptr.as_ref() };
-                let head = unsafe { TypeHead::new(*cls_ref.type_tag(), cls_ptr.cast::<Object>()) };
-                (format_local_name(local), head)
-            },
-        )
-        .collect();
+    let mut entries: Vec<(String, TypeHead, TypeKind)> =
+        unsafe { pkg.classes.as_slice_unchecked() }
+            .iter()
+            .map(
+                |MapEntry {
+                     key: local,
+                     value: cls_ptr,
+                 }| {
+                    let cls_ref = unsafe { cls_ptr.as_ref() };
+                    let kind = if *cls_ref.type_args() > 0 {
+                        TypeKind::GenericClass
+                    } else {
+                        TypeKind::Class
+                    };
+                    let head =
+                        unsafe { TypeHead::new(*cls_ref.type_tag(), cls_ptr.cast::<Object>()) };
+                    (format_local_name(local), head, kind)
+                },
+            )
+            .collect();
+    entries.sort_by_key(|(_, head, _)| head.type_tag().raw());
 
     let mark = w.root_mark();
-    let val_ty =
-        reflect_class_type_obj(w, "", "Class").unwrap_or_else(|| w.sentinels().unknown_type);
+    let val_ty = reflect_class_union_type_obj(w, "Class", "GenericClass")
+        .unwrap_or_else(|| w.sentinels().unknown_type);
     let str_ty = w.sentinels().string_type;
     let map_val = w.alloc_map_val(entries.len(), str_ty, val_ty);
     let r_map = w.push_root(map_val);
-    for (k, head) in entries {
+    for (k, head, kind) in entries {
         let iter_mark = w.root_mark();
         let kv = w.alloc_string_val(&k);
         let r_k = w.push_root(kv);
         let tv = alloc_type_val(w, RealizedTy::Class(head, Box::new([])));
         let r_tv = w.push_root(tv);
-        let view = alloc_kind_view(w, TypeKind::Class, w.get_root(r_tv));
+        let view = alloc_kind_view(w, kind, w.get_root(r_tv));
         let r_v = w.push_root(view);
         unsafe { map_set(w, w.get_root(r_map), w.get_root(r_k), w.get_root(r_v)) };
         w.pop_roots_to(iter_mark);
     }
     let res = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.enums(self) -> map<string, reflect.Enum> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_5_enums")]
 pub unsafe extern "C" fn reflect_package_enums(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
         return;
     };
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let entries: Vec<(String, TypeHead)> = unsafe { pkg.enums.as_slice_unchecked() }
+    let mut entries: Vec<(String, TypeHead)> = unsafe { pkg.enums.as_slice_unchecked() }
         .iter()
         .map(
             |MapEntry {
@@ -513,6 +493,7 @@ pub unsafe extern "C" fn reflect_package_enums(
             },
         )
         .collect();
+    entries.sort_by_key(|(_, head)| head.type_tag().raw());
 
     let mark = w.root_mark();
     let val_ty =
@@ -533,96 +514,91 @@ pub unsafe extern "C" fn reflect_package_enums(
     }
     let res = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.interfaces(self) -> map<string, reflect.Interface> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_10_interfaces")]
 pub unsafe extern "C" fn reflect_package_interfaces(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
         return;
     };
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let entries: Vec<(String, TypeHead)> = unsafe { pkg.interfaces.as_slice_unchecked() }
-        .iter()
-        .map(
-            |MapEntry {
-                 key: local,
-                 value: if_ptr,
-             }| {
-                let if_ref = unsafe { if_ptr.as_ref() };
-                let head = unsafe { TypeHead::new(*if_ref.type_tag(), if_ptr.cast::<Object>()) };
-                (format_local_name(local), head)
-            },
-        )
-        .collect();
+    let mut entries: Vec<(String, TypeHead, TypeKind)> =
+        unsafe { pkg.interfaces.as_slice_unchecked() }
+            .iter()
+            .map(
+                |MapEntry {
+                     key: local,
+                     value: if_ptr,
+                 }| {
+                    let if_ref = unsafe { if_ptr.as_ref() };
+                    let kind = if *if_ref.type_args() > 0 || *if_ref.associated_types() > 0 {
+                        TypeKind::GenericInterface
+                    } else {
+                        TypeKind::Interface
+                    };
+                    let head =
+                        unsafe { TypeHead::new(*if_ref.type_tag(), if_ptr.cast::<Object>()) };
+                    (format_local_name(local), head, kind)
+                },
+            )
+            .collect();
+    entries.sort_by_key(|(_, head, _)| head.type_tag().raw());
 
     let mark = w.root_mark();
-    let val_ty =
-        reflect_class_type_obj(w, "", "Interface").unwrap_or_else(|| w.sentinels().unknown_type);
+    let val_ty = reflect_class_union_type_obj(w, "Interface", "GenericInterface")
+        .unwrap_or_else(|| w.sentinels().unknown_type);
     let str_ty = w.sentinels().string_type;
     let map_val = w.alloc_map_val(entries.len(), str_ty, val_ty);
     let r_map = w.push_root(map_val);
-    for (k, head) in entries {
+    for (k, head, kind) in entries {
         let iter_mark = w.root_mark();
         let kv = w.alloc_string_val(&k);
         let r_k = w.push_root(kv);
         let tv = alloc_type_val(w, RealizedTy::Interface(head, Box::new([]), Box::new([])));
         let r_tv = w.push_root(tv);
-        let view = alloc_kind_view(w, TypeKind::Interface, w.get_root(r_tv));
+        let view = alloc_kind_view(w, kind, w.get_root(r_tv));
         let r_v = w.push_root(view);
         unsafe { map_set(w, w.get_root(r_map), w.get_root(r_k), w.get_root(r_v)) };
         w.pop_roots_to(iter_mark);
     }
     let res = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.functions(self) -> map<string, reflect.Function> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_9_functions")]
 pub unsafe extern "C" fn reflect_package_functions(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
         return;
     };
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let entries: Vec<(String, RealizedTy<TypeHead>)> =
-        unsafe { pkg.free_functions.as_slice_unchecked() }
-            .iter()
-            .filter_map(
-                |MapEntry {
-                     key: local,
-                     value: fn_ptr,
-                 }| {
-                    let fn_val =
-                        unsafe { Value::object(TAG_OBJ_FUNCTION, fn_ptr.cast::<Object>()) };
-                    let fn_ty = callable_realized_ty(w, fn_val)?;
-                    Some((format_local_name(local), fn_ty))
-                },
-            )
-            .collect();
+    let entries: Vec<(String, RealizedTy<TypeHead>)> = listed_functions(&pkg)
+        .filter_map(
+            |MapEntry {
+                 key: local,
+                 value: fn_ptr,
+             }| {
+                let fn_val = unsafe { Value::object(TAG_OBJ_FUNCTION, fn_ptr.cast::<Object>()) };
+                let fn_ty = callable_realized_ty(w, fn_val)?;
+                Some((format_local_name(local), fn_ty))
+            },
+        )
+        .collect();
 
     let mark = w.root_mark();
     let val_ty =
@@ -643,21 +619,16 @@ pub unsafe extern "C" fn reflect_package_functions(
     }
     let res = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.globals(self) -> map<string, unknown> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_7_globals")]
 pub unsafe extern "C" fn reflect_package_globals(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -691,9 +662,7 @@ pub unsafe extern "C" fn reflect_package_globals(
     }
     let res = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 fn find_global_impl(
@@ -739,16 +708,13 @@ fn find_global_impl(
     Some(val)
 }
 
-/// `reflect.Package.get_global<T>(self, name: string) -> T throws NotFound | TypeMismatch`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_get_uglobal")]
 pub unsafe extern "C" fn reflect_package_get_global(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -760,16 +726,13 @@ pub unsafe extern "C" fn reflect_package_get_global(
     }
 }
 
-/// `reflect.Package.find_global<T>(self, name: string) -> T? throws TypeMismatch`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_12_find_uglobal")]
 pub unsafe extern "C" fn reflect_package_find_global(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -781,16 +744,13 @@ pub unsafe extern "C" fn reflect_package_find_global(
     }
 }
 
-/// `reflect.Package.diagnostics(self) -> reflect.Diagnostic[] throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_diagnostics")]
 pub unsafe extern "C" fn reflect_package_diagnostics(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -800,31 +760,22 @@ pub unsafe extern "C" fn reflect_package_diagnostics(
         .map(|p| p.dynamic_packages().package_diagnostics(pkg_ptr))
         .unwrap_or_default();
     let arr = super::alloc_diagnostics_array(w, &diags);
-    if !out.is_null() {
-        unsafe { *out = arr };
-    }
+    unsafe { write_out(out, arr) };
 }
 
-/// `reflect.Package._with_types` — dynamic package view synthesis (not supported in static reflection).
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_13__uwith_utypes")]
 pub unsafe extern "C" fn reflect_package_with_types(
     worker: *mut OSWorker,
     _argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     throw_user_panic(
         w,
         "reflect.Package.with_types is dynamic reflection and is not yet supported in native AOT",
     );
 }
-
-// ============================================================================
-// `reflect._render_cause` (`//rust:allow_object_writes` + `//rust:async` fast-path start shim)
-// ============================================================================
 
 /// `reflect._render_cause(value: unknown) -> string throws never`
 ///

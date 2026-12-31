@@ -1,8 +1,3 @@
-// Prompt and FunctionSpec. A spec is a recipe: identity, bound arguments,
-// the prompt template, the initial toolbox, and the resolved default client.
-// No journal, no conversation, no wire state.
-// Mirrors _planv2/pages/02_guides/02_specs_and_runners/01_specs.md.
-
 /// A client credential (or endpoint) option: either the literal value, or a
 /// LATE-BOUND `baml.env.Ref` naming the environment variable that holds it.
 ///
@@ -138,10 +133,6 @@ function prompt(
 }
 
 /// One unit of model work, bound and unrun. Immutable; getters only.
-///
-/// `MyFunc@spec(args)` calls the compiler-generated private `MyFunc@spec`
-/// companion. Streaming calls the separate private `MyFunc@stream` companion.
-/// Neither companion is public.
 class FunctionSpec<Out> {
     spec_name: string,
     /// Original callable, retained for definition identity without invoking it.

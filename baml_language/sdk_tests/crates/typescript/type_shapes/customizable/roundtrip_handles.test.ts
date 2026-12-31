@@ -2,7 +2,7 @@
 // cases are intentionally encode-back tests: the host receives a generated
 // class instance with an embedded BamlHandle, calls generated stdlib methods
 // with that same instance, and the engine must see the original handle state.
-import { baml } from "./baml_sdk/index.js";
+import { baml  } from "./baml_sdk/index.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { isTestRuntime } from "./test_runtime.js";
 
@@ -33,7 +33,7 @@ describe("roundtrip handles — media Image.fromBase64", () => {
 // This fixture owns a local node:http listener, which is not a browser or Workers capability.
 describe.runIf(isTestRuntime("node"))(
   "roundtrip handles — baml.http.Response",
-  () => {
+  async () => {
     const HTTP_BODY = "hello from localhost";
     let server: import("node:http").Server;
     let url: string;
@@ -63,7 +63,7 @@ describe.runIf(isTestRuntime("node"))(
       // libuv loop the localhost server runs on (Python runs it in a thread).
       const resp = await baml.http.fetch(url);
       expect(resp.status_code).toBe(200);
-      expect(resp.text_sync()).toBe(HTTP_BODY);
+      expect(await resp.text()).toBe(HTTP_BODY);
     });
   },
 );
@@ -71,7 +71,7 @@ describe.runIf(isTestRuntime("node"))(
 // These cases create and mutate temporary host files through Node filesystem APIs.
 describe.runIf(isTestRuntime("node"))(
   "roundtrip handles — baml.fs.File",
-  () => {
+  async () => {
     let dir: string;
     let filePath: string;
 
@@ -85,23 +85,23 @@ describe.runIf(isTestRuntime("node"))(
       fs.rmSync(dir, { recursive: true, force: true });
     });
 
-    it("handles_baml_fs_open_returns_a_typed_file_handle", () => {
-      const f = baml.fs.open_sync(filePath, "r");
+    it("handles_baml_fs_open_returns_a_typed_file_handle", async () => {
+      const f = await baml.fs.open(filePath, "r");
       expect(f).toBeDefined();
       expect(f.constructor.name).toBe("File");
-      expect(f.close_sync()).toBeNull();
+      expect(await f.close()).toBeNull();
     });
 
-    it("handles_file_cursor_state_persists_across_calls", () => {
-      const f = baml.fs.open_sync(filePath, "r");
+    it("handles_file_cursor_state_persists_across_calls", async () => {
+      const f = await baml.fs.open(filePath, "r");
 
       // Relative seeks verify that separate calls share one engine-side handle.
-      expect(f.seek_from_sync("current", 3)).toBe(3);
-      expect(f.seek_from_sync("current", 3)).toBe(6);
-      expect(f.seek_from_sync("start", 0)).toBe(0);
-      expect(f.seek_from_sync("current", 2)).toBe(2);
-      expect(f.text_sync()).toBe("23456789");
-      expect(f.close_sync()).toBeNull();
+      expect(await f.seek_from("current", 3)).toBe(3);
+      expect(await f.seek_from("current", 3)).toBe(6);
+      expect(await f.seek_from("start", 0)).toBe(0);
+      expect(await f.seek_from("current", 2)).toBe(2);
+      expect(await f.text()).toBe("23456789");
+      expect(await f.close()).toBeNull();
     });
   },
 );

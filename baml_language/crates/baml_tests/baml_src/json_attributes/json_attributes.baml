@@ -5,33 +5,36 @@ class UseDefault {
     type: "use-default",
 }
 
+@baml.json.OmitNulls
 class ByoVpc {
-    privateSubnets: string[] @baml.json.Rename("private_subnet_ids"),
-    securityGroups: string[]? @baml.json.Rename("security_group_ids"),
+    @baml.json.Rename(key = "private_subnet_ids")
+    privateSubnets: string[],
+    @baml.json.Rename(key = "security_group_ids")
+    securityGroups: string[]?,
     type: "byo-vpc-aws",
-    vpcId: string @baml.json.Rename("vpc_id"),
-
-    @@baml.json.OmitNulls
+    @baml.json.Rename(key = "vpc_id")
+    vpcId: string,
 }
 
 class NetworkOther {
     type: "UNKNOWN",
-    raw: map<string, json> @baml.json.Fallback,
+    @baml.json.Fallback
+    raw: map<string, json>,
 }
 
 type Network = UseDefault | ByoVpc | NetworkOther
 
+@baml.json.OmitNulls
 class Settings {
     network: Network?,
     name: string?,
-
-    @@baml.json.OmitNulls
 }
 
 class Config {
     id: string,
     type: string,
-    extra: map<string, json> @baml.json.Flatten,
+    @baml.json.Flatten
+    extra: map<string, json>,
 }
 
 class Plain {
@@ -39,7 +42,8 @@ class Plain {
 }
 
 enum Mode {
-    Fast @baml.json.Rename("fast-mode")
+    @baml.json.Rename(key = "fast-mode")
+    Fast
     Slow
 }
 
@@ -48,7 +52,9 @@ class WithMode {
 }
 
 class Both {
-    value: string @sap.Alias("shown") @baml.json.Rename("wire"),
+    @sap.Alias(name = "shown")
+    @baml.json.Rename(key = "wire")
+    value: string,
 }
 
 class NumberTag {
@@ -61,14 +67,15 @@ class StringTag {
 
 class NumberFallback {
     code: 0,
-    raw: map<string, json> @baml.json.Fallback,
+    @baml.json.Fallback
+    raw: map<string, json>,
 }
 
+@baml.json.OmitNulls
 class FlatOmit {
     note: string?,
-    extra: map<string, json> @baml.json.Flatten,
-
-    @@baml.json.OmitNulls
+    @baml.json.Flatten
+    extra: map<string, json>,
 }
 
 class Plain2 {
@@ -76,13 +83,17 @@ class Plain2 {
 }
 
 class FlattenFirst {
-    extra: map<string, json> @baml.json.Flatten,
-    id: string @baml.json.Rename("extra"),
+    @baml.json.Flatten
+    extra: map<string, json>,
+    @baml.json.Rename(key = "extra")
+    id: string,
 }
 
 class FlattenLast {
-    id: string @baml.json.Rename("extra"),
-    extra: map<string, json> @baml.json.Flatten,
+    @baml.json.Rename(key = "extra")
+    id: string,
+    @baml.json.Flatten
+    extra: map<string, json>,
 }
 
 class TaggedScope {
@@ -92,7 +103,8 @@ class TaggedScope {
 
 class OtherScope {
     type: "UNKNOWN",
-    raw: map<string, json> @baml.json.Fallback,
+    @baml.json.Fallback
+    raw: map<string, json>,
 }
 
 type Scope = TaggedScope | OtherScope
@@ -113,7 +125,8 @@ class Ai {
 
 class BindingOther {
     type: "UNKNOWN",
-    raw: map<string, json> @baml.json.Fallback,
+    @baml.json.Fallback
+    raw: map<string, json>,
 }
 
 type AnyBinding = Storage | Queue | Ai | BindingOther
@@ -141,11 +154,10 @@ function binding(text: string) -> string {
     }
 }
 
+@baml.json.OmitNulls
 class Binding {
     region: json,
     bucket: json?,
-
-    @@baml.json.OmitNulls
 }
 
 function read_network(text: string) -> Network throws baml.json.ParseError | baml.json.DecodeError {

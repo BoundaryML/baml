@@ -4,10 +4,8 @@
 //! integers are little-endian. This module holds only the constants, the
 //! bounds-checked [`Reader`] and the [`Writer`] helpers.
 
-/// Maximum nesting depth of a value in either direction.
 pub const MAX_DEPTH: usize = 256;
 
-/// Dynamic (self-describing) value tags.
 pub mod dyn_tag {
     pub const NULL: u8 = 0;
     pub const BOOL: u8 = 1;
@@ -45,23 +43,25 @@ pub mod dyn_tag {
     /// `baml_lib_instantiate` reads them). Also the typed form's content
     /// wherever the declared type is `type` (there without the tag).
     pub const TYPE: u8 = 18;
+    /// A tuple carrying explicit slot types (e.g. `(int | string, bool)` under
+    /// `unknown`), both directions: `len` + UTF-8 JSON of the tuple type (as
+    /// tag 18), then `len` + each item self-describing (as tag 9).
+    pub const TYPED_TUPLE: u8 = 19;
+    /// An omitted optional argument in a host-function call or function-value
+    /// invocation (`Value::OMITTED`, zero payload bytes).
+    pub const OMITTED: u8 = 20;
 }
 
-/// What a dynamic handle (tag 12) names.
 pub mod handle_kind {
     pub const FUNCTION: u8 = 0;
     pub const FUTURE: u8 = 1;
     pub const OBJECT: u8 = 2;
 }
 
-/// `u8` before a function-typed argument: a handle the host got from the library.
 pub const FUNCTION_ARG_HANDLE: u8 = 0;
-/// `u8` before a function-typed argument: a host function id.
 pub const FUNCTION_ARG_HOST: u8 = 1;
 
-/// Presence byte before each top-level argument.
 pub const ARG_OMITTED: u8 = 0;
-/// Presence byte before each top-level argument.
 pub const ARG_PRESENT: u8 = 1;
 
 /// Bounds-checked reader over untrusted bytes. Every read checks the length
@@ -100,7 +100,6 @@ impl<'a> Reader<'a> {
         self.pos
     }
 
-    /// Charges one value against the budget.
     pub fn charge(&mut self) -> Result<(), String> {
         if self.budget == 0 {
             return Err("too many values in the input".to_string());
@@ -109,8 +108,6 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// Checks that `count` more values may follow, and returns a capacity that
-    /// is safe to pre-allocate for them (taken from the shared reserve budget).
     pub fn check_count(&mut self, count: usize) -> Result<usize, String> {
         if count > self.budget {
             return Err(format!(
@@ -140,7 +137,6 @@ impl<'a> Reader<'a> {
         Ok(self.take(1)?[0])
     }
 
-    /// The next byte, without consuming it.
     pub fn peek_u8(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
@@ -176,7 +172,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Reads an optional's presence byte (0 absent, 1 present).
     pub fn present(&mut self) -> Result<bool, String> {
         match self.u8()? {
             0 => Ok(false),
@@ -188,27 +183,23 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Reads a `u32` length, then that many bytes.
     pub fn blob(&mut self) -> Result<&'a [u8], String> {
         let len = self.u32()? as usize;
         self.take(len)
     }
 
-    /// Reads a length-prefixed UTF-8 string.
     pub fn str(&mut self) -> Result<&'a str, String> {
         let at = self.pos;
         let bytes = self.blob()?;
         std::str::from_utf8(bytes).map_err(|_| format!("invalid UTF-8 in string at offset {at}"))
     }
 
-    /// Reads a `u32` element count and checks it against the input.
     pub fn count(&mut self) -> Result<(usize, usize), String> {
         let n = self.u32()? as usize;
         let cap = self.check_count(n)?;
         Ok((n, cap))
     }
 
-    /// Reads a bigint as `(negative, little-endian magnitude limbs)`.
     pub fn bigint(&mut self) -> Result<(bool, Vec<u64>), String> {
         let negative = self.bool()?;
         let mag = self.blob()?;
@@ -222,14 +213,11 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Append helpers for the output buffer.
 pub trait Writer {
     fn put_u8(&mut self, v: u8);
     fn put_u32(&mut self, v: u32);
     fn put_u64(&mut self, v: u64);
-    /// Writes a `u32` length and the bytes. Fails above 4 GiB.
     fn put_blob(&mut self, bytes: &[u8]) -> Result<(), String>;
-    /// Writes a `u32` count. Fails above `u32::MAX`.
     fn put_count(&mut self, n: usize) -> Result<(), String>;
 }
 
@@ -269,12 +257,10 @@ mod tests {
         assert!(r.u32().is_err());
         let mut r = Reader::new(&[7]);
         assert!(r.bool().is_err());
-        // A length larger than the input never allocates.
         let mut r = Reader::new(&[0xff, 0xff, 0xff, 0xff]);
         assert!(r.blob().is_err());
         let mut r = Reader::new(&[0xff, 0xff, 0xff, 0x7f]);
         assert!(r.count().is_err());
-        // Nested containers share one reserve budget: the total stays below the input size.
         let input = [0u8; 64];
         let mut r = Reader::new(&input);
         let total: usize = (0..20).map(|_| r.check_count(60).unwrap()).sum();

@@ -34,7 +34,6 @@ function setup() {
   return { doc, users: doc.users };
 }
 
-// The `.field` and `[index]` steps of a jq-style selector, as baml.json.path reads them.
 function path(j, selector) {
   let current = j;
   let i = 0;

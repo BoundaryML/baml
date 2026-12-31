@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 )
 
-// JValue is the union JObject | JArray | JString | JNumber | JLiteral.
 type JValue interface{ jvalue() }
 
 type JObject struct {
@@ -54,7 +53,6 @@ func (p *Parser) current() int {
 	return -1
 }
 
-// fail throws: parse recovers the *ParseError.
 func (p *Parser) fail(message string) int {
 	panic(&ParseError{message: message, offset: p.pos})
 }
@@ -250,7 +248,6 @@ func (p *Parser) readValue() JValue {
 	return &JLiteral{kind: 0}
 }
 
-// parse returns the value, or the ParseError thrown while parsing.
 func parse(text string) (v JValue, err *ParseError) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -298,8 +295,6 @@ func walk(v JValue) int {
 	panic("unreachable")
 }
 
-// makeDoc builds the input: 160 records exercising every JSON form, with
-// escapes in strings and numbers in every shape, from a seeded LCG.
 func makeDoc(n int) string {
 	seed := 5
 	records := []string{}

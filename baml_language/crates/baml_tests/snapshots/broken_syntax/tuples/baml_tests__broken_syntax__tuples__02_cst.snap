@@ -395,43 +395,23 @@ SourceFile@0..747
           head: Name@666..667
             token: Word "b" @666..667
       r: RBrace "}" @668..669
-  items: FunctionDef@671..717
+  items: FunctionDef@671..747
     kw: Function "function" @671..679
     name: Name@680..702
       token: Word "destructured_parameter" @680..702
-    params: ParamList@702..717
+    params: ParamList@702..730
       l: LParen "(" @702..703
-      params: Param@703..717
-        name: <missing @703>
-        ascription: TypeAscription@703..717
-          ty: ParenType@703..717
-            l: LParen "(" @703..704
-            inner: <missing @704>
-            r: RParen ")" @716..717
-      r: <missing @717>
-    ret: <missing @717>
-    body: <missing @717>
-  items: Bogus@717..747
-    tokens: Colon ":" @717..718
-    tokens: Whitespace " " @718..719
-    tokens: LParen "(" @719..720
-    tokens: Word "int" @720..723
-    tokens: Comma "," @723..724
-    tokens: Whitespace " " @724..725
-    tokens: Word "int" @725..728
-    tokens: RParen ")" @728..729
-    tokens: RParen ")" @729..730
-    tokens: Whitespace " " @730..731
-    tokens: Arrow "->" @731..733
-    tokens: Whitespace " " @733..734
-    tokens: Word "int" @734..737
-    tokens: Whitespace " " @737..738
-    tokens: LBrace "{" @738..739
-    tokens: Newline "\n" @739..740
-    tokens: Whitespace "    " @740..744
-    tokens: Integer "0" @744..745
-    tokens: Newline "\n" @745..746
-    tokens: RBrace "}" @746..747
+      r: RParen ")" @729..730
+    ret: ReturnType@731..737
+      arrow: Arrow "->" @731..733
+      ty: PathType@734..737
+        head: Name@734..737
+          token: Word "int" @734..737
+    body: Block@738..747
+      l: LBrace "{" @738..739
+      tail: LiteralExpr@744..745
+        token: Integer "0" @744..745
+      r: RBrace "}" @746..747
 error @51..52: expected expression, found ')'
 error @94..95: a parenthesized type holds one type; a parameter list needs `->` to form a function type
 error @185..186: expected pattern, found ')'
@@ -455,9 +435,3 @@ error @555..556: expected expression, found ','
 error @640..641: expected initializer (=), found ':'
 error @640..641: expected expression, found ':'
 error @703..704: expected parameter name, found '('
-error @704..707: expected type, found let
-error @704..707: Unexpected 'let' in type expression
-error @717..718: expected ')', found ':'
-error @717..718: expected return type (->), found ':'
-error @717..718: expected function body, found ':'
-error @717..718: expected top-level declaration, found ':'

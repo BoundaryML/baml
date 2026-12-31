@@ -1,124 +1,53 @@
-<div align="center">
-  <h1>cargo-stow</h1>
-  <p><strong>Workspace linting and structure validation for Rust monorepos</strong></p>
+# cargo-stow
 
-  <a href="https://crates.io/crates/cargo-stow"><img src="https://img.shields.io/crates/v/cargo-stow.svg" alt="crates.io"></a>
-  <a href="https://crates.io/crates/cargo-stow"><img src="https://img.shields.io/crates/d/cargo-stow.svg" alt="downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/crates/l/cargo-stow.svg" alt="license"></a>
-</div>
-
-## Features
-
-- **Dependency sorting** - Keep deps organized (internal first, then external)
-- **Structure validation** - Enforce flat crate layout, naming conventions
-- **Dependency rules** - Control who can depend on what
-- **Dependency graph** - Visualize workspace structure as SVG
-- **Auto-fix** - Automatically fix sortable issues
-
-## Installation
+Checks a Rust workspace's crate names, layout and dependencies.
 
 ```bash
 cargo install cargo-stow
+cargo stow
 ```
 
-## Quick Start
+It prints one `file: problem` line for each problem and exits with `1` if there
+are any. It never changes a file.
 
-```bash
-cargo stow init        # Generate config
-cargo stow             # Validate (default)
-cargo stow --fix       # Auto-fix sortable issues
-cargo stow --graph deps.svg  # Generate dependency graph
-```
+## What it checks
 
-## Why cargo-stow?
+- **Names.** A crate's name matches a pattern in `names` and equals its folder's
+  name. `x_types`, `x_test` and `x_tests` are named after `x`, and a test crate
+  needs an `x` to test. A name listed in full always passes.
+- **Layout.** A `members` entry of the workspace covers each crate's folder, so a
+  crate nested in another is reported.
+- **Dependencies.** Each is `{ workspace = true }`. Crates of the workspace come
+  first, then the others, each group in alphabetical order.
+- **Rules.** Only the crates a rule allows use the dependencies it names. Rules
+  see a renamed dependency under its real name, and cover target-specific ones.
+  Test crates may use anything.
+- **Leftovers.** Some crate uses each `[workspace.dependencies]` entry from
+  outside the workspace, and each crate a rule allows needs it.
 
-Rust workspaces are powerful, but as they grow, they need governance:
+## `stow.toml`
 
-| Feature | cargo-stow | cargo-deny | cargo-machete |
-|---------|:----------:|:----------:|:-------------:|
-| Dependency sorting | ✅ | ❌ | ❌ |
-| Workspace structure validation | ✅ | ❌ | ❌ |
-| Crate naming conventions | ✅ | ❌ | ❌ |
-| Dependency graph visualization | ✅ | ❌ | ❌ |
-| Namespace/prefix enforcement | ✅ | ❌ | ❌ |
-| License checking | ❌ | ✅ | ❌ |
-| Unused dependency detection | ❌ | ❌ | ✅ |
-
-**cargo-stow** fills the gap for workspace structure linting - use it alongside cargo-deny and cargo-machete for comprehensive workspace hygiene.
-
-## Configuration
-
-Run `cargo stow init` to generate a `stow.toml` configuration file:
+It goes next to the workspace's `Cargo.toml`.
 
 ```toml
-# Define namespace(s) for your crates
-[[namespaces]]
-name = "myapp"
-approved_prefixes = ["api", "cli"]
-test_crate_exceptions = []
+# Crates to skip.
+ignore = ["vendored_*"]
 
-# Control which crates can depend on what
-[[dependency_rules]]
-pattern = "anyhow"
-allowed_crates = ["*_cli"]
-regular_deps_only = true
-reason = "Use thiserror for library crates."
+# Here `*` is one lowercase word: `myapp_*` fits `myapp_core`, but not
+# `myapp_api_client`.
+names = ["myapp_*", "myapp_api_*"]
+
+# Folders whose crate has another name, which need not fit `names`.
+[renamed]
+myapp_tool = "cargo-myapp"
+
+[[rules]]
+crates = ["myapp_*"]        # Whom the rule is for. Default: every crate.
+deps = ["anyhow"]           # What it restricts.
+allow = ["*_cli"]           # Who may use it. Default: nobody.
+allow_dev = ["*"]           # Who may use it as a dev or build dependency only.
+reason = "Use thiserror."   # Printed with the problem.
 ```
 
-Alternatively, configure via `[workspace.metadata.stow]` in your `Cargo.toml`.
-
-## Validation Rules
-
-### 1. Flat Crate Structure
-All crates must be directly under your crates directory - no nested crates.
-
-### 2. Crate Name Matches Folder
-The `name` field in `Cargo.toml` must match the folder name.
-
-### 3. Naming Convention
-Crate names must follow: `<namespace>_<word>` or `<namespace>_<prefix>_<word>`
-
-- `myapp_core` - simple crate name
-- `myapp_api_client` - prefixed name (requires "api" in `approved_prefixes`)
-- `myapp_core_types` - auto-allowed `_types` suffix
-- `myapp_core_tests` - auto-allowed `_tests` suffix
-
-### 4. Test Crate Pairing
-Crates ending in `_test` or `_tests` must have a corresponding base crate.
-
-### 5. Workspace Dependencies
-All dependencies must use `{ workspace = true }` format.
-
-### 6. Dependency Restrictions
-Configure rules to restrict which crates can use specific dependencies.
-
-### 7. Dependency Sorting
-Dependencies are sorted: internal deps first (alphabetically), then external deps (alphabetically).
-
-## What Gets Fixed
-
-Running `cargo stow --fix`:
-- Converts dependencies to `{ workspace = true }` format
-- Sorts dependencies (internal first, then external)
-- Formats TOML files using taplo
-
-## CI Integration
-
-Add to your GitHub Actions workflow:
-
-```yaml
-- name: Install cargo-stow
-  run: cargo install cargo-stow
-
-- name: Validate workspace structure
-  run: cargo stow
-```
-
-## Exit Codes
-
-- `0` - All validations passed
-- `1` - Validation errors found
-
-## License
-
-MIT
+In `ignore` and in rules, `*` matches anything and `!` marks an exception:
+`["myapp_*", "!myapp_core"]`.

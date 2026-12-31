@@ -1,4 +1,7 @@
-/// Rename a class field or enum variant on the JSON wire (`@baml.json.Rename("wire_key")`).
+/// Rename a class field or enum variant on the JSON wire (`@baml.json.Rename(key = "wire_key")`).
+///
+/// Fields that share a key all read its value, except in a `Fallback` class, which
+/// reads none. Writing JSON fails if two of them are written.
 class Rename {
     key: string,
 
@@ -18,6 +21,9 @@ class Rename {
 }
 
 /// Inline a field's keys into the enclosing JSON object (`@baml.json.Flatten`).
+///
+/// If another field that is written has the same key, that field is written and
+/// the map's entry is left out.
 class Flatten {
     implements reflect.Tag {}
 
@@ -39,7 +45,7 @@ class Fallback {
     }
 }
 
-/// Omit `null`-valued fields when encoding a class to JSON (`@@baml.json.OmitNulls`).
+/// Omit `null`-valued fields when encoding a class to JSON (`@baml.json.OmitNulls`).
 class OmitNulls {
     implements reflect.Tag {}
 

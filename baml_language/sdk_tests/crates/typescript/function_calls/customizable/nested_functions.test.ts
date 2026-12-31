@@ -3,13 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
   MaybeFn,
   Scaler,
-  apply_all_sync,
-  apply_scaler_sync,
-  count_records_sync,
-  make_fns_sync,
-  make_maybe_sync,
-  make_scaler_sync,
-  run_maybe_sync,
+  apply_all,
+  apply_scaler,
+  count_records,
+  make_fns,
+  make_maybe,
+  make_scaler,
+  run_maybe,
 } from "./baml_sdk/nested_functions/index.js";
 import { isTestRuntime } from "./test_runtime.js";
 
@@ -26,18 +26,18 @@ if (isTestRuntime("node")) {
   native = existsSync(new URL("./baml_sdk/_baml_native.ts", import.meta.url));
 }
 
-describe("function_calls — nested functions", () => {
+describe("function_calls — nested functions", async () => {
   // SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
   it("nested_functions_call_the_field", async () => {
-    const scaler = make_scaler_sync(3);
+    const scaler = await make_scaler(3);
     expect(scaler.factor).toBe(3);
     expect(await scaler.scale(4)).toBe(12);
     expect((scaler.scale as any).callSync(5)).toBe(15);
   });
 
   // SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
-  it("nested_functions_send_the_instance_back", () => {
-    expect(apply_scaler_sync(make_scaler_sync(3), 7)).toBe(21);
+  it("nested_functions_send_the_instance_back", async () => {
+    expect(await apply_scaler(await make_scaler(3), 7)).toBe(21);
   });
 
   // SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
@@ -50,27 +50,25 @@ describe("function_calls — nested functions", () => {
 
   // SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
   it("nested_functions_optional_field", async () => {
-    const withFn = make_maybe_sync(true);
+    const withFn = await make_maybe(true);
     expect(withFn.f).not.toBeNull();
     expect((withFn.f as any).callSync(1)).toBe(2);
-    expect(run_maybe_sync(withFn, 10)).toBe(11);
-    const without = make_maybe_sync(false);
+    expect(await run_maybe(withFn, 10)).toBe(11);
+    const without = await make_maybe(false);
     expect(without.f).toBeNull();
-    expect(run_maybe_sync(without, 10)).toBe(-1);
-    const { run_maybe } = await import("./baml_sdk/nested_functions/index.js");
+    expect(await run_maybe(without, 10)).toBe(-1);
     expect(await run_maybe(new MaybeFn({ name: "host", f: (x: number) => x * 2 }), 10)).toBe(20);
   });
 
   // SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
-  it("nested_functions_list_elements", () => {
-    const fns = make_fns_sync(3);
+  it("nested_functions_list_elements", async () => {
+    const fns = await make_fns(3);
     expect(fns.map((f) => (f as any).callSync(2))).toEqual([5, 6]);
-    expect(apply_all_sync(fns, 2)).toBe(11);
+    expect(await apply_all(fns, 2)).toBe(11);
   });
 
   // SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
-  it.runIf(isTestRuntime("node"))("nested_functions_csv_reader_with_on_skip", async (ctx) => {
-    if (!native) ctx.skip();
+  it.runIf(isTestRuntime("node"))("nested_functions_csv_reader_with_on_skip", async () => {
     const skipped: unknown[] = [];
     // Async: a host callback runs on this event loop (TypeScript takes host
     // callbacks on the async call path only).

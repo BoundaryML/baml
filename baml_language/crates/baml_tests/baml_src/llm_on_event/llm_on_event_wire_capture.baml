@@ -11,12 +11,22 @@
 // Per the llm_mock README every case body is a top-level `function` and
 // the `test` block only asserts (test-block locals are boxed by the VM).
 
-function WireEcho(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function WireEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "WireEcho",
+        target_function: WireEcho,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
         ${question}
-    `
+    `,
+    }
+}
+
+function WireEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    WireEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 // The listener drops the one ModelCall it sees here; a class instance so the
@@ -112,7 +122,7 @@ function _wire_stream_run(capture: bool) -> string {
                 capture_wire = capture,
             );
             let stream = ai.stream.from_spec<string>(
-                WireEcho@spec("Say pong."),
+                WireEcho_spec("Say pong."),
                 client = cl,
                 on_event = cb,
             );

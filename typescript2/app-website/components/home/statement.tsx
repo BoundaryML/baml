@@ -5,9 +5,6 @@ import { section } from './analytics';
 import Blueprints from './blueprints';
 import { useScrollProgress } from './scroll';
 
-/** Section 2: why BAML is a language, from the founders, beside a blueprint that changes as the reader
- *  scrolls: three Raptor engines, then the layers of the stack. On wide screens the text and drawing
- *  hold in the middle of the window while the drawing plays out. */
 export default function Statement() {
   const track = useRef<HTMLDivElement>(null);
   const pin = useRef<HTMLDivElement>(null);
@@ -20,7 +17,6 @@ export default function Statement() {
       className="border-t border-rule"
     >
       <div className="v3-wrap mx-auto px-(--frame-pad) py-20 md:py-28">
-        {/* The heading runs across the whole section, over both the text and the drawing. */}
         <h2 className="v4-h2" id="why">
           Iteration loops are <em className="pr-[0.08em]">fast</em> when
           everything speaks the same language.
@@ -58,7 +54,6 @@ export default function Statement() {
               <Blueprints progress={progress ?? 0} />
             </div>
           </div>
-          {/* Scroll room for the drawing while the grid above is pinned. */}
           <div aria-hidden className="hidden lg:motion-safe:block h-[80vh]" />
         </div>
       </div>

@@ -13,24 +13,18 @@ class Selection {
                 }
             },
         };
-        Selection { selector: selector, source: source }
+        Selection {
+            selector: selector,
+            source: source,
+        }
     }
 
     function ensure_installed(self, telemetry: WrapperTelemetry? = null) -> string {
-        self.selector.ensure_installed(
-            self.source,
-            telemetry,
-            $trace = trace.span(inputs = false, output = false, error = false),
-        ) catch (error) {
+        self.selector.ensure_installed(self.source, telemetry) catch (error) {
             _ => {
-                record_wrapper_error(
-                    "acquisition",
-                    wrapper_error_category(error, $trace = trace.hidden()),
-                    "propagated",
-                    $trace = trace.hidden(),
-                );
+                record_wrapper_error("acquisition", wrapper_error_category(error), "propagated");
                 throw error;
-            }
+            },
         }
     }
 

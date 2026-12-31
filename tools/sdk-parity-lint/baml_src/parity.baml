@@ -1,11 +1,5 @@
 function inventory_has(inventory: SdkInventory, sdk_test_id: string) -> bool {
-    inventory
-        .tests
-        .some(
-            (test_case) -> {
-                test_case.sdk_test_id == sdk_test_id
-            },
-        )
+    inventory.tests.some((test_case) -> { test_case.sdk_test_id == sdk_test_id })
 }
 
 function inventory_test(test_case: DiscoveredTest) -> InventoryTest {
@@ -42,29 +36,23 @@ function build_inventories(
                         message: `duplicate ${test_case.sdk_test_id} in ${sdk_env}: ${previous} and ${test_case.source_file}:${test_case.source_line}`,
                     };
                 }
-                let _ = ids.set(test_case.sdk_test_id, `${test_case.source_file}:${test_case.source_line}`);
+                let _ = ids.set(
+                    test_case.sdk_test_id,
+                    `${test_case.source_file}:${test_case.source_line}`,
+                );
                 inventory_tests.push(inventory_test(test_case));
-                let _ = represented
-                    .set(
-                        `${test_case.source_file}:${test_case.match_start}:${test_case.sdk_test_id}`,
-                        true,
-                    );
+                let _ = represented.set(
+                    `${test_case.source_file}:${test_case.match_start}:${test_case.sdk_test_id}`,
+                    true,
+                );
             }
         }
-        inventory_tests
-            .sort_by_key(
-                (test_case) -> {
-                    test_case.sdk_test_id
-                },
-            );
-        inventories
-            .push(
-                SdkInventory {
-                    sdk_env: sdk_env,
-                    source_root: config.source_root,
-                    tests: inventory_tests,
-                },
-            );
+        inventory_tests.sort_by_key((test_case) -> { test_case.sdk_test_id });
+        inventories.push(SdkInventory {
+            sdk_env: sdk_env,
+            source_root: config.source_root,
+            tests: inventory_tests,
+        });
     }
     for (let test_case in tests) {
         let key = `${test_case.source_file}:${test_case.match_start}:${test_case.sdk_test_id}`;
@@ -129,18 +117,12 @@ function typescript_required_environments(
             for (let runtime in test_case.runtimes) {
                 if (runtime == "node") {
                     let _ = required.set("typescript_node", true);
-                } else if (runtime == "web") {
-                    let _ = required.set("typescript_web_chromium", true);
-                } else if (runtime == "workers") {
-                    let _ = required.set("typescript_web_cloudflare_workers", true);
                 }
             }
         }
     }
     if (!found_typescript) {
         let _ = required.set("typescript_node", true);
-        let _ = required.set("typescript_web_chromium", true);
-        let _ = required.set("typescript_web_cloudflare_workers", true);
     }
     let ordered: string[] = [];
     for (let sdk_env in sdk_envs) {
@@ -164,14 +146,9 @@ function build_parity_report_with_tests(
             let _ = all_ids.set(test_case.sdk_test_id, true);
         }
     }
-    let sorted_ids = all_ids
-        .keys()
-        .collect()
-        .sort_by_key(
-            (sdk_test_id) -> {
-                sdk_test_id
-            },
-        );
+    let sorted_ids = all_ids.keys().collect().sort_by_key((sdk_test_id) -> {
+        sdk_test_id
+    });
     let rows: ParityRow[] = [];
     let required_gap_count = 0;
     for (let sdk_test_id in sorted_ids) {
@@ -204,19 +181,24 @@ function build_parity_report_with_tests(
                 has_required_gap = true;
                 required_gap_count += 1;
             }
-            cells
-                .push(ParityCell { sdk_env: sdk_envs[index], present: present, required: required });
+            cells.push(ParityCell {
+                sdk_env: sdk_envs[index],
+                present: present,
+                required: required,
+            });
             index += 1;
         }
-        rows.push(
-            ParityRow {
-                sdk_test_id: sdk_test_id,
-                cells: cells,
-                required_envs: required_envs,
-                reason: reason,
-                has_required_gap: has_required_gap,
-            },
-        );
+        rows.push(ParityRow {
+            sdk_test_id: sdk_test_id,
+            cells: cells,
+            required_envs: required_envs,
+            reason: reason,
+            has_required_gap: has_required_gap,
+        });
     }
-    ParityReport { sdk_envs: sdk_envs, rows: rows, required_gap_count: required_gap_count }
+    ParityReport {
+        sdk_envs: sdk_envs,
+        rows: rows,
+        required_gap_count: required_gap_count,
+    }
 }

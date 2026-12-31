@@ -1,10 +1,10 @@
-# GCP container cache for release CI
+# GCP Container Cache for Release CI
 
-The BAML Language release pulls its `rust-cross` and `cross-rs` build images through a public Google Artifact Registry remote repository. GitHub-hosted runners need no Google credentials, OIDC step, registry password, or Docker login, including for job-level `container:` images that are pulled before steps run. Administrative changes still require an authorized Google identity.
+The BAML Language release pipeline pulls its `rust-cross` Linux GNU build images through a public Google Artifact Registry remote repository. GitHub-hosted runners need no Google credentials, OIDC step, registry password, or Docker login, including for job-level `container:` images pulled before steps run. Administrative changes require an authorized Google identity.
 
-This is a pull-through cache, not a replacement image build pipeline: Google fetches public images from GHCR on demand and serves cached content. Cache misses still depend on GHCR. See Google's [remote repository behavior](https://docs.cloud.google.com/artifact-registry/docs/repositories/remote-overview) and [public repository access](https://docs.cloud.google.com/artifact-registry/docs/access-control#configuring_public_access_to_a_repository).
+This is a pull-through cache, not a separate image build pipeline: Google fetches public images from GHCR on demand and serves cached content. Cache misses still depend on GHCR. See Google's [remote repository overview](https://docs.cloud.google.com/artifact-registry/docs/repositories/remote-overview) and [public repository access](https://docs.cloud.google.com/artifact-registry/docs/access-control#configuring_public_access_to_a_repository).
 
-## Provisioned resource
+## Provisioned Resource
 
 | Setting | Value |
 | --- | --- |
@@ -21,9 +21,9 @@ This is a pull-through cache, not a replacement image build pipeline: Google fet
 | Cleanup policies | None configured |
 | Vulnerability scanning | Disabled; `containerscanning.googleapis.com` is not enabled |
 
-The repository was created manually on September 4, 2026. There is no Terraform, CDK, or other IaC state. BoundaryML's `baml-infra` project administrators own IAM, billing, quotas, and cache availability; image contents remain maintained by the upstream projects. [Open the repository in Cloud Console](https://console.cloud.google.com/artifacts/docker/baml-infra/us-central1/ghcr-cache?project=baml-infra).
+The repository was created manually on September 4, 2026; there is no Terraform, CDK, or other IaC state. BoundaryML's `baml-infra` project administrators own IAM, billing, quotas, and cache availability, while image contents remain maintained by the upstream projects. [Open the repository in Cloud Console](https://console.cloud.google.com/artifacts/docker/baml-infra/us-central1/ghcr-cache?project=baml-infra).
 
-## Image routing and scope
+## Image Routing and Scope
 
 Replace only the registry prefix, keeping the upstream owner, repository, and tag:
 
@@ -32,30 +32,30 @@ ghcr.io/<owner>/<image>:<tag>
   -> us-central1-docker.pkg.dev/baml-infra/ghcr-cache/<owner>/<image>:<tag>
 ```
 
-Image references use upstream tags without digest pins so builds can receive updates to those tags through the cache. Tag refreshes follow Artifact Registry's caching behavior; they are not guaranteed to reflect an upstream change immediately.
+Image references use upstream tags without digest pins so builds receive upstream tag updates through the cache. Tag refreshes follow Artifact Registry's caching behavior and are not guaranteed to reflect an upstream push immediately.
 
-| Upstream repository:tag | Consumers | Image selection |
+| Upstream `repository:tag` | Release consumers | Where configured |
 | --- | --- | --- |
-| `rust-cross/manylinux_2_28-cross:aarch64` | GNU ARM64 toolchain, wrapper, Node SDK | [Platform contract](../release/platforms.json), [Node workflow](../.github/workflows/build2-nodejs-sdk.reusable.yaml) |
-| `rust-cross/manylinux2014-cross:x86_64` | GNU x86_64 toolchain and wrapper | [Platform contract](../release/platforms.json) |
-| `rust-cross/rust-musl-cross:aarch64-musl` | ARM64 Python musl wheel | Python `container` in the platform contract, forwarded by the [Python workflow](../.github/workflows/build2-python-sdk.reusable.yaml) |
-| `rust-cross/rust-musl-cross:x86_64-musl` | x86_64 Python musl wheel | Python `container` in the platform contract, forwarded by the Python workflow |
-| `cross-rs/aarch64-unknown-linux-gnu:0.2.5` | ARM64 CFFI | [Cross.toml](../baml_language/Cross.toml) |
-| `cross-rs/x86_64-unknown-linux-gnu:0.2.5` | x86_64 CFFI | Cross.toml |
-| `cross-rs/aarch64-unknown-linux-musl:0.2.5` | ARM64 CFFI and Java musl | Cross.toml |
-| `cross-rs/x86_64-unknown-linux-musl:0.2.5` | x86_64 CFFI and Java musl | Cross.toml |
+| `rust-cross/manylinux_2_28-cross:aarch64` | GNU ARM64 toolchain | `toolchain.container` in [platforms.json](../release/platforms.json) |
+| `rust-cross/manylinux2014-cross:x86_64` | GNU x86_64 toolchain | `toolchain.cross_image` in [platforms.json](../release/platforms.json) |
 
-The authoritative entry point is [release-baml-language.yml](../.github/workflows/release-baml-language.yml). Its [toolchain](../.github/workflows/build2-toolchain.reusable.yaml) and [wrapper](../.github/workflows/build2-wrapper.reusable.yaml) workflows consume platform-contract images; their temporary `CROSS_CONFIG` takes precedence over workspace defaults. The [CFFI](../.github/workflows/build2-bridge-cffi.reusable.yaml) and [Java](../.github/workflows/build2-java-sdk.reusable.yaml) workflows run from `baml_language` and use its `Cross.toml`, preserving environment passthrough. Local `cross` builds from that workspace use the same cache.
+### How Workflows Consume These Images
 
-The explicit Python override is necessary because [maturin-action](https://github.com/PyO3/maturin-action#inputs) otherwise constructs its own GHCR musl reference. [Cross target image overrides](https://github.com/cross-rs/cross/wiki/Configuration#targettargetimage) similarly bypass cross 0.2.5's implicit GHCR defaults. Merely replacing literal `ghcr.io` strings in workflow YAML misses these paths.
+- **Orchestrator**: [release-baml-language.yml](../.github/workflows/release-baml-language.yml) computes the toolchain build matrix from [platforms.json](../release/platforms.json) and dispatches the reusable build workflows.
+- **Toolchain**: [build2-toolchain.reusable.yaml](../.github/workflows/build2-toolchain.reusable.yaml) builds `baml-cli` and the native runtime/stdlib archives ([baml-native-toolchain](../scripts/baml-native-toolchain)):
+  - `aarch64-unknown-linux-gnu` runs natively on `ubuntu-24.04-arm` inside the job-level `container:` (`toolchain.container`), using the ARM64 variant of the multi-arch `manylinux_2_28-cross:aarch64` manifest.
+  - `x86_64-unknown-linux-gnu` runs on `ubuntu-latest` via `cross` (`0.2.5`, pinned in [mise.toml](../mise.toml)) using `toolchain.cross_image` written to a temporary `CROSS_CONFIG` (`$RUNNER_TEMP/baml-toolchain-cross.toml`), which overrides `cross`'s implicit GHCR defaults via [`[target.<triple>].image`](https://github.com/cross-rs/cross/wiki/Configuration#targettargetimage).
+- **Wrapper**: [build2-baml-wrapper.reusable.yaml](../.github/workflows/build2-baml-wrapper.reusable.yaml) packs all wrapper archives on `ubuntu-latest` via [baml-pack-wrapper-release](../scripts/baml-pack-wrapper-release) using the `baml-cli` binary already built by the `x86_64-unknown-linux-gnu` toolchain job; it does not pull containers or invoke `cross` directly. ([platforms.json](../release/platforms.json) still retains `wrapper.cross_image` entries pointing to the cached `manylinux_2_28-cross:aarch64` and `manylinux2014-cross:x86_64` images because [baml_release_platforms.py](../scripts/baml_release_platforms.py) validates that field for GNU targets.)
 
-This changes image delivery while preserving the existing image tags, entrypoints, mounts, runners, compilers, and artifact policies. Python keeps `musllinux_1_1`, its existing GNU manylinux policies, and the Python 3.10 abi3 floor. The rust-cross index exposes both Linux amd64 and arm64 host variants; cross-rs 0.2.5 uses amd64 hosts even when cross-compiling to aarch64. Existing native ARM versus cross-compilation choices are unchanged.
+### Out of Scope
 
-Alpine, Microsoft, Quay, and Docker Hub images are unchanged. The PyPI publishing action's own `ghcr.io/pypa/gh-action-pypi-publish` image is outside this rust-cross/cross-rs migration. Legacy `engine` release workflows and integration-test Dockerfiles are also outside the BAML Language release graph and are not migrated here. This does not eliminate every repository dependency on GHCR or GitHub.
+This cache changes image delivery only; image tags, entrypoints, mounts, runners, compilers, native-ARM vs. cross-compilation choices, and artifact policies are unchanged.
 
-## Administrative setup and inspection
+Non-GHCR container images used elsewhere in CI are outside this cache—for example `archlinux:base-devel` in [release-baml-language.yml](../.github/workflows/release-baml-language.yml) and `postgres:17-alpine` in [developer-docs.yml](../.github/workflows/developer-docs.yml). This setup does not eliminate every repository dependency on GHCR or GitHub.
 
-These are the commands used to provision the existing resource, not commands CI should run. Do not recreate or delete a working repository just to refresh this setup. See Google's [creation reference](https://docs.cloud.google.com/sdk/gcloud/reference/artifacts/repositories/create).
+## Administrative Setup and Inspection
+
+These are the commands used to provision the existing repository, not commands CI should run. Do not delete or recreate a working repository just to refresh this setup. See Google's [`gcloud artifacts repositories create` reference](https://docs.cloud.google.com/sdk/gcloud/reference/artifacts/repositories/create).
 
 ```sh
 gcloud auth login
@@ -75,9 +75,9 @@ gcloud artifacts repositories add-iam-policy-binding ghcr-cache \
   --member=allUsers --role=roles/artifactregistry.reader
 ```
 
-The project needs active billing, permission to enable the API and create repositories, and permission to set repository IAM. Organization policies must permit this location and the public IAM member. No GitHub or upstream secret is configured.
+Provisioning requires active billing on `baml-infra`, permission to enable Artifact Registry and create repositories, permission to set repository IAM, and organization policies allowing `us-central1` and public `allUsers` IAM bindings. No GitHub or upstream secret is configured.
 
-Inspect without changing anything:
+Inspect the live repository without modifying it:
 
 ```sh
 gcloud artifacts repositories describe ghcr-cache \

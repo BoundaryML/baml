@@ -15,17 +15,12 @@
   Pandoc via skylighting.
 
   Notes on approximations vs. the TextMate grammar:
-    - Deprecated hash strings (#"..."#, ##"..."##, ...) and backtick
-      strings (`...`, ``...``, ...) use dynamic rules (%1 backreference), so
-      any delimiter run length is supported exactly - unlike the TextMate
-      grammar, which enumerates 1..8.
-    - Jinja spans ({{ ... }}, {% ... %}, {# ... #}) are highlighted inside
-      every hash string, not only inside `prompt` / `template_string` bodies.
-      In practice hash strings in BAML are prompt/template bodies, so this is
-      a faithful approximation without full parser context.
+    - Backtick strings (`...`, ``...``, ...) use dynamic rules (%1
+      backreference), so any delimiter run length is supported exactly -
+      unlike the TextMate grammar, which enumerates 1..8.
     - `class` / `enum` / `interface` / `function` switch into a one-shot
       context that colours the declared name; other declaration names
-      (clients, tests, generators) are left as normal text.
+      (tests, testsets) are left as normal text.
 -->
 <language
     name="BAML"
@@ -42,24 +37,17 @@
          `class` / `enum` / `interface` / `function` are handled by WordDetect
          rules in the Normal context so the declared name can be coloured. -->
     <list name="declarations">
-      <item>client</item>
-      <item>generator</item>
-      <item>retry_policy</item>
-      <item>template_string</item>
       <item>test</item>
       <item>testset</item>
       <item>type</item>
-      <item>type_builder</item>
       <item>let</item>
       <item>const</item>
       <item>extends</item>
       <item>requires</item>
       <item>implements</item>
       <item>implement</item>
-      <item>dynamic</item>
     </list>
 
-    <!-- Control-flow keywords (lexer keyword tokens). -->
     <list name="controlflow">
       <item>if</item>
       <item>else</item>
@@ -73,10 +61,9 @@
       <item>catch</item>
       <item>catch_all</item>
       <item>defer</item>
-      <item>watch</item>
     </list>
 
-    <!-- Word-shaped operators. `is`, `in`, `instanceof`, `throws`, `spawn`,
+    <!-- Word-shaped operators. `is`, `in`, `throws`, `spawn`,
          `await` are lexer keywords; `as`, `upcast` and `with` are contextual words the
          TextMate grammar also scopes as operators. -->
     <list name="wordoperators">
@@ -84,14 +71,12 @@
       <item>is</item>
       <item>as</item>
       <item>upcast</item>
-      <item>instanceof</item>
       <item>throws</item>
       <item>spawn</item>
       <item>await</item>
       <item>with</item>
     </list>
 
-    <!-- Builtin primitive types (BUILTIN_TYPES in src/baml.ts). -->
     <list name="types">
       <item>int</item>
       <item>float</item>
@@ -115,8 +100,6 @@
       <item>null</item>
     </list>
 
-    <!-- Reserved root namespaces and special value roots: `root` / `baml`
-         (BUILTIN_NAMESPACES), `env` (environment access), `self`. -->
     <list name="builtins">
       <item>env</item>
       <item>self</item>
@@ -124,41 +107,17 @@
       <item>baml</item>
     </list>
 
-    <!-- Jinja keywords recognised inside {{ ... }} / {% ... %} spans
-         (TEMPLATE_KEYWORDS in src/baml.ts). -->
-    <list name="templatekeywords">
-      <item>for</item>
-      <item>endfor</item>
-      <item>if</item>
-      <item>elif</item>
-      <item>else</item>
-      <item>endif</item>
-      <item>in</item>
-      <item>set</item>
-      <item>filter</item>
-      <item>endfilter</item>
-      <item>macro</item>
-      <item>endmacro</item>
-      <item>raw</item>
-      <item>endraw</item>
-    </list>
-
     <contexts>
       <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
         <DetectSpaces/>
 
-        <!-- Comments: `//` to end of line, `/* ... */` (non-nesting). -->
         <Detect2Chars attribute="Comment" context="CommentLine" char="/" char1="/"/>
         <Detect2Chars attribute="Comment" context="CommentBlock" char="/" char1="*" beginRegion="Comment"/>
 
-        <!-- Attributes: `@name`, `@@name`, dotted paths allowed
-             (`@stream.done`, `@@assert`). -->
-        <RegExpr attribute="Attribute" context="#stay" String="@@?[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*"/>
+        <RegExpr attribute="Attribute" context="#stay" String="@[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*"/>
 
-        <!-- Environment variable access: `env.OPENAI_API_KEY`. -->
         <RegExpr attribute="Environment" context="#stay" String="\benv\.[A-Za-z_$][A-Za-z0-9_-]*"/>
 
-        <!-- Declarations whose name is worth colouring. -->
         <WordDetect attribute="Keyword" context="TypeDeclName" String="class"/>
         <WordDetect attribute="Keyword" context="TypeDeclName" String="enum"/>
         <WordDetect attribute="Keyword" context="TypeDeclName" String="interface"/>
@@ -171,22 +130,12 @@
         <keyword attribute="Constant" context="#stay" String="constants"/>
         <keyword attribute="Builtin" context="#stay" String="builtins"/>
 
-        <!-- Byte string: `b"..."`. The prefix is only special when adjacent
-             to the quote (`b "..."` is an identifier plus a string). -->
         <RegExpr attribute="Byte String" context="ByteString" String="\bb&quot;"/>
 
-        <!-- Raw string: `r"..."`. Same adjacency rule as byte strings. -->
         <RegExpr attribute="Raw String" context="RawQuotedString" String="\br&quot;"/>
 
-        <!-- Deprecated hash string: #"..."#, ##"..."##, ... - any run of
-             hashes. The captured run is matched again by the dynamic close
-             rule. -->
-        <RegExpr attribute="Raw String" context="RawString" String="(#+)&quot;"/>
-
-        <!-- Backtick string: `...`, ``...``, ... - any run of backticks. -->
         <RegExpr attribute="Backtick String" context="BacktickString" String="(`+)"/>
 
-        <!-- Plain double-quoted string. -->
         <DetectChar attribute="String" context="StringDQ" char="&quot;"/>
 
         <!-- Identifiers (lexer Word: hyphens are continuation chars, so
@@ -208,18 +157,14 @@
         <DetectChar attribute="Normal Text" context="#stay" char="{" beginRegion="Brace"/>
         <DetectChar attribute="Normal Text" context="#stay" char="}" endRegion="Brace"/>
 
-        <!-- Symbolic operators (|, ?, ->, =>, comparisons, arithmetic,
-             bitwise, assignment compounds all decompose into these). -->
         <AnyChar attribute="Operator" context="#stay" String="+-*/%=!&amp;|^~&lt;&gt;?"/>
       </context>
 
-      <!-- One-shot: the identifier after class/enum/interface. -->
       <context name="TypeDeclName" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
         <DetectSpaces/>
         <RegExpr attribute="Type Name" context="#pop" String="\$?[A-Za-z_][A-Za-z0-9_-]*"/>
       </context>
 
-      <!-- One-shot: the identifier after `function`. -->
       <context name="FunctionDeclName" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
         <DetectSpaces/>
         <RegExpr attribute="Function" context="#pop" String="\$?[A-Za-z_][A-Za-z0-9_-]*"/>
@@ -241,7 +186,6 @@
         <DetectChar attribute="String" context="#pop" char="&quot;"/>
       </context>
 
-      <!-- Escapes shared by `"..."` and backtick strings. -->
       <context name="StringEscapes" attribute="String" lineEndContext="#stay">
         <RegExpr attribute="Escape" context="#stay" String="\\[ntr0bf&quot;\\'/`$]"/>
         <RegExpr attribute="Escape" context="#stay" String="\\x[0-7][0-9A-Fa-f]"/>
@@ -266,47 +210,12 @@
         <DetectChar attribute="Raw String" context="#pop" char="&quot;"/>
       </context>
 
-      <!-- Deprecated hash string body. No escapes; closes on `"` followed
-           by the same hash run that opened it (%1). Jinja spans are
-           highlighted here because hash strings were BAML's prompt /
-           template bodies. -->
-      <context name="RawString" attribute="Raw String" lineEndContext="#stay" dynamic="true">
-        <RegExpr attribute="Raw String" context="#pop" String="&quot;%1" dynamic="true"/>
-        <Detect2Chars attribute="Template" context="JinjaComment" char="{" char1="#"/>
-        <Detect2Chars attribute="Template" context="JinjaStmt" char="{" char1="%"/>
-        <Detect2Chars attribute="Template" context="JinjaExpr" char="{" char1="{"/>
-      </context>
-
-      <!-- Jinja `{{ expression }}`. -->
-      <context name="JinjaExpr" attribute="Template" lineEndContext="#stay">
-        <Detect2Chars attribute="Template" context="#pop" char="}" char1="}"/>
-        <keyword attribute="Template Keyword" context="#stay" String="templatekeywords"/>
-        <DetectChar attribute="String" context="StringDQ" char="&quot;"/>
-      </context>
-
-      <!-- Jinja `{% statement %}`. -->
-      <context name="JinjaStmt" attribute="Template" lineEndContext="#stay">
-        <Detect2Chars attribute="Template" context="#pop" char="%" char1="}"/>
-        <keyword attribute="Template Keyword" context="#stay" String="templatekeywords"/>
-        <DetectChar attribute="String" context="StringDQ" char="&quot;"/>
-      </context>
-
-      <!-- Jinja `{# comment #}`. -->
-      <context name="JinjaComment" attribute="Comment" lineEndContext="#stay">
-        <Detect2Chars attribute="Template" context="#pop" char="#" char1="}"/>
-      </context>
-
-      <!-- Backtick string body. Same escapes as `"..."`; `${ ... }`
-           interpolations re-enter expression highlighting. Closes
-           on the same backtick run that opened it, not a longer one. -->
       <context name="BacktickString" attribute="Backtick String" lineEndContext="#stay" dynamic="true">
         <IncludeRules context="StringEscapes"/>
         <Detect2Chars attribute="Template" context="BacktickInterp" char="$" char1="{"/>
         <RegExpr attribute="Backtick String" context="#pop" String="%1(?!`)" dynamic="true"/>
       </context>
 
-      <!-- `${ ... }` inside a backtick string: normal expression rules, with
-           brace nesting so inner blocks do not close the interpolation. -->
       <context name="BacktickInterp" attribute="Normal Text" lineEndContext="#stay">
         <DetectChar attribute="Template" context="#pop" char="}"/>
         <DetectChar attribute="Normal Text" context="BacktickInterp" char="{"/>
@@ -337,7 +246,6 @@
       <itemData name="Escape" defStyleNum="dsSpecialChar" spellChecking="false"/>
       <itemData name="Invalid Escape" defStyleNum="dsError" spellChecking="false"/>
       <itemData name="Template" defStyleNum="dsSpecialChar" spellChecking="false"/>
-      <itemData name="Template Keyword" defStyleNum="dsControlFlow" spellChecking="false"/>
       <itemData name="Comment" defStyleNum="dsComment"/>
     </itemDatas>
   </highlighting>

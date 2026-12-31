@@ -12,16 +12,26 @@
 // deadline that must fire is paired with a mock delay far past it, and a
 // deadline that must NOT fire is far past anything the mock does.
 
-function TimeoutEcho(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function TimeoutEcho_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "TimeoutEcho",
+        target_function: TimeoutEcho,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         ${question}
-    `
+    `,
+    }
+}
+
+function TimeoutEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    TimeoutEcho_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function _timeout_input() -> ai.ModelTurnInput {
-    let spec = TimeoutEcho@spec("hi");
+    let spec = TimeoutEcho_spec("hi");
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },

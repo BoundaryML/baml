@@ -7,8 +7,6 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 
-// A word in a post with a short definition: dotted underline, the definition on hover, focus or tap.
-// A popover rather than a tooltip, because tooltips never open on touch screens.
 export function MDXTerm({
   children,
   def,

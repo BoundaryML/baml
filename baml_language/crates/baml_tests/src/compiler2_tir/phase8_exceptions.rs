@@ -2,14 +2,12 @@
 
 // Native exceptions, lambdas, and defer suites cover successful panic
 // field access, inferred throwing lambdas, and throwing defer bodies.
-use super::support::{make_db, render_tir};
+use super::support::{make_db, tir_of};
 use crate::engine::TestDbExt;
 
 #[test]
 fn chained_catches_render_each_handlers_typed_body() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function fail() -> int throws string {
     throw "original"
@@ -30,8 +28,6 @@ function recover() -> int throws never {
 }
 "#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output.contains("let original = first : string"),
         "inner handler's typed block is missing:\n{output}"
@@ -50,16 +46,12 @@ fn assert_declared_throws_violation(output: &str, declared: &str, thrown: &str, 
 
 #[test]
 fn throw_expr_is_never_and_marks_following_code_dead() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f() -> int {
   let x = throw "boom"
   return 1
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output.contains(r#"let x = throw "boom" : never"#),
         "expected throw expression to infer as never, got:\n{output}"
@@ -72,11 +64,9 @@ fn throw_expr_is_never_and_marks_following_code_dead() {
 
 #[test]
 fn throw_call_catch_binds_catch_to_call_payload() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class TimeoutError {
-  retryAfterMs int
+  retryAfterMs: int
 }
 
 function make_err() -> int {
@@ -89,8 +79,6 @@ function f() -> int {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output.contains("catch (throw make_err() : never)"),
         "expected parser/lowering shape for `throw f() catch (...)`, got:\n{output}"
@@ -103,9 +91,7 @@ function f() -> int {
 
 #[test]
 fn throws_never_contract_violation_reports_error() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function explode() -> int {
   throw "boom"
 }
@@ -114,8 +100,6 @@ function f() -> int throws never {
   return explode()
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert_declared_throws_violation(
         &output,
         "never",
@@ -126,15 +110,11 @@ function f() -> int throws never {
 
 #[test]
 fn extraneous_throws_declaration_is_warning() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f() -> int throws string {
   return 1
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output.contains("??"),
         "expected warning marker for extraneous throws declaration, got:\n{output}"
@@ -147,17 +127,13 @@ fn extraneous_throws_declaration_is_warning() {
 
 #[test]
 fn open_throws_contract_keeps_other_extraneous_members_as_warning() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class UnusedError {}
 
 function f(value: unknown) -> int throws unknown | UnusedError {
   throw value
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output.contains("??") && output.contains("extraneous throws declaration: UnusedError"),
         "expected the unused concrete member to remain a warning, got:\n{output}"
@@ -166,9 +142,7 @@ function f(value: unknown) -> int throws unknown | UnusedError {
 
 #[test]
 fn interface_default_method_throws_contract_does_not_warn_e0097() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"interface Visitor {
   type Error
   function on_node(self, x: int) -> null throws Self.Error {
@@ -176,8 +150,6 @@ fn interface_default_method_throws_contract_does_not_warn_e0097() {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         !output.contains("extraneous throws declaration"),
         "interface default methods declare a throws contract for implementors and must not emit E0097, got:\n{output}"
@@ -186,15 +158,13 @@ fn interface_default_method_throws_contract_does_not_warn_e0097() {
 
 #[test]
 fn match_bare_type_arm_narrows_scrutinee_in_arm_scope() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class Ok {
-  value int
+  value: int
 }
 
 class Err {
-  message string
+  message: string
 }
 
 function f(r: Ok | Err) -> int {
@@ -204,8 +174,6 @@ function f(r: Ok | Err) -> int {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output.contains("Ok =>"),
         "expected bare-type arm to parse as type-pattern arm, got:\n{output}"
@@ -218,15 +186,13 @@ function f(r: Ok | Err) -> int {
 
 #[test]
 fn bare_type_match_arm_is_not_variable_binding() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class TimeoutError {
-  retryAfterMs int
+  retryAfterMs: int
 }
 
 class OtherError {
-  code int
+  code: int
 }
 
 function f(e: TimeoutError | OtherError) -> int {
@@ -236,10 +202,8 @@ function f(e: TimeoutError | OtherError) -> int {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
-        !output.contains("unresolved name: TimeoutError"),
+        !output.contains("unresolved name: `TimeoutError"),
         "bare type arm should not be treated as a value binding, got:\n{output}"
     );
     assert!(
@@ -248,12 +212,9 @@ function f(e: TimeoutError | OtherError) -> int {
     );
 }
 
-/// Ensures impossible typed bindings report a mismatch without bogus reachability errors.
 #[test]
 fn impossible_typed_match_binding_reports_mismatch() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f(x: int) -> string {
   return match (x) {
     let s: string => s,
@@ -261,10 +222,8 @@ fn impossible_typed_match_binding_reports_mismatch() {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
-        output.contains("type mismatch: expected int, got string"),
+        output.contains("expected `int`, found `string`"),
         "expected `let s: string` against int scrutinee to report a type mismatch, got:\n{output}"
     );
     assert!(
@@ -279,9 +238,7 @@ fn impossible_typed_match_binding_reports_mismatch() {
 
 #[test]
 fn impossible_array_chain_match_arm_is_unreachable() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f(xs: int[]) -> string {
   return match (xs) {
     []: string[] => "bad",
@@ -289,10 +246,8 @@ fn impossible_array_chain_match_arm_is_unreachable() {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
-        output.contains("type mismatch"),
+        output.contains("`, found `"),
         "expected `[]: string[]` against int[] scrutinee to produce a type mismatch, got:\n{output}"
     );
     assert!(
@@ -301,14 +256,9 @@ fn impossible_array_chain_match_arm_is_unreachable() {
     );
 }
 
-// `[]: int` ascribes a non-array type to an array pattern. The pattern's
-// natural shape is "an array", so the ascription must itself be an array
-// type — otherwise the pattern can never match any value of any scrut.
 #[test]
 fn array_pattern_with_non_array_ascription_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f(xs: int[]) -> string {
   return match (xs) {
     []: int => "bad",
@@ -316,27 +266,21 @@ fn array_pattern_with_non_array_ascription_is_rejected() {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
-        output.contains("type mismatch"),
+        output.contains("`, found `"),
         "expected `[]: int` against int[] scrutinee to produce a type mismatch, got:\n{output}"
     );
 }
 
 #[test]
 fn typed_pattern_without_widening_does_not_make_union_match_exhaustive() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f(v: int | string) -> string {
   return match (v) {
     let x: int => "int"
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output.contains("non-exhaustive match"),
         "expected plain int arm to leave string branch uncovered, got:\n{output}"
@@ -349,15 +293,13 @@ fn typed_pattern_without_widening_does_not_make_union_match_exhaustive() {
 
 #[test]
 fn catch_binding_is_narrowed_per_arm() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class TimeoutError {
-  retryAfterMs int
+  retryAfterMs: int
 }
 
 class OtherError {
-  code int
+  code: int
 }
 
 function fail(which: int) -> int {
@@ -374,8 +316,6 @@ function f(which: int) -> int {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output.contains("TimeoutError =>"),
         "expected typed catch arm to lower correctly, got:\n{output}"
@@ -388,11 +328,9 @@ function f(which: int) -> int {
 
 #[test]
 fn unreachable_catch_arm_is_warning() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class TimeoutError {
-  retryAfterMs int
+  retryAfterMs: int
 }
 
 function fail() -> int {
@@ -406,8 +344,6 @@ function f() -> int {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output.contains("??") && output.contains("unreachable arm"),
         "expected unreachable catch arm warning, got:\n{output}"
@@ -416,11 +352,9 @@ function f() -> int {
 
 #[test]
 fn mixed_panic_union_catch_binding_requires_further_narrowing() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class AppError {
-  code int
+  code: int
 }
 
 function fail(which: int) -> int {
@@ -437,8 +371,6 @@ function f(which: int) -> int {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     // Multi-variant union bindings require instanceof narrowing before field
     // access, so `e.code` should produce a "has no member" error.
     assert!(
@@ -449,15 +381,11 @@ function f(which: int) -> int {
 
 #[test]
 fn function_type_throws_direct_callback_violation_is_humanized() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function forward(cb: (value: int) -> int) -> int throws never {
   return cb(1)
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output
             .contains("this body may throw through callback `cb`, but declared throws is `never`."),
@@ -473,9 +401,7 @@ fn function_type_throws_direct_callback_violation_is_humanized() {
 
 #[test]
 fn omitted_lambda_throws_inherits_direct_callback_context() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function forward(cb: (value: int) -> int) -> int {
   return cb(1)
 }
@@ -486,8 +412,6 @@ function f() -> int throws never {
   })
 }"#,
     );
-
-    let output = render_tir(&db, file);
     // The inline lambda's effective throws (`string`) binds the callee's
     // effect param, so the checker reports the precise violation — not the
     // older "may throw through callback" fallback that couldn't name the type.
@@ -501,9 +425,7 @@ function f() -> int throws never {
 
 #[test]
 fn explicit_lambda_throws_annotation_is_checked_against_body() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f() -> int {
   let risky = (x: int) -> int throws never {
     throw "boom"
@@ -511,8 +433,6 @@ fn explicit_lambda_throws_annotation_is_checked_against_body() {
   return risky(1)
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert_declared_throws_violation(
         &output,
         "never",
@@ -523,9 +443,7 @@ fn explicit_lambda_throws_annotation_is_checked_against_body() {
 
 #[test]
 fn function_type_throws_local_alias_wrapper_uses_typed_callee_surface() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function outer(cb: (value: int) -> int) -> int {
   return cb(1)
 }
@@ -535,8 +453,6 @@ function f(cb: (value: int) -> int) -> int throws never {
   return h(cb)
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output
             .contains("this body may throw through callback `cb`, but declared throws is `never`."),
@@ -550,9 +466,7 @@ function f(cb: (value: int) -> int) -> int throws never {
 
 #[test]
 fn omitted_lambda_throws_inherits_optional_function_context() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function maybe_call(cb: ((value: int) -> int throws string)?) -> int {
   return cb?.(1) ?? 0
 }
@@ -563,8 +477,6 @@ function f() -> int throws never {
   })
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert_declared_throws_violation(
         &output,
         "never",
@@ -575,15 +487,11 @@ function f() -> int throws never {
 
 #[test]
 fn function_type_throws_optional_call_propagates_callback_surface() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f(cb: ((value: int) -> int throws string)?) -> int throws never {
   return cb?.(1) ?? 0
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert_declared_throws_violation(
         &output,
         "never",
@@ -594,9 +502,7 @@ fn function_type_throws_optional_call_propagates_callback_surface() {
 
 #[test]
 fn named_reordered_callback_arg_instantiates_throws_from_call_plan() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function invoke(cb: (value: int) -> int, value: int = 1) -> int {
   cb(value)
 }
@@ -609,8 +515,6 @@ function f() -> int throws never {
   invoke(value = 1, cb = risky)
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert_declared_throws_violation(
         &output,
         "never",
@@ -621,9 +525,7 @@ function f() -> int throws never {
 
 #[test]
 fn callable_throws_uses_call_plan_for_named_reordered_args() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function invoke(cb: (value: int) -> int, value: int = 1) -> int {
   cb(value)
 }
@@ -640,8 +542,6 @@ function f() -> int throws never {
   forward(risky)
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert_declared_throws_violation(
         &output,
         "never",
@@ -652,9 +552,7 @@ function f() -> int throws never {
 
 #[test]
 fn unbound_method_call_propagates_callback_surface() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class Box {
   function call<E>(self, cb: () -> int throws E) -> int throws E {
     return cb()
@@ -669,8 +567,6 @@ function f(box: Box) -> int throws never {
   return Box.call(box, risky)
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert_declared_throws_violation(
         &output,
         "never",
@@ -685,17 +581,13 @@ function f(box: Box) -> int throws never {
 
 #[test]
 fn omitted_lambda_throws_inherits_builtin_map_callback_context() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f(values: int[]) -> int[] throws never {
   return values.map((value: int) -> int {
     throw "boom"
   })
 }"#,
     );
-
-    let output = render_tir(&db, file);
     // The lambda's EFFECTIVE throws (`string`, from its body) feeds `map`'s
     // throws generic, so the violation names the concrete type rather than a
     // symbolic `E` or a collapsed `unknown`.
@@ -713,17 +605,13 @@ fn omitted_lambda_throws_inherits_builtin_map_callback_context() {
 
 #[test]
 fn function_type_throws_builtin_map_propagates_callback_surface() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f(values: int[]) -> int[] throws never {
   return values.map((value: int) -> int throws string {
     throw "boom"
   })
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert_declared_throws_violation(
         &output,
         "never",
@@ -734,9 +622,7 @@ fn function_type_throws_builtin_map_propagates_callback_surface() {
 
 #[test]
 fn defining_a_throwing_lambda_does_not_charge_the_enclosing_functions_throw_set() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function defines(value: int) -> int throws never {
   let risky = (n: int) -> int {
     throw "boom"
@@ -748,21 +634,15 @@ function calls(value: int) -> int throws never {
   return defines(value)
 }"#,
     );
-
     // `defines` never invokes `risky`, so `boom` is the lambda's effect and not
     // its definer's. The distinction is carried by walking the body structurally
     // and stopping at `Expr::Lambda`; a flat scan of the expression arena would
     // see the `throw` as though `defines` wrote it, give `defines` a
     // package-level throw set of `string`, and propagate that to every caller.
-    let output = render_tir(&db, file);
     assert!(
         !output.contains("declared throws"),
         "neither the definer nor its caller may violate `throws never`, got:\n{output}"
     );
-    // The effect is not lost, just attributed to the right place: the lambda's
-    // own inferred type carries it. FLIPPED to literal grain: the spec's
-    // callback_effect_param_flows_through fixture pins inferred surfaces
-    // keeping the thrown literal's type (TIR widened here).
     assert!(
         output.contains("(n: int) -> int throws \"boom\""),
         "the throw must land on the lambda's inferred type, got:\n{output}"
@@ -771,9 +651,7 @@ function calls(value: int) -> int throws never {
 
 #[test]
 fn alias_hidden_omitted_lambda_reports_local_violation() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"type HiddenHandler = (value: int) -> int throws never
 
 function store(handler: HiddenHandler) -> int throws never {
@@ -786,8 +664,6 @@ function f() -> int {
   })
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert_declared_throws_violation(
         &output,
         "never",
@@ -798,17 +674,13 @@ function f() -> int {
 
 #[test]
 fn returned_omitted_lambda_reports_local_violation() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function make() -> (value: int) -> int {
   return (value: int) -> int {
     throw "boom"
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert_declared_throws_violation(
         &output,
         "never",
@@ -819,9 +691,7 @@ fn returned_omitted_lambda_reports_local_violation() {
 
 #[test]
 fn function_type_throws_alias_hidden_callback_rejects_throwing_value() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"type HiddenHandler = (value: int) -> int throws never
 
 function store(handler: HiddenHandler) -> int throws never {
@@ -836,10 +706,8 @@ function f() -> int {
   return store(risky)
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
-        output.contains("type mismatch")
+        output.contains("`, found `")
             && output.contains("HiddenHandler")
             && output.contains("throws string"),
         "expected alias-hidden callback surface to stay explicit-only, got:\n{output}"
@@ -848,11 +716,9 @@ function f() -> int {
 
 #[test]
 fn function_type_throws_stored_callback_rejects_throwing_value() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class Holder {
-  cb (value: int) -> int
+  cb: (value: int) -> int
 }
 
 function risky(value: int) -> int throws string {
@@ -863,10 +729,8 @@ function store() -> Holder {
   return Holder { cb: risky }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
-        output.contains("type mismatch")
+        output.contains("`, found `")
             && output.contains("(value: int) -> int")
             && output.contains("throws string"),
         "expected stored callback surfaces to stay explicit-only, got:\n{output}"
@@ -875,9 +739,7 @@ function store() -> Holder {
 
 #[test]
 fn function_type_throws_returned_closure_rejects_throwing_value() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function make() -> (value: int) -> int {
   let risky = (value: int) -> int throws string {
     throw "boom"
@@ -885,10 +747,8 @@ fn function_type_throws_returned_closure_rejects_throwing_value() {
   return risky
 }"#,
     );
-
-    let output = render_tir(&db, file);
     assert!(
-        output.contains("type mismatch")
+        output.contains("`, found `")
             && output.contains("(value: int) -> int")
             && output.contains("throws string"),
         "expected returned closure surface to stay explicit-only, got:\n{output}"
@@ -897,9 +757,7 @@ fn function_type_throws_returned_closure_rejects_throwing_value() {
 
 #[test]
 fn literal_catch_arm_does_not_consume_entire_type_from_residual() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function fail() -> int {
   throw 42
 }
@@ -912,13 +770,7 @@ function f() -> int {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     let unreachable_count = output.matches("unreachable arm").count();
-    // hir_ty keeps LITERAL grain on cross-function throw surfaces (the
-    // ratified S13 rule; TIR widened facts at the call boundary), so the
-    // one fact here is `42`: the literal arm handles it completely and
-    // BOTH later arms are provably unreachable.
     assert_eq!(
         unreachable_count, 2,
         "under literal-grain facts the typed and wildcard arms are dead, got:
@@ -928,9 +780,7 @@ function f() -> int {
 
 #[test]
 fn enum_variant_catch_arm_does_not_consume_entire_enum_from_residual() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"enum Status {
   Active
   Inactive
@@ -951,36 +801,22 @@ function f() -> int {
   }
 }"#,
     );
-
-    let output = render_tir(&db, file);
     let unreachable_count = output.matches("unreachable arm").count();
-    // Only the trailing wildcard should be unreachable. The `Status` arm
-    // must stay reachable since Status.Active doesn't cover all variants.
     assert!(
         unreachable_count <= 1,
         "typed Status arm after Status.Active arm should NOT be unreachable, got:\n{output}"
     );
 }
 
-// -- `spawn ... with` modifier diagnostics -----------------------------------
-// A `with` operand must be a `baml.spawn.Modifier` value. The sugar desugars
-// to `Plan.new(..).with(m)`, so the operand is an ordinary argument checked
-// against the interface existential `Plan.with` declares. The operands that
-// are NOT modifiers report at the operand; their diagnostics are pinned by
-// `projects/diagnostic_errors/spawn_modifier_operands`.
-
 #[test]
 fn spawn_with_modifier_typechecks() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f() -> int {
   let limit = baml.sync.Semaphore.new(2) catch (e) { baml.errors.InvalidArgument => baml.sys.panic("positive") };
   let x = spawn with limit { 1 };
   await x
 }"#,
     );
-    let output = render_tir(&db, file);
     // `!!` marks a diagnostic; `!error` is only an error-TYPED expression, so
     // checking for it alone passes a mismatch that leaves the types intact.
     assert!(
@@ -995,9 +831,7 @@ fn spawn_with_modifier_typechecks() {
 
 #[test]
 fn spawn_with_type_changing_modifier_carries_its_output() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class Stringify {}
 implements<T, E> baml.spawn.Modifier<T, E> for Stringify {
   type Output = string
@@ -1011,12 +845,10 @@ function f() -> string {
   await x
 }"#,
     );
-    let output = render_tir(&db, file);
     assert!(
         !output.contains("!!"),
         "a type-changing modifier must typecheck cleanly, got:\n{output}"
     );
-    // The body yields `int`: only the modifier's `Output` makes it `string`.
     assert!(
         output.contains(".with(s)) : baml.future.Future<string, never>"),
         "a modifier's `Output` must reach the future's value type, got:\n{output}"
@@ -1025,9 +857,7 @@ function f() -> string {
 
 #[test]
 fn spawn_with_apply_error_joins_the_spawner_throws() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"class Refuses {}
 implements<T, E> baml.spawn.Modifier<T, E> for Refuses {
   type ApplyError = string
@@ -1041,7 +871,6 @@ function f() -> int throws never {
   await x
 }"#,
     );
-    let output = render_tir(&db, file);
     // `f` declares `throws never`, so the apply error surfacing in its throws
     // is exactly this diagnostic. (The fixture spells `string` itself, so its
     // mere presence in the output proves nothing.)
@@ -1049,8 +878,6 @@ function f() -> int throws never {
         output.contains("declared throws is `never`, but this function may also throw `string`"),
         "a modifier's `ApplyError` must reach the spawner's throws surface, got:\n{output}"
     );
-    // It is the SPAWNER's error, thrown before the task exists: the task's own
-    // error channel is untouched.
     assert!(
         output.contains(".with(r)) : baml.future.Future<int, never>"),
         "`ApplyError` must not leak into the task's error type, got:\n{output}"
@@ -1059,15 +886,12 @@ function f() -> int throws never {
 
 #[test]
 fn defer_return_escape_reports_error() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f() -> int {
   defer { return 1 }
   0
 }"#,
     );
-    let output = render_tir(&db, file);
     assert!(
         output.contains("`return` cannot leave a `defer` body"),
         "expected DeferControlFlowEscape error for return, got:\n{output}"
@@ -1076,9 +900,7 @@ fn defer_return_escape_reports_error() {
 
 #[test]
 fn defer_break_escape_reports_error() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f() -> int {
   for (let i in [1, 2]) {
     defer { break }
@@ -1086,7 +908,6 @@ fn defer_break_escape_reports_error() {
   0
 }"#,
     );
-    let output = render_tir(&db, file);
     assert!(
         output.contains("`break` cannot leave a `defer` body"),
         "expected DeferControlFlowEscape error for break escaping to the outer loop, got:\n{output}"
@@ -1095,9 +916,7 @@ fn defer_break_escape_reports_error() {
 
 #[test]
 fn captured_scrutinee_in_int_literal_or_pattern_is_not_narrowed() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"function f() -> 92 | 34 | 10 {
   let b = 10;
   let updater = (x: int) -> { b = x };
@@ -1107,18 +926,15 @@ fn captured_scrutinee_in_int_literal_or_pattern_is_not_narrowed() {
   }
 }"#,
     );
-    let output = render_tir(&db, file);
     assert!(
-        output.contains("type mismatch: expected 10 | 34 | 92, got int"),
+        output.contains("expected `10 | 34 | 92`, found `int`"),
         "captured local `b` must not be narrowed by match arms without rebinding, got:\n{output}"
     );
 }
 
 #[test]
 fn interface_default_method_throws_generic_alias_panic_is_rejected_with_e0165() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"type Id<T> = T
 type Wrapped<T> = T | MyErr
 
@@ -1139,7 +955,6 @@ interface I {
   function good_nested(self) -> void throws Wrapped<Wrapped<MyErr>> {}
 }"#,
     );
-    let output = render_tir(&db, file);
     let panic_count = output
         .matches("extraneous throws declaration: MyPanic")
         .count();
@@ -1175,9 +990,7 @@ fn interface_default_method_throws_deep_alias_chain_beyond_64_is_rejected() {
         "interface I {{\n  function bad_plain(self) -> void throws A65 {{}}\n  function bad_generic(self) -> void throws {nested} {{}}\n}}"
     );
 
-    let mut db = make_db();
-    let file = db.file("test.baml", &src);
-    let output = render_tir(&db, file);
+    let output = tir_of(&src);
     let panic_count = output
         .matches("extraneous throws declaration: MyPanic")
         .count();
@@ -1212,9 +1025,7 @@ fn interface_default_method_throws_many_sibling_aliases_detects_panic() {
         "interface I {{\n  function bad_dups(self) -> void throws {dup_union} {{}}\n  function bad_distinct(self) -> void throws {distinct_union} {{}}\n}}"
     );
 
-    let mut db = make_db();
-    let file = db.file("test.baml", &src);
-    let output = render_tir(&db, file);
+    let output = tir_of(&src);
     let panic_count = output
         .matches("extraneous throws declaration: MyPanic")
         .count();
@@ -1249,9 +1060,7 @@ fn interface_default_method_throws_exponential_acyclic_alias_dag_is_fast_and_exa
          }\n",
     );
 
-    let mut db = make_db();
-    let file = db.file("test.baml", &src);
-    let output = render_tir(&db, file);
+    let output = tir_of(&src);
     assert_eq!(
         output
             .matches("extraneous throws declaration: MyPanic")
@@ -1302,9 +1111,7 @@ fn interface_default_method_throws_capped_alias_reports_truncation_and_nested_si
         "interface I {{\n  function bad_capped(self) -> void throws HugePanics {{}}\n  function bad_nested_siblings(self) -> void throws {nested_siblings} {{}}\n}}"
     );
 
-    let mut db = make_db();
-    let file = db.file("test.baml", &src);
-    let output = render_tir(&db, file);
+    let output = tir_of(&src);
     let mut capped_diag = None;
     let mut nested_diag = None;
     let mut current_fn = "";
@@ -1355,9 +1162,7 @@ fn interface_default_method_throws_oversized_witness_omits_unbound_template_para
          }\n",
     );
 
-    let mut db = make_db();
-    let file = db.file("test.baml", &src);
-    let output = render_tir(&db, file);
+    let output = tir_of(&src);
     let diag_lines: Vec<&str> = output
         .lines()
         .filter(|line| line.contains("extraneous throws declaration:"))
@@ -1377,4 +1182,153 @@ fn interface_default_method_throws_oversized_witness_omits_unbound_template_para
             "must not leak unbound template parameter `T` from failed substitution, got: {line}"
         );
     }
+}
+
+/// A recursive generic alias is refused where it is declared, and inferring
+/// through it ends: unfolding one instantiation against another never would.
+#[test]
+fn inference_does_not_unfold_a_recursive_generic_alias() {
+    let output = tir_of(
+        r#"class Box<T> { v: T }
+type Tree<T> = T | Tree<T>[]
+type Callback<T> = () -> Callback<T> | T throws never
+
+function leaf<T>(b: Box<Tree<T>>) -> T throws never { leaf(b) }
+function of_tree(b: Box<Tree<int>>) -> int throws never { leaf(b) }
+
+function last<T>(f: Callback<T>) -> T throws never { last(f) }
+function of_callback(f: Callback<int>) -> int throws never { last(f) }"#,
+    );
+    let errors: Vec<&str> = output.lines().filter(|line| line.contains("!!")).collect();
+    assert_eq!(errors.len(), 2, "got:\n{output}");
+    assert!(
+        errors
+            .iter()
+            .all(|line| line.contains("recursive type alias cycle")),
+        "got:\n{output}"
+    );
+}
+
+/// A template refuses a value that may be null, however its type is spelled.
+#[test]
+fn untagged_template_refuses_an_alias_of_a_nullable_type() {
+    let output = tir_of(
+        r#"type MaybeName = string?
+
+function direct(name: string?) -> string { `hello ${name}` }
+
+function aliased(name: MaybeName) -> string { `hello ${name}` }
+
+function plain(name: string) -> string { `hello ${name}` }"#,
+    );
+    let refused: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("it may be null"))
+        .collect();
+    assert_eq!(refused.len(), 2, "got:\n{output}");
+    assert!(refused[0].contains("`string | null`"), "got:\n{output}");
+    assert!(refused[1].contains("`MaybeName`"), "got:\n{output}");
+}
+
+/// A declared error is thrown when something narrower is: a variant of a
+/// declared enum, a function the declared function type admits, an implementor
+/// of a declared interface named through an alias.
+#[test]
+fn throwing_a_narrower_type_covers_the_declared_one() {
+    let output = tir_of(
+        r#"enum Color { Red Blue }
+interface Failure {}
+class Oops { implements Failure {} }
+type Errors = Oops | string
+
+function variant() -> int throws Color { throw Color.Red }
+
+function make() -> int throws never { 1 }
+function wider_function() -> int throws (() -> int | string throws never) { throw make }
+
+function through_alias(e: Errors) -> int throws Failure | string { throw e }
+
+function other_function() -> int throws (() -> bool throws never) | string { throw "s" }"#,
+    );
+    let warnings: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("extraneous throws declaration:"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "got:\n{output}");
+    assert!(
+        warnings[0].contains("() -> bool throws never"),
+        "got:\n{output}"
+    );
+}
+
+/// An error that may or may not be of the arm's type reaches the arm.
+#[test]
+fn catch_arm_for_an_undecided_fact_is_reachable() {
+    let output = tir_of(
+        r#"interface Tag {}
+interface Other {}
+
+function risky(o: Other) -> int throws Other { throw o }
+function another_interface(o: Other) -> int throws Other {
+  risky(o) catch (e) { Tag => 0 }
+}
+function callback(cb: () -> int) -> int {
+  cb() catch (e) { string => 0 }
+}"#,
+    );
+    assert!(!output.contains("unreachable arm"), "got:\n{output}");
+}
+
+/// A parameter default runs in the callee, so what it throws is part of what
+/// the function throws: judged by a closed clause, and inferred without one.
+#[test]
+fn a_parameter_default_throws_from_its_function() {
+    let throws = |declaration: &str, caller: &str| -> Vec<String> {
+        let mut db = make_db();
+        db.file(
+            "test.baml",
+            &format!(
+                "class Boom {{ m: string }}\n\
+                 function bad() -> int throws Boom {{ throw Boom {{ m: \"x\" }} }}\n\
+                 {declaration}\n\
+                 function caller() -> int throws never {{ {caller} }}\n"
+            ),
+        );
+        baml_db::collect_compiler2_diagnostics(&db)
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect()
+    };
+    let may_throw = |thrown: &str| {
+        vec![format!(
+            "declared throws is `never`, but this function may also throw `{thrown}`"
+        )]
+    };
+
+    for refused in [
+        "function f(a: int = bad()) -> int throws never { a }",
+        "class C { function f(self, a: int = bad()) -> int throws never { a } }",
+    ] {
+        assert_eq!(throws(refused, "0"), may_throw("Boom"), "{refused}");
+    }
+    for allowed in [
+        "function f(a: int = bad()) -> int throws Boom { a }",
+        "function f(a: int = bad() catch (e) { _ => 0 }) -> int throws never { a }",
+    ] {
+        assert_eq!(throws(allowed, "0"), [] as [String; 0], "{allowed}");
+    }
+
+    // The caller sees what an open clause infers.
+    let inferred = "function f(a: int = bad()) -> int { a }";
+    assert_eq!(throws(inferred, "f()"), may_throw("Boom"));
+    let partial = "function f(a: int = bad()) -> int throws string | _ { a }";
+    assert_eq!(throws(partial, "f()"), may_throw("string | Boom"));
+    let generic = "function f<E>(g: () -> int throws E, a: int = g()) -> int throws E { a }";
+    assert_eq!(
+        throws(generic, "f(() -> int throws never { 1 })"),
+        [] as [String; 0]
+    );
+    // A default that calls its own function settles.
+    let recursive = "function f(a: int = f(a = 1)) -> int { if (a > 1) { throw \"big\" } a }";
+    assert_eq!(throws(recursive, "f()"), may_throw("string"));
 }

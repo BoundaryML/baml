@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id, Doc } from "../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
@@ -67,10 +67,10 @@ export function IssueCard({ issue, currentVersionNumber, onNavigateToComment }: 
   const [editDescription, setEditDescription] = useState(issue.description || "");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const resolveIssue = useMutation(api.issues.resolve);
-  const reopenIssue = useMutation(api.issues.reopen);
-  const deleteIssue = useMutation(api.issues.remove);
-  const updateIssue = useMutation(api.issues.update);
+  const resolveIssue = useBepMutation(api.issues.resolve);
+  const reopenIssue = useBepMutation(api.issues.reopen);
+  const deleteIssue = useBepMutation(api.issues.remove);
+  const updateIssue = useBepMutation(api.issues.update);
 
   const formatDate = (timestamp: number) => {
     return new Date(timestamp).toLocaleDateString("en-US", {
@@ -312,7 +312,6 @@ export function IssueCard({ issue, currentVersionNumber, onNavigateToComment }: 
             </p>
           )}
 
-          {/* Related Comments */}
           {issue.relatedComments && issue.relatedComments.length > 0 && (
             <div className="mt-3 pt-3 border-t border-dashed">
               <div className="flex items-center gap-1 text-xs text-muted-foreground mb-2">

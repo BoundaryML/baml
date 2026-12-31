@@ -62,7 +62,6 @@ func TestBuiltInCodecs(t *testing.T) {
 	five := int64(5)
 	roundTrip(t, must[*int64](t), &five)
 	roundTrip(t, must[*int64](t), nil)
-	// Built from reflect.Type, once per type.
 	roundTrip(t, must[[][]string](t), [][]string{{"a"}, {}})
 	roundTrip(t, must[map[string][]int32](t), map[string][]int32{"k": {1, -2}})
 	roundTrip(t, must[myString](t), "named")
@@ -72,8 +71,6 @@ func TestBuiltInCodecs(t *testing.T) {
 
 func TestCodecRefusals(t *testing.T) {
 	for _, f := range []func() error{
-		// Go `any` crosses as `unknown`, but cannot be a type argument
-		// unless the call states it.
 		func() error { _, err := TypeArgOf[any](nil); return err },
 		func() error { _, err := CodecFor[error](); return err },
 		func() error { _, err := CodecFor[chan int](); return err },
@@ -96,7 +93,6 @@ func TestCodecRefusals(t *testing.T) {
 	}
 }
 
-// T? with a nullable T (T = int?) is one presence byte, as the library folds it.
 func TestOptionalOfNullableIsOnePresenceByte(t *testing.T) {
 	c := OptionalOf(OptionalOf(IntCodec))
 	five := int64(5)
@@ -114,7 +110,6 @@ func TestOptionalOfNullableIsOnePresenceByte(t *testing.T) {
 }
 
 func TestUnionWithATypeParameterArm(t *testing.T) {
-	// T | string with T = int: two members, numbered in arm order.
 	u, err := UnionOf(nil, false, Arm(IntCodec), Arm(StringCodec))
 	if err != nil {
 		t.Fatal(err)
@@ -125,14 +120,11 @@ func TestUnionWithATypeParameterArm(t *testing.T) {
 		if w.B[0] != TagMember {
 			t.Fatalf("no member tag: %v", w.B)
 		}
-		// The library writes the member number without the tag.
 		r := NewReader(w.B[1:], nil)
 		if got := u.Decode(r, 0); r.Done() != nil || got != v {
 			t.Fatalf("%v: decoded %v (%v)", v, got, r.Err())
 		}
 	}
-	// string | T with T = int: the same numbers (canonical order: int
-	// before string), whatever order the union is written in.
 	reversed, err := UnionOf(nil, false, Arm(StringCodec), Arm(IntCodec))
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +141,6 @@ func TestUnionWithATypeParameterArm(t *testing.T) {
 	if w.Err() == nil {
 		t.Fatal("a float went into int | string")
 	}
-	// T = string: the repeat goes, and one member is left: no member number.
 	one, err := UnionOf(nil, false, Arm(StringCodec), Arm(StringCodec))
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +150,6 @@ func TestUnionWithATypeParameterArm(t *testing.T) {
 	if r := NewReader(w.B, nil); one.Decode(r, 0) != "s" || r.Done() != nil {
 		t.Fatalf("collapsed union: %v", w.B)
 	}
-	// T = int?: the union is nullable, and the arm's member is int.
 	opt, err := UnionOf(nil, false, Arm(OptionalOf(IntCodec)), Arm(StringCodec))
 	if err != nil {
 		t.Fatal(err)
@@ -181,8 +171,6 @@ func TestUnionWithATypeParameterArm(t *testing.T) {
 	}
 }
 
-// intOrBool is a typed union as generated code makes one: written int |
-// bool, numbered bool 0, int 1 (the canonical order).
 type intOrBool struct {
 	isBool bool
 	i      int64
@@ -214,9 +202,6 @@ var intOrBoolCodec = &Codec[intOrBool]{
 	},
 }
 
-// T | string with T = IntOrBool: the arm brings its members, and the
-// union's numbers are their places in the flat union (bool 0, int 1,
-// string 2).
 func TestUnionArmInstantiatedAsAUnion(t *testing.T) {
 	u, err := UnionOf(nil, false, Arm(intOrBoolCodec), Arm(StringCodec))
 	if err != nil {
@@ -248,8 +233,6 @@ func TestUnionArmInstantiatedAsAUnion(t *testing.T) {
 			t.Fatalf("%v: decoded %v (%v)", c.v, got, r.Err())
 		}
 	}
-	// string | T: the same numbers; a library int still goes to the arm
-	// that has it.
 	reversed, err := UnionOf(nil, false, Arm(StringCodec), Arm(intOrBoolCodec))
 	if err != nil {
 		t.Fatal(err)
@@ -258,8 +241,6 @@ func TestUnionArmInstantiatedAsAUnion(t *testing.T) {
 	if got := reversed.Decode(r, 0); r.Done() != nil || got != (intOrBool{i: 9}) {
 		t.Fatalf("decoded %v (%v)", got, r.Err())
 	}
-	// T | int with T = IntOrBool: int is in both arms; the library's int
-	// goes to the first arm written that has it, the union arm.
 	both, err := UnionOf(nil, false, Arm(intOrBoolCodec), Arm(IntCodec))
 	if err != nil {
 		t.Fatal(err)
@@ -275,8 +256,6 @@ func TestUnionArmInstantiatedAsAUnion(t *testing.T) {
 	}
 }
 
-// T | string with T = *IntOrBool: the union is nullable, one presence byte,
-// and the members are the arm's.
 func TestUnionArmInstantiatedAsAnOptionalUnion(t *testing.T) {
 	u, err := UnionOf(nil, false, Arm(OptionalOf(intOrBoolCodec)), Arm(StringCodec))
 	if err != nil {
@@ -302,7 +281,6 @@ func TestUnionArmInstantiatedAsAnOptionalUnion(t *testing.T) {
 	}
 }
 
-// T | string with T = any: one member `unknown`, as the library has it.
 func TestUnionArmInstantiatedAsUnknown(t *testing.T) {
 	u, err := UnionOf(nil, false, ArmOf[any](), Arm(StringCodec))
 	if err != nil {
@@ -318,7 +296,6 @@ type myInt8 int8
 type myUint64 uint64
 
 func TestReflectionIntegerRangeChecks(t *testing.T) {
-	// Reflection path: []uint64 and named integer types must enforce signedness and range.
 	u64s := must[[]uint64](t)
 	var w Writer
 	u64s.Encode(&w, []uint64{1 << 63}, 0)
@@ -330,7 +307,6 @@ func TestReflectionIntegerRangeChecks(t *testing.T) {
 	if w.Err() == nil {
 		t.Fatal("myUint64 encoded 1<<63 without error")
 	}
-	// Decode 255 into []int8 and myInt8 must fail.
 	w = Writer{}
 	w.Len(1)
 	w.I64(255)
@@ -346,7 +322,6 @@ func TestReflectionIntegerRangeChecks(t *testing.T) {
 	if r.Err() == nil {
 		t.Fatal("myInt8 decoded 255 without error")
 	}
-	// Negative into []uint8 must fail.
 	w = Writer{}
 	w.Len(1)
 	w.I64(-1)
@@ -380,7 +355,6 @@ func TestUnionArmDoubleOptional(t *testing.T) {
 	if !ok || got == nil || *got == nil || **got != 5 || r.Done() != nil {
 		t.Fatalf("decoded %#v (%v)", got, r.Err())
 	}
-	// Outer non-nil pointing to inner nil encodes as absent.
 	var nilPtr *int64
 	w = Writer{}
 	u.Encode(&w, &nilPtr, 0)
@@ -390,12 +364,12 @@ func TestUnionArmDoubleOptional(t *testing.T) {
 }
 
 func TestFloatLiteralTypeArgPreservesFloatJSON(t *testing.T) {
-	proto, err := baml_go.NativeTypeProto(baml_go.FloatLiteralBAMLType("1.0"))
+	desc, err := baml_go.NativeTypeDesc(baml_go.FloatLiteralBAMLType("1.0"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := &Program{lib: &Library{}}
-	j, err := p.typeArgJSON(proto)
+	j, err := p.typeArgJSON(desc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,8 +382,89 @@ func TestFloatLiteralTypeArgPreservesFloatJSON(t *testing.T) {
 	}
 }
 
+func TestTypeArgJSONMediaInterfaceEnumVariantAndAlias(t *testing.T) {
+	p := &Program{lib: &Library{desc: Description{
+		Types: []TypeDesc{
+			{ID: 0, Name: "Image", QualifiedName: "baml.media.Image", Kind: "class"},
+			{ID: 1, Name: "Audio", QualifiedName: "baml.media.Audio", Kind: "class"},
+			{ID: 2, Name: "Video", QualifiedName: "baml.media.Video", Kind: "class"},
+			{ID: 3, Name: "Pdf", QualifiedName: "baml.media.Pdf", Kind: "class"},
+			{ID: 4, Name: "Speaker", QualifiedName: "Speaker", Kind: "interface"},
+			{ID: 5, Name: "Color", QualifiedName: "Color", Kind: "enum", Variants: []string{"Red", "Blue"}},
+		},
+	}}}
+
+	cases := []struct {
+		name string
+		ty   baml_go.BAMLType
+		want string
+	}{
+		{"image", baml_go.TypeOf[baml_go.Image](), `{"id":0,"kind":"class"}`},
+		{"audio", baml_go.TypeOf[baml_go.Audio](), `{"id":1,"kind":"class"}`},
+		{"video", baml_go.TypeOf[baml_go.Video](), `{"id":2,"kind":"class"}`},
+		{"pdf", baml_go.TypeOf[baml_go.Pdf](), `{"id":3,"kind":"class"}`},
+		{"media list", baml_go.TypeOf[[]baml_go.Image](), `{"kind":"list","of":{"id":0,"kind":"class"}}`},
+		{"interface", baml_go.InterfaceBAMLType("user.Speaker"), `{"id":4,"kind":"interface"}`},
+		{"enum variant", baml_go.EnumVariantBAMLType("user.Color", "Blue"), `{"id":5,"kind":"enum","variant":1}`},
+		{"type alias", baml_go.TypeAliasBAMLType("user.JsonNode"), `{"kind":"alias","qualified_name":"JsonNode"}`},
+		{"stdlib alias", baml_go.TypeAliasBAMLType("baml.json.json"), `{"kind":"alias","qualified_name":"baml.json.json"}`},
+		{
+			"function",
+			baml_go.FunctionBAMLType(
+				[]baml_go.FunctionParamBAMLType{{Type: baml_go.PrimitiveBAMLType(baml_go.IntType)}},
+				baml_go.PrimitiveBAMLType(baml_go.StringType),
+				baml_go.NeverBAMLType(),
+			),
+			`{"kind":"function","signature":{"params":[{"kind":"int"}],"returns":{"kind":"string"},"throws":{"kind":"never"}}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			desc, err := baml_go.NativeTypeDesc(tc.ty)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, err := p.typeArgJSON(desc)
+			if err != nil {
+				t.Fatalf("typeArgJSON failed: %v", err)
+			}
+			raw, err := json.Marshal(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tc.want {
+				t.Fatalf("got %s, want %s", raw, tc.want)
+			}
+			var parsed TypeNode
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			roundTripped, err := nodeToBAMLType(p, &parsed)
+			if err != nil {
+				t.Fatalf("nodeToBAMLType failed: %v", err)
+			}
+			if !roundTripped.Equal(tc.ty) {
+				t.Fatalf("round-trip mismatch: got %#v, want %#v", roundTripped, tc.ty)
+			}
+		})
+	}
+
+	optFn := baml_go.FunctionBAMLType(
+		[]baml_go.FunctionParamBAMLType{{Name: "x", Type: baml_go.PrimitiveBAMLType(baml_go.IntType), Optional: true}},
+		baml_go.PrimitiveBAMLType(baml_go.StringType),
+		baml_go.NeverBAMLType(),
+	)
+	optDesc, err := baml_go.NativeTypeDesc(optFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.typeArgJSON(optDesc); err == nil {
+		t.Fatal("typeArgJSON accepted a function type with an optional parameter")
+	}
+}
+
 func TestEffectiveTypeArgEncodingAndDecoding(t *testing.T) {
-	// Go `any` with WithTypeArg("T", IntBAMLType()): bare int64, not self-describing.
 	intNode := node(t, `{"kind":"int"}`)
 	w := Writer{paramTypes: []ParamDesc{{Name: "x", Type: intNode}}, paramIndex: -1}
 	w.Arg("x")
@@ -421,7 +476,6 @@ func TestEffectiveTypeArgEncodingAndDecoding(t *testing.T) {
 	if got := Decode[any](&r, 0); r.Done() != nil || got != int64(7) {
 		t.Fatalf("Decode[any] = %#v (%v), want int64(7)", got, r.Err())
 	}
-	// Go `string` with WithTypeArg("T", StringLiteralBAMLType("ok")): 0 bytes on the wire.
 	litNode := node(t, `{"kind":"literal","value":"ok"}`)
 	w = Writer{paramTypes: []ParamDesc{{Name: "x", Type: litNode}}, paramIndex: -1}
 	w.Arg("x")
@@ -433,7 +487,6 @@ func TestEffectiveTypeArgEncodingAndDecoding(t *testing.T) {
 	if got := Decode[string](&r, 0); r.Done() != nil || got != "ok" {
 		t.Fatalf("Decode literal = %q (%v), want \"ok\"", got, r.Err())
 	}
-	// Mismatched literal must fail.
 	w = Writer{paramTypes: []ParamDesc{{Name: "x", Type: litNode}}, paramIndex: -1}
 	w.Arg("x")
 	Encode(&w, "nope", 0)

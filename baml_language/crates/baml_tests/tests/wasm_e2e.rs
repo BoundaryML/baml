@@ -24,16 +24,20 @@ use std::{
     time::Duration,
 };
 
-use baml_bcu::{FuncId, FuncKey, mir::OptLevel};
+use baml_bcu::mir::OptLevel;
 use baml_cli::native_link;
-use baml_compiler_diagnostics::Severity;
 use baml_cranelift::CompileRoots;
-use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SerializedProgram};
+use baml_db::ProjectDatabase;
 use baml_mir_linker::LinkedMirProgram;
 use baml_tests::engine::TestDbExt;
 
 #[path = "common/corpus_suites.rs"]
 mod corpus_suites;
+#[path = "common/e2e.rs"]
+mod e2e;
+#[path = "common/net_peer.rs"]
+mod net_peer;
+use e2e::{corpus_suite, decode_and_link, find_root_func, serialize_world_and_drop_db};
 
 const LOADER_MJS: &str = include_str!("../../bex2_wasm/js/loader.mjs");
 const RUN_NODE_MJS: &str = include_str!("../../bex2_wasm/js/run-node.mjs");
@@ -74,50 +78,13 @@ fn wasm_e2e_ready(name: &str) -> bool {
     false
 }
 
-fn serialize_world_and_drop_db(
-    db: ProjectDatabase,
-    app: baml_base::SourceRoot,
-) -> SerializedProgram {
-    let serialized = {
-        let diagnostics = ProjectDiagnostics::collect(&db);
-        let errors: Vec<_> = diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "BAML fixture should have zero diagnostics:\n{errors:#?}"
-        );
-        CheckedWorld::check(&diagnostics, app)
-            .expect("world checks clean")
-            .serialize()
-            .expect("serialize the world")
-    };
-    drop(db);
-    serialized
-}
-
-fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
-    let pkg = program.package(program.root_package);
-    for raw in pkg.func_range.clone() {
-        let fid = FuncId::new(raw);
-        let (_, lf) = program.func(fid);
-        if let FuncKey::Free(wire) = &lf.key
-            && wire.namespace().is_empty()
-            && wire.name().as_str() == name
-        {
-            return fid;
-        }
-    }
-    panic!("root function `{name}` not found");
-}
-
-fn compile_link_and_run_wasm(
-    suite_name: &str,
+/// The roots, pack mode and options that compile `program`'s root package into
+/// a module that runs `entry_fn`.
+fn wasm_entry(
     program: &LinkedMirProgram,
     entry_fn: &str,
-    envs: &[(&str, &str)],
-) -> String {
+    opt_level: OptLevel,
+) -> (CompileRoots, baml_wasm::PackMode, baml_wasm::CompileOptions) {
     let roots = CompileRoots::root_package(program);
     let entry_fid = find_root_func(program, entry_fn);
     let func_index = u32::try_from(
@@ -134,26 +101,24 @@ fn compile_link_and_run_wasm(
         display_name: entry_fn.to_string(),
     };
     let wasm_opts = baml_wasm::CompileOptions {
-        opt_level: OptLevel::Two,
+        opt_level,
         profile: baml_wasm::RuntimeProfile::Release,
         emit_names: true,
         preemption_polls: true,
         export_functions: false,
     };
+    (roots, pack_mode, wasm_opts)
+}
 
-    let can_compile = baml_wasm::reaches_runtime_compile(program, &roots);
-    let wasm_obj = if can_compile {
-        baml_wasm::compile_object_with_image(
-            program,
-            &roots,
-            Some(&pack_mode),
-            &wasm_opts,
-            Vec::new(),
-        )
-    } else {
-        baml_wasm::compile_object(program, &roots, Some(&pack_mode), &wasm_opts)
-    }
-    .unwrap_or_else(|e| panic!("baml_wasm::compile_object failed for `{suite_name}`: {e}"));
+fn compile_link_and_run_wasm(
+    suite_name: &str,
+    program: &LinkedMirProgram,
+    entry_fn: &str,
+    envs: &[(&str, &str)],
+) -> String {
+    let (roots, pack_mode, wasm_opts) = wasm_entry(program, entry_fn, OptLevel::Two);
+    let wasm_obj = baml_wasm::compile_object(program, &roots, Some(&pack_mode), &wasm_opts)
+        .unwrap_or_else(|e| panic!("baml_wasm::compile_object failed for `{suite_name}`: {e}"));
 
     let runtime_lib = resolve_wasm_runtime_lib().expect("prebuilt wasm runtime archive");
     let std_libs = native_link::resolve_wasm_std_libs(
@@ -162,7 +127,7 @@ fn compile_link_and_run_wasm(
         &runtime_lib,
     )
     .unwrap_or_else(|e| panic!("resolve wasm std libs failed for `{suite_name}`: {e:#}"));
-    let compiler_wasm = if can_compile {
+    let compiler_wasm = if wasm_obj.reaches_runtime_compile {
         Some(
             native_link::resolve_wasm_compiler()
                 .map_err(|e| format!("{e:#}"))
@@ -198,7 +163,7 @@ fn compile_link_and_run_wasm(
         &wasm_path,
         false,
         false,
-        can_compile,
+        wasm_obj.reaches_runtime_compile,
         &wasm_obj.rust_fn_symbols,
     )
     .unwrap_or_else(|e| panic!("wasm link failed for `{suite_name}`: {e:#}"));
@@ -210,7 +175,8 @@ fn compile_link_and_run_wasm(
         "import * as fs from 'node:fs/promises';\n\
          import {{ runNodeCli }} from './run-node.mjs';\n\
          const bytes = await fs.readFile(new URL('./program.wasm', import.meta.url));\n\
-         process.exitCode = await runNodeCli(bytes, {{ progName: {prog_json}, argv: process.argv.slice(2), cliMode: 'packed', outputFormat: 'text', supportsRuntimeCompile: {can_compile} }});\n"
+         process.exitCode = await runNodeCli(bytes, {{ progName: {prog_json}, argv: process.argv.slice(2), cliMode: 'packed', outputFormat: 'text', supportsRuntimeCompile: {} }});\n",
+        wasm_obj.reaches_runtime_compile
     );
     let entry_mjs = dir.path().join("entry.mjs");
     std::fs::write(&entry_mjs, entry_src).expect("write entry.mjs");
@@ -234,8 +200,6 @@ fn compile_link_and_run_wasm(
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-/// Runs a corpus suite from `crates/baml_tests/<root_dir>` on the WebAssembly
-/// backend under `BAML_GC_STRESS=1` plus `envs`.
 fn run_wasm_baml_test_suite_from_root(
     root_dir: &str,
     suite_name: &str,
@@ -246,63 +210,14 @@ fn run_wasm_baml_test_suite_from_root(
     if !wasm_e2e_ready(suite_name) {
         return None;
     }
-    let baml_src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join(root_dir);
-    let excludes_literal: String = excludes
-        .iter()
-        .map(|pat| format!("{pat:?}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let driver = format!(
-        r#"
-function __wasm_run_tests() -> string {{
-    let excludes: string[] = [{excludes_literal}];
-    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, [], [], "off", 1.0);
-    let summary = "passed=" + report.passed.to_string()
-        + " failed=" + report.failed.to_string()
-        + " total=" + report.total.to_string();
-    if (report.total == 0) {{
-        throw ("NO TESTS DISCOVERED: " + summary);
-    }}
-    if (report.failed > 0) {{
-        let details = "";
-        for (let name in report.failed_names) {{
-            details = details + "\nFAILED: " + name;
-        }}
-        for (let msg in report.messages) {{
-            details = details + "\n" + msg;
-        }}
-        throw (summary + details);
-    }}
-    summary
-}}
-"#
-    );
-
-    let serialized = {
-        let mut db = ProjectDatabase::new();
-        let app = db.workspace(Path::new("/wasm-baml-suite"));
-        for &rel in rel_files {
-            let full = baml_src_root.join(rel);
-            let content = std::fs::read_to_string(&full)
-                .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
-            db.file(rel, &content);
-        }
-        db.file("__wasm_test_driver.baml", &driver);
-        serialize_world_and_drop_db(db, app)
-    };
-
-    let program = serialized
-        .decode_and_link(OptLevel::Two, false)
-        .expect("MIR link succeeds");
+    let entry_fn = "__wasm_run_tests";
+    let serialized = corpus_suite(root_dir, rel_files, excludes, entry_fn);
+    let program = decode_and_link(&serialized, OptLevel::Two);
     Some(compile_link_and_run_wasm(
-        suite_name,
-        &program,
-        "__wasm_run_tests",
-        envs,
+        suite_name, &program, entry_fn, envs,
     ))
 }
 
-/// Emits one `#[test]` per entry from [`corpus_suites::for_each_corpus_suite`].
 macro_rules! emit_wasm_corpus_suites {
     ($(
         $test:ident:
@@ -333,10 +248,6 @@ macro_rules! emit_wasm_corpus_suites {
 
 corpus_suites::for_each_corpus_suite!(emit_wasm_corpus_suites);
 
-// ============================================================================
-// HTTP client & SSE primitive suites via loopback Rust fixture server
-// ============================================================================
-
 struct HttpLoopbackFixture {
     base_url: String,
     closed_addr: String,
@@ -353,7 +264,6 @@ impl HttpLoopbackFixture {
         let server_addr = listener.local_addr().expect("local_addr").to_string();
         let base_url = format!("http://{server_addr}");
 
-        // Closed port for connection-refused tests.
         let closed_listener = TcpListener::bind("127.0.0.1:0").expect("bind closed port");
         let closed_addr = closed_listener
             .local_addr()
@@ -462,13 +372,11 @@ fn handle_http_conn(mut stream: TcpStream) {
         .into_owned();
 
     let (status, reason, content_type, resp_body): (u16, &str, &str, String) = match path {
-        // http_server/http_client.baml routes
         "/data" => (200, "OK", "text/plain", "Hello from HTTP!".to_string()),
         "/test" => (201, "Created", "text/plain", "ok".to_string()),
         "/ok" | "/endpoint" => (200, "OK", "text/plain", String::new()),
         "/not-found" => (404, "Not Found", "text/plain", String::new()),
         "/once" | "/body" => (200, "OK", "text/plain", "body".to_string()),
-        // streaming_sse_primitives/streaming_sse_primitives.baml routes
         "/sse/events" => (
             200,
             "OK",
@@ -626,9 +534,7 @@ function main_test() -> string {
         db.file("main.baml", src);
         serialize_world_and_drop_db(db, app)
     };
-    let program = serialized
-        .decode_and_link(OptLevel::Two, false)
-        .expect("MIR link succeeds");
+    let program = decode_and_link(&serialized, OptLevel::Two);
     let out = compile_link_and_run_wasm("http_server_host_unavailable", &program, "main_test", &[]);
     let parts: Vec<&str> = out.split('|').collect();
     assert_eq!(parts.len(), 3, "unexpected output: {out}");
@@ -649,6 +555,56 @@ function main_test() -> string {
     );
 }
 
+/// A peer that sends more than the heap holds is an error to catch, not the
+/// end of the program.
+#[test]
+fn e2e_wasm_oversized_payloads_are_catchable() {
+    if !wasm_e2e_ready("oversized_payloads") {
+        return;
+    }
+    let src = r#"
+function http_body(addr: string) -> string {
+    let resp = baml.http.fetch(`http://${addr}/big/70000000`);
+    let size = resp.bytes().length();
+    `read ${size}`
+}
+
+function ws_message(addr: string) -> string {
+    let socket = baml.ws.connect(`ws://${addr}/ws/big/70000000`, { });
+    match (socket.next()) {
+        let text: string => `read ${text.length()}`,
+        _ => "not text",
+    }
+}
+
+function main_test() -> string {
+    let addr = baml.env.get("PEER_ADDR") ?? "";
+    let body = http_body(addr) catch (e) { let io: baml.errors.Io => io.message, _ => "other" };
+    let message = ws_message(addr) catch (e) { let io: baml.errors.Io => io.message, _ => "other" };
+    `${body}|${message}|still running`
+}
+"#;
+    let serialized = {
+        let mut db = ProjectDatabase::new();
+        let app = db.workspace(Path::new("/wasm-oversized-payloads"));
+        db.file("main.baml", src);
+        serialize_world_and_drop_db(db, app)
+    };
+    let program = decode_and_link(&serialized, OptLevel::Two);
+    let addr = net_peer::NetPeer::start().addr.to_string();
+    let out = compile_link_and_run_wasm(
+        "oversized_payloads",
+        &program,
+        "main_test",
+        &[("PEER_ADDR", &addr)],
+    );
+    let parts: Vec<&str> = out.split('|').collect();
+    assert_eq!(parts.len(), 3, "unexpected output: {out}");
+    assert!(parts[0].contains("fit in the heap"), "{out}");
+    assert!(parts[1].contains("Message too long"), "{out}");
+    assert_eq!(parts[2], "still running");
+}
+
 #[test]
 fn wasm_object_activates_full_embed_codec_for_interface_rule_json_hooks() {
     fn compiles_with_full_codec(name: &str, src: &str, entry: &str) -> bool {
@@ -658,37 +614,14 @@ fn wasm_object_activates_full_embed_codec_for_interface_rule_json_hooks() {
             db.file("main.baml", src);
             serialize_world_and_drop_db(db, app)
         };
-        let program = serialized
-            .decode_and_link(OptLevel::Two, false)
-            .expect("MIR link succeeds");
-        let roots = CompileRoots::root_package(&program);
-        let entry_fid = find_root_func(&program, entry);
-        let func_index = u32::try_from(
-            roots
-                .funcs
-                .iter()
-                .position(|&f| f == entry_fid)
-                .expect("entry function present in root package roots"),
-        )
-        .expect("func index fits u32");
-        let pack_mode = baml_wasm::PackMode::Single {
-            func_index,
-            display_name: entry.to_string(),
-        };
-        let wasm_opts = baml_wasm::CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: baml_wasm::RuntimeProfile::Release,
-            emit_names: true,
-            preemption_polls: true,
-            export_functions: false,
-        };
+        let program = decode_and_link(&serialized, OptLevel::Two);
+        let (roots, pack_mode, wasm_opts) = wasm_entry(&program, entry, OptLevel::Two);
         let obj = baml_wasm::compile_object(&program, &roots, Some(&pack_mode), &wasm_opts)
             .unwrap_or_else(|e| panic!("compile_object failed for `{name}`: {e}"));
         let needle = b"baml_wasm_enable_full_embed_codec";
         obj.bytes.windows(needle.len()).any(|w| w == needle)
     }
 
-    // 1. Plain class with no custom JSON/Display hooks stays on the lean codec.
     let plain = r#"
 class Plain {
     x: int
@@ -702,8 +635,6 @@ function run(p: Plain) -> Plain {
         "plain class should not activate full embed codec"
     );
 
-    // 2. Generic class with custom FromJson (retained only as an interface rule)
-    //    must activate the full embed codec.
     let generic_from_json = r#"
 class GenericBox<T> {
     value: T,
@@ -722,8 +653,6 @@ function decode_box(b: GenericBox<int>) -> int {
         "generic-class FromJson interface rule must activate full embed codec"
     );
 
-    // 3. Specialized ToJson on a generic instantiation (retained only as an
-    //    interface rule) must activate the full embed codec.
     let specialized_to_json = r#"
 class Wrap<T> {
     value: T,
@@ -777,30 +706,8 @@ function run_unreachable() -> string throws never {
         db.file("main.baml", src);
         serialize_world_and_drop_db(db, app)
     };
-    let program = serialized
-        .decode_and_link(OptLevel::Zero, false)
-        .expect("MIR link succeeds");
-    let roots = CompileRoots::root_package(&program);
-    let entry_fid = find_root_func(&program, "run_unreachable");
-    let func_index = u32::try_from(
-        roots
-            .funcs
-            .iter()
-            .position(|&f| f == entry_fid)
-            .expect("entry function present in root package roots"),
-    )
-    .expect("func index fits u32");
-    let pack_mode = baml_wasm::PackMode::Single {
-        func_index,
-        display_name: "run_unreachable".to_string(),
-    };
-    let wasm_opts = baml_wasm::CompileOptions {
-        opt_level: OptLevel::Zero,
-        profile: baml_wasm::RuntimeProfile::Release,
-        emit_names: true,
-        preemption_polls: true,
-        export_functions: false,
-    };
+    let program = decode_and_link(&serialized, OptLevel::Zero);
+    let (roots, pack_mode, wasm_opts) = wasm_entry(&program, "run_unreachable", OptLevel::Zero);
     let obj = baml_wasm::compile_object(&program, &roots, Some(&pack_mode), &wasm_opts)
         .expect("compile_object failed for wasm_terminator_unreachable_imports_baml_rt_trap");
     assert!(
@@ -809,4 +716,59 @@ function run_unreachable() -> string throws never {
             .any(|w| w == b"baml_rt_trap"),
         "expected Wasm lowering of Terminator::Unreachable to import `baml_rt_trap`"
     );
+}
+
+#[test]
+fn e2e_default_impls_multipackage() {
+    if !wasm_e2e_ready("e2e_default_impls_multipackage") {
+        return;
+    }
+    let serialized = e2e::default_impls_multipackage();
+    let program = decode_and_link(&serialized, OptLevel::Two);
+    let stdout =
+        compile_link_and_run_wasm("default_impls_multipackage", &program, "main_test", &[]);
+    assert_eq!(
+        stdout.trim(),
+        "validate-default|lint-default|money-explicit:42|validate-default|money-explicit:42|true|validate-default|true|validate-default|validate-default|money-explicit:42|lint-default"
+    );
+}
+
+#[test]
+fn e2e_inline_functions_multipackage_o0_vs_o2() {
+    if !wasm_e2e_ready("e2e_inline_functions_multipackage_o0_vs_o2") {
+        return;
+    }
+    let serialized = e2e::inline_functions_multipackage(false);
+    let mut outputs = Vec::new();
+    for (opt, suffix) in [(OptLevel::Zero, "o0"), (OptLevel::Two, "o2")] {
+        let program = decode_and_link(&serialized, opt);
+        let name = format!("inline_multipackage_{suffix}");
+        let stdout = compile_link_and_run_wasm(&name, &program, "main_test", &[]);
+        outputs.push(stdout.trim().to_owned());
+    }
+    assert_eq!(
+        outputs[0], outputs[1],
+        "-O0 and -O2 must produce identical output on WASM"
+    );
+    assert_eq!(
+        outputs[0],
+        "lib_a.baml:3:regular_origin@lib_a::HOP|app.baml:5|main_test@app"
+    );
+}
+
+#[test]
+fn e2e_inline_functions_three_hop_transitive_no_direct_dep() {
+    if !wasm_e2e_ready("e2e_inline_functions_three_hop_transitive_no_direct_dep") {
+        return;
+    }
+    let serialized = e2e::inline_functions_three_hop();
+    let mut outputs = Vec::new();
+    for (opt, suffix) in [(OptLevel::Zero, "o0"), (OptLevel::Two, "o2")] {
+        let program = decode_and_link(&serialized, opt);
+        let name = format!("inline_wasm_3hop_{suffix}");
+        let stdout = compile_link_and_run_wasm(&name, &program, "main_test", &[]);
+        outputs.push(stdout.trim().to_owned());
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[0], "TRANSITIVE@app.baml:4#main_test");
 }

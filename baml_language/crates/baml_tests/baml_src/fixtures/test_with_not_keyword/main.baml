@@ -3,7 +3,7 @@
 // BUG: "with" is reserved globally, so foo.with(...) breaks.
 
 class Foo {
-  x int
+  x: int
 }
 
 function make_foo() -> Foo {
@@ -18,7 +18,7 @@ function use_with_as_var() -> int {
 
 // "with" as a field name should work.
 class HasWith {
-  with int
+  with: int
 }
 
 test "with as field" {

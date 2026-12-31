@@ -32,16 +32,17 @@
 //! File metrics are the code lines outside test blocks, the number of `test`
 //! blocks, and the code lines inside `test` and `testset` blocks.
 //!
-//! LLM functions have no hand-written body; their prompt template is measured
-//! instead, with the same rules as any other template.
+//! In a file that uses macros, lines and tests are those that were written. The
+//! other metrics are of the code that runs, with what the macros made.
+
+use std::sync::Arc;
 
 use baml_base::{Name, SourceFile, line_index::LineIndex};
 use baml_compiler2_hir::{
     body::{FunctionBody, function_body},
     item_data::{
-        MethodOwner, class_data, file_functions, function_data, function_llm_meta,
-        function_source_map, impl_block_data, impl_enclosing_class, interface_data,
-        llm_prompt_segments, method_owner,
+        MethodOwner, class_data, file_functions, function_data, function_source_map,
+        impl_block_data, impl_enclosing_class, interface_data, method_owner,
     },
     loc::{DeclRef, FunctionLoc},
 };
@@ -51,8 +52,10 @@ use text_size::TextRange;
 mod calls;
 mod lines;
 mod npath;
-pub mod shadow;
 mod structure;
+mod written;
+
+pub use written::{WrittenDeclaration, declaration_source, written_declaration, written_place};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMetrics {
@@ -62,12 +65,12 @@ pub struct ProjectMetrics {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionMetrics {
-    /// `Owner.method` for methods, the bare name for top-level functions.
     pub name: Name,
     pub file: SourceFile,
+    /// Where it is in [`SourceFile::written_text`]. For a function that a macro
+    /// added, that is the `#[...]`.
     pub span: TextRange,
     pub lines: u32,
-    /// Declared parameters, excluding the ones injected into LLM functions.
     pub params: u32,
     pub cyclomatic: u32,
     pub cognitive: u32,
@@ -81,25 +84,20 @@ pub struct FunctionMetrics {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileMetrics {
     pub file: SourceFile,
-    /// Code lines outside test blocks.
     pub lines: u32,
-    /// `test` blocks.
     pub tests: u32,
-    /// Code lines inside `test` and `testset` blocks.
     pub test_lines: u32,
 }
 
 /// Metrics for every function and method in `files`, and for each file.
 ///
-/// Compiler-generated functions (`Foo@spec` companions, `$init_test`
+/// Compiler-generated functions (`$init_test`
 /// registrations), builtins, and bodiless declarations are skipped. Fan-in and
 /// recursion only see calls among the functions of `files`.
 pub fn project_metrics(db: &dyn baml_compiler2_hir::Db, files: &[SourceFile]) -> ProjectMetrics {
     measure(db, files).0
 }
 
-/// [`project_metrics`], plus each measured function's callees, index-aligned
-/// with `ProjectMetrics::functions`.
 pub(crate) fn measure<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     files: &[SourceFile],
@@ -108,8 +106,12 @@ pub(crate) fn measure<'db>(
     let mut file_metrics = Vec::new();
     let mut all_callees = Vec::new();
     for &file in files {
-        let tree = baml_parser::typed_tree(db, file);
-        let lines = LineIndex::new(file.text(db));
+        // The sizes are those of the code as it was written, without what macros made.
+        let tree = match file.expansion(db) {
+            Some(expansion) => Arc::new(baml_parser::parse(&expansion.written).tree),
+            None => baml_parser::typed_tree(db, file),
+        };
+        let lines = LineIndex::new(file.written_text(db));
         let (code, tests, test_lines) = lines::file_lines(&tree, &lines);
         file_metrics.push(FileMetrics {
             file,
@@ -120,20 +122,15 @@ pub(crate) fn measure<'db>(
         let file_fns = file_functions(db, file);
         for &function in file_fns {
             let data = function_data(db, function);
-            if data.name.contains('@') || baml_compiler2_ast::is_init_test_function(&data.name) {
+            if baml_compiler2_ast::is_init_test_function(&data.name) {
                 continue;
             }
-            let llm = function_llm_meta(db, function).is_some();
-            let Some((structure, npath, callees)) = analyze(db, file_fns, function, &data.name)
-            else {
+            let Some((structure, npath, callees)) = analyze(db, function) else {
                 continue;
             };
             let span = function_source_map(db, function).span;
-            let params = data
-                .params
-                .iter()
-                .filter(|p| !llm || !baml_compiler2_ast::is_injected_llm_param(&p.name))
-                .count();
+            let span = written_place(db, file, span);
+            let params = data.params.len();
             let fan_out = callees
                 .iter()
                 .filter(|&&callee| callee != DeclRef::Source(function))
@@ -176,27 +173,11 @@ pub(crate) fn measure<'db>(
 
 type Analysis<'db> = (structure::Structure, BigUint, calls::Callees<'db>);
 
-/// The body-derived metrics of one function, or `None` when it has no body to
-/// measure.
 fn analyze<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    file_fns: &[FunctionLoc<'db>],
     function: FunctionLoc<'db>,
-    name: &Name,
 ) -> Option<Analysis<'db>> {
-    if function_llm_meta(db, function).is_some() {
-        let segments = llm_prompt_segments(db, function).as_ref()?;
-        let spec = spec_companion(db, file_fns, function, name)?;
-        let FunctionBody::Expr(body) = &*function_body(db, spec) else {
-            return None;
-        };
-        return Some((
-            structure::walk_template(body, segments),
-            npath::npath_template(body, segments),
-            calls::prompt_callees(db, spec, body, segments),
-        ));
-    }
-    let FunctionBody::Expr(body) = &*function_body(db, function) else {
+    let FunctionBody::Expr(body) = function_body(db, function) else {
         return None;
     };
     let root = body.root_expr?;
@@ -205,21 +186,6 @@ fn analyze<'db>(
         npath::npath_expr(body, root),
         calls::body_callees(db, function, body),
     ))
-}
-
-/// The `@spec` companion lowering synthesized for LLM function `function`:
-/// the function of the same owner named `<name>@spec`.
-fn spec_companion<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    file_fns: &[FunctionLoc<'db>],
-    function: FunctionLoc<'db>,
-    name: &Name,
-) -> Option<FunctionLoc<'db>> {
-    let spec_name = format!("{name}@spec");
-    let owner = method_owner(db, function);
-    file_fns.iter().copied().find(|&candidate| {
-        function_data(db, candidate).name == spec_name && method_owner(db, candidate) == owner
-    })
 }
 
 fn qualified_name<'db>(

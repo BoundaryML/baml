@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"baml.local/sdk/baml_sdk"
-	baml_go "github.com/boundaryml/baml-go"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 func Test_reflected_type_top_level_and_runtime_produced_values(t *testing.T) {

@@ -52,13 +52,12 @@ const dashboardSettleTimeMs = 20_000;
 const dashboardStatePollIntervalMs = 2_000;
 const retryDelayMs = 5_000;
 const productMetricsReadmeUrl =
-  'https://github.com/BoundaryML/baml/blob/canary/typescript2/app-product-metrics/README.md';
+  'https://github.com/BoundaryML/baml/blob/main/typescript2/app-product-metrics/README.md';
 
 const delay = async (delayMs: number): Promise<void> => {
   await new Promise((resolve) => setTimeout(resolve, delayMs));
 };
 
-/** Retry a failed capture with exponential backoff, propagating the final failure. */
 export async function withRetries<T>(
   operation: (attempt: number) => Promise<T>,
   options: RetryOptions,
@@ -79,7 +78,6 @@ export async function withRetries<T>(
   throw new Error('unreachable');
 }
 
-/** Reject missing, loading, errored, empty, or hidden cards before starting the settle timer. */
 export function postHogCardsAreReady(cards: PostHogCardRenderState[]): boolean {
   return (
     cards.length > 0 &&
@@ -104,7 +102,6 @@ export function postHogCardsAreReady(cards: PostHogCardRenderState[]): boolean {
   );
 }
 
-/** Read the visible content and layout used to detect unfinished or changing insight cards. */
 async function postHogCardStates(
   page: Page,
 ): Promise<PostHogCardRenderState[]> {
@@ -132,7 +129,6 @@ async function postHogCardStates(
     );
 }
 
-/** Require visible, loaded cards whose contents and dimensions remain stable for 20 seconds. */
 async function waitForPostHogDashboard(page: Page): Promise<void> {
   const deadline = Date.now() + dashboardRenderTimeoutMs;
   let readySince: number | undefined;
@@ -200,7 +196,6 @@ export function dashboardReportBlocks(
   ];
 }
 
-/** Capture the native charts and fully rendered embeds in a fresh browser. */
 async function captureDashboardOnce(dashboardUrl: string): Promise<Buffer> {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -343,7 +338,6 @@ interface DashboardCapture {
   top: number;
 }
 
-/** Expand the canvas and shift captures below growing embeds while preserving shared rows. */
 export async function composeDashboardCapture(
   pageDimensions: { height: number; width: number },
   nativeCharts: DashboardCapture[],
@@ -400,7 +394,6 @@ export async function composeDashboardCapture(
     .toBuffer();
 }
 
-/** Retry the entire browser capture so failed renders cannot be uploaded to Slack. */
 export async function captureDashboard(dashboardUrl: string): Promise<Buffer> {
   return await withRetries(() => captureDashboardOnce(dashboardUrl), {
     attempts: captureAttempts,
@@ -414,7 +407,6 @@ export async function captureDashboard(dashboardUrl: string): Promise<Buffer> {
   });
 }
 
-/** Capture the live dashboard, save its artifact, and deliver the short report with the PNG. */
 export async function sendSlackDashboardReport(
   config: SlackDashboardReportConfig,
   now = new Date(),

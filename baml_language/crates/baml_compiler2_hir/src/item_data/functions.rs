@@ -1,15 +1,47 @@
-use baml_base::Name;
+use baml_base::{Name, SourceFile};
 use baml_compiler2_ast as ast;
+use rustc_hash::FxHashSet;
 use text_size::TextRange;
 
 use crate::{
-    item_data::common::{
-        AssociatedTypeBindingData, AssociatedTypeBindingSourceMap, FunctionParamData,
-        GenericParamData, lower_generic_params,
+    item_data::{
+        ScopeOwner,
+        common::{GenericParamData, lower_generic_params},
     },
-    loc::FunctionLoc,
-    type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
+    loc::{ClassLoc, FunctionLoc, ImplLoc, InterfaceLoc},
+    type_ref::{TypeRef, TypeRefBuilder, TypeRefId, TypeRefKind, TypeRefSourceMap, TypeRefStore},
 };
+
+/// Raw `@` tags written on a function, plus their lowered argument
+/// expressions. Kept separate from [`FunctionData`] so tag spans and argument
+/// expressions stay out of the span-free signature firewall.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionTags {
+    pub tags: Vec<ast::ast::TagAttr>,
+    pub exprs: ast::ast::TagExprs,
+}
+
+/// Raw `@` tags and argument expressions for one function.
+#[salsa::tracked(returns(ref))]
+pub fn function_tags<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> FunctionTags {
+    let data = function.def(db);
+    FunctionTags {
+        tags: data.attributes.clone(),
+        exprs: data.tag_exprs.clone(),
+    }
+}
+
+/// The functions of `file` (methods included) written with at least one `@`
+/// tag, in source order: few functions have one, so what checks or lowers
+/// tags starts here rather than asking every function.
+#[salsa::tracked(returns(ref))]
+pub fn file_tagged_functions(db: &dyn crate::Db, file: SourceFile) -> Vec<FunctionLoc<'_>> {
+    crate::item_data::file_functions(db, file)
+        .iter()
+        .copied()
+        .filter(|function| !function.def(db).attributes.is_empty())
+        .collect()
+}
 
 /// Span-free semantic data for a function's *signature*.
 ///
@@ -17,14 +49,17 @@ use crate::{
 /// so that editing a body cannot invalidate anything that only depends on the
 /// signature.
 ///
-/// This supersedes `signature::FunctionSignature`, which is memoized but still
-/// carries spanned `ast::TypeExpr`s — meaning Salsa declines to overwrite it on a
-/// whitespace-only edit and it serves *stale* spans from then on.
+/// An omitted `throws` stays omitted: it is inferred from the body
+/// (`TYPE_SYSTEM.md` rule 3). A callback parameter that omits its own is opened
+/// to a synthetic effect parameter (rule 4,
+/// [`FunctionParamData::opened_type_ref`]). Every other function type must
+/// declare its `throws` (rule 5): type lowering rejects one that does not
+/// (`FunctionTypeMissingThrows`, E0151).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionData {
     pub name: Name,
-    /// Generic type parameters, each with its conjunction of bounds.
     pub generic_params: Vec<GenericParamData>,
+    pub synthetic_effect_params: Vec<Name>,
     /// Every type reference in this function's signature — bounds, parameter
     /// types, return type, throws. Scoped to the item, so edits to sibling items
     /// cannot renumber these ids.
@@ -34,38 +69,65 @@ pub struct FunctionData {
     pub throws: Option<TypeRefId>,
     pub metadata: ast::FunctionMetadata,
     pub docstring: Option<String>,
-    /// The `//#` title directly above the declaration, for the visualizer.
-    pub header_title: Option<String>,
-    /// Set when the fn def had a `//baml:tagged_string` marker.
+    pub is_inline: bool,
     pub is_tagged_template_tag: bool,
-    /// The `//baml:effects` declaration of an IO `rust function` or `//baml:trust_me_bro` (BEP-91).
-    pub effects: Option<ast::EffectTags>,
-    /// The `//rust:` directives a rust function is declared with:
-    /// `//rust:allow_object_writes` + `//rust:async` marks one that can call back into BAML code.
     pub directives: ast::RustDirectives,
-    /// For an async GC native or `//baml:trust_me_bro`: the interface methods it calls
-    /// on the values it is handed.
-    pub dispatches: Option<ast::DispatchMethods>,
-    /// Set when the fn def had a `//baml:trust_me_bro` or `//baml:trust_me_bro(suspend)` directive.
     pub trust_me_bro: Option<ast::TrustMeBroKind>,
-    /// Effective rust crate name for a `rust function`: the function's own
-    /// `rust "<crate>"`, or inherited from an enclosing `rust "<crate>" class`
-    /// when omitted. `None` for bare `rust function` (default crate) and
-    /// non-rust functions.
     pub rust_crate: Option<Name>,
+    /// The path of the function's `/// baml:$trace=path.to.hook` directive.
+    pub trace_hook: Option<Vec<Name>>,
 }
 
-/// Spans for a `Function`, parallel to [`FunctionData`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionParamData {
+    pub name: Name,
+    /// The annotation as written; `None` when there is none.
+    pub type_ref: Option<TypeRefId>,
+    /// For a callback parameter that omits its `throws`, the annotation with
+    /// the omitted effect filled in. `None` for every other parameter.
+    pub opened_type_ref: Option<TypeRefId>,
+    /// Whether a default expression was supplied. The expression itself lives in
+    /// `signature::function_parameter_defaults`.
+    pub has_default: bool,
+}
+
+impl FunctionParamData {
+    /// The type calls are checked against; `None` without an annotation.
+    pub fn callable_type_ref(&self) -> Option<TypeRefId> {
+        self.opened_type_ref.or(self.type_ref)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSourceMap {
-    /// Full source span of the declaration.
     pub span: TextRange,
-    /// Span of just the function's name.
     pub name_span: TextRange,
-    /// Spans for every node in [`FunctionData::type_refs`].
+    /// Spans for every node in [`FunctionData::type_refs`]. A filled-in effect
+    /// has an empty one.
     pub type_refs: TypeRefSourceMap,
-    /// One span per parameter, parallel to [`FunctionData::params`].
+    /// One span per parameter, parallel to [`FunctionData::params`]: the whole
+    /// `name: Type`, which is what a diagnostic underlines.
     pub param_spans: Vec<TextRange>,
+    /// One span per parameter's name token, which is what a rename replaces and
+    /// go-to-definition lands on.
+    pub param_name_spans: Vec<TextRange>,
+    /// Span of the directive in [`FunctionData::trace_hook`].
+    pub trace_hook_span: Option<TextRange>,
+}
+
+/// Generic parameters of the type enclosing `function`: a class method's
+/// class's, a default method's interface's. Empty for a free function, and for
+/// an `implements` method: the block's generics are its own, not an enclosing
+/// type's.
+fn enclosing_type_generic_params<'db>(
+    db: &'db dyn crate::Db,
+    function: FunctionLoc<'db>,
+) -> &'db [ast::GenericParam] {
+    match method_owner(db, function) {
+        Some(MethodOwner::Class(class)) => &class.def(db).generic_params,
+        Some(MethodOwner::Interface(interface)) => &interface.def(db).generic_params,
+        Some(MethodOwner::Impl(_)) | None => &[],
+    }
 }
 
 /// How many generic parameters the function's enclosing type contributes.
@@ -79,338 +141,10 @@ pub fn enclosing_type_generic_param_count<'db>(
     db: &'db dyn crate::Db,
     function: FunctionLoc<'db>,
 ) -> usize {
-    crate::file_item_tree(db, function.file(db))
-        .enclosing_type_generic_params(function.id(db))
-        .len()
+    enclosing_type_generic_params(db, function).len()
 }
 
 firewall_queries!("one function signature": FunctionLoc => function_data -> FunctionData, function_source_map -> FunctionSourceMap);
-
-/// The span-free facts a function's `declarative_meta` exposes for an LLM
-/// (`{ client …; prompt … }`) function: its declared client name (itself optional).
-/// [`function_llm_meta`] wraps this in an `Option`, where `None` marks a non-LLM
-/// function — so a client name can never be attached to one.
-///
-/// The full [`ast::LlmBodyDef`] (prompt template, interpolation spans, companion
-/// bodies) carries spans, so it stays behind a body-ish read. Metadata consumers
-/// that only need these facts front the item tree through this projection and get
-/// early cutoff — editing an unrelated function no longer invalidates them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FunctionLlmMeta {
-    pub client_name: Option<Name>,
-}
-
-/// The [`FunctionLlmMeta`] projection for one function, or `None` when it is not an
-/// LLM function. See [`FunctionLlmMeta`] for why the full LLM body is excluded.
-#[salsa::tracked(returns(ref))]
-pub fn function_llm_meta<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Option<FunctionLlmMeta> {
-    let item_tree = crate::file_item_tree(db, function.file(db));
-    item_tree[function.id(db)]
-        .declarative_meta
-        .as_ref()
-        .map(|ast::DeclarativeMeta::Llm(llm)| FunctionLlmMeta {
-            client_name: llm.client.clone(),
-        })
-}
-
-/// The source geometry of an LLM function's prompt literal (the literal's
-/// range plus every `${…}` construct inside it), or `None` for non-LLM
-/// functions and unusable prompts. Recorded at CST lowering — the desugared
-/// spec body's spans alias the prompt, so consumers classify prose vs code
-/// through this instead.
-#[salsa::tracked(returns(ref))]
-pub fn llm_prompt_spans<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Option<ast::LlmPromptSpans> {
-    let item_tree = crate::file_item_tree(db, function.file(db));
-    item_tree[function.id(db)]
-        .declarative_meta
-        .as_ref()
-        .and_then(|ast::DeclarativeMeta::Llm(llm)| llm.prompt_spans.clone())
-}
-
-/// An LLM function's prompt template as written, or `None` for non-LLM
-/// functions and unusable prompts (no `@spec` companion was synthesized). Its
-/// `ExprId`s index the body of that companion, which the prompt is flattened
-/// into.
-#[salsa::tracked(returns(ref))]
-pub fn llm_prompt_segments<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Option<Vec<ast::TemplateSegment>> {
-    let item_tree = crate::file_item_tree(db, function.file(db));
-    item_tree[function.id(db)]
-        .declarative_meta
-        .as_ref()
-        .and_then(|ast::DeclarativeMeta::Llm(llm)| {
-            llm.companion_bodies
-                .iter()
-                .any(|(target, _)| target == "spec")
-                .then(|| llm.prompt_segments.clone())
-        })
-}
-
-/// Span-free semantic data for a function's *elaborated* signature — the
-/// canonical callable view TIR consumes.
-///
-/// Elaboration (performed by the shared `hir::signature` machinery, which this
-/// wraps) keeps the user-written top-level throws contract optional but makes
-/// every nested function-type throws surface explicit:
-/// - immediate callback parameter roots with omitted throws are opened to a
-///   fresh synthetic effect parameter
-/// - immediate function-valued return roots derive their omitted throws from
-///   any immediate callback parameters they expose
-/// - every other omitted nested function-type throws becomes `never`
-///
-/// This is the **tracked** successor of
-/// [`crate::signature::elaborated_function_signature`] (which returns spanned
-/// `TypeExpr`s — and
-/// unsafe to memoize as-is because Salsa would retain its stale spans).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ElaboratedFunctionData {
-    pub name: Name,
-    pub user_generic_params: Vec<Name>,
-    /// Fresh `__effect_param_N` names minted for callback params with omitted
-    /// throws, in parameter order.
-    pub synthetic_effect_params: Vec<Name>,
-    /// The arena for the *elaborated* types below — distinct from
-    /// [`FunctionData::type_refs`], which holds the raw signature.
-    pub type_refs: TypeRefStore,
-    pub params: Vec<ElaboratedParamData>,
-    pub return_type: Option<TypeRefId>,
-    pub throws: Option<TypeRefId>,
-}
-
-/// A parameter of an *elaborated* signature.
-///
-/// Unlike [`FunctionParamData`](crate::item_data::FunctionParamData) — where
-/// `type_ref: Option` mirrors the user writing or omitting an annotation —
-/// `type_ref` here is total: elaboration substitutes `Unknown` for a missing
-/// annotation before this struct is built, so "no type" is unrepresentable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ElaboratedParamData {
-    pub name: Name,
-    pub type_ref: TypeRefId,
-    pub has_default: bool,
-}
-
-/// Spans for an [`ElaboratedFunctionData`]. Synthetic nodes (effect params,
-/// filled `never`s) carry empty ranges — anchor to the owning item instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ElaboratedFunctionSourceMap {
-    pub type_refs: TypeRefSourceMap,
-}
-
-/// Elaborated signature for one function. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn elaborated_function_data<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> ElaboratedFunctionData {
-    lower_elaborated(db, function).0
-}
-
-/// Spans for one elaborated signature. Kept separate from
-/// [`elaborated_function_data`] so that a whitespace-only edit invalidates this
-/// but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn elaborated_function_source_map<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> ElaboratedFunctionSourceMap {
-    lower_elaborated(db, function).1
-}
-
-/// Runs the existing (TypeExpr-based, shared-with-HIR) elaboration, then lowers
-/// its output into a span-free arena. Only the representation changes here; the
-/// elaboration semantics live in one place.
-fn lower_elaborated<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> (ElaboratedFunctionData, ElaboratedFunctionSourceMap) {
-    let sig = crate::signature::elaborated_function_signature(db, function);
-
-    let mut type_refs = TypeRefBuilder::new();
-    let params = sig
-        .params
-        .iter()
-        .map(|param| ElaboratedParamData {
-            name: param.name.clone(),
-            type_ref: type_refs.lower(&param.ty),
-            has_default: param.has_default,
-        })
-        .collect();
-    let return_type = sig.return_type.as_ref().map(|te| type_refs.lower(te));
-    let throws = sig.throws.as_ref().map(|te| type_refs.lower(te));
-    let (store, spans) = type_refs.finish();
-
-    (
-        ElaboratedFunctionData {
-            name: sig.name.clone(),
-            user_generic_params: sig.user_generic_params.clone(),
-            synthetic_effect_params: sig.synthetic_effect_params.clone(),
-            type_refs: store,
-            params,
-            return_type,
-            throws,
-        },
-        ElaboratedFunctionSourceMap { type_refs: spans },
-    )
-}
-
-/// The item a method belongs to, as a `Loc`.
-///
-/// Mirrors `item_tree::MethodOwner` (see its docs for the ownership rules —
-/// notably, an in-body `implements I { … }` method is owned by its impl
-/// block, not its class — the in-class spelling is pure syntax).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
-pub enum MethodOwner<'db> {
-    Class(crate::loc::ClassLoc<'db>),
-    Interface(crate::loc::InterfaceLoc<'db>),
-    /// A method of an `implements` block — in-class and out-of-body alike.
-    Impl(crate::loc::ImplLoc<'db>),
-}
-
-/// The item `method` belongs to, or `None` for a top-level function.
-///
-/// Replaces the `classes.values().find(|c| c.methods.contains(&id))` scan
-/// family — O(items) per lookup, with class-only and class-plus-interface
-/// copies drifting apart across crates.
-#[salsa::tracked(returns(clone))]
-pub fn method_owner<'db>(
-    db: &'db dyn crate::Db,
-    method: FunctionLoc<'db>,
-) -> Option<MethodOwner<'db>> {
-    use crate::item_tree;
-
-    let file = method.file(db);
-    let owner = *crate::file_item_tree(db, file)
-        .method_owners
-        .get(&method.id(db))?;
-
-    Some(match owner {
-        item_tree::MethodOwner::Class(id) => {
-            MethodOwner::Class(crate::loc::ClassLoc::new(db, file, id))
-        }
-        item_tree::MethodOwner::Interface(id) => {
-            MethodOwner::Interface(crate::loc::InterfaceLoc::new(db, file, id))
-        }
-        item_tree::MethodOwner::Impl(id) => {
-            MethodOwner::Impl(crate::loc::ImplLoc::new(db, file, id))
-        }
-    })
-}
-
-/// Whether `function` has a body - the ONLY distinction between a
-/// default and a required interface method (r-a's shape); resolution
-/// and signatures never consult it, body lowering and the `default.`
-/// delegation gate do.
-#[salsa::tracked(returns(clone))]
-pub fn function_has_body<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
-    let item_tree = crate::file_item_tree(db, function.file(db));
-    item_tree[function.id(db)].body.is_some()
-}
-
-/// A REQUIRED interface method: a bodyless function item owned by an
-/// interface. Signature/resolution consumers treat it like any other
-/// method (the r-a shape); BODY-LOWERING consumers (MIR, emit) skip it -
-/// there is nothing to compile, exactly as before it was an item.
-#[salsa::tracked(returns(clone))]
-pub fn is_required_interface_method<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> bool {
-    !function_has_body(db, function)
-        && matches!(method_owner(db, function), Some(MethodOwner::Interface(_)))
-}
-
-/// The interface target a method was declared under, when it sits inside an
-/// `implements I { … }` block — plus the associated-type bindings from that
-/// block's header. `None` for class-level methods and for interface default
-/// methods.
-///
-/// The target stays an unresolved `TypeRef`; TIR resolves it to an
-/// `InterfaceLoc` lazily, so HIR construction stays independent of name
-/// resolution.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MethodInterfaceTarget {
-    pub type_refs: TypeRefStore,
-    pub target: TypeRefId,
-    pub associated_type_bindings: Vec<AssociatedTypeBindingData>,
-}
-
-/// Spans for a [`MethodInterfaceTarget`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MethodInterfaceTargetSourceMap {
-    pub type_refs: TypeRefSourceMap,
-    /// Parallel to `MethodInterfaceTarget::associated_type_bindings`.
-    pub associated_type_bindings: Vec<AssociatedTypeBindingSourceMap>,
-}
-
-/// See [`MethodInterfaceTarget`]. Span-free.
-#[salsa::tracked(returns(ref))]
-pub fn method_interface_target<'db>(
-    db: &'db dyn crate::Db,
-    method: FunctionLoc<'db>,
-) -> Option<MethodInterfaceTarget> {
-    lower_interface_target(db, method).map(|(data, _)| data)
-}
-
-/// Spans for [`method_interface_target`]. Kept separate so that a
-/// whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn method_interface_target_source_map<'db>(
-    db: &'db dyn crate::Db,
-    method: FunctionLoc<'db>,
-) -> Option<MethodInterfaceTargetSourceMap> {
-    lower_interface_target(db, method).map(|(_, source_map)| source_map)
-}
-
-fn lower_interface_target<'db>(
-    db: &'db dyn crate::Db,
-    method: FunctionLoc<'db>,
-) -> Option<(MethodInterfaceTarget, MethodInterfaceTargetSourceMap)> {
-    let item_tree = crate::file_item_tree(db, method.file(db));
-    let target_expr = item_tree.method_to_iface_target.get(&method.id(db))?;
-    let bindings = item_tree
-        .method_to_iface_associated_type_bindings
-        .get(&method.id(db))
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-
-    let mut type_refs = TypeRefBuilder::new();
-    let target = type_refs.lower(target_expr);
-    let associated_type_bindings = bindings
-        .iter()
-        .map(|binding| AssociatedTypeBindingData {
-            name: binding.name.clone(),
-            type_ref: binding.type_expr.as_ref().map(|te| type_refs.lower(te)),
-        })
-        .collect();
-    let (store, spans) = type_refs.finish();
-
-    Some((
-        MethodInterfaceTarget {
-            type_refs: store,
-            target,
-            associated_type_bindings,
-        },
-        MethodInterfaceTargetSourceMap {
-            type_refs: spans,
-            associated_type_bindings: bindings
-                .iter()
-                .map(|binding| AssociatedTypeBindingSourceMap {
-                    span: binding.span,
-                    name_span: binding.name_span,
-                })
-                .collect(),
-        },
-    ))
-}
 
 /// Type refs are allocated in a fixed order (bounds, params, return, throws) so
 /// that ids are a pure function of the signature's shape.
@@ -418,28 +152,50 @@ fn lower<'db>(
     db: &'db dyn crate::Db,
     function: FunctionLoc<'db>,
 ) -> (FunctionData, FunctionSourceMap) {
-    let file = function.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let item_source_map = crate::file_item_tree_source_map(db, file);
-    let data = &item_tree[function.id(db)];
+    let data = function.def(db);
 
     let mut type_refs = TypeRefBuilder::new();
-
     let generic_params = lower_generic_params(&data.generic_params, &mut type_refs);
 
-    let params: Vec<FunctionParamData> = data
+    let mut used_names: FxHashSet<Name> = data
+        .generic_params
+        .iter()
+        .chain(enclosing_type_generic_params(db, function))
+        .map(|param| param.name.clone())
+        .collect();
+    let mut synthetic_effect_params = Vec::new();
+    // The compiler cannot see whether Rust code calls the callback and what it
+    // does with an error, so there it stands for `throws never`.
+    let is_native = matches!(data.body, Some(ast::FunctionBodyDef::Builtin(_)));
+    let mut omitted_throws = || {
+        if is_native {
+            return TypeRefKind::Never;
+        }
+        let effect_param = fresh_effect_param_name(&mut used_names);
+        synthetic_effect_params.push(effect_param.clone());
+        TypeRefKind::Path {
+            path: baml_base::Path::bare(effect_param),
+            generic_args: Box::default(),
+            associated_type_bindings: Box::default(),
+        }
+    };
+    let params = data
         .params
         .iter()
-        .map(|param| FunctionParamData {
-            name: param.name.clone(),
-            type_ref: param.type_expr.as_ref().map(|te| type_refs.lower(te)),
-            has_default: param.default.is_some(),
+        .map(|param| {
+            let type_ref = param.type_expr.as_ref().map(|te| type_refs.lower(te));
+            FunctionParamData {
+                name: param.name.clone(),
+                type_ref,
+                opened_type_ref: type_ref
+                    .and_then(|root| open_callback_root(&mut type_refs, root, &mut omitted_throws)),
+                has_default: param.default.is_some(),
+            }
         })
         .collect();
 
     let return_type = data.return_type.as_ref().map(|te| type_refs.lower(te));
     let throws = data.throws.as_ref().map(|te| type_refs.lower(te));
-
     let (store, spans) = type_refs.finish();
 
     let is_rust_fn = matches!(
@@ -449,15 +205,13 @@ fn lower<'db>(
         ))
     );
     let rust_crate = if is_rust_fn {
-        data.rust_crate.clone().or_else(|| {
-            if let Some(crate::item_tree::MethodOwner::Class(class_id)) =
-                item_tree.method_owners.get(&function.id(db))
-            {
-                item_tree[*class_id].rust_crate.clone()
-            } else {
-                None
-            }
-        })
+        data.rust_crate
+            .as_ref()
+            .or_else(|| match method_owner(db, function) {
+                Some(MethodOwner::Class(class)) => class.def(db).rust_crate.as_ref(),
+                _ => None,
+            })
+            .cloned()
     } else {
         None
     };
@@ -466,53 +220,137 @@ fn lower<'db>(
         FunctionData {
             name: data.name.clone(),
             generic_params,
+            synthetic_effect_params,
             type_refs: store,
             params,
             return_type,
             throws,
             metadata: data.metadata,
             docstring: data.docstring.clone(),
-            header_title: data.header_title.clone(),
+            is_inline: data.is_inline,
             is_tagged_template_tag: data.is_tagged_template_tag,
-            effects: data.effects,
             directives: data.directives,
-            dispatches: data.dispatches,
             trust_me_bro: data.trust_me_bro,
             rust_crate,
+            trace_hook: data.trace_hook.as_ref().map(|hook| hook.path.clone()),
         },
         FunctionSourceMap {
             span: data.span,
-            name_span: item_source_map
-                .function_name_spans
-                .get(&function.id(db))
-                .copied()
-                .unwrap_or_default(),
+            name_span: data.name_span,
             type_refs: spans,
             param_spans: data.params.iter().map(|param| param.span).collect(),
+            param_name_spans: data.params.iter().map(|param| param.name_span).collect(),
+            trace_hook_span: data.trace_hook.as_ref().map(|hook| hook.span),
         },
     )
 }
 
-/// Span-free declaration hook reference. Editing its position doesn't change
-/// its meaning; the directive's source span is queried separately.
-#[salsa::tracked(returns(ref))]
-pub fn function_trace_hook<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Option<Vec<Name>> {
-    crate::file_item_tree(db, function.file(db))[function.id(db)]
-        .trace_hook
-        .as_ref()
-        .map(|hook| hook.path.clone())
+fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
+    let mut index = 0;
+    loop {
+        let candidate = Name::new(format!("__effect_param_{index}"));
+        if used_names.insert(candidate.clone()) {
+            return candidate;
+        }
+        index += 1;
+    }
 }
 
-#[salsa::tracked]
-pub fn function_trace_hook_span<'db>(
+/// The parameter type `root` with the error type that `omitted_throws` makes
+/// given to its callback root; `None` if it has no callback root or that has a
+/// `throws`. In a BAML function the error type is a synthetic effect param.
+///
+/// The callback root is the parameter type itself, or the function type
+/// reached from it through optionality only — `((v: int) -> int)?`, and the
+/// longhand `((v: int) -> int) | null` that denotes the same type. An
+/// optional callback is still a *callback slot* the caller fills at the call
+/// site, so it participates in the same per-call-site effect inference as the
+/// immediate form (rule 4); passing `null` simply leaves the effect variable
+/// unconstrained, which defaults to `never`.
+///
+/// Every other nesting (list element, map value, class field, alias body, a
+/// returned function type, a callback's own parameter, a union with a
+/// non-null arm) is deliberately NOT opened — those are stored/structural
+/// positions with no single call site to instantiate against, and an omitted
+/// `throws` there stays an E0151.
+fn open_callback_root(
+    type_refs: &mut TypeRefBuilder,
+    root: TypeRefId,
+    omitted_throws: &mut dyn FnMut() -> TypeRefKind,
+) -> Option<TypeRefId> {
+    let mut kind = type_refs.store[root].kind.clone();
+    match &mut kind {
+        TypeRefKind::Function {
+            throws: throws @ None,
+            ..
+        } => {
+            let effect = TypeRef {
+                kind: omitted_throws(),
+            };
+            *throws = Some(type_refs.alloc(effect, TextRange::default()));
+        }
+        TypeRefKind::Optional { inner } => {
+            *inner = open_callback_root(type_refs, *inner, omitted_throws)?;
+        }
+        // `T | null` is the same type as `T?`, so it opens the same way. A
+        // union carrying any other arm is not an optional callback and is
+        // left alone.
+        TypeRefKind::Union { variants } => {
+            let mut non_null = variants
+                .iter_mut()
+                .filter(|variant| !matches!(type_refs.store[**variant].kind, TypeRefKind::Null));
+            let (Some(callback), None) = (non_null.next(), non_null.next()) else {
+                return None;
+            };
+            *callback = open_callback_root(type_refs, *callback, omitted_throws)?;
+        }
+        _ => return None,
+    }
+    let span = type_refs.source_map.span(root);
+    Some(type_refs.alloc(TypeRef { kind }, span))
+}
+
+/// The item a method belongs to. An in-body `implements I { … }` method is
+/// owned by its impl block, not its class: the in-class spelling is pure
+/// syntax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
+pub enum MethodOwner<'db> {
+    Class(ClassLoc<'db>),
+    Interface(InterfaceLoc<'db>),
+    Impl(ImplLoc<'db>),
+}
+
+#[salsa::tracked(returns(clone))]
+pub fn method_owner<'db>(
+    db: &'db dyn crate::Db,
+    method: FunctionLoc<'db>,
+) -> Option<MethodOwner<'db>> {
+    match ScopeOwner::from(method).entry(db).owner? {
+        ScopeOwner::Class(class) => Some(MethodOwner::Class(class)),
+        ScopeOwner::Interface(interface) => Some(MethodOwner::Interface(interface)),
+        ScopeOwner::Impl(block) => Some(MethodOwner::Impl(block)),
+        _ => None,
+    }
+}
+
+/// Whether `function` has a body - the ONLY distinction between a
+/// default and a required interface method; resolution
+/// and signatures never consult it, body lowering and the `default.`
+/// delegation gate do.
+#[salsa::tracked(returns(clone))]
+pub fn function_has_body<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
+    function.def(db).body.is_some()
+}
+
+/// A REQUIRED interface method: a bodyless function item owned by an
+/// interface. Signature/resolution consumers treat it like any other
+/// method; BODY-LOWERING consumers (MIR, emit) skip it -
+/// there is nothing to compile.
+#[salsa::tracked(returns(clone))]
+pub fn is_required_interface_method<'db>(
     db: &'db dyn crate::Db,
     function: FunctionLoc<'db>,
-) -> Option<TextRange> {
-    crate::file_item_tree(db, function.file(db))[function.id(db)]
-        .trace_hook
-        .as_ref()
-        .map(|hook| hook.span)
+) -> bool {
+    !function_has_body(db, function)
+        && matches!(method_owner(db, function), Some(MethodOwner::Interface(_)))
 }

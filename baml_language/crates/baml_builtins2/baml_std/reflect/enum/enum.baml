@@ -1,18 +1,8 @@
 /// One variant of an enum.
 class Value {
     name: string,
-    /// (internal) Owning enum `reflect.Type` for tag & docstring lookup.
     _owner_ty: root.Type?,
-    /// (internal) Variant index in `_owner_ty`'s enum declaration.
     _index: int,
-    /// (internal) Optional metadata carried by `reflect.Enum.value(...)` rows.
-    _alias: string?,
-    /// (internal) Optional description carried by `reflect.Enum.value(...)` rows.
-    _description: string?,
-    /// (internal) Optional docstring carried by `reflect.Enum.value(...)` rows.
-    _docstring: string?,
-    /// (internal) Optional custom metadata carried by `reflect.Enum.value(...)` rows.
-    _other: map<string, string>?,
 
     /// This variant's `///` documentation comment, or `null` if none was written.
     //rust:allow_object_writes
@@ -22,12 +12,10 @@ class Value {
     //rust:allow_object_writes
     rust function has_tag<T extends root.VariantTag>(self) -> bool throws never
 
-    /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
     //rust:allow_object_writes
     rust function _tag_builder<T extends root.VariantTag>(self) -> (() -> T throws never)?
         throws never
 
-    /// (internal) All zero-arg pure tag builder thunks, in declaration order.
     //rust:allow_object_writes
     rust function _tag_builders(self) -> (() -> root.VariantTag throws never)[] throws never
 

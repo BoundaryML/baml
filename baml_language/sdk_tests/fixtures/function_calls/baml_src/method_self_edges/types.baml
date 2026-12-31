@@ -5,7 +5,7 @@
 // `static_method_edges` through package-level Go helpers.
 
 class MethodSelfEdges {
-  round_trip string
+  round_trip: string
 
   function clone(self) -> Self {
     self
@@ -80,7 +80,7 @@ class MethodSelfEdges {
 type MethodSelfAlias = MethodSelfEdges
 
 class MethodSelfError {
-  message string
+  message: string
 }
 
 class EmptyMethodSelf {

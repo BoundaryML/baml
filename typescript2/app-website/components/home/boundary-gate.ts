@@ -1,7 +1,3 @@
-// The Boundary logo, from the brand package's boundary-logomark and boundary-primary SVGs, as path
-// data so the components can color it. The mark is the gate, 137 by 86; the full logo is the gate
-// plus the lowercase wordmark, 649 by 111, with the gate at its top left.
-
 export const GATE_MARK = {
   height: 86,
   paths: [

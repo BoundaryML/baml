@@ -14,7 +14,8 @@
 // ─── fixtures ────────────────────────────────────────────────────────────────
 
 enum StructuredMood {
-    Happy @sap.Alias("happy")
+    @sap.Alias(name = "happy")
+    Happy
     Sad
 }
 
@@ -23,26 +24,57 @@ class StructuredPlace {
 }
 
 class StructuredAnswer {
-    title: string @sap.Alias("headline"),
+    @sap.Alias(name = "headline")
+    title: string,
     mood: StructuredMood,
     note: string?,
     /// Where it happened.
     place: StructuredPlace,
 }
 
-function StructuredPick(question: string) -> StructuredAnswer {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("user")}${question}\n${ctx.output_format()}`
+function StructuredPick_spec(question: string) -> ai.FunctionSpec<StructuredAnswer> {
+    ai.FunctionSpec<StructuredAnswer> {
+        spec_name: "StructuredPick",
+        target_function: StructuredPick,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}${question}\n${ctx.output_format()}`,
+    }
 }
 
-function StructuredWords(question: string) -> string[] {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("user")}${question}\n${ctx.output_format()}`
+function StructuredPick(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> StructuredAnswer {
+    StructuredPick_spec(question = question).call(client = client, on_event = on_event)
 }
 
-function StructuredCounts(question: string) -> map<string, int> {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("user")}${question}\n${ctx.output_format()}`
+function StructuredWords_spec(question: string) -> ai.FunctionSpec<string[]> {
+    ai.FunctionSpec<string[]> {
+        spec_name: "StructuredWords",
+        target_function: StructuredWords,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}${question}\n${ctx.output_format()}`,
+    }
+}
+
+function StructuredWords(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string[] {
+    StructuredWords_spec(question = question).call(client = client, on_event = on_event)
+}
+
+function StructuredCounts_spec(question: string) -> ai.FunctionSpec<map<string, int>> {
+    ai.FunctionSpec<map<string, int>> {
+        spec_name: "StructuredCounts",
+        target_function: StructuredCounts,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}${question}\n${ctx.output_format()}`,
+    }
+}
+
+function StructuredCounts(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> map<string, int> {
+    StructuredCounts_spec(question = question).call(client = client, on_event = on_event)
 }
 
 class StructuredPhoto {
@@ -50,9 +82,19 @@ class StructuredPhoto {
     photo: image,
 }
 
-function StructuredPhotoPick(question: string) -> StructuredPhoto {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("user")}${question}\n${ctx.output_format()}`
+function StructuredPhotoPick_spec(question: string) -> ai.FunctionSpec<StructuredPhoto> {
+    ai.FunctionSpec<StructuredPhoto> {
+        spec_name: "StructuredPhotoPick",
+        target_function: StructuredPhotoPick,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}${question}\n${ctx.output_format()}`,
+    }
+}
+
+function StructuredPhotoPick(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> StructuredPhoto {
+    StructuredPhotoPick_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function _structured_answer_json() -> string {
@@ -93,7 +135,7 @@ function structured_chat_request() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(_structured_answer_json()))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let _ = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick@spec("q"));
+            let _ = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick_spec("q"));
             let body = mock.last_request().json();
             let format = baml.json.path<json>(body, ".response_format");
             let schema = baml.json.path<json>(format, ".json_schema.schema");
@@ -126,7 +168,7 @@ function structured_chat_request_off() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(_structured_answer_json()))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let _ = ai.Agent.new(client = _structured_chat_client(mock, false)).run(StructuredPick@spec("q"));
+            let _ = ai.Agent.new(client = _structured_chat_client(mock, false)).run(StructuredPick_spec("q"));
             baml.json.path_or<string>(mock.last_request().json(), ".response_format.type", "absent")
         },
     )
@@ -142,7 +184,7 @@ function structured_chat_answer() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(_structured_answer_json()))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick@spec("q")).value;
+            let answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick_spec("q")).value;
             `${answer.title}|${answer.mood}|${answer.note ?? "null"}|${answer.place.city}`
         },
     )
@@ -162,7 +204,7 @@ function structured_chat_lenient_answer() -> string {
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
             let outcome = {
-                ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick@spec("q"));
+                ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick_spec("q"));
                 "answered"
             } catch_all (e) {
                 _ => _structured_failure(e),
@@ -182,7 +224,7 @@ function structured_chat_refusal() -> string {
         [root.llm_mock.MockResponse.ok(refusal)],
         (mock: root.llm_mock.MockJsonServer) -> {
             {
-                ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick@spec("q"));
+                ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick_spec("q"));
                 "answered"
             } catch_all (e) {
                 _ => _structured_failure(e),
@@ -201,7 +243,7 @@ function structured_chat_wrapped() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{"value": ["a", "b"]}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let words = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredWords@spec("q")).value;
+            let words = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredWords_spec("q")).value;
             let schema = baml.json.path<json>(mock.last_request().json(), ".response_format.json_schema.schema");
             [
                 baml.json.path<string[]>(schema, ".required").join(","),
@@ -223,7 +265,7 @@ function structured_chat_rejects_map() -> string {
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{"value": {}}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
             let outcome = {
-                ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredCounts@spec("q"));
+                ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredCounts_spec("q"));
                 "answered"
             } catch_all (e) {
                 _ => _structured_failure(e),
@@ -245,7 +287,7 @@ function structured_chat_rejects_media() -> string {
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
             let outcome = {
-                ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPhotoPick@spec("q"));
+                ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPhotoPick_spec("q"));
                 "answered"
             } catch_all (e) {
                 _ => _structured_failure(e),
@@ -266,7 +308,7 @@ function structured_chat_rejects_stream() -> string {
         (mock: root.llm_mock.MockJsonServer) -> {
             let outcome = {
                 ai.stream.from_spec<StructuredAnswer>(
-                    StructuredPick@spec("q"),
+                    StructuredPick_spec("q"),
                     client = _structured_chat_client(mock, true),
                 ).final();
                 "streamed"
@@ -298,19 +340,30 @@ test "media in a union member with no JSON form does not reach the answer" {
 // does not reject the type: the field holds its empty value.
 class StructuredSkipsPhoto {
     caption: string,
-    thumb: image? @sap.Skip,
+    @sap.Skip
+    thumb: image?,
 }
 
-function StructuredSkipsPhotoPick(question: string) -> StructuredSkipsPhoto {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("user")}${question}\n${ctx.output_format()}`
+function StructuredSkipsPhotoPick_spec(question: string) -> ai.FunctionSpec<StructuredSkipsPhoto> {
+    ai.FunctionSpec<StructuredSkipsPhoto> {
+        spec_name: "StructuredSkipsPhotoPick",
+        target_function: StructuredSkipsPhotoPick,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}${question}\n${ctx.output_format()}`,
+    }
+}
+
+function StructuredSkipsPhotoPick(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> StructuredSkipsPhoto {
+    StructuredSkipsPhotoPick_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function structured_chat_skipped_media() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{"caption": "Sunset"}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredSkipsPhotoPick@spec("q")).value;
+            let answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredSkipsPhotoPick_spec("q")).value;
             let schema = baml.json.path<json>(mock.last_request().json(), ".response_format.json_schema.schema");
             [
                 baml.json.path<map<string, json>>(schema, ".properties").keys().collect().join(","),
@@ -339,16 +392,26 @@ class StructuredMeeting {
     at: baml.time.Instant,
 }
 
-function StructuredMeetingPick(question: string) -> StructuredMeeting {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("user")}${question}\n${ctx.output_format()}`
+function StructuredMeetingPick_spec(question: string) -> ai.FunctionSpec<StructuredMeeting> {
+    ai.FunctionSpec<StructuredMeeting> {
+        spec_name: "StructuredMeetingPick",
+        target_function: StructuredMeetingPick,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}${question}\n${ctx.output_format()}`,
+    }
+}
+
+function StructuredMeetingPick(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> StructuredMeeting {
+    StructuredMeetingPick_spec(question = question).call(client = client, on_event = on_event)
 }
 
 function structured_chat_shaped_answer() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{"topic": "Sync", "at": "2026-01-01T09:30:00+02:00"}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredMeetingPick@spec("q")).value;
+            let answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredMeetingPick_spec("q")).value;
             let schema = baml.json.path<json>(mock.last_request().json(), ".response_format.json_schema.schema");
             [
                 baml.json.path<string>(schema, ".properties.at.type"),
@@ -368,7 +431,7 @@ function structured_chat_refused_shape() -> string {
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{"topic": "Sync", "at": "next tuesday"}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
             {
-                ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredMeetingPick@spec("q"));
+                ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredMeetingPick_spec("q"));
                 "answered"
             } catch_all (e) {
                 _ => _structured_failure(e),
@@ -386,13 +449,24 @@ test "a string the type refuses is a parse failure with the refusal" {
 // ─── a value that does not fit ───────────────────────────────────────────────
 
 class StructuredAgenda {
-    title: string @sap.Alias("headline"),
+    @sap.Alias(name = "headline")
+    title: string,
     meeting: StructuredMeeting,
 }
 
-function StructuredAgendaPick(question: string) -> StructuredAgenda {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("user")}${question}\n${ctx.output_format()}`
+function StructuredAgendaPick_spec(question: string) -> ai.FunctionSpec<StructuredAgenda> {
+    ai.FunctionSpec<StructuredAgenda> {
+        spec_name: "StructuredAgendaPick",
+        target_function: StructuredAgendaPick,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}${question}\n${ctx.output_format()}`,
+    }
+}
+
+function StructuredAgendaPick(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> StructuredAgenda {
+    StructuredAgendaPick_spec(question = question).call(client = client, on_event = on_event)
 }
 
 /// How a structured answer of `pick`'s type fails when the model writes `answer`.
@@ -413,14 +487,14 @@ function structured_chat_misfit<Out>(answer: string, pick: ai.FunctionSpec<Out>)
 function structured_chat_misfit_meeting() -> string {
     structured_chat_misfit(
         `{"headline": "Week", "meeting": {"topic": "Sync", "at": "next tuesday"}}`,
-        StructuredAgendaPick@spec("q"),
+        StructuredAgendaPick_spec("q"),
     )
 }
 
 function structured_chat_misfit_mood() -> string {
     structured_chat_misfit(
         `{"headline": "Rain", "mood": "angry", "note": null, "place": {"city": "Oslo"}}`,
-        StructuredPick@spec("q"),
+        StructuredPick_spec("q"),
     )
 }
 
@@ -444,7 +518,7 @@ function structured_responses_round_trip() -> string {
                 base_url = mock.base_url(),
                 structured_output = true,
             );
-            let answer = ai.Agent.new(client = cl).run(StructuredPick@spec("q")).value;
+            let answer = ai.Agent.new(client = cl).run(StructuredPick_spec("q")).value;
             let format = baml.json.path<json>(mock.last_request().json(), ".text.format");
             [
                 baml.json.path<string>(format, ".type"),

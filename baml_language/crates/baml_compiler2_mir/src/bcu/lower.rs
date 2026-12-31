@@ -1,4 +1,4 @@
-//! Package-level Salsa queries (`lower_package`, `lower_package_local`) and
+//! Package-level Salsa queries ([`lower_package`]) and
 //! $O(1)$ `FuncId` index queries.
 
 use std::sync::{
@@ -13,7 +13,7 @@ use baml_bcu::{
 };
 use baml_compiler2_hir::{
     contributions::Definition,
-    item_data::{function_data, function_llm_meta, let_source_map},
+    item_data::{function_data, let_source_map},
     loc::{FunctionLoc, LetLoc},
     package::{is_served_from_interface, lang_roots, package_functions, visible_packages},
 };
@@ -21,32 +21,114 @@ use baml_compiler2_hir_ty::package_interface::interface_digest;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use super::{
-    BcuResolver, ModuleInterner, bcu_function_origin,
+    ModuleInterner, bcu_function_origin,
     intern::{ImportDelta, InternerCheckpoint, LocalFuncSpec, LocalTypeSpec},
-    remap::{remap_local_func_in_place, remap_mir_function_in_place},
+    remap::remap_local_func_in_place,
 };
 use crate::{
     MirInternalError, OptLevel, RuntimeLowering, global_runtime_type, is_model_invoke,
     native_key_for,
 };
 
-/// Auto-generated `PanicClass` and `ErrorClass` enums extracted from `baml_std`.
+/// Every class of `baml.panics` and `baml.errors`, with the [`WellKnownType`]
+/// it is recorded as, or `None` for a class the runtime never reaches by
+/// identity.
 ///
-/// Exhaustive matches over these enums guarantee that any class rename, move,
-/// addition, or deletion in `baml_std/baml/` becomes a compile error here.
-#[allow(dead_code, unreachable_pub, clippy::all, clippy::pedantic)]
-mod std_items {
-    include!(concat!(env!("OUT_DIR"), "/panics_generated.rs"));
-    include!(concat!(env!("OUT_DIR"), "/errors_generated.rs"));
-}
+/// A class added to, renamed in, or removed from either namespace must be
+/// changed here too; `every_stdlib_panic_and_error_class_is_in_the_table`
+/// fails and names the class otherwise.
+pub(super) const PANIC_AND_ERROR_CLASSES: &[(LangItem, Option<WellKnownType>)] = &[
+    (
+        lang_item!(Baml: panics.DivisionByZero),
+        Some(WellKnownType::DivisionByZero),
+    ),
+    (
+        lang_item!(Baml: panics.IndexOutOfBounds),
+        Some(WellKnownType::IndexOutOfBounds),
+    ),
+    (
+        lang_item!(Baml: panics.InvalidFieldAccess),
+        Some(WellKnownType::InvalidFieldAccess),
+    ),
+    (
+        lang_item!(Baml: panics.MapKeyNotFound),
+        Some(WellKnownType::MapKeyNotFound),
+    ),
+    (
+        lang_item!(Baml: panics.StackOverflow),
+        Some(WellKnownType::StackOverflow),
+    ),
+    (
+        lang_item!(Baml: panics.AssertionFailed),
+        Some(WellKnownType::AssertionFailed),
+    ),
+    (
+        lang_item!(Baml: panics.Unreachable),
+        Some(WellKnownType::Unreachable),
+    ),
+    (
+        lang_item!(Baml: panics.Cancelled),
+        Some(WellKnownType::Cancelled),
+    ),
+    (
+        lang_item!(Baml: panics.UserPanic),
+        Some(WellKnownType::UserPanic),
+    ),
+    (lang_item!(Baml: panics.Exit), Some(WellKnownType::Exit)),
+    (
+        lang_item!(Baml: panics.AllocFailure),
+        Some(WellKnownType::AllocFailure),
+    ),
+    (
+        lang_item!(Baml: panics.HostUnavailable),
+        Some(WellKnownType::HostUnavailable),
+    ),
+    (
+        lang_item!(Baml: panics.NegativeBitShift),
+        Some(WellKnownType::NegativeBitShift),
+    ),
+    (lang_item!(Baml: panics.Todo), Some(WellKnownType::Todo)),
+    (
+        lang_item!(Baml: panics.SdkPanic),
+        Some(WellKnownType::SdkPanic),
+    ),
+    (
+        lang_item!(Baml: panics.HostContractViolation),
+        Some(WellKnownType::HostContractViolation),
+    ),
+    (
+        lang_item!(Baml: errors.InvalidArgument),
+        Some(WellKnownType::InvalidArgument),
+    ),
+    (
+        lang_item!(Baml: errors.Context),
+        Some(WellKnownType::ErrorContext),
+    ),
+    (
+        lang_item!(Baml: errors.StackTrace),
+        Some(WellKnownType::StackTrace),
+    ),
+    (
+        lang_item!(Baml: errors.StackFrame),
+        Some(WellKnownType::StackFrame),
+    ),
+    (lang_item!(Baml: errors.ParseError), None),
+    (lang_item!(Baml: errors.Io), None),
+    (lang_item!(Baml: errors.Timeout), None),
+    (lang_item!(Baml: errors.Unsupported), None),
+    (lang_item!(Baml: errors.AccessError), None),
+    (lang_item!(Baml: errors.RenderPrompt), None),
+    (lang_item!(Baml: errors.LlmClient), None),
+    (lang_item!(Baml: errors.HostCallable), None),
+    (lang_item!(Baml: errors.GenericSdkError), None),
+    (lang_item!(Baml: errors.CompilationError), None),
+    (lang_item!(Baml: errors.TypeMismatch), None),
+    (lang_item!(Baml: errors.UnknownError), None),
+];
 
-/// Resolves and field-validates every well-known `baml.*` type when lowering
-/// [`LangPackage::Baml`], recording exact local [`TypeDefId`]s in the `.bcu`.
 fn collect_baml_well_known_types(
     local_type_defs: &[LocalTypeDef],
 ) -> Vec<(WellKnownType, TypeDefId)> {
-    use std_items::{ErrorClass, PanicClass};
-
     let resolve_and_validate = |item: LangItem, wk: WellKnownType| -> (WellKnownType, TypeDefId) {
         let (idx, td) = local_type_defs
             .iter()
@@ -80,55 +162,12 @@ fn collect_baml_well_known_types(
 
     let mut out = Vec::with_capacity(24);
 
-    // Exhaustive match over every `baml.panics.*` class generated from `panics.baml`.
-    for &pc in PanicClass::ALL {
-        let wk = match pc {
-            PanicClass::DivisionByZero => WellKnownType::DivisionByZero,
-            PanicClass::IndexOutOfBounds => WellKnownType::IndexOutOfBounds,
-            PanicClass::InvalidFieldAccess => WellKnownType::InvalidFieldAccess,
-            PanicClass::MapKeyNotFound => WellKnownType::MapKeyNotFound,
-            PanicClass::StackOverflow => WellKnownType::StackOverflow,
-            PanicClass::AssertionFailed => WellKnownType::AssertionFailed,
-            PanicClass::Unreachable => WellKnownType::Unreachable,
-            PanicClass::Cancelled => WellKnownType::Cancelled,
-            PanicClass::UserPanic => WellKnownType::UserPanic,
-            PanicClass::Exit => WellKnownType::Exit,
-            PanicClass::AllocFailure => WellKnownType::AllocFailure,
-            PanicClass::HostUnavailable => WellKnownType::HostUnavailable,
-            PanicClass::NegativeBitShift => WellKnownType::NegativeBitShift,
-            PanicClass::Todo => WellKnownType::Todo,
-            PanicClass::SdkPanic => WellKnownType::SdkPanic,
-            PanicClass::HostContractViolation => WellKnownType::HostContractViolation,
-        };
-        out.push(resolve_and_validate(pc.item(), wk));
-    }
-
-    // Exhaustive match over every `baml.errors.*` class generated from `errors.baml`.
-    for &ec in ErrorClass::ALL {
-        let wk_opt = match ec {
-            ErrorClass::InvalidArgument => Some(WellKnownType::InvalidArgument),
-            ErrorClass::Context => Some(WellKnownType::ErrorContext),
-            ErrorClass::StackTrace => Some(WellKnownType::StackTrace),
-            ErrorClass::StackFrame => Some(WellKnownType::StackFrame),
-            ErrorClass::ParseError
-            | ErrorClass::Io
-            | ErrorClass::Timeout
-            | ErrorClass::Unsupported
-            | ErrorClass::AccessError
-            | ErrorClass::RenderPrompt
-            | ErrorClass::LlmClient
-            | ErrorClass::HostCallable
-            | ErrorClass::GenericSdkError
-            | ErrorClass::CompilationError
-            | ErrorClass::TypeMismatch
-            | ErrorClass::UnknownError => None,
-        };
-        if let Some(wk) = wk_opt {
-            out.push(resolve_and_validate(ec.item(), wk));
+    for &(item, wk) in PANIC_AND_ERROR_CLASSES {
+        if let Some(wk) = wk {
+            out.push(resolve_and_validate(item, wk));
         }
     }
 
-    // Remaining well-known `baml.*` runtime types (JSON errors, DefaultHasher, Ordering).
     for (item, wk) in [
         (
             lang_item!(Baml: json.ParseError),
@@ -156,40 +195,26 @@ fn collect_baml_well_known_types(
     out
 }
 
-/// Minimum function count before `build_package_local` and `inline_package`
-/// fan out across rayon worker threads.
+/// Minimum function count before `build_package_local` fans out across rayon
+/// worker threads.
 const PARALLEL_LOWER_THRESHOLD: usize = 16;
 
 /// Lower a complete source-backed package `root` directly into a validated
-/// [`BcuModule`] at optimization level `opt` (including cross-package O2
-/// inlining when `opt >= OptLevel::Two`).
+/// [`BcuModule`], each function on its own source alone and optimized at
+/// `opt`.
+///
+/// The passes that look across functions run on the linked program
+/// (`baml_mir_linker`), so [`OptLevel::Two`] is [`OptLevel::One`] here.
 pub fn lower_package(
     db: &dyn crate::Db,
     root: SourceRoot,
     opt: OptLevel,
 ) -> &Result<Arc<BcuModule>, MirInternalError> {
-    if opt >= OptLevel::Two {
-        lower_package_o2_tracked(db, root, opt.as_u8())
-    } else {
-        lower_package_local_tracked(db, root, opt.as_u8())
-    }
-}
-
-/// Lower a complete source-backed package `root` without cross-function
-/// inlining: every function's MIR comes from its own source alone.
-///
-/// The O2 inliner reads dependency callees from this query so circular calls
-/// between packages can never form a Salsa cycle.
-pub fn lower_package_local(
-    db: &dyn crate::Db,
-    root: SourceRoot,
-    opt: OptLevel,
-) -> &Result<Arc<BcuModule>, MirInternalError> {
-    lower_package_local_tracked(db, root, opt.as_u8())
+    lower_package_tracked(db, root, opt.min(OptLevel::One).as_u8())
 }
 
 #[salsa::tracked(returns(ref), no_eq)]
-fn lower_package_local_tracked(
+fn lower_package_tracked(
     db: &dyn crate::Db,
     root: SourceRoot,
     opt_raw: u8,
@@ -199,7 +224,7 @@ fn lower_package_local_tracked(
     if cfg!(debug_assertions) {
         module.validate(false).unwrap_or_else(|e| {
             panic!(
-                "lower_package_local({:?}, {:?}) produced invalid BcuModule: {e}",
+                "lower_package({:?}, {:?}) produced invalid BcuModule: {e}",
                 baml_compiler2_hir::package::package_label(db, root),
                 opt
             )
@@ -208,32 +233,23 @@ fn lower_package_local_tracked(
     Ok(Arc::new(module))
 }
 
-#[salsa::tracked(returns(ref), no_eq)]
-fn lower_package_o2_tracked(
-    db: &dyn crate::Db,
-    root: SourceRoot,
-    opt_raw: u8,
-) -> Result<Arc<BcuModule>, MirInternalError> {
-    let opt = OptLevel::from_u8(opt_raw);
-    let local_module = lower_package_local(db, root, opt)
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let module = inline_package(db, root, local_module, opt)?;
-    if cfg!(debug_assertions) {
-        module.validate(false).unwrap_or_else(|e| {
-            panic!(
-                "lower_package({:?}, {:?}) produced invalid BcuModule: {e}",
-                baml_compiler2_hir::package::package_label(db, root),
-                opt
+#[salsa::tracked(returns(ref))]
+pub(crate) fn bcu_declared_functions(db: &dyn crate::Db, root: SourceRoot) -> Vec<FunctionLoc<'_>> {
+    package_functions(db, root)
+        .iter()
+        .copied()
+        .filter(|&func| {
+            !baml_compiler2_hir_ty::inline_analysis::function_uses_call_site(
+                db,
+                baml_compiler2_hir::loc::DeclRef::Source(func),
             )
-        });
-    }
-    Ok(module)
+        })
+        .collect()
 }
 
 #[salsa::tracked(returns(ref))]
 fn package_func_id_map(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<FunctionLoc<'_>, u32> {
-    let funcs = package_functions(db, root);
+    let funcs = bcu_declared_functions(db, root);
     let mut map = FxHashMap::with_capacity_and_hasher(funcs.len(), FxBuildHasher);
     for (idx, &func) in funcs.iter().enumerate() {
         map.insert(func, u32::try_from(idx).expect("funcs fit u32"));
@@ -241,9 +257,6 @@ fn package_func_id_map(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<Functi
     map
 }
 
-/// Look up the [`FuncId`] assigned to a local declared function `func_loc`
-/// inside `lower_package(db, root, _)`, or `None` if it owns no slot (e.g.
-/// required interface method or call-site intrinsic).
 pub fn func_id_for_function<'db>(
     db: &'db dyn crate::Db,
     root: SourceRoot,
@@ -255,7 +268,7 @@ pub fn func_id_for_function<'db>(
         .map(FuncId::new)
 }
 
-/// Build a package's local (pre-inlining) [`BcuModule`] directly in
+/// Build a package's [`BcuModule`] directly in
 /// `baml_bcu::mir` IR.
 fn build_package_local(
     db: &dyn crate::Db,
@@ -285,7 +298,6 @@ fn build_package_local_inner(
     let worker_base = interner.checkpoint();
     let lowering = RuntimeLowering::of(db, root);
 
-    // 1. Populate local nominal type definitions in reserved order.
     let local_type_count = interner.local_type_specs.len();
     let mut local_type_defs = Vec::with_capacity(local_type_count);
     for idx in 0..local_type_count {
@@ -322,7 +334,6 @@ fn build_package_local_inner(
         });
     }
 
-    // 2. Populate local globals in reserved order.
     let local_let_count = interner.local_lets.len();
     let mut local_globals = Vec::with_capacity(local_let_count);
     for idx in 0..local_let_count {
@@ -336,7 +347,9 @@ fn build_package_local_inner(
         })?;
         let bcu_ty = interner.intern_runtime_ty(&ty);
         let file_id = interner.intern_file(binding.file(db));
-        let range = let_source_map(db, binding).span;
+        let range = binding
+            .file(db)
+            .written_range(db, let_source_map(db, binding).span);
         let span = Some(BcuSpan::new(
             file_id,
             u32::from(range.start()),
@@ -350,13 +363,23 @@ fn build_package_local_inner(
         });
     }
 
-    // 3. Lower every local function directly into `baml_bcu::mir::MirFunction`.
+    // 3. Lower every local function directly into `baml_bcu::mir::MirFunction`
+    //    at `OptLevel::Zero` so Step-1 mandatory `inline` expansion runs BEFORE
+    //    per-function optimization at `opt` (and so expanded bodies & folded
+    //    default-param branches are optimized afterwards).
     let local_func_count = interner.local_func_specs.len();
     let is_stdlib_root = lang_roots(db).package_of(root).is_some();
-    let local_funcs = if fans_out(db, local_func_count, force_parallel) {
-        lower_local_funcs_parallel(db, root, &mut interner, worker_base, is_stdlib_root, opt)?
+    let mut local_funcs = if fans_out(db, local_func_count, force_parallel) {
+        lower_local_funcs_parallel(
+            db,
+            root,
+            &mut interner,
+            worker_base,
+            is_stdlib_root,
+            OptLevel::Zero,
+        )?
     } else {
-        lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, opt)?
+        lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, OptLevel::Zero)?
     };
 
     // 4. Package-local `implements` rules, in the exact canonical order used by
@@ -368,6 +391,21 @@ fn build_package_local_inner(
             impl_rules.push(rule);
         }
     }
+
+    // 4b. BEP-105 Mandatory Step-1 `inline function` expansion (runs at every
+    //     level), followed by
+    //     per-function optimization at `opt` and compacting out
+    //     call-site-sensitive `inline` functions (`uses_call_site == true`).
+    super::expand_inline::expand_package_inline_calls(
+        db,
+        root,
+        &mut interner,
+        &mut local_funcs,
+        &mut local_type_defs,
+        &mut impl_rules,
+        opt,
+        force_parallel,
+    );
 
     let meta_digest = interface_digest(db, root);
     let dependencies =
@@ -392,17 +430,13 @@ fn build_package_local_inner(
         globals: SymbolTable::from_parts(local_globals, interner.global_imports),
         funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
         impl_rules,
-        global_init_order: interner.global_init_order,
         init_func: interner.init_func,
-        test_init: None,
         well_known_types,
     }
     .finish()
     .map_err(|fault| not_deterministic(db, root, fault))
 }
 
-/// The tables of `root` have no deterministic form: the compiler built a
-/// dependency table that no stored module may hold.
 fn not_deterministic(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -417,9 +451,6 @@ fn not_deterministic(
     }
 }
 
-/// Whether `count` functions are worked on across rayon workers: as
-/// `force_parallel` says (tests), else when there are enough of them, more
-/// than one thread, and the database hands out worker handles.
 fn fans_out(db: &dyn crate::Db, count: usize, force_parallel: Option<bool>) -> bool {
     match force_parallel {
         Some(flag) => flag && count > 0 && db.parallel_mir_db_handle().is_some(),
@@ -432,7 +463,6 @@ fn fans_out(db: &dyn crate::Db, count: usize, force_parallel: Option<bool>) -> b
     }
 }
 
-/// One database handle per worker for `count` functions of a fan-out.
 fn worker_handles(db: &dyn crate::Db, count: usize) -> Vec<Box<dyn crate::Db + Send>> {
     let num_workers = rayon::current_num_threads().min(count).max(1);
     (0..num_workers)
@@ -462,6 +492,10 @@ fn lower_one_local_func<'db>(
             member: Option<u32>,
             index: u32,
         },
+        FunctionTagThunk {
+            function: FunctionLoc<'db>,
+            index: u32,
+        },
     }
     let step = match interner.local_func_specs[idx] {
         LocalFuncSpec::Declared(loc) => Step::Declared(loc),
@@ -478,6 +512,9 @@ fn lower_one_local_func<'db>(
             member,
             index,
         },
+        LocalFuncSpec::FunctionTagThunk { function, index } => {
+            Step::FunctionTagThunk { function, index }
+        }
     };
     let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
 
@@ -492,17 +529,18 @@ fn lower_one_local_func<'db>(
             mir.signature = Some(crate::signature::build_runtime_signature(
                 db, func_loc, interner,
             ));
-            mir.origin = bcu_function_origin(is_stdlib_root, func_data.metadata.origin);
-            mir.body_meta = if function_llm_meta(db, func_loc).is_some() {
-                Some(bcu_mir::FunctionMeta::Llm)
-            } else if is_model_invoke(db, func_loc) {
+            mir.origin = bcu_function_origin(
+                is_stdlib_root,
+                func_data.metadata.is_language_internal,
+                func_data.metadata.origin,
+            );
+            mir.body_meta = if is_model_invoke(db, func_loc) {
                 Some(bcu_mir::FunctionMeta::ModelInvoke)
             } else {
                 None
             };
             mir.trace_passthrough = func_data.metadata.trace_passthrough;
-            mir.has_trace_hook =
-                baml_compiler2_hir::item_data::function_trace_hook(db, func_loc).is_some();
+            mir.has_trace_hook = func_data.trace_hook.is_some();
             if let bcu_mir::MirFunctionKind::Builtin {
                 kind,
                 native_key__vm_only: native_key,
@@ -536,6 +574,7 @@ fn lower_one_local_func<'db>(
                 key,
                 file: Some(bcu_file),
                 body: mir,
+                tags: interner.build_function_tags(func_loc),
             })
         }
         Step::GlobalInit(binding, global_id) => {
@@ -546,6 +585,7 @@ fn lower_one_local_func<'db>(
                 key: FuncKey::GlobalInit(global_id),
                 file: Some(bcu_file),
                 body: mir,
+                tags: Vec::new(),
             })
         }
         Step::PackageInit => {
@@ -554,6 +594,7 @@ fn lower_one_local_func<'db>(
                 key: FuncKey::PackageInit,
                 file: None,
                 body: mir,
+                tags: Vec::new(),
             })
         }
         Step::TagThunk {
@@ -578,7 +619,7 @@ fn lower_one_local_func<'db>(
                     }
                 }
             };
-            let mir = crate::lower::lower_tag_thunk_direct(db, interner, func_id, root, resolved);
+            let mir = crate::lower::lower_tag_thunk_direct(db, interner, func_id, resolved, opt)?;
             let src_file = match owner_decl {
                 super::intern::TagOwnerDecl::Class(c) => c.file(db),
                 super::intern::TagOwnerDecl::Enum(e) => e.file(db),
@@ -592,6 +633,22 @@ fn lower_one_local_func<'db>(
                 },
                 file: Some(bcu_file),
                 body: mir,
+                tags: Vec::new(),
+            })
+        }
+        Step::FunctionTagThunk { function, index } => {
+            let checked = baml_compiler2_hir_ty::tags::checked_function_tags(db, function);
+            let resolved = &checked.tags[index as usize];
+            let mir = crate::lower::lower_tag_thunk_direct(db, interner, func_id, resolved, opt)?;
+            let bcu_file = interner.intern_file(function.file(db));
+            Ok(LocalFunc {
+                key: FuncKey::FunctionTagThunk {
+                    function: Box::new(interner.source_func_key(function)),
+                    index,
+                },
+                file: Some(bcu_file),
+                body: mir,
+                tags: Vec::new(),
             })
         }
     }
@@ -625,7 +682,7 @@ fn lower_local_funcs_parallel<'db>(
 
     // Record tracked Salsa dependencies on the calling thread's `db` before
     // fanning out to cloned worker handles (whose query stacks do not record
-    // dependencies into `lower_package_local_tracked`).
+    // dependencies into `lower_package_tracked`).
     for &file in root.files(db) {
         let _ = file.text(db);
     }
@@ -640,12 +697,6 @@ fn lower_local_funcs_parallel<'db>(
         if pkg_root != root {
             let _ = interface_digest(db, pkg_root);
         }
-    }
-    if let Some(seeded) = db.seeded_throw_facts() {
-        let _ = seeded.by_file(db);
-    }
-    if let Some(seeded) = db.seeded_callable_throws() {
-        let _ = seeded.by_file(db);
     }
     if let Some(seeded) = db.seeded_stdlib_interface() {
         let _ = seeded.by_package(db);
@@ -673,7 +724,7 @@ fn lower_local_funcs_parallel<'db>(
                 }
                 let worker_db: &dyn crate::Db = &*handle;
                 // The calling thread may steal a task from `rayon::scope`
-                // while still inside `lower_package_local_tracked` (with the
+                // while still inside `lower_package_tracked` (with the
                 // outer `db` attached in Salsa's TLS). `attach_allow_change`
                 // scopes `worker_db` cleanly and restores the outer attachment
                 // on exit.
@@ -742,313 +793,4 @@ fn lower_local_funcs_parallel<'db>(
         local_funcs.push(local_func);
     }
     Ok(local_funcs)
-}
-
-/// Run O2 inlining and post-inlining cleanup over every declared function in
-/// `local_module`, appending any newly-referenced foreign symbols as imports.
-fn inline_package(
-    db: &dyn crate::Db,
-    root: SourceRoot,
-    local_module: &Arc<BcuModule>,
-    opt: OptLevel,
-) -> Result<Arc<BcuModule>, MirInternalError> {
-    inline_package_inner(db, root, local_module, opt, None)
-}
-
-#[cfg(test)]
-pub(super) fn inline_package_with_mode(
-    db: &dyn crate::Db,
-    root: SourceRoot,
-    local_module: &Arc<BcuModule>,
-    opt: OptLevel,
-    force_parallel: bool,
-) -> Result<Arc<BcuModule>, MirInternalError> {
-    inline_package_inner(db, root, local_module, opt, Some(force_parallel))
-}
-
-fn inline_package_inner(
-    db: &dyn crate::Db,
-    root: SourceRoot,
-    local_module: &Arc<BcuModule>,
-    opt: OptLevel,
-    force_parallel: Option<bool>,
-) -> Result<Arc<BcuModule>, MirInternalError> {
-    let declared_count = package_functions(db, root).len();
-    if fans_out(db, declared_count, force_parallel) {
-        inline_package_parallel(db, root, local_module, declared_count, opt)
-    } else {
-        inline_package_serial(db, root, local_module, opt)
-    }
-}
-
-fn inline_one_func<'db>(
-    interner: &mut ModuleInterner<'db>,
-    local_module: &BcuModule,
-    foreign_resolvers: &mut FxHashMap<SourceRoot, (&'db BcuModule, BcuResolver<'db, 'db>)>,
-    idx: usize,
-    func_loc: FunctionLoc<'db>,
-    func: &mut bcu_mir::MirFunction,
-    opt: OptLevel,
-) -> bool {
-    let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
-    let callee = bcu_mir::InlineCallee::Func(func_id);
-    if crate::optimize::inline::inline_function(
-        interner,
-        local_module,
-        foreign_resolvers,
-        func_loc,
-        &callee,
-        func,
-        opt,
-    ) {
-        crate::optimize::optimize_function_tree(interner, &callee, func, opt);
-        if crate::optimize::inline::release_cells(func) {
-            crate::optimize::optimize_function_tree(interner, &callee, func, opt);
-        }
-        true
-    } else {
-        false
-    }
-}
-
-/// Binds `local_module`'s dependencies so the inliner can add to them. Fails
-/// when two packages `root` reaches have the same interface, and the module
-/// names one of them by that interface's digest.
-fn resolve_for_inlining<'db>(
-    db: &'db dyn crate::Db,
-    root: SourceRoot,
-    local_module: &BcuModule,
-) -> Result<ModuleInterner<'db>, MirInternalError> {
-    ModuleInterner::from_module(db, root, local_module).map_err(|error| MirInternalError {
-        message: format!("cannot resolve the package's dependencies: {error}"),
-        span: None,
-    })
-}
-
-fn inline_package_serial<'db>(
-    db: &'db dyn crate::Db,
-    root: SourceRoot,
-    local_module: &Arc<BcuModule>,
-    opt: OptLevel,
-) -> Result<Arc<BcuModule>, MirInternalError> {
-    let mut interner = resolve_for_inlining(db, root, local_module)?;
-    let mut foreign_resolvers: FxHashMap<SourceRoot, (&'db BcuModule, BcuResolver<'db, 'db>)> =
-        FxHashMap::default();
-    let mut local_funcs = local_module.funcs.locals().to_vec();
-    let mut any_changed = false;
-
-    for (idx, &func_loc) in package_functions(db, root).iter().enumerate() {
-        if inline_one_func(
-            &mut interner,
-            local_module,
-            &mut foreign_resolvers,
-            idx,
-            func_loc,
-            &mut local_funcs[idx].body,
-            opt,
-        ) {
-            any_changed = true;
-        }
-    }
-
-    if !any_changed {
-        return Ok(Arc::clone(local_module));
-    }
-
-    finalize_inlined_module(db, root, local_module, interner, local_funcs, opt)
-}
-
-fn inline_package_parallel(
-    db: &dyn crate::Db,
-    root: SourceRoot,
-    local_module: &Arc<BcuModule>,
-    declared_count: usize,
-    opt: OptLevel,
-) -> Result<Arc<BcuModule>, MirInternalError> {
-    // Resolved before the workers start, so each of theirs resolves too.
-    let mut interner = resolve_for_inlining(db, root, local_module)?;
-    let worker_base = InternerCheckpoint {
-        deps: local_module.dependencies.len(),
-        files: local_module.files.len(),
-        types: local_module.type_defs.len(),
-        globals: local_module.globals.len(),
-        funcs: local_module.funcs.len(),
-    };
-    let handles = worker_handles(db, declared_count);
-    let num_workers = handles.len();
-
-    let local_module_ref: &BcuModule = local_module;
-    let mut worker_outputs: Vec<Vec<(usize, Option<bcu_mir::MirFunction>, ImportDelta)>> =
-        (0..num_workers).map(|_| Vec::new()).collect();
-    let mut worker_foreign_roots: Vec<Vec<SourceRoot>> =
-        (0..num_workers).map(|_| Vec::new()).collect();
-    let next_idx = AtomicUsize::new(0);
-
-    rayon::scope(|s| {
-        for ((handle, out), touched_roots) in handles
-            .into_iter()
-            .zip(worker_outputs.iter_mut())
-            .zip(worker_foreign_roots.iter_mut())
-        {
-            let next_idx = &next_idx;
-            s.spawn(move |_| {
-                let first_idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                if first_idx >= declared_count {
-                    return;
-                }
-                let worker_db: &dyn crate::Db = &*handle;
-                salsa::attach_allow_change(worker_db, || {
-                    let mut worker_interner =
-                        ModuleInterner::from_module(worker_db, root, local_module_ref)
-                            .unwrap_or_else(|e| unreachable!("this module resolved above: {e}"));
-                    let cp = worker_interner.checkpoint();
-                    debug_assert_eq!(cp, worker_base);
-                    let mut foreign_resolvers: FxHashMap<
-                        SourceRoot,
-                        (&BcuModule, BcuResolver<'_, '_>),
-                    > = FxHashMap::default();
-                    let funcs = package_functions(worker_db, root);
-                    let local_funcs_slice = local_module_ref.funcs.locals();
-                    let mut idx = first_idx;
-                    loop {
-                        let func_loc = funcs[idx];
-                        let orig_body = &local_funcs_slice[idx].body;
-                        let skip_inline = match &orig_body.kind {
-                            bcu_mir::MirFunctionKind::Builtin { .. } => {
-                                debug_assert!(
-                                    orig_body.lambdas.is_empty(),
-                                    "builtin MirFunction carries no child lambdas"
-                                );
-                                true
-                            }
-                            bcu_mir::MirFunctionKind::Bytecode(_) => {
-                                crate::optimize::inline::traced(worker_db, func_loc)
-                            }
-                        };
-                        if !skip_inline {
-                            let mut body = orig_body.clone();
-                            let changed = inline_one_func(
-                                &mut worker_interner,
-                                local_module_ref,
-                                &mut foreign_resolvers,
-                                idx,
-                                func_loc,
-                                &mut body,
-                                opt,
-                            );
-                            let delta = worker_interner.drain_delta(cp);
-                            if changed {
-                                out.push((idx, Some(body), delta));
-                            } else if !delta.is_empty() {
-                                out.push((idx, None, delta));
-                            }
-                        }
-                        idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                        if idx >= declared_count {
-                            break;
-                        }
-                    }
-                    touched_roots.extend(foreign_resolvers.keys().copied());
-                });
-            });
-        }
-    });
-
-    // Record tracked Salsa dependencies on every foreign package whose local
-    // `BcuModule` a worker read (all memo hits on the shared Salsa storage).
-    let mut recorded_roots = rustc_hash::FxHashSet::default();
-    for dep_root in worker_foreign_roots.into_iter().flatten() {
-        if recorded_roots.insert(dep_root) {
-            let _ = lower_package_local(db, dep_root, opt);
-        }
-    }
-
-    let any_changed = worker_outputs
-        .iter()
-        .flatten()
-        .any(|(_, body, _)| body.is_some());
-    if !any_changed {
-        return Ok(Arc::clone(local_module));
-    }
-
-    let mut updates: Vec<Option<(Option<bcu_mir::MirFunction>, ImportDelta)>> =
-        (0..declared_count).map(|_| None).collect();
-    for batch in worker_outputs {
-        for (idx, body, delta) in batch {
-            updates[idx] = Some((body, delta));
-        }
-    }
-
-    let orig_locals = local_module.funcs.locals();
-    let mut local_funcs = Vec::with_capacity(orig_locals.len());
-    for (orig, update) in orig_locals[..declared_count].iter().zip(updates) {
-        if let Some((opt_body, delta)) = update {
-            let remap = interner.merge_delta(worker_base, delta);
-            if let Some(mut body) = opt_body {
-                if !remap.is_identity() {
-                    remap_mir_function_in_place(&mut body, &remap);
-                }
-                local_funcs.push(LocalFunc {
-                    key: orig.key.clone(),
-                    file: orig.file,
-                    body,
-                });
-                continue;
-            }
-        }
-        local_funcs.push(orig.clone());
-    }
-    local_funcs.extend(orig_locals[declared_count..].iter().cloned());
-
-    finalize_inlined_module(db, root, local_module, interner, local_funcs, opt)
-}
-
-fn finalize_inlined_module(
-    db: &dyn crate::Db,
-    root: SourceRoot,
-    local_module: &BcuModule,
-    interner: ModuleInterner<'_>,
-    local_funcs: Vec<LocalFunc>,
-    opt: OptLevel,
-) -> Result<Arc<BcuModule>, MirInternalError> {
-    // An inlined body brings what its own package references, so a route
-    // can also come from the unit of the package the body was taken from.
-    let dependencies = interner.deps.locators(
-        db,
-        |r| interface_digest(db, r),
-        |r| {
-            use baml_compiler2_hir_ty::package_interface::{edges_of_table, passed_on};
-            let mut passed = passed_on(db, r).clone();
-            if let Ok(unit) = lower_package_local(db, r, opt).as_ref() {
-                passed.extend(edges_of_table(db, r, &unit.dependencies));
-            }
-            passed
-        },
-    );
-    baml_bcu::BcuModuleTables {
-        meta_digest: local_module.meta_digest,
-        compiler_version: local_module.compiler_version.clone(),
-        claimed_version: local_module.claimed_version.clone(),
-        dependencies,
-        files: interner.files,
-        file_line_starts: interner.file_line_starts,
-        foreign_file_owners: interner.foreign_file_owners,
-        type_defs: SymbolTable::from_parts(
-            local_module.type_defs.locals().to_vec(),
-            interner.type_imports,
-        ),
-        globals: SymbolTable::from_parts(
-            local_module.globals.locals().to_vec(),
-            interner.global_imports,
-        ),
-        funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
-        impl_rules: local_module.impl_rules.clone(),
-        global_init_order: local_module.global_init_order.clone(),
-        init_func: local_module.init_func,
-        test_init: local_module.test_init,
-        well_known_types: local_module.well_known_types.clone(),
-    }
-    .finish()
-    .map(Arc::new)
-    .map_err(|fault| not_deterministic(db, root, fault))
 }

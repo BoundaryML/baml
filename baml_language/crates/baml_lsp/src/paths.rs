@@ -19,8 +19,6 @@
 //! absent: the database does not fold case, and the owner's root index must
 //! agree with the database's keys byte for byte.
 
-#[cfg(target_arch = "wasm32")]
-use std::path::Component;
 use std::path::{Path, PathBuf};
 
 use lsp_types::Url;
@@ -32,55 +30,17 @@ use crate::{
 
 pub const STDLIB_SCHEME: &str = "baml-stdlib";
 
-/// One physical identity for a filesystem path.
-///
-/// Lexically drops `.` and resolves `..`, then canonicalizes the longest
-/// existing ancestor and re-appends the missing tail verbatim. A path with no
-/// existing ancestor (virtual paths, everything on wasm) is returned lexically
-/// normalized. Relative paths are normalized lexically only.
 pub fn canonical_physical_path(path: &Path) -> PathBuf {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        // The database's own rule (`baml_db::canonicalize_lossy`), so a path
-        // derived here equals the key the database stores it under byte for
-        // byte.
-        baml_db::canonicalize_lossy(path)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        // No filesystem: lexical normalization is the whole rule (matching
-        // the database's no-existing-ancestor branch).
-        lexically_normalize(path)
-    }
+    // The database's own rule (`baml_db::canonicalize_lossy`), so a path
+    // derived here equals the key the database stores it under byte for
+    // byte.
+    baml_db::canonicalize_lossy(path)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn lexically_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                // Popping a root or prefix is a no-op, matching `..` at `/`.
-                out.pop();
-            }
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                out.push(component.as_os_str());
-            }
-        }
-    }
-    out
-}
-
-/// The physical identity of a folder an editor names. Unlike a document's
-/// path, it does not depend on the packages known so far, so the folder is
-/// the same one whenever it is named.
 pub fn canonical_folder_path(uri: &Url) -> Option<PathBuf> {
     url_to_file_path(uri).map(|path| canonical_physical_path(&path))
 }
 
-/// The database path for a document URI: physical identity, then the stdlib
-/// mapping. Stdlib document URIs retain their virtual database identity.
 pub fn canonical_document_path(roots: &RootsView, uri: &Url) -> Result<PathBuf, LspError> {
     if uri.scheme() == STDLIB_SCHEME {
         let invalid = || LspError::InvalidPath {
@@ -110,8 +70,6 @@ pub fn canonical_document_path(roots: &RootsView, uri: &Url) -> Result<PathBuf, 
     Ok(roots.to_db_path(&location))
 }
 
-/// The URI a client can open for a database path.
-/// Stdlib sources always use read-only virtual documents.
 pub fn uri_for_db_path(_roots: &RootsView, db_path: &Path) -> Option<Url> {
     if let Ok(rest) = db_path.strip_prefix(BUILTIN_PREFIX) {
         let mut uri = Url::parse("baml-stdlib:/").ok()?;
@@ -127,65 +85,15 @@ pub fn uri_for_db_path(_roots: &RootsView, db_path: &Path) -> Option<Url> {
     file_path_to_url(db_path)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn url_to_file_path(uri: &Url) -> Option<PathBuf> {
     uri.to_file_path().ok()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn file_path_to_url(path: &Path) -> Option<Url> {
     Url::from_file_path(path).ok()
 }
 
-/// `url` gates `to_file_path` on unix/windows; the browser build decodes the
-/// percent-encoded path itself. Paths there are virtual and always
-/// `/`-rooted.
-#[cfg(target_arch = "wasm32")]
-fn url_to_file_path(uri: &Url) -> Option<PathBuf> {
-    if uri.scheme() != "file" {
-        return None;
-    }
-    let decoded = percent_encoding::percent_decode_str(uri.path())
-        .decode_utf8()
-        .ok()?;
-    Some(PathBuf::from(decoded.as_ref()))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn file_path_to_url(path: &Path) -> Option<Url> {
-    use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
-    /// Everything a URL path segment must escape.
-    const PATH_SEGMENT: &AsciiSet = &CONTROLS
-        .add(b' ')
-        .add(b'"')
-        .add(b'#')
-        .add(b'%')
-        .add(b'/')
-        .add(b'<')
-        .add(b'>')
-        .add(b'?')
-        .add(b'`')
-        .add(b'{')
-        .add(b'}');
-    let mut serialization = String::from("file://");
-    for component in path.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(segment) => {
-                serialization.push('/');
-                serialization
-                    .push_str(&utf8_percent_encode(segment.to_str()?, PATH_SEGMENT).to_string());
-            }
-            Component::CurDir | Component::ParentDir | Component::Prefix(_) => return None,
-        }
-    }
-    if serialization.len() == "file://".len() {
-        serialization.push('/');
-    }
-    Url::parse(&serialization).ok()
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -197,7 +105,6 @@ mod tests {
 
     #[test]
     fn lexical_normalization_matches_the_database_rule() {
-        // Non-existing inputs take the lexical branch of the shared rule.
         assert_eq!(
             canonical_physical_path(Path::new("/nonexistent-A7/x/./b/../c")),
             PathBuf::from("/nonexistent-A7/x/c"),

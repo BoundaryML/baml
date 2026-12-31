@@ -9,7 +9,7 @@
 /// Reach an arm with `match`, or hand the value to `to<T>`.
 ///
 /// A class's own JSON shape is set with the `@json` attributes: `@json.rename`,
-/// `@json.flatten`, `@json.fallback` and `@@json.omit_nulls`.
+/// `@json.flatten`, `@json.fallback` and `@json.omit_nulls`.
 type json = null | bool | int | bigint | float | string | json[] | map<string, json>;
 
 /// Which names a class's fields and an enum's variants go by in JSON.
@@ -30,7 +30,6 @@ enum Naming {
 
 // A `match` reads the variant; `==` on an enum looks up how it compares on
 // every call.
-/// (internal) Whether `naming` is `Naming.Aliased`.
 function _aliased(naming: Naming) -> bool {
     match (naming) {
         Naming.Aliased => true,
@@ -71,10 +70,13 @@ class DecodeError {
 /// - `non_finite`: a `float` that is NaN or infinite. JSON text cannot write
 ///   one, so only `stringify` raises this.
 /// - `cycle`: a list, map, or class instance that contains itself.
-/// - `map_key`: a map whose keys are not strings.
+/// - `map_key`: a map key with no JSON form, or an object that would have one
+///   key twice, such as two fields renamed to the same key.
 /// - `enum`: an enum variant that is `@skip` under `Naming.Aliased`, which
 ///   gives it no name.
 /// - `indent`: an `indent` that `stringify` does not take.
+/// - `too_large`: a value whose JSON would be over 512 MiB, or more than the
+///   memory there is.
 /// - `unserializable`: any other runtime object with no JSON form.
 class SerializationError {
     message: string,
@@ -141,9 +143,6 @@ function decode<T>(s: string, naming: Naming = Naming.Declared) -> T
     _decode<T>(s, _aliased(naming))
 }
 
-/// (internal) `decode<T>`, with `naming` as a flag: aliased names when
-/// `aliased` holds.
-//baml:dispatches from_json
 //baml:trust_me_bro
 function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError {
     `
@@ -199,9 +198,6 @@ function stringify(
     _stringify(value, _aliased(naming), indent, omit_nulls)
 }
 
-/// (internal) `stringify`, with `naming` as a flag: aliased names when
-/// `aliased` holds.
-//baml:dispatches to_json
 //baml:trust_me_bro
 function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
     throws SerializationError
@@ -257,9 +253,6 @@ function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool
     _from(value, _aliased(naming), omit_nulls)
 }
 
-/// (internal) `from`, with `naming` as a flag: aliased names when `aliased`
-/// holds.
-//baml:dispatches to_json
 //baml:trust_me_bro
 function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError {
     `
@@ -345,9 +338,6 @@ function to<T>(j: json, naming: Naming = Naming.Declared) -> T throws DecodeErro
     _to<T>(j, _aliased(naming))
 }
 
-/// (internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
-/// holds.
-//baml:dispatches from_json
 //baml:trust_me_bro
 function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
     `
@@ -389,8 +379,6 @@ class PathError {
     selector: string,
 }
 
-/// (internal) The node `selector` picks out of `j`: the walk `path` runs
-/// before it decodes the leaf. Use `path`.
 function _path(j: json, selector: string) -> json throws PathError {
     if (!selector.starts_with(".") && !selector.starts_with("[")) {
         throw PathError {
@@ -404,8 +392,6 @@ function _path(j: json, selector: string) -> json throws PathError {
     let i = 0;
     while (i < n) {
         if (chars[i] == ".") {
-            // A dot step runs to the next `.` or `[`; a bare `.` selects
-            // nothing.
             i += 1;
             let start = i;
             while (i < n && chars[i] != "." && chars[i] != "[") {
@@ -448,7 +434,6 @@ function _path(j: json, selector: string) -> json throws PathError {
         }
         let first = chars[i];
         if (first == "\"" || first == "'") {
-            // A quoted key; `\` takes the next character as written.
             i += 1;
             let key_parts: string[] = [];
             let closed = false;
@@ -601,7 +586,7 @@ function path_or<T>(j: json, selector: string, default: T) -> T throws never {
 /// of `t` would take.
 ///
 /// The schema describes what a model writes. A type that implements
-/// `sap.FromLlmOutput` is described as its `Shape`, with its `@@description`
+/// `sap.FromLlmOutput` is described as its `Shape`, with its `@description`
 /// as the `description`; its fields and its `///` docs are left out. So a
 /// `baml.time.Instant` field is a string, the form `sap.coerce` reads.
 /// The schema does not describe what `baml.json.from` writes when a type
@@ -672,11 +657,5 @@ function path_or<T>(j: json, selector: string, default: T) -> T throws never {
 function schema(t: reflect.Type, naming: Naming = Naming.Declared) -> json
     throws root.errors.Unsupported
 {
-    _schema(t, _aliased(naming))
+    _build_schema(t, naming)
 }
-
-/// `schema`, with `naming` as a flag: aliased names when `aliased` holds.
-//baml:effects none
-//rust:async
-rust "std_json" function _schema(t: reflect.Type, aliased: bool) -> json
-    throws root.errors.Unsupported

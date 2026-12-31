@@ -80,7 +80,6 @@ SCRUBBED_ENV = [
 
 WASM_TARGET_TRIPLE = "wasm32-unknown-unknown"
 
-# (package folder, extra `main` args, substrings the output must contain)
 EXAMPLES_TO_RUN = [
     ("packages/pkg_regex", [], ["matched=true", "found=release-42"]),
     ("packages/pkg_io", [], ["ping-from-baml"]),
@@ -275,11 +274,11 @@ def verify_examples(baml: Path, examples: Path, env: dict, log: list) -> None:
         project = examples / folder
         package = project.name
         run([baml, "check", "--native", "--rust"], project, env, log)
-        run([baml, "test", "--native"], project, env, log)
-        out = run([baml, "run", "--native", "main", *(["--", *main_args] if main_args else [])], project, env, log)
+        run([baml, "test"], project, env, log)
+        out = run([baml, "run", "main", *(["--", *main_args] if main_args else [])], project, env, log)
         check_output(package, "run", out, expected)
         binary = project / f"{package}_bin{exe}"
-        run([baml, "build", "--native", "-o", binary], project, env, log)
+        run([baml, "build", "-o", binary], project, env, log)
         out = run([binary, *main_args], project, env, log)
         check_output(package, "packed binary", out, expected)
 
@@ -312,7 +311,6 @@ def sdk_channel(home: Path, version: str) -> str:
 
 
 def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path) -> None:
-    """Pack Linux binaries from this host; another runner executes them."""
     home = Path(env["BAML_HOME"])
     channel = sdk_channel(home, args.version)
     pure = examples / "apps" / "pure_baml"
@@ -326,7 +324,6 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
     out.mkdir(parents=True, exist_ok=True)
     expected = {}
     for target in args.cross_target:
-        # User `rust` crates compile for the target with the SDK's pinned Rust.
         run(["rustup", "toolchain", "install", channel, "--profile", "minimal", "--target", target], examples, env, log)
         for folder, main_args, wants in [
             ("apps/pure_baml", [], ["hello-cross-native"]),
@@ -335,7 +332,7 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
         ]:
             project = examples / folder
             binary = out / f"{project.name}-{target}"
-            run([baml, "build", "--native", "--target", target, "-o", binary], project, env, log)
+            run([baml, "build", "--target", target, "-o", binary], project, env, log)
             expected[binary.name] = {"target": target, "args": main_args, "expect": wants}
     (out / "expected.json").write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
     lib = home / "toolchains" / args.version / "lib"
@@ -345,7 +342,6 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
 
 
 def run_packed(directory: Path, target: str, log: list) -> None:
-    """Run binaries `--cross-target` packed on another host, matching `target`."""
     expected = json.loads((directory / "expected.json").read_text(encoding="utf-8"))
     matched = 0
     for name, spec in expected.items():
@@ -381,7 +377,6 @@ WASM_REFLECT_VERIFY_MAIN = """function main() -> string throws unknown {
 
 
 def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> None:
-    """Verify on-demand wasm32 target-libs download and wasm/Workers builds."""
     home = Path(env["BAML_HOME"])
     wasm_lib_dir = home / "toolchains" / version / "lib" / WASM_TARGET_TRIPLE
     if wasm_lib_dir.exists():
@@ -392,7 +387,6 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
     (project / "baml.toml").write_text('[package]\nname = "wasm_verify"\n', encoding="utf-8")
     (project / "baml_src" / "main.baml").write_text(WASM_VERIFY_MAIN, encoding="utf-8")
 
-    # 1. Raw target mode emits ONLY the `.wasm` binary and lazily downloads `lib/wasm32-unknown-unknown/`.
     raw_dir = project / "raw_out"
     raw_wasm = raw_dir / "app.wasm"
     run([baml, "build", "--target", WASM_TARGET_TRIPLE, "-o", raw_wasm], project, env, log)
@@ -419,7 +413,6 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
     )
     print("ok: wasm_verify build --target wasm32-unknown-unknown (lazy download)", flush=True)
 
-    # 2. Portable JS + Wasm bundle.
     wasm_dir = project / "wasm_out"
     wasm_out = wasm_dir / "app"
     run([baml, "build", "--wasm", "-o", wasm_out], project, env, log)
@@ -441,7 +434,6 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
         out = run([node, "--input-type=module", "-e", script], project, env, log)
         check_output("wasm_verify", "build --wasm (node)", out, ["hello-toolchain-wasm"])
 
-    # 3. Cloudflare Workers recipe build.
     cf_dir = project / "cf_out"
     run([baml, "build", "--recipe", "cloudflare-workers", "-o", cf_dir], project, env, log)
     for expected_file in ("wasm_verify.wasm", "index.mjs", "index.d.mts", "worker.mjs", "wrangler.jsonc"):
@@ -449,7 +441,6 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
             raise SystemExit(f"baml build --recipe cloudflare-workers did not create {cf_dir / expected_file}")
     print("ok: wasm_verify build --recipe cloudflare-workers", flush=True)
 
-    # 4. Cloudflare Workers & Node-Wasm recipe run/test (when Node is present).
     if node:
         out = run(
             [baml, "run", "--recipe", "cloudflare-workers", "main", "--", "--name", "cf"],
@@ -458,10 +449,9 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
             log,
         )
         check_output("wasm_verify", "run --recipe cloudflare-workers", out, ["hello-cf-wasm"])
-        run([baml, "test", "--recipe", "node-wasm", "--all"], project, env, log)
-        run([baml, "test", "--recipe", "cloudflare-workers", "--all"], project, env, log)
+        run([baml, "test", "--recipe", "node-wasm"], project, env, log)
+        run([baml, "test", "--recipe", "cloudflare-workers"], project, env, log)
 
-    # 5. Dynamic `reflect.Package.compile` using the lazily downloaded compiler sidecar.
     reflect_project = work / "wasm_reflect_verify"
     (reflect_project / "baml_src").mkdir(parents=True)
     (reflect_project / "baml.toml").write_text('[package]\nname = "wasm_reflect_verify"\n', encoding="utf-8")

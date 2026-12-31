@@ -4,7 +4,7 @@
 // canonical root-namespaced type referenced from each leaf below.
 
 class Foo {
-  v int
+  v: int
 }
 
 // Same-file, same-leaf (root): bare `Foo` → `Foo`.

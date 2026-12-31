@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"baml.local/sdk/baml_sdk"
-	"github.com/boundaryml/baml-go"
+	"baml.local/sdk/baml_sdk/baml_go"
 )
 
 const mediaURL = "https://example.com/asset"
@@ -26,7 +26,7 @@ var (
 	_ func(context.Context, *baml_go.Image, ...baml_go.CallOption) (*baml_go.Image, error)                                       = baml_sdk.MediaRoundTripOptionalImage
 	_ func(context.Context, []baml_go.Image, ...baml_go.CallOption) ([]baml_go.Image, error)                                     = baml_sdk.MediaRoundTripImageList
 	_ func(context.Context, map[string]baml_go.Image, ...baml_go.CallOption) (map[string]baml_go.Image, error)                   = baml_sdk.MediaRoundTripImageMap
-	_ func(context.Context, baml_sdk.ImageOrAudio, ...baml_go.CallOption) (baml_sdk.ImageOrAudio, error)                         = baml_sdk.MediaRoundTripImageOrAudio
+	_ func(context.Context, baml_sdk.AudioOrImage, ...baml_go.CallOption) (baml_sdk.AudioOrImage, error)                         = baml_sdk.MediaRoundTripImageOrAudio
 	_ func(context.Context, baml_sdk.ImageOrMediaImage, ...baml_go.CallOption) (baml_sdk.ImageOrMediaImage, error)               = baml_sdk.MediaRoundTripMediaOrImageClass
 	_ func(context.Context, baml_sdk.AudioOrImageOrPdfOrVideo, ...baml_go.CallOption) (baml_sdk.AudioOrImageOrPdfOrVideo, error) = baml_sdk.MediaRoundTripAllMedia
 )
@@ -90,14 +90,14 @@ func Test_media_return_and_round_trip_all_kinds(t *testing.T) {
 	}
 	assertOptionalString(t, mustImageUrl(t, gotClass.ImageField), mediaURL)
 
-	imageUnion, err := baml_sdk.MediaRoundTripImageOrAudio(ctx, baml_sdk.NewImageOrAudioFromImage(image))
+	imageUnion, err := baml_sdk.MediaRoundTripImageOrAudio(ctx, baml_sdk.NewAudioOrImageFromImage(image))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := imageUnion.AsImage(); !ok {
 		t.Fatalf("image union returned %s", imageUnion.Kind())
 	}
-	audioUnion, err := baml_sdk.MediaRoundTripImageOrAudio(ctx, baml_sdk.NewImageOrAudioFromAudio(audio))
+	audioUnion, err := baml_sdk.MediaRoundTripImageOrAudio(ctx, baml_sdk.NewAudioOrImageFromAudio(audio))
 	if err != nil {
 		t.Fatal(err)
 	}

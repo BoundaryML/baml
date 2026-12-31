@@ -10,7 +10,8 @@
     "dev:convex": "infisical run --env=test -- convex dev",
     "build": "bun run baml:generate && next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "check:convex-guards": "node scripts/check-convex-guards.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.71.2",

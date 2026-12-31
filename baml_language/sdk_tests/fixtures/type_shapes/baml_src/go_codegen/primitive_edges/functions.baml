@@ -38,20 +38,20 @@ function reserved_type_names(
 }
 
 class PrimitiveHolder {
-  big_value bigint
-  optional_int int?
+  big_value: bigint
+  optional_int: int?
 }
 
 // Exhaustive first-stage class wire fixture. Keep optional and nested fields
 // out of this class so every supported primitive is exercised independently.
 class WirePrimitives {
-  string_value string
-  int_value int
-  bigint_value bigint
-  float_value float
-  bool_value bool
-  null_value null
-  bytes_value uint8array
+  string_value: string
+  int_value: int
+  bigint_value: bigint
+  float_value: float
+  bool_value: bool
+  null_value: null
+  bytes_value: uint8array
 }
 
 function round_trip_wire_primitives(value: WirePrimitives) -> WirePrimitives {
@@ -59,13 +59,13 @@ function round_trip_wire_primitives(value: WirePrimitives) -> WirePrimitives {
 }
 
 class NullableWire {
-  string_value string?
-  int_value int?
-  bigint_value bigint?
-  float_value float?
-  bool_value bool?
-  bytes_value uint8array?
-  class_value WirePrimitives?
+  string_value: string?
+  int_value: int?
+  bigint_value: bigint?
+  float_value: float?
+  bool_value: bool?
+  bytes_value: uint8array?
+  class_value: WirePrimitives?
 }
 
 function round_trip_nullable_wire(value: NullableWire) -> NullableWire {
@@ -105,12 +105,12 @@ function round_trip_optional_class(value: WirePrimitives?) -> WirePrimitives? {
 // Container nullability matrix. Outer nullability and element/value
 // nullability are independent and must never collapse into accidental **T.
 class NullableContainers {
-  optional_list string[]?
-  optional_map map<string, int>?
-  optional_elements string?[]
-  optional_values map<string, int?>
-  nested_lists int[][]
-  map_of_optional_lists map<string, string?[]>
+  optional_list: string[]?
+  optional_map: map<string, int>?
+  optional_elements: string?[]
+  optional_values: map<string, int?>
+  nested_lists: int[][]
+  map_of_optional_lists: map<string, string?[]>
 }
 
 function round_trip_nullable_containers(value: NullableContainers) -> NullableContainers {
@@ -138,8 +138,8 @@ function round_trip_repeated_null(value: null | string | null) -> null | string 
 // Required containers are finite recursion boundaries: an empty slice ends
 // the graph even though each element is a required class value.
 class ContainerTree {
-  value int
-  children ContainerTree[]
+  value: int
+  children: ContainerTree[]
 }
 
 function round_trip_container_tree(value: ContainerTree) -> ContainerTree {
@@ -149,37 +149,37 @@ function round_trip_container_tree(value: ContainerTree) -> ContainerTree {
 // Cross-product of every currently supported leaf through both built-in
 // containers. Nullable members are separate from nullable containers.
 class ContainerLeafMatrix {
-  list_strings string[]
-  list_ints int[]
-  list_bigints bigint[]
-  list_floats float[]
-  list_bools bool[]
-  list_nulls null[]
-  list_bytes uint8array[]
-  list_classes WirePrimitives[]
-  list_optional_strings string?[]
-  list_optional_ints int?[]
-  list_optional_bigints bigint?[]
-  list_optional_floats float?[]
-  list_optional_bools bool?[]
-  list_optional_bytes uint8array?[]
-  list_optional_classes WirePrimitives?[]
+  list_strings: string[]
+  list_ints: int[]
+  list_bigints: bigint[]
+  list_floats: float[]
+  list_bools: bool[]
+  list_nulls: null[]
+  list_bytes: uint8array[]
+  list_classes: WirePrimitives[]
+  list_optional_strings: string?[]
+  list_optional_ints: int?[]
+  list_optional_bigints: bigint?[]
+  list_optional_floats: float?[]
+  list_optional_bools: bool?[]
+  list_optional_bytes: uint8array?[]
+  list_optional_classes: WirePrimitives?[]
 
-  map_strings map<string, string>
-  map_ints map<string, int>
-  map_bigints map<string, bigint>
-  map_floats map<string, float>
-  map_bools map<string, bool>
-  map_nulls map<string, null>
-  map_bytes map<string, uint8array>
-  map_classes map<string, WirePrimitives>
-  map_optional_strings map<string, string?>
-  map_optional_ints map<string, int?>
-  map_optional_bigints map<string, bigint?>
-  map_optional_floats map<string, float?>
-  map_optional_bools map<string, bool?>
-  map_optional_bytes map<string, uint8array?>
-  map_optional_classes map<string, WirePrimitives?>
+  map_strings: map<string, string>
+  map_ints: map<string, int>
+  map_bigints: map<string, bigint>
+  map_floats: map<string, float>
+  map_bools: map<string, bool>
+  map_nulls: map<string, null>
+  map_bytes: map<string, uint8array>
+  map_classes: map<string, WirePrimitives>
+  map_optional_strings: map<string, string?>
+  map_optional_ints: map<string, int?>
+  map_optional_bigints: map<string, bigint?>
+  map_optional_floats: map<string, float?>
+  map_optional_bools: map<string, bool?>
+  map_optional_bytes: map<string, uint8array?>
+  map_optional_classes: map<string, WirePrimitives?>
 }
 
 function round_trip_container_leaf_matrix(value: ContainerLeafMatrix) -> ContainerLeafMatrix {

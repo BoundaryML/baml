@@ -7,7 +7,7 @@
 use num_bigint::BigInt;
 use serde_json::Value as Json;
 
-use crate::{
+use super::{
     error::{DecodeError, EncodeError},
     function::Handle,
     host::HostValue,
@@ -53,12 +53,10 @@ pub enum Value {
         handle: Handle,
         kind: u8,
     },
-    /// A `baml.host.Value`.
     HostValue(HostValue),
 }
 
 impl Value {
-    /// The class name of an instance (or the enum name of an enum value).
     pub fn class_name(&self) -> Option<&str> {
         match self {
             Value::Instance { class, .. } | Value::Object { class, .. } => Some(class),
@@ -67,7 +65,6 @@ impl Value {
         }
     }
 
-    /// A field of an instance.
     pub fn field(&self, name: &str) -> Option<&Value> {
         match self {
             Value::Instance { fields, .. } => {
@@ -77,7 +74,6 @@ impl Value {
         }
     }
 
-    /// The string a string value holds.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::String(s) => Some(s),
@@ -85,9 +81,6 @@ impl Value {
         }
     }
 
-    /// A message for people, as today's back end words it: a string's
-    /// text, an instance's `message` field, else `<qualified class>`, and
-    /// `<non-class error value>` for any other value.
     pub(crate) fn message(&self) -> String {
         match self {
             Value::String(s) => s.clone(),
@@ -100,8 +93,6 @@ impl Value {
         }
     }
 
-    /// The class name an error reports, as today's back end names it: only
-    /// for a class instance, with the program's own types under `user.`.
     pub(crate) fn error_class_name(&self) -> Option<String> {
         match self {
             Value::Instance { class, .. } | Value::Object { class, .. } => Some(error_class(class)),
@@ -110,10 +101,6 @@ impl Value {
     }
 }
 
-/// A class's fully qualified name as today's back end gives it: the
-/// library's types keep their package (`baml.panics.DivisionByZero`); the
-/// library names the program's own types without one (`OtherError`,
-/// `ns.Name`), and today's back end puts them under `user.`.
 fn error_class(class: &str) -> String {
     if class.starts_with("baml.") || class.starts_with("user.") {
         class.to_string()
@@ -122,7 +109,6 @@ fn error_class(class: &str) -> String {
     }
 }
 
-/// A type as `baml_lib_describe` reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum DescribedTy {
     Int,
@@ -147,8 +133,6 @@ pub(crate) enum DescribedTy {
         throws: Box<DescribedTy>,
     },
     Class(u32),
-    /// An instantiated generic class (`Box<int>`): the class and its type
-    /// arguments. Its fields are the class's with the arguments substituted.
     Generic(u32, Vec<DescribedTy>),
     /// The i-th type parameter of the enclosing generic function or class
     /// (`{"kind": "erased", "type_param": i}`).
@@ -264,8 +248,6 @@ impl DescribedTy {
     }
 }
 
-/// Normalizes a union or optional after generic substitution, matching
-/// `bex2_boundary::Program::substitute` and canonical union member ordering.
 fn flatten_described(members: Vec<DescribedTy>, linked: &Linked) -> DescribedTy {
     fn collect(t: DescribedTy, out: &mut Vec<DescribedTy>, nullable: &mut bool) {
         match t {
@@ -461,7 +443,6 @@ fn cmp_canonical(a: &DescribedTy, b: &DescribedTy, linked: &Linked) -> std::cmp:
 
 const MAX_DEPTH: usize = 256;
 
-/// Reads a value in the typed form of a described type.
 pub(crate) fn decode_typed(r: &mut Reader<'_>, ty: &DescribedTy) -> Result<Value, DecodeError> {
     let linked = r.linked();
     typed(r, linked, ty, 0)
@@ -542,7 +523,6 @@ fn declared(
     })
 }
 
-/// Reads a self-describing value.
 pub fn decode_dynamic(r: &mut Reader<'_>) -> Result<Value, DecodeError> {
     let linked = r.linked();
     dynamic(r, linked, 0)
@@ -581,6 +561,15 @@ fn dynamic(r: &mut Reader<'_>, linked: &Linked, depth: usize) -> Result<Value, D
             Value::Map(entries)
         }
         tag::TUPLE => {
+            let n = r.count()?;
+            let mut items = Vec::with_capacity(r.capacity(n));
+            for _ in 0..n {
+                items.push(dynamic(r, linked, d)?);
+            }
+            Value::Tuple(items)
+        }
+        tag::TYPED_TUPLE => {
+            let _carried = r.bytes()?;
             let n = r.count()?;
             let mut items = Vec::with_capacity(r.capacity(n));
             for _ in 0..n {
@@ -679,7 +668,6 @@ fn enum_value(linked: &Linked, id: u32, index: u32) -> Result<Value, DecodeError
     })
 }
 
-/// Reads a value in the typed form (library → host) of a described type.
 #[allow(clippy::many_single_char_names)]
 fn typed(
     r: &mut Reader<'_>,
@@ -790,7 +778,6 @@ fn literal_value(v: &Json) -> Value {
     }
 }
 
-/// Writes a value in the self-describing form (host → library).
 pub fn encode_dynamic(value: &Value, w: &mut Writer<'_>) {
     let linked = w.linked();
     write_dynamic(value, w, linked);
@@ -924,7 +911,6 @@ fn mismatch(w: &mut Writer<'_>, ty: &DescribedTy) {
     });
 }
 
-/// Whether a dynamic value is the value a literal type stands for.
 fn literal_matches(literal: &Json, value: &Value) -> bool {
     match (literal, value) {
         (Json::String(l), Value::String(v)) => l == v,
@@ -936,8 +922,6 @@ fn literal_matches(literal: &Json, value: &Value) -> bool {
     }
 }
 
-/// Writes a dynamic value in the typed form (host → library) of a described
-/// type: the fields of a tag 10 instance.
 fn write_typed(value: &Value, ty: &DescribedTy, w: &mut Writer<'_>, linked: &Linked) {
     if !w.enter() {
         return;
@@ -953,7 +937,6 @@ fn write_typed_inner(value: &Value, ty: &DescribedTy, w: &mut Writer<'_>, linked
         #[allow(clippy::cast_precision_loss)]
         (DescribedTy::Float, Value::Int(i)) => w.f64(*i as f64),
         (DescribedTy::Bool, Value::Bool(b)) => w.bool(*b),
-        // Nothing crosses for these: the value must be the one the type says.
         (DescribedTy::Null, Value::Null) => {}
         (DescribedTy::Literal(literal), v) if literal_matches(literal, v) => {}
         (DescribedTy::String, Value::String(s)) => w.str(s),

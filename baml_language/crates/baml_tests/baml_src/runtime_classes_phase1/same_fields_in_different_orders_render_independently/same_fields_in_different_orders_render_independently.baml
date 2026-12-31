@@ -4,9 +4,23 @@ const TestClient = openai.ResponsesClient.new(
     base_url = "http://localhost:1234",
 );
 
-function Render<T>() -> T {
-    client: TestClient
-    prompt: `${ctx.output_format()}`
+function Render_spec<T>() -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "Render",
+        target_function: Render<T>,
+        args: {},
+        default_client: ai.clients.resolve(TestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function Render<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    Render_spec<T>().call(client = client, on_event = on_event)
+}
+
+function Render_render_prompt<T>() -> ai.Prompt {
+    Render_spec<T>().prompt()
 }
 
 function main() -> string {
@@ -20,9 +34,9 @@ function main() -> string {
     );
     let type Left = left;
     let type Right = right;
-    return Render@render_prompt<Left>().text()
+    return Render_render_prompt<Left>().text()
         + "\n<RIGHT>\n"
-        + Render@render_prompt<Right>().text()
+        + Render_render_prompt<Right>().text()
         + "\n<UNEQUAL>"
         + (left != right).to_string();
 }

@@ -2,9 +2,9 @@
 // both ways: each union's members are numbered in its own canonical order.
 
 class Holder<T> {
-  value T
-  values T[]
-  maybe T?
+  value: T
+  values: T[]
+  maybe: T?
 }
 
 function hold_union(v: int | string) -> Holder<int | string> {
@@ -22,8 +22,8 @@ function describe_holder(h: Holder<int | string>) -> string {
 
 /// `E` bound to `never`: `error` can only be null.
 class Outcome<T, E> {
-  value T?
-  error E?
+  value: T?
+  error: E?
 }
 
 function ok_outcome(v: int) -> Outcome<int, never> {

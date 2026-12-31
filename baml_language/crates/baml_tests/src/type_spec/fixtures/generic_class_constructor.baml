@@ -1,4 +1,4 @@
-class Box<T> { v T }
+class Box<T> { v: T }
 
 function f() -> int {
     let b = Box<int> { v: 5 };

@@ -1,61 +1,3 @@
-//! Inline type / parameter-name annotations for BAML files (inlay hints).
-//!
-//! Provides `file_annotations(db, file) -> &Vec<InlineAnnotation>` — a Salsa
-//! tracked query that walks expression-body functions in a file
-//! (top-level functions, class/interface methods, and the synthesized
-//! `$init_test` registration functions), recursing into lambda bodies (e.g.
-//! the bodies of `test` / `testset` blocks, which lower to lambdas passed to
-//! `register_test`). It produces two kinds of hints:
-//!
-//! ## Type hints on `let` bindings
-//!
-//! For each `Stmt::Let` **without** a type annotation, we display the inferred
-//! type of the binding after the variable name, e.g.:
-//!
-//! ```baml
-//! let x = 42          // → x: int
-//! let items = [1, 2]  // → items: int[]
-//! ```
-//!
-//! The hint is positioned at the end of the pattern span (just after the
-//! variable name token).
-//!
-//! ## Parameter-name hints on call expressions
-//!
-//! For each `Expr::Call { callee, args }` where the callee resolves to a
-//! `Ty::Function { params }`, we display the parameter name before each
-//! positional argument, e.g.:
-//!
-//! ```baml
-//! foo(42, "hello")  // → foo(x: 42, y: "hello")
-//! ```
-//!
-//! Each hint is positioned at the start of the argument's span.
-//!
-//! ## Scopes
-//!
-//! Types are resolved through the source span's ancestor scopes so a
-//! binding/expression living in a nested block or lambda resolves without
-//! accidentally matching an arena-local id from a different body.
-//!
-//! ## Suppression
-//!
-//! We suppress type hints for:
-//! - Error types (noise) and `never` (unreachable code)
-//! - Bindings named `_` (discard patterns)
-//! - Constructor or primitive-literal initializers (including homogeneous
-//!   arrays of them), and bindings named like their inferred type
-//!
-//! We suppress parameter-name hints when:
-//! - The callee type is not `Ty::Function` (no param info)
-//! - The param name is `None` (positional-only parameter)
-//! - The argument count != param count (variadic / error cases)
-//! - Arguments already named like the parameter, and `assert.equal` /
-//!   `assert.is_true` calls
-//!
-//! LLM declarative functions are skipped entirely (and never recursed into), so
-//! their synthetic `client` / `function_name` / `args` calls produce no hints.
-
 use baml_base::{LangPackage, SourceFile};
 use baml_compiler2_ast::{
     Expr, ExprId, Stmt,
@@ -77,35 +19,21 @@ use crate::{listing::ResolvedTarget, render::display_ty_for_file, resolve::Symbo
 
 type SemanticIndex<'a> = baml_compiler2_hir::semantic_index::FileSemanticIndex<'a>;
 
-// ── Public types ──────────────────────────────────────────────────────────────
-
-/// The semantic kind of an inline annotation, mirroring the LSP `InlayHintKind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnotationKind {
-    /// A type hint after a variable name: `x: int`
     Type,
-    /// A parameter-name hint before a call argument: `name:`
     Parameter,
 }
 
-/// A single inline annotation (inlay hint) to display in the editor.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct InlineAnnotation {
-    /// Byte offset in the file where the hint is inserted.
     pub offset: TextSize,
-    /// The text label to display (e.g. `": int"` or `"name: "`).
     pub label: String,
-    /// Semantic kind used by the editor for styling/filtering.
     pub kind: AnnotationKind,
-    /// Insert thin space to the left of the hint (between hint and preceding token).
     pub padding_left: bool,
-    /// Insert thin space to the right of the hint (between hint and following token).
     pub padding_right: bool,
-    /// Declaration to open when the editor clicks the label, if one exists.
     pub target: Option<(SourceFile, TextRange)>,
 }
-
-// ── Public entry point ────────────────────────────────────────────────────────
 
 /// Compute inline annotations (inlay hints) for a file.
 ///
@@ -136,23 +64,18 @@ pub fn file_annotations(
         // test-registration functions: `Internal` is the origin the lowering
         // stamps on the synthesized `$init_test*` functions, whose lambda
         // arguments carry the user-authored `test` / `testset` bodies — recurse
-        // so those get hints. Synthesized companions and auto-derived methods
-        // have no user-authored bodies. Skip LLM declarative functions: we must
-        // never surface their synthetic `client` / `function_name` / `args`
-        // calls, and since we don't recurse into skipped functions, their
-        // internals stay hidden.
+        // so those get hints. Auto-derived methods have no
+        // user-authored bodies.
         match func_data.metadata.origin {
             FunctionOrigin::UserDefined
             | FunctionOrigin::Internal
+            | FunctionOrigin::Macro
             | FunctionOrigin::TestInitializer => {}
-            FunctionOrigin::Companion | FunctionOrigin::AutoDerive => continue,
-        }
-        if baml_compiler2_hir::item_data::function_llm_meta(db, func_loc).is_some() {
-            continue;
+            FunctionOrigin::AutoDerive => continue,
         }
 
-        let body = baml_compiler2_hir::body::function_body(db, func_loc);
-        let FunctionBody::Expr(expr_body) = body.as_ref() else {
+        let FunctionBody::Expr(expr_body) = baml_compiler2_hir::body::function_body(db, func_loc)
+        else {
             continue;
         };
         let Some(source_map) = baml_compiler2_hir::body::function_body_source_map(db, func_loc)
@@ -173,17 +96,13 @@ pub fn file_annotations(
             index,
             owner_scope,
             expr_body,
-            &source_map,
+            source_map,
             &mut out,
         );
     }
 
-    // Global variables: an unannotated global's type, as an unannotated local
-    // `let` gets one, and the hints inside its initializer — a body like a
-    // function's.
     for &let_loc in item_data::file_lets(db, file) {
-        let body = baml_compiler2_hir::body::let_body(db, let_loc);
-        let baml_compiler2_hir::body::LetBody::Expr(expr_body) = body.as_ref() else {
+        let Some(expr_body) = baml_compiler2_hir::body::let_body(db, let_loc) else {
             continue;
         };
         let Some(source_map) = baml_compiler2_hir::body::let_body_source_map(db, let_loc) else {
@@ -221,20 +140,15 @@ pub fn file_annotations(
             index,
             owner_scope,
             expr_body,
-            &source_map,
+            source_map,
             &mut out,
         );
     }
 
-    // Sort by offset to ensure document order (required by LSP).
     out.sort_by_key(|h| h.offset);
     out
 }
 
-/// Emit hints for a single expression body — `let`-binding type hints and call
-/// parameter-name hints — then recurse into any lambda bodies it contains
-/// (each lambda has its own `ExprBody` arena and source map, e.g. the body of a
-/// `test` block lowered to a lambda passed to `register_test`).
 fn process_body(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -244,7 +158,6 @@ fn process_body(
     source_map: &AstSourceMap,
     out: &mut Vec<InlineAnnotation>,
 ) {
-    // ── Type hints for let bindings without annotations ───────────────────────
     for (stmt_id, stmt) in body.stmts.iter() {
         let Stmt::Let {
             pattern,
@@ -263,8 +176,6 @@ fn process_body(
             continue;
         }
 
-        // `let x: T` (Bind with sub-pattern) or a bare type pattern already
-        // carries an explicit annotation — skip.
         let pat = &body.patterns[*pattern];
         if matches!(
             pat,
@@ -276,13 +187,10 @@ fn process_body(
             continue;
         }
 
-        // Skip `_` / non-simple bindings.
         let Some(binding_name) = pat.binding_name(&body.patterns) else {
             continue;
         };
 
-        // Constructor names and primitive literals already make the type
-        // clear at the initializer, including signed numeric literals.
         if initializer.is_some_and(|id| initializer_makes_type_obvious(body, id)) {
             continue;
         }
@@ -328,14 +236,8 @@ fn process_body(
         });
     }
 
-    // ── Parameter-name hints on calls ─────────────────────────────────────────
-    // Lambda bodies share this arena, so this one pass covers them too.
     for (expr_id, expr) in body.exprs.iter() {
         if let Expr::Call { callee, args, .. } = expr {
-            // Skip synthesized test/testset registration calls — their
-            // `name` / `body` / `collector` / `runner` arguments are codegen,
-            // not user-facing. We still recurse into their lambda arguments
-            // (the actual test bodies), which live in the same arena.
             if is_synthetic_registration(body, *callee) {
                 continue;
             }
@@ -382,7 +284,6 @@ fn process_body(
                         continue;
                     };
                     let name_str = name.as_str();
-                    // `self` is implicit.
                     if name_str == "self" {
                         continue;
                     }
@@ -407,8 +308,6 @@ fn process_body(
         }
     }
 }
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
 
 /// Returns `true` for types that would produce noisy or unhelpful hints.
 ///
@@ -580,8 +479,6 @@ fn is_assert_without_hints(
         return false;
     }
 
-    // The syntax can also name a local `assert` value or a user namespace.
-    // Only the embedded standard assertion package gets this suppression.
     let offset = callee_span.end() - TextSize::from(1);
     let Some(SymbolTarget::Item(DeclRef::Source(Definition::Function(function)))) =
         crate::resolve::symbol_at(db, file, offset)
@@ -599,8 +496,6 @@ fn parameter_definition(
     parameter: &str,
 ) -> Option<(SourceFile, TextRange)> {
     let offset = callee_span.end() - TextSize::from(1);
-    // Only a source-lane function has a parameter span to link to; a method
-    // served from a package interface (`DeclRef::External`) has no source.
     let (SymbolTarget::Item(DeclRef::Source(Definition::Function(function)))
     | SymbolTarget::Method {
         func: DeclRef::Source(function),
@@ -612,7 +507,7 @@ fn parameter_definition(
         .params
         .iter()
         .position(|param| param.name.as_str() == parameter)?;
-    let span = baml_compiler2_hir::signature::function_signature_source_map(db, function)
+    let span = baml_compiler2_hir::item_data::function_source_map(db, function)
         .param_name_spans
         .get(index)
         .copied()?;
@@ -737,8 +632,6 @@ function unresolved() -> int {
         assert!(hints.iter().all(|hint| !hint.label.contains("!error")));
     }
 
-    /// `unknown` is the top type a binding really holds, so it is shown; an
-    /// erroneous type is not.
     #[test]
     fn a_binding_of_the_top_type_shows_its_type() {
         const SOURCE: &str = r#"
@@ -773,51 +666,7 @@ function main() -> int {
     }
 
     #[test]
-    fn annotations_skip_declarative_llm_synthetic_call_hints() {
-        let mut builder = ProjectTest::builder();
-        builder.source(
-            "main.baml",
-            r##"
-function summarize(input: string) -> string {
-    client: GPT4
-    prompt: `summarize ${input}`
-}
-
-function echo(x: string) -> string {
-    x
-}
-
-function use_echo() -> string {
-    echo("hi")
-}
-"##,
-        );
-        let project = builder.build();
-
-        let hints = file_annotations(&project.db, project.files[0]);
-        let labels: Vec<_> = hints.iter().map(|hint| hint.label.as_str()).collect();
-
-        assert!(
-            labels.contains(&"x: "),
-            "expected regular function call parameter hints to remain, got {labels:?}"
-        );
-        assert!(
-            labels
-                .iter()
-                .all(|label| !matches!(*label, "client: " | "function_name: " | "args: ")),
-            "LLM synthetic call hints should be suppressed, got {labels:?}"
-        );
-    }
-
-    #[test]
     fn annotations_skip_tagged_template_synthetic_hints() {
-        // A custom `//baml:tagged_string` tag used in an expression function
-        // desugars to a closure body full of compiler-generated nodes
-        // (`__tt_parts`/`__tt_values`/`__tt_cur` accumulators and `.push(...)`
-        // calls). None of them should produce inlay hints — only the user's
-        // `let q` binding does. Marked synthetic at lowering (see
-        // `AstSourceMap::synthetic_stmts`/`synthetic_exprs`), so this holds even
-        // if those nodes later gain real spans / lose their type annotations.
         let mut builder = ProjectTest::builder();
         builder.source(
             "main.baml",
@@ -836,14 +685,11 @@ function demo(items: int[]) -> string {
         let project = builder.build();
         let hints = file_annotations(&project.db, project.files[0]);
 
-        // The synthesized `.push(...)` calls must not surface `value:`-style hints.
         assert!(
             hints.iter().all(|h| h.kind != AnnotationKind::Parameter),
             "tagged-template desugaring must not emit parameter hints, got {:?}",
             hints.iter().map(|h| h.label.as_str()).collect::<Vec<_>>()
         );
-        // The only type hint is the user's `let q: string`; the `__tt_*`
-        // accumulators must not contribute their own.
         let type_hints: Vec<_> = hints
             .iter()
             .filter(|h| h.kind == AnnotationKind::Type)
@@ -874,16 +720,10 @@ function greet(name: string, items: int[]) -> string {
         let hints = file_annotations(&project.db, project.files[0]);
         let labels: Vec<_> = hints.iter().map(|hint| hint.label.as_str()).collect();
 
-        // `${expr}` lowers to `string.from(expr)`; that synthetic wrapper call
-        // must not produce a `value:` parameter hint on every interpolation.
         assert!(
             !labels.contains(&"value: "),
             "synthesized string.from() interpolation calls should not get parameter hints, got {labels:?}"
         );
-        // The concat-scope accumulator (`let " __m3_concat" = ""`, a
-        // compiler-synthesized binding) must not produce a type hint either;
-        // real `let` bindings (`greeting`, `counted`) still do, so the
-        // suppression is targeted.
         assert!(
             labels.iter().any(|label| label.starts_with(": ")),
             "real let bindings should still get type hints, got {labels:?}"
@@ -1028,9 +868,9 @@ function later() -> string {
     #[test]
     fn redundant_hints_are_suppressed_and_useful_hints_link_to_declarations() {
         let source = r#"
-class File { name string }
-class Conversation { text string }
-class Hello { text string }
+class File { name: string }
+class Conversation { text: string }
+class Hello { text: string }
 
 function load_files() -> File[] { [File { name: "a" }] }
 function load_file() -> File { File { name: "a" } }

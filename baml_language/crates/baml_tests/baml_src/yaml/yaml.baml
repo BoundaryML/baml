@@ -5,12 +5,12 @@
 // boundaries from the stdlib contract.
 
 class YamlUser {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 class YamlWrappedName {
-    name string
+    name: string
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {

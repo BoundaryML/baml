@@ -13,7 +13,7 @@ import (
 
 	baml_sdk "baml.local/sdk/baml_sdk"
 	"baml.local/sdk/baml_sdk/baml"
-	baml_go "github.com/boundaryml/baml-go"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 func TestAFunctionFieldBamlReturned(t *testing.T) {
@@ -66,7 +66,7 @@ func TestAnOptionalFunctionField(t *testing.T) {
 func TestACsvReaderWithAGoOnSkip(t *testing.T) {
 	ctx := context.Background()
 	var skipped atomic.Int64
-	reader, err := baml_sdk.CsvReaderWith(ctx, "a,b\n1,2\n3\n4,5\n", func(_ context.Context, e baml.CsvError_9baf91a6) {
+	reader, err := baml_sdk.CsvReaderWith(ctx, "a,b\n1,2\n3\n4,5\n", func(_ context.Context, e baml.CsvError) {
 		skipped.Add(1)
 	})
 	if err != nil {

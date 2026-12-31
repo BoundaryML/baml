@@ -92,7 +92,6 @@ impl BoundarySysopHost {
         true
     }
 
-    /// Delivers a host completion for `op_id` from `baml_lib_sysop_complete`.
     pub fn complete(&self, op_id: OpId, status: u32, data: &[u8]) {
         self.active_env_ops
             .lock()
@@ -101,7 +100,6 @@ impl BoundarySysopHost {
         complete_sysop(op_id, status, data.to_vec());
     }
 
-    /// Fails any pending delegated `env` operations during `Library::stop`.
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
         let pending: Vec<OpId> = self
@@ -219,12 +217,14 @@ impl SysopHost for BoundarySysopHost {
         self.emit(SysopKind::WebSocket, verb::WS_SEND, 0, payload)
     }
 
-    fn ws_close(&self, socket: u32, code: u16, reason: &str) {
+    fn ws_close(&self, socket: u32, code: u16, reason: &str) -> bool {
         let mut payload = Vec::with_capacity(6 + reason.len());
         payload.extend_from_slice(&socket.to_le_bytes());
         payload.extend_from_slice(&code.to_le_bytes());
         payload.extend_from_slice(reason.as_bytes());
+        // An SDK does not say which codes it can send.
         let _ = self.emit(SysopKind::WebSocket, verb::WS_CLOSE, 0, payload);
+        true
     }
 
     fn ws_release(&self, socket: u32) {
@@ -246,7 +246,6 @@ mod tests {
         let sink = Arc::new(EventSink::for_test());
         let host = BoundarySysopHost::new(&sink);
 
-        // 1. Dynamic env_start emits EVENT_SYSOP(Env, ENV_GET) and tracks active op.
         assert!(host.env_start(42, "API_KEY"));
         let mut buf = [0u8; 64];
         let hdr = sink
@@ -259,11 +258,9 @@ mod tests {
         assert_eq!(&buf[..hdr.len as usize], b"API_KEY");
         assert!(host.active_env_ops.lock().unwrap().contains(&42));
 
-        // 2. Completing removes the op from active_env_ops.
         host.complete(42, SYSOP_STATUS_DATA, b"secret-123");
         assert!(!host.active_env_ops.lock().unwrap().contains(&42));
 
-        // 3. Cancelling a pending env op removes it immediately and emits ENV_CANCEL.
         assert!(host.env_start(43, "SLOW_KEY"));
         let _ = sink
             .next(&mut buf)
@@ -283,7 +280,6 @@ mod tests {
         );
         assert_eq!(cancel_hdr.reply, 43);
 
-        // 4. Shutdown drains any pending env ops and stops emitting new ones.
         assert!(host.env_start(44, "PENDING_KEY"));
         let _ = sink
             .next(&mut buf)

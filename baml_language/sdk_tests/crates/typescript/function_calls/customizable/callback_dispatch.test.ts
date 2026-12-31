@@ -1,14 +1,13 @@
-import { CancelToken } from "./baml_sdk/baml/spawn/index.js";
+import { CancelToken  } from "./baml_sdk/baml/spawn/index.js";
 /** Shared callable dispatch contracts. Names/assertions match every SDK port.
  * Use the language's supported entry/callback forms; do not require a
  * particular thread, event loop, or context carrier in these shared cases.
  */
-import "./baml_sdk/index.js";
-import { BamlAbortError } from "@boundaryml/baml-bridge";
+import { BamlAbortError  } from "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 import * as baml from "./baml_sdk/host_callable_tests/index.js";
 
-describe("callback_dispatch", () => {
+describe("callback_dispatch", async () => {
   it("callable_entry_invokes_callback", async () => {
     const calls: number[] = [];
     const callback = (value: number) => {
@@ -87,7 +86,7 @@ describe("callback_dispatch", () => {
   });
   it("cancelled_waiter_does_not_end_host_execution", async () => {
     for (const outcome of ["return", "throw"]) {
-      const ctx = CancelToken.new_sync();
+      const ctx = await CancelToken.new();
       let markEntered!: () => void;
       const entered = new Promise<void>((resolve) => { markEntered = resolve; });
       let release!: () => void;
@@ -109,9 +108,10 @@ describe("callback_dispatch", () => {
       const pending = baml.call_int_callback(
         callback, 6, { $baml: { cancel: ctx } },
       );
+      pending.catch(() => {});
       try {
         await entered;
-        ctx.cancel_sync();
+        await ctx.cancel();
         await expect(pending).rejects.toBeInstanceOf(BamlAbortError);
         expect(exits).toEqual([]);
         release();

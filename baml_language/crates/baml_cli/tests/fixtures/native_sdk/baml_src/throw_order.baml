@@ -3,11 +3,11 @@
 // order (or another union): the value the callback forwards must name the
 // member at the callback's site, not the nested function's.
 class OrdA {
-  a string
+  a: string
 }
 
 class OrdB {
-  b int
+  b: int
 }
 
 function ord_inner(k: int) -> int throws OrdB | OrdA {

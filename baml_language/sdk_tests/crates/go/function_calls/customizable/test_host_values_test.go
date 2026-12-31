@@ -7,7 +7,7 @@ import (
 
 	baml_sdk "baml.local/sdk/baml_sdk"
 	"baml.local/sdk/baml_sdk/baml"
-	baml_go "github.com/boundaryml/baml-go"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 // A host's own value (`baml.host.Value`) is registered by the bridge, held by
@@ -80,18 +80,12 @@ func Test_host_value_back_decodes_after_baml_collects_garbage(t *testing.T) {
 	}
 	for range 16 {
 		sent := baml_go.NewHostValue(&struct{ name string }{"collected"})
-		result, err := baml_go.Call(ctx, "user.host_value_tests.echo_host_value", map[string]baml_go.Input{
-			"value": baml_go.HostValueInput(sent),
-		})
+		back, err := baml_sdk.HostValueTestsEchoHostValue(ctx, sent)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := baml.SysCollectGarbage(ctx); err != nil {
 			t.Fatal(err)
-		}
-		back, err := result.HostValue()
-		if err != nil {
-			t.Fatalf("decode after a collection: %v", err)
 		}
 		if !back.Equal(sent) || back.Value() != sent.Value() {
 			t.Fatalf("got %v back, want the value sent", back.Value())

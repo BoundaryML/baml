@@ -5,7 +5,7 @@
 type RecList = int | RecList[]
 
 class Win {
-  code int
+  code: int
 }
 
 type RecResult = int | Win | RecResult[]
@@ -15,10 +15,10 @@ type MutualA = int | MutualB[]
 type MutualB = string | MutualA[]
 
 class RecHolder {
-  rec RecList
-  many RecList[]
-  named map<string, RecResult>
-  mutual MutualA?
+  rec: RecList
+  many: RecList[]
+  named: map<string, RecResult>
+  mutual: MutualA?
 }
 
 function echo_rec(xs: RecList) -> RecList {

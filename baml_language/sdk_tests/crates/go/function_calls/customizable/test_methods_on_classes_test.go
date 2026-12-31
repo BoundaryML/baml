@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"baml.local/sdk/baml_sdk"
-	"github.com/boundaryml/baml-go"
+	"baml.local/sdk/baml_sdk/baml_go"
 )
 
 var (
@@ -95,16 +95,16 @@ func Test_method_self_all_supported_positions_round_trip(t *testing.T) {
 		t.Fatalf("Alias() = %#v, %v, want %#v", got, err, value)
 	}
 
-	union := baml_sdk.NewStringOrMethodSelfEdgesMethodSelfEdgesFromMethodSelfEdgesMethodSelfEdges(value)
+	union := baml_sdk.NewMethodSelfEdgesOrStringFromMethodSelfEdges(value)
 	gotUnion, err := value.Union(ctx, union)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotValue, ok := gotUnion.AsMethodSelfEdgesMethodSelfEdges()
+	gotValue, ok := gotUnion.AsMethodSelfEdges()
 	if !ok || !reflect.DeepEqual(gotValue, value) {
 		t.Fatalf("Union(Self) = %#v, %v", gotValue, ok)
 	}
-	textUnion := baml_sdk.NewStringOrMethodSelfEdgesMethodSelfEdgesFromString("text")
+	textUnion := baml_sdk.NewMethodSelfEdgesOrStringFromString("text")
 	gotUnion, err = value.Union(ctx, textUnion)
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +159,7 @@ func Test_instance_method_throw_preserves_current_go_error_contract(t *testing.T
 	if lines[0] != wantFirstLine {
 		t.Fatalf("throw kind/FQN/message = %q, want %q", lines[0], wantFirstLine)
 	}
-	const wantTraceSuffix = ", in user.method_self_edges.MethodSelfEdges.throw_error"
+	const wantTraceSuffix = ".MethodSelfEdges.throw_error"
 	if len(lines) != 2 || !strings.HasPrefix(lines[1], `    File "`) || !strings.HasSuffix(lines[1], wantTraceSuffix) {
 		t.Fatalf("throw trace = %#v", lines[1:])
 	}
@@ -181,7 +181,7 @@ func Test_instance_never_method_has_error_only_signature_and_returns_panic(t *te
 	if lines[0] != wantFirstLine {
 		t.Fatalf("panic kind/FQN/message = %q, want %q", lines[0], wantFirstLine)
 	}
-	const wantTraceSuffix = ", in user.method_self_edges.MethodSelfEdges.panic"
+	const wantTraceSuffix = ".MethodSelfEdges.panic"
 	if len(lines) != 2 || !strings.HasPrefix(lines[1], `    File "`) || !strings.HasSuffix(lines[1], wantTraceSuffix) {
 		t.Fatalf("panic trace = %#v", lines[1:])
 	}

@@ -1,30 +1,7 @@
 // @ts-nocheck: runtime code, checked by the generator's tests; this keeps a
-// project's stricter tsconfig flags from failing on it.
-// Runtime of a BAML SDK generated with `backend = "native"`: the SDK calls a
-// BAML program compiled to a shared library (`baml pack --native --shared`)
-// through its `baml_lib_*` C functions (`_baml_ffi.ts`). This file loads the
-// library, runs calls, watches the library's wake descriptor from the event
-// loop, maps host cancellation (`AbortSignal`) and timeouts to the library,
-// and turns call statuses into the errors the default back end throws. The
-// same file for every program.
-//
-// Async calls always run on a library worker; their results come through
-// the event pump, so the event loop never runs BAML code. `_sync` calls run
-// on the calling thread.
-//
-// Deadlines (`$baml.timeoutMs`) go to the library, which ends the call where
-// its code next waits; the status says what ended the call, so code that
-// only computes past its deadline still returns its value, as today.
-//
-// JS functions passed for function-typed parameters (host functions) run on
-// this thread, in the async context of the call whose BAML code calls them,
-// through the same event pump. As today, a `_sync` call cannot take one.
-
-// It also exports, under the names the generated tree imports, what the
-// bridge runtime (`@boundaryml/baml-bridge`) gives SDKs of the default back
-// end; handle types (files, streams, media...) are placeholders that throw.
 
 import { AsyncResource } from "node:async_hooks";
+import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +19,7 @@ import {
   BamlAbortError,
   BamlInvalidArgumentError,
   decodeTyped,
+  OMITTED,
   beginArgs,
   BamlCancelledError,
   BamlError,
@@ -108,8 +86,6 @@ export interface Codecs {
   FUNCS: readonly string[];
   FUNC_ARITY: readonly number[];
   WHY: Readonly<Record<string, string>>;
-  /** FQN -> describe name of each generic function (absent in SDKs
-   * generated before generics). */
   GENERIC?: Readonly<Record<string, string>>;
   SHAPES: string;
   OK: boolean[];
@@ -121,10 +97,6 @@ let codecs: Codecs | null = null;
 export function registerCodecs(c: Codecs): void {
   codecs = c;
 }
-
-// ---------------------------------------------------------------------------
-// Names the generated tree imports
-// ---------------------------------------------------------------------------
 
 /** A runtime spelling of a statically known BAML type, as today's SDK takes
  * it: a primitive name (`"int"`), `String` / `Boolean` / `BigInt` /
@@ -140,7 +112,6 @@ export interface BamlTypeMetadata {
   other?: Record<string, string>;
 }
 
-/** A type with its metadata (today's row for `reflect.Class.new`). */
 export class BamlTypeMetadataRow {
   constructor(
     readonly ty: BamlType,
@@ -151,8 +122,6 @@ export class BamlTypeMetadataRow {
   ) {}
 }
 
-/** Checks a type token's shape (what can be told without the library: the
- * classes and enums it names are looked up when it is used). */
 function checkToken(token: unknown): void {
   if (token instanceof BamlType) return;
   if (token === String || token === Boolean || token === BigInt || token === Uint8Array) return;
@@ -178,8 +147,6 @@ function checkToken(token: unknown): void {
     if (!Array.isArray(t.tuple) || t.tuple.length === 0) unsupportedToken(token);
     t.tuple.forEach(checkToken);
   }
-  // Any other object is an enum (the generated enum object), looked up
-  // when the type is used.
 }
 
 /** A BAML type as a value, as today's SDK has it: made from a type token
@@ -194,7 +161,6 @@ export class BamlType {
     this.#token = token;
   }
 
-  /** @internal The token it stands for. */
   get _token(): unknown {
     return this.#token;
   }
@@ -235,16 +201,6 @@ function unavailableError(fqn: string, fallback?: string): NativeUnavailableErro
   );
 }
 
-/** The binding of a free function or a static method. One of three:
- * - a generic one (`generics.typeParams`): a `GenericFn`, run through
- *   `baml_lib_instantiate`;
- * - a function of another package: a `DescribedFn`, bound from the library's
- *   `describe` at its first call;
- * - a function the native library cannot run (an LLM function, a stream, a
- *   handle type), or a static method that only its class's type parameters
- *   make generic (no receiver carries them): calling it throws, with the
- *   reason.
- * An async binding returns a rejected promise, as any other failure would. */
 export function defineFunction(
   fqn: string,
   mode?: unknown,
@@ -253,9 +209,6 @@ export function defineFunction(
   generics?: GenericParams,
 ): any {
   if ((generics?.typeParams?.length ?? 0) > 0 || (generics?.classTypeParams?.length ?? 0) > 0) {
-    // A free function, or a static method: no receiver, so a static method's
-    // class parameters are inferred from its arguments or named in `$types`
-    // (else `unknown`).
     const g = new GenericFn(fqn, mode, required ?? [], optional ?? [], generics!.typeParams ?? [], generics!.classTypeParams ?? [], false);
     return g.bind(undefined);
   }
@@ -268,9 +221,6 @@ export function defineFunction(
   };
 }
 
-/** An instance method: the generated class field calls `.bind(this)` on it.
- * Its class's type arguments come from the receiver's `$types`, its own from
- * the call's `$types` option or the values, as today. */
 export function defineInstanceFunction(
   fqn: string,
   mode?: unknown,
@@ -292,10 +242,6 @@ export function defineInstanceFunction(
   return { bind: () => f };
 }
 
-/** A function of another package: the library exports it (by default
- * `baml.spawn.CancelToken`; a library packed with
- * `BAML_BOUNDARY_EXPORT_PACKAGES` exports more), bound from `describe` at
- * its first call, its arguments and result coded from `describe`. */
 class DescribedFn {
   constructor(
     readonly fqn: string,
@@ -365,9 +311,6 @@ class DescribedFn {
   }
 }
 
-/** The describe entry of a function of another package, by qualified name
- * (a method by its class, `method_of`, and its own name); undefined when
- * the library does not export it. */
 function describedEntry(st: State, fqn: string): any {
   const g = gen(st);
   const key = `described:${fqn}`;
@@ -378,8 +321,6 @@ function describedEntry(st: State, fqn: string): any {
   let e: any;
   for (const f of st.describe.functions) {
     const mo = f.method_of;
-    // A method of an interface implementation is found by its export name
-    // (`<Dog as Animal>.speak`); its class's own `speak` has the short one.
     if (mo !== null && mo !== undefined && f.interface === undefined) {
       if (st.describe.types[mo]?.qualified_name === clsQn && String(f.name).split(".").pop() === meth) {
         e = f;
@@ -394,9 +335,6 @@ function describedEntry(st: State, fqn: string): any {
   return e;
 }
 
-/** Argument bytes, each parameter by its encoder (`encs`, from its describe
- * type), with the frame of what they send (handles pinned, host functions
- * registered). */
 function encodeParams(fqn: string, params: any[], encs: readonly Enc[], kwargs: Map<string, unknown>): [Uint8Array, ArgFrame] {
   const w = new Writer(64);
   beginArgs();
@@ -410,7 +348,6 @@ function encodeParams(fqn: string, params: any[], encs: readonly Enc[], kwargs: 
       } else if (p.has_default) {
         w.u8(0);
       } else {
-        // `undefined` for a nullable parameter is `null`, as today.
         w.u8(1);
         encs[i](null, w);
       }
@@ -422,37 +359,23 @@ function encodeParams(fqn: string, params: any[], encs: readonly Enc[], kwargs: 
   return [w.bytes(), takeArgs()];
 }
 
-/** Generic-binding contract of a callable, as today's back end takes it:
- * `typeParams` are the callee's own `<...>` (the `$types` option binds
- * them), `classTypeParams` its generic class's (bound from the receiver's
- * `$types` field). */
 export interface GenericParams {
   typeParams?: readonly string[];
   classTypeParams?: readonly string[];
 }
-
-// ---------------------------------------------------------------------------
-// Generic functions: a derived function per list of type arguments
-// (`baml_lib_instantiate`), its description driving the encode and decode.
-// ---------------------------------------------------------------------------
 
 const NOT_INSTANTIABLE = 9;
 /** OR-ed into a call's target kind: its argument bytes start with an
  * options block. */
 const TARGET_OPTIONS = 0x100;
 
-/** What generic calls derive from one load of the library: a new load
- * starts afresh (derived ids belong to one library state). */
 type GenState = {
   derived: Map<string, [number | bigint, any]>;
   entries: Map<string, any>;
   hostNames: Map<unknown, string> | null;
   byQn: Map<string, any>;
-  /** Codecs built from describe types, by type. */
   encoders: Map<string, Enc>;
   decoders: Map<string, (r: Reader) => any>;
-  /** Per described function or instance (its describe entry): its
-   * parameters' encoders and its result's decoder. */
   calls: WeakMap<object, [Enc[], (r: Reader) => any]>;
 };
 const genStates: WeakMap<State, GenState> = new WeakMap();
@@ -467,7 +390,6 @@ function gen(st: State): GenState {
   return g;
 }
 
-/** Host class or enum -> describe name. */
 function hostNames(st: State): Map<unknown, string> {
   const g = gen(st);
   if (g.hostNames === null) {
@@ -480,7 +402,6 @@ function hostNames(st: State): Map<unknown, string> {
   return g.hostNames;
 }
 
-/** A stable key of a describe type (equality of two types). */
 function tkey(t: any): string {
   if (t === null || typeof t !== "object") return JSON.stringify(t);
   if (Array.isArray(t)) return `[${t.map(tkey).join(",")}]`;
@@ -499,8 +420,6 @@ function unsupportedToken(token: unknown): never {
 
 const PRIMITIVE_TOKENS = new Set(["int", "float", "string", "bool", "null", "bytes", "bigint"]);
 
-/** A type token (`'int'`, `{ list: T }`, a generated class...) as a
- * describe type, as `baml_lib_instantiate` takes type arguments. */
 function descOfToken(st: State, token: any): any {
   if (token instanceof BamlType) return descOfToken(st, token._token);
   if (token === String) return { kind: "string" };
@@ -546,8 +465,6 @@ function namedDesc(st: State, host: unknown, args: readonly unknown[]): any {
   return node;
 }
 
-/** A describe type as today's type token (a generic instance's `$types`);
- * undefined when it has none. */
 function tokenOfDesc(st: State, t: any): any {
   switch (t?.kind) {
     case "int":
@@ -591,8 +508,6 @@ function tokenOfDesc(st: State, t: any): any {
   return undefined;
 }
 
-/** The join of describe types a position showed: one type, or a flat union
- * of the distinct ones in order (null when there are none). */
 function join(types: any[]): any {
   const out: any[] = [];
   const keys = new Set<string>();
@@ -614,8 +529,6 @@ function join(types: any[]): any {
 
 const TWO63 = 9223372036854775808;
 
-/** The generated class of an instance (through its prototype chain) and
- * its describe name, or undefined. */
 function classOfValue(st: State, v: object): [any, string] | undefined {
   const names = hostNames(st);
   for (let p = Object.getPrototypeOf(v); p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
@@ -626,9 +539,6 @@ function classOfValue(st: State, v: object): [any, string] | undefined {
   return undefined;
 }
 
-/** The type a host value has, as a describe type (for inference); null
- * when the value says nothing (an empty container, an object the library
- * lists no class for). */
 function descOfValue(st: State, v: any): any {
   if (v === null || v === undefined) return { kind: "null" };
   switch (typeof v) {
@@ -659,7 +569,6 @@ function descOfValue(st: State, v: any): any {
   }
   const found = classOfValue(st, v);
   if (found === undefined) {
-    // As today: a host object with no BAML form is refused before the call.
     if (v instanceof HostValue || owners.has(v)) return null;
     throw new NoBamlType(Object.getPrototypeOf(v)?.constructor?.name || "Object");
   }
@@ -668,8 +577,6 @@ function descOfValue(st: State, v: any): any {
   const node: any = { kind: entry?.kind === "enum" ? "enum" : "class", qualified_name: qn };
   const n = entry?.type_params ?? 0;
   if (n > 0) {
-    // Its type arguments from `$types` when it carries them all, else from
-    // its fields, as today's engine reads them.
     const names: readonly string[] | undefined = ctor.$generic;
     const tys = receiverTypes(v);
     if (names !== undefined && tys !== undefined && names.every((x) => tys[x] !== undefined)) {
@@ -689,16 +596,12 @@ function descOfValue(st: State, v: any): any {
   return node;
 }
 
-/** A value inference cannot type: an object with no BAML form. */
 class NoBamlType extends TypeError {}
 
 function isParam(t: any): boolean {
   return t?.kind === "erased" && t.type_param !== undefined;
 }
 
-/** Records, per type parameter `tmpl` mentions, the type the host value `v`
- * shows there and whether the position is invariant (inside a container or
- * a class argument). */
 function infer(st: State, tmpl: any, v: any, obs: [any, boolean][][], invariant: boolean): void {
   const k = tmpl?.kind;
   if (isParam(tmpl)) {
@@ -708,8 +611,6 @@ function infer(st: State, tmpl: any, v: any, obs: [any, boolean][][], invariant:
   }
   if (k === "optional") {
     if (v === null || v === undefined) {
-      // A null under `T | ... | null`: the parameters only that union names
-      // bind `never` unless something else binds them.
       const inner = tmpl.of;
       for (const m of inner.kind === "union" ? inner.members : [inner]) {
         if (isParam(m) && m.type_param < obs.length) obs[m.type_param].push([{ kind: "never" }, false]);
@@ -733,7 +634,6 @@ function infer(st: State, tmpl: any, v: any, obs: [any, boolean][][], invariant:
     });
   } else if (k === "union") {
     const params = tmpl.members.filter(isParam);
-    // With two parameters in one union a value cannot say which it is.
     if (params.length === 1) {
       const got = descOfValue(st, v);
       const concrete = new Set(tmpl.members.filter((m: any) => !isParam(m)).map(tkey));
@@ -748,7 +648,6 @@ function infer(st: State, tmpl: any, v: any, obs: [any, boolean][][], invariant:
   }
 }
 
-/** `t` (a describe type) seen where `tmpl` stands. */
 function record(tmpl: any, t: any, obs: [any, boolean][][], invariant: boolean): void {
   if (isParam(tmpl)) {
     if (tmpl.type_param < obs.length) obs[tmpl.type_param].push([t, invariant]);
@@ -765,9 +664,6 @@ function record(tmpl: any, t: any, obs: [any, boolean][][], invariant: boolean):
   }
 }
 
-/** One type parameter's binding from its observations: the invariant ones
- * must agree and take every covariant one; covariant ones alone join.
- * `conflict(detail)` throws when they cannot be reconciled. */
 function resolveObs(o: [any, boolean][], conflict: ((detail: string) => never) | null): any {
   const inv: any[] = [];
   for (const [t, invariant] of o) if (invariant && !inv.some((x) => tkey(x) === tkey(t))) inv.push(t);
@@ -851,8 +747,6 @@ function normalizeDescType(t: any): any {
   return t;
 }
 
-/** `t` with each type parameter `i` replaced by `args[i]` (a class's fields
- * over its parameters), normalized to match the library's substituted wire layout. */
 function subst(t: any, args: readonly any[]): any {
   if (Array.isArray(t)) return t.map((x) => subst(x, args));
   if (t === null || typeof t !== "object") return t;
@@ -862,15 +756,6 @@ function subst(t: any, args: readonly any[]): any {
   return normalizeDescType(out);
 }
 
-// ---------------------------------------------------------------------------
-// Codecs of describe types (a generic function's instance, a function of
-// another package): built once per library state from the generated codecs
-// (a class the SDK has keeps its own encoder and decoder) and small
-// combinators, cached by type and per call.
-// ---------------------------------------------------------------------------
-
-/** The parameters' encoders and the result's decoder of a describe entry
- * (a function of another package, or a generic function's instance). */
 function callCodecs(st: State, entry: any): [Enc[], (r: Reader) => any] {
   const g = gen(st);
   let hit = g.calls.get(entry);
@@ -900,13 +785,11 @@ const PRIMITIVE_DECODERS: Record<string, (r: Reader) => any> = {
   never: d_null,
 };
 
-/** The encoder of describe type `t` (typed form). */
 function encOf(st: State, t: any): Enc {
   const cache = gen(st).encoders;
   const key = JSON.stringify(t);
   let e = cache.get(key);
   if (e === undefined) {
-    // A class may name itself: the entry exists before its fields are built.
     let real: Enc | null = null;
     cache.set(key, (v, w) => real!(v, w));
     real = buildEnc(st, t);
@@ -916,7 +799,6 @@ function encOf(st: State, t: any): Enc {
   return e;
 }
 
-/** The decoder of describe type `t` (typed form). */
 function decOf(st: State, t: any): (r: Reader) => any {
   const cache = gen(st).decoders;
   const key = JSON.stringify(t);
@@ -992,7 +874,6 @@ function buildEnc(st: State, t: any): Enc {
     case "map": {
       const ke = encOf(st, t.key);
       const ve = encOf(st, t.value);
-      // Object keys are strings; an int-keyed map converts back.
       const numeric = t.key.kind === "int" || t.key.kind === "float";
       return (v, w) => {
         const proto = v !== null && typeof v === "object" ? Object.getPrototypeOf(v) : undefined;
@@ -1033,8 +914,6 @@ function buildEnc(st: State, t: any): Enc {
       const entry = registry.types[t.id];
       const host = entry === undefined ? undefined : hostType(entry.qualified_name);
       if (!t.args || t.args.length === 0) {
-        // The SDK's own encoder of the class when it has one (it takes an
-        // instance, with its method fields, or a plain object).
         const c = host === undefined ? undefined : registry.sdClass.get(host);
         if (c !== undefined) return c[1];
         return (v, w) => encodeTyped(t, v, w);
@@ -1071,15 +950,9 @@ function buildEnc(st: State, t: any): Enc {
     const spec = describedFnSpec(st, t);
     if (spec !== null) return (v, w) => encFn(v, w, spec);
   }
-  // Leaves the SDK has no generated codec for here (a literal, an enum by
-  // its describe variants, a handle, a host value, `unknown`).
   return (v, w) => encodeTyped(t, v, w);
 }
 
-/** The function type `t` of a generic function's derived description (a
- * host function or a function value in its arguments, a function value in
- * its result), as a FnSpec: arguments and results self-describing, bound
- * to `t` for what the library sends. Null when `t` has no parts. */
 function describedFnSpec(st: State, t: any): FnSpec | null {
   const full = t.params !== undefined ? t : t.signature ? { kind: "function", ...t.signature } : null;
   if (full === null) return null;
@@ -1147,8 +1020,6 @@ function buildDec(st: State, t: any): (r: Reader) => any {
     }
     case "class": {
       if (!t.args || t.args.length === 0) {
-        // An opaque class the SDK's codecs never reached (a `CancelToken`
-        // of a function bound from describe): its handle, as its class.
         const e = registry.types[t.id];
         if (e?.kind === "opaque" && !registry.handleClass.has(t.id)) {
           return (r) => {
@@ -1171,8 +1042,6 @@ function buildDec(st: State, t: any): (r: Reader) => any {
         const cls = registry.bad.has(qn) ? undefined : hostType(qn);
         if (typeof cls !== "function") return new NativeObject(fqnOf(qn), values);
         if (!registry.classQn.has(cls)) registry.classQn.set(cls, qn);
-        // `new`, as the generated decoders build instances: a class's
-        // instance methods are fields its constructor binds.
         const o = new cls({});
         for (const k of Object.keys(values)) setKey(o, k, values[k]);
         const names: readonly string[] | undefined = cls.$generic;
@@ -1192,8 +1061,6 @@ function buildDec(st: State, t: any): (r: Reader) => any {
   return (r) => decodeTyped(t, r);
 }
 
-/** A describe type with classes and enums by qualified name (ids and
- * display names dropped), for comparing types. */
 function normT(t: any): any {
   if (Array.isArray(t)) return t.map(normT);
   if (t === null || typeof t !== "object") return t;
@@ -1203,8 +1070,6 @@ function normT(t: any): any {
   return out;
 }
 
-/** The member index of a union that an instance of a generic class is, or
- * -1 (anything else crosses self-describing). */
 function genericMember(st: State, members: any[], v: any): number {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return -1;
   let got: any;
@@ -1223,8 +1088,6 @@ function genericMember(st: State, members: any[], v: any): number {
   return same.length === 1 ? same[0] : -1;
 }
 
-/** The derived function of generic function `fid` for `targs` (describe
- * types): its id and description, cached on the library state. */
 function instantiate(st: State, fid: number, targs: any[]): [number | bigint, any] {
   const g = gen(st);
   const raw = JSON.stringify(targs);
@@ -1263,8 +1126,6 @@ function instantiate(st: State, fid: number, targs: any[]): [number | bigint, an
   return res;
 }
 
-/** The generic function's describe entry: a free function by name, a
- * method by its class (`method_of`) and its own name. */
 function genericEntry(st: State, dname: string): any {
   const g = gen(st);
   let e = g.entries.get(dname);
@@ -1274,8 +1135,6 @@ function genericEntry(st: State, dname: string): any {
   const meth = dname.slice(dot + 1);
   for (const f of st.describe.functions) {
     const mo = f.method_of;
-    // A method of an interface implementation is found by its export name
-    // (`<Dog as Animal>.speak`); its class's own `speak` has the short one.
     if (mo !== null && mo !== undefined && f.interface === undefined) {
       if (st.describe.types[mo]?.qualified_name === clsQn && String(f.name).split(".").pop() === meth) {
         e = f;
@@ -1292,8 +1151,6 @@ function genericEntry(st: State, dname: string): any {
   return e;
 }
 
-/** The `$types` field of a generic receiver (its class's type arguments by
- * name), or undefined when it carries none. */
 function receiverTypes(self: unknown): Record<string, unknown> | undefined {
   if (self !== null && typeof self === "object") {
     const t = (self as { $types?: unknown }).$types;
@@ -1302,8 +1159,6 @@ function receiverTypes(self: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
-/** The caller's `$types` option on the callee's own parameters, in
- * declaration order; today's checks and messages. */
 function resolveTypesOption(typesOpt: unknown, typeParams: readonly string[]): [string, unknown][] {
   if (typeParams.length === 0) {
     if (typesOpt !== undefined && typesOpt !== null) {
@@ -1330,9 +1185,6 @@ function resolveTypesOption(typesOpt: unknown, typeParams: readonly string[]): [
   return typeParams.filter((n) => obj[n] !== undefined).map((n) => [n, obj[n]]);
 }
 
-/** One generic function or method: each call binds its type arguments
- * (given, from the receiver, or inferred from the values), derives the
- * function for them once per library state, and calls it. */
 class GenericFn {
   readonly name: string;
   constructor(
@@ -1378,7 +1230,6 @@ class GenericFn {
         if (token !== undefined) bound[i] = descOfToken(st, token);
       }
     }
-    // A static method also takes its class's parameters by name.
     const nameable = this.instance ? this.typeParams : [...this.classTypeParams, ...this.typeParams];
     const given = resolveTypesOption(typesOpt, nameable);
     if (given.length > 0 && this.instance && this.classTypeParams.length > 0 && recv === undefined) {
@@ -1403,11 +1254,8 @@ class GenericFn {
     const conflict = (detail: string): never => {
       throw new TypeError(`\`${this.name}\` was called with arguments whose types can't be reconciled. ${detail}`);
     };
-    // A given type argument wins; a value that does not fit it is refused
-    // when it is encoded.
     for (let i = 0; i < names.length; i++) if (bound[i] === null) bound[i] = resolveObs(obs[i], conflict);
     for (let i = 0; i < ncls; i++) {
-      // A static method does not use its class's parameters.
       if (bound[i] === null && !this.instance) bound[i] = { kind: "unknown" };
     }
     const missing = bound.findIndex((t) => t === null);
@@ -1461,20 +1309,208 @@ class Placeholder {
   }
 }
 
-/** Media values need handles, which the native library does not have yet. */
-class MediaPlaceholder extends Placeholder {
-  static fromUrl(..._args: unknown[]): never {
-    return unavailable(`${this.name}.fromUrl`);
+function mediaMimeFor(source: string, fallback: string): string {
+  let p = source;
+  if (source.includes("://")) {
+    const q = p.indexOf("?");
+    if (q >= 0) p = p.slice(0, q);
+    const f = p.indexOf("#");
+    if (f >= 0) p = p.slice(0, f);
   }
-  static fromBase64(..._args: unknown[]): never {
-    return unavailable(`${this.name}.fromBase64`);
-  }
-  static fromFile(..._args: unknown[]): never {
-    return unavailable(`${this.name}.fromFile`);
+  const dot = p.lastIndexOf(".");
+  const ext = dot >= 0 ? p.slice(dot + 1) : "";
+  if (ext.includes("/") || ext.includes("\\")) return fallback;
+  const audio = fallback.startsWith("audio/");
+  switch (ext.toLowerCase()) {
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "png":
+      return "image/png";
+    case "webp":
+      return "image/webp";
+    case "gif":
+      return "image/gif";
+    case "svg":
+      return "image/svg+xml";
+    case "wav":
+      return "audio/wav";
+    case "mp3":
+      return "audio/mpeg";
+    case "flac":
+      return "audio/flac";
+    case "ogg":
+      return "audio/ogg";
+    case "webm":
+      return audio ? "audio/webm" : "video/webm";
+    case "mov":
+      return "video/quicktime";
+    case "mp4":
+      return audio ? "audio/mp4" : "video/mp4";
+    case "avi":
+      return "video/x-msvideo";
+    case "mkv":
+      return audio ? "audio/x-matroska" : "video/x-matroska";
+    case "pdf":
+      return "application/pdf";
+    default:
+      return fallback;
   }
 }
 
-/** Passed by the runtime to build an object that owns a handle. */
+function mediaFileName(filePath: string): string | null {
+  let trimmed = filePath;
+  while (trimmed.length > 1 && (trimmed.endsWith("/") || trimmed.endsWith("\\"))) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  const base = path.basename(trimmed);
+  if (base === "" || base === "/" || base === "..") return null;
+  return base;
+}
+
+class BamlMedia {
+  static _defaultMime = "application/octet-stream";
+  static _defaultUrlMime: string | null = null;
+  _url: string | null;
+  _bytes: Uint8Array | null;
+  _base64: string | null;
+  _mime_type: string | null;
+  _name: string | null;
+
+  constructor() {
+    throw new TypeError(
+      `${new.target.name} cannot be constructed directly; use fromUrl, fromBase64, fromBytes, or fromFile`,
+    );
+  }
+
+  static _make<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    fields: {
+      url?: string | null;
+      bytes?: Uint8Array | null;
+      base64?: string | null;
+      mimeType?: string | null;
+      name?: string | null;
+    },
+  ): T {
+    const obj = Object.create(this.prototype) as T;
+    obj._url = fields.url ?? null;
+    obj._bytes = fields.bytes ?? null;
+    obj._base64 = fields.base64 ?? null;
+    obj._mime_type = fields.mimeType ?? null;
+    obj._name = fields.name ?? null;
+    return obj;
+  }
+
+  static fromUrl<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    url: string,
+    mimeType?: string | null,
+  ): T {
+    return this._make({
+      url,
+      mimeType: mimeType !== undefined ? mimeType : this._defaultUrlMime,
+    });
+  }
+
+  static fromBase64<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    base64: string,
+    mimeType?: string | null,
+  ): T {
+    return this._make({ base64, mimeType: mimeType ?? null });
+  }
+
+  static fromBytes<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    bytes: Uint8Array,
+    mimeType?: string | null,
+  ): T {
+    return this._make({ bytes: new Uint8Array(bytes), mimeType: mimeType ?? null });
+  }
+
+  static fromFile<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    filePath: string,
+    mimeType?: string | null,
+  ): T {
+    const raw = fs.readFileSync(filePath);
+    const base = mediaFileName(filePath);
+    const inferred =
+      mimeType !== undefined && mimeType !== null
+        ? mimeType
+        : mediaMimeFor(base ?? "", this._defaultMime);
+    return this._make({
+      bytes: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+      mimeType: inferred,
+      name: base,
+    });
+  }
+
+  static fromFileContent<T extends BamlMedia>(
+    this: (new () => T) & typeof BamlMedia,
+    filePath: string,
+    base64: string,
+    mimeType?: string | null,
+  ): T {
+    const base = mediaFileName(filePath);
+    const inferred =
+      mimeType !== undefined && mimeType !== null
+        ? mimeType
+        : mediaMimeFor(base ?? "", this._defaultMime);
+    return this._make({ base64, mimeType: inferred, name: base });
+  }
+
+  url(): string | null {
+    return this._url;
+  }
+
+  mimeType(): string | null {
+    return this._mime_type;
+  }
+
+  name(): string | null {
+    return this._name;
+  }
+
+  effectiveMimeType(): string {
+    if (this._mime_type !== null) return this._mime_type;
+    const ctor = this.constructor as typeof BamlMedia;
+    return mediaMimeFor(this._url ?? this._name ?? "", ctor._defaultMime);
+  }
+
+  bytes(): Uint8Array {
+    if (this._bytes !== null) return new Uint8Array(this._bytes);
+    if (this._base64 !== null) return new Uint8Array(Buffer.from(this._base64, "base64"));
+    throw new Error("media holds no local bytes or base64 content");
+  }
+
+  base64(): string {
+    if (this._base64 !== null) return this._base64;
+    if (this._bytes !== null) return Buffer.from(this._bytes).toString("base64");
+    throw new Error("media holds no local bytes or base64 content");
+  }
+
+  isUrl(): boolean {
+    return this._url !== null;
+  }
+
+  isBase64(): boolean {
+    return this._url === null && (this._base64 !== null || this._bytes !== null);
+  }
+
+  asUrl(): string | null {
+    return this._url;
+  }
+
+  asBase64(): [string, string | null] | null {
+    if (this._url !== null) return null;
+    if (this._base64 !== null) return [this._base64, this._mime_type];
+    if (this._bytes !== null) return [Buffer.from(this._bytes).toString("base64"), this._mime_type];
+    return null;
+  }
+}
+
 const HANDLE = Symbol("baml.handle");
 
 /** The base of an opaque class (files, sockets, cancel tokens...): its
@@ -1487,15 +1523,23 @@ export class BamlReference {
 }
 
 // Classes, not values: the generated tree uses these names as types too.
-export class BamlImage extends MediaPlaceholder {}
-export class BamlAudio extends MediaPlaceholder {}
-export class BamlPdf extends MediaPlaceholder {}
-export class BamlVideo extends MediaPlaceholder {}
+export class BamlImage extends BamlMedia {
+  static override _defaultMime = "image/png";
+}
+export class BamlAudio extends BamlMedia {
+  static override _defaultMime = "audio/mpeg";
+}
+export class BamlPdf extends BamlMedia {
+  static override _defaultMime = "application/pdf";
+  static override _defaultUrlMime: string | null = "application/pdf";
+}
+export class BamlVideo extends BamlMedia {
+  static override _defaultMime = "video/mp4";
+}
 export class BamlPrompt extends Placeholder {}
 export class BamlStream<_N = unknown, _Y = unknown, _F = unknown> extends Placeholder {}
 export class BamlFunctionSpec<_O = unknown> extends Placeholder {}
 export class BamlTypeMap extends Placeholder {}
-/** `reflect.Type.of(token)`, as today's runtime member. */
 export const reflectType = Object.freeze({
   of(token: BamlType | BamlTypeToken): BamlType {
     return BamlType.from(token);
@@ -1504,7 +1548,6 @@ export const reflectType = Object.freeze({
 export class TraceUsageError extends Error {}
 export const registerCapture = (..._args: unknown[]): void => undefined;
 export const captureFor = (..._args: unknown[]): undefined => undefined;
-/** Tracing is not wired to the native library: returns the body as is. */
 export function _instrument(a: unknown, b?: unknown): any {
   return typeof a === "function" ? a : b;
 }
@@ -1515,10 +1558,6 @@ export const _withExecutionContext = (): never => unavailable("execution context
 export const _currentCancelToken = (): null => null;
 export const _invoke = (): never => unavailable("experimental.invoke");
 export const _invokeSync = (): never => unavailable("experimental.invoke_sync");
-
-// ---------------------------------------------------------------------------
-// The library
-// ---------------------------------------------------------------------------
 
 const RETURNED = 0;
 const THREW = 1;
@@ -1643,11 +1682,8 @@ const REPLY_HOST_ERROR = 2;
 /** A panic of the host's own (a BAML panic a nested call raised, or a
  * contract violation the SDK found): one self-describing value. */
 const REPLY_PANIC = 3;
-/** Today's message for a JS function passed to a sync call. */
 const SYNC_CALLBACK =
   "host callables are only supported on the async call path; use the async API instead of synchronously invoking a function that takes a callback";
-/** Today's message for a sync call whose BAML code reaches a JS function an
- * earlier async call passed (kept in a closure, for example). */
 const SYNC_RETAINED_CALLBACK =
   "host callables are only supported on the async call path; use the async API instead of synchronously invoking a returned closure that retains a host callback";
 /** The byte format this runtime reads (`"format"` in describe). */
@@ -1662,25 +1698,14 @@ type Pending = {
   reject: (e: unknown) => void;
 };
 
-/** An async call in flight: who waits, where its host calls run (the async
- * context of the call: `AsyncLocalStorage` stores, as today), and what its
- * argument bytes sent (handles stay pinned until it ends: the library reads
- * an async call's arguments on a worker, after `baml_lib_call` returned). */
 type Running = {
   waiter: Pending | null;
-  /** Reads a result (a late one too: a call given up still releases the
-   * handles its result brings). */
   decode: (r: Reader) => unknown;
-  /** The call's declared throws type (a late thrown value may name its
-   * union member). */
   throwsType: any;
   resource: AsyncResource;
   frame: ArgFrame;
 };
 
-/** A JS function passed for a function-typed parameter: what the library
- * calls it by (its id), its function type, and the async context of the call
- * that passed it (where it runs once that call has returned). */
 type HostFn = {
   fn: (...args: unknown[]) => unknown;
   spec: FnSpec;
@@ -1688,7 +1713,6 @@ type HostFn = {
   name: string;
 };
 
-/** Throws on an option key the function does not declare. */
 export function checkOptions(opts: object, keys: readonly string[], fqn: string): void {
   if (typeof opts !== "object" || Array.isArray(opts)) {
     throw new TypeError(`${fqn}: options must be an object`);
@@ -1707,16 +1731,10 @@ export function checkOptions(opts: object, keys: readonly string[], fqn: string)
 export interface Controls {
   readonly timeoutMs: number | null;
   readonly signal: AbortSignal | null;
-  /** `$baml.cancel`: a `baml.spawn.CancelToken` the library returned (sent
-   * as the call's options block), or null. */
   readonly cancel?: object | null;
-  /** When the options were read (`performance.now()`): as today, a call's
-   * deadline counts from there, the argument encode included. */
   readonly started: number;
 }
 
-/** What is left of a call's deadline, in whole milliseconds: null when it
- * has none, 0 when it has passed. */
 function remaining(ctl: Controls | null): number | null {
   if (ctl === null || ctl.timeoutMs === null) return null;
   if (ctl.timeoutMs === 0) return 0;
@@ -1726,10 +1744,6 @@ function remaining(ctl: Controls | null): number | null {
 /** `AbortSignal`'s own `aborted` getter: a subclass cannot run code here. */
 const ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
 
-/** Checks a call's options object and reads its `$baml` controls once. Runs
- * before the arguments are encoded. */
-/** The key `upcast` looks a view up by: the interface token's FQN, then its
- * arguments as BAML writes them (`"user.Into string"`). */
 export function viewKey(iface: unknown, args: readonly string[]): string {
   const fqn = iface !== null && typeof iface === "object" ? (iface as { __baml_interface_fqn__?: unknown }).__baml_interface_fqn__ : undefined;
   if (typeof fqn !== "string") {
@@ -1741,7 +1755,6 @@ export function viewKey(iface: unknown, args: readonly string[]): string {
   return [fqn, ...args].join(" ");
 }
 
-/** `upcast` to an interface the class does not implement. */
 export function notImplemented(self: object, iface: { readonly __baml_interface_fqn__: string }, args: readonly string[], offered: readonly string[]): never {
   const show = (key: string): string => {
     const [fqn, ...a] = key.split(" ");
@@ -1753,7 +1766,6 @@ export function notImplemented(self: object, iface: { readonly __baml_interface_
 
 export function controls(opts: unknown, keys: readonly string[], fqn: string): Controls | null {
   if (opts === undefined) return null;
-  // `null` is not an options object, as today.
   if (opts === null) throw new TypeError(`${fqn}: options must be an object`);
   checkOptions(opts as object, keys, fqn);
   const b = own(opts, "$baml");
@@ -1762,7 +1774,6 @@ export function controls(opts: unknown, keys: readonly string[], fqn: string): C
   for (const k of Object.keys(b)) {
     if (!CONTROLS.has(k)) throw new TypeError(`unknown $baml control \`${k}\``);
   }
-  // Each control is read exactly once.
   const cancel = own(b, "cancel");
   const trace = own(b, "trace");
   const signal = own(b, "signal");
@@ -1797,10 +1808,8 @@ export class State {
   readonly path: string;
   readonly describe: any;
   readonly fids: number[] = [];
-  /** An exported function's declared throws type, by function id. */
   readonly throwsByFid: Map<number, any> = new Map();
   readonly why: string[] = [];
-  /** Describe name of a class or enum whose shape differs -> what differs. */
   readonly bad: Map<string, string> = new Map();
   broken: string | null = null;
   private out = Buffer.alloc(OUT_CAP);
@@ -1808,9 +1817,7 @@ export class State {
   private res = Buffer.alloc(40);
   private ev = Buffer.alloc(40);
   private evbuf = Buffer.alloc(OUT_CAP);
-  /** Async calls in flight, by call id. */
   private readonly running = new Map<number, Running>();
-  /** Host functions by id (ids are never reused). */
   readonly hostFns: Map<number, HostFn> = new Map();
   /** Host value token -> [the JS value, sends not yet dropped]. */
   readonly hostValues: Map<bigint, [unknown, number]> = new Map();
@@ -1875,15 +1882,6 @@ export class State {
     if (process.versions.bun === undefined) this.watch();
   }
 
-  // -- binding the generated codecs to this build of the library -------------
-
-  /** A class, enum or function whose shape differs from the SDK's (a library
-   * packed from another version of the program) is not used: the functions
-   * that reach it throw, with what differs; the rest of the library works. */
-  /** A class is bad when anything its fields reach is bad: an unchanged
-   * class around a changed one would otherwise be read with the SDK's layout
-   * of the inner one (thrown values, values through `unknown`). Then every
-   * typed codec of a bad type is unregistered, so its values go by name. */
   private closeBad(): void {
     const types: any[] = this.describe.types;
     const reach = (t: any, out: Set<string>): void => {
@@ -1990,7 +1988,9 @@ export class State {
     // library exports: union members are in the order the library indexes
     // them there (keys sort them, so two function types that differ only in
     // member order share a key).
+    this.fnSpecsByKey = new Map<string, FnSpec>();
     for (const spec of fnSpecs) {
+      if (!this.fnSpecsByKey.has(spec.key)) this.fnSpecsByKey.set(spec.key, spec);
       spec.described = null;
       for (const [name, pos] of spec.sites) {
         const f = funcs.get(name);
@@ -2016,13 +2016,20 @@ export class State {
           return;
         }
         const n = node as any;
-        if (n.kind === "function" && n.signature !== null && typeof n.signature === "object") {
-          const full = { kind: "function", ...n.signature };
-          const key = this.ckey(full);
-          const specs = unbound.get(key);
-          if (specs !== undefined) {
-            for (const spec of specs) spec.described = full;
-            unbound.delete(key);
+        if (n.kind === "function") {
+          const full =
+            n.signature !== null && typeof n.signature === "object"
+              ? { kind: "function", ...n.signature }
+              : n.params !== undefined
+                ? n
+                : null;
+          if (full !== null) {
+            const key = this.ckey(full);
+            const specs = unbound.get(key);
+            if (specs !== undefined) {
+              for (const spec of specs) spec.described = full;
+              unbound.delete(key);
+            }
           }
         }
         for (const v of Object.values(n)) scan(v);
@@ -2065,17 +2072,11 @@ export class State {
         this.why[i] = STALE + why;
       }
     }
-    // Published last: a function is usable once every table is bound.
     this.fids.forEach((fid, i) => {
       c.OK[i] = fid >= 0;
     });
   }
 
-  /** The type id of class `qn` when the library lists it with the SDK's
-   * shape; null when it is not listed, or differs (recorded in `bad`).
-   * For concrete generic instances (`argKeys` and `fieldKeys` provided),
-   * also validates substituted field types against the library's generic
-   * class definition before publishing `OK`. */
   checkClass(
     byName: Map<string, any>,
     qn: string,
@@ -2175,8 +2176,6 @@ export class State {
       case "never":
         return "null";
       case "function": {
-        // A function type in full; inside another value, the parts are
-        // under `signature`.
         const f = t.params !== undefined ? t : t.signature;
         if (f !== undefined && f !== null && f.params !== undefined) {
           return `fn(${f.params.map((x: any) => this.ckey(x, typeParams)).join(",")})->${this.ckey(f.returns, typeParams)}!${this.ckey(f.throws, typeParams)}`;
@@ -2186,8 +2185,6 @@ export class State {
     }
     return k;
   }
-
-  // -- calls -------------------------------------------------------------------
 
   unavailable(fi: number, fqn: string): never {
     throw new NativeUnavailableError(`\`${fqn}\` is not available on the native back end: ${this.why[fi]}`);
@@ -2206,9 +2203,6 @@ export class State {
    * overwrite the bytes being decoded. */
   decoding = 0;
 
-  /** Runs a call on this thread. The result is read straight from the shared
-   * output buffer: the generated code decodes it before any other call (no
-   * user code runs in between). */
   callSync(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Reader {
     const frame = takeArgs();
     let fid: number;
@@ -2236,8 +2230,6 @@ export class State {
     if (ref === undefined) {
       throw new TypeError("$baml.cancel: a CancelToken crosses as a handle: only a token the library returned can be sent");
     }
-    // Pinned with this call's own frame (the frame being encoded, if any,
-    // belongs to an outer call).
     if (ref.closed) throw new TypeError("$baml.cancel: this CancelToken was released: its handle is gone");
     if (ref.st !== state) throw new TypeError("$baml.cancel: this CancelToken belongs to another load of the library");
     ref.pins += 1;
@@ -2261,8 +2253,6 @@ export class State {
     fqn: string,
     throwsType: any = null,
   ): Reader {
-    // As today: a JS function cannot be passed to a sync call (Node cannot
-    // run it while the call blocks the event loop). Refused before the call.
     if (frame.hostFns.length > 0) {
       this.abortFrame(frame);
       throw new Error(SYNC_CALLBACK);
@@ -2273,7 +2263,6 @@ export class State {
         "synchronous calls cannot run while JavaScript sysop handlers are registered (the blocked event loop cannot dispatch them); use the async function or a static env override map",
       );
     }
-    // Aborted while the arguments were encoded (a getter can abort).
     if (ctl !== null && ctl.signal !== null && ABORTED.call(ctl.signal)) {
       this.abortFrame(frame);
       throw abortError(fqn, "aborted before the call started");
@@ -2361,8 +2350,6 @@ export class State {
     return new Reader(data!);
   }
 
-  /** Every async call runs on a library worker and its result comes through
-   * the event pump, so the event loop never runs BAML code. */
   async callAsync<T>(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string, decode: (r: Reader) => T): Promise<T> {
     const frame = takeArgs();
     let fid: number;
@@ -2398,7 +2385,6 @@ export class State {
       throw timeoutError(fqn, 0);
     }
     if (signal !== null && ABORTED.call(signal)) {
-      // Aborted while the arguments were encoded (a getter can abort).
       this.abortFrame(frame);
       throw abortError(fqn, "aborted before the call started");
     }
@@ -2426,8 +2412,6 @@ export class State {
       // A handle named in bytes the library accepted stays valid until it
       // has read them (library guarantee): the arguments' pins go now.
       this.endFrame(frame);
-      // Host functions these arguments registered run in this call's async
-      // context once it has returned (a task it started calls back).
       const resource = new AsyncResource("BamlCall");
       for (const id of frame.hostFns) {
         const h = this.hostFns.get(id);
@@ -2438,8 +2422,6 @@ export class State {
       this.running.set(cid, { waiter: { resolve, reject }, decode, throwsType, resource, frame });
       this.watch();
       if (signal !== null) {
-        // Host cancellation: ask the library to stop the call where it next
-        // waits. Its late event finds no waiter and is dropped.
         onAbort = () => {
           if (this.abandon(cid)) reject(abortError(fqn, "aborted"));
         };
@@ -2456,9 +2438,6 @@ export class State {
     }
   }
 
-  /** Gives up waiting for an async call (an abort): the library is asked to
-   * stop it where it next waits; its end, when it arrives, only unpins what
-   * its arguments sent. False when the call already ended. */
   private abandon(cid: number): boolean {
     const r = this.running.get(cid);
     if (r === undefined || r.waiter === null) return false;
@@ -2468,11 +2447,6 @@ export class State {
     return true;
   }
 
-  // -- argument frames -----------------------------------------------------------
-
-  /** The arguments never reached the library: the host functions they
-   * registered are forgotten, the handles they pinned let go, and the host
-   * value tokens they would have sent are not counted. */
   abortFrame(f: ArgFrame): void {
     for (const id of f.hostFns) this.hostFns.delete(id);
     if (f.hostFns.length > 0) this.updateRef();
@@ -2482,21 +2456,17 @@ export class State {
     f.tokens.length = 0;
   }
 
-  /** The call that sent these arguments has ended: its pins are let go. */
   endFrame(f: ArgFrame): void {
     for (const ref of f.pins) ref.unpin();
     f.pins.length = 0;
   }
 
-  /** The call that sent these arguments has ended: what it kept pinned to
-   * its end (a function value's target) is let go too. */
   finishFrame(f: ArgFrame): void {
     this.endFrame(f);
     for (const ref of f.keep ?? []) ref.unpin();
     if (f.keep !== undefined) f.keep.length = 0;
   }
 
-  /** The library took the bytes: each host value token in them counts once. */
   commitTokens(f: ArgFrame): void {
     for (const t of f.tokens) this.countToken(t);
     f.tokens.length = 0;
@@ -2527,8 +2497,6 @@ export class State {
     }
   }
 
-  // -- the event pump ------------------------------------------------------------
-
   /** Watches the wake descriptor while calls are pending: a `net.Socket` on
    * the library's pipe. Its `data` event fires when the library signals an
    * event (the byte it reads is only a wake-up; `baml_lib_next_event` drains
@@ -2547,14 +2515,12 @@ export class State {
     this.updateRef();
   }
 
-  /** The wake socket holds the event loop while a call is waited for. */
   private updateRef(): void {
     if (this.socket === null) return;
     if (this.waiting() > 0) this.socket.ref();
     else this.socket.unref();
   }
 
-  /** Calls someone still waits for. */
   private waiting(): number {
     let n = 0;
     for (const r of this.running.values()) if (r.waiter !== null) n++;
@@ -2565,8 +2531,6 @@ export class State {
     this.updateRef();
   }
 
-  /** The event pump cannot go on: fail every waiting call, and every later
-   * call at once, instead of letting them hang. */
   private failAll(why: string): void {
     this.broken = why;
     const running = [...this.running.values()];
@@ -2578,7 +2542,6 @@ export class State {
     this.socket?.unref();
   }
 
-  /** Pops every queued event and handles it. */
   drain(): void {
     try {
       this.drainEvents();
@@ -2654,7 +2617,6 @@ export class State {
           this.onSysop(Number(readU64(ev, 24)), readU64(ev, 32), Buffer.from(this.evbuf.subarray(0, n)));
           return;
       }
-      // A kind this runtime does not know (partial results, later) is skipped.
     }
   }
 
@@ -2922,22 +2884,9 @@ export class State {
     }
   }
 
-  // -- host calls ------------------------------------------------------------------
-
-  /** A host call that came as an event: BAML code of an async call (or of a
-   * task that outlived its call) calls a JS function. It runs on this
-   * thread, in the async context of the call running that code (as today:
-   * a callback kept and reached by a later call sees that later call's
-   * `AsyncLocalStorage`), or of the call that passed it once that call has
-   * returned. A Promise it returns is awaited; the answer goes back with
-   * `baml_lib_host_reply` (a call cancelled meanwhile refuses it: dropped). */
   private onHostCall(cid: number, reply: bigint, hid: number, data: Buffer): void {
     const h = this.hostFns.get(hid);
-    // Every host call gets exactly one reply, whatever fails while it is
-    // built (a reply that cannot be built is a panic saying why).
     let replied = false;
-    // The callback's own async resource, destroyed once it has answered (as
-    // today: `destroy` comes when the execution ends, not at collection).
     let execution: AsyncResource | null = null;
     const send = (make: () => Answer) => {
       if (replied) return;
@@ -2974,13 +2923,11 @@ export class State {
       }
       let result: unknown;
       try {
-        result = h.fn(...args);
+        result = callHostFn(h, args);
       } catch (e) {
         send(() => errorAnswer(this, h, e));
         return;
       }
-      // Reading `then` runs user code (a getter, a Proxy trap): a failure
-      // there is the callback's error, as today.
       let thenable: boolean;
       try {
         thenable = isPromiseLike(result);
@@ -3005,8 +2952,6 @@ export class State {
         send(() => valueAnswer(this, h, result));
       }
     };
-    // Each execution gets a child context of the call's, as today: a store a
-    // callback enters (`enterWith`) stays its own.
     const child = () => {
       execution = new AsyncResource("BamlHostCallback");
       return execution.runInAsyncScope(run);
@@ -3015,20 +2960,12 @@ export class State {
       if (resource !== null) resource.runInAsyncScope(child);
       else child();
     } catch (e) {
-      // Whatever escaped still gets its reply.
       send(() => lastResortAnswer(e));
     }
   }
 
-  // -- statuses ----------------------------------------------------------------------
-
-  /** Throws what a finished call's status means. A JS error a callback
-   * threw that BAML code passed on (a `baml.errors.HostCallable` holding it
-   * as a host value) comes back as the same object, as today. */
   throwCall(status: number, data: Buffer, fqn: string, ctl: Controls | null, asynchronous: boolean, throwsType: any = null): never {
     if (status === THREW) {
-      // A thrown value of a call through a function value is read against
-      // the function type's throws type (it may name its union member).
       const value = decAt(throwsType, new Reader(data));
       const original = hostErrorOf(this, value);
       if (original !== NONE) throw original;
@@ -3036,8 +2973,6 @@ export class State {
       throw new BamlError(`${className ?? typeof value}: ${describeThrown(value)}`, { value, className });
     }
     if (status === TIMED_OUT) throw timeoutError(fqn, ctl?.timeoutMs ?? 0);
-    // A call its cancel token ended rejects with `BamlAbortError`, sync too,
-    // as today.
     throwStatus(status, data, fqn, asynchronous || (status === CANCELLED && (ctl?.cancel ?? null) !== null));
   }
 }
@@ -3051,13 +2986,8 @@ function dropLate(r: Running, [status, data]: [number, Buffer]): void {
     else if (status === THREW) decAt(r.throwsType, new Reader(data));
     else if (status === PANICKED) decAny(new Reader(data));
   } catch {
-    // nothing waits for it
   }
 }
-
-// ---------------------------------------------------------------------------
-// Host functions: answers
-// ---------------------------------------------------------------------------
 
 type Answer = { status: number; bytes: Uint8Array; tokens: bigint[]; pins?: any[] };
 
@@ -3069,8 +2999,6 @@ function isPromiseLike(v: unknown): v is PromiseLike<unknown> {
   return v !== null && (typeof v === "object" || typeof v === "function") && typeof (v as any).then === "function";
 }
 
-/** A host call's arguments: a count, then each self-describing, read
- * against the parameter types of its function type. */
 function hostArgs(data: Buffer, described: any): unknown[] {
   const r = new Reader(data);
   const n = r.u32();
@@ -3080,8 +3008,6 @@ function hostArgs(data: Buffer, described: any): unknown[] {
 }
 
 
-/** Encodes with a frame of its own, so the host value tokens the bytes send
- * are known. */
 function withTokens(write: (w: Writer) => void): { bytes: Uint8Array; tokens: bigint[]; pins: any[] } {
   const w = new Writer(64);
   beginArgs();
@@ -3095,9 +3021,6 @@ function withTokens(write: (w: Writer) => void): { bytes: Uint8Array; tokens: bi
   return { bytes: Buffer.from(w.bytes()), tokens: f.tokens, pins: f.pins };
 }
 
-/** The answer for a value a JS function returned: written against the
- * function type's result type, or as itself when it does not fit (the
- * library then ends the call with a contract violation, as today). */
 function valueAnswer(st: State, h: HostFn, value: unknown): Answer {
   const violation = (why: string) =>
     panicAnswer(
@@ -3114,29 +3037,24 @@ function valueAnswer(st: State, h: HostFn, value: unknown): Answer {
   } catch (e) {
     why = e instanceof ArgError ? `: ${e.message}` : "";
   }
-  // As today: a JS number is not a bigint (the library would widen an int).
   const declared = h.spec.described?.returns;
   const base = declared?.kind === "optional" ? declared.of : declared;
   if (typeof value === "number" && (base?.kind === "bigint" || (base?.kind === "literal" && base.bigint))) {
     return violation(": expected bigint, found number");
   }
-  // As itself: the library ends the call with a contract violation.
   try {
     const a = withTokens((w) => encAny(value, w));
     return { status: REPLY_RETURNED, ...a };
   } catch {
-    // No BAML value at all: the SDK reports the violation itself.
   }
   return violation(why);
 }
 
-/** Today's `BamlPanic` of class `baml.panics.SdkPanic`. */
 function sdkPanic(message: string): BamlPanic {
   const className = "baml.panics.SdkPanic";
   return new BamlPanic(`${className}: ${message}`, { value: instanceByName(className, { message }), className });
 }
 
-/** The reply when building one failed: a panic with a plain ASCII message. */
 function lastResortAnswer(e: unknown): Answer {
   const w = new Writer(128);
   w.u8(4);
@@ -3144,15 +3062,11 @@ function lastResortAnswer(e: unknown): Answer {
   try {
     why = String(e instanceof Error ? e.message : e).replace(/[^\x20-\x7e]/g, "?");
   } catch {
-    // keep "unprintable"
   }
   w.str(`the BAML SDK could not build the reply of a host call: ${why}`);
   return { status: REPLY_PANIC, bytes: Buffer.from(w.bytes()), tokens: [] };
 }
 
-/** A PANIC reply: one self-describing value (a string, or an instance of a
- * `baml.panics` class the library lists). Uncaught, the call ends Panicked
- * with it, whatever the function type's throws. */
 function panicAnswer(value: unknown): Answer {
   try {
     return { status: REPLY_PANIC, ...withTokens((w) => encAny(value, w)) };
@@ -3164,13 +3078,7 @@ function panicAnswer(value: unknown): Answer {
   }
 }
 
-/** The answer for an error a JS function threw. A `BamlError` with a value
- * throws that value into BAML code when the function type's throws type
- * takes it; anything else is the host's own error (a host error: the
- * library builds a `baml.errors.HostCallable` holding the error object). */
 function errorAnswer(st: State, h: HostFn, err: unknown): Answer {
-  // A BAML panic (a nested call's DivisionByZero, say) leaves as that same
-  // panic, as today: never as a host error BAML code could catch.
   if (err instanceof BamlPanic) {
     // A panic the library raised goes back as the bytes it came in (a
     // runtime panic is a tag 13 instance, possibly without fields); one
@@ -3180,16 +3088,12 @@ function errorAnswer(st: State, h: HostFn, err: unknown): Answer {
     return panicAnswer(err.value !== null && err.value !== undefined ? err.value : err.message);
   }
   if (err instanceof BamlError && err.value !== null && err.value !== undefined) {
-    // Its value, against the declared throws type; one the type does not
-    // take is sent as itself and the library ends the call with a contract
-    // violation, as today (never a host error BAML code could catch).
     const writers = h.spec.throws ? [h.spec.throws, encAny] : [encAny];
     for (const write of writers) {
       try {
         const a = withTokens((w) => write(err.value, w));
         return { status: REPLY_THREW, ...a };
       } catch {
-        // the next form
       }
     }
     return panicAnswer(
@@ -3203,15 +3107,11 @@ function errorAnswer(st: State, h: HostFn, err: unknown): Answer {
   return hostErrorBytes(st, err);
 }
 
-/** A host error reply: `HostCallable`'s message, class name, language and
- * stack, then the error object as a host value (as today's back end
- * describes an error). */
 function hostErrorBytes(st: State, err: unknown): Answer {
   let d: { className: string; message: string; stack: string | undefined };
   try {
     d = describeError(err);
   } catch (e) {
-    // As today: the host call fails as a bridge failure, an SdkPanic.
     return panicAnswer(
       new NativeObject("baml.panics.SdkPanic", {
         message: `VM internal error: bridge failure: host callable dispatch failed and the error could not be reported: ${safeStringify(e)}`,
@@ -3239,8 +3139,6 @@ function hostErrorBytes(st: State, err: unknown): Answer {
   return { status: REPLY_HOST_ERROR, bytes: Buffer.from(w.bytes()), tokens: [token] };
 }
 
-/** As today's back end: `String(v)` (so `{}` is "[object Object]"), and
- * "<unstringifiable error>" when that throws. */
 function safeStringify(v: unknown): string {
   try {
     return String(v);
@@ -3249,9 +3147,6 @@ function safeStringify(v: unknown): string {
   }
 }
 
-/** As today's back end describes a thrown value (`describeError` in the
- * bridge): it may throw (a getter, a Proxy trap), and then the host call
- * fails as a bridge failure (see `errorAnswer`). */
 function describeError(err: unknown): { className: string; message: string; stack: string | undefined } {
   if (err instanceof Error) {
     const name = err.name;
@@ -3272,26 +3167,17 @@ function describeError(err: unknown): { className: string; message: string; stac
 
 const NONE = Symbol("none");
 
-/** Panics the library raised -> their self-describing bytes. */
 const panicBytes = new WeakMap<object, Buffer>();
 
-/** The JS error a thrown `baml.errors.HostCallable` holds, when it is one
- * this process's callbacks threw. */
 function hostErrorOf(st: State, value: unknown): unknown {
   if (classNameOf(value) !== "baml.errors.HostCallable") return NONE;
   const handle = value instanceof NativeObject ? value.fields._handle : (value as any)?._handle;
   if (!(handle instanceof HostValue)) return NONE;
   const e = st.hostValues.get(handle.token);
-  // As today: what the callback threw comes back as itself (a primitive
-  // too); `undefined`, and an object that could not be described, stay the
-  // BamlError of their HostCallable.
   if (e === undefined || e[0] === undefined) return NONE;
   return e[0];
 }
 
-/** As today: a failure of a spawned task nobody awaited is thrown on its own
- * (an uncaught exception), a cancelled one is logged. The library reports it
- * after a collection, possibly long after its call returned. */
 function reportUnhandled(st: State, status: number, data: Buffer): void {
   let error: unknown;
   try {
@@ -3313,17 +3199,12 @@ function cancelledValue(message: string): unknown {
   return instanceByName(CANCELLED_CLASS, { message });
 }
 
-/** As today's SDK: an aborted call rejects with `BamlAbortError` whose
- * `reason` is a `BamlCancelledError`. */
 function abortError(fqn: string, message: string): BamlAbortError {
   return new BamlAbortError(`${fqn}: ${message}`, {
     reason: new BamlCancelledError(`${fqn}: cancelled`, { value: cancelledValue(`${fqn}: ${message}`), className: CANCELLED_CLASS }),
   });
 }
 
-/** As today's SDK: a call past its `timeoutMs` rejects with `BamlAbortError`
- * whose `reason` is the cancellation (a `BamlTimeoutError`, which is a
- * `BamlCancelledError`). */
 function timeoutError(fqn: string, timeoutMs: number): BamlAbortError {
   const message = `${fqn}: timed out after ${timeoutMs} ms`;
   return new BamlAbortError(message, {
@@ -3340,7 +3221,6 @@ function checkTimeout(timeoutMs: unknown): number {
   return timeoutMs;
 }
 
-/** Turns a finished call's status into the error the default back end throws. */
 function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = false, fid = -1): never {
   switch (status) {
     case THREW: {
@@ -3351,12 +3231,13 @@ function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = f
       throw new BamlError(`${className ?? typeof value}: ${describeThrown(value)}`, { value, className });
     }
     case PANICKED: {
-      const value = decAny(new Reader(data));
+      const r = new Reader(data);
+      const value = decAny(r);
       const className = classNameOf(value);
       const panic = new BamlPanic(`${className ?? "panic"}: ${describeThrown(value)}`, { value, className });
       // Kept so a callback that lets it propagate passes the same panic on
-      // (a PANIC reply carries these bytes unchanged).
-      panicBytes.set(panic, Buffer.from(data));
+      // (a PANIC reply carries these bytes unchanged, without any trailing trace).
+      panicBytes.set(panic, Buffer.from(data.subarray(0, r.p)));
       throw panic;
     }
     case CANCELLED:
@@ -3365,14 +3246,11 @@ function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = f
         ? abortError(fqn, status === CANCELLED ? "cancelled" : "timed out")
         : new BamlCancelledError(`${fqn}: cancelled`, { value: cancelledValue(`${fqn}: cancelled`), className: CANCELLED_CLASS });
     case EXITED: {
-      // As the default back end: a code that does not fit an i32 exits 1.
       const code = new Reader(data).i64();
       process.exit(code >= -2147483648 && code <= 2147483647 ? code : 1);
     }
     case REFUSED: {
       const msg = data.toString("utf8");
-      // As today: an omitted argument is an InvalidArgument error, a function
-      // value of another function type a TypeMismatch.
       if (/^missing required argument `/.test(msg)) {
         throw new BamlInvalidArgumentError(`${fqn}: ${msg}`, { value: msg, className: "baml.errors.InvalidArgument" });
       }
@@ -3392,10 +3270,6 @@ function describeThrown(value: unknown): string {
     return String(value);
   }
 }
-
-// ---------------------------------------------------------------------------
-// Handles: values the library holds for the host
-// ---------------------------------------------------------------------------
 
 /** One handle the library issued, owned by one JS object. Released with
  * `baml_lib_release` when the object is collected (a `FinalizationRegistry`)
@@ -3436,7 +3310,6 @@ class HandleRef {
     if (this.closed && this.pins === 0) this.free();
   }
 
-  /** The handle id, pinned for the call being encoded. */
   live(what: string): bigint {
     if (this.closed) throw new ArgError(`${what} was released: its handle is gone`);
     if (this.st !== state) throw new ArgError(`${what} belongs to another load of the library`);
@@ -3449,9 +3322,7 @@ class HandleRef {
   }
 }
 
-/** Object -> the handle it owns. */
 const owners = new WeakMap<object, HandleRef>();
-/** Function values the library returned -> their function type. */
 const closureSpecs = new WeakMap<object, FnSpec>();
 const finalizer = new FinalizationRegistry<HandleRef>((ref) => ref.close());
 
@@ -3481,9 +3352,6 @@ function liveOwner(id: bigint): any {
   return o;
 }
 
-/** An instance of the generated class `cls` that owns handle `id`: an opaque
- * class (a Rust-backed class: files, sockets, cancel tokens), the only kind
- * of class that crosses as a handle. */
 export function handleObj(cls: any, id: bigint): unknown {
   const same = liveOwner(id);
   if (same !== undefined) return same;
@@ -3495,9 +3363,6 @@ export function handleObj(cls: any, id: bigint): unknown {
   return o;
 }
 
-/** The handle an instance of `cls` holds, pinned for this call. Only an
- * object the library returned holds one: one built in JS has nothing to
- * send. */
 export function handleOf(v: unknown, cls: any, what: string): bigint {
   const ref = v !== null && (typeof v === "object" || typeof v === "function") ? owners.get(v as object) : undefined;
   if (!(v instanceof cls) || ref === undefined) {
@@ -3521,10 +3386,6 @@ export function release(v: unknown): void {
   if (v !== null && (typeof v === "object" || typeof v === "function")) owners.get(v as object)?.close();
 }
 
-// ---------------------------------------------------------------------------
-// Function types: host functions and function values
-// ---------------------------------------------------------------------------
-
 /** A function type the library checks every value against: its parameter
  * names, how a host function's result and thrown value are written
  * (self-describing; `throws` is null when the type declares none, any value
@@ -3539,13 +3400,14 @@ export interface FnSpec {
   /** Every site of it: a function's describe name and a parameter index
    * (-1 for the result). */
   readonly sites: readonly [string, number][];
+  /** Parallel to `names`: true when the parameter is optional (`?`). */
+  readonly optional?: readonly boolean[];
   /** The function type as `describe` writes it in full (parameter types,
    * result, throws), bound at load: values the library sends at a union
    * position may name their member (tag 16), read against these types. */
   described: any;
 }
 
-/** Every function type of the SDK, bound to its `describe` type at load. */
 const fnSpecs: FnSpec[] = [];
 
 export function fnSpec(
@@ -3555,10 +3417,32 @@ export function fnSpec(
   args: FnSpec["args"],
   key: string,
   sites: readonly [string, number][],
+  optional?: readonly boolean[],
 ): FnSpec {
-  const spec: FnSpec = { names, ret, throws, args, key, sites, described: null };
+  const spec: FnSpec = { names, ret, throws, args, key, sites, optional, described: null };
   fnSpecs.push(spec);
   return spec;
+}
+
+function callHostFn(h: HostFn, args: unknown[]): unknown {
+  const opt = h.spec.optional;
+  if (!opt || !opt.some(Boolean)) {
+    return h.fn(...args);
+  }
+  const pos: unknown[] = [];
+  const optsObj: Record<string, unknown> = {};
+  let hasOpts = false;
+  for (let i = 0; i < args.length; i++) {
+    if (opt[i]) {
+      if (args[i] !== OMITTED) {
+        setKey(optsObj, h.spec.names[i] ?? `arg${i}`, args[i]);
+        hasOpts = true;
+      }
+    } else {
+      pos.push(args[i]);
+    }
+  }
+  return hasOpts ? h.fn(...pos, optsObj) : h.fn(...pos);
 }
 
 let nextHostFn = 1;
@@ -3579,6 +3463,26 @@ export function encFn(v: unknown, w: Writer, spec: FnSpec): void {
   st.hostFns.set(id, { fn: v as (...a: unknown[]) => unknown, spec, resource: null, name: (v as any).name || "anonymous" });
   currentFrame()?.hostFns.push(id);
   w.u8(1);
+  w.u64(id);
+}
+
+/** A function-typed value in a self-describing position (host callback result
+ * or argument to a BAML function value): tag 12 + handle + kind 0 for a BAML
+ * closure, or tag 15 + host fn id for a JS function. */
+export function encFnSd(v: unknown, w: Writer, spec: FnSpec): void {
+  if (typeof v !== "function") throw new ArgError(`expected a function, got ${describeValue(v)}`);
+  const ref = owners.get(v);
+  if (ref !== undefined && closureSpecs.has(v)) {
+    w.u8(12);
+    w.u64(ref.live("this BAML closure"));
+    w.u8(0);
+    return;
+  }
+  const st = state ?? ensure();
+  const id = nextHostFn++;
+  st.hostFns.set(id, { fn: v as (...a: unknown[]) => unknown, spec, resource: null, name: (v as any).name || "anonymous" });
+  currentFrame()?.hostFns.push(id);
+  w.u8(15);
   w.u64(id);
 }
 
@@ -3615,7 +3519,6 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
       }
     }
     if (args.length < n) {
-      // As today: the call is made and refused for the missing argument.
       const e = new BamlInvalidArgumentError(
         `baml.errors.InvalidArgument: Missing argument '${spec.names[args.length]}' for function 'BAML closure'`,
         { className: "baml.errors.InvalidArgument" },
@@ -3660,17 +3563,12 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
     }
   };
   const f = async (...args: unknown[]): Promise<unknown> => await call(args, true);
-  // Named `closure`, as today's.
   Object.defineProperty(f, "name", { value: "closure" });
   Object.defineProperty(f, "callSync", { value: (...args: unknown[]) => call(args, false) });
   own_(f, id);
   closureSpecs.set(f, spec);
   return f;
 }
-
-// ---------------------------------------------------------------------------
-// Host values (`baml.host.Value`) and host errors
-// ---------------------------------------------------------------------------
 
 /** A value the host owns that BAML holds (`baml.host.Value`), such as the
  * `_handle` of a `baml.errors.HostCallable`: as today, only one BAML gave can
@@ -3684,7 +3582,6 @@ export class BamlHandle {
     Object.defineProperty(this, "token", { value: token });
     Object.defineProperty(this, "value", { value });
   }
-  /** Another wrapper of the same host value (as today's `clone()`). */
   clone(): BamlHandle {
     const c = new BamlHandle(this.token, this.value);
     if (issued.has(this)) issued.add(c);
@@ -3695,16 +3592,13 @@ export class BamlHandle {
   }
 }
 
-/** A host value (today's class name is `BamlHandle`). */
 export { BamlHandle as HostValue };
 const HostValue: typeof BamlHandle = BamlHandle;
 type HostValue = BamlHandle;
 
-/** Host value wrappers BAML gave the host (and their clones). */
 const issued = new WeakSet<object>();
 
 let nextToken = BigInt(1);
-/** Values of tokens being sent, until the library takes them. */
 const pendingTokenValues = new Map<bigint, unknown>();
 
 function newToken(value: unknown): bigint {
@@ -3714,8 +3608,6 @@ function newToken(value: unknown): bigint {
   return t;
 }
 
-/** A `baml.host.Value`: tag 17 and its token, counted when the library takes
- * the bytes. Only one BAML gave can be sent, as today. */
 export function hostValueBytes(v: unknown, w: Writer): void {
   // Only a wrapper BAML gave (or a clone of one): one built in JS would name
   // a token the host never sent, or another value's.
@@ -3729,7 +3621,6 @@ export function hostValueBytes(v: unknown, w: Writer): void {
   w.u64(v.token);
 }
 
-/** A host value read from typed bytes (tag 17, then the token). */
 export function hostValueOf(r: Reader): HostValue {
   r.u8();
   return hostValueOfToken(r.u64());
@@ -3751,6 +3642,16 @@ hooks.untypedHandle = (id, kind) => {
   own_(o, id);
   return o;
 };
+hooks.typedClosure = (t, id) => {
+  const st = state;
+  if (st === null) return undefined;
+  const full =
+    t?.signature !== null && typeof t?.signature === "object"
+      ? { kind: "function", ...t.signature }
+      : t;
+  const spec = st.fnSpecsByKey?.get(st.ckey(full));
+  return spec !== undefined ? closure(spec, id) : undefined;
+};
 hooks.isHostValue = (v) => v instanceof HostValue;
 hooks.hostValueBytes = hostValueBytes;
 hooks.hostValueOfToken = hostValueOfToken;
@@ -3760,10 +3661,6 @@ frameHooks.abort = (f) => {
   }
   if (state !== null) state.abortFrame(f);
 };
-
-// ---------------------------------------------------------------------------
-// Loading
-// ---------------------------------------------------------------------------
 
 let state: State | null = null;
 let loadError: unknown = null;
@@ -3792,7 +3689,6 @@ function hereDir(): string {
     E.prepareStackTrace = prepare;
   }
   const lines = stack.split("\n");
-  // This function's frame (the first one, if a minifier renamed it).
   const frame = lines.find((l) => l.includes("hereDir")) ?? lines[1];
   const m = frame?.match(/((?:file:\/\/)?\/.*):\d+:\d+\)?\s*$/);
   if (m) return path.dirname(m[1].startsWith("file://") ? fileURLToPath(m[1]) : m[1]);
@@ -3800,9 +3696,11 @@ function hereDir(): string {
   return process.cwd();
 }
 
+const DEFAULT_LIB_STEM = "baml_program";
+
 function defaultLibraryPath(): string {
   const ext = process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so";
-  return path.join(hereDir(), `baml_program.${ext}`);
+  return path.join(hereDir(), `${DEFAULT_LIB_STEM}.${ext}`);
 }
 
 /** Loads the program's library. Optional: the first call loads it with the
@@ -3817,7 +3715,6 @@ export function initNative(opts: { path?: string; workers?: number; maxCalls?: n
   ensure();
 }
 
-/** Program metadata matching the Wasm runtime's `BamlProgramInfo` shape. */
 export function programInfo(): import("./_baml_ffi.js").BamlProgramInfo {
   const st = state ?? ensure();
   return {
@@ -3833,8 +3730,6 @@ export function programInfo(): import("./_baml_ffi.js").BamlProgramInfo {
   };
 }
 
-/** Loads the library (once) and binds the codecs to it. A failed load is
- * remembered: later calls repeat its cause. */
 export function ensure(): State {
   if (state !== null) return state;
   if (loadError !== null) {
@@ -3852,9 +3747,6 @@ export function ensure(): State {
   return state;
 }
 
-/** Called by a function's argument encoder until the function is known to
- * be usable: loads the library, binds the tables, and says a function is
- * not available before its arguments are read. */
 export function prepare(fi: number, fqn: string): void {
   const st = ensure();
   if (st.fids[fi] < 0) st.unavailable(fi, fqn);
@@ -3864,8 +3756,6 @@ export function callSync(fi: number, args: Uint8Array, ctl: Controls | null, fqn
   return (state ?? ensure()).callSync(fi, args, ctl, fqn);
 }
 
-/** A sync call and the decode of its result, with the decode counted (see
- * `State.decoding`). */
 export function callSyncDecode<T>(
   fi: number,
   args: Uint8Array,
@@ -3887,12 +3777,6 @@ export function callAsync<T>(fi: number, args: Uint8Array, ctl: Controls | null,
   return (state ?? ensure()).callAsync(fi, args, ctl, fqn, decode);
 }
 
-// ---------------------------------------------------------------------------
-// The body of a generated function: one routine for every function, built
-// from the generated codecs of its parameters' and result's types.
-// ---------------------------------------------------------------------------
-
-/** An encoder of one type (typed form). */
 export type Enc = (v: any, w: Writer) => void;
 /** How an omitted argument is written: 0 absent (a default applies, or the
  * library refuses a required one), 1 a present null (an optional or
@@ -3912,10 +3796,6 @@ function writeAbsent(w: Writer, a: Absent): void {
   } else w.u8(1);
 }
 
-/** Function `fi`'s call: `call(a0, ..., ctl)` for up to two parameters,
- * `call([a0, ...], ctl)` for more; `undefined` omits an argument. Built once
- * per function; no and one or two parameters get their own loop-free
- * encoder. */
 export function functionSpec(
   fi: number,
   fqn: string,
@@ -3928,15 +3808,11 @@ export function functionSpec(
   let ok: boolean[] | null = codecs === null ? null : codecs.OK;
   const n = encoders.length;
   const start = (): Writer => {
-    // Load the library and bind the tables before the first encode, and say
-    // a function is not available before reading its arguments.
     if (ok === null || !ok[fi]) {
       prepare(fi, fqn);
       ok = codecs!.OK;
     }
     const w = writing++ === 0 ? W.reset() : new Writer(64);
-    // Host functions and handles the arguments send are collected for the
-    // call (a frame of their own: a getter can start another call).
     beginArgs();
     return w;
   };

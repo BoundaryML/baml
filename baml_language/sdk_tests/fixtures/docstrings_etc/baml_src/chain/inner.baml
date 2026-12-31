@@ -3,7 +3,7 @@
 // shows three different `.baml` source paths stacked.
 
 class ChainError {
-  message string
+  message: string
 }
 
 /// Innermost step — throws, so the error unwinds up through middle + outer.

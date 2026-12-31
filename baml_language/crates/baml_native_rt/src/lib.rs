@@ -44,6 +44,7 @@ pub use serde;
 pub mod api;
 mod call;
 pub mod host;
+mod std_define;
 
 /// Unified host system-operation (`sysops`) policy enforcement helpers matching
 /// `bex2_abi::SysopKind` discriminants.
@@ -173,7 +174,6 @@ pub fn is_cancelled() -> bool {
     }
 }
 
-/// Opaque runtime/worker context pointer passed across the BEP-092 C ABI (`*mut OSWorker`).
 #[doc(hidden)]
 #[repr(C)]
 pub struct BamlCtx {
@@ -372,7 +372,6 @@ enum StrLeaseRepr {
 #[derive(Clone)]
 pub struct BamlStr(StrLeaseRepr);
 
-/// Names that the standard library crates use.
 #[doc(hidden)]
 pub type SmallStr = BamlStr;
 #[doc(hidden)]
@@ -495,8 +494,6 @@ impl<T: Send + Sync + 'static, M: ?Sized + 'static> RustClassBacking for Shared<
 type MarkerFn<M> = fn() -> *const M;
 type MapMarkerFn<K, V> = fn() -> (*const K, *const V);
 type InvariantLifetime<'s> = fn(&'s ()) -> &'s ();
-
-// ── Marker ZSTs (BEP-092) ────────────────────────────────────────────────────
 
 /// Marker for BAML `string`.
 pub struct Str;
@@ -672,8 +669,6 @@ impl From<&str> for Json {
     }
 }
 
-// ── Safe Conversion Traits (Zero Raw Pointers) ───────────────────────────────
-
 /// Safe conversion from an owned Rust value into a rooted BAML heap value.
 pub trait ToBaml: Sized {
     type Marker: ?Sized;
@@ -711,8 +706,6 @@ where
         unsafe { <T as __glue::__FromRawVal>::from_raw(gc.ctx, val.raw) }
     }
 }
-
-// ── Sync GC Handle, Local Root, Borrowed Ref, and Builders ───────────────────
 
 /// Synchronous GC handle (`//rust:allow_object_writes`).
 ///
@@ -1231,8 +1224,6 @@ impl<'s> Gc<'s> {
         cur.saturating_sub(self.mark)
     }
 
-    // ── Non-allocating borrows (&'a self) ────────────────────────────────────
-
     #[inline]
     pub fn as_ref<'a, M: ?Sized>(&'a self, root: &Root<'s, M>) -> Ref<'a, M> {
         Ref::from_raw(self.get_root_raw(root))
@@ -1301,8 +1292,6 @@ impl<'s> Gc<'s> {
     pub fn decode_ref<T: FromBaml>(&self, val: Ref<'_, T::Marker>) -> T {
         T::from_baml(self, val)
     }
-
-    // ── Allocating / mutating operations (&mut self) ─────────────────────────
 
     #[inline]
     pub fn alloc_str(&mut self, s: &str) -> Root<'s, Str> {
@@ -1589,8 +1578,6 @@ impl<'s> Gc<'s> {
         runtime_argv_for_ctx(self.ctx)
     }
 }
-
-// ── Async GC Context, AsyncRoot, AsyncType, AsyncGc ──────────────────────────
 
 struct ExitNativeGuard {
     ctx: *mut BamlCtx,
@@ -2058,8 +2045,6 @@ fn runtime_argv_for_ctx(ctx: *mut BamlCtx) -> Vec<String> {
     out
 }
 
-// ── Static Send/Sync Compile-Time Assertions ─────────────────────────────────
-
 const _: fn() = || {
     fn assert_send<T: Send>() {}
     fn assert_sync<T: Sync>() {}
@@ -2075,8 +2060,6 @@ const _: fn() = || {
     assert_send::<AsyncThrown<'_>>();
     assert_sync::<AsyncThrown<'_>>();
 };
-
-// ── External C-ABI Symbols Exported by `bex2_runtime` ────────────────────────
 
 #[allow(improper_ctypes)]
 mod ffi {
@@ -2097,7 +2080,7 @@ mod ffi {
 
     unsafe extern "C" {
         /// Link-time BEP-092 ABI fingerprint symbol (`NB-76`).
-        pub(crate) static baml_abi_v7_91d3f05e: u8;
+        pub(crate) static baml_abi_v8_3e9b4a1c: u8;
 
         pub(crate) fn baml_native_rt_alloc_string(
             ctx: *mut BamlCtx,
@@ -2396,8 +2379,6 @@ mod ffi {
     }
 }
 
-// ── Hidden Glue Helpers Called by Generated Code & Workspace Reflection ──────
-
 #[doc(hidden)]
 #[allow(clippy::cast_ptr_alignment)]
 pub mod __glue {
@@ -2413,7 +2394,7 @@ pub mod __glue {
         ObjectHeader, PackageKind, RustInstanceObject, RustPayloadVTable, SharedValue,
         SmallStringObject, StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr,
         TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, arc_payload_vtable,
-        atomic_load_u128_relaxed,
+        arc_payload_vtable_cloneable, arc_payload_vtable_eq, atomic_load_u128_relaxed,
     };
 
     use super::{
@@ -2423,7 +2404,6 @@ pub mod __glue {
         Type, TypeId, Waker, c_void, ffi,
     };
 
-    /// 16-byte C-ABI value slot (`bex2_heap_types::Value`), hidden from safe public API.
     pub type RawVal = bex2_heap_types::Value;
 
     /// Byte offset of `MutatorHeader::card_table_bias` inside `OSWorker` (`*mut BamlCtx`).
@@ -2461,13 +2441,10 @@ pub mod __glue {
     const ASYNC_WAIT: u64 = 1;
     const ASYNC_THREW: u64 = 2;
 
-    /// Forces a link-time reference to `baml_abi_v7_91d3f05e` (`NB-76`).
     #[inline]
     pub fn verify_abi_link() {
-        let _ = std::hint::black_box(&raw const ffi::baml_abi_v7_91d3f05e);
+        let _ = std::hint::black_box(&raw const ffi::baml_abi_v8_3e9b4a1c);
     }
-
-    // ── Internal Unsafe Marshaling Traits ────────────────────────────────────
 
     pub trait __BamlCtxMarker {
         fn as_baml_ctx_ptr(ptr: *mut Self) -> *mut BamlCtx;
@@ -2480,15 +2457,21 @@ pub mod __glue {
         }
     }
 
-    /// Associates an owned Rust type with its safe `ToBaml` marker type.
     pub trait __BamlOwned {
         type Marker: ?Sized;
     }
 
-    /// Associates an owned Rust type with its safe `FromBaml` marker type.
     pub trait __BamlFromOwned {
         type Marker: ?Sized;
     }
+
+    /// What a standard library function can throw. It is separate from
+    /// `__IntoThrownRawVal`, which panics also have: `?` on an error and on a
+    /// panic give different variants of `OwnedThrow` and the like.
+    pub trait __BamlError {}
+    impl<T: __BamlFromOwned> __BamlError for T {}
+    impl<M: ?Sized> __BamlError for Root<'_, M> {}
+    impl<M: ?Sized> __BamlError for AsyncRoot<'_, M> {}
 
     pub unsafe trait __FromRawVal: Sized {
         unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self;
@@ -2559,7 +2542,6 @@ pub mod __glue {
         unsafe { type_compound(ctx, 3, elem_tys) }
     }
 
-    /// The type in root `slot`, as it is written in BAML.
     pub unsafe fn type_display(ctx: *mut BamlCtx, slot: usize) -> String {
         unsafe extern "C" fn write_str(out: *mut c_void, ptr: *const u8, len: usize) {
             let s = unsafe { &mut *out.cast::<String>() };
@@ -2584,11 +2566,6 @@ pub mod __glue {
         }
     }
 
-    /// Maps a BEP-092 marker type (`Str`, `i64`, `Array<M>`, `Class::Instance`, `Any`, …)
-    /// to its runtime `TypeObject` `RawVal` (or `RawVal::NULL` for untyped `Any`/`unknown`).
-    ///
-    /// Used by [`crate::Gc::array_builder`] and [`crate::Gc::map_builder`] so streaming container
-    /// builders preserve the exact runtime element/key/value type tags.
     pub unsafe trait __BamlMarkerType {
         unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal;
     }
@@ -2739,8 +2716,6 @@ pub mod __glue {
             op_ptr: *mut c_void,
         ) -> (RawVal, bool);
     }
-
-    // ── Primitive / Std Impl Blocks for Internal Traits ──────────────────────
 
     macro_rules! impl_owned_marker {
         ($($ty:ty => $marker:ty),* $(,)?) => {
@@ -3246,8 +3221,6 @@ pub mod __glue {
         }
     }
 
-    /// `__IntoThrownRawVal` for generic types whose value never throws and
-    /// converts through `__ToRawVal::to_raw`.
     macro_rules! via_to_raw {
         ($([$($g:tt)*] $ty:ty;)*) => {$(
             unsafe impl<$($g)*> __IntoThrownRawVal for $ty {
@@ -3325,8 +3298,6 @@ pub mod __glue {
         }
     }
 
-    // ── Low-Level Object Layout & Access Helpers ─────────────────────────────
-
     #[inline]
     fn value_as_raw_ptr(raw: RawVal) -> *mut u8 {
         raw.as_ptr()
@@ -3401,8 +3372,6 @@ pub mod __glue {
         }
     }
 
-    /// Snapshots a BAML string into a 32-byte `BamlStr` (`NB-86`), safe to
-    /// hold across `IN_NATIVE` / STW GC with zero heap allocation for `SmallString`.
     #[inline]
     pub unsafe fn snapshot_str_lease(raw: RawVal) -> BamlStr {
         let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
@@ -3435,7 +3404,6 @@ pub mod __glue {
         }
     }
 
-    /// Back-compat alias kept for checked-in `std_*` glue crates.
     #[doc(hidden)]
     #[inline]
     pub unsafe fn snapshot_small_str(raw: RawVal) -> BamlStr {
@@ -3572,7 +3540,6 @@ pub mod __glue {
         Some(unsafe { (*data.add(idx)).get_relaxed() })
     }
 
-    /// The first item of a list and how many there are, at one moment.
     pub(crate) unsafe fn array_items(raw: RawVal) -> (*const SharedValue, usize) {
         match unsafe { snapshot_array(raw) } {
             (len, Some(storage)) => {
@@ -3600,7 +3567,6 @@ pub mod __glue {
         unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) as usize }
     }
 
-    /// Whether the map was declared with `string` keys.
     pub unsafe fn map_has_string_keys(raw: RawVal) -> bool {
         let key_type = unsafe { (*map_object(raw)).key_ty.as_ref() };
         matches!(key_type.ty, baml_type::RealizedTy::String)
@@ -4075,8 +4041,6 @@ pub mod __glue {
         gc.ctx
     }
 
-    // ── Workspace-Internal Reflection Escape Hatch (used ONLY by `std_csv`) ─
-
     #[inline]
     pub unsafe fn raw_from_root<'s, M: ?Sized>(gc: &super::Gc<'s>, root: &Root<'s, M>) -> RawVal {
         gc.get_root_raw(root)
@@ -4123,9 +4087,6 @@ pub mod __glue {
         Some(unsafe { &*ptr.cast::<TypeObject>() })
     }
 
-    // ── Rust Class Helpers ───────────────────────────────────────────────────
-
-    /// The class of a `rust class` object.
     pub(crate) unsafe fn rust_instance_class(raw: RawVal) -> *const u8 {
         let object = NonNull::new(value_as_raw_ptr(raw).cast::<()>()).expect("null object");
         let object = unsafe { ThinPtr::<RustInstanceObject>::from_addr(object) };
@@ -4218,6 +4179,27 @@ pub mod __glue {
     }
 
     #[inline]
+    pub unsafe fn box_cloneable_rust_class_by_class<T: Clone + Send + Sync + 'static>(
+        ctx: *mut BamlCtx,
+        class_ptr: *const u8,
+        value: T,
+    ) -> RawVal {
+        let raw_ptr = Arc::into_raw(Arc::new(value)).cast_mut().cast::<c_void>();
+        let vtable = arc_payload_vtable_cloneable::<T>();
+        let mut out = RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_rust_class_by_class(
+                ctx,
+                class_ptr,
+                raw_ptr,
+                vtable,
+                &raw mut out,
+            );
+        }
+        out
+    }
+
+    #[inline]
     pub unsafe fn alloc_rust_instance_by_class<'s, M, T: RustClassBacking<Marker = M>>(
         gc: &mut super::Gc<'s>,
         class_ptr: *const u8,
@@ -4227,7 +4209,56 @@ pub mod __glue {
         gc.push_raw(raw)
     }
 
-    // ── Unwind-Safe Guards & Sync Shim Helpers (`NB-75`, `NB-86`) ────────────
+    #[inline]
+    pub unsafe fn box_eq_rust_class_by_class<
+        T: PartialEq + std::hash::Hash + Send + Sync + 'static,
+    >(
+        ctx: *mut BamlCtx,
+        class_ptr: *const u8,
+        value: T,
+    ) -> RawVal {
+        let raw_ptr = Arc::into_raw(Arc::new(value)).cast_mut().cast::<c_void>();
+        let vtable = arc_payload_vtable_eq::<T>();
+        let mut out = RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_rust_class_by_class(
+                ctx,
+                class_ptr,
+                raw_ptr,
+                vtable,
+                &raw mut out,
+            );
+        }
+        out
+    }
+
+    #[inline]
+    pub unsafe fn alloc_cloneable_rust_instance_by_class<
+        's,
+        M,
+        T: RustClassBacking<Marker = M> + Clone,
+    >(
+        gc: &mut super::Gc<'s>,
+        class_ptr: *const u8,
+        value: T,
+    ) -> Root<'s, M> {
+        let raw = unsafe { box_cloneable_rust_class_by_class(gc.ctx, class_ptr, value) };
+        gc.push_raw(raw)
+    }
+
+    #[inline]
+    pub unsafe fn alloc_eq_rust_instance_by_class<
+        's,
+        M,
+        T: RustClassBacking<Marker = M> + PartialEq + std::hash::Hash,
+    >(
+        gc: &mut super::Gc<'s>,
+        class_ptr: *const u8,
+        value: T,
+    ) -> Root<'s, M> {
+        let raw = unsafe { box_eq_rust_class_by_class(gc.ctx, class_ptr, value) };
+        gc.push_raw(raw)
+    }
 
     /// Unwind-safe RAII guard transitioning `RUNNING -> IN_NATIVE` on creation
     /// and `IN_NATIVE -> RUNNING` on drop (`NB-86`).
@@ -4252,10 +4283,8 @@ pub mod __glue {
         }
     }
 
-    /// What a Rust function that is not written yet unwinds with: its name.
     pub struct NotWritten(pub String);
 
-    /// Raises the BAML panic for a Rust function that unwound with `payload`.
     unsafe fn throw_unwind(ctx: *mut BamlCtx, payload: Box<dyn std::any::Any + Send>) {
         let (message, is_todo) = if let Some(s) = payload.downcast_ref::<&str>() {
             ((*s).to_owned(), false)
@@ -4266,7 +4295,6 @@ pub mod __glue {
         } else {
             ("native Rust panic".to_owned(), false)
         };
-        // The start of the panic of Tokio 1.x.
         let message = if message.starts_with("there is no reactor running") {
             "a Tokio library was used outside Tokio. In a `//rust:async` function, wrap that \
              code in `baml.tokio_spawn(async move { ... }).await`"
@@ -4282,7 +4310,6 @@ pub mod __glue {
         bex2_heap_types::drop_panic(payload);
     }
 
-    /// RAII guard restoring the worker GC root stack mark on exit or unwind (`NB-75`, `NB-92`).
     pub struct RootMarkGuard {
         ctx: *mut BamlCtx,
         mark: usize,
@@ -4309,9 +4336,6 @@ pub mod __glue {
         }
     }
 
-    /// Catches any Rust unwind in a bare-scalar synchronous `extern "C"` shim and
-    /// converts the panic into a BAML `UserPanic` without `RootMarkGuard` or `RawVal`
-    /// boxing overhead.
     #[inline]
     pub unsafe fn catch_bare_scalar<R: Default>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) -> R {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
@@ -4329,8 +4353,6 @@ pub mod __glue {
         }
     }
 
-    /// Catches any Rust unwind in a synchronous `extern "C"` shim, restores the
-    /// worker GC root mark, and converts the panic into a BAML `UserPanic` (`NB-75`, `NB-92`).
     #[inline]
     pub unsafe fn catch_sync(ctx: *mut BamlCtx, out: *mut RawVal, f: impl FnOnce()) {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -4349,7 +4371,6 @@ pub mod __glue {
         }
     }
 
-    /// Catches any Rust unwind in an async-start `extern "C"` shim (`NB-75`, `NB-92`).
     #[inline]
     pub unsafe fn catch_async_start(
         ctx: *mut BamlCtx,
@@ -4479,8 +4500,6 @@ pub mod __glue {
         }
     }
 
-    // ── C-ABI Waker Bridge (`NB-76`) ─────────────────────────────────────────
-
     const C_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
         c_waker_clone,
         c_waker_wake,
@@ -4514,8 +4533,6 @@ pub mod __glue {
         })
     }
 
-    /// Polls `fut` inside `PollCtxGuard` + `NativeGuard` + `catch_unwind`, then
-    /// runs `on_ready` in `RUNNING` (also inside `catch_unwind`).
     unsafe fn drive_poll<F, Out>(
         fut: Pin<&mut F>,
         waker_data: *const c_void,
@@ -4580,8 +4597,6 @@ pub mod __glue {
         }
     }
 
-    // ── Direct-Poll Async Wrappers ───────────────────────────────────────────
-
     /// Stores an immediate synchronous completion result into `worker.ext.async_fast_result`
     /// and returns null (`op_ptr == null`) so compiled code skips `baml_rt_async_await`.
     #[inline]
@@ -4589,13 +4604,11 @@ pub mod __glue {
         unsafe { ffi::baml_native_rt_set_async_fast_result(ctx, &raw const val) }
     }
 
-    /// Returns `true` if the active `BexTask` on `ctx` currently has its cancel flag set.
     #[inline]
     pub unsafe fn task_is_cancelled(ctx: *mut BamlCtx) -> bool {
         unsafe { ffi::baml_native_rt_task_is_cancelled(ctx) != 0 }
     }
 
-    /// Allocates a BAML `uint8array` (`BytesObject`) directly from `bytes`.
     #[inline]
     pub unsafe fn alloc_bytes_raw(ctx: *mut BamlCtx, bytes: &[u8]) -> RawVal {
         let mut out = RawVal::NULL;
@@ -4603,7 +4616,6 @@ pub mod __glue {
         out
     }
 
-    /// Allocates a `uint8array` of zeros. Panics if there is not enough memory.
     pub unsafe fn alloc_bytes_zeroed_raw(ctx: *mut BamlCtx, len: usize) -> RawVal {
         let mut out = RawVal::NULL;
         let is_done = unsafe { ffi::baml_native_rt_bytes_alloc_zeroed(ctx, len, &raw mut out) };
@@ -4611,7 +4623,6 @@ pub mod __glue {
         out
     }
 
-    /// Sets an exception (or panic) on `ctx` and returns null (`op_ptr == null`).
     #[inline]
     pub unsafe fn set_exception_raw(
         ctx: *mut BamlCtx,
@@ -4818,9 +4829,6 @@ pub mod __glue {
         op_ptr: usize,
     }
 
-    /// Allocates and links `NativeAsyncOp`, invokes `build` with `AsyncCx` to
-    /// root arguments into `NativeAsyncOp::roots` and construct the future, and
-    /// attaches the future to `NativeAsyncOp` (cleaning up on unwind).
     pub unsafe fn spawn_gc_async<Build, F, T, E>(ctx: *mut BamlCtx, build: Build) -> *mut c_void
     where
         Build: FnOnce(AsyncCx<'static>) -> F,
@@ -4963,9 +4971,6 @@ mod tests {
     #[test]
     #[allow(clippy::unused_self, clippy::needless_borrow)]
     fn sync_gc_handles_are_not_send_or_sync() {
-        // Compile-time + runtime check via trait-method vs inherent-method resolution:
-        // `Probe<T>::is_send()` resolves to the inherent `true` method iff `T: Send`,
-        // otherwise falls back to the trait `false` method.
         trait NotSend {
             fn is_send(&self) -> bool {
                 false
@@ -4992,7 +4997,6 @@ mod tests {
             }
         }
 
-        // Send/Sync positive checks (same autoref path proves the probe returns `true` when Send/Sync!):
         assert!((&Probe::<AsyncCx<'_>>(PhantomData)).is_send());
         assert!(!(&Probe::<AsyncCx<'_>>(PhantomData)).is_sync());
         assert!((&Probe::<AsyncRoot<'_, Str>>(PhantomData)).is_send());
@@ -5003,7 +5007,6 @@ mod tests {
         assert!((&Probe::<BamlBytes>(PhantomData)).is_send());
         assert!((&Probe::<BamlStr>(PhantomData)).is_send());
 
-        // Strict !Send + !Sync negative checks (`NB-82`, `NB-85`, `NB-90`):
         assert!(!(&Probe::<Gc<'_>>(PhantomData)).is_send());
         assert!(!(&Probe::<Gc<'_>>(PhantomData)).is_sync());
         assert!(!(&Probe::<Root<'_, Str>>(PhantomData)).is_send());
@@ -5085,7 +5088,6 @@ mod tests {
     fn direct_array_map_tuple_enum_instance_bigint_and_rust_class_reads() {
         let dummy_ty = unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::dangling()) };
 
-        // ArrayObject + ArrayStorageObject
         let st_size = align_up_16(__glue::ARRAY_STORAGE_DATA_OFFSET + 3 * size_of::<SharedValue>());
         let st_layout = Layout::from_size_align(st_size, 16).unwrap();
         let st_raw = unsafe { alloc_zeroed(st_layout) };
@@ -5120,7 +5122,6 @@ mod tests {
         );
         unsafe { dealloc(st_raw, st_layout) };
 
-        // MapObject + MapEntriesObject (with a deleted tombstone in the middle)
         let cap = 3usize;
         let me_size = align_up_16(
             bex2_heap::MAP_ENTRIES_RECORDS_OFFSET
@@ -5169,7 +5170,6 @@ mod tests {
         );
         unsafe { dealloc(me_raw, me_layout) };
 
-        // TupleObject
         let tup_size = align_up_16(__glue::TUPLE_DATA_OFFSET + 2 * size_of::<TupleSlot>());
         let tup_layout = Layout::from_size_align(tup_size, 16).unwrap();
         let tup_raw = unsafe { alloc_zeroed(tup_layout) };
@@ -5196,7 +5196,6 @@ mod tests {
         );
         unsafe { dealloc(tup_raw, tup_layout) };
 
-        // EnumVariantObject + EnumObject
         let dummy_enum = unsafe { ThinPtr::<EnumObject>::from_addr(NonNull::dangling()) };
         let ev = EnumVariantObject::new(
             2,
@@ -5214,7 +5213,6 @@ mod tests {
         let ev_val = obj_val(&raw const ev);
         assert_eq!(unsafe { __glue::enum_discriminant(ev_val) }, 2);
 
-        // InstanceObject (1 type arg + 2 fields)
         let inst_size = align_up_16(__glue::INSTANCE_SLOTS_OFFSET + 3 * size_of::<SharedValue>());
         let inst_layout = Layout::from_size_align(inst_size, 16).unwrap();
         let inst_raw = unsafe { alloc_zeroed(inst_layout) };
@@ -5245,7 +5243,6 @@ mod tests {
         );
         unsafe { dealloc(inst_raw, inst_layout) };
 
-        // BigIntObject
         let bi_size = align_up_16(__glue::BIGINT_LIMBS_OFFSET + 2 * size_of::<u64>());
         let bi_layout = Layout::from_size_align(bi_size, 16).unwrap();
         let bi_raw = unsafe { alloc_zeroed(bi_layout) };
@@ -5265,7 +5262,6 @@ mod tests {
         assert_eq!(&le[8..], &0x1112_1314_1516_1718_u64.to_le_bytes());
         unsafe { dealloc(bi_raw, bi_layout) };
 
-        // RustInstanceObject
         #[derive(Debug, PartialEq)]
         struct TestBacking(u64);
         let arc = Arc::new(TestBacking(0xDEAD_BEEF));
@@ -5299,7 +5295,6 @@ mod tests {
 
     #[test]
     fn bigint_smallstr_byteslease_and_json_ergonomics() {
-        // BigInt helpers
         assert_eq!(BigInt::from(0_i64).to_i64(), Some(0));
         assert_eq!(BigInt::from(-42_i64).to_i64(), Some(-42));
         assert_eq!(BigInt::from(i64::MAX).to_i64(), Some(i64::MAX));
@@ -5311,7 +5306,6 @@ mod tests {
         assert_eq!(BigInt(vec![0xff]).to_i64(), Some(-1));
         assert_eq!(BigInt::from_i64(7).as_le_bytes(), &7_i64.to_le_bytes());
 
-        // BamlStr ergonomic traits
         let s1 = BamlStr::from("hello");
         let s2 = BamlStr::from(String::from("hello"));
         assert_eq!(s1, s2);
@@ -5323,7 +5317,6 @@ mod tests {
         map.insert(s1, 1);
         assert_eq!(map.get("hello"), Some(&1));
 
-        // `catch_bare_scalar` passes return values through and catches unwinds cleanly.
         assert_eq!(
             unsafe { __glue::catch_bare_scalar(ptr::null_mut(), || 42_i64) },
             42
@@ -5333,14 +5326,12 @@ mod tests {
             0
         );
 
-        // BamlBytes ergonomic traits
         let b1 = BamlBytes::from(&[1_u8, 2, 3][..]);
         let b2 = BamlBytes::from(vec![1_u8, 2, 3]);
         assert_eq!(b1, b2);
         assert_eq!(b1, &[1_u8, 2, 3][..]);
         assert_eq!(Vec::<u8>::from(b1), vec![1, 2, 3]);
 
-        // Json enum + BigInt variant
         let j = Json::from(BigInt::from_i128(1_000_000_000_000_000_000_000_i128));
         assert_eq!(
             j.as_bigint().and_then(BigInt::to_i128),
@@ -5358,7 +5349,6 @@ mod tests {
         let mut worker = OSWorker::new_standalone(0, StackMaps::empty(), ptr::null());
         let ctx = ptr::from_mut(&mut *worker).cast::<BamlCtx>();
 
-        // 1. Ergonomic Gc helpers + COW-safe Bytes mutation
         let mut gc = unsafe { __glue::enter_gc(ctx) };
         let i_root = gc.int(42);
         let f_root = gc.float(3.5);
@@ -5374,13 +5364,11 @@ mod tests {
         assert!(!buf.set(&mut gc, 4, 0xFF));
         let lease_before = gc.bytes(&buf);
         assert_eq!(&*lease_before, &[0, 0xAB, 0, 0]);
-        // Mutating while `lease_before` is alive must COW rather than corrupt `lease_before`!
         assert!(buf.write_at(&mut gc, 2, &[0xCD, 0xEF]));
         assert!(!buf.write_at(&mut gc, 3, &[1, 2]));
         assert_eq!(&*lease_before, &[0, 0xAB, 0, 0]);
         assert_eq!(&*gc.bytes(&buf), &[0, 0xAB, 0xCD, 0xEF]);
 
-        // 2. In-place Array & Map mutations
         let arr = gc.array_builder::<i64>(2).finish();
         arr.push_owned(&mut gc, 10_i64);
         arr.push_owned(&mut gc, 20_i64);
@@ -5406,7 +5394,6 @@ mod tests {
         map.clear(&mut gc);
         assert_eq!(gc.map_len(&map), 0);
 
-        // 3. GC-rooted Type<'s> reflection surviving forced minor GC
         let list_ty_val = unsafe {
             let w = &mut *ctx.cast::<OSWorker>();
             let ty_ptr = w.alloc_type(None, RealizedTy::List(Box::new(RealizedTy::Int)));
@@ -5426,7 +5413,6 @@ mod tests {
         };
         let map_ty = unsafe { __glue::root_type(&gc, map_ty_val) };
 
-        // Force minor GC while `list_ty` and `map_ty` are live!
         unsafe { (*ctx.cast::<OSWorker>()).collect_minor(0) };
 
         assert_eq!(list_ty.kind(&gc), TypeKind::Array);
@@ -5442,7 +5428,6 @@ mod tests {
         assert_eq!(k_ty.kind(&gc), TypeKind::String);
         assert_eq!(v_ty.kind(&gc), TypeKind::Bool);
 
-        // 4. Typed `array_builder` / `map_builder` tag containers with their marker types
         let str_arr = gc.array_builder::<Str>(1).finish();
         let any_arr = gc.array_builder::<Any>(1).finish();
         let nested_arr = gc.array_builder::<Array<Str>>(1).finish();
@@ -5450,7 +5435,6 @@ mod tests {
         let nested_map = gc.map_builder::<Str, Array<i64>>(2).finish();
         let opt_map = gc.map_builder::<Str, Option<Str>>(2).finish();
 
-        // Force minor GC to verify `RootMarkGuard` kept nested/compound TypeObjects intact.
         unsafe { (*ctx.cast::<OSWorker>()).collect_minor(0) };
 
         assert!(

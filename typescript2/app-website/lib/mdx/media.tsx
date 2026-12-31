@@ -20,7 +20,6 @@ export function MDXMedia({
     src.toLowerCase().endsWith('.mp4') || src.toLowerCase().endsWith('.webm');
 
   useEffect(() => {
-    // Skip visibility check for videos
     if (isVideo) return;
 
     const checkVisibility = () => {
@@ -29,11 +28,9 @@ export function MDXMedia({
       const rect = imageRef.current.getBoundingClientRect();
       const windowHeight = window.innerHeight;
 
-      // Check if the element is fully within the viewport
       const isElementFullyVisible =
         rect.top >= 0 && rect.bottom <= windowHeight;
 
-      // Check if element is completely out of view
       const isElementCompletelyHidden =
         rect.bottom < 0 || rect.top > windowHeight;
 
@@ -44,7 +41,6 @@ export function MDXMedia({
       }
     };
 
-    // Check visibility on mount and scroll
     checkVisibility();
     window.addEventListener('scroll', checkVisibility, { passive: true });
     window.addEventListener('resize', checkVisibility, { passive: true });
@@ -73,39 +69,38 @@ export function MDXMedia({
     heightFromSrc = Number.parseInt(heightParam, 10);
   }
 
-  // Default dimensions for full-width display
   const defaultWidth = 2400;
   const defaultHeight = 1600;
 
   const imageProps = {
-    src: isGif && !hasBeenFullyVisible ? `${src}#still` : src,
     alt,
-    height: heightFromSrc || defaultHeight,
-    width: widthFromSrc || defaultWidth,
-    loading: 'lazy' as const,
-    unoptimized: isGif,
     className: cn('h-auto object-contain ', widthFromSrc ? 'w-auto' : 'w-full'),
+    height: heightFromSrc || defaultHeight,
+    loading: 'lazy' as const,
+    src: isGif && !hasBeenFullyVisible ? `${src}#still` : src,
+    unoptimized: isGif,
+    width: widthFromSrc || defaultWidth,
   } satisfies ImageProps;
 
   if (isVideo) {
     return (
       <span className="block w-full text-center">
-        <span ref={imageRef} className="inline-block w-full">
+        <span className="inline-block w-full" ref={imageRef}>
           <video
-            src={src}
-            controls
             autoPlay
+            className={cn('w-full h-auto', 'max-w-[100vw]')}
+            controls
+            controlsList="nodownload"
+            height={heightFromSrc || 1080}
             loop
             muted
             playsInline
             preload="auto"
-            controlsList="nodownload"
-            width={widthFromSrc || 1728}
-            height={heightFromSrc || 1080}
-            className={cn('w-full h-auto', 'max-w-[100vw]')}
+            src={src}
             style={{
               aspectRatio: `${widthFromSrc || defaultWidth}/${heightFromSrc || defaultHeight}`,
             }}
+            width={widthFromSrc || 1728}
           />
         </span>
       </span>
@@ -114,12 +109,12 @@ export function MDXMedia({
 
   return (
     <span className="block w-full text-center">
-      <span ref={imageRef} className="inline-block">
+      <span className="inline-block" ref={imageRef}>
         <a
-          href={src}
-          target="_blank"
-          rel="noopener noreferrer"
           className="cursor-zoom-in"
+          href={src}
+          rel="noopener noreferrer"
+          target="_blank"
         >
           <NextImage {...imageProps} />
         </a>

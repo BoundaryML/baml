@@ -1,19 +1,14 @@
 class Input {
-  text string
+  text: string
 }
 
-client<llm> GPT4 {
-  provider openai
-  options {
-    model "gpt-4"
-  }
-}
+const GPT4 = openai.ResponsesClient.new(model = "gpt-4");
 
 function Summarize(input: Input) -> string {
-  client GPT4
-  prompt #"
-    Summarize: {{ input.text }}
-  "#
+  let client = GPT4;
+  run(client, prompt`
+    Summarize: ${input.text}
+  `)
 }
 
 test "BasicTest" {

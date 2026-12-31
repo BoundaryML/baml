@@ -13,14 +13,11 @@
 use std::path::Path;
 
 use baml_base::{Dependency, Name};
-use baml_compiler2_emit::OptLevel;
 use baml_compiler2_hir_ty::package_interface::export_interface;
-use baml_compiler2_mir::lower_package;
+use baml_compiler2_mir::{OptLevel, lower_package};
 use baml_db::{ProjectDatabase, SourceRootKind, SourceRootSpec};
 use baml_tests::engine::TestDbExt;
 
-/// The package under test: two files in two directories, a `test` block, and
-/// types and calls that cross both of its dependency edges.
 const LIB_FILES: [(&str, &str); 2] = [
     (
         "model.baml",
@@ -36,6 +33,14 @@ enum Mode {
 }
 
 type Anything = labels.Label | shapes.Rect | shapes.Circle | string
+
+interface Named {
+    function title(self) -> string throws never
+}
+
+implement Named for Mode {
+    function title(self) -> string throws never { "mode" }
+}
 "#,
     ),
     (
@@ -54,6 +59,10 @@ function pick(a: Anything, mode: Mode) -> Anything throws never {
         Mode.Draft => a,
         Mode.Final => "final",
     }
+}
+
+implement Named for Drawing {
+    function title(self) -> string throws never { self.name }
 }
 
 // No `throws` clause: the set is inferred, and it names a package of each
@@ -92,14 +101,12 @@ function measure(c: Circle) -> int throws geom.OutOfRange {
 }
 "#;
 
-/// A dependency of `shapes` alone.
 const GEOM: &str = r#"
 class OutOfRange {
     limit: int,
 }
 "#;
 
-/// A dependency of `labels` alone.
 const CODES: &str = r#"
 class Invalid {
     reason: string,
@@ -123,18 +130,12 @@ function parse(s: string) -> Label throws codes.Invalid {
 }
 "#;
 
-/// How a loader populated the database. None of it is part of the package.
 #[derive(Clone, Copy)]
 struct Load {
-    /// Where the package's root is on disk.
     lib_root: &'static str,
-    /// Where its dependencies' roots are.
     deps_at: &'static str,
-    /// The package's files are added last file first.
     files_reversed: bool,
-    /// The package's dependency edges are declared last edge first.
     edges_reversed: bool,
-    /// The dependencies' roots are created after the package's, last first.
     roots_reversed: bool,
 }
 
@@ -146,13 +147,10 @@ const BASELINE: Load = Load {
     roots_reversed: false,
 };
 
-/// The package's two artifacts, as the bytes a cache would store.
 struct Artifacts {
     bmeta: Vec<u8>,
-    bmeta_text: String,
     bcu: Vec<u8>,
-    bcu_text: String,
-    /// Every field of the two, for a difference the text does not show.
+    /// Every field of the two, to name a difference by.
     bmeta_fields: String,
     bcu_fields: String,
 }
@@ -233,7 +231,6 @@ fn artifacts(load: Load, opt: OptLevel) -> Artifacts {
         db.add_or_update_file_in(codes, &Path::new(&codes_path).join("codes.baml"), CODES)
             .unwrap();
     };
-    // Reversed roots also hand the package its files before its dependencies'.
     if !load.roots_reversed {
         add_dependency_sources(&mut db);
     }
@@ -251,21 +248,17 @@ fn artifacts(load: Load, opt: OptLevel) -> Artifacts {
         .unwrap_or_else(|e| panic!("lib lowers: {e:?}"));
     Artifacts {
         bmeta: meta.encode_artifact().expect("encode the .bmeta"),
-        bmeta_text: meta.format_text(),
         bcu: module.encode_artifact().expect("encode the .bcu"),
-        bcu_text: baml_bcu::module_text::format_bcu_module(module),
         bmeta_fields: format!("{meta:#?}"),
         bcu_fields: format!("{module:#?}"),
     }
 }
 
-/// The first line two artifacts disagree on, for a failure a person can read:
-/// in their text when it shows the difference, and in their fields when it
-/// does not.
-fn first_difference(text: (&str, &str), fields: (&str, &str)) -> String {
-    first_differing_line(text.0, text.1)
-        .or_else(|| first_differing_line(fields.0, fields.1))
-        .unwrap_or_else(|| "the bytes differ and no rendering shows where".to_owned())
+/// The first line of their fields two artifacts disagree on, for a failure a
+/// person can read.
+fn first_difference(expected: &str, found: &str) -> String {
+    first_differing_line(expected, found)
+        .unwrap_or_else(|| "the bytes differ and their fields do not".to_owned())
 }
 
 fn first_differing_line(expected: &str, found: &str) -> Option<String> {
@@ -285,39 +278,46 @@ fn first_differing_line(expected: &str, found: &str) -> Option<String> {
 }
 
 /// Asserts that `varied` builds the artifacts the baseline does, unoptimized
-/// and with the inlining that reads its dependencies' code.
+/// and optimized.
 fn assert_same_artifacts(what: &str, varied: Load) {
     let mut failures = Vec::new();
-    for opt in [OptLevel::Zero, OptLevel::Two] {
+    for opt in [OptLevel::Zero, OptLevel::One] {
         let baseline = artifacts(BASELINE, opt);
         let varied = artifacts(varied, opt);
         if baseline.bmeta != varied.bmeta {
             failures.push(format!(
                 "at {opt:?} the .bmeta depends on {what}; {}",
-                first_difference(
-                    (&baseline.bmeta_text, &varied.bmeta_text),
-                    (&baseline.bmeta_fields, &varied.bmeta_fields)
-                )
+                first_difference(&baseline.bmeta_fields, &varied.bmeta_fields)
             ));
         }
         if baseline.bcu != varied.bcu {
             failures.push(format!(
                 "at {opt:?} the .bcu depends on {what}; {}",
-                first_difference(
-                    (&baseline.bcu_text, &varied.bcu_text),
-                    (&baseline.bcu_fields, &varied.bcu_fields)
-                )
+                first_difference(&baseline.bcu_fields, &varied.bcu_fields)
             ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Two fresh databases loaded the same way agree. Every other test here
-/// compares against this one's load, so it is also their control.
 #[test]
 fn the_same_load_builds_the_same_artifacts() {
     assert_same_artifacts("nothing: the two loads are the same", BASELINE);
+}
+
+#[test]
+fn stdlib_interfaces_are_the_same_in_every_database() {
+    let interfaces = || {
+        let mut db = ProjectDatabase::new();
+        db.workspace(Path::new("/app"));
+        baml_base::LangPackage::ALL.map(|package| {
+            let root = baml_compiler2_hir::package::lang_roots(&db)
+                .get(package)
+                .unwrap_or_else(|| panic!("{} is installed", package.manifest_name()));
+            borsh::to_vec(&export_interface(&db, root)).expect("encode the interface")
+        })
+    };
+    assert!(interfaces() == interfaces());
 }
 
 #[test]

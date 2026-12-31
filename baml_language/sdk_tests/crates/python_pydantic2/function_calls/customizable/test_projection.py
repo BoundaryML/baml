@@ -18,23 +18,22 @@ from baml_sdk.projection import (
     TextSource,
     Wrap,
     take_any,
-    take_any_sync,
-    take_list_sync,
-    take_pair_sync,
-    take_pinned_sync,
+    take_list,
+    take_pair,
+    take_pinned,
 )
 
 
 # SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-def test_projection_take_any_text_source():
-    got = take_any_sync(TextSource(text="hi"))
+async def test_projection_take_any_text_source():
+    got = await take_any(TextSource(text="hi"))
     assert_type(got, str)
     assert got == "hi"
 
 
 # SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-def test_projection_take_any_count_source():
-    got = take_any_sync(CountSource(count=3))
+async def test_projection_take_any_count_source():
+    got = await take_any(CountSource(count=3))
     assert_type(got, int)
     assert got == 3
 
@@ -46,37 +45,37 @@ async def test_projection_take_any_async():
 
 
 # SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-def test_projection_take_pinned():
-    assert take_pinned_sync(TextSource(text="pinned")) == "pinned"
+async def test_projection_take_pinned():
+    assert await take_pinned(TextSource(text="pinned")) == "pinned"
 
 
 # SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-def test_projection_generic_implementor():
-    got = take_any_sync(Wrap[int](items=[1, 2, 3]))
+async def test_projection_generic_implementor():
+    got = await take_any(Wrap[int](items=[1, 2, 3]))
     assert_type(got, list[int])
     assert got == [1, 2, 3]
-    assert take_any_sync(Wrap[str](items=["a"])) == ["a"]
+    assert await take_any(Wrap[str](items=["a"])) == ["a"]
 
 
 # SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-def test_projection_list():
-    got = take_list_sync(TextSource(text="x"))
+async def test_projection_list():
+    got = await take_list(TextSource(text="x"))
     assert_type(got, list[str])
     assert got == ["x", "x"]
-    assert take_list_sync(CountSource(count=2)) == [2, 2]
+    assert await take_list(CountSource(count=2)) == [2, 2]
 
 
 # SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-def test_projection_parameter():
-    got = take_pair_sync(CountSource(count=1), 5)
+async def test_projection_parameter():
+    got = await take_pair(CountSource(count=1), 5)
     assert_type(got, list[int])
     assert got == [1, 5]
-    assert take_pair_sync(TextSource(text="a"), "b") == ["a", "b"]
+    assert await take_pair(TextSource(text="a"), "b") == ["a", "b"]
 
 
 # SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-def test_projection_broken_bound_refused():
+async def test_projection_broken_bound_refused():
     # `Plain` implements no `Source`: the call is refused (a `TypeError` from
     # the native library; the default back end's VM refuses it with a panic).
     with pytest.raises((TypeError, BamlPanic)):
-        take_any_sync(Plain(text="no"))  # type: ignore[arg-type]
+        await take_any(Plain(text="no"))  # type: ignore[arg-type]

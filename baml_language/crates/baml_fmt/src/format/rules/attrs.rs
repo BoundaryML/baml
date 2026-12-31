@@ -1,11 +1,6 @@
-//! Attributes: `@name(args)` on a member, `@@name(args)` on a declaration,
-//! the arguments all on one line, within the width rustfmt gives an
-//! attribute's, or one per line with a trailing comma.
-
 use baml_syntax::{
-    nodes::{ArgList, Attribute, BlockAttr, DottedName},
-    token::{Token, TokenSet},
-    tree::{AnyNodeId, Id, Missing},
+    nodes::{ArgList, Attribute, DottedName, MacroAttribute},
+    tree::{AnyNodeId, Id},
 };
 
 use crate::{
@@ -13,22 +8,6 @@ use crate::{
     ir::Doc,
 };
 
-/// `@name(args)` or `@@name(args)`.
-fn attribute<'a, S: TokenSet>(
-    f: &Formatter<'a>,
-    at: Token<S>,
-    path: Result<Id<DottedName>, Missing>,
-    args: Option<Id<ArgList>>,
-) -> Doc<'a> {
-    f.docs.concat([
-        f.token(at),
-        f.node(f.tree.present(path)),
-        args.map_or(Doc::NIL, |args| format_attr_args(f, args)),
-    ])
-}
-
-/// Format an attribute's `(args)` list using the attribute-width heuristic and
-/// normal call-argument (`Arg`) formatting.
 fn format_attr_args<'a>(f: &Formatter<'a>, id: Id<ArgList>) -> Doc<'a> {
     let node = f.tree.get(id);
     let doc = f.delimited(
@@ -45,14 +24,25 @@ fn format_attr_args<'a>(f: &Formatter<'a>, id: Id<ArgList>) -> Doc<'a> {
 impl FormatNode for Attribute {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
-        attribute(f, node.at, node.path, node.args)
+        f.docs.concat([
+            f.token(node.at),
+            f.node(f.tree.present(node.path)),
+            node.args.map_or(Doc::NIL, |args| format_attr_args(f, args)),
+        ])
     }
 }
 
-impl FormatNode for BlockAttr {
+/// `#[name(args)]`
+impl FormatNode for MacroAttribute {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
-        attribute(f, node.at, node.path, node.args)
+        f.docs.concat([
+            f.token(node.hash),
+            f.token(node.l),
+            f.node(f.tree.present(node.path)),
+            node.args.map_or(Doc::NIL, |args| format_attr_args(f, args)),
+            f.token(f.tree.present(node.r)),
+        ])
     }
 }
 

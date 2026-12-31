@@ -1,9 +1,13 @@
 use text_size::TextRange;
 
 use crate::{
-    item_data::common::{
-        AssociatedTypeBindingData, AssociatedTypeBindingSourceMap, GenericParamData,
-        InterfaceFieldLinkData, InterfaceFieldLinkSourceMap, lower_generic_params,
+    item_data::{
+        ScopeOwner,
+        common::{
+            AssociatedTypeBindingData, AssociatedTypeBindingSourceMap, GenericParamData,
+            InterfaceFieldLinkData, InterfaceFieldLinkSourceMap, lower_generic_params,
+            lower_type_bindings,
+        },
     },
     loc::{FunctionLoc, ImplLoc},
     type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
@@ -20,50 +24,21 @@ pub struct ImplBlockData<'db> {
     pub for_target: TypeRefId,
     pub generics: Vec<GenericParamData>,
     pub origin: baml_compiler2_ast::ImplOrigin,
-    /// Every type reference in this block's header — the for-target, its generic
-    /// bounds, the interface target, and any associated-type bindings.
+    pub is_default: bool,
     pub type_refs: TypeRefStore,
     pub interface_target: TypeRefId,
     pub field_links: Vec<InterfaceFieldLinkData>,
     pub associated_type_bindings: Vec<AssociatedTypeBindingData>,
     pub methods: Vec<FunctionLoc<'db>>,
-    /// Leading `///` docstring — populated for free `implements … for …`
-    /// blocks; in-body blocks carry none today.
     pub docstring: Option<String>,
 }
 
-/// Spans for an `ImplBlock`, parallel to [`ImplBlockData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplBlockSourceMap {
-    /// Full source span of the block.
     pub span: TextRange,
-    /// Spans for every node in [`ImplBlockData::type_refs`].
     pub type_refs: TypeRefSourceMap,
-    /// Parallel to [`ImplBlockData::field_links`].
     pub field_links: Vec<InterfaceFieldLinkSourceMap>,
-    /// Parallel to [`ImplBlockData::associated_type_bindings`].
     pub associated_type_bindings: Vec<AssociatedTypeBindingSourceMap>,
-}
-
-/// The class an `implements` block is written for, when it is for a class of
-/// its own file: the class whose declared fields satisfy the interface's
-/// field obligations (E0126 keeps out-of-body impls field-less) and whose
-/// generics form the block's frame. `None` for a free block.
-pub fn impl_enclosing_class<'db>(
-    db: &'db dyn crate::Db,
-    block: ImplLoc<'db>,
-) -> Option<crate::loc::ClassLoc<'db>> {
-    super::enumeration::impl_class(db, block)
-}
-
-/// The declared generic parameters scoping an impl block's methods, with the
-/// `TypeRefStore` their bound refs live in.
-pub fn impl_declared_generics<'db>(
-    db: &'db dyn crate::Db,
-    block: ImplLoc<'db>,
-) -> (&'db [GenericParamData], &'db crate::type_ref::TypeRefStore) {
-    let data = impl_block_data(db, block);
-    (&data.generics, &data.type_refs)
 }
 
 firewall_queries!("one `implements` block": ImplLoc => impl_block_data -> ImplBlockData<'db>, impl_block_source_map -> ImplBlockSourceMap);
@@ -75,22 +50,14 @@ fn lower<'db>(
     db: &'db dyn crate::Db,
     block: ImplLoc<'db>,
 ) -> (ImplBlockData<'db>, ImplBlockSourceMap) {
-    let file = block.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let data = &item_tree.impls[&block.id(db)];
+    let data = block.def(db);
     let mut type_refs = TypeRefBuilder::new();
     let for_target = type_refs.lower(&data.for_target);
-    let generics = lower_generic_params(&data.generics, &mut type_refs);
+    let generics = lower_generic_params(&data.generic_params, &mut type_refs);
     let interface_target = type_refs.lower(&data.interface_target);
 
-    let associated_type_bindings = data
-        .associated_type_bindings
-        .iter()
-        .map(|binding| AssociatedTypeBindingData {
-            name: binding.name.clone(),
-            type_ref: binding.type_expr.as_ref().map(|te| type_refs.lower(te)),
-        })
-        .collect();
+    let associated_type_bindings =
+        lower_type_bindings(&data.associated_type_bindings, &mut type_refs);
 
     let (store, spans) = type_refs.finish();
 
@@ -99,6 +66,7 @@ fn lower<'db>(
             for_target,
             generics,
             origin: data.origin,
+            is_default: data.is_default,
             type_refs: store,
             interface_target,
             field_links: data
@@ -110,11 +78,7 @@ fn lower<'db>(
                 })
                 .collect(),
             associated_type_bindings,
-            methods: data
-                .methods
-                .iter()
-                .map(|method| FunctionLoc::new(db, file, *method))
-                .collect(),
+            methods: ScopeOwner::from(block).entry(db).methods.clone(),
             docstring: data.docstring.clone(),
         },
         ImplBlockSourceMap {

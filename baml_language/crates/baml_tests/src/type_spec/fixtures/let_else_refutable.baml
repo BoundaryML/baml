@@ -5,11 +5,11 @@
 // to the matched type, the else arm covering the residual) - never a
 // CHECK of the initializer against the written type.
 class LeOk {
-    value string
+    value: string
 }
 
 class LeErr {
-    message string
+    message: string
 }
 
 function le_pick(r: LeOk | LeErr) -> string throws never {

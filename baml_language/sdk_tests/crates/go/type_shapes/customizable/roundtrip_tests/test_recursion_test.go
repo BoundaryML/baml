@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"baml.local/sdk/baml_sdk"
-	baml_go "github.com/boundaryml/baml-go"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 // Direct port of python_pydantic2/type_shapes/roundtrip_tests/test_recursion.py.
@@ -75,17 +75,15 @@ func leftChain(nodes int) baml_sdk.RecursionIntBinaryTree {
 
 func Test_recursion_int_binary_tree_deeper_than_the_wire_is_refused(t *testing.T) {
 	ctx := context.Background()
-	// A class level costs the wire three of the 100 nested messages it
-	// carries (the class, its field's entry, the field's value), and an
-	// argument sits two messages below the call: a chain of 32 trees crosses.
-	atTheLimit := leftChain(32)
+	// Native binary format limits value nesting to 256 levels; each tree node
+	// costs two levels (class + optional), so a chain of 127 nodes crosses.
+	atTheLimit := leftChain(127)
 	got, err := baml_sdk.RecursionRoundTripIntBinaryTree(ctx, atTheLimit)
 	if err != nil || !reflect.DeepEqual(got, atTheLimit) {
-		t.Fatalf("32-deep tree round trip = %v; want the tree unchanged", err)
+		t.Fatalf("127-deep tree round trip = %v; want the tree unchanged", err)
 	}
-	// One more, or far more, is refused before the call as the argument's
-	// own error, never a panic and never the engine's refusal.
-	for _, nodes := range []int{33, 1000} {
+	// Past the 256-level limit: refused cleanly before/at the boundary.
+	for _, nodes := range []int{129, 300} {
 		_, err := baml_sdk.RecursionRoundTripIntBinaryTree(ctx, leftChain(nodes))
 		var failure *baml_go.BamlError
 		if err == nil || errors.As(err, &failure) {

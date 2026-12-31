@@ -1,8 +1,6 @@
-//! Generator-independent normalization for [`CodegenTy`].
-
 use std::fmt;
 
-use crate::{CodegenFunctionParamTy, CodegenTy, Freshness, Ty};
+use crate::{CodegenTy, Freshness, Ty};
 
 impl CodegenTy {
     /// Normalize a compiler type at the code-generation boundary.
@@ -13,89 +11,17 @@ impl CodegenTy {
     /// functions, futures, lists, and maps.
     #[must_use]
     pub fn canonicalize(self) -> Self {
-        match self {
-            Self::Int => Self::Int,
-            Self::Bigint => Self::Bigint,
-            Self::Float => Self::Float,
-            Self::String => Self::String,
-            Self::Bool => Self::Bool,
-            Self::Null => Self::Null,
-            Self::Uint8Array => Self::Uint8Array,
-            Self::Media(kind) => Self::Media(kind),
-            Self::Literal(literal, _) => Self::Literal(literal, Freshness::Regular),
-            Self::Class(name, args) => {
-                Self::Class(name, args.into_iter().map(Self::canonicalize).collect())
-            }
-            Self::Interface(name, generics, associated_types) => Self::Interface(
-                name,
-                generics.into_iter().map(Self::canonicalize).collect(),
-                associated_types
-                    .into_iter()
-                    .map(|(name, ty)| (name, ty.canonicalize()))
-                    .collect(),
-            ),
-            Self::Enum(name) => Self::Enum(name),
-            Self::EnumVariant(name, variant) => Self::EnumVariant(name, variant),
-            Self::List(inner) => Self::List(Box::new(inner.canonicalize())),
-            Self::Map { key, value } => Self::Map {
-                key: Box::new(key.canonicalize()),
-                value: Box::new(value.canonicalize()),
-            },
-            Self::Union(members) => canonical_union(members),
-            Self::Tuple(elements) => {
-                Self::Tuple(elements.into_iter().map(Self::canonicalize).collect())
-            }
-            Self::Function {
-                params,
-                ret,
-                throws,
-            } => Self::Function {
-                params: params
-                    .into_iter()
-                    .map(|param| CodegenFunctionParamTy {
-                        name: param.name,
-                        ty: param.ty.canonicalize(),
-                        mode: param.mode,
-                    })
-                    .collect(),
-                ret: Box::new(ret.canonicalize()),
-                throws: Box::new(throws.canonicalize()),
-            },
-            Self::Future(value, error) => Self::Future(
-                Box::new(value.canonicalize()),
-                Box::new(error.canonicalize()),
-            ),
-            Self::Type => Self::Type,
-            Self::Resource => Self::Resource,
-            Self::PromptAst => Self::PromptAst,
-            Self::TypeAlias(name) => Self::TypeAlias(name),
-            Self::TypeVar(name) => Self::TypeVar(name),
-            Self::AssociatedTypeProjection {
-                base,
-                mut interface,
-                member,
-            } => {
-                interface.generics = interface
-                    .generics
-                    .into_vec()
-                    .into_iter()
-                    .map(Self::canonicalize)
-                    .collect();
-                interface.associated_types = interface
-                    .associated_types
-                    .into_vec()
-                    .into_iter()
-                    .map(|(name, ty)| (name, ty.canonicalize()))
-                    .collect();
-                Self::AssociatedTypeProjection {
-                    base: Box::new(base.canonicalize()),
-                    interface,
-                    member,
-                }
-            }
-            Self::Unknown => Self::Unknown,
-            Self::Never => Self::Never,
-        }
+        canonical_ty(&self)
+    }
+}
+
+/// Only a literal and a union have a canonical form of their own; every other
+/// type is canonical when its children are.
+fn canonical_ty(ty: &CodegenTy) -> CodegenTy {
+    match ty {
+        CodegenTy::Literal(literal, _) => CodegenTy::Literal(literal.clone(), Freshness::Regular),
+        CodegenTy::Union(members) => canonical_union(members),
+        _ => ty.map_children(&mut canonical_ty),
     }
 }
 
@@ -111,10 +37,10 @@ impl<N: Clone> CodegenTy<N> {
     }
 }
 
-fn canonical_union(members: Box<[CodegenTy]>) -> CodegenTy {
+fn canonical_union(members: &[CodegenTy]) -> CodegenTy {
     let mut canonical = Vec::new();
     for member in members {
-        match member.canonicalize() {
+        match canonical_ty(member) {
             CodegenTy::Union(nested) => {
                 for nested_member in nested {
                     push_canonical_member(&mut canonical, nested_member);
@@ -145,9 +71,6 @@ fn push_canonical_member(canonical: &mut Vec<CodegenTy>, member: CodegenTy) {
     }
 }
 
-/// `ty` with each media leaf as what it names in the compiler's members,
-/// none of which carry media: a kind as its `baml.media` class, and media of
-/// any kind as the interface those classes implement.
 fn without_media(ty: &CodegenTy) -> CodegenTy {
     match ty {
         CodegenTy::Media(kind) => match kind.concrete() {
@@ -186,19 +109,6 @@ impl From<CodegenTy> for Ty<crate::TypeName> {
 }
 
 impl CodegenTy {
-    /// The runtime type a codegen type names: media as its `baml.media`
-    /// class or interface, and an associated-type projection (`T.Item`) as
-    /// `unknown`, as the codegen family gave it before it carried
-    /// projections.
-    #[must_use]
-    pub fn to_runtime(&self) -> crate::RuntimeTy<crate::TypeName> {
-        reinterpret(&self.projections_unknown())
-    }
-
-    /// This type with each associated-type projection as `unknown`, and
-    /// canonical again (two projections in one union are one `unknown`):
-    /// the type the codegen family gave before it carried projections. A
-    /// type without a projection is returned as it is.
     #[must_use]
     pub fn projections_unknown(&self) -> CodegenTy {
         if has_projection(self) {
@@ -215,7 +125,6 @@ fn has_projection(ty: &CodegenTy) -> bool {
     found
 }
 
-/// `ty` with each associated-type projection as `unknown`.
 fn without_projections(ty: &CodegenTy) -> CodegenTy {
     match ty {
         CodegenTy::AssociatedTypeProjection { .. } => CodegenTy::Unknown,
@@ -294,7 +203,6 @@ mod tests {
         );
     }
 
-    /// `T.Item` with `T extends Source`.
     fn item_of_t() -> CodegenTy {
         CodegenTy::AssociatedTypeProjection {
             base: Box::new(CodegenTy::TypeVar(crate::ParamTy::new(0, Name::new("T")))),
@@ -309,7 +217,6 @@ mod tests {
 
     #[test]
     fn a_projection_is_one_union_member_and_a_list_item() {
-        // `null | T.Item | (T.Item | null)`: one projection, `null` last.
         let union = CodegenTy::Union(Box::new([
             CodegenTy::Null,
             item_of_t(),
@@ -318,8 +225,6 @@ mod tests {
         let optional_item = CodegenTy::Union(Box::new([item_of_t(), CodegenTy::Null]));
         assert_eq!(union.clone().canonicalize(), optional_item);
 
-        // `(T.Item | T.Item)[]` is `T.Item[]`; inside a list the union
-        // canonicalizes too.
         let list = CodegenTy::List(Box::new(CodegenTy::Union(Box::new([
             item_of_t(),
             item_of_t(),
@@ -332,17 +237,36 @@ mod tests {
             CodegenTy::List(Box::new(union)).canonicalize(),
             CodegenTy::List(Box::new(optional_item))
         );
-        // Canonical already: unchanged.
         assert_eq!(item_of_t().canonicalize(), item_of_t());
     }
 
     #[test]
-    fn a_projection_is_unknown_at_run_time() {
-        use crate::RuntimeTy;
-        assert_eq!(item_of_t().to_runtime(), RuntimeTy::Unknown);
+    fn canonicalization_reaches_every_position() {
+        // Pins out of name order stay as written.
+        let everywhere = |child: CodegenTy| {
+            crate::test_roots::in_every_position!(
+                CodegenTy,
+                CodegenFunctionParamTy,
+                CodegenInterface,
+                TypeName::local(Name::new("Head")),
+                ["B", "A"],
+                child.clone()
+            )
+        };
+        let nullable = CodegenTy::Union(Box::new([CodegenTy::String, CodegenTy::Null]));
         assert_eq!(
-            CodegenTy::List(Box::new(item_of_t())).to_runtime(),
-            RuntimeTy::List(Box::new(RuntimeTy::Unknown))
+            everywhere(nullable_string_with_repeated_nulls()).canonicalize(),
+            everywhere(nullable)
+        );
+    }
+
+    #[test]
+    fn canonicalization_makes_literals_regular() {
+        let one = |freshness| CodegenTy::Literal(crate::Literal::Int(1), freshness);
+        let [fresh, regular] = [crate::Freshness::Fresh, crate::Freshness::Regular].map(one);
+        assert_eq!(
+            CodegenTy::Union(Box::new([fresh, regular.clone()])).canonicalize(),
+            regular
         );
     }
 }

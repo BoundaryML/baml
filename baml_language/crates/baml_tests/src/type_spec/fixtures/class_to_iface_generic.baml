@@ -9,7 +9,7 @@ interface CgIter<T, E> {
 }
 
 class CgArr<T> {
-    xs T[]
+    xs: T[]
 
     implements CgIter<T, never> {
         function next(self) -> T | null throws never {

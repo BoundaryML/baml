@@ -1,7 +1,0 @@
-/dist
-/node_modules
-/pkg
-/typescript_src/shared
-# vitest browser-mode failure screenshots
-/tests/__screenshots__
-/.vitest-attachments

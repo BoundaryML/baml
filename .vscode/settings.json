@@ -58,6 +58,5 @@
       "editor.insertSpaces": true,
       "editor.tabSize": 2
   },
-  "baml.enablePlaygroundProxy": true,
   "nixEnvSelector.suggestion": false,
 }

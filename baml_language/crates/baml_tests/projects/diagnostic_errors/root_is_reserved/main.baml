@@ -6,7 +6,7 @@
 // `alias/`), so each reports once.
 
 class root {
-    x int
+    x: int
 }
 
 function root() -> int {
@@ -18,12 +18,14 @@ function generic<root>(value: root) -> root {
 }
 
 class Holder<root> {
-    value root
+    value: root
 }
 
 interface Bound<root> {
     function pick(self) -> root throws never
 }
+
+type Many<root> = root[]
 
 interface Sig {
     function required<root>(self, value: root) -> int throws never
@@ -31,7 +33,7 @@ interface Sig {
 }
 
 class Impl {
-    v int
+    v: int
     function method<root>(self, value: root) -> root {
         value
     }

@@ -34,7 +34,6 @@ mod wire;
 pub use error::{ArgumentError, DecodeError, EncodeError, Error, SdkError, ThrownValue};
 pub use function::{BamlFunction, CallOptions, CancelHandle, FunctionArgs, Handle};
 pub use host::{HostCallable, HostCallback, HostValue, markers};
-// reexports
 pub use indexmap::IndexMap;
 #[doc(hidden)]
 pub use json::{decode_json, encode_json};
@@ -81,16 +80,11 @@ impl<T> BamlValue for T where
 {
 }
 
-/// The bound of a callback's error type (the effect of a callback whose
-/// function type declares no `throws`), which the call reads back from a
-/// thrown value.
 #[doc(hidden)]
 pub trait BamlThrows: codec::FromDynamic + Send + 'static {}
 
 impl<T: codec::FromDynamic + Send + 'static> BamlThrows for T {}
 
-/// One type argument of a generic call: its Rust type's identity (the
-/// instantiation cache's key) and its BAML type.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct TypeArg {
@@ -108,9 +102,6 @@ impl TypeArg {
     }
 }
 
-/// What this process holds for the library, for tests and leak checks:
-/// handles, host-value tokens (and values let go but kept for a result
-/// still being read), and host functions.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held {
@@ -166,20 +157,14 @@ impl<T> From<T> for OptionalArg<T> {
     }
 }
 
-/// Codecs of generated types. Generated code implements these for every
-/// class, enum and union it emits; nothing outside generated code needs them.
 #[doc(hidden)]
 pub mod codec {
-    use crate::{DecodeError, Reader, Writer};
+    use super::{DecodeError, Reader, Writer};
 
-    /// A Rust type's BAML type, written as `baml_lib_describe` writes types
-    /// (classes and enums by `qualified_name`): what a generic function is
-    /// instantiated with.
     pub trait BamlType {
         fn baml_type() -> serde_json::Value;
     }
 
-    /// The typed form, host → library.
     pub trait Encode {
         /// The type writes its own presence byte (`Option<_>`, `json`, a
         /// union with a nullable member): an optional of it is the same one
@@ -188,8 +173,6 @@ pub mod codec {
         const NULLABLE: bool = false;
         fn encode(&self, w: &mut Writer<'_>);
 
-        /// Encodes a contiguous slice of `Self` as a BAML list. Scalar types
-        /// override this with a bulk fast path.
         #[inline]
         fn encode_slice(slice: &[Self], w: &mut Writer<'_>)
         where
@@ -202,14 +185,10 @@ pub mod codec {
         }
     }
 
-    /// The typed form, library → host.
     pub trait Decode: Sized {
-        /// See [`Encode::NULLABLE`].
         const NULLABLE: bool = false;
         fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError>;
 
-        /// Decodes a BAML list of `Self`. Scalar types override this with a
-        /// single bounds check and bulk little-endian decoding.
         #[inline]
         fn decode_vec(r: &mut Reader<'_>) -> Result<Vec<Self>, DecodeError> {
             let n = r.count()?;
@@ -221,7 +200,6 @@ pub mod codec {
         }
     }
 
-    /// The self-describing form, host → library (union members).
     pub trait EncodeDynamic {
         fn encode_dynamic(&self, w: &mut Writer<'_>);
     }
@@ -245,7 +223,7 @@ pub mod codec {
     impl<T: EncodeDynamic> Throw for T {
         fn throw(&self, w: &mut Writer<'_>) -> u32 {
             self.encode_dynamic(w);
-            crate::host::REPLY_THREW
+            super::host::REPLY_THREW
         }
     }
 
@@ -284,21 +262,17 @@ pub mod codec {
     }
 
     pub trait Union: Encode + EncodeDynamic + Decode + DecodeMember {
-        /// Writes a present value at an optional site.
         fn encode_present(&self, w: &mut Writer<'_>) {
             w.bool(true);
             self.encode(w);
         }
 
-        /// Reads a present value at an optional site (presence byte taken).
         fn decode_present(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
             let index = r.u32()?;
             Self::decode_member(index, r)
         }
     }
 
-    /// The union inside a nullable alias (`Option<IntOrString>` for
-    /// `type OIS = (int | string)?`).
     pub trait NullableUnion {
         type Inner;
     }
@@ -330,9 +304,6 @@ pub mod codec {
         }
     }
 
-    // A union reached through recursion is boxed (`Option<Box<IntOrNode>>`
-    // for `class Node { v (int | Node)? }`): the box reads and writes as the
-    // union it holds.
     impl<T: DecodeMember> DecodeMember for Box<T> {
         #[inline]
         fn decode_member(index: u32, r: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -356,8 +327,6 @@ pub mod codec {
         type Inner = T::Inner;
     }
 
-    /// A generated union that carries its own presence byte because one of
-    /// its members is nullable: its null value, and whether a value is it.
     pub trait Nullable {
         fn null_value() -> Self;
         fn is_null(&self) -> bool;

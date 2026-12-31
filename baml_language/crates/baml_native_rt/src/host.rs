@@ -94,9 +94,7 @@ impl Message {
 
 struct OpSlot {
     queue: VecDeque<Message>,
-    /// The final message has been delivered (it may still be queued).
     finished: bool,
-    /// Every waiter since the last message.
     wakers: Vec<Waker>,
 }
 
@@ -247,7 +245,6 @@ pub fn live_op_count() -> usize {
 pub struct HostOp {
     id: OpId,
     abort: fn(OpId),
-    /// The final message has been returned to the caller.
     drained: bool,
 }
 
@@ -285,7 +282,6 @@ impl HostOp {
         self.id
     }
 
-    /// Forgets an operation the host never started, without calling its abort function.
     fn discard(self) {
         if let Some(slot) = ops().ops.get_mut(&self.id) {
             slot.finished = true;
@@ -373,7 +369,17 @@ impl Future for Sleep {
     }
 }
 
-// ── Public host functions ────────────────────────────────────────────────────
+/// Whether the program's heap can hold a string or byte string of `len` more
+/// bytes. Call it from a native async future before returning data a peer
+/// chose the size of: on wasm, whose heap is capped, allocating more than fits
+/// ends the program, where this lets the function raise an error instead.
+pub fn payload_fits(len: usize) -> bool {
+    unsafe extern "C" {
+        fn baml_rt_payload_fits(len: usize) -> bool;
+    }
+    // SAFETY: defined by `bex2_runtime`, which every program links.
+    unsafe { baml_rt_payload_fits(len) }
+}
 
 /// Monotonic clock in nanoseconds. Only differences are meaningful.
 pub fn now_ns() -> i64 {
@@ -405,6 +411,71 @@ pub fn env_get(key: &str) -> std::io::Result<Option<Vec<u8>>> {
     imp::env_get(key)
 }
 
+/// Looks up a variable of the process's own environment: the operating system's
+/// on native targets, whatever the embedder supplied on wasm.
+///
+/// Unlike [`env_get`] this never consults an installed native [`Host`], so it is
+/// what `SysopPolicy::Native` lookups use.
+pub fn process_env(key: &str) -> std::io::Result<Option<Vec<u8>>> {
+    if key.is_empty() || key.contains(['=', '\0']) {
+        return Ok(None);
+    }
+    imp::process_env(key)
+}
+
+/// The user's home directory: `HOME`, or `USERPROFILE` when that is unset.
+pub fn home_dir() -> std::io::Result<Option<String>> {
+    let home = match process_env("HOME")? {
+        Some(home) => Some(home),
+        None => process_env("USERPROFILE")?,
+    };
+    home.map(path_from_bytes).transpose()
+}
+
+/// The working directory. Fails with [`std::io::ErrorKind::Unsupported`] when
+/// the host has no filesystem and therefore no working directory.
+pub async fn current_dir() -> std::io::Result<String> {
+    path_from_bytes(imp::current_dir().await?)
+}
+
+fn path_from_bytes(bytes: Vec<u8>) -> std::io::Result<String> {
+    String::from_utf8(bytes).map_err(|_| std::io::Error::other("Path is not valid UTF-8"))
+}
+
+/// Facts about the process that a wasm host may or may not be able to supply.
+#[cfg(target_family = "wasm")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum HostFact {
+    /// IANA name, or a path ending in `zoneinfo/<name>`, of the system timezone.
+    Timezone = 1,
+    /// Decimal process id.
+    Pid = 2,
+    /// `1` when standard error is a terminal, otherwise `0`.
+    StderrIsTerminal = 3,
+}
+
+/// Asks the wasm host for `fact`; `None` when the host does not know.
+#[cfg(target_family = "wasm")]
+pub fn host_fact(fact: HostFact) -> Option<String> {
+    imp::host_fact(fact)
+}
+
+/// Reads one line of standard input. The final message is [`Status::End`] with
+/// the raw bytes, line terminator included (empty at end of input).
+///
+/// Returns `None` if the host has no standard input.
+#[cfg(target_family = "wasm")]
+pub fn stdin_read_line() -> Option<HostOp> {
+    let op = HostOp::register(imp::stdin_cancel);
+    if imp::stdin_read_line(op.id()) {
+        Some(op)
+    } else {
+        op.discard();
+        None
+    }
+}
+
 /// Starts an HTTP request. First [`Status::Data`] message is the response head;
 /// subsequent body chunks are delivered on demand via [`http_pull`].
 pub fn http_start(request: &[u8]) -> HostOp {
@@ -430,6 +501,11 @@ pub fn sleep(delay: Duration) -> Sleep {
 pub type WsSocket = u32;
 
 /// Starts opening a WebSocket. Returns `None` if the host has no WebSocket client.
+///
+/// `request` is JSON: `url`, `headers`, `timeout_ms`, and `max_message_bytes`,
+/// over which the host should drop a message instead of handing it over: it
+/// closes the connection and completes [`ws_recv`] with the byte 4 and the
+/// message's size (`u32` LE).
 pub fn ws_open(request: &[u8]) -> Option<HostOp> {
     let op = HostOp::register(imp::ws_cancel);
     if imp::ws_open(op.id(), request) {
@@ -452,9 +528,18 @@ pub fn ws_send(socket: WsSocket, binary: bool, data: &[u8]) -> bool {
     imp::ws_send(socket, binary, data)
 }
 
-/// Starts the closing handshake of `socket` with `code` and `reason`.
-pub fn ws_close(socket: WsSocket, code: u16, reason: &str) {
-    imp::ws_close(socket, code, reason);
+/// Starts the closing handshake of `socket` with `code` and `reason`. Returns
+/// false, leaving the socket open, if the host cannot send that code.
+pub fn ws_close(socket: WsSocket, code: u16, reason: &str) -> bool {
+    imp::ws_close(socket, code, reason)
+}
+
+/// Normalizes `input` with the host's WHATWG `URL`, relative to `base` if given.
+/// `None` if it is not a URL. Native code has the `url` crate, which would add
+/// 230 KiB to a wasm program.
+#[cfg(target_family = "wasm")]
+pub fn url_parse(input: &str, base: Option<&str>) -> Option<String> {
+    imp::url_parse(input, base.unwrap_or_default())
 }
 
 /// Releases `socket` when the program drops it.
@@ -462,19 +547,19 @@ pub fn ws_release(socket: WsSocket) {
     imp::ws_release(socket);
 }
 
-// ── Thin Host-Delegated Filesystem Protocol (No In-Wasm VFS) ────────────────
-
 /// Filesystem operation codes for [`fs_op`].
 pub mod fs_proto {
     pub const READ_FILE: u32 = 1;
     pub const WRITE_FILE: u32 = 2;
+    /// The reply is `kind: u8`, `size: u64`, `is_executable: u8`,
+    /// `has_mtime: u8`, `mtime_ms: i64`, and, if the host knows it, the
+    /// permission bits as `mode: u32`.
     pub const STAT: u32 = 3;
     pub const READ_DIR: u32 = 4;
     pub const MKDIR: u32 = 5;
     pub const REMOVE: u32 = 6;
     pub const RENAME: u32 = 7;
-    pub const COPY: u32 = 8;
-    pub const EXISTS: u32 = 9;
+    // 8, 9, 17, and 20 were COPY, EXISTS, FILE_FLUSH, and WRITE_ATOMIC.
     pub const CANONICALIZE: u32 = 10;
     pub const CWD: u32 = 11;
     pub const MAKE_TEMP_DIR: u32 = 12;
@@ -482,13 +567,20 @@ pub mod fs_proto {
     pub const FILE_READ: u32 = 14;
     pub const FILE_WRITE: u32 = 15;
     pub const FILE_SEEK: u32 = 16;
-    pub const FILE_FLUSH: u32 = 17;
     pub const CHMOD: u32 = 18;
     pub const SYMLINK: u32 = 19;
-    pub const WRITE_ATOMIC: u32 = 20;
     pub const LOCK: u32 = 21;
     pub const FILE_CLOSE: u32 = 22;
-    pub const FILE_TRUNCATE: u32 = 23;
+    /// Changes the permissions and modification time of an open file. The
+    /// request is a handle, then `has_mode: u8`, `mode: u32`, `has_mtime: u8`,
+    /// and `mtime_ms: i64`.
+    pub const FILE_SET_ATTRIBUTES: u32 = 23;
+    /// Waits until an open file is on disk. The request is a handle, then
+    /// `data_only: u8`.
+    pub const FILE_SYNC: u32 = 24;
+    /// Sets the length of an open file. The request is a handle, then
+    /// `len: u64`.
+    pub const FILE_TRUNCATE: u32 = 25;
 
     /// Flags for [`REMOVE`].
     pub const REMOVE_FILE: u8 = 0;
@@ -561,7 +653,6 @@ pub mod fs_proto {
         read_u64(cur).map(u64::cast_signed)
     }
 
-    /// Reads a single `u8` from `cur`, advancing it.
     pub fn read_u8(cur: &mut &[u8]) -> Option<u8> {
         let (&b, rest) = cur.split_first()?;
         *cur = rest;
@@ -608,13 +699,11 @@ pub fn fs_close_handle(handle: FsHandle) {
     imp::fs_close_handle(handle);
 }
 
-// ── wasm32: imports from the `baml_host` module ─────────────────────────────
-
 #[cfg(target_family = "wasm")]
 mod imp {
     use std::time::Duration;
 
-    use super::{FsHandle, MAX_ENV_VALUE_LEN, OpId};
+    use super::{FsHandle, HostFact, MAX_ENV_VALUE_LEN, OpId, Status, fs_proto};
 
     const ENV_GET_ATTEMPTS: usize = 4;
     const WS_SEND_TEXT: u32 = 1;
@@ -626,8 +715,17 @@ mod imp {
     ) -> std::io::Result<Option<Vec<u8>>> {
         let mut buf: Vec<u8> = vec![0; 256];
         for _ in 0..ENV_GET_ATTEMPTS {
-            let Ok(len) = usize::try_from(call(&mut buf)) else {
-                return Ok(None);
+            let len = match call(&mut buf) {
+                -1 => return Ok(None),
+                // `-2 - len`: the lookup failed, and `buf` holds the reason.
+                failed if failed < 0 => {
+                    buf.truncate(usize::try_from(-2 - failed).unwrap_or(0));
+                    return Err(std::io::Error::other(format!(
+                        "the host could not look up environment variable '{key}': {}",
+                        String::from_utf8_lossy(&buf)
+                    )));
+                }
+                len => usize::try_from(len).unwrap_or(usize::MAX),
             };
             if len <= buf.len() {
                 buf.truncate(len);
@@ -662,6 +760,12 @@ mod imp {
             out_ptr: *mut u8,
             out_cap: usize,
         ) -> i32;
+        #[link_name = "host_fact"]
+        fn host_host_fact(fact: u32, out_ptr: *mut u8, out_cap: usize) -> i32;
+        #[link_name = "stdin_read_line"]
+        fn host_stdin_read_line(op: u32) -> i32;
+        #[link_name = "stdin_cancel"]
+        fn host_stdin_cancel(op: u32);
         #[link_name = "http_start"]
         fn host_http_start(op: u32, req_ptr: *const u8, req_len: usize);
         #[link_name = "http_pull"]
@@ -681,7 +785,16 @@ mod imp {
         #[link_name = "ws_send"]
         fn host_ws_send(socket: u32, kind: u32, ptr: *const u8, len: usize) -> i32;
         #[link_name = "ws_close"]
-        fn host_ws_close(socket: u32, code: u32, reason_ptr: *const u8, reason_len: usize);
+        fn host_ws_close(socket: u32, code: u32, reason_ptr: *const u8, reason_len: usize) -> i32;
+        #[link_name = "url_parse"]
+        fn host_url_parse(
+            ptr: *const u8,
+            len: usize,
+            base_ptr: *const u8,
+            base_len: usize,
+            out_ptr: *mut u8,
+            out_cap: usize,
+        ) -> i32;
         #[link_name = "ws_release"]
         fn host_ws_release(socket: u32);
         #[link_name = "fs_op"]
@@ -712,6 +825,40 @@ mod imp {
         read_host_env(key, |buf| unsafe {
             host_env_get(key.as_ptr(), key.len(), buf.as_mut_ptr(), buf.len())
         })
+    }
+
+    pub(super) fn process_env(key: &str) -> std::io::Result<Option<Vec<u8>>> {
+        env_get(key)
+    }
+
+    pub(super) async fn current_dir() -> std::io::Result<Vec<u8>> {
+        let Some(mut op) = super::fs_op(fs_proto::CWD, &[]) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "the working directory is not available without a host filesystem provider",
+            ));
+        };
+        match op.next_message().await {
+            Some(msg) if msg.status == Status::End => Ok(msg.data),
+            Some(msg) => Err(std::io::Error::other(fs_proto::decode_error(&msg.data).1)),
+            None => Err(std::io::Error::other("host closed operation")),
+        }
+    }
+
+    pub(super) fn host_fact(fact: HostFact) -> Option<String> {
+        // Longer than any timezone name, zoneinfo path, or process id.
+        let mut buf = vec![0u8; 1024];
+        let len = unsafe { host_host_fact(fact as u32, buf.as_mut_ptr(), buf.len()) };
+        buf.truncate(usize::try_from(len).ok().filter(|len| *len <= buf.len())?);
+        String::from_utf8(buf).ok()
+    }
+
+    pub(super) fn stdin_read_line(op: OpId) -> bool {
+        unsafe { host_stdin_read_line(op) == 0 }
+    }
+
+    pub(super) fn stdin_cancel(op: OpId) {
+        unsafe { host_stdin_cancel(op) }
     }
 
     pub(super) fn http_start(op: OpId, request: &[u8]) {
@@ -751,8 +898,30 @@ mod imp {
         unsafe { host_ws_send(socket, kind, data.as_ptr(), data.len()) == 0 }
     }
 
-    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) {
-        unsafe { host_ws_close(socket, u32::from(code), reason.as_ptr(), reason.len()) }
+    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) -> bool {
+        unsafe { host_ws_close(socket, u32::from(code), reason.as_ptr(), reason.len()) == 0 }
+    }
+
+    pub(super) fn url_parse(input: &str, base: &str) -> Option<String> {
+        let mut out: Vec<u8> = vec![0; input.len() + base.len() + 64];
+        loop {
+            let len = unsafe {
+                host_url_parse(
+                    input.as_ptr(),
+                    input.len(),
+                    base.as_ptr(),
+                    base.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            };
+            let len = usize::try_from(len).ok()?;
+            let fits = len <= out.len();
+            out.resize(len, 0);
+            if fits {
+                return String::from_utf8(out).ok();
+            }
+        }
     }
 
     pub(super) fn ws_release(socket: u32) {
@@ -771,8 +940,6 @@ mod imp {
         unsafe { host_fs_close_handle(handle) }
     }
 }
-
-// ── Other targets: an in-process host for tests ──────────────────────────────
 
 #[cfg(not(target_family = "wasm"))]
 pub use imp::{Host, OsHost, env_get_async, replace_host, set_env_overrides, set_host};
@@ -879,8 +1046,10 @@ mod imp {
             false
         }
 
-        fn ws_close(&self, socket: u32, code: u16, reason: &str) {
+        /// Returns false, leaving the socket open, if it cannot send `code`.
+        fn ws_close(&self, socket: u32, code: u16, reason: &str) -> bool {
             let _ = (socket, code, reason);
+            true
         }
 
         fn ws_release(&self, socket: u32) {
@@ -1155,6 +1324,18 @@ mod imp {
         }
     }
 
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn process_env(key: &str) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(os_env_get(key))
+    }
+
+    #[allow(clippy::unused_async)]
+    pub(super) async fn current_dir() -> std::io::Result<Vec<u8>> {
+        Ok(std::env::current_dir()?
+            .into_os_string()
+            .into_encoded_bytes())
+    }
+
     pub(super) fn os_env_get(key: &str) -> Option<Vec<u8>> {
         if key.is_empty() || key.contains(['=', '\0']) {
             return None;
@@ -1266,8 +1447,8 @@ mod imp {
         ws_host(socket).ws_send(socket, binary, data)
     }
 
-    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) {
-        ws_host(socket).ws_close(socket, code, reason);
+    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) -> bool {
+        ws_host(socket).ws_close(socket, code, reason)
     }
 
     pub(super) fn ws_release(socket: u32) {
@@ -1285,9 +1466,10 @@ mod imp {
             super::fs_proto::FILE_READ
             | super::fs_proto::FILE_WRITE
             | super::fs_proto::FILE_SEEK
-            | super::fs_proto::FILE_FLUSH
-            | super::fs_proto::FILE_TRUNCATE
-            | super::fs_proto::FILE_CLOSE => request
+            | super::fs_proto::FILE_CLOSE
+            | super::fs_proto::FILE_SET_ATTRIBUTES
+            | super::fs_proto::FILE_SYNC
+            | super::fs_proto::FILE_TRUNCATE => request
                 .get(..4)
                 .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                 .map_or_else(host, fs_host),
@@ -1393,9 +1575,7 @@ mod tests {
                             b"secret store timed out".to_vec(),
                         );
                     }
-                    "HANG" => {
-                        // Leave pending to test cancellation on future drop.
-                    }
+                    "HANG" => {}
                     _ => return false,
                 }
                 true
@@ -1440,7 +1620,6 @@ mod tests {
             "completed ops must not trigger env_cancel"
         );
 
-        // Dropping a pending env_get_async future must immediately invoke env_cancel.
         let mut hang = Box::pin(env_get_async("HANG".to_owned()));
         assert!(hang.as_mut().poll(&mut cx).is_pending());
         drop(hang);

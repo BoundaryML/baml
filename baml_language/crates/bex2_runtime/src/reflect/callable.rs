@@ -1,12 +1,9 @@
-//! Native implementations for `reflect.signature` and the scheduler-safe 3-step
-//! `reflect.call_any` prepare/check helpers (`baml_std/reflect/reflect.baml`),
-//! plus `baml_rt_alloc_realized_func` for first-class specialized generic functions.
-
 use std::ptr::NonNull;
 
 use baml_type::{CallLayout, FunctionParamMode, Name, RealizedFunctionParamTy, RealizedTy};
 use bex2_abi::{
     OSWorker, PreparedCallArgs, TAG_OBJ_FUNCTION, value_as_raw_ptr, value_from_parts, value_layout,
+    write_out,
 };
 use bex2_heap_types::{
     BoundMethodObject, CalleeLayout, ClosureObject, FunctionIdentity, HostClosureObject, Object,
@@ -112,10 +109,6 @@ fn write_call_args(
     }
 }
 
-/// Fills the worker's `call_args` with `args` followed by already-boxed
-/// `TypeObject` `Value`s in `type_args`.
-///
-/// Same validity contract as [`write_call_args`].
 fn write_call_args_vals(w: &mut OSWorker, args: &[Value], type_args: &[Value]) -> PreparedCallArgs {
     let buf = &mut w.ext.call_args;
     buf.clear();
@@ -137,10 +130,6 @@ use super::{
 };
 use crate::ops::{array_push, map_set};
 
-// ============================================================================
-// Reconstructed callable metadata
-// ============================================================================
-
 struct ReconstructedCallable {
     name: Option<String>,
     docstring: Option<String>,
@@ -157,6 +146,7 @@ fn declared_fn_name(func: &RawFunctionObject) -> Option<String> {
         FunctionIdentity::Free(local) => Some((*local.name).to_owned()),
         FunctionIdentity::ClassMethod { name, .. }
         | FunctionIdentity::InterfaceDefaultMethod { name, .. }
+        | FunctionIdentity::InterfaceDefaultImplMethod { name, .. }
         | FunctionIdentity::ImplMethod { name, .. } => Some((**name).to_owned()),
         FunctionIdentity::Lambda { .. }
         | FunctionIdentity::TaggedTemplateBody { .. }
@@ -442,20 +432,13 @@ fn prepare_call_any_argument(
     value_fits_ty(w, value, expected).then_some(value)
 }
 
-// ============================================================================
-// `reflect.signature(f: AnyFunction) -> reflect.Signature throws never`
-// ============================================================================
-
-/// `reflect.signature(f: reflect.AnyFunction) -> reflect.Signature throws never`
 #[unsafe(export_name = "__baml_rust_F_7_reflect_0_9_signature")]
 pub unsafe extern "C" fn reflect_signature(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let f_val = unsafe { arg_at(argv, 0) };
     let Ok(info) = extract_callable(w, f_val) else {
@@ -471,6 +454,7 @@ pub unsafe extern "C" fn reflect_signature(
         .expect("reflect.Signature class missing from static metadata");
 
     let mark = w.root_mark();
+    let r_func = w.push_root(super::kinds::signature_tag_source(f_val));
     let arg_ty_val = {
         let acls_ref = unsafe { arg_cls.as_ref() };
         let head = unsafe { TypeHead::new(*acls_ref.type_tag(), arg_cls.cast::<Object>()) };
@@ -554,18 +538,13 @@ pub unsafe extern "C" fn reflect_signature(
         w.get_root(r_ret),
         w.get_root(r_err),
         w.get_root(r_doc),
+        w.get_root(r_func),
     ];
     let sig_inst = alloc_instance_with_fields(w, sig_cls, &[], &sig_fields);
     w.pop_roots_to(mark);
 
-    if !out.is_null() {
-        unsafe { *out = sig_inst };
-    }
+    unsafe { write_out(out, sig_inst) };
 }
-
-// ============================================================================
-// Scheduler-safe 3-step `reflect.call_any` runtime helpers
-// ============================================================================
 
 /// Step 1 of `reflect.call_any`: validates `f` and `args_map`, writes the ordered
 /// positional arguments (including any closure/bound-method prefix arg) and any bound
@@ -706,8 +685,6 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
     info.entry
 }
 
-/// Step 3 of `reflect.call_any`: verifies the callee's return value fits the
-/// promised return type `R` (no-op when `R` is `unknown`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_call_any_check_ret(
     worker: *mut OSWorker,
@@ -731,8 +708,6 @@ pub unsafe extern "C" fn baml_rt_call_any_check_ret(
     }
 }
 
-/// Allocates a [`RealizedFunctionObject`] specializing `raw_fn_ptr` with
-/// `ta_ptr[0..nta]` (powers `Rvalue::MakeGenericFunction` / `Constant::GenericFunction`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_realized_func(
     worker: *mut OSWorker,
@@ -741,14 +716,10 @@ pub unsafe extern "C" fn baml_rt_alloc_realized_func(
     nta: usize,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let Some(raw_nn) = NonNull::new(raw_fn_ptr.cast_mut().cast::<()>()) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let raw_fn = unsafe { ThinPtr::<RawFunctionObject>::from_addr(raw_nn) };
@@ -778,12 +749,9 @@ pub unsafe extern "C" fn baml_rt_alloc_realized_func(
     }
     let val =
         unsafe { alloc_realized_fn_val(w, raw_fn.as_ref().entry, raw_fn, &type_args, bound_len) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Decodes a compact `CallLayout` byte blob (`baml_cranelift::reach::encode_call_layout`).
 fn decode_call_layout(bytes: &[u8]) -> Option<CallLayout> {
     let count = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?) as usize;
     let mut pos = 4usize;
@@ -806,9 +774,6 @@ fn decode_call_layout(bytes: &[u8]) -> Option<CallLayout> {
     Some(CallLayout(slots))
 }
 
-/// Prepares an indirect `Terminator::CallValue` with a non-trivial `CallLayout`
-/// for scheduler-safe `call_indirect` dispatch. Same `out` and return contract as
-/// [`baml_rt_call_any_prepare`].
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn baml_rt_call_value_prepare(
@@ -1052,9 +1017,6 @@ pub unsafe extern "C" fn baml_rt_virtual_call_prepare(
         }
     };
 
-    // Realize `frame` type args into GC `TypeObject` `Value`s. Root all input
-    // `args` and `method_ta_slice` across any GC allocations so moving GC
-    // updates every pointer before copying them into `worker.ext.call_args`.
     let (final_args, final_type_args) = if frame.is_empty() {
         let mut final_args = Vec::with_capacity(mapping.len());
         for slot_opt in mapping {
@@ -1137,9 +1099,6 @@ pub unsafe extern "C" fn baml_rt_callable_type_args(
     prepared.type_args.get()
 }
 
-/// Resolves `Rvalue::MakeVirtualFunction`: looks up the implementation of
-/// `iface<iface_args>::method_idx` for `self_ty` and returns a `RawFunctionObject`
-/// or `RealizedFunctionObject` carrying the impl frame + `method_ta`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_make_virtual_func(
     worker: *mut OSWorker,
@@ -1153,9 +1112,7 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
     n_method_ta: usize,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_ty_val = value_from_parts(self_ty_hdr, self_ty_pay);
     let Some(self_ty) = read_type_ty(self_ty_val) else {
@@ -1206,13 +1163,10 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
     let expected_ta = usize::try_from(unsafe { raw_fn.as_ref().type_args.len() }).unwrap_or(0);
     if expected_ta == 0 {
         let val = unsafe { Value::object(TAG_OBJ_FUNCTION, raw_fn.cast::<Object>()) };
-        if !out.is_null() {
-            unsafe { *out = val };
-        }
+        unsafe { write_out(out, val) };
         return;
     }
 
-    // Allocate & root each `TypeObject` in `frame` so GC cannot invalidate earlier ones.
     let mark = w.root_mark();
     let mut ta_roots = Vec::with_capacity(expected_ta);
     for i in 0..expected_ta {
@@ -1243,13 +1197,9 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
         )
     };
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Extracts the receiver's class/container type arguments (matching
-/// `bex_vm::BexVm::receiver_type_args`).
 fn receiver_type_args(w: &OSWorker, receiver: Value) -> Vec<RealizedTy<TypeHead>> {
     match value_concrete_ty(w, receiver) {
         Some(RealizedTy::Class(_, args)) => args.into_vec(),
@@ -1288,9 +1238,6 @@ pub unsafe extern "C" fn baml_rt_satisfies_bound(
     u8::from(ctx.type_implements(&ty, iface_head, &iface_args, &iface_assoc))
 }
 
-/// Allocates a [`BoundMethodObject`] carrying receiver-curried or explicit type
-/// arguments (`Rvalue::MakeBoundMethod` with `BoundFrame::Receiver` when
-/// `type_arity > 0` or `BoundFrame::Explicit`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
     worker: *mut OSWorker,
@@ -1302,14 +1249,10 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
     use_receiver_tas: u8,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let Some(raw_nn) = NonNull::new(raw_fn_ptr.cast_mut().cast::<()>()) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let raw_fn = unsafe { ThinPtr::<RawFunctionObject>::from_addr(raw_nn) };
@@ -1362,14 +1305,9 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
         )
     };
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Resolves `Rvalue::MakeVirtualBoundMethod`: looks up `iface<iface_args>::method_idx`
-/// for `receiver`'s concrete runtime type and returns a [`BoundMethodObject`] carrying
-/// `receiver` and `[impl_frame..., method_ta...]`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
     worker: *mut OSWorker,
@@ -1383,9 +1321,7 @@ pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
     n_method_ta: usize,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let recv = value_from_parts(recv_hdr, recv_pay);
     let Some(self_ty) = value_concrete_ty(w, recv) else {
@@ -1471,13 +1407,9 @@ pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
         )
     };
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// `Rvalue::MakeGenericFunctionFromValue`: specializes a runtime callable value
-/// (`RawFunction`, `BoundMethod`, or `Closure`) with `ta_ptr[0..nta]`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_specialize_callable(
     worker: *mut OSWorker,
@@ -1487,15 +1419,11 @@ pub unsafe extern "C" fn baml_rt_specialize_callable(
     nta: usize,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let val = value_from_parts(val_hdr, val_pay);
     if nta == 0 || ta_ptr.is_null() {
-        if !out.is_null() {
-            unsafe { *out = val };
-        }
+        unsafe { write_out(out, val) };
         return;
     }
     let new_ta_slice = unsafe { std::slice::from_raw_parts(ta_ptr, nta) };
@@ -1619,7 +1547,5 @@ pub unsafe extern "C" fn baml_rt_specialize_callable(
     };
 
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = result };
-    }
+    unsafe { write_out(out, result) };
 }

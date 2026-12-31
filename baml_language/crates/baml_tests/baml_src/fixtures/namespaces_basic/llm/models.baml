@@ -1,7 +1,7 @@
 // llm namespace: defines Response, references root.fixtures.namespaces_basic.Config
 class Response {
-    text string
-    model string
+    text: string
+    model: string
 }
 
 // Cross-namespace reference back to root

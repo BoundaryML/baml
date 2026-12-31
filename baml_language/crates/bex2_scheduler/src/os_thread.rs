@@ -26,13 +26,10 @@ use std::{
 #[cfg(not(stackless))]
 use crate::{scheduler::BexScheduler, task::BexTask};
 
-/// C-ABI callback invoked on the target `OsThread` to execute a queued job.
 pub type OsThreadCallbackFn = unsafe extern "C" fn(*mut c_void);
 
-/// C-ABI callback invoked if a queued job must be dropped without executing (e.g. thread stopped).
 pub type OsThreadDropFn = unsafe extern "C" fn(*mut c_void);
 
-/// Status codes returned by [`OsThreadInner::claim_loop`].
 pub const CLAIM_LOOP_OK: u8 = 0;
 pub const CLAIM_LOOP_ALREADY_IN_LOOP: u8 = 1;
 pub const CLAIM_LOOP_SHUT_DOWN: u8 = 2;
@@ -82,10 +79,6 @@ pub fn install_thread_alt_stack() -> ThreadAltStackGuard {
         _not_send: std::marker::PhantomData,
     }
 }
-
-// ============================================================================
-// OS-Native Main-Queue Pumping (macOS libdispatch / Windows HWND_MESSAGE)
-// ============================================================================
 
 #[cfg(all(target_os = "macos", not(stackless)))]
 mod macos_dispatch {
@@ -285,7 +278,6 @@ mod win32_pump {
             }
         }
 
-        /// Lazily creates the hidden `HWND_MESSAGE` window on Thread 0.
         pub fn ensure_created(&self, inner: &OsThreadInner) {
             debug_assert!(inner.is_main);
             if self.hwnd.load(Ordering::Acquire) != 0 {
@@ -344,10 +336,6 @@ mod win32_pump {
         }
     }
 }
-
-// ============================================================================
-// Mailbox Types
-// ============================================================================
 
 struct CustomWake {
     wake_fn: OsThreadCallbackFn,
@@ -421,11 +409,8 @@ impl MailboxItem {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LoopPhase {
-    /// No `enter_loop_async` active or claimed.
     None,
-    /// `claim_loop()` succeeded (prevents concurrent `enter_loop_async`), setup pending.
     Claimed,
-    /// `set_active_loop_wake()` succeeded and `run_loop` is entering/running.
     Active,
 }
 
@@ -448,12 +433,9 @@ impl Drop for MailboxState {
     }
 }
 
-/// Core mailbox and lifecycle state for a dedicated OS thread (either OS Thread 0
-/// or a spawned `OsThread`).
 pub struct OsThreadInner {
     thread_id: OnceLock<ThreadId>,
     is_main: bool,
-    /// Coalesces `custom_wake` notifications; cleared in `drain_pending`.
     drain_scheduled: AtomicBool,
     /// Coalesces OS main-queue notifications (`dispatch_async_f` / `PostMessageW`);
     /// cleared ONLY inside the OS main-queue trampoline so loops draining via
@@ -498,16 +480,6 @@ impl OsThreadHandle {
     #[inline]
     pub fn is_current(&self) -> bool {
         self.inner.is_current()
-    }
-
-    #[inline]
-    pub fn is_main(&self) -> bool {
-        self.inner.is_main
-    }
-
-    #[inline]
-    pub fn is_in_loop(&self) -> bool {
-        self.inner.is_in_loop()
     }
 
     #[inline]
@@ -565,11 +537,6 @@ impl OsThreadInner {
                 .get()
                 .is_some_and(|&id| id == thread::current().id())
         }
-    }
-
-    #[inline]
-    pub fn is_in_loop(&self) -> bool {
-        self.in_loop_flag.load(Ordering::Acquire)
     }
 
     /// Signals this thread's idle loop to exit once all queued items have been drained.
@@ -712,7 +679,6 @@ impl OsThreadInner {
         }
     }
 
-    /// Atomically claims the `enter_loop_async` slot for this `OsThread`.
     pub fn claim_loop(&self) -> u8 {
         let mut state = self.state.lock().unwrap();
         if state.stopped || state.shutdown_requested {
@@ -755,7 +721,6 @@ impl OsThreadInner {
                 data,
             }))
         } else {
-            // If `wake_fn` is `None` but a `drop_fn` was supplied, free `data` immediately.
             if let Some(df) = drop_fn {
                 let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
                     df(data);
@@ -787,7 +752,6 @@ impl OsThreadInner {
                 (true, Some(prev), wake_plan)
             }
         };
-        // Drop any prior `CustomWake` (or unused `custom_wake` on shutdown) outside the lock.
         drop(old_target);
         drop(custom_wake);
 
@@ -797,7 +761,6 @@ impl OsThreadInner {
         activated
     }
 
-    /// Restores this `OsThread` from `ActiveLoop` back to `Idle` and clears `in_loop`.
     pub fn finish_loop(&self) {
         let old_target = {
             let mut state = self.state.lock().unwrap();
@@ -810,7 +773,6 @@ impl OsThreadInner {
             }
             prev
         };
-        // Drop old `CustomWake` outside the mailbox lock.
         drop(old_target);
     }
 
@@ -923,10 +885,6 @@ impl OsThreadInner {
         }
     }
 
-    /// Main idle mailbox loop for OS Thread 0 and spawned `OsThread`s.
-    ///
-    /// Sleeps on `Condvar` at 0% CPU when empty; drains remaining items before returning
-    /// once `shutdown_requested` is set.
     pub fn pump_until_shutdown(&self) {
         assert!(
             self.is_current(),
@@ -952,7 +910,6 @@ impl OsThreadInner {
             }
         }
 
-        // Drop any stragglers that raced before `stopped = true` (none expected, belt-and-suspenders).
         let remaining: Vec<MailboxItem> = {
             let mut state = self.state.lock().unwrap();
             state.stopped = true;
@@ -963,10 +920,6 @@ impl OsThreadInner {
         }
     }
 }
-
-// ============================================================================
-// Public Constructors & Global MAIN_THREAD Accessors
-// ============================================================================
 
 /// Initializes the process-wide `MAIN_THREAD` singleton bound to the calling OS thread
 /// (must be called on OS Thread 0 by `baml_rt_main`).

@@ -1,0 +1,51 @@
+name: Main cache refresh
+
+on:
+  schedule:
+    - cron: '0 13 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  purge:
+    name: "purge main rust caches"
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: "Delete rust-cache entries on main"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TARGET_REF: refs/heads/main
+        run: |
+          # `gh cache list --key` is a *prefix* match. Swatinem/rust-cache@v2
+          # prepends `prefix-key` (default `v0-rust`) to every entry, so
+          # actual keys look like `v0-rust-linux-cargo-<toolchain>-<hash>`.
+          # Without the `v0-rust-` lead, the prefix match never hits and
+          # the loop silently deletes nothing.
+          # TODO(B-1545): Resume purging macos-cargo when cargo-test-macos is re-enabled as its cache writer.
+          for sk in linux-cargo linux-wasm windows-cargo; do
+            gh cache list -R "$REPO" --ref "$TARGET_REF" --key "v0-rust-$sk" \
+              --limit 200 --json id --jq '.[].id' | while read -r id; do
+              [ -n "$id" ] || continue
+              echo "Deleting cache id=$id (ref=$TARGET_REF, key prefix v0-rust-$sk)"
+              gh cache delete -R "$REPO" "$id"
+            done
+          done
+
+  cargo-tests:
+    needs: purge
+    uses: ./.github/workflows/cargo-tests.reusable.yaml
+    secrets:
+      BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
+      BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
+    # Drop `actions: write` for the called workflow — its jobs run
+    # cargo build / test code that we don't want touching the cache
+    # API. cargo-tests.reusable.yaml also declares `contents: read`
+    # at its workflow level as defense in depth.
+    permissions:
+      contents: read

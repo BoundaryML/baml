@@ -2,6 +2,6 @@
 // each leaf in the routing-rules suite.
 
 class Resume {
-  name string
-  email string?
+  name: string
+  email: string?
 }

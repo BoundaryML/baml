@@ -1,33 +1,17 @@
-//! `TypeScriptMethodBinding` — one shared rendered factory line for a static or
-//! instance method on a class, rendered inside the parent class's body:
-//! static methods as `static x = defineFunction(...)`, instance methods as
-//! `x = defineInstanceFunction(...).bind(this)`.
-
 use baml_sdkgen_types::{FunctionArgumentDefault, Ty};
 
 use crate::emit::function::SyncAsync;
 
 pub(crate) struct TypeScriptMethodBinding {
-    /// TS identifier on the LHS of the binding. Async form is the bare
-    /// method name; blocking form has `_sync` appended.
     pub(crate) name: String,
-    /// FQN passed as the first arg to the factory call.
     pub(crate) baml_fqn: String,
     pub(crate) mode: SyncAsync,
-    /// Static vs. instance — drives the Phase 4 binding shape.
     pub(crate) kind: MethodKind,
-    /// Source arguments before the first defaulted parameter. Instance-method
-    /// receiver `self` is not included here.
     pub(crate) required_args: Vec<RequiredArg>,
-    /// Source arguments starting at the first defaulted parameter.
     pub(crate) optional_args: Vec<OptionalArg>,
-    /// Return type, consumed when rendering the binding's surface type.
     pub(crate) return_ty: Ty,
-    /// `TypeVar` names declared on this method.
     pub(crate) generic_params: Vec<String>,
-    /// Joined `///` doc-comment lines from the BAML method declaration.
     pub(crate) docstring: Option<String>,
-    /// Unqualified leaf names of the method's inferred thrown types.
     pub(crate) raises_names: Vec<String>,
 }
 

@@ -7,7 +7,7 @@
 // killing the asymmetry. The declaration-site diagnostic (Rust's E0392
 // analog) is S17's.
 class Phantom<T> {
-    label string
+    label: string
 }
 
 function main() -> string throws never {

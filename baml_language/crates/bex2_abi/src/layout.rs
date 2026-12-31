@@ -1,12 +1,8 @@
-//! Compile-time pinned byte sizes, alignments, and field offsets for codegen
-//! and assembly consumers, derived directly from `bex2_heap_types`, `bex2_heap`,
-//! and [`crate::OSWorker`].
-
 use core::mem::{align_of, offset_of, size_of};
 
 pub use bex2_heap::{
     ARRAY_STORAGE_DATA_OFFSET, BIGINT_LIMBS_OFFSET, BOUND_METHOD_TYPE_ARGS_OFFSET,
-    CLASS_FIELDS_OFFSET, CLOSURE_CAPTURES_OFFSET, ENUM_VARIANTS_OFFSET, HOST_CLOSURE_PARAMS_OFFSET,
+    CLASS_FIELDS_OFFSET, CLOSURE_CAPTURES_OFFSET, ENUM_VARIANTS_OFFSET,
     IMPL_RULE_TABLE_RULES_OFFSET, INSTANCE_SLOTS_OFFSET, INTERFACE_METHODS_OFFSET,
     MAP_ENTRIES_RECORDS_OFFSET, MAP_INDEX_SLOTS_OFFSET, REALIZED_FUNCTION_TYPE_ARGS_OFFSET,
     RUST_INSTANCE_SLOTS_OFFSET, SAFEPOINT_AT_SAFEPOINT, SAFEPOINT_IDLE, SAFEPOINT_IN_NATIVE,
@@ -21,22 +17,13 @@ use bex2_heap_types::{
     StringSliceObject, TombstoneObject, TupleObject, TupleSlot, Value,
 };
 
-/// Byte size of a uniform [`Value`] slot.
 pub const VALUE_SIZE: usize = 16;
-
-// ============================================================================
-// Value Offsets
-// ============================================================================
 
 pub const VALUE_HEADER_OFFSET: usize = 0;
 pub const VALUE_PAYLOAD_OFFSET: usize = 8;
 
 const _: () = assert!(size_of::<Value>() == VALUE_SIZE);
 const _: () = assert!(align_of::<Value>() == VALUE_ALIGN);
-
-// ============================================================================
-// Object Header & Tombstone
-// ============================================================================
 
 pub const OBJECT_HEADER_LAYOUT_OFFSET: usize = offset_of!(ObjectHeader, layout);
 pub const OBJECT_HEADER_FLAGS_OFFSET: usize = offset_of!(ObjectHeader, flags);
@@ -51,10 +38,6 @@ pub const TOMBSTONE_SIZE: usize = size_of::<TombstoneObject>();
 
 const _: () = assert!(TOMBSTONE_FORWARD_OFFSET == 8);
 const _: () = assert!(TOMBSTONE_SIZE == 16);
-
-// ============================================================================
-// InstanceObject & RustInstanceObject
-// ============================================================================
 
 pub const INSTANCE_TYPE_ARGS_OFFSET: usize = offset_of!(InstanceObject, type_args);
 pub const INSTANCE_FIELDS_OFFSET: usize = offset_of!(InstanceObject, fields);
@@ -82,17 +65,11 @@ const _: () = assert!(RUST_INSTANCE_PAYLOAD_OFFSET == 24);
 const _: () = assert!(RUST_INSTANCE_IDENTITY_ID_OFFSET == 40);
 const _: () = assert!(RUST_INSTANCE_SLOTS_OFFSET == 48);
 
-// ============================================================================
-// ClassObject & EnumVariantObject
-// ============================================================================
-
 pub const CLASS_FIELD_COUNT_OFFSET: usize = offset_of!(ClassObject, field_count);
 pub const CLASS_TYPE_ARGS_OFFSET: usize = offset_of!(ClassObject, type_args);
 pub const CLASS_KIND_OFFSET: usize = offset_of!(ClassObject, kind);
 pub const CLASS_TYPE_TAG_OFFSET: usize = offset_of!(ClassObject, type_tag);
 pub const CLASS_NAME_OFFSET: usize = offset_of!(ClassObject, name);
-pub const CLASS_METHODS_OFFSET: usize = offset_of!(ClassObject, methods);
-pub const CLASS_CLEANUP_OFFSET: usize = offset_of!(ClassObject, cleanup);
 
 const _: () = assert!(CLASS_FIELD_COUNT_OFFSET == 2);
 const _: () = assert!(CLASS_TYPE_ARGS_OFFSET == 4);
@@ -109,10 +86,6 @@ const _: () = assert!(ENUM_VARIANT_INDEX_OFFSET == 4);
 const _: () = assert!(ENUM_VARIANT_TYPE_TAG_OFFSET == 8);
 const _: () = assert!(ENUM_VARIANT_OWNER_OFFSET == 16);
 const _: () = assert!(ENUM_VARIANT_NAME_OFFSET == 24);
-
-// ============================================================================
-// String Layouts (SmallString, String, StringSlice)
-// ============================================================================
 
 pub const SMALL_STRING_HEADER_OFFSET: usize = 0;
 pub const SMALL_STRING_LEN_OFFSET: usize = offset_of!(SmallStringObject, len);
@@ -149,10 +122,6 @@ const _: () = assert!(STRING_SLICE_TEXT_OFFSET == 16);
 const _: () = assert!(STRING_SLICE_OFFSET_OFFSET == 24);
 const _: () = assert!(STRING_SLICE_SIZE == 32);
 
-// ============================================================================
-// ArrayObject & ArrayStorageObject
-// ============================================================================
-
 pub const ARRAY_TY_OFFSET: usize = offset_of!(ArrayObject, ty);
 pub const ARRAY_LEN_OFFSET: usize = offset_of!(ArrayObject, len);
 pub const ARRAY_PTR_OFFSET: usize = offset_of!(ArrayObject, ptr);
@@ -167,7 +136,6 @@ pub const ARRAY_STORAGE_CAPACITY_OFFSET: usize = offset_of!(ArrayStorageObject, 
 
 const _: () = assert!(ARRAY_STORAGE_CAPACITY_OFFSET == 8);
 
-/// The smallest array capacity whose storage goes to the large-object space.
 pub const ARRAY_STORAGE_LARGE_MIN_CAPACITY: usize = {
     let mut cap = 1;
     while bex2_heap::array_storage_alloc_size(cap) <= bex2_heap::LARGE_OBJECT_THRESHOLD {
@@ -176,10 +144,6 @@ pub const ARRAY_STORAGE_LARGE_MIN_CAPACITY: usize = {
     cap
 };
 const _: () = assert!(ARRAY_STORAGE_DATA_OFFSET == 16);
-
-// ============================================================================
-// MapObject, MapEntriesObject, MapRecord, MapIndexObject
-// ============================================================================
 
 pub const MAP_KEY_TY_OFFSET: usize = offset_of!(MapObject, key_ty);
 pub const MAP_VALUE_TY_OFFSET: usize = offset_of!(MapObject, value_ty);
@@ -218,10 +182,6 @@ pub const MAP_INDEX_SLOT_COUNT_OFFSET: usize = offset_of!(MapIndexObject, slot_c
 
 const _: () = assert!(MAP_INDEX_SLOT_COUNT_OFFSET == 8);
 const _: () = assert!(MAP_INDEX_SLOTS_OFFSET == 16);
-
-// ============================================================================
-// Bytes, Cell, Future, Tuple, BigInt
-// ============================================================================
 
 pub const BYTES_LEN_OFFSET: usize = offset_of!(BytesObject, len);
 pub const BYTES_TEXT_OFFSET: usize = BytesObject::TEXT_OFFSET;
@@ -270,10 +230,6 @@ pub const BIGINT_LIMB_COUNT_OFFSET: usize = offset_of!(BigIntObject, limb_count)
 
 const _: () = assert!(BIGINT_LIMB_COUNT_OFFSET == 8);
 const _: () = assert!(BIGINT_LIMBS_OFFSET == 16);
-
-// ============================================================================
-// Callables (Common `entry` at +8)
-// ============================================================================
 
 pub const CALLABLE_ENTRY_OFFSET: usize = 8;
 

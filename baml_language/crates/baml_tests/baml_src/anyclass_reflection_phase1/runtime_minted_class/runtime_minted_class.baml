@@ -4,9 +4,27 @@ const TestClient = openai.ResponsesClient.new(
             base_url = "http://localhost:1234",
         );
 
-function Extract<T>(text: string) -> T {
-    client: TestClient
-    prompt: `Extract ${text}.\n${ctx.output_format()}`
+function Extract_spec<T>(text: string) -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "Extract",
+        target_function: Extract<T>,
+        args: { "text": text },
+        default_client: ai.clients.resolve(TestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Extract ${text}.\n${ctx.output_format()}`,
+    }
+}
+
+function Extract<T>(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    Extract_spec<T>(text = text).call(client = client, on_event = on_event)
+}
+
+function Extract_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function Extract_render_prompt<T>(text: string) -> ai.Prompt {
+    Extract_spec<T>(text = text).prompt()
 }
 
 function mismatch_is_catchable(value: reflect.AnyClass) -> bool throws never {
@@ -26,7 +44,7 @@ function main() -> bool {
     let runtime_t = reflect.Class.new(
         "VetrecLike",
         {
-            "first": optional_string.meta(description = "first field"),
+            "first": optional_string,
             "second": optional_string,
             "third": optional_string,
             "fourth": optional_string,
@@ -34,7 +52,7 @@ function main() -> bool {
         },
     );
     let type Runtime = runtime_t;
-    let opaque = Extract@parse<Runtime>(`{"first":"one","second":"two","third":null,"fourth":"four","fifth":"five"}`);
+    let opaque = Extract_parse<Runtime>(`{"first":"one","second":"two","third":null,"fourth":"four","fifth":"five"}`);
     let record: reflect.AnyClass = opaque else {
         throw "Expected class"
     };

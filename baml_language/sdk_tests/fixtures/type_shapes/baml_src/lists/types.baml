@@ -4,9 +4,9 @@
 //   - `(int | string)[]`       → `typing.List[typing.Union[int, str]]`
 
 class ListContainer {
-  ints int[]
-  optional_strings string?[]
-  union_list (int | string)[]
+  ints: int[]
+  optional_strings: string?[]
+  union_list: (int | string)[]
 }
 
 function round_trip_ints(xs: int[]) -> int[] {

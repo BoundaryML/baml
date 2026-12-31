@@ -2,7 +2,8 @@
 1:7-10       "Foo"              source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 1:11-12      "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 2:3-6        "tag"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-2:7-13       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+2:6-7        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+2:8-14       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 3:3-11       "function"         source.baml meta.class.baml meta.class.body.baml meta.function.baml keyword.declaration.function.baml
 3:12-16      "zero"             source.baml meta.class.baml meta.class.body.baml meta.function.baml entity.name.function.baml
 3:16-17      "<"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.type-parameters.baml punctuation.definition.type-parameters.begin.baml

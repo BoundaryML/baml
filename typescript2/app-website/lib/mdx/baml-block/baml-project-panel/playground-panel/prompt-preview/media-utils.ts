@@ -1,5 +1,4 @@
 export const findMediaFile = async (path: string): Promise<Uint8Array> => {
-  // Helper to hash the path to ensure the same path generates the same data
   const hashPath = (str: string): number => {
     let hash = 0;
     for (let i = 0; i < str.length; i++) {
@@ -9,7 +8,6 @@ export const findMediaFile = async (path: string): Promise<Uint8Array> => {
     return Math.abs(hash);
   };
 
-  // Helper to generate a dummy image in JPEG/PNG format with text
   const generateRandomImage = async (
     type: 'image/jpeg' | 'image/png',
     width: number,
@@ -50,14 +48,16 @@ export const findMediaFile = async (path: string): Promise<Uint8Array> => {
       100,
       `Dummy JPEG:\n${path}`,
     );
-  } else if (extension === 'png') {
+  }
+  if (extension === 'png') {
     return await generateRandomImage(
       'image/png',
       200,
       100,
       `Dummy PNG:\n${path}`,
     );
-  } else if (extension === 'mp3') {
+  }
+  if (extension === 'mp3') {
     return generateRandomAudio(path);
   }
 

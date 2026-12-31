@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"baml.local/sdk/native_sdk"
-	baml_go "github.com/boundaryml/baml-go"
+	"baml.local/sdk/baml_sdk"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 // The native package of this fixture must build: a union holding an
@@ -17,19 +17,19 @@ import (
 // NA = int?; and unions the library writes as one type (E0 | E0.A, also
 // nullable and as a class field, E0.A | E0.B, E0[] | E0.A[]).
 var (
-	_ func(context.Context, *native_sdk.StringOrIntOrBool, ...baml_go.CallOption) (*native_sdk.StringOrIntOrBool, error) = native_sdk.Direct
-	_                                                                                                                    = native_sdk.RoundTripHolder
-	_                                                                                                                    = native_sdk.Ib
-	_                                                                                                                    = native_sdk.ThroughAlias
-	_                                                                                                                    = native_sdk.NestedList
-	_                                                                                                                    = native_sdk.DefTwo
-	_                                                                                                                    = native_sdk.WithDefTwoA
-	_ func(context.Context, int64, ...baml_go.CallOption) ([]int64, error)                                               = native_sdk.WithNew
-	_                                                                                                                    = native_sdk.GivesLists
-	_ func(context.Context, *native_sdk.IntOrBool, ...baml_go.CallOption) (*native_sdk.IntOrBool, error)                 = native_sdk.FlatRepeated
-	_ func(context.Context, native_sdk.IntOrBool, ...baml_go.CallOption) (native_sdk.IntOrBool, error)                   = native_sdk.FlatAliasRepeated
-	_ func(context.Context, *native_sdk.IntOrBool, ...baml_go.CallOption) (*native_sdk.IntOrBool, error)                 = native_sdk.FlatDeepNull
-	_ func(context.Context, *int64, ...baml_go.CallOption) (*int64, error)                                               = native_sdk.FlatNullableAlias
+	_ func(context.Context, *baml_sdk.BoolOrIntOrString, ...baml_go.CallOption) (*baml_sdk.BoolOrIntOrString, error) = baml_sdk.Direct
+	_                                                                                                                = baml_sdk.RoundTripHolder
+	_                                                                                                                = baml_sdk.Ib
+	_                                                                                                                = baml_sdk.ThroughAlias
+	_                                                                                                                = baml_sdk.NestedList
+	_                                                                                                                = baml_sdk.DefTwo
+	_                                                                                                                = baml_sdk.WithDefTwoA
+	_ func(context.Context, int64, ...baml_go.CallOption) ([]int64, error)                                           = baml_sdk.WithNew
+	_                                                                                                                = baml_sdk.GivesLists
+	_ func(context.Context, *baml_sdk.BoolOrInt, ...baml_go.CallOption) (*baml_sdk.BoolOrInt, error)                 = baml_sdk.FlatRepeated
+	_ func(context.Context, baml_sdk.BoolOrInt, ...baml_go.CallOption) (baml_sdk.BoolOrInt, error)                   = baml_sdk.FlatAliasRepeated
+	_ func(context.Context, *baml_sdk.BoolOrInt, ...baml_go.CallOption) (*baml_sdk.BoolOrInt, error)                 = baml_sdk.FlatDeepNull
+	_ func(context.Context, *int64, ...baml_go.CallOption) (*int64, error)                                           = baml_sdk.FlatNullableAlias
 )
 
 // SDK_PARITY_LINT(skip): a build check of the package the Go native back end generates, which no other SDK has

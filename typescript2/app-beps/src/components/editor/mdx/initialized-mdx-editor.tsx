@@ -6,7 +6,6 @@ import {
   MDXEditor,
   type MDXEditorMethods,
   type MDXEditorProps,
-  // Plugins
   headingsPlugin,
   listsPlugin,
   quotePlugin,
@@ -21,7 +20,6 @@ import {
   diffSourcePlugin,
   toolbarPlugin,
   imagePlugin,
-  // Toolbar components
   UndoRedo,
   BoldItalicUnderlineToggles,
   BlockTypeSelect,

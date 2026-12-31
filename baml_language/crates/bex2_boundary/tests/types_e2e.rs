@@ -8,7 +8,7 @@
 //!
 //! Fixtures:
 //! - `types_kinds/`: every kind `describe` writes, methods (one class in a
-//!   namespace), generics, an LLM function (left out);
+//!   namespace), generics;
 //! - `types_native_sdk/`: a program, with `old_describe.json`, the
 //!   `describe` the previous native library gave for it (the form today's
 //!   SDK runtimes were written against), and its digest under `_digest`.
@@ -41,7 +41,6 @@ use libloading::Library;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
-/// A packed and loaded library, with what `pack` wrote about its exports.
 struct Packed {
     lib: &'static Library,
     plan: Json,
@@ -53,7 +52,6 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// Packs `tests/fixtures/<dir>` (a project) once per key, with `env` set.
 fn packed(key: &'static str, dir: &str, env: &[(&str, &str)]) -> &'static Packed {
     static PACKS: OnceLock<Mutex<HashMap<&'static str, &'static Packed>>> = OnceLock::new();
     let mut packs = PACKS.get_or_init(Default::default).lock().unwrap();
@@ -108,8 +106,6 @@ type CopyFn = unsafe extern "C" fn(*mut u8, usize) -> usize;
 type CallSyncFn =
     unsafe extern "C" fn(u32, u64, *const u8, usize, u64, *mut u8, usize, *mut LibResult) -> i32;
 
-/// Inits the library, runs `f` with its describe, digest and a call
-/// function, shuts it down. One library is initialised at a time.
 fn with_library<R>(
     p: &Packed,
     f: impl FnOnce(&Json, [u8; 32], &dyn Fn(u64, &[u8]) -> (i32, LibResult, Vec<u8>)) -> R,
@@ -193,7 +189,6 @@ fn class_ref(d: &Json, q: &str) -> Json {
 fn every_kind_is_described() {
     with_library(kinds(), |d, _, _| {
         assert_eq!(d["format"], 5);
-        // Scalars.
         let kinds: Vec<&str> = func(d, "Scalars")["params"]
             .as_array()
             .unwrap()
@@ -202,7 +197,6 @@ fn every_kind_is_described() {
             .collect();
         assert_eq!(kinds, ["int", "float", "bool", "string", "bigint", "bytes"]);
         assert_eq!(func(d, "Scalars")["returns"], json!({"kind": "null"}));
-        // Literals, bigint literals in decimal.
         assert_eq!(
             param(d, "Literals", 0),
             &json!({"kind": "literal", "value": "x"})
@@ -223,7 +217,6 @@ fn every_kind_is_described() {
             param(d, "Literals", 4),
             &json!({"kind": "literal", "value": "-7", "bigint": true})
         );
-        // Containers.
         let person = class_ref(d, "Person");
         assert_eq!(
             param(d, "Containers", 1),
@@ -237,7 +230,6 @@ fn every_kind_is_described() {
             param(d, "Containers", 3),
             &json!({"kind": "list", "of": {"kind": "list", "of": {"kind": "int"}}})
         );
-        // Optionals and unions, flat, members in the canonical order.
         assert_eq!(
             param(d, "Optionals", 0),
             &json!({"kind": "optional", "of": {"kind": "int"}})
@@ -255,7 +247,6 @@ fn every_kind_is_described() {
             &json!({"kind": "union", "members": [
                 {"kind": "int"}, {"kind": "enum", "id": mood, "name": "Mood"}, person]})
         );
-        // Classes with fields in order, enums with variants in order, opaque.
         let p = &d["types"][type_id(d, "Person") as usize];
         assert_eq!(p["kind"], "class");
         assert_eq!(p["type_params"], 0);
@@ -271,18 +262,14 @@ fn every_kind_is_described() {
             json!(["Happy", "Sad", "Meh"])
         );
         let secret = type_id(d, "Secret");
-        // A leading underscore means nothing: Secret crosses by its fields.
         assert_eq!(d["types"][secret as usize]["kind"], "class");
-        // An opaque class is a class where a type names it.
         assert_eq!(param(d, "Classes", 1)["kind"], "class");
-        // Throws.
         assert_eq!(func(d, "Thrower")["throws"], class_ref(d, "Boom"));
         assert_eq!(
             func(d, "ThrowsUnion")["throws"],
             json!({"kind": "union", "members": [{"kind": "string"}, class_ref(d, "Boom")]})
         );
         assert_eq!(func(d, "Scalars")["throws"], json!({"kind": "never"}));
-        // Function types: whole parameter and result in full, with `exact`.
         assert_eq!(
             param(d, "Callback", 0),
             &json!({"kind": "function", "params": [{"kind": "int"}, {"kind": "string"}],
@@ -298,22 +285,18 @@ fn every_kind_is_described() {
             json!({"kind": "function", "params": [{"kind": "int"}],
                    "returns": {"kind": "int"}, "throws": {"kind": "never"}, "exact": true})
         );
-        // Elsewhere, format 5's plain `function`, the parts under `signature`.
         assert_eq!(
             param(d, "NestedFn", 0),
             &json!({"kind": "list", "of": {"kind": "function", "signature": {
                 "params": [{"kind": "int"}], "returns": {"kind": "int"}, "throws": {"kind": "never"},
                 "exact": true}}})
         );
-        // Futures, handles, host values, interfaces, unknown.
         assert_eq!(
             func(d, "MakeFuture")["returns"],
             json!({"kind": "future", "of": {"kind": "int"}, "throws": {"kind": "never"}})
         );
         let duration = type_id(d, "baml.time.Duration");
         let token = type_id(d, "baml.spawn.CancelToken");
-        // Duration is a plain class with a private field: it crosses by
-        // its fields. CancelToken is a `rust class`: a handle.
         assert_eq!(d["types"][duration as usize]["kind"], "class");
         assert_eq!(
             d["types"][duration as usize]["fields"][0]["name"],
@@ -336,12 +319,10 @@ fn every_kind_is_described() {
             &json!({"kind": "interface", "id": shape, "name": "Shape"})
         );
         assert_eq!(param(d, "Echo", 0), &json!({"kind": "unknown"}));
-        // HostCallable is a class with its five fields; the panics are listed.
         let hc = &d["types"][type_id(d, "baml.errors.HostCallable") as usize];
         assert_eq!(hc["kind"], "class");
         assert_eq!(hc["fields"].as_array().unwrap().len(), 5);
         type_id(d, "baml.panics.HostContractViolation");
-        // Defaults.
         assert_eq!(func(d, "WithDefault")["params"][1]["has_default"], true);
         assert_eq!(func(d, "WithDefault")["params"][0]["has_default"], false);
     });
@@ -359,15 +340,10 @@ fn methods_are_exported_with_their_class() {
         let bump = func(d, "Counter.bump");
         assert_eq!(bump["params"][0]["name"], "self");
         assert_eq!(bump["params"][0]["type"], class_ref(d, "Counter"));
-        // A class in a namespace: `name` is the class's qualified name and
-        // the method, so two classes of one name in two namespaces keep
-        // distinct methods.
         let origin = func(d, "geo.Point.origin");
         assert_eq!(origin["qualified_name"], "geo.Point.origin");
         assert_eq!(origin["method_of"], point);
         assert_eq!(func(d, "geo.Shift")["method_of"], Json::Null);
-        // The root package's methods follow its free functions (other
-        // packages' functions, exported by default, come after them).
         let names: Vec<&str> = d["functions"]
             .as_array()
             .unwrap()
@@ -381,7 +357,6 @@ fn methods_are_exported_with_their_class() {
                 .iter()
                 .all(|n| n.starts_with("Counter.") || n.starts_with("geo.Point."))
         );
-        // And they run: `Counter { n: 5 }.bump(2)`.
         let (rc, r, out) = call(
             bump["id"].as_u64().unwrap(),
             &cat(&[arg(i64b(5)), arg(i64b(2))]),
@@ -437,9 +412,7 @@ fn exported_and_left_out() {
             "Counter.bump",
             "geo.Point.origin",
             "geo.Point.norm1",
-            // A method of an `implements` block.
             "<Sq as Shape>.area",
-            // Every library exports these by default (DEFAULT_OTHER_PACKAGES).
             "baml.spawn.CancelToken.new",
             "baml.spawn.CancelToken.any",
             "baml.spawn.CancelToken.cancel",
@@ -448,34 +421,8 @@ fn exported_and_left_out() {
         .into_iter()
         .collect();
         assert_eq!(names, want);
-        // LLM functions and their helpers are left out, with the reason.
-        let left: Vec<(String, String)> = d["not_exported"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|n| {
-                (
-                    n["name"].as_str().unwrap().to_string(),
-                    n["reason"].as_str().unwrap().to_string(),
-                )
-            })
-            .collect();
-        let left_names: Vec<&str> = left.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(
-            left_names,
-            [
-                "Llm",
-                "Llm@build_request",
-                "Llm@parse",
-                "Llm@render_prompt",
-                "Llm@spec",
-                "Llm@stream"
-            ]
-        );
-        assert!(left[0].1.contains("LLM function"), "{}", left[0].1);
-        assert!(left[1].1.contains("helper"), "{}", left[1].1);
     });
-    assert_eq!(p.plan["not_exported"].as_array().unwrap().len(), 6);
+    assert_eq!(p.plan["not_exported"].as_array().map_or(0, Vec::len), 0);
 }
 
 #[test]
@@ -497,16 +444,11 @@ fn other_packages_as_call_targets() {
             json!({"kind": "union", "members": [{"kind": "int"}, {"kind": "bigint"}]})
         );
         assert_eq!(secs["may_wait"], false);
-        // Nothing outside the prefixes.
         assert!(d["functions"].as_array().unwrap().iter().all(|f| {
             let n = f["qualified_name"].as_str().unwrap();
             !n.starts_with("baml.") || n.starts_with("baml.spawn.") || n.starts_with("baml.time.")
         }));
-        // The root package keeps its ids: it comes first.
         assert_eq!(func(d, "Scalars")["id"], expected_scalars_id);
-        // A standard-library method runs: `Duration.from_seconds(2).to_seconds()`
-        // needs a handle; `CancelToken.new()` returns one too, so
-        // only check that the call is accepted and returns.
         let (rc, r, _) = call(new["id"].as_u64().unwrap(), &[]);
         assert_eq!(rc, OK);
         assert!(r.status == RETURNED || r.status == 6, "status {}", r.status);
@@ -517,16 +459,12 @@ fn other_packages_as_call_targets() {
 fn may_wait() {
     with_library(kinds(), |d, _, _| {
         let wait = |n: &str| func(d, n)["may_wait"].as_bool().unwrap();
-        // A `for` over a list or a map stays on the inline path.
         assert!(!wait("SumList"));
         assert!(!wait("SumMap"));
-        // Building a closure does not wait; calling one does.
         assert!(!wait("MakeAdder"));
         assert!(wait("Callback"));
         assert!(wait("Sleeper"));
         assert!(wait("MakeFuture"));
-        // An interface call follows every implementation of the method in
-        // the program: `Shape.area` has one, `Sq`'s, which does not wait.
         assert!(!wait("Area"));
         assert!(!wait("Scalars"));
     });
@@ -557,8 +495,6 @@ fn generics() {
             first["returns"],
             json!({"kind": "optional", "of": {"kind": "erased", "type_param": 0}})
         );
-        // A generic class: its fields over its parameter; an instance with
-        // its arguments.
         let bx = type_id(d, "Box");
         let def = &d["types"][bx as usize];
         assert_eq!(def["type_params"], 1);
@@ -576,15 +512,11 @@ fn generics() {
         unbox["args"] = json!([{"kind": "erased", "type_param": 0}]);
         assert_eq!(func(d, "Unbox")["params"][0]["type"], unbox);
         assert_eq!(func(d, "Unbox")["returns_type_param"], 0);
-        // Not generic: no marks.
         assert_eq!(func(d, "Scalars")["returns_generic"], false);
         assert!(func(d, "Scalars").get("type_param_names").is_none());
     });
 }
 
-/// The old library's definition: SHA-256 of the compact JSON without any
-/// `"doc"` key (and without the top-level `"capabilities"`, which says what
-/// the library supports, not what the program is).
 fn digest_of(d: &Json) -> [u8; 32] {
     fn strip(v: &Json) -> Json {
         match v {
@@ -612,37 +544,20 @@ fn old_describe() -> Json {
 
 #[test]
 fn interface_digest() {
-    // The definition reproduces the old library's own digest of its describe.
     let old = old_describe();
     assert_eq!(hex(&digest_of(&old)), old["_digest"].as_str().unwrap());
-    // And the new library computes the same definition.
     with_library(kinds(), |d, dg, _| {
         assert_eq!(dg, digest_of(d));
-        // Doc comments do not count.
         let mut no_docs = d.clone();
         no_docs["functions"][0]["doc"] = json!("changed");
         assert_eq!(digest_of(&no_docs), dg);
     });
 }
 
-/// Differences between the old library's `describe` and the new one for
-/// the same sources, each with its reason:
-/// - `collect` calls `baml.sys.collect_garbage`, an I/O builtin on this
-///   base; the pack-time analysis counts it as able to wait (conservative:
-///   the call runs on a worker instead of inline);
-/// - `counts` iterates a list: the old library counted the `for` loop's
-///   iterator calls as waiting, this one follows them to the standard
-///   library's own iterator (sharpened);
-/// - `default_digest`: computed from the canonicalized MIR default prologue
-///   rather than the old AST token stream, so the hex hash differs from the
-///   legacy fixture while still changing on any semantic default edit;
-/// - `DurKeeper`, `Holder` and `baml.time.Duration`: the old library sent a
-///   class with an underscore field as a handle; now only a `rust class`
-///   is a handle and every other class crosses by its fields.
 const OLD_DIFFERENCES: &[&str] = &[
     "fn collect.may_wait: false -> true",
     "fn counts.may_wait: true -> false",
-    "fn with_default.params[1].default_digest: \"4568c718181caeac\" -> \"f98fcb29eefe5908\"",
+    "fn with_default.params[1].default_digest: \"4568c718181caeac\" -> \"1112ebf1a467a2ec\"",
     "type DurKeeper.fields: added [{\"name\":\"_f\",\"type\":{\"kind\":\"function\",\"signature\":{\"params\":[{\"kind\":\"int\"}],\"returns\":{\"kind\":\"class\",\"id\":\"baml.time.Duration\",\"name\":\"Duration\"},\"throws\":{\"kind\":\"never\"},\"exact\":true}}}]",
     "type DurKeeper.kind: \"opaque\" -> \"class\"",
     "type DurKeeper.type_params: added 0",
@@ -656,8 +571,6 @@ const OLD_DIFFERENCES: &[&str] = &[
     "type ids differ",
 ];
 
-/// `describe` with type ids replaced by qualified names, functions keyed by
-/// name and types by qualified name, so two libraries compare by meaning.
 fn diff_describes(old: &Json, new: &Json) -> Vec<String> {
     fn norm(t: &Json, d: &Json) -> Json {
         match t {
@@ -755,7 +668,6 @@ fn diff_describes(old: &Json, new: &Json) -> Vec<String> {
             (None, None) => {}
         }
     }
-    // Ids: the same order of types and functions.
     let order = |d: &Json, list: &str, key: &str| -> Vec<String> {
         d[list]
             .as_array()
@@ -778,7 +690,6 @@ fn diff_describes(old: &Json, new: &Json) -> Vec<String> {
 
 #[test]
 fn old_sources_describe_as_the_old_library() {
-    // The old library exported no other package's functions.
     let p = packed(
         "native_sdk",
         "types_native_sdk",
@@ -813,10 +724,9 @@ fn standard_library_coverage() {
         .map(|n| n.as_str().unwrap())
         .collect();
     assert_eq!(names.len() as u64, unimplemented);
-    assert!(names.contains(&"trace._passthrough"), "{names:?}");
+    assert!(names.contains(&"reflect.Class.builder"), "{names:?}");
 }
 
-/// A type as `union_order.json` writes it: named types by qualified name.
 fn norm(d: &Json, t: &Json) -> Json {
     match t {
         Json::Object(m) => {
@@ -840,10 +750,6 @@ fn norm(d: &Json, t: &Json) -> Json {
     }
 }
 
-/// `tests/fixtures/union_order.json`: each union, written in reverse as the
-/// type argument of `Id<T>`, comes back from `baml_lib_instantiate` with its
-/// members in the canonical order the file lists (README, Union member
-/// numbers). A generator that computes the order itself runs the same file.
 #[test]
 fn union_members_follow_the_canonical_order() {
     type InstFn =

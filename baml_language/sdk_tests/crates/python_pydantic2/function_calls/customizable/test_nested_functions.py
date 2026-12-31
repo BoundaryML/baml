@@ -12,14 +12,14 @@ import baml_sdk  # pyright: ignore[reportUnusedImport] — initializes the BAML 
 from baml_sdk.nested_functions import (
     MaybeFn,
     Scaler,
-    apply_all_sync,
-    apply_scaler_sync,
-    count_records_sync,
-    make_fns_sync,
-    make_maybe_sync,
-    make_scaler_sync,
-    reader_with_on_skip_sync,
-    run_maybe_sync,
+    apply_all,
+    apply_scaler,
+    count_records,
+    make_fns,
+    make_maybe,
+    make_scaler,
+    reader_with_on_skip,
+    run_maybe,
 )
 
 CSV = "a,b\n1,2\n3\n5,6\n"  # the second record has one cell: skipped
@@ -27,42 +27,42 @@ CSV = "a,b\n1,2\n3\n5,6\n"  # the second record has one cell: skipped
 
 # SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
 async def test_nested_functions_call_the_field():
-    scaler = make_scaler_sync(3)
+    scaler = await make_scaler(3)
     assert scaler.factor == 3
     assert await scaler.scale(4) == 12  # pyright: ignore[reportGeneralTypeIssues]
     assert scaler.scale.call_sync(5) == 15  # pyright: ignore[reportFunctionMemberAccess]
 
 
 # SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
-def test_nested_functions_send_the_instance_back():
-    scaler = make_scaler_sync(3)
-    assert apply_scaler_sync(scaler, 7) == 21
+async def test_nested_functions_send_the_instance_back():
+    scaler = await make_scaler(3)
+    assert await apply_scaler(scaler, 7) == 21
 
 
 # SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
-def test_nested_functions_host_function_inside_a_class():
+async def test_nested_functions_host_function_inside_a_class():
     scaler = Scaler(factor=2, scale=lambda x: x * 100)
-    assert apply_scaler_sync(scaler, 3) == 300
+    assert await apply_scaler(scaler, 3) == 300
 
 
 # SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
-def test_nested_functions_optional_field():
-    with_fn = make_maybe_sync(True)
+async def test_nested_functions_optional_field():
+    with_fn = await make_maybe(True)
     assert with_fn.f is not None
     assert with_fn.f.call_sync(1) == 2  # pyright: ignore[reportFunctionMemberAccess]
-    assert run_maybe_sync(with_fn, 10) == 11
-    without = make_maybe_sync(False)
+    assert await run_maybe(with_fn, 10) == 11
+    without = await make_maybe(False)
     assert without.f is None
-    assert run_maybe_sync(without, 10) == -1
-    assert run_maybe_sync(MaybeFn(name="host", f=lambda x: x * 2), 10) == 20
+    assert await run_maybe(without, 10) == -1
+    assert await run_maybe(MaybeFn(name="host", f=lambda x: x * 2), 10) == 20
 
 
 # SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
-def test_nested_functions_list_elements():
-    fns = make_fns_sync(3)
+async def test_nested_functions_list_elements():
+    fns = await make_fns(3)
     assert [f.call_sync(2) for f in fns] == [5, 6]  # pyright: ignore[reportFunctionMemberAccess]
-    assert apply_all_sync(fns, 2) == 11
-    assert apply_all_sync([lambda x: x, fns[0]], 2) == 7
+    assert await apply_all(fns, 2) == 11
+    assert await apply_all([lambda x: x, fns[0]], 2) == 7
 
 
 @pytest.mark.skipif(
@@ -70,10 +70,10 @@ def test_nested_functions_list_elements():
     reason="the default back end's bridge cannot convert a host closure inside a returned value (SdkPanic)",
 )
 # SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
-def test_nested_functions_csv_reader_with_on_skip():
+async def test_nested_functions_csv_reader_with_on_skip():
     skipped = []
-    reader = reader_with_on_skip_sync(CSV, lambda error: skipped.append(error))
+    reader = await reader_with_on_skip(CSV, lambda error: skipped.append(error))
     # The reader, with the host's callback in its `_on_skip` field, goes back
     # to a BAML function that reads it.
-    assert count_records_sync(reader) == 2
+    assert await count_records(reader) == 2
     assert len(skipped) == 1

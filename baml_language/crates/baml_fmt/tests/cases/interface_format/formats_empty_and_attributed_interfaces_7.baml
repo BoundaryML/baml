@@ -1,1 +1,2 @@
-interface  I{@@internal function f(self)->int throws never}
+@internal
+interface  I{ function f(self)->int throws never}

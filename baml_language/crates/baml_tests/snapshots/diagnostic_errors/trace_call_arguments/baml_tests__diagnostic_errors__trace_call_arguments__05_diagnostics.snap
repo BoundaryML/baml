@@ -1,6 +1,5 @@
 ---
 source: crates/baml_tests/src/generated_tests.rs
-assertion_line: 28693
 ---
 === COMPILER2 DIAGNOSTICS ===
   [type] E0001
@@ -40,16 +39,16 @@ assertion_line: 28693
 
   × expected 1 argument(s), got 2
     ╭─[trace.baml:22:3]
- 22 │   Target(1, $other = trace.hidden())
-    ·   ──────────────────────────────────
+ 22 │   Target(1, other = trace.hidden())
+    ·   ─────────────────────────────────
     ╰────
 
   [type] E0005
 
-  × unknown named argument `$other`
+  × unknown named argument `other`
     ╭─[trace.baml:22:3]
- 22 │   Target(1, $other = trace.hidden())
-    ·   ──────────────────────────────────
+ 22 │   Target(1, other = trace.hidden())
+    ·   ─────────────────────────────────
     ╰────
 
   [type] E0005

@@ -23,7 +23,7 @@ interface Into<T> {
 
 /// Its own `speak` takes the plain name; `Animal`'s is in the view.
 class Dog {
-  name string
+  name: string
 
   function speak(self) -> string {
     "own " + self.name
@@ -39,7 +39,7 @@ class Dog {
 /// Two interfaces give `speak`: no plain `speak`, each view has its own.
 /// `greet` is `Animal`'s alone: a plain method, written by the class.
 class Cyborg {
-  id int
+  id: int
 
   implements Animal {
     function speak(self) -> string {
@@ -60,7 +60,7 @@ class Cyborg {
 
 /// One interface at two arguments: `into` is view only.
 class Num {
-  n int
+  n: int
 
   implements Into<string> {
     function into(self) -> string {
@@ -77,7 +77,7 @@ class Num {
 
 /// A class whose only interface gives `speak`: a plain method.
 class Cat {
-  name string
+  name: string
 
   implements Animal {
     function speak(self) -> string {

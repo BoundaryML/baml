@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"baml.local/sdk/baml_sdk"
-	baml_go "github.com/boundaryml/baml-go"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 func Test_generic_identity_inference_and_explicit_types(t *testing.T) {
@@ -80,7 +80,7 @@ func Test_generic_classes_containers_and_concrete_outputs(t *testing.T) {
 	if err != nil || container.Mixed != int64(5) || container.Maybe != nil {
 		t.Fatalf("dynamic generic class field = %#v, %v", container, err)
 	}
-	closedUnion := baml_sdk.NewStringOrIntFromString("union")
+	closedUnion := baml_sdk.NewIntOrStringFromString("union")
 	gotUnion, err := baml_sdk.GenericTestsIdentity(ctx, closedUnion)
 	if err != nil {
 		t.Fatal(err)

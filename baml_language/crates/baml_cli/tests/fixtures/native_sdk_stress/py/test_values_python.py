@@ -29,110 +29,131 @@ class Duck:
     a = 5
 
 
-def refused(fn, v):
+async def refused(fn, v):
     with pytest.raises(TypeError):
-        fn(v)
+        await fn(v)
 
 
 def test_a_null_inside_a_union_member_refuses_other_values():
-    refused(s.mn_int_sync, {"k": 5})
-    refused(s.ln_int_sync, [5])
-    refused(s.ln_int_sync, ["s", 7])
-    refused(s.tn_int_sync, (5, 1))
-    assert s.mn_int_sync({"k": None}) == {"k": None}
-    assert s.ln_int_sync([None]) == [None]
-    assert s.tn_int_sync((None, 1)) == (None, 1)
-    assert s.mn_int_sync(3) == 3
-    # A dict that is not a map of nulls is the class, as today.
-    assert s.mn_cls_sync({"a": 1}) == C0(a=1)
-    assert s.mn_cls_sync(C0(a=1)) == C0(a=1)
+    async def main():
+        await refused(s.mn_int, {"k": 5})
+        await refused(s.ln_int, [5])
+        await refused(s.ln_int, ["s", 7])
+        await refused(s.tn_int, (5, 1))
+        assert await s.mn_int({"k": None}) == {"k": None}
+        assert await s.ln_int([None]) == [None]
+        assert await s.tn_int((None, 1)) == (None, 1)
+        assert await s.mn_int(3) == 3
+        # A dict that is not a map of nulls is the class, as today.
+        assert await s.mn_cls({"a": 1}) == C0(a=1)
+        assert await s.mn_cls(C0(a=1)) == C0(a=1)
+
+    asyncio.run(main())
 
 
 def test_elements_inside_a_union_member_are_checked():
-    refused(s.u_truemap_sync, {"k": 1})
-    assert s.u_truemap_sync({"k": True}) == {"k": True}
-    refused(s.u_booltuple_sync, (1, 2))
-    assert s.u_booltuple_sync((True, 2)) == (True, 2)
-    refused(s.u_bigintlit_sync, [5])
-    assert s.u_bigintlit_sync([1, 2]) == [1, 2]
-    refused(s.u_intlist_sync, [True])
-    assert s.u_intlist_sync([1]) == [1]
+    async def main():
+        await refused(s.u_truemap, {"k": 1})
+        assert await s.u_truemap({"k": True}) == {"k": True}
+        await refused(s.u_booltuple, (1, 2))
+        assert await s.u_booltuple((True, 2)) == (True, 2)
+        await refused(s.u_bigintlit, [5])
+        assert await s.u_bigintlit([1, 2]) == [1, 2]
+        await refused(s.u_intlist, [True])
+        assert await s.u_intlist([1]) == [1]
+
+    asyncio.run(main())
 
 
 def test_a_container_with_a_tuple_or_class_takes_the_member_the_value_fits():
-    t = s.mk_lc_sync()
-    assert s.lc_sync(t) == t
-    assert s.lc_sync([1, 2]) == [1, 2]
-    assert s.st_sync((7, 2)) == (7, 2)
-    assert s.st_sync(["a"]) == ["a"]
-    assert s.msc_sync({"a": 1}) == C0(a=1)
-    assert s.msc_sync({"a": "x"}) == {"a": "x"}
-    assert s.mbc_sync({"a": 1}) == C0(a=1)
+    async def main():
+        t = await s.mk_lc()
+        assert await s.lc(t) == t
+        assert await s.lc([1, 2]) == [1, 2]
+        assert await s.st((7, 2)) == (7, 2)
+        assert await s.st(["a"]) == ["a"]
+        assert await s.msc({"a": 1}) == C0(a=1)
+        assert await s.msc({"a": "x"}) == {"a": "x"}
+        assert await s.mbc({"a": 1}) == C0(a=1)
+
+    asyncio.run(main())
 
 
 def test_values_today_refuses_are_refused():
-    for fn, v in [
-        (s.p_int_sync, IE.ONE),
-        (s.p_float_sync, 2**60 + 1),
-        (s.p_float_sync, decimal.Decimal("1.5")),
-        (s.p_float_sync, fractions.Fraction(1, 2)),
-        (s.p_float_sync, IE.ONE),
-        (s.p_bigint_sync, True),
-        (s.p_bigint_sync, IE.ONE),
-        (s.p_string_sync, Color.Red),
-        (s.p_bytes_sync, 3),
-        (s.p_bytes_sync, [1, 2]),
-        (s.p_bytes_sync, memoryview(b"mv")),
-        (s.p_strlist_sync, "abc"),
-        (s.p_strlist_sync, {"a"}),
-        (s.p_strlist_sync, {"k": 1}),
-        (s.p_tup2_sync, "ab"),
-        (s.p_strmap_sync, {Color.Red: 1}),
-        (s.p_cls_sync, Duck()),
-        (s.p_unknown_sync, {1: 2}),
-        (s.p_unknown_sync, IE.ONE),
-    ]:
-        refused(fn, v)
-    with pytest.raises(UnicodeEncodeError):
-        s.p_string_sync("\ud800")
+    async def main():
+        for fn, v in [
+            (s.p_int, IE.ONE),
+            (s.p_float, 2**60 + 1),
+            (s.p_float, decimal.Decimal("1.5")),
+            (s.p_float, fractions.Fraction(1, 2)),
+            (s.p_float, IE.ONE),
+            (s.p_bigint, True),
+            (s.p_bigint, IE.ONE),
+            (s.p_string, Color.Red),
+            (s.p_bytes, 3),
+            (s.p_bytes, [1, 2]),
+            (s.p_bytes, memoryview(b"mv")),
+            (s.p_strlist, "abc"),
+            (s.p_strlist, {"a"}),
+            (s.p_strlist, {"k": 1}),
+            (s.p_tup2, "ab"),
+            (s.p_strmap, {Color.Red: 1}),
+            (s.p_cls, Duck()),
+            (s.p_unknown, {1: 2}),
+            (s.p_unknown, IE.ONE),
+        ]:
+            await refused(fn, v)
+        with pytest.raises(UnicodeEncodeError):
+            await s.p_string("\ud800")
+
+    asyncio.run(main())
 
 
 def test_values_today_accepts_are_accepted():
-    assert s.p_float_sync(2**70) == float(2**70)
-    assert s.p_int_or_float_sync(2**70) == float(2**70)
-    assert s.p_cls_sync({"a": 1}) == C0(a=1)
-    assert s.p_cls_or_int_sync({"a": 1}) == C0(a=1)
-    assert s.p_tup2_sync(["a", "b"]) == ("a", "b")
-    assert s.p_strlist_sync(("a",)) == ["a"]
-    assert s.p_unknown_sync(MyFloat(1.5)) == 1.5
-    assert s.p_unknown_sync(C0Sub(a=3)) == C0(a=3)
-    assert s.p_unknown_sync(2**70) == 2**70
-    keys = {"__class__": 1, "model_fields": 2, "__dict__": 3}
-    assert s.p_unknown_sync(keys) == keys
+    async def main():
+        assert await s.p_float(2**70) == float(2**70)
+        assert await s.p_int_or_float(2**70) == float(2**70)
+        assert await s.p_cls({"a": 1}) == C0(a=1)
+        assert await s.p_cls_or_int({"a": 1}) == C0(a=1)
+        assert await s.p_tup2(["a", "b"]) == ("a", "b")
+        assert await s.p_strlist(("a",)) == ["a"]
+        assert await s.p_unknown(MyFloat(1.5)) == 1.5
+        assert await s.p_unknown(C0Sub(a=3)) == C0(a=3)
+        assert await s.p_unknown(2**70) == 2**70
+        keys = {"__class__": 1, "model_fields": 2, "__dict__": 3}
+        assert await s.p_unknown(keys) == keys
+
+    asyncio.run(main())
 
 
 def test_the_type_baml_code_sees_through_unknown():
-    assert s.kind_sync(5) == "int"
-    assert s.kind_sync(2**70) == "bigint"
-    assert s.kind_sync(1.5) == "float"
+    async def main():
+        assert await s.kind(5) == "int"
+        assert await s.kind(2**70) == "bigint"
+        assert await s.kind(1.5) == "float"
+
+    asyncio.run(main())
 
 
 def test_a_class_reached_only_through_unknown_crosses_both_ways():
-    lonely = s.make_lonely_sync()
-    assert isinstance(lonely, Lonely) and lonely.q == 3
-    assert s.p_unknown_sync(Lonely(q=4)) == Lonely(q=4)
-    assert asyncio.run(s.p_unknown(Lonely(q=5))) == Lonely(q=5)
+    async def main():
+        lonely = await s.make_lonely()
+        assert isinstance(lonely, Lonely) and lonely.q == 3
+        assert await s.p_unknown(Lonely(q=4)) == Lonely(q=4)
+        assert await s.p_unknown(Lonely(q=5)) == Lonely(q=5)
+
+    asyncio.run(main())
 
 
 def test_a_missing_argument_is_an_invalid_argument_error():
     with pytest.raises(BamlError) as e:
-        s.u_opt_alias_sync(UNSET)
+        asyncio.run(s.u_opt_alias(UNSET))
     assert e.value.class_name == "baml.errors.InvalidArgument"
 
 
 def test_a_thrown_enum_names_its_enum():
     with pytest.raises(BamlError) as e:
-        s.throw_color_sync(1)
+        asyncio.run(s.throw_color(1))
     assert e.value.value == Color.Red
     assert e.value.class_name == "user.Color"
 
@@ -140,40 +161,45 @@ def test_a_thrown_enum_names_its_enum():
 def test_unions_cross_flat():
     from baml_sdk import FlatHolder
 
-    for fn, values in [
-        (s.fu1_sync, [1, True, None]),
-        (s.fu2_sync, [1, True]),
-        (s.fu3_sync, [True, 1, None]),
-        (s.fu4_sync, [1, None]),
-        (s.fu5_sync, [Color.Red, Color.Green]),
-        (s.fu6_sync, [Color.Red, Color.Green, None]),
-    ]:
-        for v in values:
-            assert fn(v) == v, (fn, v)
-            assert asyncio.run(getattr(s, fn.__name__.removesuffix("_sync"))(v)) == v
-    h = FlatHolder(a=None, b=True, c=Color.Green, d=[Color.Red, None], e={"k": None, "l": 2})
-    assert s.fu_holder_sync(h) == h
-    with pytest.raises(BamlError) as e:
-        s.fu_throw_sync(1)
-    assert e.value.value is True
-    with pytest.raises(BamlError) as e:
-        s.fu_throw_enum_sync(1)
-    assert e.value.value == Color.Green
+    async def main():
+        for fn, values in [
+            (s.fu1, [1, True, None]),
+            (s.fu2, [1, True]),
+            (s.fu3, [True, 1, None]),
+            (s.fu4, [1, None]),
+            (s.fu5, [Color.Red, Color.Green]),
+            (s.fu6, [Color.Red, Color.Green, None]),
+        ]:
+            for v in values:
+                assert await fn(v) == v, (fn, v)
+        h = FlatHolder(a=None, b=True, c=Color.Green, d=[Color.Red, None], e={"k": None, "l": 2})
+        assert await s.fu_holder(h) == h
+        with pytest.raises(BamlError) as e:
+            await s.fu_throw(1)
+        assert e.value.value is True
+        with pytest.raises(BamlError) as e:
+            await s.fu_throw_enum(1)
+        assert e.value.value == Color.Green
+
+    asyncio.run(main())
 
 
 def test_enum_variant_types_extra_keys_and_tuples_as_today():
-    assert s.p_variant_sync(Color.Red) == Color.Red
-    refused(s.p_variant_sync, Color.Green)
-    assert s.p_variants_sync(Color.Red) == Color.Red
-    refused(s.p_variants_sync, Color.Green)
-    # A dict with a key the class does not have is refused.
-    refused(s.p_cls_sync, {"a": 1, "b": 2})
-    assert s.p_cls_or_int_sync({"a": 1}) == C0(a=1)
-    refused(s.p_cls_or_int_sync, {"a": 1, "b": 2})
-    t = s.lt_sync((7, 2))
-    assert t == (7, 2) and isinstance(t, tuple)
-    l = s.lt_sync([7, 2])
-    assert l == [7, 2] and isinstance(l, list)
+    async def main():
+        assert await s.p_variant(Color.Red) == Color.Red
+        await refused(s.p_variant, Color.Green)
+        assert await s.p_variants(Color.Red) == Color.Red
+        await refused(s.p_variants, Color.Green)
+        # A dict with a key the class does not have is refused.
+        await refused(s.p_cls, {"a": 1, "b": 2})
+        assert await s.p_cls_or_int({"a": 1}) == C0(a=1)
+        await refused(s.p_cls_or_int, {"a": 1, "b": 2})
+        t = await s.lt((7, 2))
+        assert t == (7, 2) and isinstance(t, tuple)
+        l = await s.lt([7, 2])
+        assert l == [7, 2] and isinstance(l, list)
+
+    asyncio.run(main())
 
 
 def test_a_mapping_for_a_class_is_checked_like_an_instance():
@@ -181,26 +207,32 @@ def test_a_mapping_for_a_class_is_checked_like_an_instance():
     class MyDict(dict):
         pass
 
-    # No pydantic coercion: each value is checked as for an instance.
-    for bad in [{"a": "1"}, {"a": True}, {"a": 1.0}, {}]:
-        refused(s.p_cls_sync, bad)
-    assert s.p_cls_sync(collections.OrderedDict(a=1)) == C0(a=1)
-    assert s.p_cls_sync(MyDict(a=2)) == C0(a=2)
-    # BAML field names, not Python attribute names.
-    assert s.p_aliased_sync({"model_config": "x"}).model_dump(by_alias=True) == {"model_config": "x"}
-    refused(s.p_aliased_sync, {"model_config_": "x"})
+    async def main():
+        # No pydantic coercion: each value is checked as for an instance.
+        for bad in [{"a": "1"}, {"a": True}, {"a": 1.0}, {}]:
+            await refused(s.p_cls, bad)
+        assert await s.p_cls(collections.OrderedDict(a=1)) == C0(a=1)
+        assert await s.p_cls(MyDict(a=2)) == C0(a=2)
+        # BAML field names, not Python attribute names.
+        assert (await s.p_aliased({"model_config": "x"})).model_dump(by_alias=True) == {"model_config": "x"}
+        await refused(s.p_aliased, {"model_config_": "x"})
+
+    asyncio.run(main())
 
 
 def test_a_member_of_another_enum_is_not_this_enum():
     class Shade(str, enum.Enum):
         Red = "Red"
 
-    assert s.p_color_sync(Color.Red) == Color.Red
-    assert s.p_color_sync("Red") == Color.Red
-    refused(s.p_color_sync, Shade.Red)
-    refused(s.p_color_or_str_sync, Shade.Red)
-    refused(s.p_color_map_sync, {Shade.Red: 1})
-    assert s.p_color_map_sync({Color.Red: 1}) == {Color.Red: 1}
+    async def main():
+        assert await s.p_color(Color.Red) == Color.Red
+        assert await s.p_color("Red") == Color.Red
+        await refused(s.p_color, Shade.Red)
+        await refused(s.p_color_or_str, Shade.Red)
+        await refused(s.p_color_map, {Shade.Red: 1})
+        assert await s.p_color_map({Color.Red: 1}) == {Color.Red: 1}
+
+    asyncio.run(main())
 
 
 def test_user_exceptions_pass_through_unchanged():
@@ -216,28 +248,16 @@ def test_user_exceptions_pass_through_unchanged():
         def __len__(self):
             return 1
 
-    with pytest.raises(LookupError, match="mine"):
-        s.p_cls_sync(Raising())
-    # Not taken for "the member does not fit": the union does not swallow it.
-    with pytest.raises(LookupError, match="mine"):
-        s.p_cls_or_int_sync(Raising())
+    async def main():
+        with pytest.raises(LookupError, match="mine"):
+            await s.p_cls(Raising())
+        # Not taken for "the member does not fit": the union does not swallow it.
+        with pytest.raises(LookupError, match="mine"):
+            await s.p_cls_or_int(Raising())
 
-    class Nested(Mapping):
-        def __getitem__(self, k):
-            return s.p_int_sync("notint")
-
-        def __iter__(self):
-            return iter(["a"])
-
-        def __len__(self):
-            return 1
-
-    # The nested call's own error, not wrapped by the outer call.
-    with pytest.raises(TypeError) as e:
-        s.p_cls_sync(Nested())
-    assert str(e.value).startswith("user.p_int:"), e.value
+    asyncio.run(main())
 
 
 def test_a_list_through_unknown_is_matched_element_by_element():
     # A deliberate difference: today's back end gives -1 here.
-    assert s.len_unknown_sync([1, 2]) == 2
+    assert asyncio.run(s.len_unknown([1, 2])) == 2

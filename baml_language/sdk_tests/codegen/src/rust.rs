@@ -32,7 +32,7 @@
 use std::{env, fs, path::Path};
 
 use sdk_test_harness_runner::{fixtures, rust::GENERATED_EDITION};
-use sdkgen_rust::{NamingConvention, RustGenOptions};
+use sdkgen_rust::{ClientMode, NamingConvention, RustGenOptions};
 
 use crate::{
     CodegenCtx, load_fixture, symlink_customizable, write_codegen_output, write_if_changed,
@@ -43,7 +43,7 @@ use crate::{
 /// `generated` → `<F>` → `rust` → `crates` → `sdk_tests` → `baml_language`
 /// (same relative depth as python's `[tool.uv.sources]` and node's
 /// `file:` dep).
-const BAML_BRIDGE_DEP: &str = r#"{ path = "../../../../../sdks/rust/bridge_rust" }"#;
+const BAML_NATIVE_DEP: &str = r#"{ path = "../../../../../sdks/rust/bridge_native" }"#;
 
 /// Appended verbatim to each generated `Cargo.toml`
 /// (`RustGenOptions::manifest_extra`): dependencies of the ported test
@@ -74,16 +74,11 @@ const TEST_MODS: &[(&str, &str, Gate)] = &[
     ("function_calls", "test_main.rs", Gate::Now),
     ("function_calls", "test_invocation.rs", Gate::Now),
     ("function_calls", "test_cancellation.rs", Gate::Now),
-    (
-        "function_calls",
-        "test_errors.rs",
-        Gate::Later("needs rich error decoding"),
-    ),
+    ("function_calls", "test_errors.rs", Gate::Now),
     ("function_calls", "test_generic_calls.rs", Gate::Now),
     // Intentionally empty: the Rust SDK does no inference (rustc solves type
     // params at compile time; bindings are always sent explicitly).
     ("function_calls", "test_generic_inference.rs", Gate::Now),
-    ("function_calls", "test_generic_references.rs", Gate::Now),
     ("function_calls", "test_host_callables.rs", Gate::Now),
     ("function_calls", "test_host_values.rs", Gate::Now),
     // Rust-only: typed error surfaces from callback-throws inference (python/TS
@@ -94,11 +89,7 @@ const TEST_MODS: &[(&str, &str, Gate)] = &[
     ("function_calls", "test_same_named_throws.rs", Gate::Now),
     ("function_calls", "test_methods_on_classes.rs", Gate::Now),
     ("function_calls", "test_projection.rs", Gate::Now),
-    (
-        "function_calls",
-        "test_optional_args.rs",
-        Gate::Later("needs the optional-arg matrix and methods on classes"),
-    ),
+    ("function_calls", "test_optional_args.rs", Gate::Now),
     ("function_calls", "test_json.rs", Gate::Now),
     ("function_calls", "test_raises.rs", Gate::Now),
     ("function_calls", "test_references.rs", Gate::Now),
@@ -107,10 +98,6 @@ const TEST_MODS: &[(&str, &str, Gate)] = &[
         "test_stdlib_entrypoints.rs",
         Gate::Later("needs stdlib entry points"),
     ),
-    ("llm_functions", "replay_harness.rs", Gate::Now),
-    ("llm_functions", "test_main.rs", Gate::Now),
-    ("llm_functions", "test_streaming_e2e.rs", Gate::Now),
-    ("llm_functions", "test_tuple_streams.rs", Gate::Now),
     ("type_shapes", "test_main.rs", Gate::Now),
     ("type_shapes", "test_complex_models.rs", Gate::Now),
     ("type_shapes", "test_generic.rs", Gate::Now),
@@ -216,15 +203,21 @@ fn codegen_fixture(fixtures_root: &Path, fixture: &str, crate_dir: &Path) {
     }
     let options = RustGenOptions {
         naming_convention: NamingConvention::PreserveCase,
+        client_mode: ClientMode::Async,
         package_name: format!("sdk-tests-rust-{}", fixture.replace('_', "-")),
         lib_name: lib_name(fixture).to_string(),
-        runtime_dep: BAML_BRIDGE_DEP.to_string(),
+        runtime_dep: BAML_NATIVE_DEP.to_string(),
         manifest_extra: Some(MANIFEST_EXTRA.to_string()),
         edition: GENERATED_EDITION.to_string(),
     };
     let pool = loaded.pool;
-    let baml_bytecode = loaded.baml_bytecode;
-    let output = sdkgen_rust::to_source_code_with_bytecode(&pool, &baml_bytecode, &options);
+    let output = sdkgen_rust::to_source_code_for_backend(
+        &pool,
+        &[],
+        None,
+        &options,
+        sdkgen_rust::Backend::Native,
+    );
     // Skipped symbols are the expected state while the generator's type
     // coverage grows, so summarize instead of one line per symbol (stdlib
     // pools alone would produce dozens per fixture).

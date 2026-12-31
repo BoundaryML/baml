@@ -1,8 +1,7 @@
 function prompt(body: string) -> string {
     `
-        function G() -> string {
-          client: "openai/gpt-4o-mini"
-          prompt: \`${body}\`
+        function G() -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {
+          prompt\`${body}\`
         }\n
     `
 }
@@ -10,8 +9,8 @@ function prompt(body: string) -> string {
 test "failed compile exposes structured diagnostic fidelity" {
     let diagnostics = root.compiler.CompileDiagnostics(
         {
-            "first.baml": `class Widget { first int }`,
-            "second.baml": `class Widget { second string }`,
+            "first.baml": `class Widget { first: int }`,
+            "second.baml": `class Widget { second: string }`,
         },
     );
     assert.equal(diagnostics.length(), 1);

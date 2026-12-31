@@ -3,9 +3,9 @@
 // frame for the rest of its block. These tests pin that the bound name works
 // in every type position, and that the programs it produces run.
 
-class Holder<T> { label string }
+class Holder<T> { label: string }
 
-class Wrapper<T> { inner T }
+class Wrapper<T> { inner: T }
 
 function wrap<T>(v: T) -> Wrapper<T> throws never { Wrapper<T> { inner: v } }
 
@@ -87,7 +87,7 @@ test "every transport of a result keeps the runtime type" {
 
 // The error channel: a callee whose `throws` names the parameter compiles and
 // runs with a caller that declares no clause of its own.
-class Boom<T> { payload T }
+class Boom<T> { payload: T }
 
 function risky<T>(v: T, fail: bool) -> int throws Boom<T> {
     if (fail) { throw Boom<T> { payload: v } }
@@ -350,7 +350,7 @@ test "a partial clause publishes a scoped throw through the name it wrote" {
 // A runtime type cannot be written in a DECLARATION; the remedy is to bind it
 // inside a body and reach the declaration through an ordinary type
 // parameter. Pinned so the advice stays followable.
-class ParameterizedField<T> { value Wrapper<T> }
+class ParameterizedField<T> { value: Wrapper<T> }
 
 function takes_a_parameterized_field<T>(v: Wrapper<T>) -> reflect.Type throws never {
     reflect.Type.of_value(v.inner)
@@ -450,9 +450,19 @@ class ProbeClient {
     }
 }
 
-function DynamicOutput<T>() -> T {
-    client: DefaultClient
-    prompt: `${ctx.output_format()}`
+function DynamicOutput_spec<T>() -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "DynamicOutput",
+        target_function: DynamicOutput<T>,
+        args: {},
+        default_client: ai.clients.resolve(DefaultClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function DynamicOutput<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    DynamicOutput_spec<T>().call(client = client, on_event = on_event)
 }
 
 test "an agent spec takes a scoped runtime type" {
@@ -462,7 +472,7 @@ test "an agent spec takes a scoped runtime type" {
     let type Out = output_type;
     let run = ai.Agent.new(
         client = ProbeClient { reply: `{"name":"Pixel"}` },
-    ).run(DynamicOutput@spec<Out>())
+    ).run(DynamicOutput_spec<Out>())
     assert.equal(reflect.Class.get_field<string>(run.value, "name"), "Pixel")
 }
 

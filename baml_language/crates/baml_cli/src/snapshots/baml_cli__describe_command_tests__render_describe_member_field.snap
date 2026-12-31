@@ -4,7 +4,7 @@ expression: output
 ---
 field x  types.baml:3-3
 
-    x int
+    x: int
 
 container:
   class            Point                            types.baml:2

@@ -1,7 +1,7 @@
 
 class TuplePairBox {
-  a int
-  b string
+  a: int
+  b: string
 
   function as_pair(self) -> (int, string) {
     (self.a, self.b)

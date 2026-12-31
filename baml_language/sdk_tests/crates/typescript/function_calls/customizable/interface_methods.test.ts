@@ -13,29 +13,29 @@ import * as typed from "./baml_sdk/interface_methods/index.js";
 const ns: any = typed;
 const native = typeof ns.Cat?.prototype?.upcast === "function" || "upcast" in new ns.Cat({ name: "x" });
 
-describe.skipIf(!native)("function_calls — interface methods", () => {
+describe.skipIf(!native)("function_calls — interface methods", async () => {
   // SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
   it("interface_methods_plain_method", async () => {
     const cat = new ns.Cat({ name: "tom" });
-    expect(cat.speak_sync()).toBe("meow tom");
+    expect(await cat.speak()).toBe("meow tom");
     expect(await cat.speak()).toBe("meow tom");
   });
 
   // SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
-  it("interface_methods_default_method", () => {
+  it("interface_methods_default_method", async () => {
     // `greet` is `Animal`'s default; `Cat` does not write it.
-    expect(new ns.Cat({ name: "tom" }).greet_sync("ann")).toBe("hello ann, meow tom");
+    expect(await new ns.Cat({ name: "tom" }).greet("ann")).toBe("hello ann, meow tom");
     // `Cyborg` writes its own `greet`.
-    expect(new ns.Cyborg({ id: 7 }).greet_sync("ann")).toBe("cyborg greets ann");
+    expect(await new ns.Cyborg({ id: 7 }).greet("ann")).toBe("cyborg greets ann");
   });
 
   // SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
-  it("interface_methods_own_method_keeps_the_plain_name", () => {
+  it("interface_methods_own_method_keeps_the_plain_name", async () => {
     const dog = new ns.Dog({ name: "rex" });
-    expect(dog.speak_sync()).toBe("own rex");
+    expect(await dog.speak()).toBe("own rex");
     const view = dog.upcast(ns.Animal);
-    expect(view.speak_sync()).toBe("woof rex");
-    expect(view.greet_sync("ann")).toBe("hello ann, woof rex");
+    expect(await view.speak()).toBe("woof rex");
+    expect(await view.greet("ann")).toBe("hello ann, woof rex");
   });
 
   // SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
@@ -44,17 +44,17 @@ describe.skipIf(!native)("function_calls — interface methods", () => {
     // BAML rejects `cyborg.speak()`: no plain method.
     expect(cyborg.speak).toBeUndefined();
     expect(cyborg.speak_sync).toBeUndefined();
-    expect(cyborg.upcast(ns.Animal).speak_sync()).toBe("animal 7");
-    expect(cyborg.upcast(ns.Robot).speak_sync()).toBe("beep 7");
+    expect(await cyborg.upcast(ns.Animal).speak()).toBe("animal 7");
+    expect(await cyborg.upcast(ns.Robot).speak()).toBe("beep 7");
     expect(await cyborg.upcast(ns.Robot).speak()).toBe("beep 7");
   });
 
   // SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)
-  it("interface_methods_generic_interface_at_two_arguments", () => {
+  it("interface_methods_generic_interface_at_two_arguments", async () => {
     const num = new ns.Num({ n: 4 });
     expect(num.into).toBeUndefined();
-    expect(num.upcast(ns.Into, "string").into_sync()).toBe("n=4");
-    expect(num.upcast(ns.Into, "int").into_sync()).toBe(40);
+    expect(await num.upcast(ns.Into, "string").into()).toBe("n=4");
+    expect(await num.upcast(ns.Into, "int").into()).toBe(40);
   });
 
   // SDK_PARITY_LINT(skip): interface methods run on the native back end in Rust, Go, Python and TypeScript (review/interface-methods.md)

@@ -1,5 +1,5 @@
-use baml_sdk::baml::fs::exists_sync;
-use baml_sdk::baml::sys::argv_sync;
+use baml_sdk::baml::fs::exists;
+use baml_sdk::baml::sys::argv;
 
 /// Intrinsic-only modules are not emitted at all, so a missing file is fine;
 /// callers only need to confirm the symbol is absent when the file exists.
@@ -19,18 +19,18 @@ fn _generated_sdk_file(rel_path: &str) -> Option<String> {
 // array, not reject with `NotInvokableAsEntry`. The fixture host passes no
 // program arguments, so the array is legitimately empty — the shape is what
 // this asserts.
-#[test]
-fn test_stdlib_entrypoints_native_argv_callable_as_entry_point() {
-    assert!(argv_sync().is_ok());
+#[tokio::test]
+async fn test_stdlib_entrypoints_native_argv_callable_as_entry_point() {
+    assert!(argv().await.is_ok());
 }
 
 // `baml.fs.exists(path: string) -> bool` is a `$rust_io_function` →
 // `FunctionKind::SysOp`. Calling it as an entry point should run the
 // filesystem sysop and return a bool. `.` exists in the generated fixture
 // directory on the test host.
-#[test]
-fn test_stdlib_entrypoints_sysop_fs_exists_callable_as_entry_point() {
-    assert!(exists_sync(".".to_string()).unwrap());
+#[tokio::test]
+async fn test_stdlib_entrypoints_sysop_fs_exists_callable_as_entry_point() {
+    assert!(exists(".".to_string()).await.unwrap());
 }
 
 #[test]

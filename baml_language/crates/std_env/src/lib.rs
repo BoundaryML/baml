@@ -1,5 +1,3 @@
-//! Native BEP-092 implementation for `baml.env`.
-
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 // Links the definitions of the `baml_native_rt_*` hooks into the test binary.
@@ -12,89 +10,38 @@ mod glue;
 
 pub struct Natives;
 
-trait EnvPlatform {
-    fn lookup(key: &str) -> Result<Option<String>, crate::bindings::env::GetError>;
-}
-
-#[cfg(target_family = "wasm")]
-type Platform = web::Web;
+type GetError = crate::bindings::env::GetError;
 
 impl crate::bindings::env::Rust for Natives {
-    async fn get(key: String) -> Result<Option<String>, crate::bindings::env::GetError> {
-        #[cfg(target_family = "wasm")]
-        {
-            baml_native_rt::sysop::require(baml_native_rt::sysop::ENV, "env")
-                .map_err(|message| crate::bindings::errors::Io::Owned { message })?;
-            Platform::lookup(&key)
+    async fn get(key: String) -> Result<Option<String>, GetError> {
+        use baml_native_rt::{host, sysop};
+
+        let value = match sysop::policy(sysop::ENV) {
+            // A wasm host is always asked through its imports, so both policies
+            // are the same lookup there.
+            #[cfg(not(target_family = "wasm"))]
+            sysop::Policy::HostDelegated => host::env_get_async(key.clone()).await,
+            #[cfg(target_family = "wasm")]
+            sysop::Policy::HostDelegated => host::process_env(&key),
+            sysop::Policy::Native => host::process_env(&key),
+            sysop::Policy::Denied => Err(std::io::Error::other(
+                "sysop 'env' is disabled by host policy",
+            )),
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            match baml_native_rt::sysop::policy(baml_native_rt::sysop::ENV) {
-                baml_native_rt::sysop::Policy::Native => os::Os::lookup(&key),
-                baml_native_rt::sysop::Policy::HostDelegated => {
-                    let value = baml_native_rt::host::env_get_async(key.clone())
-                        .await
-                        .map_err(|e| crate::bindings::errors::Io::Owned {
-                            message: e.to_string(),
-                        })?;
-                    web::decode_host_value(&key, value)
-                }
-                baml_native_rt::sysop::Policy::Denied => Err(crate::bindings::errors::Io::Owned {
-                    message: "sysop 'env' is disabled by host policy".to_string(),
-                }
-                .into()),
-            }
-        }
+        .map_err(|e| crate::bindings::errors::Io::Owned {
+            message: e.to_string(),
+        })?;
+        decode_value(&key, value)
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
-mod os {
-    use super::{EnvPlatform, not_unicode};
-
-    pub(crate) struct Os;
-
-    impl EnvPlatform for Os {
-        fn lookup(key: &str) -> Result<Option<String>, crate::bindings::env::GetError> {
-            match std::env::var(key) {
-                Ok(v) => Ok(Some(v)),
-                Err(std::env::VarError::NotPresent) => Ok(None),
-                Err(std::env::VarError::NotUnicode(_)) => Err(not_unicode(key)),
-            }
-        }
-    }
+fn decode_value(key: &str, value: Option<Vec<u8>>) -> Result<Option<String>, GetError> {
+    value
+        .map(|bytes| String::from_utf8(bytes).map_err(|_| not_unicode(key)))
+        .transpose()
 }
 
-/// On wasm (and on native when `SysopPolicy::HostDelegated` is active) the
-/// environment is whatever the host exposes (`env_get`).
-#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-mod web {
-    use super::{EnvPlatform, not_unicode};
-
-    pub(crate) struct Web;
-
-    impl EnvPlatform for Web {
-        fn lookup(key: &str) -> Result<Option<String>, crate::bindings::env::GetError> {
-            let value = baml_native_rt::host::env_get(key).map_err(|e| {
-                crate::bindings::errors::Io::Owned {
-                    message: e.to_string(),
-                }
-            })?;
-            decode_host_value(key, value)
-        }
-    }
-
-    pub(crate) fn decode_host_value(
-        key: &str,
-        value: Option<Vec<u8>>,
-    ) -> Result<Option<String>, crate::bindings::env::GetError> {
-        value
-            .map(|bytes| String::from_utf8(bytes).map_err(|_| not_unicode(key)))
-            .transpose()
-    }
-}
-
-fn not_unicode(key: &str) -> crate::bindings::env::GetError {
+fn not_unicode(key: &str) -> GetError {
     crate::bindings::errors::ParseError::Owned {
         message: format!("environment variable '{key}' is not valid UTF-8"),
     }
@@ -141,7 +88,7 @@ mod tests {
 
     #[test]
     fn host_values_decode_like_os_values() {
-        use crate::web::decode_host_value;
+        use crate::decode_value as decode_host_value;
 
         assert_eq!(decode_host_value("K", None).unwrap(), None);
         assert_eq!(
@@ -188,7 +135,6 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        // 1. Static env_overrides fast path.
         let mut overrides = HashMap::new();
         overrides.insert("STATIC_KEY".to_string(), b"from_override_map".to_vec());
         baml_native_rt::host::set_env_overrides(Some(Arc::new(overrides)));
@@ -207,7 +153,6 @@ mod tests {
             None
         );
 
-        // 2. Dynamic Host::env_get fallback when env_overrides is None.
         baml_native_rt::host::set_env_overrides(None);
         baml_native_rt::host::replace_host(Some(Arc::new(FakeEnvHost)));
         assert_eq!(
@@ -215,14 +160,12 @@ mod tests {
             Some("from_dynamic_host".to_string())
         );
 
-        // 3. Denied policy returns Io error.
         bex2_abi::set_active_sysop_policy(
             bex2_abi::SysopPolicyTable::from_profile(bex2_abi::SysopProfile::NativeFull)
                 .with(bex2_abi::SysopKind::Env, bex2_abi::SysopPolicy::Denied),
         );
         assert!(block_on(Natives::get("STATIC_KEY".to_string())).is_err());
 
-        // Restore defaults.
         baml_native_rt::host::replace_host(None);
         baml_native_rt::host::set_env_overrides(None);
         bex2_abi::set_active_sysop_policy(bex2_abi::SysopPolicyTable::from_profile(

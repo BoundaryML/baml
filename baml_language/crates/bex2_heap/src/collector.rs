@@ -55,20 +55,16 @@ fn gc_stats_enabled() -> bool {
     *ENABLED.get_or_init(|| crate::clock::env_flag("BAML_GC_STATS"))
 }
 
-/// Requested Stop-The-World collection scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GcMode {
     /// Collect Nursery (and automatically escalate to Major if Old-Gen/LOS
     /// allocation delta exceeds `major_gc_trigger`).
     Minor,
-    /// Force a full Major GC across Nursery, Old-Gen Immix, and LOS.
     Major,
 }
 
 pub use bex2_heap_types::RootVisitor;
 
-/// Optional callback invoked during Stop-The-World GC to trace additional roots
-/// outside registered [`crate::Mutator`]s (e.g., runtime globals).
 pub type ExtraRootVisitorFn = unsafe fn(context: *const c_void, visitor: &mut dyn RootVisitor);
 
 /// Like [`ExtraRootVisitorFn`], additionally receiving the coordinator's live
@@ -77,7 +73,6 @@ pub type ExtraRootVisitorFn = unsafe fn(context: *const c_void, visitor: &mut dy
 pub type ExtraStackMapRootVisitorFn =
     unsafe fn(context: *const c_void, stack_maps: &StackMaps, visitor: &mut dyn RootVisitor);
 
-/// Per-[`crate::Mutator`] root slice collected while all mutators are stopped.
 pub struct MutatorRootSet {
     pub anchor_head: *const AnchorSegment,
     pub root_values_ptr: *mut Value,
@@ -89,7 +84,6 @@ pub struct MutatorRootSet {
     pub visit_ext_roots: Option<unsafe fn(*mut c_void, &mut dyn RootVisitor)>,
 }
 
-/// Complete Stop-The-World root set across all registered mutators and extra visitors.
 pub struct StopTheWorldRoots<'a> {
     pub stack_maps: &'a StackMaps,
     pub mutators: &'a [MutatorRootSet],
@@ -131,12 +125,6 @@ const _: () = {
     assert!(!std::mem::needs_drop::<ThinPtr<TypeObject>>());
 };
 
-/// Owned Rust resource extracted out of a dead GC heap object during Stop-The-World
-/// sweeping without executing any `Drop::drop` inside the STW pause.
-///
-/// Dropped post-STW inside `Mutator::in_native` by [`PendingEntombs::entomb_all`],
-/// allowing the dead object's Nursery slot, Immix block, or LOS extent to be
-/// reclaimed immediately during STW.
 struct WatchedCallback {
     func: unsafe extern "C" fn(*mut c_void),
     data: *mut c_void,
@@ -209,7 +197,6 @@ impl UserDrops {
         }
     }
 
-    /// Runs them, and waits for those that another worker runs.
     pub fn finish(&self) {
         self.run_all(&self.running.lock().unwrap_or_else(PoisonError::into_inner));
     }
@@ -226,8 +213,6 @@ impl UserDrops {
     }
 }
 
-/// Overwrites the first 16 bytes of a dead heap object with a freed
-/// [`TombstoneObject`] (`header = Tombstone`, `reserved = [0; 6]`, `forward = None`).
 #[inline]
 unsafe fn write_freed_tombstone(raw: *mut u8) {
     // SAFETY: every heap object is 16-byte aligned and >= `size_of::<TombstoneObject>()`.
@@ -340,8 +325,6 @@ impl PendingEntombs {
         self.drops.is_empty()
     }
 
-    /// Drops every extracted dead resource outside the STW pause, except those
-    /// that have to wait in [`Heap::user_drops`].
     pub fn entomb_all(self, heap: &Heap) {
         let (user, others): (Vec<_>, Vec<_>) = self
             .drops
@@ -352,7 +335,7 @@ impl PendingEntombs {
     }
 }
 
-/// Result of [`collect_stop_the_world`], consumed **after** resuming mutators.
+/// Result of [`collect_stop_the_world_with_mode`], consumed **after** resuming mutators.
 pub struct CollectOutcome {
     pub pending_entombs: Vec<PendingEntombs>,
     pub revived_cleanup_count: usize,
@@ -384,7 +367,6 @@ impl CollectOutcome {
         }
     }
 
-    /// Prints and consumes the formatted `BAML_GC_STATS=1` summary line outside STW.
     pub fn print_stats_line(&mut self) {
         if let Some(line) = self.stats_line.take() {
             #[allow(clippy::print_stderr)]
@@ -395,7 +377,6 @@ impl CollectOutcome {
     }
 }
 
-/// Computes the exact 16-byte-aligned byte size of any live heap object at `addr`.
 #[inline]
 pub unsafe fn object_byte_size(addr: usize) -> usize {
     let ptr = unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
@@ -426,17 +407,6 @@ unsafe fn resolve_class_ptr(
         return unsafe { fwd.cast::<ClassObject>() };
     }
     class
-}
-
-/// Runs a Stop-The-World full collection (`GcMode::Major`) across all mutators,
-/// registered `PackageArena`s, and extra root visitors.
-pub unsafe fn collect_stop_the_world(
-    heap: &Heap,
-    roots: &StopTheWorldRoots<'_>,
-    needed: usize,
-) -> CollectOutcome {
-    let mut stw = unsafe { StwGuard::new() };
-    collect_stop_the_world_with_mode(heap, &mut stw, roots, needed, GcMode::Major)
 }
 
 /// Runs a Stop-The-World `GenImmix` collection (`GcMode::Minor` or `GcMode::Major`)
@@ -513,12 +483,6 @@ pub fn collect_stop_the_world_with_mode(
     outcome
 }
 
-// ============================================================================
-// Root Walking Helper (Shared by Minor GC, Major GC, and Defrag Fixup)
-// ============================================================================
-
-/// Walks one contiguous chain of compiled BAML frames from `(sp, pc, fp)` up to
-/// `stop_fp`, visiting every GC root slot recorded in `stack_maps` (`NB-119`).
 pub unsafe fn walk_compiled_segment(
     stack_maps: &StackMaps,
     mut sp: usize,
@@ -586,7 +550,6 @@ fn set_gc_root_origin(origin: &'static str) {
 fn set_gc_root_origin(_origin: &'static str) {}
 
 fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn RootVisitor) {
-    // 1. Registered `PackageArena` roots (`PackageObject::global_consts`).
     set_gc_root_origin("package_arena_global_consts");
     {
         let arenas_guard = heap.arenas.lock().unwrap();
@@ -607,7 +570,6 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
         }
     }
 
-    // 2. Every registered Mutator's stack anchors, root_values, external_roots, and Ext roots.
     for mutator in roots.mutators {
         set_gc_root_origin("mutator_stack");
         #[cfg(not(stackless))]
@@ -647,7 +609,6 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
         }
     }
 
-    // 3. Optional external root visitors (Runtime globals, Scheduler suspended tasks).
     set_gc_root_origin("extra_visitor");
     for &(visitor_fn, ctx) in roots.extra_visitors {
         unsafe { visitor_fn(ctx, visitor) };
@@ -656,8 +617,6 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
         unsafe { visitor_fn(ctx, roots.stack_maps, visitor) };
     }
 
-    // 4. Queued pending finalizers awaiting execution on `run_finalizer_queue`
-    //    (covers Minor copying, Major marking/promotion, AND Immix DefragFixup).
     set_gc_root_origin("finalizer_queue");
     {
         let mut fq = heap
@@ -672,22 +631,12 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
     set_gc_root_origin("none");
 }
 
-// ============================================================================
-// Object Slot Scanning (Whole Object & Card-Range Clipped)
-// ============================================================================
-
-/// Pointer slot yielded by [`scan_object_slots`].
 #[derive(Clone, Copy)]
 enum SlotRef {
     Word(*mut usize),
     Value(*mut Value),
 }
 
-/// If the live heap object at `addr` is a [`RustInstanceObject`] whose vtable
-/// provides `traced`, invokes `visit_roots` during STW GC to trace any
-/// GC-managed [`Value`]s owned inside the Rust payload (e.g., `baml.sync.Channel<T>`).
-/// When `promote_to_old_gen` is `Some(heap)` with `register_cycles`, marks the
-/// payload as Old-Gen and (for Minor GC promotions) registers it in `heap.dirty_traced_payloads`.
 #[inline]
 unsafe fn visit_rust_instance_payload(
     addr: usize,
@@ -1099,10 +1048,6 @@ fn account_live_droppable_counted(
     }
 }
 
-// ============================================================================
-// Minor GC (Age-Mark Semi-Space Nursery + 512B Dirty-Card Scan + Immix Promote)
-// ============================================================================
-
 struct MinorCopier<'a> {
     heap: &'a Heap,
     stw: &'a StwGuard<'a>,
@@ -1339,7 +1284,6 @@ fn collect_minor_stw(
         let from_start = spaces.active_nursery_start();
         let from_end = spaces.active_nursery_end();
         let age_mark = spaces.age_mark;
-        // Size `to_slot` to at least current `nursery_size` (and large enough for `needed`).
         let to_size = spaces
             .nursery_size
             .max(needed.next_power_of_two())
@@ -1365,10 +1309,8 @@ fn collect_minor_stw(
         promoted_scan_queue: Vec::new(),
     };
 
-    // 1. Scan all GC roots (PackageArena, Mutators, Runtime globals, dirty Scheduler tasks, FinalizerQueue).
     walk_all_roots(heap, roots, &mut copier);
 
-    // 2. Scan dirty 512B cards in Old-Gen `scan_blocks` and non-`noscan` LOS objects!
     let mut dirty_cards_scanned = 0usize;
     {
         // Snapshot the current committed block count (new blocks committed during promotion
@@ -1392,8 +1334,6 @@ fn collect_minor_stw(
                     heap.cards.clean_card(stw, card_start);
                     let mut still_has_young = false;
 
-                    // Collect live object addresses intersecting `[card_start, card_end)`
-                    // using `object_start_bitmap` (0 dead objects touched!).
                     let mut objs_in_card: [usize; 34] = [0; 34];
                     let mut count = 0usize;
                     {
@@ -1452,7 +1392,6 @@ fn collect_minor_stw(
             );
         }
 
-        // Scan dirty cards in live non-`noscan` LOS objects!
         let large_object_ranges: Vec<(usize, usize)> = {
             let los = heap.large_object_space.lock().unwrap();
             los.objects
@@ -1500,8 +1439,6 @@ fn collect_minor_stw(
         }
     }
 
-    // 2b. Scan remembered `TraceRustPayload` instances that may hold Nursery `Value`s
-    //     (works on both scheduled and standalone workers without a scheduler).
     {
         let mut dirty = heap
             .dirty_traced_payloads
@@ -1523,11 +1460,9 @@ fn collect_minor_stw(
         });
     }
 
-    // 3. Drain Cheney BFS & newly promoted Old-Gen objects.
     let mut nursery_scan_ptr = to_start;
     unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
 
-    // 4. Revive unreachable `young_cleanup_instances` (`old_cleanup_instances` untouched!).
     {
         let mut young_cu = heap.young_cleanup_instances.lock().unwrap();
         let mut old_cu = heap.old_cleanup_instances.lock().unwrap();
@@ -1581,9 +1516,6 @@ fn collect_minor_stw(
         unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
     }
 
-    // 5. Sweep ONLY `young_droppables` + `mutator.local_droppables` (`old_droppables` untouched!).
-    // Extract dead Rust ownership directly into `DeferredDrop` during STW (zero `Drop` runs here!)
-    // so `from_slot` can be recycled and poisoned immediately with zero STW blocking.
     let mut deferred_drops = Vec::new();
     let mut surviving_young_ext_bytes = 0usize;
     let mut surviving_young_owned = 0usize;
@@ -1665,7 +1597,6 @@ fn collect_minor_stw(
         *young_drops = surviving_young;
     }
 
-    // 5b. Sweep watched futures residing in Nursery (`from_start..from_end`).
     {
         let mut guard = heap.watched_futures.lock().unwrap();
         let mut surviving = Vec::with_capacity(guard.len());
@@ -1694,9 +1625,6 @@ fn collect_minor_stw(
         *guard = surviving;
     }
 
-    // All young droppables were just swept: clear young pressure counters,
-    // record surviving young external bytes for external-byte cap enforcement,
-    // and charge droppables promoted into Old-Gen/LOS toward Major escalation.
     let _ = surviving_young_owned;
     heap.owned_since_gc.store(0, Ordering::Relaxed);
     heap.external_bytes_since_gc.store(0, Ordering::Relaxed);
@@ -1717,8 +1645,6 @@ fn collect_minor_stw(
     let new_age_mark = copier.to_alloc;
     drop(copier);
 
-    // 6. Immediately retire & poison `from_slot` and queue extracted drops + STW-deferred
-    // CoW `BytesObject` backing arcs for post-STW `in_native`.
     let _ = from_slot;
     #[cfg(feature = "gc_verifier")]
     heap.poison_nursery_slot(stw, from_slot);
@@ -1734,7 +1660,6 @@ fn collect_minor_stw(
         });
     }
 
-    // 7. Publish flipped Nursery (`to_slot`) & telemetry.
     let (old_live, old_committed, large_object_live) = {
         let spaces = heap.spaces_mut(stw);
         spaces.active_slot = to_slot;
@@ -1759,10 +1684,6 @@ fn collect_minor_stw(
     outcome
 }
 
-// ============================================================================
-// Major GC (Full Mark + Sweep + Bounded Immix Defrag + OS Page Reclaim)
-// ============================================================================
-
 struct MajorMarker<'a> {
     heap: &'a Heap,
     stw: &'a StwGuard<'a>,
@@ -1778,8 +1699,6 @@ impl MajorMarker<'_> {
         addr >= self.from_start && addr < self.from_end
     }
 
-    /// Promotes a Nursery object directly into Old-Gen Immix and marks it, OR
-    /// marks an existing Old-Gen Immix / LOS object in its side bitmap.
     unsafe fn mark_or_promote(&mut self, addr: usize) -> usize {
         if self.in_from(addr) {
             if let Some(fwd) = unsafe { read_forwarded(addr) } {
@@ -1804,7 +1723,6 @@ impl MajorMarker<'_> {
                 let new_obj = ThinPtr::<Object>::from_addr(NonNull::new_unchecked(dst as *mut ()));
                 obj_ptr.as_mut().forward(new_obj);
             }
-            // Also record in `mark_bitmap` (avoiding double-counting `live_bytes`).
             let blk_idx = spaces.immix.block_index(dst);
             let blk = spaces.immix.block_mut(blk_idx);
             let newly_marked = blk.mark_object(dst, size);
@@ -1842,7 +1760,6 @@ impl MajorMarker<'_> {
             return addr;
         }
 
-        // Permanent sentinel or PackageArena object (not collected).
         addr
     }
 
@@ -1915,8 +1832,6 @@ impl RootVisitor for MajorMarker<'_> {
     }
 }
 
-/// Pointer-rewriting visitor used after bounded Immix defragmentation to
-/// update all references pointing into `Evacuating` blocks.
 struct DefragFixup<'a> {
     heap: &'a Heap,
 }
@@ -2003,7 +1918,6 @@ fn collect_major_stw(
         spaces.ensure_nursery_slot_committed(to_slot, to_size, &heap.va, &heap.cards);
         let to_start = spaces.nursery_slots[to_slot].base;
 
-        // 1. Reset Immix marks on ALL non-Free blocks (zero `PendingEntomb` blocks exist!).
         spaces.immix.scan_pool.reset_active();
         spaces.immix.scan_pool.recyclable.clear();
         spaces.immix.noscan_pool.reset_active();
@@ -2046,7 +1960,6 @@ fn collect_major_stw(
     walk_all_roots(heap, roots, &mut marker);
     unsafe { marker.drain_mark_stack() };
 
-    // 3. Revive unreachable `young_cleanup_instances` + `old_cleanup_instances`.
     {
         let mut young_cu = heap.young_cleanup_instances.lock().unwrap();
         let mut old_cu = heap.old_cleanup_instances.lock().unwrap();
@@ -2110,14 +2023,10 @@ fn collect_major_stw(
     let promoted_bytes = marker.promoted_bytes;
     drop(marker);
 
-    // 4. Sweep ALL three droppable lists (`young`, `old`, `los`) + `local_droppables`.
-    // Extract dead Rust ownership directly into `DeferredDrop` during STW (zero `Drop` runs here!)
-    // so every Nursery slot, Immix block, and LOS extent can be classified and reclaimed immediately.
     let mut live_ext_bytes = 0usize;
     let mut live_owned = 0usize;
     let mut seen_live_backings = std::collections::HashMap::new();
     let mut deferred_drops = Vec::new();
-    // 4a. Sweep watched futures across Nursery, Old-Gen, and LOS before defrag.
     {
         let mut guard = heap.watched_futures.lock().unwrap();
         let mut surviving = Vec::with_capacity(guard.len());
@@ -2261,8 +2170,6 @@ fn collect_major_stw(
         .store(0, Ordering::Relaxed);
     heap.replace_tracked_external_backings(seen_live_backings);
 
-    // 5. Sync `object_start_bitmap = mark_bitmap` on every live Immix block
-    //    (erases ALL dead objects, even those sharing a 128B line with a live neighbor!).
     let mut evac_candidates: Vec<usize> = Vec::new();
     {
         let spaces = heap.spaces_mut(stw);
@@ -2282,7 +2189,6 @@ fn collect_major_stw(
         }
     }
 
-    // 6. Optional Bounded Opportunistic Defragmentation (only when >= 4 sparse blocks exist).
     let mut defrag_blocks_evacuated = 0usize;
     if evac_candidates.len() >= 4 {
         defrag_blocks_evacuated = evac_candidates.len();
@@ -2296,7 +2202,6 @@ fn collect_major_stw(
             }
         }
 
-        // Evacuate live objects from each `Evacuating` block into fresh Immix blocks.
         for &src_idx in &evac_candidates {
             let (is_noscan, live_addrs): (bool, Vec<usize>) = {
                 let spaces = unsafe { &*heap.spaces.get() };
@@ -2325,11 +2230,9 @@ fn collect_major_stw(
             }
         }
 
-        // Fixup pass: rewrite every pointer referencing an `Evacuating` block!
         let mut fixup = DefragFixup { heap };
         walk_all_roots(heap, roots, &mut fixup);
 
-        // Fixup `old_droppables` and `old_cleanup_instances`.
         for p in heap.old_droppables.lock().unwrap().iter_mut() {
             unsafe { fixup.fixup_word((&raw mut *p).cast::<usize>()) };
         }
@@ -2340,7 +2243,6 @@ fn collect_major_stw(
             unsafe { fixup.fixup_word((&raw mut w.future).cast::<usize>()) };
         }
 
-        // Fixup all marked objects in non-evacuating `scan_blocks` & live non-`noscan` LOS.
         let block_count = unsafe { &*heap.spaces.get() }.immix.blocks.len();
         for blk_idx in 0..block_count {
             let live_addrs: Vec<usize> = {
@@ -2381,7 +2283,6 @@ fn collect_major_stw(
             }
         }
 
-        // Reset all evacuated blocks to `Free`!
         let spaces = heap.spaces_mut(stw);
         for &idx in &evac_candidates {
             spaces.immix.block_mut(idx).reset_to_free();
@@ -2390,7 +2291,6 @@ fn collect_major_stw(
         spaces.immix.total_defrag_blocks += defrag_blocks_evacuated as u64;
     }
 
-    // 7. Classify & sweep ALL Immix blocks immediately, sweep ALL unmarked LOS, clean all cards!
     let (old_live_bytes, old_committed_bytes) = {
         let spaces = heap.spaces_mut(stw);
         spaces.immix.scan_pool.reset_active();
@@ -2424,7 +2324,6 @@ fn collect_major_stw(
         spaces.immix.bytes_promoted_since_major = 0;
         spaces.immix.release_surplus_free_pages(&heap.va);
 
-        // Clean ALL committed Old-Gen cards to `CARD_CLEAN` (zero Nursery pointers exist!).
         let committed = spaces.immix.committed_bytes();
         let ranges = spaces.immix.committed_ranges();
         let _ = spaces;
@@ -2438,7 +2337,6 @@ fn collect_major_stw(
     let (_freed_large_objects, large_object_live_bytes) = {
         let mut los = heap.large_object_space.lock().unwrap();
         let res = los.sweep_unmarked(stw, &heap.va, &heap.cards);
-        // Clean cards of all surviving LOS objects (zero Nursery pointers exist!).
         for entry in los.objects.values() {
             heap.cards
                 .clean_range(stw, entry.start, entry.start + entry.mapped_len);
@@ -2467,7 +2365,6 @@ fn collect_major_stw(
         });
     }
 
-    // 9. Publish clean empty Nursery (`to_slot`) & update next Major GC trigger!
     {
         let spaces = heap.spaces_mut(stw);
         spaces.active_slot = to_slot;
@@ -2493,12 +2390,6 @@ fn collect_major_stw(
     outcome
 }
 
-// ============================================================================
-// `--features gc_verifier` Full-Heap Verification Passes
-// ============================================================================
-
-/// Walks EVERY live object in Old-Gen `scan_blocks` and LOS before Minor GC and
-/// panics with full diagnostics if ANY Old→Young pointer sits on a clean (`0xFF`) card!
 #[cfg(feature = "gc_verifier")]
 fn verify_card_table_before_minor(heap: &Heap, _stw: &StwGuard<'_>) {
     let spaces = unsafe { &*heap.spaces.get() };
@@ -2566,8 +2457,6 @@ fn verify_large_object_cards(
     }
 }
 
-/// Verifies after every Major GC that `mark_bitmap == object_start_bitmap` and
-/// every byte `[obj, obj + size)` of every live object lies inside marked lines!
 #[cfg(feature = "gc_verifier")]
 fn verify_immix_bitmaps_after_major(heap: &Heap, _stw: &StwGuard<'_>) {
     let spaces = unsafe { &*heap.spaces.get() };

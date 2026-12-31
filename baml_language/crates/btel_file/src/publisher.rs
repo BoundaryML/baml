@@ -31,7 +31,6 @@ impl LocalPublisher {
         }
     }
 
-    /// Used only when startup has already disabled the recording control.
     pub fn disabled(builder: RecordingBuilder) -> Self {
         Self {
             builder,

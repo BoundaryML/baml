@@ -2,8 +2,10 @@
 // expect:
 //   status: failure
 //   diagnostics:
-//     - code: E0140
-//     - code: E0142
+//     - code: E0199
+//       messageContains: "`to_string`"
+//     - code: E0199
+//       messageContains: "`to_json`"
 // docs:endmeta
 class DeliveryReceipt {
     route: string,

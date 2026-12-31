@@ -5,7 +5,7 @@
 // like the type (`float.nan` beside `const float` in global_variables.baml).
 
 class Settings {
-    retries int
+    retries: int
 }
 
 const reflect = Settings { retries: 4 };
