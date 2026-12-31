@@ -5096,3 +5096,35 @@ function main_test() -> string {
         "0 0 [1, 2, 3]"
     );
 }
+
+/// A map operation on a key with its own `Equals` is not disturbed by writes to
+/// other keys that happen while `eq` runs, however many there are.
+#[test]
+fn e2e_map_ops_with_custom_equals_survive_unrelated_inserts() {
+    let source = r#"
+class Key {
+    id: int,
+    owner: map<Key, int>[],
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            // Stands for another task that writes to the map all the time.
+            for (let m in self.owner) {
+                m.set(Key { id: 1000 + m.length(), owner: [] }, 0);
+            }
+            self.id == other.id
+        }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.id.hash(state) }
+    }
+}
+function main_test() -> string {
+    let m: map<Key, int> = {};
+    m.set(Key { id: 1, owner: [m] }, 7);
+    let k = Key { id: 1, owner: [m] };
+    `${m.get(k) ?? -1} ${m.has(k)} ${m.set(k, 8) ?? -1} ${m.get_or_insert(k, 9)} ${m.delete(k) ?? -1} ${m.has(k)}`
+}
+"#;
+    assert_eq!(
+        compile_and_run_single(source, "main_test", &[], &[], O2),
+        "7 true 7 8 8 false"
+    );
+}

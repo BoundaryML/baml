@@ -63,13 +63,13 @@ use crate::{
         is_concrete_media_class, is_default_hasher, lock_container_rooted, lookup_class_hook,
         lookup_custom_enum_hook, lookup_structural_iface, map_capacity_locked,
         map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
-        map_entry_value_if_key_unchanged, map_finish_get_or_insert_locked,
-        map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
-        map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
-        map_probe_locked, map_rehash_locked, map_remove_fast, map_set_fast,
-        new_default_hasher_via_class, ordering_from_baml_value, ordering_to_baml_value,
-        push_framed_hash_bytes, read_inst_slot, read_str, resolve_custom_enum_from_json_hook,
-        resolve_custom_from_json_hook, resolve_custom_interface_method, resolve_virtual_trampoline,
+        map_finish_get_or_insert_locked, map_finish_remove_locked, map_finish_set_locked,
+        map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
+        map_init_empty_locked, map_lookup_seqlock_fast, map_probe_locked, map_rehash_locked,
+        map_remove_fast, map_set_fast, new_default_hasher_via_class, ordering_from_baml_value,
+        ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot, read_str,
+        resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
+        resolve_custom_interface_method, resolve_virtual_trampoline,
         sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted, splitmix64, unlock_container, unwrap_cells,
         value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
@@ -1927,7 +1927,7 @@ impl EqDriver {
         let tmark = w.root_mark();
         let v_other = pool.get(w, r_other);
         let tr_other = w.push_root(v_other);
-        let (raw_cands, _snapshot_epoch, _len, _used) =
+        let (raw_cands, _snapshot_epoch) =
             unsafe { map_collect_seqlock_candidates_rooted(w, tr_other, hash) };
         w.pop_roots_to(tmark);
         let raw_pairs: Vec<(Value, Value)> =
@@ -2088,8 +2088,6 @@ enum MapOpPhase {
         hash: u32,
         retries: u32,
         snapshot_epoch: u32,
-        snapshot_len: u32,
-        snapshot_used: u32,
         candidates: Vec<(usize, usize, usize)>,
         cand_idx: usize,
         eq: EqDriver,
@@ -2098,8 +2096,6 @@ enum MapOpPhase {
         hash: u32,
         retries: u32,
         saved_epoch: u32,
-        saved_len: u32,
-        saved_used: u32,
         first_insert_bucket: Option<usize>,
         candidates: Vec<(usize, Option<usize>, usize)>,
         cand_idx: usize,
@@ -2174,7 +2170,7 @@ impl MapOpDriver {
                                 w.pop_roots_to(tmark);
                                 return self.finish_read_outcome(w, pool, found);
                             }
-                            let (raw_cands, snapshot_epoch, snapshot_len, snapshot_used) =
+                            let (raw_cands, snapshot_epoch) =
                                 unsafe { map_collect_seqlock_candidates_rooted(w, tr_map, hash) };
                             w.pop_roots_to(tmark);
                             let candidates = pool.push_indexed_pairs_from_raw(w, raw_cands);
@@ -2186,8 +2182,6 @@ impl MapOpDriver {
                                 hash,
                                 retries,
                                 snapshot_epoch,
-                                snapshot_len,
-                                snapshot_used,
                                 candidates,
                                 cand_idx: 0,
                                 eq: EqDriver::new(ck0, self.r_key),
@@ -2230,13 +2224,8 @@ impl MapOpDriver {
                                 w.pop_roots_to(tmark);
                                 continue;
                             }
-                            let (
-                                raw_cands,
-                                first_insert_bucket,
-                                saved_epoch,
-                                saved_len,
-                                saved_used,
-                            ) = unsafe { map_collect_locked_candidates(obj, hash) };
+                            let (raw_cands, first_insert_bucket, saved_epoch) =
+                                unsafe { map_collect_locked_candidates(obj, hash) };
                             if raw_cands.is_empty() {
                                 if let Some(done) = self.apply_mut_locked(
                                     w,
@@ -2268,8 +2257,6 @@ impl MapOpDriver {
                                 hash,
                                 retries,
                                 saved_epoch,
-                                saved_len,
-                                saved_used,
                                 first_insert_bucket,
                                 candidates,
                                 cand_idx: 0,
@@ -2282,8 +2269,6 @@ impl MapOpDriver {
                     hash,
                     retries,
                     snapshot_epoch,
-                    snapshot_len,
-                    snapshot_used,
                     candidates,
                     cand_idx,
                     eq,
@@ -2294,56 +2279,25 @@ impl MapOpDriver {
                             return DriverStep::Done(Value::NULL);
                         }
                         let map_ptr = value_as_raw_ptr(pool.get(w, self.r_map)).cast::<MapObject>();
-                        let cur_epoch = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-                        if cur_epoch != *snapshot_epoch {
-                            // In-place value updates to existing keys bump `epoch` for seqlock
-                            // readers without changing the map's key structure; verify whether
-                            // all snapshotted key slots remain intact before restarting lookup.
+                        if unsafe { (*map_ptr).epoch.load(Ordering::Acquire) } != *snapshot_epoch {
+                            // Only this key's chain matters: writes to other keys
+                            // never make the lookup start over.
+                            let hash = *hash;
                             let tmark = w.root_mark();
                             let v_map = pool.get(w, self.r_map);
                             let tr_map = w.push_root(v_map);
-                            let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
-                            let fresh_epoch = unsafe { (*obj).epoch.load(Ordering::Relaxed) };
-                            let mut refreshed_vals: Vec<Value> =
-                                Vec::with_capacity(candidates.len());
-                            let mut structure_intact = unsafe { (*obj).len } == *snapshot_len
-                                && unsafe { (*obj).used } == *snapshot_used;
-                            if structure_intact {
-                                for &(ei, rk, _) in candidates.iter() {
-                                    if let Some(cur_val) = unsafe {
-                                        map_entry_value_if_key_unchanged(
-                                            obj,
-                                            ei,
-                                            *hash,
-                                            pool.get(w, rk),
-                                        )
-                                    } {
-                                        refreshed_vals.push(cur_val);
-                                    } else {
-                                        structure_intact = false;
-                                        break;
-                                    }
-                                }
-                            }
-                            if structure_intact {
-                                // Refresh every candidate's cached value from the locked map so
-                                // in-place value updates to other candidates during `eq` are
-                                // observed instead of returning stale snapshotted values.
-                                for ((_, _, rv), fresh_val) in
-                                    candidates.iter().zip(refreshed_vals.iter().copied())
-                                {
-                                    pool.set(w, *rv, fresh_val);
-                                }
-                                let fresh_matched = matched.then(|| refreshed_vals[*cand_idx]);
-                                unsafe { unlock_container(obj) };
-                                w.pop_roots_to(tmark);
-                                *snapshot_epoch = fresh_epoch;
-                                if let Some(fresh_val) = fresh_matched {
-                                    return self.finish_read_outcome(w, pool, Some(fresh_val));
-                                }
-                            } else {
-                                unsafe { unlock_container(obj) };
-                                w.pop_roots_to(tmark);
+                            let (fresh, epoch) =
+                                unsafe { map_collect_seqlock_candidates_rooted(w, tr_map, hash) };
+                            w.pop_roots_to(tmark);
+                            let same_chain = fresh.len() == candidates.len()
+                                && fresh.iter().zip(candidates.iter()).all(
+                                    |(&(_, k, _), &(_, rk, _))| {
+                                        let old = pool.get(w, rk);
+                                        k.header() == old.header()
+                                            && value_raw_payload(k) == value_raw_payload(old)
+                                    },
+                                );
+                            if !same_chain {
                                 let next_retries = *retries + 1;
                                 if next_retries > MAX_MAP_HOOK_RETRIES {
                                     w.throw_panic(RtPanic::UserPanic(
@@ -2351,20 +2305,19 @@ impl MapOpDriver {
                                     ));
                                     return DriverStep::Done(match self.kind {
                                         MapOpKind::Has => Value::boolean(false),
-                                        MapOpKind::GetOrNull
-                                        | MapOpKind::Remove
-                                        | MapOpKind::Get
-                                        | MapOpKind::SetReturningPrev
-                                        | MapOpKind::GetOrInsert => Value::NULL,
+                                        _ => Value::NULL,
                                     });
                                 }
-                                let hash = *hash;
                                 self.phase = MapOpPhase::Probe {
                                     hash,
                                     retries: next_retries,
                                 };
                                 continue;
                             }
+                            for (&(_, _, rv), &(_, _, v)) in candidates.iter().zip(&fresh) {
+                                pool.set(w, rv, v);
+                            }
+                            *snapshot_epoch = epoch;
                         }
                         if matched {
                             let found_val = pool.get(w, candidates[*cand_idx].2);
@@ -2382,8 +2335,6 @@ impl MapOpDriver {
                     hash,
                     retries,
                     saved_epoch,
-                    saved_len,
-                    saved_used,
                     first_insert_bucket,
                     candidates,
                     cand_idx,
@@ -2411,8 +2362,7 @@ impl MapOpDriver {
                             continue;
                         };
                         let matched_cand_idx = matched.then_some(*cand_idx);
-                        let (hash, retries, saved_epoch, saved_len, saved_used) =
-                            (*hash, *retries, *saved_epoch, *saved_len, *saved_used);
+                        let (hash, retries, saved_epoch) = (*hash, *retries, *saved_epoch);
                         let tmark = w.root_mark();
                         let v_map = pool.get(w, self.r_map);
                         let tr_map = w.push_root(v_map);
@@ -2423,19 +2373,16 @@ impl MapOpDriver {
                             true
                         } else {
                             // Epoch bumped during `eq`: re-probe under the lock and accept ONLY
-                            // if the map's key structure and candidate chain are unchanged, using
-                            // the freshly probed bucket / insert slot so a concurrent rehash or
+                            // if this key's candidate chain is unchanged, using
+                            // the freshly probed entry, bucket and insert slot so a concurrent rehash or
                             // index build can never leave a stale bucket index.
-                            let (fresh_cands, fresh_fib, _, fresh_len, fresh_used) =
+                            let (fresh_cands, fresh_fib, _) =
                                 unsafe { map_collect_locked_candidates(obj, hash) };
-                            let same_chain = fresh_len == saved_len
-                                && fresh_used == saved_used
-                                && fresh_cands.len() == candidates.len()
+                            let same_chain = fresh_cands.len() == candidates.len()
                                 && fresh_cands.iter().zip(candidates.iter()).all(
-                                    |(&(f_ei, _, f_key), &(s_ei, _, s_rk))| {
+                                    |(&(_, _, f_key), &(_, _, s_rk))| {
                                         let s_key = pool.get(w, s_rk);
-                                        f_ei == s_ei
-                                            && f_key.header() == s_key.header()
+                                        f_key.header() == s_key.header()
                                             && value_raw_payload(f_key) == value_raw_payload(s_key)
                                     },
                                 );

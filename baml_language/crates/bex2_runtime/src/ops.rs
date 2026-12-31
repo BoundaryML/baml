@@ -2476,54 +2476,14 @@ pub(crate) unsafe fn map_get_str(map: *mut MapObject, key: &str) -> Option<Value
     }
 }
 
-/// Returns `Some(fresh_value)` if `obj` (held under `LOCKED`) still stores the exact
-/// same key value (`expected_key`) with `hash` at `entry_idx` (no rehash, delete, or
-/// replacement of that slot — at most an in-place value update).
-pub(crate) unsafe fn map_entry_value_if_key_unchanged(
-    obj: *const MapObject,
-    entry_idx: usize,
-    hash: u32,
-    expected_key: Value,
-) -> Option<Value> {
-    let entries_ptr = unsafe { (*obj).entries };
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-    let used = unsafe { (*obj).used } as usize;
-    if entry_idx >= used || entry_idx >= cap {
-        return None;
-    }
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-    let entry_hash =
-        unsafe { (&*hashes.add(entry_idx).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-    if entry_hash != hash {
-        return None;
-    }
-    let rec = unsafe { &*map_entries_records_ptr(entries_raw).add(entry_idx) };
-    let cur_key = rec.key.get_relaxed();
-    if cur_key.header() == expected_key.header()
-        && value_raw_payload(cur_key) == value_raw_payload(expected_key)
-    {
-        Some(rec.value.get_relaxed())
-    } else {
-        None
-    }
-}
-
 /// Collects hash-matching `(entry_idx, bucket_opt, key_val)` candidates and the
 /// first available insert bucket while the caller holds `LOCKED` on `obj`.
-/// Returns `(candidates, first_insert_bucket, saved_epoch, saved_len, saved_used)`.
+/// Returns `(candidates, first_insert_bucket, saved_epoch)`.
 #[allow(clippy::type_complexity)]
 pub(crate) unsafe fn map_collect_locked_candidates(
     obj: *mut MapObject,
     hash: u32,
-) -> (
-    Vec<(usize, Option<usize>, Value)>,
-    Option<usize>,
-    u32,
-    u32,
-    u32,
-) {
+) -> (Vec<(usize, Option<usize>, Value)>, Option<usize>, u32) {
     let entries_ptr = unsafe { (*obj).entries };
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
     #[allow(clippy::cast_possible_truncation)]
@@ -2581,15 +2541,7 @@ pub(crate) unsafe fn map_collect_locked_candidates(
         }
     };
     let saved_epoch = unsafe { (*obj).epoch.load(Ordering::Relaxed) };
-    let saved_len = unsafe { (*obj).len };
-    let saved_used = unsafe { (*obj).used };
-    (
-        candidates,
-        first_insert_bucket,
-        saved_epoch,
-        saved_len,
-        saved_used,
-    )
+    (candidates, first_insert_bucket, saved_epoch)
 }
 
 /// Speculatively collects hash-matching `(entry_idx, entry_key, entry_val)` candidates inside a
@@ -2598,15 +2550,14 @@ unsafe fn map_collect_seqlock_candidates(
     map: *const MapObject,
     hash: u32,
     out: &mut Vec<(usize, Value, Value)>,
-) -> Option<(u32, u32)> {
+) -> Option<()> {
     out.clear();
     let len = unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-    let used_u32 =
-        unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-    let used = used_u32 as usize;
+    let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
+        as usize;
     let (entries_ptr, index_opt) = unsafe { snapshot_map_backing(map) };
     if len == 0 {
-        return Some((len, used_u32));
+        return Some(());
     }
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
     #[allow(clippy::cast_possible_truncation)]
@@ -2632,7 +2583,7 @@ unsafe fn map_collect_seqlock_candidates(
                 out.push((i, rec.key.get_relaxed(), rec.value.get_relaxed()));
             }
         }
-        return Some((len, used_u32));
+        return Some(());
     };
 
     let index_raw = index_ptr.addr().as_ptr().cast::<u8>();
@@ -2652,7 +2603,7 @@ unsafe fn map_collect_seqlock_candidates(
     for _ in 0..slot_count {
         let slot = unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Acquire) };
         if slot == MAP_SLOT_EMPTY {
-            return Some((len, used_u32));
+            return Some(());
         }
         if slot != MAP_SLOT_TOMBSTONE {
             let (slot_hash, entry_idx) = unpack_map_slot(slot);
@@ -2699,13 +2650,13 @@ pub(crate) unsafe fn snapshot_map_entries_rooted(
 }
 
 /// Collects a consistent seqlock snapshot of hash-matching `(entry_idx, key, val)` candidates
-/// for `r_map` without holding `LOCKED`, returning `(candidates, snapshot_epoch, len, used)`.
+/// for `r_map` without holding `LOCKED`, returning `(candidates, snapshot_epoch)`.
 #[allow(clippy::type_complexity)]
 pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
     worker: &mut OSWorker,
     r_map: usize,
     hash: u32,
-) -> (Vec<(usize, Value, Value)>, u32, u32, u32) {
+) -> (Vec<(usize, Value, Value)>, u32) {
     let mut candidates: Vec<(usize, Value, Value)> = Vec::new();
     let mut spins: u32 = 0;
     loop {
@@ -2723,15 +2674,12 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
             }
             continue;
         }
-        let dims = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
+        let collected = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
         fence(Ordering::SeqCst);
         let f2 = flags_atom.load(Ordering::Acquire);
         let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-        if let Some((len, used)) = dims
-            && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0
-            && e1 == e2
-        {
-            return (candidates, e1, len, used);
+        if collected.is_some() && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
+            return (candidates, e1);
         }
         spins = spins.wrapping_add(1);
         if spins < 16 {

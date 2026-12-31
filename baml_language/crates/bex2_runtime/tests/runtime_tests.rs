@@ -3968,6 +3968,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
     static EQ_CALLS: AtomicUsize = AtomicUsize::new(0);
     static MUTATE_TARGET_ROOT: AtomicUsize = AtomicUsize::new(usize::MAX);
     static MUTATE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+    static MUTATE_SAME_HASH: AtomicBool = AtomicBool::new(false);
 
     unsafe extern "C" fn counting_hash(
         _worker: *mut c_void,
@@ -3990,15 +3991,40 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         _nta: usize,
     ) {
         assert_eq!(argc, 2);
-        EQ_CALLS.fetch_add(1, Ordering::SeqCst);
         let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
-        let map_root_idx = MUTATE_TARGET_ROOT.load(Ordering::SeqCst);
+        // Swapped out so that the insertion of a `HookKey` below does not mutate again.
+        let map_root_idx = MUTATE_TARGET_ROOT.swap(usize::MAX, Ordering::SeqCst);
         if map_root_idx != usize::MAX {
             // Mutate the map inside the `Equals` hook to bump its epoch on every probe!
             let n = MUTATE_COUNTER.fetch_add(1, Ordering::SeqCst);
-            let k = w.alloc_string_val(&format!("bump_{n}"));
-            let cur_map = w.get_root(map_root_idx);
-            unsafe { map_set(w, cur_map, k, Value::int(i64::try_from(n).unwrap_or(0))) };
+            let val = Value::int(i64::try_from(n).unwrap_or(0));
+            if MUTATE_SAME_HASH.load(Ordering::SeqCst) {
+                let recv = NonNull::new(value_as_raw_ptr(unsafe { *args })).expect("receiver");
+                let recv = unsafe { ThinPtr::<InstanceObject>::from_addr(recv.cast()) };
+                let class = unsafe { *recv.as_ref().class() };
+                let k = unsafe { w.alloc_instance_val(class) };
+                let id = Value::int(1000 + i64::try_from(n).unwrap_or(0));
+                unsafe {
+                    w.heap()
+                        .store_slot(w.no_gc(), &*instance_slots_ptr(value_as_raw_ptr(k)), id);
+                };
+                let (mh, mp) = value_to_parts(w.get_root(map_root_idx));
+                let (kh, kp) = value_to_parts(k);
+                let (vh, vp) = value_to_parts(val);
+                unsafe {
+                    drive_resumable_test(w, |w, step| {
+                        baml_rt_map_set_start(w, mh, mp, kh, kp, vh, vp, step)
+                    })
+                };
+            } else {
+                let k = w.alloc_string_val(&format!("bump_{n}"));
+                let cur_map = w.get_root(map_root_idx);
+                unsafe { map_set(w, cur_map, k, val) };
+            }
+            EQ_CALLS.store(n + 1, Ordering::SeqCst);
+            MUTATE_TARGET_ROOT.store(map_root_idx, Ordering::SeqCst);
+        } else {
+            EQ_CALLS.fetch_add(1, Ordering::SeqCst);
         }
         let slice = unsafe { std::slice::from_raw_parts(args, 2) };
         let a = unsafe { (*instance_slots_ptr(value_as_raw_ptr(slice[0]))).get_relaxed() };
@@ -4163,8 +4189,26 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         "NB-34: must compare key exactly once"
     );
 
-    // NB-57: enable map mutation inside `Equals` hook -> must abort cleanly after 64 retries.
+    // Insertions of keys with another hash during `Equals` do not restart the operation.
     EQ_CALLS.store(0, Ordering::SeqCst);
+    MUTATE_TARGET_ROOT.store(r_map, Ordering::SeqCst);
+    let (mh, mp) = value_to_parts(w.get_root(r_map));
+    let (kh, kp) = value_to_parts(w.get_root(r_k2));
+    let (vh, vp) = value_to_parts(Value::int(25));
+    let prev2 = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_map_set_start(w, mh, mp, kh, kp, vh, vp, step)
+        })
+    };
+    assert!(!w.has_exception());
+    assert_eq!(prev2.as_int(), Some(20));
+    assert_eq!(EQ_CALLS.load(Ordering::SeqCst), 1);
+
+    // NB-57: an `Equals` hook that keeps adding keys with the same hash must abort
+    // cleanly after 64 retries.
+    EQ_CALLS.store(0, Ordering::SeqCst);
+    MUTATE_COUNTER.store(0, Ordering::SeqCst);
+    MUTATE_SAME_HASH.store(true, Ordering::SeqCst);
     MUTATE_TARGET_ROOT.store(r_map, Ordering::SeqCst);
     let (mh, mp) = value_to_parts(w.get_root(r_map));
     let (kh, kp) = value_to_parts(w.get_root(r_k2));
