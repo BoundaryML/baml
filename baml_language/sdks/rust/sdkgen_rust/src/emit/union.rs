@@ -441,26 +441,11 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
         }
     };
 
-    // Rule 8: a name the previous generator gave this same union stays for
-    // one release, deprecated.
-    let old_names = union_enum.old_names.iter().map(|old| {
-        let old_ident = idents::ident(old);
-        let note = format!(
-            "renamed to `{name_str}`: a union is named by its members in alphabetical order"
-        );
-        quote! {
-            #[deprecated(note = #note)]
-            pub type #old_ident #type_generics = #ident #type_generics;
-        }
-    });
-
     Ok(quote! {
         #derives
         pub enum #ident #bounded_generics {
             #(#variant_defs,)*
         }
-
-        #(#old_names)*
 
         #(#from_impls)*
 

@@ -53,7 +53,7 @@ func Test_static_method_required_default_and_structured_round_trips(t *testing.T
 		t.Fatalf("enum = %#v, %v", got, err)
 	}
 
-	union := baml_sdk.NewStringOrIntFromInt(7)
+	union := baml_sdk.NewIntOrStringFromInt(7)
 	gotUnion, err := baml_sdk.StaticMethodEdgesEdgeUnionValue(ctx, union)
 	if err != nil {
 		t.Fatal(err)

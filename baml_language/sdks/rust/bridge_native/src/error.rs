@@ -68,10 +68,6 @@ pub enum Error<E = Infallible> {
     Decode(DecodeError),
     /// The library could not be loaded or does not match this SDK.
     Sdk(SdkError),
-    /// Kept for source compatibility with `baml_bridge::Error`. The native
-    /// back end never returns it: a `_sync` function runs on the calling
-    /// thread and is safe to call from async code.
-    CalledSyncFromAsync,
     /// The library did not run the call (bad arguments, too many calls in
     /// flight, a deadline, a function that waits on a platform that cannot
     /// switch tasks), or ran it but could not copy its result.
@@ -124,10 +120,6 @@ impl<E: fmt::Debug> fmt::Display for Error<E> {
             Error::Argument(e) => write!(f, "BAML SDK could not send the call: {e}"),
             Error::Decode(e) => write!(f, "failed to decode BAML result: {e}"),
             Error::Sdk(e) => write!(f, "BAML SDK error: {e}"),
-            Error::CalledSyncFromAsync => write!(
-                f,
-                "a blocking BAML function was called from inside an async runtime"
-            ),
             Error::Refused { message } => write!(f, "the BAML library refused the call: {message}"),
         }
     }
@@ -142,7 +134,7 @@ impl<E: fmt::Debug> std::error::Error for Error<E> {
             Error::Argument(e) => Some(e),
             Error::Decode(e) => Some(e),
             Error::Sdk(e) => Some(e),
-            Error::CalledSyncFromAsync | Error::Refused { .. } => None,
+            Error::Refused { .. } => None,
         }
     }
 }

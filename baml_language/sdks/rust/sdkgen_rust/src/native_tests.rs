@@ -1005,7 +1005,7 @@ fn recursive_alias(n: &Name, ty: Ty) -> Symbol {
 
 /// `alias_cases.baml` (review/union-names): one enum per distinct union,
 /// named by its members; aliases stay `pub type`s; a spliced alias converts
-/// into the wider union; the previous name stays, deprecated. Both back
+/// into the wider union. Both back
 /// ends share the type code.
 #[test]
 fn unions_are_flat_and_named_by_their_members() {
@@ -1066,7 +1066,6 @@ fn unions_are_flat_and_named_by_their_members() {
             "pubenumBoolOrIntOrKlassOrString{Bool(::core::primitive::bool),\
              Int(::core::primitive::i64),Klass(crate::Klass),String(::std::string::String),}",
             "impl::std::convert::From<crate::BoolOrString>forBoolOrIntOrKlassOrString{",
-            "pubtypeStringOrBool=BoolOrString;",
         ] {
             assert!(
                 lib.contains(expected),
