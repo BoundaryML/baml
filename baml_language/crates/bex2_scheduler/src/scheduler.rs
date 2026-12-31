@@ -2055,9 +2055,9 @@ impl BexScheduler {
             let t = unsafe { &mut *task };
 
             if !matches!(t.active_wait, ActiveWait::None) {
-                match self.resolve_active_wait(slot, worker, task) {
-                    WaitResolution::Resume => {}
-                    WaitResolution::ReParked => return,
+                match self.drive_wait(slot, worker, task) {
+                    StepNext::ContinueSameTask => {}
+                    StepNext::YieldToScheduler => return,
                 }
             }
 
@@ -2371,71 +2371,6 @@ impl BexScheduler {
         }
     }
 
-    fn resolve_active_wait(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-    ) -> WaitResolution {
-        // SAFETY: Exclusive runnable ownership of `task`.
-        let t = unsafe { &mut *task };
-        // Explicitly abandoned roots (e.g. `close()` / `cancel_root_task`) must
-        // retire even shielded waits instead of re-parking with a live stack.
-        let abandoned = self.is_root_abandoned(task);
-        let wait = std::mem::replace(&mut t.active_wait, ActiveWait::None);
-        match wait {
-            ActiveWait::None => WaitResolution::Resume,
-            ActiveWait::FinalizerQueue => {
-                self.finalizers
-                    .parked_on_queue
-                    .store(false, Ordering::SeqCst);
-                match self.dispatch_or_park_finalizer(task) {
-                    StepNext::ContinueSameTask => WaitResolution::Resume,
-                    StepNext::YieldToScheduler => WaitResolution::ReParked,
-                }
-            }
-            ActiveWait::FinalizerEpoch {
-                target_epoch,
-                shielded,
-            } => {
-                let shielded = shielded && !abandoned;
-                let fq = self.runtime.heap.finalizer_queue();
-                if fq.completed_epoch() >= target_epoch {
-                    let task_gen = t.generation(Ordering::Acquire);
-                    self.finalizers
-                        .waiters
-                        .lock()
-                        .unwrap()
-                        .retain(|w| !(w.task == task && w.expected_gen == task_gen));
-                    // SAFETY: `task` has a valid `SwitchFrame`.
-                    unsafe { t.set_switch_frame_raw_result(0, 0) };
-                    return WaitResolution::Resume;
-                }
-                if abandoned || (!shielded && t.is_cancelled()) {
-                    let task_gen = t.generation(Ordering::Acquire);
-                    self.finalizers
-                        .waiters
-                        .lock()
-                        .unwrap()
-                        .retain(|w| !(w.task == task && w.expected_gen == task_gen));
-                    Self::set_task_cancelled_exception(worker, task);
-                    return WaitResolution::Resume;
-                }
-                match self.park_on_finalizer_epoch(slot, worker, task, target_epoch, shielded) {
-                    StepNext::ContinueSameTask => WaitResolution::Resume,
-                    StepNext::YieldToScheduler => WaitResolution::ReParked,
-                }
-            }
-            wait => {
-                t.active_wait = wait;
-                match self.drive_wait(slot, worker, task) {
-                    StepNext::ContinueSameTask => WaitResolution::Resume,
-                    StepNext::YieldToScheduler => WaitResolution::ReParked,
-                }
-            }
-        }
-    }
-
     /// Starts the wait that a parked operation asks for, unless it has ended
     /// already, and goes on as [`Self::drive_wait`] says.
     fn begin_wait(
@@ -2617,7 +2552,32 @@ impl BexScheduler {
                 }
                 self.poll_async_op(worker, task, op_ptr, interrupted)
             }
-            _ => unreachable!("not driven yet"),
+            ActiveWait::FinalizerQueue => {
+                // From here on, whoever queues a finalizer wakes the task.
+                let parked_on_queue = &self.finalizers.parked_on_queue;
+                parked_on_queue.store(true, Ordering::SeqCst);
+                let cleanup = self.next_cleanup(t)?;
+                parked_on_queue.store(false, Ordering::SeqCst);
+                Some(WaitEnd::Raw(cleanup))
+            }
+            ActiveWait::FinalizerEpoch { target_epoch } => {
+                let mut waiters = self.finalizers.waiters.lock().unwrap();
+                waiters.retain(|waiter| waiter.task != task);
+                let completed = self.runtime.heap.finalizer_queue().completed_epoch();
+                if completed >= *target_epoch {
+                    Some(WaitEnd::Raw(0))
+                } else if interrupted {
+                    Some(WaitEnd::Cancelled)
+                } else {
+                    waiters.push(FinalizerEpochWaiter {
+                        target_epoch: *target_epoch,
+                        task,
+                        expected_gen: t.generation(Ordering::Acquire),
+                    });
+                    None
+                }
+            }
+            ActiveWait::None => unreachable!("no wait to poll"),
         }
     }
 
@@ -2650,6 +2610,8 @@ impl BexScheduler {
             _ if !t.has_started => {}
             // SAFETY: `task` has a valid `SwitchFrame`.
             WaitEnd::Value(value) => unsafe { t.set_switch_frame_result(value) },
+            // SAFETY: as above.
+            WaitEnd::Raw(word) => unsafe { t.set_switch_frame_raw_result(word, 0) },
             WaitEnd::Settled(future) => self.deliver_settled_future(worker, task, future),
             WaitEnd::Threw | WaitEnd::Yielded => {}
             WaitEnd::Cancelled => Self::set_task_cancelled_exception(worker, task),
@@ -2672,38 +2634,6 @@ impl BexScheduler {
         // SAFETY: slab tasks never move.
         let task_gen = unsafe { (*task).generation(Ordering::Acquire) };
         self.arm_timer(slot, deadline_ns, TimerTarget::BexTask { task, task_gen })
-    }
-
-    /// Commits `TASK_PARKING -> TASK_PARKED`. Returns `true` if parked, `false`
-    /// if a concurrent wakeup transitioned `TASK_PARKING -> TASK_NOTIFIED` or
-    /// the task is an abandoned root (which must retire instead of parking).
-    fn commit_park(&self, task: *mut BexTask) -> bool {
-        // SAFETY: Exclusive parking ownership of `task`.
-        let t = unsafe { &mut *task };
-        if self.is_root_abandoned(task) {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            return false;
-        }
-        if self.has_telemetry_hooks.load(Ordering::Acquire) {
-            let hook = self.telemetry_hooks.lock().unwrap().on_task_park;
-            if let Some(f) = hook {
-                f(task);
-            }
-        }
-        let cur_gen = t.generation(Ordering::Acquire);
-        // SeqCst CAS pairs with `try_claim_parked_task` SeqCst CAS on wakers.
-        match t.state_and_gen.compare_exchange(
-            pack_state_gen(TASK_PARKING, cur_gen),
-            pack_state_gen(TASK_PARKED, cur_gen),
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        ) {
-            Ok(_) => true,
-            Err(_) => {
-                t.set_state(TASK_RUNNABLE, Ordering::Release);
-                false
-            }
-        }
     }
 
     fn handle_park_op(
@@ -2743,17 +2673,19 @@ impl BexScheduler {
                 return StepNext::YieldToScheduler;
             }
             PARK_OP_ATOMIC_WAIT | PARK_OP_SEMAPHORE_WAIT => Self::start_admission_wait(t),
-            PARK_OP_FINALIZER_NEXT => return self.handle_finalizer_next(task),
-            PARK_OP_COLLECT_GARBAGE => return self.handle_collect_garbage(slot, worker, task),
+            PARK_OP_FINALIZER_NEXT => {
+                self.finish_cleanup(t);
+                Ok(ActiveWait::FinalizerQueue)
+            }
+            PARK_OP_COLLECT_GARBAGE => self.start_collect_garbage(slot, worker, task),
             PARK_OP_CHANNEL_WAIT => self.start_channel_wait(task),
             other => panic!("bex2_scheduler: unknown ParkOp {other}"),
         };
         self.begin_wait(slot, worker, task, started)
     }
 
-    fn handle_finalizer_next(&self, task: *mut BexTask) -> StepNext {
-        // SAFETY: Exclusive runnable ownership of `run_finalizer_queue`.
-        let t = unsafe { &mut *task };
+    /// Ends the `cleanup()` hook that the finalizer task `t` ran last, if any.
+    fn finish_cleanup(&self, t: &mut BexTask) {
         debug_assert!(t.is_finalizer);
 
         if t.active_finalizer_epoch != 0 {
@@ -2786,8 +2718,6 @@ impl BexScheduler {
                 });
             }
         }
-
-        self.dispatch_or_park_finalizer(task)
     }
 
     fn complete_finalizer_epoch(&self, epoch: u64) {
@@ -2813,167 +2743,48 @@ impl BexScheduler {
         }
     }
 
-    fn dispatch_or_park_finalizer(&self, task: *mut BexTask) -> StepNext {
-        // SAFETY: Exclusive runnable ownership of `run_finalizer_queue`.
-        let t = unsafe { &mut *task };
+    /// Takes the next object to clean up off the finalizer queue. Returns its
+    /// `cleanup()` hook, for the finalizer task `t` to run.
+    fn next_cleanup(&self, t: &mut BexTask) -> Option<usize> {
         let fq = self.runtime.heap.finalizer_queue();
-
-        loop {
-            while let Some(item) = fq.pop() {
-                let already_cleaned = unsafe { item.instance.cast::<Object>().as_ref() }
-                    .flags()
-                    .contains(ObjectHeaderFlags::CLEANED_UP);
-                if already_cleaned {
-                    self.complete_finalizer_epoch(item.epoch);
-                    continue;
-                }
-                let cls_ref = unsafe { item.instance.as_ref().class().as_ref() };
-                let Some(cleanup_fn) =
-                    (unsafe { lookup_class_cleanup(cls_ref, item.cleanup_method_index) })
-                else {
-                    self.complete_finalizer_epoch(item.epoch);
-                    continue;
-                };
-
+        while let Some(item) = fq.pop() {
+            let already_cleaned = unsafe { item.instance.cast::<Object>().as_ref() }
+                .flags()
+                .contains(ObjectHeaderFlags::CLEANED_UP);
+            let cls_ref = unsafe { item.instance.as_ref().class().as_ref() };
+            let cleanup_fn = unsafe { lookup_class_cleanup(cls_ref, item.cleanup_method_index) };
+            if let Some(cleanup_fn) = cleanup_fn.filter(|_| !already_cleaned) {
                 // Root `item.instance` in `t.boot_receiver` so `baml_rt_finalizer_loop_trampoline`
                 // reloads the fresh GC-forwarded pointer on resume even across migrations/GCs.
                 t.boot_receiver = unsafe { instance_to_value(item.instance) };
                 t.active_finalizer_epoch = item.epoch;
-                // SAFETY: `run_finalizer_queue` has a valid `SwitchFrame`; passes `cleanup_fn` in `x0`/`rax`.
-                unsafe { t.set_switch_frame_raw_result(cleanup_fn as usize, 0) };
-                return StepNext::ContinueSameTask;
+                return Some(cleanup_fn as usize);
             }
-
-            t.set_state(TASK_PARKING, Ordering::SeqCst);
-            self.finalizers
-                .parked_on_queue
-                .store(true, Ordering::SeqCst);
-
-            if !fq.is_empty() {
-                self.finalizers
-                    .parked_on_queue
-                    .store(false, Ordering::SeqCst);
-                t.set_state(TASK_RUNNABLE, Ordering::Release);
-                continue;
-            }
-
-            t.active_wait = ActiveWait::FinalizerQueue;
-            if self.commit_park(task) {
-                return StepNext::YieldToScheduler;
-            }
-            t.active_wait = ActiveWait::None;
-            self.finalizers
-                .parked_on_queue
-                .store(false, Ordering::SeqCst);
+            self.complete_finalizer_epoch(item.epoch);
         }
+        None
     }
 
-    fn handle_collect_garbage(
+    fn start_collect_garbage(
         &self,
         slot: Option<usize>,
         worker: &mut OSWorker,
         task: *mut BexTask,
-    ) -> StepNext {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let in_finalizer_scope = t.in_finalizer_scope;
-        t.park_arg = 0;
-
+    ) -> Result<ActiveWait, WaitEnd> {
         force_major_gc(worker);
         self.run_in_native(slot, worker, || self.runtime.heap.user_drops.finish());
 
         // Inside `run_finalizer_queue` or any transitive child spawned by a `cleanup()` hook:
         // return immediately to avoid self-deadlock / transitive child deadlock.
-        if in_finalizer_scope {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_raw_result(0, 0) };
-            return StepNext::ContinueSameTask;
+        // SAFETY: slab tasks never move.
+        if unsafe { (*task).in_finalizer_scope } {
+            return Err(WaitEnd::Raw(0));
         }
-
-        let fq = self.runtime.heap.finalizer_queue();
-        let target_epoch = fq.enqueued_epoch();
-        if fq.completed_epoch() >= target_epoch {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_raw_result(0, 0) };
-            return StepNext::ContinueSameTask;
+        let target_epoch = self.runtime.heap.finalizer_queue().enqueued_epoch();
+        if self.runtime.heap.finalizer_queue().completed_epoch() < target_epoch {
+            self.wake_finalizer_task();
         }
-
-        self.wake_finalizer_task();
-        self.park_on_finalizer_epoch(slot, worker, task, target_epoch, shielded)
-    }
-
-    fn park_on_finalizer_epoch(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        target_epoch: u64,
-        shielded: bool,
-    ) -> StepNext {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let fq = self.runtime.heap.finalizer_queue();
-
-        if fq.completed_epoch() >= target_epoch {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_raw_result(0, 0) };
-            return StepNext::ContinueSameTask;
-        }
-        if !shielded && t.is_cancelled() {
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-
-        let task_gen = t.generation(Ordering::Acquire);
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-        {
-            let mut waiters = self.finalizers.waiters.lock().unwrap();
-            if fq.completed_epoch() >= target_epoch {
-                drop(waiters);
-                t.set_state(TASK_RUNNABLE, Ordering::Release);
-                // SAFETY: `task` has a valid `SwitchFrame`.
-                unsafe { t.set_switch_frame_raw_result(0, 0) };
-                return StepNext::ContinueSameTask;
-            }
-            if !shielded && t.is_cancelled() {
-                drop(waiters);
-                t.set_state(TASK_RUNNABLE, Ordering::Release);
-                Self::set_task_cancelled_exception(worker, task);
-                return StepNext::ContinueSameTask;
-            }
-            if !waiters
-                .iter()
-                .any(|w| w.task == task && w.expected_gen == task_gen)
-            {
-                waiters.push(FinalizerEpochWaiter {
-                    target_epoch,
-                    task,
-                    expected_gen: task_gen,
-                });
-            }
-        }
-        t.active_wait = ActiveWait::FinalizerEpoch {
-            target_epoch,
-            shielded,
-        };
-
-        if fq.completed_epoch() >= target_epoch || (!shielded && t.is_cancelled()) {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            return match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume => StepNext::ContinueSameTask,
-            };
-        }
-
-        if self.commit_park(task) {
-            StepNext::YieldToScheduler
-        } else {
-            match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume => StepNext::ContinueSameTask,
-            }
-        }
+        Ok(ActiveWait::FinalizerEpoch { target_epoch })
     }
 
     fn handle_complete(&self, slot: Option<usize>, worker: &mut OSWorker, task: *mut BexTask) {
@@ -3394,6 +3205,8 @@ impl Drop for BexScheduler {
 /// How a wait ended, and so how the task resumes.
 enum WaitEnd {
     Value(Value),
+    /// With a machine word that is not a `Value`.
+    Raw(usize),
     /// This future settled. Nothing was allocated since, so it is still there.
     Settled(*mut FutureObject),
     /// The exception is already set.
@@ -3461,23 +3274,9 @@ pub fn wake_waiting(state: &TaskState, task_gen: u32) -> bool {
     }
 }
 
-enum WaitResolution {
-    Resume,
-    ReParked,
-}
-
 enum StepNext {
     ContinueSameTask,
     YieldToScheduler,
-}
-
-impl From<WaitResolution> for StepNext {
-    fn from(resolution: WaitResolution) -> Self {
-        match resolution {
-            WaitResolution::ReParked => Self::YieldToScheduler,
-            WaitResolution::Resume => Self::ContinueSameTask,
-        }
-    }
 }
 
 /// Poll function signature for C-ABI spawned [`NativeFutureTask`]s (`0` = Ready, `1` = Pending).

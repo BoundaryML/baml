@@ -673,7 +673,6 @@ pub enum ActiveWait {
     FinalizerQueue,
     FinalizerEpoch {
         target_epoch: u64,
-        shielded: bool,
     },
     /// Waiting on a `baml.sync.Channel`, as [`BexTask::channel_waiter`] says.
     Channel {
